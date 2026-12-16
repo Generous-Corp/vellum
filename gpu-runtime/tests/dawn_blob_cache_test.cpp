@@ -313,10 +313,20 @@ bool adapter_required() {
            std::getenv("GPU_RUNTIME_REQUIRE_ADAPTER") != nullptr;
 }
 
-std::unique_ptr<gpu_runtime::GpuSurface> offscreen_device() {
-    // Test hook: pretend the machine has no adapter, so both outcomes can be
-    // proven on a machine that has one.
-    if (std::getenv("VELLUM_TEST_NO_GPU_ADAPTER") != nullptr) return nullptr;
+// Why offscreen_device() produced no device. Only NoAdapter may become a skip:
+// a failure to set up a device on a machine that has an adapter is a real
+// failure, and a skip would hide it.
+enum class DeviceOutcome { Ready, NoAdapter, SetupFailed };
+
+std::unique_ptr<gpu_runtime::GpuSurface> offscreen_device(DeviceOutcome& outcome) {
+    outcome = DeviceOutcome::SetupFailed;
+    // Test hooks: pretend the machine has no adapter, or has one whose setup
+    // fails, so every outcome can be proven on a machine that has an adapter.
+    if (std::getenv("VELLUM_TEST_NO_GPU_ADAPTER") != nullptr) {
+        outcome = DeviceOutcome::NoAdapter;
+        return nullptr;
+    }
+    if (std::getenv("VELLUM_TEST_GPU_SETUP_FAILURE") != nullptr) return nullptr;
 #if defined(GPU_RUNTIME_HOST_OWNS_DAWN_PROCS)
     // A host-owned build installs no Dawn procs by itself; this test is the host.
     static const bool bootstrapped = [] {
@@ -335,7 +345,17 @@ std::unique_ptr<gpu_runtime::GpuSurface> offscreen_device() {
     config.width = 64;
     config.height = 64;
     config.native_surface_handle = nullptr;
-    if (!surface || !surface->initialize(config)) return nullptr;
+    if (!surface) return nullptr;
+    if (!surface->initialize(config)) {
+        // The surface records how far initialize() got: the instance exists
+        // and the adapter request is the stage that never completed.
+        const auto timings = surface->startup_timings();
+        if (timings.instance_ms >= 0.0 && timings.adapter_ms < 0.0) {
+            outcome = DeviceOutcome::NoAdapter;
+        }
+        return nullptr;
+    }
+    outcome = DeviceOutcome::Ready;
     return surface;
 }
 
@@ -350,10 +370,16 @@ bool compile(gpu_runtime::GpuSurface& surface) {
 }
 
 void a_second_device_reuses_the_first_devices_work() {
-    auto first = offscreen_device();
+    DeviceOutcome outcome = DeviceOutcome::SetupFailed;
+    auto first = offscreen_device(outcome);
     if (!first) {
+        if (outcome != DeviceOutcome::NoAdapter) {
+            check(false, "GPU setup failed with an adapter present");
+            return;
+        }
         if (adapter_required()) {
-            check(false, "no GPU adapter, and VELLUM_REQUIRE_GPU is set");
+            check(false, "no GPU adapter, and an adapter is required "
+                         "(VELLUM_REQUIRE_GPU or GPU_RUNTIME_REQUIRE_ADAPTER is set)");
             return;
         }
         std::puts("dawn_blob_cache_test: no GPU adapter; device part skipped");
@@ -367,7 +393,7 @@ void a_second_device_reuses_the_first_devices_work() {
     check(stored.stores > before.stores, "the first device stores its shader work");
     first.reset();
 
-    auto second = offscreen_device();
+    auto second = offscreen_device(outcome);
     check(second != nullptr, "a second device comes up");
     if (!second) return;
     check(compile(*second), "the second device compiles the shader");
@@ -394,7 +420,10 @@ int main() {
     disk_survives_a_new_store();
     refuses_altered_files();
     unwritable_directory_falls_back_to_memory();
-    if (failures) return 1;
+    if (failures) {
+        std::fprintf(stderr, "dawn_blob_cache_test: %d failure(s)\n", failures);
+        return 1;
+    }
     if (device_part_skipped) {
         std::printf("dawn_blob_cache_test: skipped the device part\n");
         return kSkipExitCode;

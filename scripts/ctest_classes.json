@@ -278,6 +278,7 @@
       "gpu-runtime.blob-cache",
       "gpu-runtime.blob-cache-adapter-required",
       "gpu-runtime.blob-cache-no-adapter",
+      "gpu-runtime.blob-cache-setup-failure",
       "gpu-runtime.device",
       "gpu-runtime.device-release",
       "gpu-runtime.graphite-old-sdk-host",
@@ -480,6 +481,9 @@
       "gpu-runtime/tests/dawn_blob_cache_test.cpp"
     ],
     "gpu-runtime.blob-cache-no-adapter": [
+      "gpu-runtime/tests/dawn_blob_cache_test.cpp"
+    ],
+    "gpu-runtime.blob-cache-setup-failure": [
       "gpu-runtime/tests/dawn_blob_cache_test.cpp"
     ],
     "gpu-runtime.device": [
