@@ -183,8 +183,38 @@ class SelectMergeGroupRunTests(unittest.TestCase):
         self.declines()
 
     def test_a_run_without_a_usable_id_declines_rather_than_sorting_last(self) -> None:
-        self.github.runs.append(queue_run(None, conclusion="failure"))
-        self.declines()
+        for bad in (None, 0, -1, "52001", 52001.0, True):
+            with self.subTest(bad=bad):
+                self.github = FakeGitHub()
+                self.github.runs.append(queue_run(bad, conclusion="failure"))
+                self.declines()
+
+    def test_a_repeated_run_id_declines(self) -> None:
+        self.github.runs.append(queue_run(RUN_ID, conclusion="failure"))
+        self.assertIn("repeat an ID", self.declines())
+
+    def test_a_malformed_run_page_is_never_read_as_the_last_page(self) -> None:
+        # A newer failed run sits on page 2; a malformed or missing page must not
+        # end the listing early and leave the older success standing.
+        self.github.page_size = 1
+        self.github.runs.append(queue_run(RUN_ID + 1, conclusion="failure"))
+        self.declines()  # control: both pages read, the newest failed
+        original = self.github.api
+        for label, broken in (("no workflow_runs", {"total_count": 2}),
+                              ("workflow_runs not a list", {"total_count": 2, "workflow_runs": None}),
+                              ("not an object", []),
+                              ("empty page short of total", {"total_count": 2, "workflow_runs": []}),
+                              ("total_count missing", {"workflow_runs": []}),
+                              ("total_count changes", {"total_count": 1, "workflow_runs": []}),
+                              ("entry not an object", {"total_count": 2, "workflow_runs": ["x"]})):
+            with self.subTest(label):
+                def api(path, broken=broken):
+                    if "/runs?" in path and "page=2" in path:
+                        return copy.deepcopy(broken)
+                    return original(path)
+                self.github.api = api
+                self.declines()
+        self.github.api = original
 
     # 1236-r1-f3: the queue job's evidence must be complete and well formed.
 

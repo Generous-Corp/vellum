@@ -206,8 +206,11 @@ def select(*, repository: str, sha: str, workflow: str, job: str, steps: list[st
     runs = queue_runs(api, repository, sha, workflow)
     if not runs:
         raise Decline(f"no merge_group run on {sha}")
-    if not all(positive_int(run.get("id")) for run in runs):
+    ids = [run.get("id") for run in runs]
+    if not all(positive_int(run_id) for run_id in ids):
         raise Decline(f"a merge_group run on {sha} has an invalid ID")
+    if len(set(ids)) != len(ids):
+        raise Decline(f"the merge_group runs on {sha} repeat an ID")
     # The newest run on the commit is the one that stands. Whatever it says,
     # failure, still running, or unreadable, no older run speaks for it.
     newest = max(runs, key=lambda run: run["id"])
