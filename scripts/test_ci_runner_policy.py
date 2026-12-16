@@ -198,6 +198,19 @@ DECIDE_STEPS = (
 ORDER_STEP = "Queue behind the entry ahead"
 ORDER_IF = ("        if: github.event_name == 'merge_group' && "
             "steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''\n")
+
+
+def trusted_order_script_problems(step: str) -> list[str]:
+    """Why the queue-order step could run the candidate's own script."""
+    problems = []
+    if not re.search(r'(?m)^ +git show "\$tip:scripts/order_queue_proofs\.py" > "\$trusted"', step):
+        problems.append("source")
+    runs = re.findall(r"python3 -I (\S+)", step)
+    if runs != ['"$trusted"']:
+        problems.append("workspace")
+    return problems
+
+
 AGREE_STEP = "Agree with the early decision"
 OFF_MAC_STEP = "Refuse to build off a Mac"
 
@@ -2803,7 +2816,12 @@ class RunnerPolicyTests(unittest.TestCase):
         # decide's own 15 minutes, and it reads only the workflow token.
         self.assertIn("        continue-on-error: true\n", step)
         self.assertIn("        timeout-minutes: 11\n", step)
-        self.assertIn("python3 -I scripts/order_queue_proofs.py", step)
+        # The token reaches only main's copy of the script, never the candidate's.
+        self.assertEqual(trusted_order_script_problems(step), [])
+        self.assertEqual(trusted_order_script_problems(step.replace(
+            'python3 -I "$trusted"', "python3 -I scripts/order_queue_proofs.py")), ["workspace"])
+        self.assertEqual(trusted_order_script_problems(step.replace('"$tip:scripts/', '"HEAD:scripts/')),
+                         ["source"])
         self.assertIn("--max-wait 600\n", step)
         self.assertNotIn(ORDER_STEP, jobs["gpu-macos-arm64"])
         # Control: an event-wide guard is caught.
