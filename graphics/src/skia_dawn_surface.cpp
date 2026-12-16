@@ -4092,6 +4092,13 @@ private:
                 return;
             }
             const auto* source = static_cast<const std::uint8_t*>(result->data(0));
+            {
+                std::size_t nz = 0;
+                for (std::size_t i = 0; i < state->byte_count; ++i) nz += source[i] != 0;
+                std::fprintf(stderr, "READBACK count=%d rowBytes=%zu bytes=%zu nonzero=%zu first=%02x%02x%02x%02x\n",
+                             result->count(), result->rowBytes(0), state->byte_count, nz,
+                             source[0], source[1], source[2], source[3]);
+            }
             state->pixels.resize(state->byte_count);
             const auto height = state->byte_count / state->row_bytes;
             for (std::size_t y = 0; y < height; ++y) {
@@ -4104,6 +4111,8 @@ private:
             state->finished.store(true, std::memory_order_release);
         };
 
+        std::fprintf(stderr, "READTARGET w=%d h=%d colorType=%d\n", target.width(), target.height(),
+                     static_cast<int>(target.imageInfo().colorType()));
         auto* callback_state = new std::shared_ptr<ReadbackState>(state);
         context_->asyncRescaleAndReadPixels(
             &target,
