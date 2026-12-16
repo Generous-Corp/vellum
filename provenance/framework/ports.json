@@ -1633,6 +1633,46 @@
       "reason": "Compile this source for the windows-x64, windows-arm64 pulp-render target too. The file is byte-identical to Pulp's copy at the platform records' Pulp commit, which those platforms' Pulp builds compile."
     },
     {
+      "framework_path": "framework/core/state/include/vellum/state/xml_properties_file.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/xml_properties_file.hpp",
+      "pulp_commits": [
+        "43ffef0604e750d619189a011b6bd52d8c6d0bff",
+        "488c267125b4ec94f03fa291311123be94da217d",
+        "4b6500dc7584f5d1f243591b06a8e8f53ecf6959",
+        "11de046e0168461576ac1383c91c80e2c2c1f593",
+        "651beee8e355ba0ad13d6ff788823efe7e74a2a0",
+        "2b1330cf8255112e0921e8a22e7d1cfcb13dd3e7"
+      ],
+      "framework_blob": "3fd8d6750021bde3369dbc7ff52988a5b94774a1",
+      "reason": "Declares the XML properties file xml_properties_file.cpp defines."
+    },
+    {
+      "framework_path": "framework/core/state/src/xml_properties_file.cpp",
+      "change": "added",
+      "target": "pulp-state",
+      "origin": "pulp",
+      "pulp_path": "core/state/src/xml_properties_file.cpp",
+      "pulp_commits": [
+        "43ffef0604e750d619189a011b6bd52d8c6d0bff",
+        "488c267125b4ec94f03fa291311123be94da217d",
+        "11de046e0168461576ac1383c91c80e2c2c1f593",
+        "651beee8e355ba0ad13d6ff788823efe7e74a2a0",
+        "2b1330cf8255112e0921e8a22e7d1cfcb13dd3e7",
+        "ba2e8fc0dbed54502671337df87f70656eb04a58"
+      ],
+      "framework_blob": "a68dcb76e5df0196b8af2159be4b7a6af38e02fd",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "XML properties file the state unit compiles on Linux and Windows."
+    },
+    {
       "change": "added",
       "framework_blob": "6aeb5b52acc4eadf82ccdf00b4ed0819fb3a1c04",
       "framework_path": "framework/core/state/include/vellum/state/preset_program_map.hpp",

@@ -13,6 +13,13 @@ import unittest
 from unittest import mock
 
 try:
+    from .scratch_dir import scratch_dir
+except ImportError:  # Direct script execution.
+    import sys
+    sys.path.append(str(Path(__file__).resolve().parent))  # -I drops the script dir; append keeps the standard library first
+    from scratch_dir import scratch_dir
+
+try:
     from .git_test_environment import disable_auto_maintenance
 except ImportError:  # Direct script execution.
     import sys
@@ -76,7 +83,7 @@ def restore_prepared_provenance_fixture(root: Path) -> None:
 
 class ReconciliationTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = scratch_dir()
         temporary = Path(self.temporary.name)
         self.root = temporary / "vellum"
         self.pulp = temporary / "pulp"
