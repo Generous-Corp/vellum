@@ -54,6 +54,16 @@ if(CMAKE_C_COMPILER_LOADED OR CMAKE_CXX_COMPILER_LOADED)
     find_dependency(Threads)
 endif()
 
+# BEGIN msvc-runtime
+# The Windows libraries are built against one MSVC runtime. Targets the
+# consumer creates after this point take the same one unless it chose its own.
+set(_vellum_package_msvc_runtime "@VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY@")
+if(MSVC AND NOT _vellum_package_msvc_runtime STREQUAL "" AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "${_vellum_package_msvc_runtime}")
+endif()
+unset(_vellum_package_msvc_runtime)
+# END msvc-runtime
+
 include("${CMAKE_CURRENT_LIST_DIR}/VellumTargets.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/web-compat/VellumWebCompatPackage.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/js-bytecode/VellumJsBytecode.cmake")
