@@ -15,16 +15,10 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <random>
+#include <system_error>
 #include <string>
 #include <vector>
-
-#if defined(_WIN32)
-#include <process.h>
-#define VELLUM_TEST_GETPID _getpid
-#else
-#include <unistd.h>
-#define VELLUM_TEST_GETPID getpid
-#endif
 
 namespace {
 
@@ -115,11 +109,28 @@ void check_png() {
            "png: scale 2 doubles the dimensions");
 }
 
+// Creates a fresh private directory under the system temp directory. create_directory only
+// returns true when this call made the directory, so a name that already exists (planted or
+// left over) is never reused. Returns an empty path if no directory could be made.
+std::filesystem::path make_private_dir() {
+    std::random_device device;
+    std::mt19937_64 rng((static_cast<uint64_t>(device()) << 32) ^ device());
+    const auto base = std::filesystem::temp_directory_path();
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        const auto dir = base / ("vellum-skia-screenshot-" + std::to_string(rng()));
+        std::error_code ec;
+        if (std::filesystem::create_directory(dir, ec) && !ec) return dir;
+    }
+    return {};
+}
+
 void check_file() {
     CornerMark mark;
     const auto expected = view::render_to_png(mark, kSize, kSize, 1.0f);
-    const auto path = std::filesystem::temp_directory_path() /
-                      ("vellum-skia-screenshot-" + std::to_string(VELLUM_TEST_GETPID()) + ".png");
+    const auto dir = make_private_dir();
+    expect(!dir.empty(), "file: a private temp directory was created");
+    if (dir.empty()) return;
+    const auto path = dir / "frame.png";
     const bool wrote = view::render_to_file(mark, kSize, kSize, path.string(), 1.0f);
     expect(wrote, "file: render_to_file reports success");
     std::vector<uint8_t> on_disk;
@@ -131,11 +142,12 @@ void check_file() {
     std::filesystem::remove(path, ignored);
     expect(!expected.empty() && on_disk == expected, "file: the file holds the PNG render_to_png makes");
 
-    const auto missing = std::filesystem::temp_directory_path() /
-                         ("vellum-skia-no-such-dir-" + std::to_string(VELLUM_TEST_GETPID())) /
-                         "frame.png";
+    // The parent is a subdirectory of the private directory that is never created.
+    const auto missing = dir / "no-such-dir" / "frame.png";
     expect(!view::render_to_file(mark, kSize, kSize, missing.string(), 1.0f),
            "file: an unwritable path reports failure");
+    expect(!std::filesystem::exists(dir / "no-such-dir"),
+           "file: a failed write does not create the missing parent");
 #if defined(__linux__)
     // /dev/full accepts the open and refuses the write, which a buffered stream only reports
     // when it is closed.
@@ -144,6 +156,7 @@ void check_file() {
                "file: a write error found when the stream closes reports failure");
     }
 #endif
+    std::filesystem::remove_all(dir, ignored);
 }
 
 std::vector<uint8_t> fixed_provider(view::View&, uint32_t, uint32_t, float, view::ScreenshotBackend) {

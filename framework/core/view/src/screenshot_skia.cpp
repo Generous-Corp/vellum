@@ -40,6 +40,7 @@
 #include <cstdint>
 #include <fstream>
 #include <mutex>
+#include <new>
 #include <utility>
 
 namespace vellum::view {
@@ -92,24 +93,31 @@ std::vector<uint8_t> raster_render(View& root, uint32_t width, uint32_t height, 
     const uint32_t pixel_w = static_cast<uint32_t>(scaled_w);
     const uint32_t pixel_h = static_cast<uint32_t>(scaled_h);
 
-    auto color_space = SkColorSpace::MakeSRGB();
-    SkImageInfo info = SkImageInfo::Make(pixel_w, pixel_h, color_type,
-                                         kPremul_SkAlphaType, color_space);
-    const SkSurfaceProps props = canvas::surface_props_for(text_raster);
-    auto surface = SkSurfaces::Raster(info, &props);
-    if (!surface) return {};
-    auto* sk_canvas = surface->getCanvas();
-    if (!sk_canvas) return {};
+    // The pixel buffer is a second full-frame allocation after the surface's own. Either can
+    // throw std::bad_alloc for a very large request; report that as the documented empty
+    // result instead of letting it escape the capture boundary.
+    try {
+        auto color_space = SkColorSpace::MakeSRGB();
+        SkImageInfo info = SkImageInfo::Make(pixel_w, pixel_h, color_type,
+                                             kPremul_SkAlphaType, color_space);
+        const SkSurfaceProps props = canvas::surface_props_for(text_raster);
+        auto surface = SkSurfaces::Raster(info, &props);
+        if (!surface) return {};
+        auto* sk_canvas = surface->getCanvas();
+        if (!sk_canvas) return {};
 
-    paint_root(sk_canvas, root, width, height, scale);
+        paint_root(sk_canvas, root, width, height, scale);
 
-    std::vector<uint8_t> pixels(static_cast<size_t>(pixel_w) * pixel_h * 4u);
-    SkPixmap pixmap(info, pixels.data(), static_cast<size_t>(pixel_w) * 4u);
-    if (!surface->readPixels(pixmap, 0, 0)) return {};
+        std::vector<uint8_t> pixels(static_cast<size_t>(pixel_w) * pixel_h * 4u);
+        SkPixmap pixmap(info, pixels.data(), static_cast<size_t>(pixel_w) * 4u);
+        if (!surface->readPixels(pixmap, 0, 0)) return {};
 
-    if (out_w) *out_w = pixel_w;
-    if (out_h) *out_h = pixel_h;
-    return pixels;
+        if (out_w) *out_w = pixel_w;
+        if (out_h) *out_h = pixel_h;
+        return pixels;
+    } catch (const std::bad_alloc&) {
+        return {};
+    }
 }
 
 }  // namespace
