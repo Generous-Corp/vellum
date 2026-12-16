@@ -109,11 +109,26 @@ def cmake_source(text: str) -> str:
     return '\n'.join(lines)
 
 
+def cmake_call_matches(pattern: re.Pattern[str], source: str) -> list[re.Match[str]]:
+    """Find command calls outside quoted CMake strings."""
+    quoted = [False] * len(source)
+    in_quote = False
+    escaped = False
+    for index, char in enumerate(source):
+        quoted[index] = in_quote
+        if char == '"' and not escaped:
+            in_quote = not in_quote
+        escaped = char == '\\' and not escaped
+        if char != '\\':
+            escaped = False
+    return [match for match in pattern.finditer(source) if not quoted[match.start()]]
+
+
 def cmake_definition_args(text: str) -> list[str]:
     """The argument text of every compile-definition call in a CMake file."""
     args = []
     source = cmake_source(text)
-    for match in CMAKE_DEFINITION_CALL.finditer(source):
+    for match in cmake_call_matches(CMAKE_DEFINITION_CALL, source):
         depth, index = 1, match.end()
         while index < len(source) and depth:
             depth += {"(": 1, ")": -1}.get(source[index], 0)
@@ -311,7 +326,7 @@ def cmake_target_definitions(text: str) -> dict[str, set[str]]:
     """
     source = cmake_source(text)
     result: dict[str, set[str]] = {}
-    for match in CMAKE_DEFINITION_CALL.finditer(source):
+    for match in cmake_call_matches(CMAKE_DEFINITION_CALL, source):
         depth, index = 1, match.end()
         while index < len(source) and depth:
             depth += {"(": 1, ")": -1}.get(source[index], 0)
@@ -716,6 +731,14 @@ class PlantedTreeTest(unittest.TestCase):
             "framework/core/a.cpp": "#ifdef VELLUM_FEATURE\n#endif\n",
             "CMakeLists.txt": "target_sources(t PRIVATE framework/core/a.cpp)\n"
             "# target_compile_definitions(t PRIVATE VELLUM_FEATURE=1)\n",
+        })
+        self.assertEqual(undefined_tested(repo, {}), {"VELLUM_FEATURE": {"framework/core/a.cpp"}})
+
+    def test_a_quoted_cmake_command_does_not_count(self) -> None:
+        repo = self.plant({
+            "framework/core/a.cpp": "#ifdef VELLUM_FEATURE\n#endif\n",
+            "CMakeLists.txt": "target_sources(t PRIVATE framework/core/a.cpp)\n"
+            'message("target_compile_definitions(t PRIVATE VELLUM_FEATURE=1)")\n',
         })
         self.assertEqual(undefined_tested(repo, {}), {"VELLUM_FEATURE": {"framework/core/a.cpp"}})
 
