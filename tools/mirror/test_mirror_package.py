@@ -1889,7 +1889,7 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.temporary.cleanup()
 
     def write_record(self, extra_sources: list[str] | None = None, edit_options=None,
-                     record_platform: str = "linux-x64", **overrides) -> dict:
+                     record_platform: str = "linux-x64", link_audio: bool = False, **overrides) -> dict:
         system, processor = mp.platform_closures.IDENTITIES[record_platform]
         closure = json.loads(json.dumps(self.fixture.closure))
         options = {"CMAKE_SYSTEM_NAME": system, "CMAKE_SYSTEM_PROCESSOR": processor, "CMAKE_BUILD_TYPE": "Release",
@@ -1900,6 +1900,7 @@ class PlatformRecordPlanTest(unittest.TestCase):
             edit_options(options)
         closure["configure"] = {"options": options, "identity": identity}
         closure["targets"][0]["sources"] += extra_sources or []
+        closure["targets"][0]["link_targets"] += ["pulp-view-audio"] if link_audio else []
         root = self.fixture.repo / f"provenance/framework/platforms/{record_platform}"
         root.mkdir(parents=True, exist_ok=True)
         (root / "foundation.json").write_text(json.dumps(closure), encoding="utf-8")
@@ -1949,6 +1950,24 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertEqual(plan["closures"], ["provenance/framework/platforms/linux-x64/foundation.json"])
         sources = self.sources(plan)
         self.assertEqual(sources.count(self.planned(self.LINUX_HOST)), 1)  # once, though closure and row both name it
+
+    def test_a_nonmac_closure_carrying_the_view_audio_target_is_refused(self) -> None:
+        # A view-core source whose name looks like audio is still view-core's.
+        self.write_record(["core/view/src/midi_learn_menu.cpp", "core/view/src/widgets/visualizers.cpp"])
+        mp.platform_closures.load_record(self.fixture.repo, "linux-x64")
+        self.write_record(link_audio=True)
+        with self.assertRaisesRegex(mp.platform_closures.RecordError, "carries pulp-view-audio"):
+            mp.platform_closures.load_record(self.fixture.repo, "linux-x64")
+
+    def test_the_recorded_view_core_closures_carry_no_view_audio(self) -> None:
+        repo = HERE.parents[1]
+        receipt = sorted((repo / "provenance/mirror/closures").iterdir())[-1]
+        for path in (repo / "provenance/framework/platforms/linux-x64/view-core.json", receipt / "view-core.json"):
+            with self.subTest(path=path.relative_to(repo).as_posix()):
+                closure = json.loads(path.read_text(encoding="utf-8"))
+                self.assertIn("pulp-view-core", [target["name"] for target in closure["targets"]])
+                self.assertFalse(mp.platform_closures.carries_view_audio(closure))
+        mp.platform_closures.load_record(repo, "linux-x64")
 
     def test_platform_only_closure_source_gets_its_recorded_compile_options(self) -> None:
         source = "framework/core/runtime/src/linux_only.cpp"
@@ -3806,6 +3825,72 @@ class LfWritesOnWindowsTest(unittest.TestCase):
             mp.apply_patch("choc", "json-positive-exponent", root)
             self.assertIn(mp.CHOC_JSON_AFTER.encode(), header.read_bytes())
             self.assertNotIn(b"\r", header.read_bytes())
+
+
+class CmakePathTest(unittest.TestCase):
+    def test_windows_paths_use_forward_slashes_in_any_shape(self) -> None:
+        with mock.patch.object(mp, "HOST_IS_WINDOWS", True):
+            self.assertEqual(mp.cmake_path("D:\\a\\vellum\\x.cpp"), '"D:/a/vellum/x.cpp"')
+            self.assertEqual(mp.cmake_path("\\\\host\\share\\x.cpp"), '"//host/share/x.cpp"')
+            self.assertEqual(mp.cmake_path("framework\\core\\x.cpp"), '"framework/core/x.cpp"')
+
+    def test_a_posix_path_with_a_backslash_is_refused_not_rewritten(self) -> None:
+        with mock.patch.object(mp, "HOST_IS_WINDOWS", False):
+            with self.assertRaises(mp.PlanError):
+                mp.cmake_path("/work/cache\\pinned/x.cpp")
+            self.assertEqual(mp.cmake_path("/work/cache/pinned/x.cpp"), '"/work/cache/pinned/x.cpp"')
+
+    def test_control_quote_stays_generic_and_escapes_a_regular_expression(self) -> None:
+        self.assertEqual(mp.cmake_quote("/gpu_surface\\.hpp$"), '"/gpu_surface\\\\.hpp\\$"')
+
+
+class WriteCmakePathsTest(unittest.TestCase):
+    """The writer, not only the helper, converts every path it emits."""
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.fixture = Fixture(Path(self.temporary.name))
+        mp.BUILD_INFO_INPUTS[EXPORT_ID] = {"version": "1.2.3"}
+
+    def tearDown(self) -> None:
+        mp.BUILD_INFO_INPUTS.pop(EXPORT_ID, None)
+        self.temporary.cleanup()
+
+    def windows_plan(self) -> dict:
+        plan = self.fixture.plan()
+        def win(path: str) -> str:
+            return path.replace("/", "\\")
+        for key in ("receipt", "source_dir", "build_info_dir"):
+            plan[key] = "D:\\a\\vellum\\" + win(plan[key].lstrip("/"))
+        for unit in plan["units"]:
+            for target in unit["targets"]:
+                target["sources"] = [win(s) for s in target["sources"]]
+                target["include_dirs"] = [win(i) for i in target["include_dirs"]]
+        return plan
+
+    def test_sources_and_include_dirs_are_forward_slash_from_a_windows_host(self) -> None:
+        plan = self.windows_plan()
+        output = Path(self.temporary.name) / "win.cmake"
+        with mock.patch.object(mp, "HOST_IS_WINDOWS", True):
+            mp.write_cmake(plan, output)
+        text = output.read_text()
+        self.assertNotIn("\\", text.replace("\\$", "").replace("\\\\.", ""))
+        target = plan["units"][0]["targets"][0]
+        for source in target["sources"]:
+            self.assertIn(f'    "{source.replace(chr(92), "/")}"', text)
+        for include in target["include_dirs"]:
+            if "@VELLUM_MIRROR_BINARY_DATA_DIR@" not in include:
+                self.assertIn(f'    "{include.replace(chr(92), "/")}"', text)
+        self.assertIn(f'set(VELLUM_MIRROR_RECEIPT "{plan["receipt"].replace(chr(92), "/")}")', text)
+
+    def test_a_posix_plan_with_a_backslash_writes_nothing(self) -> None:
+        plan = self.fixture.plan()
+        plan["units"][0]["targets"][0]["sources"][0] += "\\x"
+        output = Path(self.temporary.name) / "posix.cmake"
+        with mock.patch.object(mp, "HOST_IS_WINDOWS", False):
+            with self.assertRaises(mp.PlanError):
+                mp.write_cmake(plan, output)
+        self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":
