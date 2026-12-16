@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -23,6 +24,23 @@ SIDE_FILES = {"payload-manifest.json", "README.md"}
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def is_finder_metadata(rel: str) -> bool:
+    """A macOS Finder file (.DS_Store, AppleDouble ._*); only an untracked one is outside the payload."""
+    name = rel.rsplit("/", 1)[-1]
+    return name == ".DS_Store" or name.startswith("._")
+
+
+def tracked_files(payload: Path) -> set[str]:
+    """Paths git tracks under payload, relative to it; empty when payload is not in a git checkout."""
+    try:
+        done = subprocess.run(["git", "-C", str(payload), "ls-files", "-z"], capture_output=True, check=False)
+    except OSError:
+        return set()
+    if done.returncode:
+        return set()
+    return set(done.stdout.decode("utf-8", errors="surrogateescape").split("\0"))
 
 
 def check_payload(payload: Path, manifest: dict) -> list[str]:
@@ -39,7 +57,11 @@ def check_payload(payload: Path, manifest: dict) -> list[str]:
         elif sha256(path) != expected:
             errors.append(f"digest mismatch for {rel}")
     present = {p.relative_to(payload).as_posix() for p in payload.rglob("*") if p.is_file()}
-    for extra in sorted(present - set(files) - SIDE_FILES):
+    extras = present - set(files) - SIDE_FILES
+    junk = {rel for rel in extras if is_finder_metadata(rel)}
+    if junk:
+        extras -= junk - tracked_files(payload)
+    for extra in sorted(extras):
         errors.append(f"unlisted file {extra}")
     return errors
 

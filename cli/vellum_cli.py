@@ -213,6 +213,33 @@ def selected_template(requested: str | None, has_import: bool) -> str:
     return requested
 
 
+def is_finder_metadata(path: Path) -> bool:
+    """A macOS Finder file (.DS_Store, AppleDouble ._*)."""
+    return path.name == ".DS_Store" or path.name.startswith("._")
+
+
+def tracked_paths(root: Path) -> set[Path]:
+    """Absolute paths git tracks under root; empty when root is not a git checkout."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--full-name"],
+            capture_output=True,
+            check=False,
+        )
+        top = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return set()
+    if done.returncode or top.returncode:
+        return set()
+    toplevel = Path(top.stdout.decode("utf-8", errors="surrogateescape").strip())
+    names = done.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    return {(toplevel / name).resolve() for name in names if name}
+
+
 def template_files(root: Path, template_name: str) -> dict[str, Path]:
     layers = TEMPLATE_LAYERS.get(template_name)
     if layers is None:
@@ -222,6 +249,7 @@ def template_files(root: Path, template_name: str) -> dict[str, Path]:
             exit_code=EXIT_USAGE,
         )
     files: dict[str, Path] = {}
+    tracked: set[Path] | None = None
     for layer in layers:
         source = root / layer
         if not source.is_dir():
@@ -239,6 +267,12 @@ def template_files(root: Path, template_name: str) -> dict[str, Path]:
                 )
             if not path.is_file():
                 continue
+            if is_finder_metadata(path):
+                # Finder litter is not template content; a tracked one still fails below.
+                if tracked is None:
+                    tracked = tracked_paths(root)
+                if path.resolve() not in tracked:
+                    continue
             relative = path.relative_to(source).as_posix()
             if not relative.endswith(".template"):
                 raise CliFailure(

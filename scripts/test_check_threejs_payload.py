@@ -44,6 +44,20 @@ class ThreeJsPayloadTest(unittest.TestCase):
         self.assertIn("missing LICENSE", errors)
         self.assertIn("unlisted file extra.js", errors)
 
+    def test_untracked_finder_metadata_is_not_payload(self):
+        payload = self.root / "assets/threejs"
+        (payload / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+        (payload / "build/._three.core.js").write_bytes(b"\x00\x05\x16\x07")
+        self.assertEqual(checker.check(self.root), [])
+
+    def test_tracked_finder_metadata_is_still_unlisted(self):
+        payload = self.root / "assets/threejs"
+        (payload / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+        git = ["git", "-C", str(payload), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "-f", ".DS_Store"], check=True)
+        self.assertIn("unlisted file .DS_Store", checker.check(self.root))
+
     def test_manifest_edit_without_lock_is_refused(self):
         path = self.root / "assets/threejs/payload-manifest.json"
         manifest = json.loads(path.read_text())
