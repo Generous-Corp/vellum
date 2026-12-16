@@ -1484,8 +1484,11 @@ export function mount(application) {
                 tree: runtime.dispatch(request.action, request.payload ?? null),
             };
             // Dispatch constructs a fresh validated tree. Native readers use
-            // object fields by name, so they can skip canonical key ordering.
-            return nativeTransport === true ? JSON.stringify(envelope) : stableStringify(envelope);
+            // object fields by name, so they skip canonical key ordering but still
+            // get the plain-JSON check (sparse arrays and non-finite values reject).
+            if (nativeTransport !== true) return stableStringify(envelope);
+            assertPlainJson(envelope);
+            return JSON.stringify(envelope);
         },
         snapshotStateJSON() {
             return stableStringify({ protocol: PROTOCOL, state: runtime.snapshot() });

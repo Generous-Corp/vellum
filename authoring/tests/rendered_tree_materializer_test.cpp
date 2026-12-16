@@ -166,7 +166,9 @@ bool explicit_zero_layout() {
               {"type": "view", "id": "svg-group",
                "style": {"width": 0, "height": 0, "transform": "matrix(1, 0, 0, 1, 8, 7)"},
                "children": [{"type": "path", "id": "pad", "d": "M0 0L12 0L12 12Z", "children": []}]},
-              {"type": "view", "id": "implicit-size", "children": []}
+              {"type": "view", "id": "implicit-size", "children": []},
+              {"type": "view", "id": "null-size", "style": {"width": null, "height": null}, "children": []},
+              {"type": "view", "id": "negative-size", "style": {"width": -4, "height": -4}, "children": []}
             ]
           }
         })JSON";
@@ -180,8 +182,11 @@ bool explicit_zero_layout() {
         const auto& group = children[0].bounds;
         const auto& implicit = children[1].bounds;
         const bool horizontal = std::string_view(direction) == "horizontal";
-        if (group.width != 0 || group.height != 0 ||
-            (horizontal ? implicit.width : implicit.height) <= 0) {
+        const auto fills = [&](const auto& bounds) {
+            return (horizontal ? bounds.width : bounds.height) > 0;
+        };
+        if (group.width != 0 || group.height != 0 || !fills(implicit) ||
+            !fills(children[2].bounds) || !fills(children[3].bounds)) {
             std::cerr << "Explicit zero or implicit layout was lost in the " << direction << " stack\n";
             return false;
         }

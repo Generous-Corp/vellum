@@ -43,6 +43,20 @@ test('native dispatch serializes the same tree and rejects the same invalid outp
     }
 });
 
+test('native dispatch rejects sparse arrays that JSON.stringify would turn into null', () => {
+    const sparse = new Array(1);
+    const app = mount(createApp({
+        initialState: {},
+        actions: { poke: (model) => ({ ...model }) },
+        render: () => View({ id: 'panel', style: { width: 120, height: 80, boxShadow: sparse },
+            children: Text({ text: 'Panel' }) }),
+    }));
+    const poke = JSON.stringify({ protocol, action: 'named:poke', payload: null });
+    for (const nativeTransport of [false, true]) {
+        assert.throws(() => app.dispatchJSON(poke, nativeTransport));
+    }
+});
+
 test('exposes the v2 invalidation pump for browser async settlement', async () => {
     const invalidations = [];
     globalThis.__vellumHostV2 = {
