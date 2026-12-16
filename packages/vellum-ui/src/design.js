@@ -187,7 +187,7 @@ function retainedGradient(context, refs, prefix, gradient) {
 }
 
 const PATH_PAINT_FIELDS = new Set(['fill', 'stroke', ...PATH_STROKE_FIELDS, ...VECTOR_PAINT_KEYS]);
-const PATH_GEOMETRY_FIELDS = new Set(['d', 'fillRule']);
+const PATH_GEOMETRY_FIELDS = new Set(['d', 'fillRule', 'fill', 'stroke', ...PATH_STROKE_FIELDS]);
 
 function requirePathFields(node, name, value, allowed) {
     for (const field of Object.keys(value)) {
@@ -208,18 +208,25 @@ function pathPaint(context, node, refs) {
     requirePathFields(node, 'path', geometry, PATH_GEOMETRY_FIELDS);
     const output = { d: geometry.d };
     if (typeof geometry.fillRule === 'string') output.fillRule = geometry.fillRule;
-    if (paint.fill !== undefined) {
-        output.fill = paint.fill && typeof paint.fill === 'object'
-            ? retainedGradient(context, refs, 'fill', paint.fill)
-            : colorSlot(context, refs, 'fill', paint.fill);
-    }
-    if (paint.stroke !== undefined) {
-        output.stroke = paint.stroke && typeof paint.stroke === 'object'
-            ? retainedGradient(context, refs, 'stroke', paint.stroke)
-            : colorSlot(context, refs, 'stroke', paint.stroke);
+    for (const field of ['fill', 'stroke']) {
+        if (paint[field] !== undefined && geometry[field] !== undefined) {
+            throw new TypeError(`design path ${node.id} supplies ${field} in both path and paint`);
+        }
+        const value = paint[field] ?? geometry[field];
+        if (value === undefined) continue;
+        if (value === 'none') {
+            output[field] = value;
+            continue;
+        }
+        output[field] = value && typeof value === 'object'
+            ? retainedGradient(context, refs, field, value)
+            : colorSlot(context, refs, field, value);
     }
     for (const field of PATH_STROKE_FIELDS) {
-        const value = paint[field];
+        if (paint[field] !== undefined && geometry[field] !== undefined) {
+            throw new TypeError(`design path ${node.id} supplies ${field} in both path and paint`);
+        }
+        const value = paint[field] ?? geometry[field];
         if (value === undefined) continue;
         output[field] = Array.isArray(value) ? [...value] : value;
     }
@@ -239,6 +246,7 @@ function retainedStyle(context, node, viewport, root) {
     const typography = properties.text && typeof properties.text === 'object'
         ? properties.text : {};
     const style = Object.create(null);
+    if (properties.dropShadow !== undefined) style.dropShadow = properties.dropShadow;
     for (const property of [
         'x', 'y', 'width', 'height', 'padding', 'gap', 'columnGap', 'rowGap', 'flexGrow',
     ]) {

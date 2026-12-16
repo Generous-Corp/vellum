@@ -162,8 +162,14 @@ export interface BoxShadowStyle {
     spreadRadius?: number;
     color: string;
 }
+export interface DropShadowStyle {
+    color: string;
+    offsetX?: number;
+    offsetY?: number;
+    sigma?: number;
+}
 export interface Style {
-    [property: string]: VellumScalar | LinearGradientStyle | readonly LinearGradientStyle[] | BoxShadowStyle | undefined;
+    [property: string]: VellumScalar | LinearGradientStyle | readonly LinearGradientStyle[] | BoxShadowStyle | DropShadowStyle | undefined;
     x?: number;
     y?: number;
     width?: number;
@@ -220,6 +226,7 @@ export interface Style {
     backgroundGradients?: readonly LinearGradientStyle[];
     backgroundGradient?: LinearGradientStyle;
     boxShadow?: BoxShadowStyle;
+    dropShadow?: DropShadowStyle;
 }
 
 export type EventPayload = JsonValue;

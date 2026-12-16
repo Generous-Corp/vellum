@@ -13,6 +13,7 @@ import {
     decodeFigmaPluginExport,
     normalizeImport,
     resolveTokenLayers,
+    svgAssetToDesignIR,
 } from '../../vellum-design-ir/src/index.js';
 
 const protocol = 'vellum.authoring-host.v1';
@@ -987,4 +988,26 @@ test('DesignIR plot bindings normalize, materialize and render as a plot node', 
     const bound = (candidate) => (candidate.plot !== undefined ? candidate : candidate.children.map(bound).find(Boolean));
     bound(parented.root).children = [{ id: 'main/inner', kind: 'view', children: [] }];
     assert.throws(() => materializeDesign(parented), /binds a plot and cannot have children/);
+});
+
+test('retains an imported SVG path shadow through the application bridge', () => {
+    const source = { key: 'shadow', adapter: 'svg', adapterVersion: '1', formatVersion: '1.1',
+        revision: 'test' };
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+        <path d="M 4 4 L 32 4 L 32 32 Z"
+            style="filter: drop-shadow(1px 2px 3px rgba(255, 160, 0, 0.5))"/>
+    </svg>`;
+    const { document } = svgAssetToDesignIR(svg, { source, retainDropShadows: true });
+    const app = createApp({
+        id: 'svg-shadow',
+        stateVersion: '1',
+        initialState: {},
+        render: () => materializeDesign(document),
+    });
+    const { tree } = JSON.parse(mount(app).renderJSON());
+    const collect = (node) => [
+        ...(node.style?.dropShadow ? [node.style.dropShadow] : []),
+        ...node.children.flatMap(collect),
+    ];
+    assert.deepEqual(collect(tree), [{ color: '#ffa00080', offsetX: 1, offsetY: 2, sigma: 3 }]);
 });

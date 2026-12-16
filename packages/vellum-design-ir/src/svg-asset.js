@@ -795,6 +795,25 @@ function parseLength(value) {
     return text.endsWith('px') ? exactNumber(text, 'px') : exactNumber(text);
 }
 
+function parseDropShadow(value) {
+    const match = /^drop-shadow\((.*)\)$/i.exec(value);
+    if (!match) return null;
+    const parts = match[1].trim().match(/(?:[\w-]+\([^()]*\)|[^\s()]+)/g) ?? [];
+    let color;
+    const lengths = [];
+    // Reconstruct the arguments to avoid accepting stray punctuation or a filter chain.
+    if (parts.join(' ').replace(/\s+/g, ' ') !== match[1].trim().replace(/\s+/g, ' ')) return null;
+    for (const part of parts) {
+        const length = parseLength(part);
+        if (length !== null && (length === 0 || part.endsWith('px'))) lengths.push(length);
+        else if (color || !(color = parseColor(part))) return null;
+    }
+    const [offsetX, offsetY, sigma = 0] = lengths;
+    if (!color || lengths.length < 2 || lengths.length > 3 ||
+        Math.abs(offsetX) > 4096 || Math.abs(offsetY) > 4096 || sigma < 0 || sigma > 128) return null;
+    return { offsetX, offsetY, sigma, color: hexString(color) };
+}
+
 function parseFraction(value, fallback) {
     if (value === undefined) return fallback;
     const text = value.trim();
@@ -1743,8 +1762,11 @@ class Importer {
         if (values.display === 'none') return null;
         const inner = this.inherit(state, node);
         this.dropUnknownAttributes(node, path);
+        const dropShadow = this.options.retainDropShadows && values.filter &&
+            parseDropShadow(values.filter);
         for (const name of ['filter', 'marker-start', 'marker-mid', 'marker-end']) {
-            if (values[name] !== undefined && values[name] !== 'none') {
+            if (values[name] !== undefined && values[name] !== 'none' &&
+                !(name === 'filter' && dropShadow)) {
                 this.rasterOnly.push({ path, reason: `${name} needs rasterization` });
             }
         }
@@ -1766,6 +1788,10 @@ class Importer {
         }
         const group = { kind: 'group', id: sourceId, transform, opacity, children: [],
             name: this.title(node) };
+        if (dropShadow) {
+            group.dropShadow = dropShadow;
+            this.hasDropShadows = true;
+        }
         if (node.name === 'use') {
             const targetId = localReference(node.attributes.href ?? node.attributes['xlink:href'] ?? '');
             const target = targetId === null ? null : this.ids.get(targetId);
@@ -1892,6 +1918,7 @@ class Importer {
             if (!shape) return null;
             if (isIdentity(transform) && opacity === 1 && values['clip-path'] === undefined &&
                 values.mask === undefined) {
+                if (dropShadow) shape.dropShadow = dropShadow;
                 return shape;
             }
             shape.id = `${sourceId}:shape`;
@@ -2402,6 +2429,7 @@ class SubtreeLowering {
             children: [],
         };
         if (shape.name) node.name = shape.name;
+        if (shape.dropShadow) node.properties.dropShadow = shape.dropShadow;
         return node;
     }
 
@@ -2421,6 +2449,7 @@ class SubtreeLowering {
             children: [],
         };
         if (group.name) node.name = group.name;
+        if (group.dropShadow) node.properties.dropShadow = group.dropShadow;
         const content = [];
         for (const child of group.children) {
             const lowered = this.lower(child, tokens);
@@ -2791,6 +2820,7 @@ export function importSvgAsset(svg, options = {}) {
     }
 
     const compiled = new CompiledLowering(importer);
+    if (importer.hasDropShadows) importer.compiledLimits.push('CSS drop shadows');
     compiled.lower(tree);
     let depth = 0;
     let deepest = 0;
