@@ -223,6 +223,53 @@ void require_owner(HANDLE h, PSID user) {
     if (!same) fatal("fixture directory is not owned by the current user");
 }
 
+// Reads the DACL of the directory behind `h` and fails unless every ACCESS_ALLOWED ACE that
+// grants a write-class right (add file or subdirectory, delete child or self, change the DACL
+// or owner, generic write or all) goes to a trusted SID: the current user, LocalSystem or
+// BUILTIN\Administrators. A NULL DACL fails. With `owner_only` the only allowed trustee is the
+// current user and the DACL must be protected from inheritance.
+void require_trusted_dacl(HANDLE h, PSID user, bool owner_only) {
+    PACL acl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (GetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &acl, nullptr,
+                        &sd) != ERROR_SUCCESS) {
+        fatal("cannot read the fixture directory DACL");
+    }
+    if (!acl) fatal("fixture directory has a NULL DACL");
+    unsigned char system_sid[SECURITY_MAX_SID_SIZE], admins_sid[SECURITY_MAX_SID_SIZE];
+    DWORD system_len = sizeof(system_sid), admins_len = sizeof(admins_sid);
+    if (!CreateWellKnownSid(WinLocalSystemSid, nullptr, system_sid, &system_len) ||
+        !CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admins_sid, &admins_len)) {
+        fatal("CreateWellKnownSid failed");
+    }
+    constexpr DWORD kWriteRights = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD | DELETE |
+                                   WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL;
+    for (DWORD i = 0; i < acl->AceCount; ++i) {
+        void* raw = nullptr;
+        if (!GetAce(acl, i, &raw)) fatal("GetAce failed");
+        const auto* header = static_cast<const ACE_HEADER*>(raw);
+        if (header->AceType == ACCESS_DENIED_ACE_TYPE) continue;
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) fatal("unexpected ACE type in the fixture DACL");
+        const auto* ace = static_cast<const ACCESS_ALLOWED_ACE*>(raw);
+        PSID trustee = const_cast<DWORD*>(&ace->SidStart);
+        const bool is_user = EqualSid(trustee, user) != 0;
+        if (owner_only) {
+            if (!is_user) fatal("fixture directory DACL grants access to another trustee");
+        } else if ((ace->Mask & kWriteRights) != 0 && !is_user && !EqualSid(trustee, system_sid) &&
+                   !EqualSid(trustee, admins_sid)) {
+            fatal("fixture root grants write access to an untrusted SID");
+        }
+    }
+    if (owner_only) {
+        SECURITY_DESCRIPTOR_CONTROL control = 0;
+        DWORD revision = 0;
+        if (!GetSecurityDescriptorControl(sd, &control, &revision) || (control & SE_DACL_PROTECTED) == 0) {
+            fatal("fixture directory DACL is not protected from inheritance");
+        }
+    }
+    LocalFree(sd);
+}
+
 // Opens `dir` pinned, creating it first (owner-only) when it does not exist.
 HANDLE open_or_create_pinned(const std::filesystem::path& dir, OwnerOnlyDacl& dacl, FileId* id) {
     HANDLE h = open_pinned(dir, id);
@@ -251,9 +298,18 @@ struct PrivateDir {
         CloseHandle(h);
         if (!(now == child_id)) fatal("fixture directory was replaced");
     }
-    void release() {
-        for (HANDLE h : held) CloseHandle(h);
+    // Closes the child handle, removes the (empty) child while every parent is still held, then
+    // closes the parents last. Returns false when the removal failed.
+    bool cleanup() {
+        bool removed = true;
+        if (!held.empty()) {
+            CloseHandle(held.back());
+            held.pop_back();
+            removed = RemoveDirectoryW(path.c_str()) != 0;
+        }
+        for (auto it = held.rbegin(); it != held.rend(); ++it) CloseHandle(*it);
         held.clear();
+        return removed;
     }
 };
 
@@ -274,6 +330,7 @@ PrivateDir make_private_dir() {
         out.held.push_back(open_or_create_pinned(cur, dacl, nullptr));
     }
     require_owner(out.held.back(), out.user.sid);
+    require_trusted_dacl(out.held.back(), out.user.sid, false);
     for (int attempt = 0; attempt < 100; ++attempt) {
         const auto dir = root / ("vellum-skia-screenshot-" + random_suffix());
         if (CreateDirectoryW(dir.c_str(), &dacl.attributes)) {
@@ -281,6 +338,7 @@ PrivateDir make_private_dir() {
             if (child == INVALID_HANDLE_VALUE) fatal("could not open the fixture directory");
             out.held.push_back(child);
             require_owner(child, out.user.sid);
+            require_trusted_dacl(child, out.user.sid, true);
             out.path = dir;
             out.verify();
             return out;
@@ -370,10 +428,16 @@ struct PrivateDir {
             fatal("fixture directory entry no longer names the created directory");
         }
     }
-    void release() {
+    // Removes the child (and anything left in it), then closes the descriptors. Returns false
+    // when the directory is still there.
+    bool cleanup() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+        const bool removed = !std::filesystem::exists(path, ignored);
         if (child_fd >= 0) ::close(child_fd);
         if (root_fd >= 0) ::close(root_fd);
         child_fd = root_fd = -1;
+        return removed;
     }
 };
 
@@ -444,8 +508,7 @@ void check_file() {
     }
 #endif
     fixture.verify();
-    std::filesystem::remove_all(dir, ignored);
-    fixture.release();
+    expect(fixture.cleanup(), "file: the fixture directory was removed");
 }
 
 std::vector<uint8_t> fixed_provider(view::View&, uint32_t, uint32_t, float, view::ScreenshotBackend) {
