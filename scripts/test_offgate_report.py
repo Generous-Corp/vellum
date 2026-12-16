@@ -271,7 +271,11 @@ class ManifestTests(unittest.TestCase):
     def test_the_nightly_platform_builds_are_reported_lanes(self):
         # linux.yml and windows.yml run only nightly and on dispatch, so a red
         # main there blocks nobody; each must report through its own lane.
-        lanes = {lane["workflow"]: lane for lane in json.loads(og.MANIFEST.read_text(encoding="utf-8"))["lanes"]}
+        manifest_lanes = json.loads(og.MANIFEST.read_text(encoding="utf-8"))["lanes"]
+        lanes = {lane["workflow"]: lane for lane in manifest_lanes}
+        for workflow in ("linux.yml", "windows.yml"):
+            self.assertEqual(sum(lane["workflow"] == workflow for lane in manifest_lanes), 1,
+                             f"{workflow} must have one manifest registration")
         for workflow, platform in (("linux.yml", "linux"), ("windows.yml", "windows")):
             with self.subTest(workflow=workflow):
                 self.assertIn(workflow, lanes)
@@ -632,8 +636,8 @@ class ReviewRepairTests(unittest.TestCase):
                 return {}
 
         manifest = pathlib.Path(__file__).resolve().parent / "offgate-lanes.json"
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-        lane = next(item for item in data["lanes"] if item["job"] is None and not item.get("watch_job"))
+        lane = {"lane": "unwatched-red", "workflow": "linux.yml", "job": None,
+                "severity": "advisory", "platform": "linux", "area": "ci", "max_hours": 48}
         import tempfile
 
         original, original_apply = og.Api, og.apply

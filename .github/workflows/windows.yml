@@ -226,7 +226,7 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          OFFGATE_LANE: windows
+          OFFGATE_LANE: windows-nightly
           OFFGATE_SEVERITY: advisory
           OFFGATE_PLATFORM: windows
           OFFGATE_CONCLUSION: ${{ needs.windows.result }}

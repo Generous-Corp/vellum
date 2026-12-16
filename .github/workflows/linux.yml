@@ -165,7 +165,7 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          OFFGATE_LANE: linux-x64
+          OFFGATE_LANE: linux-nightly
           OFFGATE_SEVERITY: advisory
           OFFGATE_PLATFORM: linux
           OFFGATE_CONCLUSION: ${{ needs.linux.result }}
