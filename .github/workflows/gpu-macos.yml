@@ -2790,9 +2790,19 @@ jobs:
             if [ "$run" = "$GITHUB_RUN_ID" ]; then
               continue
             fi
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" \
-              --jq '{id, event, path, conclusion, run_attempt, head_sha, head_branch, created_at, run_started_at, updated_at, repo: .repository.full_name, head_repo: .head_repository.full_name}' \
-              >> "$out/candidates.jsonl" || complete=0
+            row="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" \
+              --jq '{id, event, path, conclusion, run_attempt, head_sha, head_branch, created_at, run_started_at, updated_at, repo: .repository.full_name, head_repo: .head_repository.full_name}')" \
+              || { complete=0; continue; }
+            # When main first carried the producer's commit: the earliest push-to-main
+            # run on it. The queue fast-forwards main to a commit created before its
+            # proof ran, so the commit's own dates cannot say. None found: not landed.
+            sha="$(jq -r .head_sha <<<"$row")"
+            landed_at=""
+            if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              landed_at="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&event=push&branch=main&per_page=100" \
+                --jq '[.workflow_runs[].created_at] | min // ""')" || { complete=0; landed_at=""; }
+            fi
+            jq -c --arg landed_at "$landed_at" '. + {landed_at: $landed_at}' <<<"$row" >> "$out/candidates.jsonl"
           done
           incomplete=()
           [ "$complete" = 1 ] || incomplete=(--incomplete)

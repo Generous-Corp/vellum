@@ -293,31 +293,26 @@ class ShadowStepTests(unittest.TestCase):
         # Each failure ends the step cleanly, and an incomplete search says so.
         self.assertNotIn("exit 1", self.lookup)
         self.assertIn("--paginate", self.lookup)
-        self.assertEqual(self.lookup.count("complete=0"), 4)
+        self.assertEqual(self.lookup.count("complete=0"), 5)
         self.assertIn('incomplete=(--incomplete)', self.lookup)
         self.assertIn(".run_started_at", self.lookup)
         # Each candidate carries the producer's own start, which the age window uses.
         self.assertIn("created_at, run_started_at, updated_at", self.lookup)
+        # ... and when main first carried the producer's commit, from the push runs on main.
+        self.assertIn("event=push&branch=main", self.lookup)
+        self.assertIn("landed_at: $landed_at", self.lookup)
 
     def tiers(self, candidates: list[dict], pr_head: str = "", as_of: str | None = None,
-              incomplete: bool = False, landed_offset_minutes: int = -60, base_days: int = -2) -> dict:
+              incomplete: bool = False) -> dict:
         """Run the tier rules against a repository whose main has one landed
-        commit, beside one commit main never received. The landed commit is
-        committed `landed_offset_minutes` after `as_of` (before it by default)."""
-        from datetime import datetime, timedelta, timezone
+        commit, beside one commit main never received."""
+        from datetime import datetime, timezone
         as_of = as_of or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        landed_date = (datetime.fromisoformat(as_of.replace("Z", "+00:00"))
-                       + timedelta(minutes=landed_offset_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
-            base_date = (datetime.fromisoformat(as_of.replace("Z", "+00:00"))
-                         + timedelta(days=base_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "base"], check=True,
-                           env={**os.environ, "GIT_COMMITTER_DATE": base_date, "GIT_AUTHOR_DATE": base_date})
-            subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "landed"], check=True,
-                           env={**os.environ, "GIT_COMMITTER_DATE": landed_date, "GIT_AUTHOR_DATE": landed_date})
+            subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "landed"], check=True)
             landed = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
             subprocess.run(git + ["update-ref", "refs/remotes/origin/main", landed], check=True)
             subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "ejected"], check=True)
@@ -343,6 +338,7 @@ class ShadowStepTests(unittest.TestCase):
                "head_branch": "gh-readonly-queue/main/pr-1-x", "repo": "o/r", "head_repo": "o/r",
                "created_at": (now - timedelta(minutes=40)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                "run_started_at": (now - timedelta(minutes=40)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "landed_at": (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
         row.update(overrides)
         return row
@@ -385,13 +381,23 @@ class ShadowStepTests(unittest.TestCase):
                                                     updated_at=stamp(-timedelta(seconds=1)))], as_of=text)["trusted"], "12")
 
     def test_a_producer_that_landed_after_this_run_started_is_not_trusted_at_startup(self):
-        # 1192-r2-f1: the lookup clones main after the proof, so a producer that
-        # finished before this run started but landed during it must not count.
-        late = self.tiers([self.candidate(14)], landed_offset_minutes=30)
+        # 1192-r2-f1: the queue fast-forwards main to a commit created before its
+        # proof ran, so a producer can finish before this run starts, land during
+        # it, and carry an old commit date. Only when main first carried the
+        # commit (landed_at) says whether it was landed at startup.
+        from datetime import datetime, timedelta, timezone
+        as_of = datetime.now(timezone.utc).replace(microsecond=0)
+        stamp = lambda delta: (as_of + delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+        row = dict(self.candidate(14), updated_at=stamp(-timedelta(minutes=5)))
+        late = self.tiers([dict(row, landed_at=stamp(timedelta(minutes=3)))], as_of=stamp(timedelta(0)))
         self.assertEqual((late["trusted"], late["unlanded"]), ("", "14"))
         # Control: the same producer landed before this run started.
-        early = self.tiers([self.candidate(14)], landed_offset_minutes=-30)
+        early = self.tiers([dict(row, landed_at=stamp(-timedelta(minutes=3)))], as_of=stamp(timedelta(0)))
         self.assertEqual((early["trusted"], early["unlanded"]), ("14", ""))
+        # No landing record fails closed.
+        gone = {k: v for k, v in row.items() if k != "landed_at"}
+        self.assertEqual(self.tiers([gone], as_of=stamp(timedelta(0)))["trusted"], "")
+        self.assertEqual(self.tiers([dict(row, landed_at="")], as_of=stamp(timedelta(0)))["trusted"], "")
 
     def test_queue_time_does_not_use_up_the_producers_24_hour_window(self):
         # 1192-r2-f1: the window runs from the producer's run_started_at. A run
@@ -405,12 +411,6 @@ class ShadowStepTests(unittest.TestCase):
         # Control: started 25 h ago is outside the window whatever its creation time.
         stale = dict(queued, id=16, run_started_at=stamp(-timedelta(hours=25)))
         self.assertEqual(self.tiers([stale], as_of=stamp(timedelta(0)))["trusted"], "")
-
-    def test_a_clone_without_a_main_commit_from_before_the_start_reports_unknown(self):
-        self.tiers([self.candidate(17)], landed_offset_minutes=30)
-        self.assertTrue(self.last_complete)
-        self.tiers([self.candidate(17)], landed_offset_minutes=30, base_days=2)
-        self.assertFalse(self.last_complete)
 
     def test_an_incomplete_search_reports_unknown_never_a_miss(self):
         tiers = self.tiers([self.candidate(13)], incomplete=True)
