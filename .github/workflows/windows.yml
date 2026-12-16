@@ -188,8 +188,9 @@ jobs:
           if len(names) < 20:
               sys.exit(f"::error::only {len(names)} C++ tests registered")
           print(f"{len(names)} C++ tests of {len(tests)}", file=sys.stderr)
-          if not all(re.fullmatch(r"[A-Za-z0-9.-]+", n) for n in names):
-              sys.exit("::error::a test name needs escaping beyond '.'")
+          bad = [n for n in names if not re.fullmatch(r"[A-Za-z0-9.-]+", n)]
+          if bad:
+              sys.exit("::error::a test name needs escaping beyond '.': " + repr(bad[:20]))
           print("^(" + "|".join(n.replace(".", r"\.") for n in names) + ")$")
           PY
           )"
