@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -19,6 +20,11 @@
 #include <system_error>
 #include <string>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -109,19 +115,30 @@ void check_png() {
            "png: scale 2 doubles the dimensions");
 }
 
-// Creates a fresh private directory under the system temp directory. create_directory only
-// returns true when this call made the directory, so a name that already exists (planted or
-// left over) is never reused. Returns an empty path if no directory could be made.
+// Creates a fresh private directory and returns its path, or an empty path on failure.
+// POSIX: mkdtemp creates the directory with mode 0700 in one step, so there is no window in
+// which it exists with wider permissions and a pre-existing name is never reused.
+// Windows: the directory is made under %LOCALAPPDATA%, which only the current user (and
+// administrators) can access and which child directories inherit, with a random name;
+// create_directory only returns true when this call created it.
 std::filesystem::path make_private_dir() {
+#if defined(_WIN32)
     std::random_device device;
     std::mt19937_64 rng((static_cast<uint64_t>(device()) << 32) ^ device());
-    const auto base = std::filesystem::temp_directory_path();
+    std::filesystem::path base;
+    if (const char* local = std::getenv("LOCALAPPDATA")) base = local;
+    if (base.empty() || !std::filesystem::is_directory(base)) base = std::filesystem::temp_directory_path();
     for (int attempt = 0; attempt < 100; ++attempt) {
         const auto dir = base / ("vellum-skia-screenshot-" + std::to_string(rng()));
         std::error_code ec;
         if (std::filesystem::create_directory(dir, ec) && !ec) return dir;
     }
     return {};
+#else
+    std::string templ = (std::filesystem::temp_directory_path() / "vellum-skia-screenshot-XXXXXX").string();
+    if (!mkdtemp(templ.data())) return {};
+    return templ;
+#endif
 }
 
 void check_file() {
@@ -130,6 +147,11 @@ void check_file() {
     const auto dir = make_private_dir();
     expect(!dir.empty(), "file: a private temp directory was created");
     if (dir.empty()) return;
+#if !defined(_WIN32)
+    struct stat st {};
+    expect(::stat(dir.c_str(), &st) == 0 && (st.st_mode & 07777) == 0700 && st.st_uid == ::geteuid(),
+           "file: the private directory is mode 0700 and owned by the current user");
+#endif
     const auto path = dir / "frame.png";
     const bool wrote = view::render_to_file(mark, kSize, kSize, path.string(), 1.0f);
     expect(wrote, "file: render_to_file reports success");
