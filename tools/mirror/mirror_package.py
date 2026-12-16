@@ -623,6 +623,29 @@ def source_compile_options_for(repo: Path, receipt: dict[str, Any],
         raise PlanError(f"per-source compile options: {error}") from error
 
 
+def dependency_order(units: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+    """Units with each one after every unit whose targets it links, otherwise in the given order.
+
+    A platform record lists its units alphabetically, but the packaged build
+    creates each unit library before a later unit links it.
+    """
+    owner = {target["name"]: unit for unit, closure in units for target in closure.get("targets", [])}
+    needs = {unit: {owner[link] for target in closure.get("targets", [])
+                    for link in target.get("link_targets", []) if owner.get(link, unit) != unit}
+             for unit, closure in units}
+    ordered: list[tuple[str, dict[str, Any]]] = []
+    placed: set[str] = set()
+    pending = list(units)
+    while pending:
+        ready = next((row for row in pending if needs[row[0]] <= placed), None)
+        if ready is None:
+            raise PlanError(f"units link each other in a cycle: {sorted(row[0] for row in pending)}")
+        pending.remove(ready)
+        placed.add(ready[0])
+        ordered.append(ready)
+    return ordered
+
+
 def external_dependencies(units: list[tuple[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
     """Collect each pinned dependency and the exact files the closures read from it."""
     deps: dict[str, dict[str, Any]] = {}
@@ -1615,6 +1638,17 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
     used_binary: dict[str, dict[str, Any]] = {}
     native_preludes: dict[str, str] = {}
     seen: set[str] = set()
+    # A path several units name is verified once, so every row for it must say
+    # the same thing: whichever order the units come in, a disagreement is
+    # refused rather than left to whichever row happens to be read first.
+    first_row: dict[str, tuple[str, dict[str, Any]]] = {}
+    for unit, closure in units:
+        for row in closure.get("generated_inputs", []):
+            path = row.get("path", "")
+            earlier = first_row.setdefault(path, (unit, row))
+            if earlier[1] != row:
+                raise PlanError(f"{unit}: generated input {path} is recorded differently from {earlier[0]}'s row "
+                                "for the same path")
     for unit, closure in units:
         for row in closure.get("generated_inputs", []):
             path = row.get("path", "")
@@ -1978,6 +2012,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
     else:
         try:
             record, units = platform_closures.load_record(repo, platform)
+            units = dependency_order(units)
         except platform_closures.RecordError as error:
             raise PlanError(str(error)) from error
         if skia_asset_sha256 is not None and record["renderer_asset"]["sha256"] != skia_asset_sha256:
