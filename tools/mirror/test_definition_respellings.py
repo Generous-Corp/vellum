@@ -68,8 +68,10 @@ def tracked(repo: Path) -> list[str]:
 
 
 def logical_lines(text: str) -> list[str]:
-    """Source lines with backslash continuations joined."""
-    return text.replace("\\\r\n", " ").replace("\\\n", " ").splitlines()
+    """Source lines after the C preprocessor removes backslash-newline."""
+    # A splice removes both characters. Inserting a space here can hide a
+    # macro whose name is split over physical lines (``VELLUM_\\\nHAS_X``).
+    return text.replace("\\\r\n", "").replace("\\\n", "").splitlines()
 
 
 def tested_names(repo: Path, files: list[str]) -> dict[str, set[str]]:
@@ -87,21 +89,42 @@ def tested_names(repo: Path, files: list[str]) -> dict[str, set[str]]:
     return tested
 
 
+def cmake_source(text: str) -> str:
+    """Remove CMake comments without changing quoted arguments."""
+    lines = []
+    for line in logical_lines(text):
+        quoted = False
+        escaped = False
+        out = []
+        for char in line:
+            if char == '"' and not escaped:
+                quoted = not quoted
+            if char == '#' and not quoted:
+                break
+            out.append(char)
+            escaped = char == '\\' and not escaped
+            if char != '\\':
+                escaped = False
+        lines.append(''.join(out))
+    return '\n'.join(lines)
+
+
 def cmake_definition_args(text: str) -> list[str]:
     """The argument text of every compile-definition call in a CMake file."""
     args = []
-    for match in CMAKE_DEFINITION_CALL.finditer(text):
+    source = cmake_source(text)
+    for match in CMAKE_DEFINITION_CALL.finditer(source):
         depth, index = 1, match.end()
-        while index < len(text) and depth:
-            depth += {"(": 1, ")": -1}.get(text[index], 0)
+        while index < len(source) and depth:
+            depth += {"(": 1, ")": -1}.get(source[index], 0)
             index += 1
-        args.append(text[match.end():index - 1])
+        args.append(source[match.end():index - 1])
     return args
 
 
 HEADER_SUFFIXES = {".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp"}
 REFERENCE_PLATFORM = "macos-arm64"
-INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]')
+INCLUDE = re.compile(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]')
 RECEIPT_INDEX = "provenance/mirror/receipts/index.json"
 PLATFORM_INDEX = "provenance/framework/platforms/index.json"
 
@@ -216,6 +239,51 @@ def ledger_targets(repo: Path) -> dict[str, set[str]]:
     return targets
 
 
+def source_targets(repo: Path, files: list[str]) -> dict[str, set[str]]:
+    """Map framework sources to the targets that compile them.
+
+    Closure manifests provide the mirrored target/source relation. Native
+    additions such as the containment seam are recovered from target_sources,
+    and the ports ledger covers framework-owned files.
+    """
+    targets = ledger_targets(repo)
+    for _, closure in loaded_closures(repo):
+        for target in closure.get("targets") or []:
+            if not isinstance(target, dict) or not isinstance(target.get("name"), str):
+                continue
+            for source in list(target.get("sources") or []) + list(target.get("public_headers") or []):
+                path = source if str(source).startswith("framework/") else "framework/" + str(source)
+                targets.setdefault(path, set()).add(target["name"])
+                # Public framework headers are respelled from pulp/ to
+                # vellum/; closure manifests retain the Pulp spelling.
+                if "/include/pulp/" in path:
+                    targets.setdefault(path.replace("/include/pulp/", "/include/vellum/"), set()).add(target["name"])
+
+    call = re.compile(r"\btarget_sources\s*\(", re.IGNORECASE)
+    for path in files:
+        if not (path.endswith(".cmake") or Path(path).name == "CMakeLists.txt"):
+            continue
+        text = cmake_source((repo / path).read_text(encoding="utf-8", errors="replace"))
+        for match in call.finditer(text):
+            depth, index = 1, match.end()
+            while index < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[index], 0)
+                index += 1
+            tokens = cmake_tokens(text[match.end():index - 1])
+            if not tokens:
+                continue
+            target = tokens[0]
+            if target.startswith("${"):
+                continue
+            for token in tokens[1:]:
+                if token.upper() in {"PRIVATE", "PUBLIC", "INTERFACE"}:
+                    continue
+                token = token.removeprefix("${PROJECT_SOURCE_DIR}/")
+                if token in files:
+                    targets.setdefault(token, set()).add(target)
+    return targets
+
+
 def cmake_defined_names(args: str) -> set[str]:
     """The macro names a compile-definition call's arguments define: each token's name, never a value it references."""
     names = set()
@@ -227,39 +295,106 @@ def cmake_defined_names(args: str) -> set[str]:
     return names
 
 
-def native_definitions(repo: Path, files: list[str]) -> tuple[dict[str, set[str]], dict[str, set[str]], set[str]]:
-    """(#define names per C-family file, #include strings per C-family file, names a CMake compile-definition call defines)."""
+def cmake_tokens(args: str) -> list[str]:
+    """Whitespace/semicolon separated CMake arguments, retaining quoted paths."""
+    return [token.strip('"') for token in re.split(r"[\s;]+", args) if token.strip('"')]
+
+
+def cmake_target_definitions(text: str) -> dict[str, set[str]]:
+    """Definitions by target; ``*`` is global and ``__mirror__`` is a generated mirror target.
+
+    A target-scoped definition is only credited to sources belonging to that
+    target. Dynamic mirror targets are represented by ``__mirror__`` because
+    the mirror loop deliberately applies those calls to every generated
+    target. The one target-guarded host-owned definition is narrowed to its
+    guarded target.
+    """
+    source = cmake_source(text)
+    result: dict[str, set[str]] = {}
+    for match in CMAKE_DEFINITION_CALL.finditer(source):
+        depth, index = 1, match.end()
+        while index < len(source) and depth:
+            depth += {"(": 1, ")": -1}.get(source[index], 0)
+            index += 1
+        args = source[match.end():index - 1]
+        tokens = cmake_tokens(args)
+        if not tokens:
+            continue
+        name = match.group(0).split("(", 1)[0].strip().lower()
+        if name in {"add_compile_definitions", "add_definitions"}:
+            target = "*"
+            values = tokens
+        else:
+            target = tokens[0]
+            values = tokens[1:]
+            # The mirror loop's target is dynamic. Its guarded Dawn setting is
+            # emitted only for pulp-gpu-device; preserve that visibility here.
+            if "VELLUM_DAWN_PROCS_HOST_OWNED" in cmake_defined_names(" ".join(values)):
+                target = "pulp-gpu-device"
+            elif target.startswith("${"):
+                target = "__mirror__"
+        names = cmake_defined_names(" ".join(values))
+        if names:
+            result.setdefault(target, set()).update(names)
+    # The tracing interface is linked into the generated mirror targets. Its
+    # definitions therefore reach those targets even though the definition is
+    # declared on the interface library itself.
+    if result.get("vellum-tracing") and re.search(r"target_link_libraries\s*\([^)]*vellum-tracing", source,
+                                                   re.IGNORECASE | re.DOTALL):
+        result.setdefault("__mirror__", set()).update(result["vellum-tracing"])
+    return result
+
+
+def native_definitions(repo: Path, files: list[str]) -> tuple[dict[str, set[str]], dict[str, set[tuple[str, str]]], dict[str, set[str]]]:
+    """Native definitions and includes, plus CMake definitions scoped by target."""
     in_file: dict[str, set[str]] = {}
-    includes: dict[str, set[str]] = {}
-    cmake: set[str] = set()
+    includes: dict[str, set[tuple[str, str]]] = {}
+    cmake: dict[str, set[str]] = {}
     for path in files:
         suffix = Path(path).suffix.lower()
         if suffix in C_FAMILY:
             text = (repo / path).read_text(encoding="utf-8", errors="replace")
             lines = logical_lines(text)
             in_file[path] = {m.group(1) for line in lines if (m := DEFINE.match(line))}
-            includes[path] = {m.group(1) for line in lines if (m := INCLUDE.match(line))}
+            includes[path] = {(m.group(1), m.group(2)) for line in lines if (m := INCLUDE.match(line))}
         elif suffix == ".cmake" or Path(path).name == "CMakeLists.txt":
             text = (repo / path).read_text(encoding="utf-8", errors="replace")
-            for args in cmake_definition_args(text):
-                cmake |= cmake_defined_names(args)
+            for target, names in cmake_target_definitions(text).items():
+                cmake.setdefault(target, set()).update(names)
+    # VellumTracing.cmake declares the interface; VellumMirror.cmake links it
+    # into the generated mirror targets in a separate file.
+    if cmake.get("vellum-tracing"):
+        cmake.setdefault("__mirror__", set()).update(cmake["vellum-tracing"])
     return in_file, includes, cmake
 
 
-def visible_defines(path: str, in_file: dict[str, set[str]], includes: dict[str, set[str]]) -> set[str]:
+def visible_defines(path: str, in_file: dict[str, set[str]],
+                    includes: dict[str, set[tuple[str, str]]]) -> set[str]:
     """The #define names a source sees: its own and those of every tracked header it reaches by #include.
 
-    An include string is matched to a tracked header by path suffix. A header
-    nothing includes is not visible to the source.
+    Quoted includes resolve relative to the including file first. A suffix
+    fallback is accepted only when it is unique; ambiguous headers are not
+    credited. A header nothing includes is not visible to the source.
     """
     headers = [p for p in in_file if Path(p).suffix.lower() in HEADER_SUFFIXES]
     seen, queue, names = {path}, [path], set()
     while queue:
         current = queue.pop()
         names |= in_file.get(current, set())
-        for include in includes.get(current, set()):
-            for header in headers:
-                if (header == include or header.endswith("/" + include)) and header not in seen:
+        for delimiter, include in includes.get(current, set()):
+            candidates = []
+            if delimiter == '"':
+                relative = str(Path(current).parent / include)
+                if relative in headers:
+                    candidates = [relative]
+            if not candidates and include in headers:
+                candidates = [include]
+            if not candidates:
+                suffix = [header for header in headers if header.endswith("/" + include)]
+                if len(suffix) == 1:
+                    candidates = suffix
+            for header in candidates:
+                if header not in seen:
                     seen.add(header)
                     queue.append(header)
     return names
@@ -268,7 +403,7 @@ def visible_defines(path: str, in_file: dict[str, set[str]], includes: dict[str,
 def defined_names(repo: Path, files: list[str], respellings: dict[str, str]) -> set[str]:
     """Every name defined anywhere, with no regard to which file sees it (the never-defined check)."""
     in_file, _, cmake = native_definitions(repo, files)
-    defined = set(cmake)
+    defined = set().union(*cmake.values()) if cmake else set()
     for names in in_file.values():
         defined |= names
     defined.update(vellum for pulp, vellum in respellings.items() if pulp in closure_definition_names(repo))
@@ -281,6 +416,7 @@ def undefined_tested(repo: Path, respellings: dict[str, str],
     files = tracked(repo)
     tested = tested_names(repo, files)
     in_file, includes, cmake = native_definitions(repo, files)
+    targets_for_path = source_targets(repo, files)
     scopes, _ = fp.scopes(repo, set())
     targets = ledger_targets(repo)
     closures = closure_definitions(repo)
@@ -289,7 +425,12 @@ def undefined_tested(repo: Path, respellings: dict[str, str],
     accepted = set(never_defined or {})
 
     def defined_for(name: str, path: str) -> bool:
-        if name in cmake or name in visible_defines(path, in_file, includes):
+        visible_cmake = set(cmake.get("*", ()))
+        visible_cmake.update(name for target in targets_for_path.get(path, ())
+                             for name in cmake.get(target, ()))
+        if targets_for_path.get(path):
+            visible_cmake.update(cmake.get("__mirror__", ()))
+        if name in visible_cmake or name in visible_defines(path, in_file, includes):
             return True
         pulp = vellum_to_pulp.get(name)
         if pulp is None or not targets.get(path):
@@ -463,7 +604,8 @@ class PlantedTreeTest(unittest.TestCase):
             "framework/core/a.cpp": self.SOURCE,
             "framework/core/b.hpp": "#define VELLUM_FEATURE 1\n",
             "framework/core/c.hpp": "",
-            "CMakeLists.txt": "target_compile_definitions(t PUBLIC\n    VELLUM_OTHER=1)\n",
+            "CMakeLists.txt": "target_sources(t PRIVATE framework/core/a.cpp)\n"
+            "target_compile_definitions(t PUBLIC\n    VELLUM_OTHER=1)\n",
             fp.LEDGER: self.ledger(*self.A_ROW),
             **self.records({"macos-arm64": {"a.json": self.closure("pulp-a", "PULP_HAS_SKIA=1")}}),
         })
@@ -547,12 +689,54 @@ class PlantedTreeTest(unittest.TestCase):
     def test_a_cmake_value_reference_does_not_define_a_macro(self) -> None:
         repo = self.plant({
             "framework/core/a.cpp": "#ifdef VELLUM_RUNTIME_IDENTITY_TAG\n#endif\n",
-            "CMakeLists.txt": "target_compile_definitions(t PRIVATE\n    Observer=Observer_${VELLUM_RUNTIME_IDENTITY_TAG})\n",
+            "CMakeLists.txt": "target_sources(t PRIVATE framework/core/a.cpp)\n"
+            "target_compile_definitions(t PRIVATE\n    Observer=Observer_${VELLUM_RUNTIME_IDENTITY_TAG})\n",
         })
         self.assertEqual(sorted(undefined_tested(repo, {})), ["VELLUM_RUNTIME_IDENTITY_TAG"])
         # Controls: the same name as a definition, bare or with -D and a value, counts.
-        (repo / "CMakeLists.txt").write_text("target_compile_definitions(t PRIVATE -DVELLUM_RUNTIME_IDENTITY_TAG=1)\n")
+        (repo / "CMakeLists.txt").write_text(
+            "target_sources(t PRIVATE framework/core/a.cpp)\n"
+            "target_compile_definitions(t PRIVATE -DVELLUM_RUNTIME_IDENTITY_TAG=1)\n")
         self.assertEqual(undefined_tested(repo, {}), {})
+
+    def test_a_cmake_definition_for_another_target_does_not_count(self) -> None:
+        repo = self.plant({
+            "framework/core/a.cpp": "#ifdef VELLUM_FEATURE\n#endif\n",
+            "CMakeLists.txt": "target_sources(t PRIVATE framework/core/a.cpp)\n"
+            "target_compile_definitions(other PRIVATE VELLUM_FEATURE=1)\n",
+        })
+        self.assertEqual(undefined_tested(repo, {}), {"VELLUM_FEATURE": {"framework/core/a.cpp"}})
+        (repo / "CMakeLists.txt").write_text(
+            "target_sources(t PRIVATE framework/core/a.cpp)\n"
+            "target_compile_definitions(t PRIVATE VELLUM_FEATURE=1)\n")
+        self.assertEqual(undefined_tested(repo, {}), {})
+
+    def test_a_commented_cmake_definition_does_not_count(self) -> None:
+        repo = self.plant({
+            "framework/core/a.cpp": "#ifdef VELLUM_FEATURE\n#endif\n",
+            "CMakeLists.txt": "target_sources(t PRIVATE framework/core/a.cpp)\n"
+            "# target_compile_definitions(t PRIVATE VELLUM_FEATURE=1)\n",
+        })
+        self.assertEqual(undefined_tested(repo, {}), {"VELLUM_FEATURE": {"framework/core/a.cpp"}})
+
+    def test_a_same_suffix_header_is_not_credited_when_ambiguous(self) -> None:
+        repo = self.plant({
+            "framework/a.cpp": '#include "shared.hpp"\n#ifdef VELLUM_FEATURE\n#endif\n',
+            "framework/core/shared.hpp": "#define VELLUM_FEATURE 1\n",
+            "framework/other/shared.hpp": "#define VELLUM_FEATURE 1\n",
+        })
+        self.assertEqual(undefined_tested(repo, {}), {"VELLUM_FEATURE": {"framework/a.cpp"}})
+        (repo / "framework/a.cpp").write_text(
+            '#include "core/shared.hpp"\n#ifdef VELLUM_FEATURE\n#endif\n')
+        self.assertEqual(undefined_tested(repo, {}), {})
+
+    def test_a_split_conditional_macro_is_scanned_after_splicing(self) -> None:
+        repo = self.plant({
+            "framework/core/a.cpp": "#if defined(VELLUM_\\\nFEATURE)\n#endif\n",
+        })
+        self.assertEqual(tested_names(repo, tracked(repo)),
+                         {"VELLUM_FEATURE": {"framework/core/a.cpp"}})
+        self.assertEqual(undefined_tested(repo, {}), {"VELLUM_FEATURE": {"framework/core/a.cpp"}})
 
     def test_a_missing_selected_manifest_fails(self) -> None:
         files = {"framework/core/a.cpp": self.SKIA_ONLY, fp.LEDGER: self.ledger(*self.A_ROW),
