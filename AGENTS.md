@@ -17,3 +17,13 @@ Guidance for coding agents working in this repository. The overview is in [READM
 - Launch agents with `sr claude` / `sr codex` and use the smallest model that fits (Haiku or Codex Luna for mechanical work, Sonnet or Codex Terra/Sol for fixes, Opus/Fable/Codex Astra for security, signing and release diffs).
 - Prose in docs, comments and PR bodies carries no em dashes, no workflow breadcrumbs (phases, PR numbers as explanation, dated rulings) and no padding. `python3 -I scripts/prose_lint.py` checks the lines a branch adds; the `product-quality` check runs it.
 - Steward log on m3: `~/Library/Logs/shipyard-steward-tick/summary.log`.
+
+## Resolving a ports.json conflict
+
+When you merge `origin/main` into a PR (merge, never rebase) and `provenance/framework/ports.json` conflicts, leave the merge uncommitted and run:
+
+    python3 tools/mirror/ports_ledger_merge.py --merge --write
+    python3 tools/mirror/ports_ledger_merge.py --check
+
+- Main's rows stay first, in order and unchanged; your rows follow. Never hand-edit the file or put your rows first: `tools/provenance/verify_extraction.py` requires the ledger to be append-only against the base.
+- For a conflict in `tools/framework-tests/CMakeLists.txt`, keep both blocks.
