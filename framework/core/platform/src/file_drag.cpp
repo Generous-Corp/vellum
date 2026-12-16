@@ -4,6 +4,7 @@
 #include <vellum/platform/file_drag.hpp>
 
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <utility>
 
@@ -25,8 +26,13 @@ constexpr unsigned kNativeCopy = 1u;
 constexpr unsigned kNativeMove = 16u;
 constexpr unsigned kNativeDelete = 32u;
 
+// The mutex guards only the pointer. The callable is built, copied and
+// destroyed outside it, because any of those can run user code that re-enters
+// set_file_drag_recorder().
+using SharedRecorder = std::shared_ptr<const FileDragRecorder>;
+
 std::mutex g_recorder_mutex;
-FileDragRecorder g_recorder;
+SharedRecorder g_recorder;
 
 } // namespace
 
@@ -78,8 +84,13 @@ DragOperation drag_operation_from_native(unsigned native_operation) noexcept {
 }
 
 void set_file_drag_recorder(FileDragRecorder recorder) {
-    std::lock_guard<std::mutex> lock(g_recorder_mutex);
-    g_recorder = std::move(recorder);
+    SharedRecorder next =
+        recorder ? std::make_shared<const FileDragRecorder>(std::move(recorder)) : nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_recorder_mutex);
+        g_recorder.swap(next);
+    }
+    // `next` now owns the previous recorder; it is released here, unlocked.
 }
 
 FileDragError begin_file_drag(MainThreadScope& scope, NativeViewHandle view,
@@ -104,14 +115,14 @@ FileDragError begin_file_drag(MainThreadScope& scope, NativeViewHandle view,
             return FileDragError::unavailable;
     }
 
-    FileDragRecorder recorder;
+    SharedRecorder recorder;
     {
         std::lock_guard<std::mutex> lock(g_recorder_mutex);
         recorder = g_recorder;
     }
     MainThreadScope::Handle handle = scope.handle();
     if (recorder) {
-        const DragOperation operation = recorder(existing);
+        const DragOperation operation = (*recorder)(existing);
         handle.post([on_end = std::move(on_end), operation] {
             if (on_end)
                 on_end(FileDragEnd{operation, 0, 0});

@@ -11,6 +11,10 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -50,6 +54,36 @@ DragImage image(int w, int h, float scale = 2.0f) {
     img.rgba.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u, 0);
     return img;
 }
+
+// Fails the process instead of hanging when the recorder mutex deadlocks: a
+// stuck main thread cannot report, so the watchdog does.
+class DeadlockWatchdog {
+public:
+    explicit DeadlockWatchdog(std::chrono::milliseconds limit, const char* what)
+        : thread_([this, limit, what] {
+              std::unique_lock<std::mutex> lock(mutex_);
+              if (!cv_.wait_for(lock, limit, [this] { return done_; })) {
+                  std::fprintf(stderr, "FAIL: %s deadlocked (no progress in %lld ms)\n", what,
+                               static_cast<long long>(limit.count()));
+                  std::fflush(stderr);
+                  std::_Exit(1);
+              }
+          }) {}
+    ~DeadlockWatchdog() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            done_ = true;
+        }
+        cv_.notify_all();
+        thread_.join();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool done_ = false;
+    std::thread thread_;
+};
 
 struct RecorderGuard {
     ~RecorderGuard() { set_file_drag_recorder({}); }
@@ -145,6 +179,81 @@ FRAMEWORK_TEST(without_a_recorder_the_backend_decides_and_the_stub_is_unavailabl
     CHECK(begin_file_drag(scope, nullptr, request, [&](FileDragEnd) { ended = true; }) ==
           FileDragError::unavailable);
     CHECK(!pump_until([&] { return ended.load(); }, 100ms));
+}
+
+// The recorder re-enters set_file_drag_recorder() from every place the
+// platform layer touches the callable: while it runs, when it is copied and
+// when it is destroyed. None of those may happen under the recorder mutex.
+struct ReentrantSentinel {
+    DragOperation result = DragOperation::copy;
+    ~ReentrantSentinel() { set_file_drag_recorder({}); }
+};
+
+FRAMEWORK_TEST(a_recorder_may_replace_itself_while_it_runs) {
+    RecorderGuard guard;
+    DeadlockWatchdog watchdog(10s, "a recorder replacing itself while it runs");
+    MainThreadScope scope;
+    TempFile file;
+    std::atomic<int> calls{0};
+    set_file_drag_recorder([&](const FileDragRequest&) {
+        ++calls;
+        set_file_drag_recorder([](const FileDragRequest&) { return DragOperation::none; });
+        return DragOperation::move;
+    });
+    FileDragRequest request;
+    request.paths = {file.path};
+    std::atomic<bool> ended{false};
+    FileDragEnd end{DragOperation::none, 1, 1};
+    CHECK(begin_file_drag(scope, nullptr, request, [&](FileDragEnd e) {
+        end = e;
+        ended = true;
+    }) == FileDragError::none);
+    CHECK(calls == 1);
+    CHECK(pump_until([&] { return ended.load(); }, 2s));
+    CHECK(end.operation == DragOperation::move);
+}
+
+FRAMEWORK_TEST(replacing_a_recorder_whose_destructor_reenters_does_not_deadlock) {
+    RecorderGuard guard;
+    DeadlockWatchdog watchdog(10s, "replacing a recorder whose destructor re-enters");
+    auto sentinel = std::make_shared<ReentrantSentinel>();
+    set_file_drag_recorder([sentinel](const FileDragRequest&) { return sentinel->result; });
+    sentinel.reset(); // the installed recorder is now the last owner
+    std::atomic<int> replacement_calls{0};
+    // Destroying the old recorder runs set_file_drag_recorder({}), so the
+    // replacement is itself cleared; the call only has to return.
+    set_file_drag_recorder([&](const FileDragRequest&) {
+        ++replacement_calls;
+        return DragOperation::copy;
+    });
+    CHECK(replacement_calls == 0);
+}
+
+struct ReentrantCopy {
+    std::shared_ptr<std::atomic<bool>> armed;
+    ReentrantCopy(const ReentrantCopy& other) : armed(other.armed) {
+        if (armed->load())
+            set_file_drag_recorder({});
+    }
+    explicit ReentrantCopy(std::shared_ptr<std::atomic<bool>> flag) : armed(std::move(flag)) {}
+    DragOperation operator()(const FileDragRequest&) const { return DragOperation::copy; }
+};
+
+FRAMEWORK_TEST(taking_a_recorder_snapshot_does_not_copy_the_callable_under_the_lock) {
+    RecorderGuard guard;
+    DeadlockWatchdog watchdog(10s, "snapshotting a recorder whose copy constructor re-enters");
+    MainThreadScope scope;
+    TempFile file;
+    auto armed = std::make_shared<std::atomic<bool>>(false);
+    set_file_drag_recorder(ReentrantCopy(armed));
+    armed->store(true); // from here on, any copy of the callable re-enters
+    FileDragRequest request;
+    request.paths = {file.path};
+    std::atomic<bool> ended{false};
+    CHECK(begin_file_drag(scope, nullptr, request, [&](FileDragEnd) { ended = true; }) ==
+          FileDragError::none);
+    CHECK(pump_until([&] { return ended.load(); }, 2s));
+    armed->store(false);
 }
 
 } // namespace
