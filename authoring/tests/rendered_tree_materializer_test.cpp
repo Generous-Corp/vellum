@@ -155,40 +155,46 @@ bool rounded_border_corner_pixel_regression() {
 }
 
 bool explicit_zero_layout() {
+    // Each probe sits in its own stack: a filled child consumes the remaining
+    // extent, so a second one in the same stack would legitimately get zero.
+    const char* const probes[] = {
+        R"JSON({"type": "view", "id": "probe", "children": []})JSON",
+        R"JSON({"type": "view", "id": "probe", "style": {"width": null, "height": null}, "children": []})JSON",
+        R"JSON({"type": "view", "id": "probe", "style": {"width": -4, "height": -4}, "children": []})JSON",
+    };
     for (const auto* direction : {"horizontal", "vertical"}) {
-        const auto tree = std::string(R"JSON({
-          "protocol": "vellum.authoring-host.v2",
-          "kind": "render-result",
-          "tree": {
-            "type": "stack", "id": "root",
-            "style": {"width": 100, "height": 60, "direction": ")JSON") + direction + R"JSON("},
-            "children": [
-              {"type": "view", "id": "svg-group",
-               "style": {"width": 0, "height": 0, "transform": "matrix(1, 0, 0, 1, 8, 7)"},
-               "children": [{"type": "path", "id": "pad", "d": "M0 0L12 0L12 12Z", "children": []}]},
-              {"type": "view", "id": "implicit-size", "children": []},
-              {"type": "view", "id": "null-size", "style": {"width": null, "height": null}, "children": []},
-              {"type": "view", "id": "negative-size", "style": {"width": -4, "height": -4}, "children": []}
-            ]
-          }
-        })JSON";
-        vellum::authoring::RenderedApplication rendered;
-        std::string error;
-        if (!vellum::authoring::materialize_rendered_tree(tree, rendered, &error)) {
-            std::cerr << error << '\n';
-            return false;
-        }
-        const auto& children = rendered.scene.root.children;
-        const auto& group = children[0].bounds;
-        const auto& implicit = children[1].bounds;
-        const bool horizontal = std::string_view(direction) == "horizontal";
-        const auto fills = [&](const auto& bounds) {
-            return (horizontal ? bounds.width : bounds.height) > 0;
-        };
-        if (group.width != 0 || group.height != 0 || !fills(implicit) ||
-            !fills(children[2].bounds) || !fills(children[3].bounds)) {
-            std::cerr << "Explicit zero or implicit layout was lost in the " << direction << " stack\n";
-            return false;
+        for (const auto* probe : probes) {
+            const auto tree = std::string(R"JSON({
+              "protocol": "vellum.authoring-host.v2",
+              "kind": "render-result",
+              "tree": {
+                "type": "stack", "id": "root",
+                "style": {"width": 100, "height": 60, "direction": ")JSON") + direction +
+                R"JSON("},
+                "children": [
+                  {"type": "view", "id": "svg-group",
+                   "style": {"width": 0, "height": 0, "transform": "matrix(1, 0, 0, 1, 8, 7)"},
+                   "children": [{"type": "path", "id": "pad", "d": "M0 0L12 0L12 12Z", "children": []}]},
+                  )JSON" + probe + R"JSON(
+                ]
+              }
+            })JSON";
+            vellum::authoring::RenderedApplication rendered;
+            std::string error;
+            if (!vellum::authoring::materialize_rendered_tree(tree, rendered, &error)) {
+                std::cerr << error << '\n';
+                return false;
+            }
+            const auto& children = rendered.scene.root.children;
+            const auto& group = children[0].bounds;
+            const auto& filled = children[1].bounds;
+            const bool horizontal = std::string_view(direction) == "horizontal";
+            if (group.width != 0 || group.height != 0 ||
+                (horizontal ? filled.width : filled.height) <= 0) {
+                std::cerr << "Explicit zero or implicit layout was lost in the " << direction
+                          << " stack for " << probe << '\n';
+                return false;
+            }
         }
     }
     return true;
