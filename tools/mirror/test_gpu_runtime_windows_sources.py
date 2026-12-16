@@ -18,17 +18,59 @@ def repo_relative(path: PurePath, root: PurePath) -> str:
     return path.relative_to(root).as_posix()
 
 
+_DIRECTIVE = re.compile(r"^\s*#\s*(ifdef|ifndef|if|elif|else|endif)\b(.*)$")
+# Conditions whose true arm provably excludes Windows. Anything else counts as Windows-active.
+_EXCLUDES_WINDOWS = (
+    re.compile(r"!\s*defined\s*\(\s*_WIN32\s*\)|!\s*defined\s+_WIN32"),
+    re.compile(r"defined\s*\(\s*(?:__APPLE__|__linux__)\s*\)|defined\s+(?:__APPLE__|__linux__)"),
+)
+_IS_WINDOWS = re.compile(r"defined\s*\(\s*_WIN32\s*\)|defined\s+_WIN32")
+
+
+def _clean(rest: str) -> str:
+    rest = re.sub(r"/\*.*?\*/", "", rest)
+    return rest.split("//", 1)[0].strip()
+
+
+def _excludes_windows(kind: str, rest: str) -> bool:
+    """True only when the true arm of this condition provably never compiles on Windows."""
+    rest = _clean(rest)
+    if kind == "ifndef":
+        return rest == "_WIN32"
+    if kind == "ifdef":
+        return rest in ("__APPLE__", "__linux__")
+    return any(pattern.fullmatch(rest) for pattern in _EXCLUDES_WINDOWS)
+
+
+def _is_windows(kind: str, rest: str) -> bool:
+    """True when the true arm is exactly the Windows branch, so its #else excludes Windows."""
+    rest = _clean(rest)
+    return rest == "_WIN32" if kind == "ifdef" else kind == "if" and _IS_WINDOWS.fullmatch(rest) is not None
+
+
 def posix_only_includes(text: str) -> list[str]:
-    """Includes of POSIX-only headers that sit outside any #if block."""
-    found, depth = [], 0
+    """Includes of POSIX-only headers in any branch MSVC can compile.
+
+    Each open conditional keeps whether its current arm excludes Windows. An include is exempt
+    only when some enclosing arm provably excludes Windows; every unknown condition is treated
+    as Windows-active, so the check fails closed.
+    """
+    found: list[str] = []
+    stack: list[list[bool]] = []  # per frame: [current arm excludes Windows, #else excludes Windows]
     for line in text.splitlines():
-        stripped = line.strip()
-        if re.match(r"#\s*if", stripped):
-            depth += 1
-        elif re.match(r"#\s*endif", stripped):
-            depth -= 1
-        elif depth == 0 and POSIX_ONLY_HEADERS.match(line):
-            found.append(stripped)
+        directive = _DIRECTIVE.match(line)
+        if directive:
+            kind, rest = directive.groups()
+            if kind in ("if", "ifdef", "ifndef"):
+                stack.append([_excludes_windows(kind, rest), _is_windows(kind, rest)])
+            elif kind == "elif" and stack:
+                stack[-1][0] = _excludes_windows("if", rest)
+            elif kind == "else" and stack:
+                stack[-1][0] = stack[-1][1]
+            elif kind == "endif" and stack:
+                stack.pop()
+        elif POSIX_ONLY_HEADERS.match(line) and not any(frame[0] for frame in stack):
+            found.append(line.strip())
     return found
 
 
@@ -51,7 +93,40 @@ class GpuRuntimeWindowsSourcesTest(unittest.TestCase):
     def test_the_posix_check_flags_an_unguarded_include(self) -> None:
         # Control: the check reports what it is meant to report.
         self.assertEqual(posix_only_includes("#include <unistd.h>\n"), ["#include <unistd.h>"])
-        self.assertEqual(posix_only_includes("#ifndef _WIN32\n#include <unistd.h>\n#endif\n"), [])
+
+    def test_the_posix_check_exempts_only_branches_that_exclude_windows(self) -> None:
+        inc = "#include <unistd.h>\n"
+        for name, src in {
+            "ifndef": f"#ifndef _WIN32\n{inc}#endif\n",
+            "if !defined": f"#if !defined(_WIN32)\n{inc}#endif\n",
+            "ifdef apple": f"#ifdef __APPLE__\n{inc}#endif\n",
+            "ifdef linux": f"#ifdef __linux__\n{inc}#endif\n",
+            "else of ifdef win": f"#ifdef _WIN32\n#else\n{inc}#endif\n",
+            "else of if defined win": f"#if defined(_WIN32)\n#else\n{inc}#endif\n",
+            "nested under apple": f"#ifdef __APPLE__\n#if FOO\n{inc}#endif\n#endif\n",
+            "elif apple": f"#ifdef _WIN32\n#elif defined(__APPLE__)\n{inc}#endif\n",
+            "trailing comment": f"#ifndef _WIN32 // posix\n{inc}#endif\n",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(posix_only_includes(src), [])
+
+    def test_the_posix_check_flags_includes_that_windows_compiles(self) -> None:
+        inc = "#include <unistd.h>\n"
+        for name, src in {
+            "ifdef win": f"#ifdef _WIN32\n{inc}#endif\n",
+            "else of ifndef win": f"#ifndef _WIN32\n#else\n{inc}#endif\n",
+            "if defined win": f"#if defined(_WIN32)\n{inc}#endif\n",
+            "else of ifdef apple": f"#ifdef __APPLE__\n#else\n{inc}#endif\n",
+            "unknown condition": f"#if FOO\n{inc}#endif\n",
+            "mixed condition": f"#if defined(__APPLE__) || defined(_WIN32)\n{inc}#endif\n",
+            "nested win in posix": f"#ifndef _WIN32\n#endif\n#ifdef _WIN32\n#ifdef __APPLE__\n#endif\n{inc}#endif\n",
+            "after endif of apple": f"#ifdef __APPLE__\n#endif\n{inc}",
+            "elif unknown": f"#ifndef _WIN32\n#elif FOO\n{inc}#endif\n",
+            "else after elif apple": f"#ifdef __APPLE__\n#elif defined(__linux__)\n#else\n{inc}#endif\n",
+            "else of ifndef under apple": f"#ifdef __APPLE__\n#endif\n#ifndef _WIN32\n#else\n{inc}#endif\n",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(posix_only_includes(src), ["#include <unistd.h>"])
 
     def test_a_source_calling_a_posix_only_function_includes_its_header(self) -> None:
         # _exit comes from <unistd.h>: dropping the include breaks the build where it is a call.
