@@ -212,7 +212,7 @@ function pathPaint(context, node, refs) {
         if (paint[field] !== undefined && geometry[field] !== undefined) {
             throw new TypeError(`design path ${node.id} supplies ${field} in both path and paint`);
         }
-        const value = paint[field] ?? geometry[field];
+        const value = paint[field] !== undefined ? paint[field] : geometry[field];
         if (value === undefined) continue;
         if (value === 'none') {
             output[field] = value;
@@ -226,7 +226,7 @@ function pathPaint(context, node, refs) {
         if (paint[field] !== undefined && geometry[field] !== undefined) {
             throw new TypeError(`design path ${node.id} supplies ${field} in both path and paint`);
         }
-        const value = paint[field] ?? geometry[field];
+        const value = paint[field] !== undefined ? paint[field] : geometry[field];
         if (value === undefined) continue;
         output[field] = Array.isArray(value) ? [...value] : value;
     }
@@ -515,6 +515,9 @@ function materializeNode(node, context, depth, root = false) {
     context.ids.add(node.id);
     if (!Array.isArray(node.children)) throw new Error(`design node ${node.id} requires children`);
     const { style, refs } = retainedStyle(context, node, context.viewport, root);
+    if (node.kind === 'text-run' && style.dropShadow !== undefined) {
+        throw new TypeError(`design text-run ${node.id} does not support dropShadow`);
+    }
     if (node.kind === 'vector') delete refs.backgroundColor;
     const vectorField = vectorAssetField(node);
     if (vectorField !== null && context.version < VECTOR_ASSET_VERSION) {

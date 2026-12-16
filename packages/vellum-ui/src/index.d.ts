@@ -317,8 +317,9 @@ export declare const jsxs: typeof jsx;
 export declare const View: Component;
 export declare const Stack: Component;
 export declare const Text: Component;
+export type TextRunStyle = Style & { dropShadow?: never };
 export interface TextRunProps {
-    style?: Style | undefined;
+    style?: TextRunStyle | undefined;
     tokenRefs?: Pick<TokenRefs, 'color'> | undefined;
     text?: string | undefined;
     children?: string | number | readonly (string | number)[] | undefined;

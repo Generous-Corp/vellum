@@ -333,6 +333,18 @@ test('serializes bounded gradient, shadow, and attributed-run styles', () => {
     assert.throws(() => mount(() => jsx(View, {
         style: { backgroundLinearGradient: true },
     })).renderJSON(), /must be a plain object/);
+    assert.deepEqual(renderPaintStyle({ dropShadow: {
+        color: '#11223380', offsetX: 2, offsetY: -3, sigma: 4,
+    } }).dropShadow, { color: '#11223380', offsetX: 2, offsetY: -3, sigma: 4 });
+    assert.throws(() => mount(() => jsx(Text, {
+        children: jsx(TextRun, { style: { dropShadow: { color: '#000000' } }, children: 'x' }),
+    })).renderJSON(), /TextRun style\.dropShadow is not supported/);
+    assert.throws(() => mount(() => jsx(View, {
+        style: { dropShadow: { color: 'red' } },
+    })).renderJSON(), /dropShadow\.color must be a hex color/);
+    assert.throws(() => mount(() => jsx(View, {
+        style: { dropShadow: { color: '#000000', sigma: 129 } },
+    })).renderJSON(), /dropShadow\.sigma exceeds the retained effect limit/);
     assert.throws(() => mount(() => jsx(View, {
         style: { backgroundLinearGradient: {
             angle: 0,

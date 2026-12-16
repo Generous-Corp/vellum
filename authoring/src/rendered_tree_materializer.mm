@@ -2293,6 +2293,11 @@ bool validate_attributed_run(
         return reject_text_run(context, identity, "style",
             "text-run " + identity + " style must be an object", error);
     }
+    NSDictionary* style = dictionary_or_empty(run[@"style"]);
+    if (style[@"dropShadow"] != nil) {
+        return reject_text_run(context, identity, "style.dropShadow",
+            "text-run " + identity + " does not support dropShadow", error);
+    }
     return true;
 }
 

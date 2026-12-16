@@ -2326,9 +2326,15 @@ int main() {
         return 1;
     }
     auto invalid_drop_shadow = std::string(kDropShadow);
+    invalid_drop_shadow.replace(invalid_drop_shadow.find("\"width\":80"), 10, "\"width\":81");
     invalid_drop_shadow.replace(invalid_drop_shadow.find("\"sigma\":3"), 9, "\"sigma\":129");
     if (vellum::authoring::materialize_rendered_tree(invalid_drop_shadow, drop_shadow_tree, &error) ||
-        error != "dropShadow exceeds the retained effect limits" || drop_shadow_tree.scene.width != 80.0F) {
+        error != "dropShadow exceeds the retained effect limits" || drop_shadow_tree.scene.width != 80.0F ||
+        vellum::graphics::find_node(drop_shadow_tree.scene, "drop-shadow") == nullptr ||
+        vellum::graphics::find_node(drop_shadow_tree.scene, "drop-shadow")->effects.size() != 1U ||
+        vellum::graphics::find_node(drop_shadow_tree.scene, "drop-shadow")->effects[0].sigma != 3.0F ||
+        vellum::graphics::find_node(drop_shadow_tree.scene, "drop-shadow")->effects[0].offset_x != 1.0F ||
+        vellum::graphics::find_node(drop_shadow_tree.scene, "drop-shadow")->effects[0].offset_y != 2.0F) {
         std::cerr << "out-of-range drop shadow did not fail atomically\n";
         return 1;
     }

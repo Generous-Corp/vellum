@@ -1040,6 +1040,9 @@ function materialize(value, runtime, path) {
         children,
     };
     const style = validateStyle(value.props.style, path);
+    if (value.type === 'text-run' && style?.dropShadow !== undefined) {
+        throw new TypeError(`${path}.TextRun style.dropShadow is not supported`);
+    }
     if (style !== undefined) node.style = style;
     const tokenRefs = internTokenRefs(
         value.props.tokenRefs, value.type, style, pathProperties, state, path);
