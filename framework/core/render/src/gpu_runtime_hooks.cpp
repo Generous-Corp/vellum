@@ -6,8 +6,8 @@
 //   * its log lines go to vellum::runtime's log;
 //   * its trace events become Pulp's Perfetto events (a tracing build only, so
 //     GpuDiagnosticsStats::traced keeps meaning "reached Perfetto");
-//   * it reads Pulp's environment variables (PULP_GPU_LOG_BRIDGE,
-//     PULP_GPU_SOFTWARE_ADAPTER) at the moment of use, as before;
+//   * it reads the LOG_BRIDGE and SOFTWARE_ADAPTER environment variables
+//     under the VELLUM_GPU_ prefix set below, at the moment of use;
 //   * the Skia log bridge is registered, since this library links Skia.
 //
 // The hooks install from a static initializer. Nothing references this file's
@@ -81,7 +81,7 @@ struct InstallHooks {
                                          .context = nullptr});
         }
         gpu_runtime::RuntimeOptions options;
-        options.environment_prefix = "PULP_GPU_";
+        options.environment_prefix = "VELLUM_GPU_";
         gpu_runtime::set_runtime_options(options);
         (void)gpu_runtime::register_skia_log_bridge(gpu_runtime::skia_log_bridge_installer());
     }

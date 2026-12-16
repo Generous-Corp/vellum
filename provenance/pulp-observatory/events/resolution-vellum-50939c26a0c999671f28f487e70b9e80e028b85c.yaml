@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-50939c26a0c999671f28f487e70b9e80e028b85c",
+  "kind": "resolution",
+  "created_at": "2026-12-15T19:01:32Z",
+  "resolves": "vellum-50939c26a0c999671f28f487e70b9e80e028b85c",
+  "disposition": "framework-only",
+  "rationale": "Vellum's apps/app-host native HTML-import pixel proof (test_html_import_pixels.py, an app-host test with no Pulp counterpart to port): pixel scoring, controls and thresholds for Vellum's own native renderer. Pulp has an independent implementation of the same checks in tools/import-validation/importer_differential/visual.py (PROMOTION_THRESHOLDS, shifted-render control) and geometry_gate.py (GEOMETRY_MAX_ABS_DELTA_PX); nothing in this change is a shared contract or needs a Pulp counterpart. Owner confirmed 2026-12-15.",
+  "owner": "@danielraffel",
+  "linked_commits": [
+    "50939c26a0c999671f28f487e70b9e80e028b85c"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

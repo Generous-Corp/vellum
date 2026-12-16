@@ -178,6 +178,20 @@ vellum_add_framework_test(render-surface-logic
 target_include_directories(vellum-framework-render-surface-logic-test PRIVATE
     "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 
+# The render unit's runtime hooks name the GPU device layer's environment
+# variables with Vellum's prefix.
+# It calls gpu_runtime::runtime_options(), which only the gpu-runtime device
+# layer (macOS) defines. APPLE is also true on iOS, so the guard names Darwin.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    vellum_add_framework_test(gpu-environment-variables
+        SOURCES gpu_environment_variables_test.cpp
+        UNITS Vellum::MirrorRender_2d)
+    target_include_directories(vellum-framework-gpu-environment-variables-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES gpu_environment_variables_test.cpp)
+endif()
+
 # SkpFrameCapture records a frame and serializes a .skp without a GPU.
 vellum_add_framework_test(skp-capture
     SOURCES skp_capture_test.cpp
@@ -477,7 +491,12 @@ endif()
 # adapter). The provider exports the gpu_runtime surface ABI, so these tests
 # use Vellum::Gpu and keep the provider's Dawn copy process-wide. They need the
 # GPU backend; each exits 77 and is skipped when no adapter is available.
-if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
+# Pulp forwards the device layer to gpu-runtime on macOS only (tools/cmake/
+# PulpGpuRuntime.cmake sets the gpu-runtime switch there), which is what makes
+# vellum::render::GpuSurface the same type as gpu_runtime::GpuSurface. Linux
+# and Windows compile Pulp's own device layer, so these tests, which hand a
+# gpu_runtime surface to the framework, build only where the two are one type.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     vellum_add_framework_test(webgpu-error-scopes
         SOURCES webgpu_error_scopes_test.cpp
         UNITS Vellum::MirrorView_script Vellum::MirrorRender_2d Vellum::DawnHeaders
@@ -860,7 +879,7 @@ vellum_add_framework_test(gpu-capabilities
 # real Dawn adapter. The test uses Vellum::Gpu so the headless surface and the
 # mirrored renderer share the provider's Dawn image, and exits 77 (skipped)
 # without a rendering adapter.
-if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     vellum_add_framework_test(webgpu-multi-draw
         SOURCES webgpu_multi_draw_test.cpp
         UNITS Vellum::MirrorView_script Vellum::MirrorRender_2d Vellum::DawnHeaders
@@ -896,6 +915,11 @@ target_include_directories(vellum-wgsl-validate PRIVATE
 target_compile_definitions(vellum-wgsl-validate PRIVATE
     "$<TARGET_PROPERTY:vellum-mirror-render-2d,INTERFACE_COMPILE_DEFINITIONS>")
 target_link_libraries(vellum-wgsl-validate PRIVATE VellumGpuRuntime::Device VellumGpuRuntime::Dawn)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET Vellum::MirrorGpu_device_api)
+    # Linux and Windows compile Pulp's own device layer, which defines
+    # vellum::render::GpuSurface::create_dawn() that the tool calls.
+    target_link_libraries(vellum-wgsl-validate PRIVATE Vellum::MirrorGpu_device_api)
+endif()
 if(TARGET vellum-tracing)
     target_link_libraries(vellum-wgsl-validate PRIVATE vellum-tracing)
 endif()
@@ -1006,6 +1030,16 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES ${_vellum_linux_host_sources})
 endif()
 
+# Linux host logic with no platform dependency: the AT-SPI role/state tables and
+# the X11 resize-echo filter are constants and serial arithmetic, so they run
+# everywhere and a regression shows on the first platform that builds.
+vellum_add_framework_test(atspi-mapping
+    SOURCES atspi_mapping_test.cpp
+    UNITS Vellum::MirrorView_core)
+vellum_add_framework_test(x11-resize-echo
+    SOURCES x11_resize_echo_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 # The cross-platform accessibility tree snapshot and the platform provider seam.
 vellum_add_framework_test(accessibility-tree
     SOURCES accessibility_tree_test.cpp
@@ -1112,6 +1146,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         SOURCES child_process_input_session_test.cpp
         UNITS Vellum::MirrorFoundation)
     set_tests_properties(vellum.framework.child-process-input-session PROPERTIES TIMEOUT 120)
+
+    # Compiles its own copy of the durable file replacement so it can read the
+    # drive-cache flush counter the implementation keeps for tests.
+    vellum_add_framework_test(durable-file-replacement
+        SOURCES durable_file_replacement_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    target_sources(vellum-framework-durable-file-replacement-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/src/durable_file_replacement.cpp")
+    target_include_directories(vellum-framework-durable-file-replacement-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/src")
 
     # A live WKWebView driven by the main run loop, never placed in a window.
     vellum_add_framework_test(web-view
@@ -1221,6 +1265,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         main_thread_timer_test.mm native_dialog_delivery_test.cpp
+        durable_file_replacement_test.cpp
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
