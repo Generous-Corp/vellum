@@ -148,10 +148,12 @@ jobs:
         shell: bash
         run: |
           root=build-windows/_deps/vellum-skia
-          echo "== ports headers"; ls "$root"/include/ports 2>/dev/null | grep -i "win\|direct" || true
-          echo "== DirectWrite symbol"; grep -rn "SkFontMgr_New_DirectWrite" "$root"/include | head -5 || true
-          echo "== SkFontMgr_directwrite.h anywhere"; find "$root" -iname "SkFontMgr_directwrite.h" | head -3
-          echo "== SkTypeface_win.h"; grep -n "SkFontMgr\|SK_API" "$root"/include/ports/SkTypeface_win.h | head -10 || true
+          echo "== layout"; ls "$root" | head
+          echo "== SkTypeface_win.h"; find "$root" -name "SkTypeface_win.h" | head -3
+          echo "== SkFontMgr_directwrite.h"; find "$root" -iname "SkFontMgr_directwrite.h" | head -3
+          echo "== SkFontMgr_New_DirectWrite"
+          for f in $(find "$root" -name "SkTypeface_win.h" -o -iname "SkFontMgr_directwrite.h" | head -3); do grep -n "SkFontMgr_New_DirectWrite" "$f"; done
+          grep -rln "SkFontMgr_New_DirectWrite" "$root" --include=*.h | head -3
 
       - name: Build
         shell: bash
