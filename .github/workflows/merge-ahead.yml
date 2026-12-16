@@ -1,0 +1,134 @@
+name: Vellum merge-ahead
+
+# Merges each open pull request head with the main commit this run is for and
+# runs two cheap checks there, so a rule that has just landed on main fails
+# here instead of in a merge group.
+#
+# Threat model:
+# - The plan job runs only trusted main code (scripts/merge_ahead_plan.py) and
+#   reads the pull request list. It picks same-repository heads only, so a
+#   fork's code never reaches this runner class.
+# - Each check job runs one pull request's code, on its own runner, with no
+#   token permissions and no credentials. It fetches the planned head by
+#   commit id and refuses any other commit. A pull request can decide only its
+#   own job's conclusion.
+# - Nothing is posted back to the pull request. A reader applies
+#   scripts/merge_ahead_result.py: a push or workflow_dispatch run of this
+#   file in this repository whose head_sha is main's current tip, and the one
+#   job named "merge-ahead <pr> <head>" for the pull request's current head.
+#   The head_branch name proves nothing, since a tag named main reports it.
+# - The checks load their code from the merged tree, so a pull request that
+#   edits a checker grades itself, as it would in the merge queue. A green
+#   result is not proof that main's own rule passed.
+# - Pull request code runs in a push-to-main context, so it may be able to
+#   write main-scoped cache entries. The only cache consumers are setup-node
+#   npm caches read by `npm ci`, which checks every package against the
+#   lockfile's integrity hash. scripts/test_ci_runner_policy.py pins that list.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Optional open PR number to check"
+        required: false
+        type: string
+
+permissions: {}
+
+# A push sweep is never cancelled, so the newest pull requests in it still
+# run; a newer push waits for it. A dispatch gets its own group, so it can
+# neither cancel a sweep nor be cancelled by one.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && format('vellum-merge-ahead-dispatch-{0}', github.run_id) || 'vellum-merge-ahead-push' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: merge-ahead plan
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - name: Check out trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Plan the pull requests to check
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_PR: ${{ inputs.pr || '' }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" \
+            --jq '.[]' > "$RUNNER_TEMP/merge-ahead-open-prs.jsonl"
+          python3 -I scripts/merge_ahead_plan.py --repo "$GITHUB_REPOSITORY" \
+            --requested "$REQUESTED_PR" "$RUNNER_TEMP/merge-ahead-open-prs.jsonl" >> "$GITHUB_OUTPUT"
+
+  check:
+    name: merge-ahead ${{ matrix.pr }} ${{ matrix.head }}
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
+    timeout-minutes: 20
+    permissions: {}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      PR_NUMBER: ${{ matrix.pr }}
+      PR_HEAD: ${{ matrix.head }}
+      BASE_SHA: ${{ github.sha }}
+    steps:
+      - name: Fetch the planned head and base by commit id
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "bad pull request number" >&2; exit 1; }
+          [[ "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]] || { echo "bad head commit id" >&2; exit 1; }
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "bad base commit id" >&2; exit 1; }
+          git init -q merge-ahead
+          cd merge-ahead
+          git fetch --no-tags "https://github.com/$GITHUB_REPOSITORY.git" \
+            "+$BASE_SHA:refs/merge-ahead/base" "+$PR_HEAD:refs/merge-ahead/head"
+          [[ "$(git rev-parse --verify 'refs/merge-ahead/head^{commit}')" == "$PR_HEAD" ]] \
+            || { echo "fetched head is not the planned head" >&2; exit 1; }
+          [[ "$(git rev-parse --verify 'refs/merge-ahead/base^{commit}')" == "$BASE_SHA" ]] \
+            || { echo "fetched base is not the run's main commit" >&2; exit 1; }
+
+      - name: Merge main into the pull request head
+        working-directory: merge-ahead
+        run: |
+          set -euo pipefail
+          git checkout -q --detach refs/merge-ahead/head
+          git -c user.name=merge-ahead -c user.email=merge-ahead@users.noreply.github.com \
+            merge --no-edit --no-ff refs/merge-ahead/base
+
+      - name: ctest classes
+        working-directory: merge-ahead
+        run: timeout 600 python3 scripts/test_ctest_classes.py
+
+      - name: Observatory report edit
+        working-directory: merge-ahead
+        run: |
+          set -euo pipefail
+          timeout 600 python3 -I - "$BASE_SHA" <<'PY'
+          import importlib.util
+          from pathlib import Path
+          import sys
+          spec = importlib.util.spec_from_file_location("vellum_observatory", Path("tools/provenance/observatory.py"))
+          if spec is None or spec.loader is None:
+              raise SystemExit("could not load observatory.py")
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          module.refuse_report_edit(Path.cwd(), sys.argv[1])
+          PY
