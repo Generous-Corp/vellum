@@ -57,6 +57,7 @@
 #include "include/gpu/graphite/BackendTexture.h"
 #include "include/gpu/graphite/Context.h"
 #include "include/gpu/graphite/ContextOptions.h"
+#include "include/gpu/ShaderErrorHandler.h"
 #include "include/gpu/graphite/Image.h"
 #include "include/gpu/graphite/Recorder.h"
 #include "include/gpu/graphite/Recording.h"
@@ -2519,7 +2520,14 @@ public:
         backend_context.fInstance = core_->instance();
         backend_context.fDevice = device_;
         backend_context.fQueue = queue_;
+        struct ProbeShaderErrors final : skgpu::ShaderErrorHandler {
+            void compileError(const char* shader, const char* errors, bool) override {
+                std::fprintf(stderr, "SHADERERR errors=%s\nSHADER=%.600s\n", errors, shader);
+            }
+        };
+        static ProbeShaderErrors probe_shader_errors;
         skgpu::graphite::ContextOptions context_options;
+        context_options.fShaderErrorHandler = &probe_shader_errors;
         context_options.fInternalMultisampleCount =
             skgpu::graphite::ToSampleCount(internal_samples.load());
 #if SK_MILESTONE >= 160
@@ -4113,6 +4121,10 @@ private:
 
         {
             target.getCanvas()->clear(SK_ColorRED);
+            {
+                SkPaint blue; blue.setColor(SK_ColorBLUE);
+                target.getCanvas()->drawRect(SkRect::MakeXYWH(0, 0, 64, 32), blue);
+            }
             auto probe_recording = recorder_->snap();
             std::fprintf(stderr, "PROBECLEAR recording=%d\n", probe_recording ? 1 : 0);
             if (probe_recording) {
