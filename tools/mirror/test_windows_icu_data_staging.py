@@ -67,5 +67,38 @@ class IcuDataStagingTest(unittest.TestCase):
         self.assertIn("vellum-skia-dawn-provider", SKIA[start:start + 400])
 
 
+LAYOUT = ROOT / "cmake" / "VellumWindowsRuntimeLayout.cmake"
+
+
+@unittest.skipUnless(shutil.which("cmake"), "needs cmake")
+class RuntimeLayoutTest(unittest.TestCase):
+    def output_directory(self, preset: str, windows: bool) -> str:
+        work = Path(tempfile.mkdtemp(prefix="layout-"))
+        try:
+            script = (f"set(WIN32 {'1' if windows else '0'})\nset(CMAKE_BINARY_DIR /bin-root)\n{preset}\n"
+                      f'include("{LAYOUT.as_posix()}")\n'
+                      'if(DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)\n  message("DIR=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")\n'
+                      'else()\n  message("DIR=UNSET")\nendif()\n')
+            (work / "check.cmake").write_text(script, encoding="utf-8")
+            done = subprocess.run(["cmake", "-P", str(work / "check.cmake")], capture_output=True, text=True, check=True)
+            return (done.stderr + done.stdout).split("DIR=")[1].split()[0]
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def test_windows_builds_everything_into_one_directory(self) -> None:
+        self.assertEqual(self.output_directory("", True), "/bin-root/bin")
+
+    def test_a_caller_choice_is_kept(self) -> None:
+        self.assertEqual(self.output_directory("set(CMAKE_RUNTIME_OUTPUT_DIRECTORY /mine)", True), "/mine")
+
+    def test_other_systems_are_left_alone(self) -> None:
+        self.assertEqual(self.output_directory("", False), "UNSET")
+
+    def test_the_root_project_includes_the_layout(self) -> None:
+        root = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("include(cmake/VellumWindowsRuntimeLayout.cmake)", root)
+        self.assertLess(root.index("VellumWindowsRuntimeLayout.cmake"), root.index("\nadd_subdirectory("))
+
+
 if __name__ == "__main__":
     unittest.main()

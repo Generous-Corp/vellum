@@ -19,6 +19,9 @@ if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
         CACHE STRING "MSVC runtime library variant (static, as the locked prebuilts)")
 endif()
 
+# Executables and DLLs share one directory on Windows (no rpath there).
+include(cmake/VellumWindowsRuntimeLayout.cmake)
+
 include(CTest)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
