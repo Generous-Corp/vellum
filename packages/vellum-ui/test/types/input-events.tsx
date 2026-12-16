@@ -5,11 +5,11 @@ import { View } from '@vellum/ui';
 const inputEvents = (
     <View
         id="input-events"
-        onKeyDown={() => {}}
-        onKeyUp={() => {}}
-        onDrag={() => {}}
-        onRelease={() => {}}
-        onCancel={() => {}}
+        onKeyDown={(event) => { const key: string = event.key; void key; }}
+        onKeyUp={(event) => { const key: string = event.key; void key; }}
+        onDrag={(event) => { const delta: number = event.deltaX + event.deltaY; void delta; }}
+        onRelease={(event) => { const x: number = event.x; void x; }}
+        onCancel={(event) => { const cancelled: boolean = event.over; void cancelled; }}
     />
 );
 
