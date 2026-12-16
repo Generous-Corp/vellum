@@ -730,6 +730,23 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(argv[argv.index("--source-type") + 1], "stitch")
                 self.assertIn(str(source), argv)
 
+    def test_html_extension_selects_the_browser_import(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = root / "app"
+            self.assertEqual(invoke("create", "HTML", "-d", str(project)).returncode, 0)
+            source = root / "Instrument.dc.html"
+            source.write_text("<html><body>Sample</body></html>", encoding="utf-8")
+            env = {
+                "VELLUM_BACKEND": str(self.recording_backend(root)),
+                "VELLUM_REQUIRE_CHROME_PROVENANCE": "1",
+            }
+            completed = invoke("import", str(source), "--json", cwd=project, env=env)
+            self.assertNotEqual(completed.returncode, 0)
+            payload = json.loads(completed.stdout)
+            self.assertEqual(payload["status"], "invalid_html_source")
+            self.assertIn("browser", payload["message"].lower())
+
     def test_stitch_reimport_stays_on_the_locked_native_adapter(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
