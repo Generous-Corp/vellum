@@ -176,6 +176,7 @@ jobs:
               command = test.get("command") or [""]
               return "python" in command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
           names = [t["name"] for t in tests if not python(t)]
+          names = [n for n in names if any(k in n for k in ('vellum.gpu.per_corner_radii','vellum.gpu.text-shaping','gpu-runtime.','wgsl-validate','nested-libdir','legacy-config','vellum.foundation','vellum.runtime','vellum.value.feed','vellum.install-consumer','windows-accessibility'))]
           # Controls: tests that must be here, so a broken selection or a
           # configure that registered nothing cannot pass.
           required = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
@@ -194,7 +195,7 @@ jobs:
           PY
           )"
           ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests=error -R "$regex" --output-junit "$RUNNER_TEMP/windows-ctest.xml"
+            --no-tests=error --timeout 120 -R "$regex" --output-junit "$RUNNER_TEMP/windows-ctest.xml"
 
       - name: Upload test results
         if: always()

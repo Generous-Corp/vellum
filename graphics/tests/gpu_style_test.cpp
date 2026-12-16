@@ -31,6 +31,7 @@ bool capture(const Scene& scene, std::vector<std::uint8_t>& rgba,
     auto surface = SkiaDawnSurface::create(
         {.width = static_cast<std::uint32_t>(scene.width),
          .height = static_cast<std::uint32_t>(scene.height)}, &error);
+    if (surface) std::cerr << "EVIDENCE backend=" << surface->evidence().backend << " adapter=" << surface->evidence().adapter << " fallback=" << surface->evidence().fallback << '\n';
     if (!surface || !surface->render(scene, &error) ||
         !surface->capture_rgba(rgba, width, height, &error)) {
         std::cerr << error << '\n';
