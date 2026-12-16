@@ -442,6 +442,11 @@ if(TARGET pulp-design-import AND (APPLE OR UNIX))
             -P "${PROJECT_SOURCE_DIR}/cmake/CheckContainmentSeamAbsent.cmake")
     set_tests_properties(vellum.framework.design-asset-containment-seam-absent
         PROPERTIES LABELS framework)
+else()
+    # Where the seam test does not build (Windows), its source still counts as
+    # registered for the check at the end of this file.
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        design_asset_containment_seam_test.cpp)
 endif()
 
 vellum_add_framework_test(native-materializer-part3
@@ -1268,7 +1273,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         main_thread_timer_test.mm native_dialog_delivery_test.cpp
-        durable_file_replacement_test.cpp
+        durable_file_replacement_test.cpp child_process_input_session_test.cpp
+        macos_view_accessibility_install_test.mm
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
