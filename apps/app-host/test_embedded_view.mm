@@ -20,7 +20,8 @@ int main() {
             let input = false;
             const protocol = "vellum.authoring-host.v1";
             const render = () => JSON.stringify({protocol, tree: {
-              type: "view", id: "instrument", style: {width: 100, height: 60},
+              type: "view", id: "instrument", style: {width: 100, height: 60,
+                backgroundColor: pressure > 1 ? "#9140dd" : "#24242a"},
               events: {press: "begin", drag: "adjust", release: "end",
                 ...(keyboard === "up" ? {} : {keyDown: "down"}),
                 ...(keyboard === "down" ? {} : {keyUp: "up"})
@@ -158,6 +159,22 @@ int main() {
             return 1;
         }
         [view mouseUp:mouse(NSEventTypeLeftMouseUp, 25)];
+        using vellum::app_host::PointerPhase;
+        const auto pointer = [&](PointerPhase phase, float y) {
+            return vellum::app_host::dispatch_application_pointer(view, phase, 20, y, error);
+        };
+        std::vector<std::uint8_t> png;
+        std::vector<std::uint8_t> changedPng;
+        if (!vellum::app_host::capture_application_view(view, png, error) ||
+            png.size() < 8 || png[0] != 0x89U || png[1] != 'P' || png[2] != 'N' || png[3] != 'G' ||
+            !pointer(PointerPhase::down, 20) || !pointer(PointerPhase::move, 45) ||
+            !pointer(PointerPhase::up, 45) ||
+            observed.back() != R"({"pressure":1.05,"held":false})" ||
+            !vellum::app_host::capture_application_view(view, changedPng, error) || changedPng == png ||
+            !pointer(PointerPhase::down, 20) || !pointer(PointerPhase::cancel, 20)) {
+            std::cerr << "Embedded capture or pointer automation failed: " << error << '\n';
+            return 1;
+        }
         [view removeFromSuperview];
         if (keySnapshots != std::vector<std::string>{
                 R"({"pressure":0.75,"held":false})",

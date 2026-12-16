@@ -67,6 +67,14 @@ if(VELLUM_BUILD_TESTS)
     find_program(VELLUM_NODE_EXECUTABLE NAMES node)
     if(VELLUM_NODE_EXECUTABLE AND
        EXISTS "${PROJECT_SOURCE_DIR}/packages/vellum-ui/node_modules/esbuild")
+        add_test(NAME vellum.app-host-text-ime-accessibility
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/test_text_semantics.py"
+                "$<TARGET_FILE:vellum-app-host>"
+                "${PROJECT_SOURCE_DIR}"
+                "${VELLUM_NODE_EXECUTABLE}")
+        set_tests_properties(vellum.app-host-text-ime-accessibility PROPERTIES
+            ENVIRONMENT "MTL_DEBUG_LAYER=0")
         add_test(NAME vellum.app-host-canvas-asset
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/test_html_import_geometry.py"
@@ -136,16 +144,6 @@ if(VELLUM_BUILD_TESTS AND VELLUM_AUTHORING_TEST_BUNDLE)
             "${VELLUM_AUTHORING_TEST_BUNDLE}")
     set_tests_properties(vellum.app-host-state-persistence PROPERTIES
         ENVIRONMENT "MTL_DEBUG_LAYER=0")
-    if(VELLUM_NODE_EXECUTABLE)
-        add_test(NAME vellum.app-host-text-ime-accessibility
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/test_text_semantics.py"
-                "$<TARGET_FILE:vellum-app-host>"
-                "${PROJECT_SOURCE_DIR}"
-                "${VELLUM_NODE_EXECUTABLE}")
-        set_tests_properties(vellum.app-host-text-ime-accessibility PROPERTIES
-            ENVIRONMENT "MTL_DEBUG_LAYER=0")
-    endif()
 endif()
 
 if(VELLUM_BUILD_TESTS AND VELLUM_PHASE3_TEST_BUNDLE)
