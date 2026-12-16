@@ -2238,6 +2238,33 @@ def cmake_quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
 
 
+# Whether the filesystem that supplied the plan's paths separates them with a
+# backslash. A test sets it to model the other host.
+HOST_IS_WINDOWS = os.name == "nt"
+
+
+def cmake_path(value: str) -> str:
+    """A filesystem path as a quoted CMake string, with forward slashes.
+
+    CMake reads a backslash in an unquoted list element as an escape, and a
+    Windows host's paths (drive, UNC or relative) reach add_library() that way,
+    so every path the plan writes goes through here and not cmake_quote.
+
+    The separator is converted by the filesystem that supplied the path. On a
+    POSIX host a backslash is a filename character, and CMake cannot write it
+    in a path, so the plan is refused instead of naming a different directory.
+    """
+    if "\\" in value:
+        if not HOST_IS_WINDOWS:
+            raise PlanError(f"a path with a backslash cannot be written to the CMake plan: {value!r}")
+        value = value.replace("\\", "/")
+    return cmake_quote(value)
+
+
+def cmake_path_list(name: str, values: list[str]) -> list[str]:
+    return [f"set({name}"] + [f"    {cmake_path(v)}" for v in values] + [")"]
+
+
 def cmake_path_suffix_regex(relative: str) -> str:
     """A CMake regular expression matching a path that ends in `/<relative>`."""
     return "/" + re.sub(r"([][.+*?^$()|\\])", r"\\\1", relative) + "$"
@@ -2252,22 +2279,22 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
     lines.append(f"set(VELLUM_MIRROR_EXPORT_ID {cmake_quote(build_plan['export_id'])})")
     lines.append(f"set(VELLUM_MIRROR_ORIGIN_SHA {cmake_quote(build_plan['pulp_sha'])})")
     lines.append(f"set(VELLUM_MIRROR_SHA {cmake_quote(build_plan['mirror_sha'])})")
-    lines.append(f"set(VELLUM_MIRROR_RECEIPT {cmake_quote(build_plan['receipt'])})")
+    lines.append(f"set(VELLUM_MIRROR_RECEIPT {cmake_path(build_plan['receipt'])})")
     lines += cmake_list("VELLUM_MIRROR_CLOSURES", build_plan["closures"])
     # The packaged units' source root: framework/ after the 8b transfer.
-    lines.append(f"set(VELLUM_MIRROR_SOURCE_DIR {cmake_quote(build_plan['source_dir'])})")
+    lines.append(f"set(VELLUM_MIRROR_SOURCE_DIR {cmake_path(build_plan['source_dir'])})")
     lines.append(f"set(VELLUM_MIRROR_ROOT_NAMESPACE {cmake_quote(build_plan['root_namespace'])})")
-    lines.append(f"set(VELLUM_MIRROR_BUILD_INFO_DIR {cmake_quote(build_plan['build_info_dir'])})")
-    lines.append(f"set(VELLUM_MIRROR_CHOC_ROOT {cmake_quote(build_plan['choc_root'] or '')})")
-    lines += cmake_list("VELLUM_MIRROR_CHOC_HEADERS", build_plan["choc_headers"])
+    lines.append(f"set(VELLUM_MIRROR_BUILD_INFO_DIR {cmake_path(build_plan['build_info_dir'])})")
+    lines.append(f"set(VELLUM_MIRROR_CHOC_ROOT {cmake_path(build_plan['choc_root'] or '')})")
+    lines += cmake_path_list("VELLUM_MIRROR_CHOC_HEADERS", build_plan["choc_headers"])
     lines += cmake_list("VELLUM_MIRROR_LICENSED_DEPENDENCIES", list(build_plan["licenses"]))
     for name, files in build_plan["licenses"].items():
         key = re.sub(r"[^A-Za-z0-9]", "_", name).upper()
-        lines += cmake_list(f"VELLUM_MIRROR_LICENSE_{key}_FILES", files)
+        lines += cmake_path_list(f"VELLUM_MIRROR_LICENSE_{key}_FILES", files)
     lines += cmake_list("VELLUM_MIRROR_DEPENDENCIES", list(build_plan["cmake_dependencies"]))
     for name, dep in build_plan["cmake_dependencies"].items():
         key = re.sub(r"[^A-Za-z0-9]", "_", name).upper()
-        lines.append(f"set(VELLUM_MIRROR_DEP_{key}_DIR {cmake_quote(dep['dir'])})")
+        lines.append(f"set(VELLUM_MIRROR_DEP_{key}_DIR {cmake_path(dep['dir'])})")
         lines += cmake_list(f"VELLUM_MIRROR_DEP_{key}_OPTIONS", [f"{k}={v}" for k, v in sorted(dep["options"].items())])
         lines += cmake_list(f"VELLUM_MIRROR_DEP_{key}_PROVIDES", dep["provides"])
         lines += cmake_list(f"VELLUM_MIRROR_DEP_{key}_CXX_OPTIONS", dep["cxx_options"])
@@ -2275,18 +2302,18 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
     for name, spec in sorted(build_plan["binary_data"].items()):
         key = re.sub(r"[^A-Za-z0-9]", "_", name).upper()
         lines.append(f"set(VELLUM_MIRROR_BINARY_{key}_NAMESPACE {cmake_quote(spec['namespace'])})")
-        lines += cmake_list(f"VELLUM_MIRROR_BINARY_{key}_SOURCES", spec["sources"])
+        lines += cmake_path_list(f"VELLUM_MIRROR_BINARY_{key}_SOURCES", spec["sources"])
         lines.append(f"set(VELLUM_MIRROR_BINARY_{key}_HEADER_SHA256 {cmake_quote(spec['header_sha256'])})")
         for var, digest in sorted(spec["sources_sha256"].items()):
             lines.append(f"set(VELLUM_MIRROR_BINARY_{key}_{var}_SHA256 {cmake_quote(digest)})")
     guard = build_plan["gpu_guard"]
-    lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_CONFIG_DIR {cmake_quote(guard['config_dir'])})")
-    lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_MANIFEST {cmake_quote(guard['manifest'])})")
+    lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_CONFIG_DIR {cmake_path(guard['config_dir'])})")
+    lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_MANIFEST {cmake_path(guard['manifest'])})")
     lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_COUNT {len(guard['headers'])})")
     for index, header in enumerate(guard["headers"]):
-        lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_INCLUDE_DIR {cmake_quote(header['include_dir'])})")
-        lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_RELATIVE {cmake_quote(header['relative'])})")
-        lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_COPY {cmake_quote(header['copy'])})")
+        lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_INCLUDE_DIR {cmake_path(header['include_dir'])})")
+        lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_RELATIVE {cmake_path(header['relative'])})")
+        lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_COPY {cmake_path(header['copy'])})")
         lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_EXCLUDE "
                      f"{cmake_quote(cmake_path_suffix_regex(header['relative']))})")
     lines += cmake_list("VELLUM_MIRROR_UNITS", [unit["name"] for unit in build_plan["units"]])
@@ -2302,7 +2329,7 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
             lines += cmake_list(f"VELLUM_MIRROR_UNIT_{ukey}_DEFINITIONS", unit["compile_definitions"])
         for target in unit["targets"]:
             tkey = re.sub(r"[^A-Za-z0-9]", "_", target["name"]).upper()
-            lines += cmake_list(f"VELLUM_MIRROR_TARGET_{tkey}_SOURCES", target["sources"])
+            lines += cmake_path_list(f"VELLUM_MIRROR_TARGET_{tkey}_SOURCES", target["sources"])
             includes = [
                 i.replace("@VELLUM_MIRROR_BINARY_DATA_DIR@", "${VELLUM_MIRROR_BINARY_DATA_DIR}")
                 for i in target["include_dirs"]
@@ -2312,7 +2339,7 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
                 if "${VELLUM_MIRROR_BINARY_DATA_DIR}" in include:
                     lines.append("    \"${VELLUM_MIRROR_BINARY_DATA_DIR}\"")
                 else:
-                    lines.append(f"    {cmake_quote(include)}")
+                    lines.append(f"    {cmake_path(include)}")
             lines.append(")")
             lines += cmake_list(f"VELLUM_MIRROR_TARGET_{tkey}_DEFINITIONS", target["compile_definitions"])
             lines += cmake_list(f"VELLUM_MIRROR_TARGET_{tkey}_INTERNAL_LINKS", target["internal_links"])
@@ -2323,7 +2350,7 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
             option_sources = target.get("source_compile_options", [])
             lines.append(f"set(VELLUM_MIRROR_TARGET_{tkey}_OPTION_SOURCE_COUNT {len(option_sources)})")
             for index, entry in enumerate(option_sources):
-                lines.append(f"set(VELLUM_MIRROR_TARGET_{tkey}_OPTION_SOURCE_{index} {cmake_quote(entry['source'])})")
+                lines.append(f"set(VELLUM_MIRROR_TARGET_{tkey}_OPTION_SOURCE_{index} {cmake_path(entry['source'])})")
                 lines += cmake_list(f"VELLUM_MIRROR_TARGET_{tkey}_OPTION_SOURCE_{index}_OPTIONS", entry["options"])
             lines.append(f"set(VELLUM_MIRROR_TARGET_{tkey}_UNIT {cmake_quote(unit_name)})")
             lines.append(f"set(VELLUM_MIRROR_TARGET_{tkey}_TYPE {cmake_quote(target.get('type', 'STATIC_LIBRARY'))})")
