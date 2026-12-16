@@ -13,7 +13,7 @@
 
 #include <vellum/graphics/dawn_native_bootstrap.hpp>
 
-#include "application_host.hpp"
+#include <vellum/app_host/application_host.hpp>
 #include "component_registry.hpp"
 #include "macos_accessibility.hpp"
 #include "options.hpp"

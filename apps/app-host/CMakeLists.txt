@@ -20,9 +20,9 @@ target_link_libraries(vellum-application-host PRIVATE
 add_library(Vellum::ApplicationHost ALIAS vellum-application-host)
 set_target_properties(vellum-application-host PROPERTIES EXPORT_NAME ApplicationHost)
 target_include_directories(vellum-application-host PUBLIC
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-install(FILES application_host.hpp
+install(FILES include/vellum/app_host/application_host.hpp
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/vellum/app_host")
 add_executable(vellum-app-host main.cpp)
 target_link_libraries(vellum-app-host PRIVATE vellum-application-host)
@@ -40,6 +40,12 @@ if(VELLUM_BUILD_TESTS)
     target_compile_options(vellum-embedded-view-test PRIVATE -fobjc-arc)
     target_link_libraries(vellum-embedded-view-test PRIVATE Vellum::ApplicationHost)
     add_test(NAME vellum.app-host-embedded-view COMMAND vellum-embedded-view-test)
+    add_executable(vellum-application-host-header-consumer-test
+        tests/application_host_header_consumer.cpp)
+    target_link_libraries(vellum-application-host-header-consumer-test
+        PRIVATE Vellum::ApplicationHost)
+    add_test(NAME vellum.app-host-header-consumer
+        COMMAND vellum-application-host-header-consumer-test)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
     add_test(NAME vellum.app-host-manual-clock-capture
         COMMAND "${Python3_EXECUTABLE}"

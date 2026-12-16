@@ -287,6 +287,7 @@
       "vellum.app-host-claude-design-import",
       "vellum.app-host-design-anchor-dump",
       "vellum.app-host-embedded-view",
+      "vellum.app-host-header-consumer",
       "vellum.app-host-html-import-geometry",
       "vellum.app-host-html-import-pixels",
       "vellum.app-host-manual-clock-capture",
@@ -498,7 +499,8 @@
       "apps/app-host/main.cpp",
       "apps/app-host/main.mm",
       "apps/app-host/options.cpp",
-      "apps/app-host/text_semantics.mm"
+      "apps/app-host/text_semantics.mm",
+      "apps/app-host/tests/application_host_header_consumer.cpp"
     ],
     "vellum.app-host-agent-workflow": [
       "apps/app-host/test_agent_workflow.py"
@@ -514,9 +516,13 @@
       "apps/app-host/test_design_anchor_dump.py"
     ],
     "vellum.app-host-embedded-view": [
-      "apps/app-host/application_host.hpp",
+      "apps/app-host/include/vellum/app_host/application_host.hpp",
       "apps/app-host/main.mm",
       "apps/app-host/test_embedded_view.mm"
+    ],
+    "vellum.app-host-header-consumer": [
+      "apps/app-host/include/vellum/app_host/application_host.hpp",
+      "apps/app-host/tests/application_host_header_consumer.cpp"
     ],
     "vellum.app-host-html-import-geometry": [
       "apps/app-host/test_html_import_geometry.py"
