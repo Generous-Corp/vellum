@@ -221,7 +221,8 @@ def remove_scratch(path: Path) -> None:
             shutil.rmtree(path)
             return
         except FileNotFoundError:
-            return
+            if not path.exists():
+                return
         except OSError as error:
             if error.errno != errno.ENOTEMPTY:
                 raise
@@ -267,6 +268,13 @@ class ScratchCleanupTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 remove_scratch(root)
         self.assertEqual(rmtree.call_count, 1, "only ENOTEMPTY is retried")
+
+    def test_a_missing_file_error_is_not_success_while_the_directory_exists(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with unittest.mock.patch("shutil.rmtree", side_effect=FileNotFoundError("inner")):
+            with self.assertRaises(OSError):
+                remove_scratch(root)
 
     def test_plain_temporary_directory_fails_on_the_same_race(self) -> None:
         """Negative control: the previous teardown raised OSError 66 here."""

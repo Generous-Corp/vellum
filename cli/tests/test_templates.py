@@ -29,7 +29,10 @@ def invoke(*arguments: str) -> subprocess.CompletedProcess[str]:
 
 
 # Fixture copies of the checkout must not carry the host's Finder litter into a non-git directory.
-FINDER_LITTER = shutil.ignore_patterns(".DS_Store", "._*")
+FINDER_LITTER = lambda directory, names: [  # noqa: E731
+    n for n in names
+    if (n == ".DS_Store" or n.startswith("._")) and os.path.isfile(os.path.join(directory, n))
+]
 
 
 class TemplateTests(unittest.TestCase):
@@ -140,6 +143,25 @@ class TemplateTests(unittest.TestCase):
                 with self.assertRaises(vellum_cli.CliFailure) as caught:
                     vellum_cli.template_files(root, "blank")
             self.assertEqual(caught.exception.status, "invalid_template")
+
+    def test_inherited_git_context_cannot_make_tracked_finder_metadata_look_untracked(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo/templates"
+            shutil.copytree(ROOT / "templates", root, ignore=FINDER_LITTER)
+            git = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+            repo, other = Path(temporary) / "repo", Path(temporary) / "other"
+            other.mkdir()
+            (other / "x").write_text("x\n", encoding="utf-8")
+            for place in (repo, other):
+                subprocess.run(["git", "-C", str(place), *git, "init", "-q"], check=True)
+            (root / "basic/.DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+            subprocess.run(["git", "-C", str(repo), "add", "-f", "templates"], check=True)
+            subprocess.run(["git", "-C", str(other), "add", "x"], check=True)
+            for name, value in (("GIT_INDEX_FILE", other / ".git/index"), ("GIT_DIR", other / ".git")):
+                with unittest.mock.patch.dict(os.environ, {name: str(value)}):
+                    with self.assertRaises(vellum_cli.CliFailure, msg=name) as caught:
+                        vellum_cli.template_files(root, "blank")
+                    self.assertEqual(caught.exception.status, "invalid_template")
 
     def test_an_installed_copy_outside_any_checkout_skips_untracked_litter(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

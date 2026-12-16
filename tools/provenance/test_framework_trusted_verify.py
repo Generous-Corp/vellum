@@ -33,15 +33,36 @@ spec.loader.exec_module(trusted)
 verifier = trusted.load_verifier()
 
 
+
+def git_tracked(root: Path) -> set[str] | None:
+    """Paths git tracks under root, relative to it, or None when git cannot say for this exact tree.
+
+    Bound to root with -C, with every inherited GIT_* variable (GIT_DIR, GIT_INDEX_FILE,
+    GIT_WORK_TREE, ...) removed so the index read is root's own, and refused when root is
+    not inside the worktree git reports.
+    """
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                             capture_output=True, check=False, env=env)
+        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
+                              capture_output=True, check=False, env=env)
+    except OSError:
+        return None
+    if top.returncode or done.returncode:
+        return None
+    toplevel = Path(os.fsdecode(top.stdout).strip())
+    try:
+        Path(root).resolve().relative_to(toplevel.resolve())
+    except ValueError:
+        return None
+    return set(os.fsdecode(done.stdout).split("\0")) - {""}
+
+
 def copy_ignore(source_root: Path = ROOT):
     """shutil.copytree ignore for fixture copies of this checkout: skip __pycache__ and
     UNTRACKED Finder metadata (.DS_Store, ._*); a tracked one is still copied."""
-    try:
-        done = subprocess.run(["git", "-C", str(source_root), "ls-files", "-z"], capture_output=True, check=False)
-    except OSError:
-        done = subprocess.CompletedProcess([], 1, b"", b"")
-    # None means git could not say: fail closed and keep every Finder-named file.
-    tracked = set(done.stdout.decode("utf-8", errors="surrogateescape").split("\0")) if not done.returncode else None
+    tracked = git_tracked(source_root)  # None means git could not say: keep every Finder-named file
 
     def ignore(directory: str, names: list[str]) -> set[str]:
         relative = Path(directory).relative_to(source_root).as_posix()
@@ -98,6 +119,22 @@ class FixtureCopyIgnoreTests(unittest.TestCase):
             with mock.patch.object(subprocess, "run", side_effect=OSError("no git")):
                 ignore = copy_ignore(source)
             self.assertEqual(ignore(str(source), [".DS_Store", "a.py"]), set())
+
+    def test_inherited_git_context_cannot_hide_a_tracked_finder_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, other = Path(temporary) / "source", Path(temporary) / "other"
+            source.mkdir()
+            other.mkdir()
+            (other / "x").write_text("x\n", encoding="utf-8")
+            git(source, "init", "-q")
+            git(other, "init", "-q")
+            (source / ".DS_Store").write_bytes(b"x")
+            git(source, "add", "-f", ".DS_Store")
+            git(other, "add", "x")
+            for name, value in (("GIT_INDEX_FILE", other / ".git/index"), ("GIT_DIR", other / ".git")):
+                with mock.patch.dict(os.environ, {name: str(value)}):
+                    ignore = copy_ignore(source)
+                self.assertEqual(ignore(str(source), [".DS_Store"]), set(), name)
 
     def test_the_filter_descends_into_directories_named_like_finder_files(self):
         with tempfile.TemporaryDirectory() as temporary:

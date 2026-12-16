@@ -223,32 +223,33 @@ def inside_git_checkout(path: Path) -> bool:
     return any((parent / ".git").exists() for parent in (path.resolve(), *path.resolve().parents))
 
 
-def tracked_paths(root: Path) -> set[Path] | None:
-    """Absolute paths git tracks under root.
+def tracked_paths(root: Path) -> set[str] | None:
+    """Paths git tracks under root, relative to it, or None when git cannot say for this exact tree.
 
-    An installed copy outside any checkout tracks nothing (empty set). Inside a checkout,
-    None means git could not say, and the caller must fail closed.
+    An installed copy outside any checkout tracks nothing (empty set).
+
+    Bound to root with -C, with every inherited GIT_* variable (GIT_DIR, GIT_INDEX_FILE,
+    GIT_WORK_TREE, ...) removed so the index read is root's own, and refused when root is
+    not inside the worktree git reports.
     """
     if not inside_git_checkout(root):
         return set()
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     try:
-        done = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--full-name"],
-            capture_output=True,
-            check=False,
-        )
-        top = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            check=False,
-        )
+        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                             capture_output=True, check=False, env=env)
+        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
+                              capture_output=True, check=False, env=env)
     except OSError:
         return None
-    if done.returncode or top.returncode:
+    if top.returncode or done.returncode:
         return None
-    toplevel = Path(top.stdout.decode("utf-8", errors="surrogateescape").strip())
-    names = done.stdout.decode("utf-8", errors="surrogateescape").split("\0")
-    return {(toplevel / name).resolve() for name in names if name}
+    toplevel = Path(os.fsdecode(top.stdout).strip())
+    try:
+        Path(root).resolve().relative_to(toplevel.resolve())
+    except ValueError:
+        return None
+    return set(os.fsdecode(done.stdout).split("\0")) - {""}
 
 
 def template_files(root: Path, template_name: str) -> dict[str, Path]:
@@ -260,7 +261,7 @@ def template_files(root: Path, template_name: str) -> dict[str, Path]:
             exit_code=EXIT_USAGE,
         )
     files: dict[str, Path] = {}
-    tracked: set[Path] | None = None
+    tracked: set[str] | None = None
     looked_up = False
     for layer in layers:
         source = root / layer
@@ -283,7 +284,7 @@ def template_files(root: Path, template_name: str) -> dict[str, Path]:
                 # Finder litter is not template content; a tracked one still fails below.
                 if not looked_up:
                     tracked, looked_up = tracked_paths(root), True
-                if tracked is not None and path.resolve() not in tracked:
+                if tracked is not None and path.relative_to(root).as_posix() not in tracked:
                     continue
                 # Tracked, or git could not say: fail closed.
                 raise CliFailure(

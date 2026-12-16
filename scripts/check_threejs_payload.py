@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -32,15 +33,29 @@ def is_finder_metadata(rel: str) -> bool:
     return name == ".DS_Store" or name.startswith("._")
 
 
-def tracked_files(payload: Path) -> set[str] | None:
-    """Paths git tracks under payload, relative to it, or None when git cannot say (fail closed)."""
+def tracked_files(root: Path) -> set[str] | None:
+    """Paths git tracks under root, relative to it, or None when git cannot say for this exact tree.
+
+    Bound to root with -C, with every inherited GIT_* variable (GIT_DIR, GIT_INDEX_FILE,
+    GIT_WORK_TREE, ...) removed so the index read is root's own, and refused when root is
+    not inside the worktree git reports.
+    """
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     try:
-        done = subprocess.run(["git", "-C", str(payload), "ls-files", "-z"], capture_output=True, check=False)
+        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                             capture_output=True, check=False, env=env)
+        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
+                              capture_output=True, check=False, env=env)
     except OSError:
         return None
-    if done.returncode:
+    if top.returncode or done.returncode:
         return None
-    return set(done.stdout.decode("utf-8", errors="surrogateescape").split("\0"))
+    toplevel = Path(os.fsdecode(top.stdout).strip())
+    try:
+        Path(root).resolve().relative_to(toplevel.resolve())
+    except ValueError:
+        return None
+    return set(os.fsdecode(done.stdout).split("\0")) - {""}
 
 
 def check_payload(payload: Path, manifest: dict) -> list[str]:
