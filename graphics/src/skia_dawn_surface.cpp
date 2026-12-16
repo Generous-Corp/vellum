@@ -3443,6 +3443,17 @@ private:
             return false;
         };
         if (full) {
+            {
+                canvas->clear(SK_ColorGREEN);
+                auto warm = recorder_->snap();
+                if (warm) {
+                    skgpu::graphite::InsertRecordingInfo warm_info{};
+                    warm_info.fRecording = warm.get();
+                    const bool inserted = context_->insertRecording(warm_info);
+                    context_->submit(skgpu::graphite::SyncToCpu::kYes);
+                    std::fprintf(stderr, "WARM inserted=%d\n", inserted ? 1 : 0);
+                }
+            }
             const int saved = canvas->save();
             canvas->resetMatrix();
             canvas->clear(sk_color(scene.background));
