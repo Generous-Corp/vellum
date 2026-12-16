@@ -361,6 +361,7 @@
       "vellum.gpu.faded_command_layers",
       "vellum.gpu.frame-debug",
       "vellum.gpu.frame-driver",
+      "vellum.gpu.frame_readback_has_pixels",
       "vellum.gpu.group_opacity_layers",
       "vellum.gpu.grouping_version_refusal",
       "vellum.gpu.image-node",
@@ -863,6 +864,9 @@
       "graphics/tests/frame_driver_gpu_test.cpp",
       "graphics/tests/support/gpu_test_environment.hpp",
       "graphics/tests/support/scene_capture_harness.hpp"
+    ],
+    "vellum.gpu.frame_readback_has_pixels": [
+      "graphics/tests/gpu_frame_readback_test.cpp"
     ],
     "vellum.gpu.group_opacity_layers": [
       "graphics/tests/gpu_style_test.cpp"

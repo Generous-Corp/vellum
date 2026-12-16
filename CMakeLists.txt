@@ -492,6 +492,12 @@ if(VELLUM_BUILD_TESTS)
             graphics/tests/gpu_style_test.cpp)
         target_link_libraries(vellum-gpu-style-test PRIVATE Vellum::Gpu Vellum::DawnHeaders)
 
+        add_executable(vellum-gpu-frame-readback-test
+            graphics/tests/gpu_frame_readback_test.cpp)
+        target_link_libraries(vellum-gpu-frame-readback-test PRIVATE Vellum::Gpu Vellum::DawnHeaders)
+        add_test(NAME vellum.gpu.frame_readback_has_pixels
+            COMMAND vellum-gpu-frame-readback-test)
+
         add_executable(vellum-text-shaping-concurrency-test
             graphics/tests/text_shaping_concurrency_test.cpp)
         target_link_libraries(
