@@ -4111,6 +4111,17 @@ private:
             state->finished.store(true, std::memory_order_release);
         };
 
+        {
+            target.getCanvas()->clear(SK_ColorRED);
+            auto probe_recording = recorder_->snap();
+            std::fprintf(stderr, "PROBECLEAR recording=%d\n", probe_recording ? 1 : 0);
+            if (probe_recording) {
+                skgpu::graphite::InsertRecordingInfo probe_insertion{};
+                probe_insertion.fRecording = probe_recording.get();
+                std::fprintf(stderr, "PROBECLEAR inserted=%d\n", context_->insertRecording(probe_insertion) ? 1 : 0);
+                context_->submit(skgpu::graphite::SyncToCpu::kYes);
+            }
+        }
         std::fprintf(stderr, "READTARGET w=%d h=%d colorType=%d\n", target.width(), target.height(),
                      static_cast<int>(target.imageInfo().colorType()));
         auto* callback_state = new std::shared_ptr<ReadbackState>(state);
