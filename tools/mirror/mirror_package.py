@@ -335,6 +335,7 @@ BUILD_INFO_INPUTS = {
 PLATFORM_BUILD_INFO_VERSIONS = {
     "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
     "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
+    "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6": "1.294.6",
 }
 
 # Pulp's CHOC standards patch, re-expressed: the JSON number parser accepts a
