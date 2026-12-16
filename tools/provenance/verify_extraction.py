@@ -1721,10 +1721,11 @@ def framework_platform_errors(root: Path, pulp_root: Path | None, pulp_main_ref:
 
 FRAMEWORK_PORTS = load_framework_ports().LEDGER
 FRAMEWORK_UNITS = load_framework_ports().UNITS
-# The files that only exist together with framework/.
+FRAMEWORK_PORT_ROWS = load_framework_ports().ROW_DIR
+# The files that only exist together with framework/, and the ports ledger's row-file directory.
 FRAMEWORK_RESPELL = load_port_respell().TABLE
 FRAMEWORK_DATA_FILES = (FRAMEWORK_TRANSFER_RECORD, FRAMEWORK_NAME_DEBT, FRAMEWORK_EXTERNAL_UPDATES, FRAMEWORK_PORTS,
-                        FRAMEWORK_UNITS, FRAMEWORK_RESPELL)
+                        FRAMEWORK_PORT_ROWS, FRAMEWORK_UNITS, FRAMEWORK_RESPELL)
 
 
 def framework_ports_history_errors(root: Path, ports) -> list[str]:

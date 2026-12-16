@@ -4012,6 +4012,22 @@ class VerifyExtractionTests(unittest.TestCase):
             _, errors = verify_extraction.framework_transfer_state(root)
             self.assertIn(f"framework/ exists without {verify_extraction.FRAMEWORK_TRANSFER_RECORD}", errors)
 
+    def test_ports_row_files_without_framework_are_refused_not_read_as_framework_absent(self) -> None:
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            row_dir = root / "provenance/framework/ports.d"
+            row_dir.mkdir(parents=True)
+            (row_dir / "a.cpp~00000000~1.json").write_text("{}\n")
+            _, errors = verify_extraction.framework_transfer_state(root)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("exist without framework/: the transfer's data lands only with the transferred tree", errors[0])
+            self.assertIn("provenance/framework/ports.d", errors[0])
+            errors, checks = verify_extraction.verify_framework(root, None, "main")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("provenance/framework/ports.d", errors[0])
+            self.assertNotIn("framework", checks)  # never reported as "absent"
+
     def test_the_transfer_state_refuses_a_history_base_that_is_missing_or_that_lost_framework(self) -> None:
         self.hide_ci_git_base()
         with tempfile.TemporaryDirectory() as temporary:
