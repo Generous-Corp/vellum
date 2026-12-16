@@ -175,9 +175,13 @@ class ManifestTests(unittest.TestCase):
     def test_every_lane_names_a_real_workflow_job_that_calls_the_report(self):
         for lane in json.loads(og.MANIFEST.read_text(encoding="utf-8"))["lanes"]:
             job = job_block(lane["workflow"], lane["job"])
-            self.assertIn("uses: ./.github/workflows/offgate-report.yml", job, lane["lane"])
-            self.assertIn(f"lane: {lane['lane']}\n", job)
-            self.assertIn(f"severity: {lane['severity']}\n", job)
+            # Either the reusable report or an ordinary job that runs the script.
+            self.assertTrue(
+                "uses: ./.github/workflows/offgate-report.yml" in job
+                or "python3 scripts/offgate_report.py run" in job, lane["lane"])
+            self.assertTrue(f"lane: {lane['lane']}\n" in job or f"OFFGATE_LANE: {lane['lane']}\n" in job, lane["lane"])
+            self.assertTrue(f"severity: {lane['severity']}\n" in job or f"OFFGATE_SEVERITY: {lane['severity']}\n" in job,
+                            lane["lane"])
 
     def test_the_nightly_platform_builds_are_reported_lanes(self):
         # linux.yml and windows.yml run only nightly and on dispatch, so a red
@@ -190,8 +194,15 @@ class ManifestTests(unittest.TestCase):
                 self.assertEqual(lanes[workflow]["platform"], platform)
                 self.assertIsNotNone(lanes[workflow]["max_hours"])
                 job = job_block(workflow, "offgate-report")
-                self.assertIn(f"platform: {platform}\n", job)
-                self.assertIn("conclusion: ${{ needs.", job)
+                self.assertIn(f"OFFGATE_PLATFORM: {platform}\n", job)
+                self.assertRegex(job, r"OFFGATE_CONCLUSION: \$\{\{ needs\.\w+\.result \}\}")
+                # Trusted-report shape: default-branch script, no reusable call,
+                # least privilege, best effort, always runs.
+                self.assertNotIn("uses: ./", job)
+                self.assertIn("    if: always()\n", job)
+                self.assertIn("    permissions:\n      contents: read\n      issues: write\n", job)
+                self.assertIn("ref: ${{ github.event.repository.default_branch }}", job)
+                self.assertEqual(job.count("continue-on-error: true"), 2)
 
     def test_an_empty_manifest_is_valid_until_a_lane_moves_off_the_gate(self):
         self.assertEqual(og.validate_manifest({"schema": 1, "lanes": []}), [])
@@ -239,7 +250,8 @@ class WorkflowWiringTests(unittest.TestCase):
         callers = 0
         for path in sorted(WORKFLOWS.glob("*.yml")):
             text = path.read_text(encoding="utf-8")
-            if not re.search(r"(?m)^    uses: \./\.github/workflows/offgate-report\.yml$", text):
+            if not (re.search(r"(?m)^    uses: \./\.github/workflows/offgate-report\.yml$", text)
+                    or re.search(r"(?m)^  offgate-report:\n(?:    #.*\n)*    needs:", text)):
                 continue
             callers += 1
             job = job_block(path.name, "offgate-report")
