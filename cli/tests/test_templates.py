@@ -98,7 +98,7 @@ class TemplateTests(unittest.TestCase):
             git = ["git", "-C", temporary, "-c", "user.name=t", "-c", "user.email=t@example.com"]
             subprocess.run([*git, "init", "-q"], check=True)
             subprocess.run([*git, "add", "-f", "templates"], check=True)
-            with self.assertRaisesRegex(vellum_cli.CliFailure, r"lacks the \.template suffix"):
+            with self.assertRaisesRegex(vellum_cli.CliFailure, "tracked Finder metadata"):
                 vellum_cli.template_files(root, "blank")
 
     def test_tracked_appledouble_template_file_is_invalid(self) -> None:
