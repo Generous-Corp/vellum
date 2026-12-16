@@ -18,6 +18,18 @@ def ctest_calls(text: str) -> list[str]:
             and "--show-only" not in line]
 
 
+
+def split_timeouts(text: str) -> tuple[int, int]:
+    """The (fast, slow) per-test timeouts, each call chosen by its label filter."""
+    calls = ctest_calls(text)
+    fast = [c for c in calls if "--label-exclude" in c]
+    slow = [c for c in calls if "--label-regex" in c]
+    assert (len(fast), len(slow)) == (1, 1), f"want one fast and one slow call, got {calls}"
+    timeouts = [re.search(r"--timeout (\d+)", c) for c in (fast[0], slow[0])]
+    assert all(timeouts), f"a call has no --timeout: {calls}"
+    return int(timeouts[0].group(1)), int(timeouts[1].group(1))
+
+
 class CtestSplitTest(unittest.TestCase):
     def test_there_is_a_fast_call_and_a_slow_call(self) -> None:
         calls = ctest_calls(WORKFLOW)
@@ -34,8 +46,25 @@ class CtestSplitTest(unittest.TestCase):
                 self.assertRegex(call, r"--timeout \d+")
 
     def test_the_slow_timeout_is_longer_than_the_fast_one(self) -> None:
-        fast, slow = [int(re.search(r"--timeout (\d+)", c).group(1)) for c in sorted(ctest_calls(WORKFLOW))]
-        self.assertGreater(max(fast, slow), min(fast, slow))
+        fast, slow = split_timeouts(WORKFLOW)
+        self.assertGreater(slow, fast)
+
+    def test_control_swapped_timeouts_are_caught(self) -> None:
+        swapped = WORKFLOW.replace("--timeout 300", "--timeout @@").replace("--timeout 1800", "--timeout 300").replace(
+            "--timeout @@", "--timeout 1800")
+        self.assertNotEqual(swapped, WORKFLOW)
+        fast, slow = split_timeouts(swapped)
+        self.assertLess(slow, fast)
+        # The old check, which only compared the larger and smaller timeout, could not see the swap.
+        timeouts = [int(re.search(r"--timeout (\d+)", c).group(1)) for c in ctest_calls(swapped)]
+        self.assertGreater(max(timeouts), min(timeouts))
+
+    def test_split_timeouts_rejects_a_missing_or_duplicate_call(self) -> None:
+        fast = "ctest --test-dir build-windows --label-exclude '^slow$' --timeout 300\n"
+        slow = "ctest --test-dir build-windows --label-regex '^slow$' --timeout 1800\n"
+        for text in (fast, slow, fast + fast + slow, fast + slow + slow):
+            with self.subTest(text=text), self.assertRaises(AssertionError):
+                split_timeouts(text)
 
     def test_the_job_budget_covers_the_slow_run(self) -> None:
         minutes = int(re.search(r"timeout-minutes: (\d+)", WORKFLOW).group(1))
