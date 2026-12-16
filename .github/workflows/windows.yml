@@ -144,6 +144,13 @@ jobs:
               || { echo "::error::$option must be $WINDOWS_MIRROR_GPU"; exit 1; }
           done
 
+      - name: Diagnose runtime library
+        shell: bash
+        run: |
+          grep -n "MSVC_RUNTIME\|CMAKE_CXX_FLAGS" build-windows/CMakeCache.txt || true
+          grep -rho "<RuntimeLibrary>[A-Za-z]*" build-windows --include=vellum-foundation.vcxproj | sort | uniq -c || true
+          grep -rn "MSVC_RUNTIME_LIBRARY" --include=CMakeLists.txt --include=*.cmake . 2>/dev/null | grep -v "^./build-windows/CMakeFiles" | head -20 || true
+
       - name: Build
         shell: bash
         run: cmake --build build-windows --config Release --parallel 4
