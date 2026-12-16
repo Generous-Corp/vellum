@@ -217,55 +217,231 @@ class MirrorPlatformTargetTests(unittest.TestCase):
             self.assertEqual(props[(f"vellum-mirror-{unit}-image", "OSX_ARCHITECTURES")], "x86_64")
 
 
+SYSTEM_FLAGS = {
+    "Windows": {"WIN32": True, "UNIX": False, "APPLE": False},
+    "Linux": {"WIN32": False, "UNIX": True, "APPLE": False},
+    "Darwin": {"WIN32": False, "UNIX": True, "APPLE": True},
+}
+TEST_SOURCE_NAME = re.compile(r"[A-Za-z0-9_]+_test\.(?:cpp|mm)")
+CMAKE_COMMAND = re.compile(
+    r"(?s)\b([A-Za-z_][A-Za-z0-9_]*)\s*\(((?:[^()\"]|\"[^\"]*\"|\((?:[^()]|\([^()]*\))*\))*)\)")
+
+
+def cmake_commands(text: str) -> list[tuple[str, str]]:
+    clean = re.sub(r"(?m)#.*$", "", text)
+    return [(m.group(1).lower(), m.group(2)) for m in CMAKE_COMMAND.finditer(clean)]
+
+
+def _tri_not(value):
+    return None if value is None else not value
+
+
+def _tri_and(left, right):
+    if left is False or right is False:
+        return False
+    return None if left is None or right is None else True
+
+
+def _tri_or(left, right):
+    if left is True or right is True:
+        return True
+    return None if left is None or right is None else False
+
+
+def evaluate_condition(condition: str, system: str):
+    """A CMake if() condition for one platform: True, False, or None when it depends on something else.
+
+    Platform terms (CMAKE_SYSTEM_NAME STREQUAL "x", WIN32, UNIX, APPLE) are
+    exact. TARGET tests and project options are unknown (None), so a branch
+    behind one is treated as possibly taken.
+    """
+    tokens = re.findall(r'"[^"]*"|\(|\)|[^\s()]+', condition)
+    position = 0
+
+    def peek():
+        return tokens[position] if position < len(tokens) else None
+
+    def take():
+        nonlocal position
+        position += 1
+        return tokens[position - 1]
+
+    def atom():
+        token = take()
+        if token == "(":
+            value = disjunction()
+            if peek() == ")":
+                take()
+            return value
+        if token == "NOT":
+            return _tri_not(atom())
+        if token == "TARGET":
+            take()
+            return None
+        if token == "CMAKE_SYSTEM_NAME" and peek() == "STREQUAL":
+            take()
+            return system == take().strip('"')
+        return SYSTEM_FLAGS[system].get(token)
+
+    def conjunction():
+        value = atom()
+        while peek() == "AND":
+            take()
+            value = _tri_and(value, atom())
+        return value
+
+    def disjunction():
+        value = conjunction()
+        while peek() == "OR":
+            take()
+            value = _tri_or(value, conjunction())
+        return value
+
+    return disjunction()
+
+
+def effective_test_sources(text: str, system: str) -> set[str]:
+    """Test sources the framework-tests CMakeLists registers or records on one platform.
+
+    Walks the file as that platform's configure would: platform conditions are
+    exact (the other branch is skipped), conditions on targets or options keep
+    both branches, and function bodies are skipped. A set() list that is never
+    passed to a registration does not count.
+    """
+    registered: set[str] = set()
+    variables: dict[str, list[str]] = {}
+    # Frames: [parent_active, branch_taken, current_branch_possible].
+    frames: list[list] = []
+    function_depth = 0
+    loops: list[dict[str, list[str]]] = []
+
+    def active() -> bool:
+        return function_depth == 0 and all(f[0] and f[2] for f in frames)
+
+    def expand(args: str) -> str:
+        def replace(match):
+            name = match.group(1)
+            for loop in reversed(loops):
+                if name in loop:
+                    return " ".join(loop[name])
+            return " ".join(variables.get(name, []))
+        return re.sub(r"\$\{([A-Za-z0-9_]+)\}", replace, args)
+
+    for command, args in cmake_commands(text):
+        if command in ("function", "macro"):
+            function_depth += 1
+        elif command in ("endfunction", "endmacro"):
+            function_depth -= 1
+        elif command == "if":
+            outer = active() or function_depth > 0
+            value = evaluate_condition(args, system) if function_depth == 0 else None
+            frames.append([outer and function_depth == 0, value is True, value is not False])
+        elif command == "elseif":
+            frame = frames[-1]
+            value = evaluate_condition(args, system)
+            possible = (not frame[1]) and value is not False
+            frame[1] = frame[1] or value is True
+            frame[2] = possible
+        elif command == "else":
+            frame = frames[-1]
+            frame[2] = not frame[1]
+            frame[1] = True
+        elif command == "endif":
+            frames.pop()
+        elif command == "foreach" and function_depth == 0:
+            words = args.split()
+            loop: dict[str, list[str]] = {}
+            if len(words) > 2 and words[1] in ("IN",) and words[2] in ("ITEMS", "LISTS"):
+                items = words[3:]
+                if words[2] == "LISTS":
+                    items = [x for name in items for x in variables.get(name, [])]
+                loop[words[0]] = items
+            loops.append(loop)
+        elif command == "endforeach" and function_depth == 0:
+            loops.pop()
+        elif not active():
+            continue
+        elif command == "set":
+            words = expand(args).split()
+            if words:
+                variables[args.split()[0]] = words[1:]
+        elif command == "vellum_add_framework_test":
+            registered.update(TEST_SOURCE_NAME.findall(expand(args)))
+        elif command == "set_property" and "VELLUM_FRAMEWORK_TEST_SOURCES" in args:
+            registered.update(TEST_SOURCE_NAME.findall(expand(args)))
+        elif command == "add_executable":
+            registered.update(TEST_SOURCE_NAME.findall(expand(args)))
+    return registered
+
+
 class FrameworkTestsRegisterOnEveryPlatformTest(unittest.TestCase):
-    """Every test source is registered unconditionally or recorded for the platforms that skip it.
+    """Every test source is registered, or recorded, on each platform's configure.
 
     The registration check at the end of tools/framework-tests/CMakeLists.txt
     fails a configure when a *_test.cpp / *_test.mm is named by no
-    vellum_add_framework_test(). A source registered only inside an
-    if(APPLE|UNIX|...) block must also be recorded in the else branch, or the
-    platforms that skip the block fail their configure. This reads the file
-    the way each platform's configure would.
+    vellum_add_framework_test() or VELLUM_FRAMEWORK_TEST_SOURCES write that
+    the platform's configure actually runs. A source registered only inside an
+    if(APPLE|UNIX|...) block must also be recorded in the else branch.
     """
 
-    @staticmethod
-    def commands(text: str) -> list[tuple[str, str]]:
-        clean = re.sub(r"(?m)#.*$", "", text)
-        return [(m.group(1).lower(), m.group(2)) for m in re.finditer(
-            r"(?s)\b([A-Za-z_][A-Za-z0-9_]*)\s*\(((?:[^()\"]|\"[^\"]*\"|\((?:[^()]|\([^()]*\))*\))*)\)", clean)]
+    TESTS = HERE.parent / "framework-tests"
 
-    def unrecorded(self) -> list[str]:
-        tests = HERE.parent / "framework-tests"
-        text = (tests / "CMakeLists.txt").read_text(encoding="utf-8")
-        names = re.compile(r"[A-Za-z0-9_]+_test\.(?:cpp|mm)")
-        safe: set[str] = set()
-        depth = 0
-        for command, args in self.commands(text):
-            if command == "if":
-                depth += 1
-            elif command == "endif":
-                depth -= 1
-            elif command == "vellum_add_framework_test" and depth == 0:
-                safe.update(names.findall(args))
-            elif command == "set_property" and "VELLUM_FRAMEWORK_TEST_SOURCES" in args:
-                safe.update(names.findall(args))
-            elif command == "set":
-                safe.update(names.findall(args))
-        # A build tool's own source counts as registered where it is added.
-        for command, args in self.commands(text):
-            if command == "add_executable":
-                safe.update(names.findall(args))
-        present = {path.name for pattern in ("*_test.cpp", "*_test.mm") for path in tests.glob(pattern)}
-        return sorted(present - safe)
+    def present(self) -> set[str]:
+        return {path.name for pattern in ("*_test.cpp", "*_test.mm") for path in self.TESTS.glob(pattern)}
+
+    def text(self) -> str:
+        return (self.TESTS / "CMakeLists.txt").read_text(encoding="utf-8")
 
     def test_every_test_source_is_registered_or_recorded_on_every_platform(self) -> None:
-        self.assertEqual(self.unrecorded(), [])
+        present = self.present()
+        for system in SYSTEM_FLAGS:
+            with self.subTest(system):
+                self.assertEqual(sorted(present - effective_test_sources(self.text(), system)), [])
 
-    def test_the_containment_seam_source_is_recorded_where_it_does_not_build(self) -> None:
-        text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
-        start = text.index("SOURCES design_asset_containment_seam_test.cpp")
-        closed = text.index("\nendif()", start)
-        self.assertIn("\nelse()", text[start:closed])
+    def test_the_containment_seam_source_is_recorded_on_windows(self) -> None:
+        self.assertIn("design_asset_containment_seam_test.cpp",
+                      effective_test_sources(self.text(), "Windows"))
+
+    SAMPLE = (
+        'if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")\n'
+        "    vellum_add_framework_test(a SOURCES a_test.cpp)\n"
+        "else()\n"
+        "    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES a_test.cpp)\n"
+        "endif()\n")
+
+    def test_controls_the_walker_reads_each_platforms_branch(self) -> None:
+        for system in SYSTEM_FLAGS:
+            self.assertEqual(effective_test_sources(self.SAMPLE, system), {"a_test.cpp"}, system)
+
+    def test_controls_a_fallback_moved_into_the_darwin_branch_is_caught(self) -> None:
+        moved = self.SAMPLE.replace("else()\n    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES a_test.cpp)\n", "else()\n")
+        moved = moved.replace("a_test.cpp)\nelse()", "a_test.cpp)\n    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES b_test.cpp)\nelse()")
+        self.assertNotIn("b_test.cpp", effective_test_sources(moved, "Windows"))
+        self.assertIn("b_test.cpp", effective_test_sources(moved, "Darwin"))
+        self.assertNotIn("a_test.cpp", effective_test_sources(moved, "Windows"))
+
+    def test_controls_a_list_declaration_alone_is_not_registration(self) -> None:
+        declared = 'if(UNIX)\nelse()\n    set(_unused a_test.cpp)\nendif()\n'
+        self.assertEqual(effective_test_sources(declared, "Windows"), set())
+        passed = 'set(_list a_test.cpp)\nvellum_add_framework_test(a SOURCES ${_list})\n'
+        self.assertEqual(effective_test_sources(passed, "Linux"), {"a_test.cpp"})
+
+    def test_controls_a_deleted_linux_fallback_is_caught(self) -> None:
+        text = ('if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")\n    vellum_add_framework_test(a SOURCES a_test.cpp)\n'
+                'elseif(WIN32)\n    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES a_test.cpp)\n'
+                'else()\n    set(_linux a_test.cpp)\nendif()\n')
+        self.assertIn("a_test.cpp", effective_test_sources(text, "Windows"))
+        self.assertNotIn("a_test.cpp", effective_test_sources(text, "Linux"))
+
+    def test_controls_an_empty_else_branch_records_nothing(self) -> None:
+        text = ('if(TARGET x AND (APPLE OR UNIX))\n    vellum_add_framework_test(a SOURCES a_test.cpp)\nelse()\nendif()\n')
+        self.assertEqual(effective_test_sources(text, "Windows"), set())  # the platform term is exact
+        self.assertEqual(effective_test_sources(text, "Linux"), {"a_test.cpp"})
+        option = 'if(VELLUM_OPTION)\n    vellum_add_framework_test(a SOURCES a_test.cpp)\nelse()\nendif()\n'
+        self.assertEqual(effective_test_sources(option, "Windows"), {"a_test.cpp"})  # an option keeps both branches
+        text = ('if(APPLE OR UNIX)\n    vellum_add_framework_test(a SOURCES a_test.cpp)\nelse()\nendif()\n')
+        self.assertEqual(effective_test_sources(text, "Windows"), set())
+
 
 def evaluate_guard(condition: str, system: str) -> bool:
     """A CMake `if()` made only of AND terms: STREQUAL on CMAKE_SYSTEM_NAME, NOT, and TARGET (taken as present).
