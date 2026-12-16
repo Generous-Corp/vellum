@@ -1184,7 +1184,7 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     const auto up = key_action(_rendered, root, "keyUp");
     constexpr NSEventModifierFlags shortcuts =
         NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption;
-    if (down.empty() || up.empty() || key.size() != 1 ||
+    if ((down.empty() && up.empty()) || key.size() != 1 ||
         key.front() < ' ' || key.front() > '~' || (event.modifierFlags & shortcuts) != 0) {
         [super keyDown:event];
         return;

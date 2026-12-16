@@ -16,15 +16,25 @@ int main() {
           (() => {
             let held = false;
             let pressure = 0;
+            let keyboard = "paired";
             const protocol = "vellum.authoring-host.v1";
             const render = () => JSON.stringify({protocol, tree: {
               type: "view", id: "instrument", style: {width: 100, height: 60},
-              events: {press: "begin", drag: "adjust", release: "end", keyDown: "down", keyUp: "up"}, children: []
+              events: {press: "begin", drag: "adjust", release: "end",
+                ...(keyboard === "up" ? {} : {keyDown: "down"}),
+                ...(keyboard === "down" ? {} : {keyUp: "up"})
+              }, children: []
             }});
             globalThis.__vellum = {
               protocol,
               renderJSON: render,
-              restoreStateJSON(raw) { pressure = JSON.parse(raw).pressure; return render(); },
+              restoreStateJSON(raw) {
+                const state = JSON.parse(raw);
+                pressure = state.pressure;
+                keyboard = state.keyboard ?? "paired";
+                held = keyboard === "up";
+                return render();
+              },
               dispatchJSON(raw) { const {action, payload} = JSON.parse(raw);
                 if (action === "adjust") pressure += payload.deltaY / 100;
                 held = action === "down"; return render(); },
@@ -34,6 +44,40 @@ int main() {
         )JS";
         if (![bundle writeToFile:path atomically:YES encoding:NSUTF8StringEncoding
                            error:nullptr]) return 1;
+
+        const auto key = [](NSEventType type, BOOL repeat) {
+            return [NSEvent keyEventWithType:type
+                location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
+                context:nil characters:@"a" charactersIgnoringModifiers:@"a"
+                isARepeat:repeat keyCode:0];
+        };
+        const auto verifySingleBinding = [&](const char* state,
+                                             const std::vector<std::string>& expected) {
+            std::vector<std::string> snapshots;
+            std::string failure;
+            NSView* surface = vellum::app_host::create_application_view(
+                NSMakeRect(0, 0, 100, 60), path.fileSystemRepresentation, state,
+                [&](auto snapshot) { snapshots.emplace_back(snapshot); }, failure);
+            if (!surface) {
+                std::cerr << failure << '\n';
+                return false;
+            }
+            [surface keyDown:key(NSEventTypeKeyDown, NO)];
+            [surface keyDown:key(NSEventTypeKeyDown, YES)];
+            [surface keyUp:key(NSEventTypeKeyUp, NO)];
+            if (snapshots != expected) {
+                std::cerr << "Wrong single-binding key dispatch for " << state << '\n';
+                return false;
+            }
+            return true;
+        };
+        if (!verifySingleBinding(R"({"pressure":0.75,"keyboard":"down"})",
+                                 {R"({"pressure":0.75,"held":false})", R"({"pressure":0.75,"held":true})"}) ||
+            !verifySingleBinding(R"({"pressure":0.75,"keyboard":"up"})",
+                                 {R"({"pressure":0.75,"held":true})", R"({"pressure":0.75,"held":false})"})) {
+            [files removeItemAtPath:directory error:nullptr];
+            return 1;
+        }
 
         std::vector<std::string> observed;
         std::string error;
@@ -47,12 +91,6 @@ int main() {
         }
         NSView* parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 60)];
         [parent addSubview:view];
-        const auto key = [](NSEventType type, BOOL repeat) {
-            return [NSEvent keyEventWithType:type
-                location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
-                context:nil characters:@"a" charactersIgnoringModifiers:@"a"
-                isARepeat:repeat keyCode:0];
-        };
         [view keyDown:key(NSEventTypeKeyDown, NO)];
         [view keyDown:key(NSEventTypeKeyDown, YES)];
         [view keyUp:key(NSEventTypeKeyUp, NO)];
