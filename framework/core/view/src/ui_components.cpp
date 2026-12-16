@@ -262,6 +262,12 @@ void ComboBox::paint(canvas::Canvas& canvas) {
 // process-wide.
 ComboBox* ComboBox::active_popup_ = nullptr;
 
+ComboBox::~ComboBox() {
+    if (RootInteractionState* s = existing_interaction(); s && s->active_popup == this)
+        s->active_popup = nullptr;
+    if (active_popup_ == this) active_popup_ = nullptr;
+}
+
 void ComboBox::close_active_popup() {
     // No target in hand, so this static acts on the process-global mirror: the
     // most-recently-opened popup. close_dropdown() clears both slots.
