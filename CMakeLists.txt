@@ -9,6 +9,14 @@ if(APPLE)
     enable_language(OBJCXX)
 endif()
 
+# The locked Skia and Dawn archives are built against the static MSVC runtime
+# (/MT), as Pulp builds everything that links them. A target on /MD fails to
+# link them (LNK2038), so the Windows build takes the static runtime unless the
+# caller names one. The default is a normal variable, so it covers only this
+# directory and its subdirectories and never the targets of a parent project
+# that adds Vellum with add_subdirectory().
+include(cmake/VellumMsvcRuntime.cmake)
+
 include(CTest)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

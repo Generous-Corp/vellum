@@ -77,6 +77,19 @@ FRAMEWORK_DIR = "framework"
 FRAMEWORK_TRANSFER = "provenance/framework/transfer.json"
 
 
+def is_finder_metadata(path: Path) -> bool:
+    """A macOS Finder file (.DS_Store, AppleDouble ._*); only an untracked one is outside the file set."""
+    return path.name == ".DS_Store" or path.name.startswith("._")
+
+
+def tracked_paths(repo: Path) -> set[str]:
+    """Paths git tracks under repo; empty when repo is not a git checkout."""
+    done = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"], capture_output=True, check=False)
+    if done.returncode:
+        return set()
+    return set(done.stdout.decode("utf-8", errors="surrogateescape").split("\0"))
+
+
 def transferred(repo: Path) -> bool:
     """Whether the units were transferred to framework/; a half-transferred checkout is refused.
 
@@ -191,6 +204,11 @@ def with_respelled_definitions(definitions) -> list[str]:
     return sorted(result)
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+# A Visual Studio generator adds this utility target as a dependency of every
+# target it builds, so a platform record exported on Windows names it in each
+# target's link list. It builds nothing and is not part of the mirror.
+GENERATOR_UTILITY_TARGETS = frozenset({"ZERO_CHECK"})
+
 BUILD_TIMESTAMP_PLACEHOLDER = "<build-timestamp>"
 
 # Vellum-owned build recipes for the pinned dependencies a closure may name.
@@ -464,7 +482,10 @@ def verify_framework_identity(repo: Path, receipt_path: str, receipt: dict[str, 
         raise PlanError(f"{FRAMEWORK_TRANSFER} does not name the newest receipt {receipt_path}")
     expected, _, _ = framework_file_set(repo)
     root = repo / FRAMEWORK_DIR
-    actual = {path.relative_to(repo).as_posix() for path in root.rglob("*") if path.is_file() or path.is_symlink()}
+    tracked = tracked_paths(repo)
+    actual = {path.relative_to(repo).as_posix() for path in root.rglob("*")
+              if (path.is_file() or path.is_symlink())
+              and (not is_finder_metadata(path) or path.relative_to(repo).as_posix() in tracked)}
     extra, missing = sorted(actual - expected), sorted(expected - actual)
     if extra:
         raise PlanError("framework/ holds files its file set (the transfer record and the ports ledger) "
@@ -2101,6 +2122,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                         sources.append(str(roots[dep] / relative))
             internal, external = [], []
             for link in target.get("link_targets", []):
+                if link in GENERATOR_UTILITY_TARGETS:
+                    continue
                 if link in all_targets:
                     internal.append(link)
                 elif link in provided:
