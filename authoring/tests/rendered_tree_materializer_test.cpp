@@ -2166,7 +2166,7 @@ bool structured_box_paint() {
       "border":{"width":2,"style":"solid","color":"#112233"},"borderTopLeftRadius":3,
       "borderTopRightRadius":5,"borderBottomRightRadius":7,"borderBottomLeftRadius":9,
       "boxShadow":[{"offsetX":1,"offsetY":2,"blurRadius":3,"color":"#00000080"},
-      {"offsetX":-1,"offsetY":-2,"blurRadius":1,"color":"#ffffff40"}]},"children":[]}})JSON";
+      {"offsetX":-1,"offsetY":-2,"blurRadius":1,"color":"#ffffff40","inset":true}]},"children":[]}})JSON";
     vellum::authoring::RenderedApplication rendered;
     std::string error;
     std::vector<vellum::graphics::LoweringDiagnostic> diagnostics;
@@ -2176,6 +2176,7 @@ bool structured_box_paint() {
     }
     const auto* node = vellum::graphics::find_node(rendered.scene.root, "paint");
     return node && node->border_width == 2.0F && node->box_shadows.size() == 2U &&
+           !node->box_shadows[0].inset && node->box_shadows[1].inset &&
            node->corner_radii && node->corner_radii->top_left == 3.0F &&
            node->corner_radii->bottom_left == 9.0F;
 }

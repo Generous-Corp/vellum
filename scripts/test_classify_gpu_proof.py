@@ -601,6 +601,52 @@ class CheapLaneStepTests(StepHarness):
         self.assertEqual(output, "", result.stdout + result.stderr)
         self.assertIn("unavailable", result.stdout)
 
+    def test_output_from_a_failed_classifier_never_skips_the_proof(self) -> None:
+        # A base classifier that prints the skip verdict and then fails: the
+        # step must ignore what it printed and run the proof. The decide job's
+        # copy of this step is byte-identical (test_ci_runner_policy.py).
+        self.write("scripts/classify_gpu_proof.py",
+                   "import sys\nprint('not-required')\nsys.exit(1)\n")
+        self.commit("failing classifier")
+        sha = self.merge({CURSOR: '{"v": 4}\n'})
+        result, output = self.run_step(CLASSIFY_STEP, sha)
+        self.assertEqual(output, "", result.stdout + result.stderr)
+        self.assertIn("unavailable", result.stdout)
+
+    def test_output_from_a_failed_classifier_runs_the_early_full_proof(self) -> None:
+        self.write("scripts/classify_gpu_proof.py", "import sys\nprint('cheap')\nsys.exit(1)\n")
+        self.commit("failing classifier")
+        sha = self.merge({"docs/note.md": "x\n"})
+        result, output = self.run_depth(sha)
+        self.assertEqual(output, "", result.stdout + result.stderr)
+        self.assertIn("unavailable", result.stdout)
+
+    def test_a_new_test_the_change_classes_pr_fast_runs_the_early_full_proof(self) -> None:
+        # Only the base's evidence routes a pull request to the cheap lane. A
+        # new test the base does not class runs the full proof whatever the
+        # change's own manifest says: a valid pr-fast entry, or one hidden
+        # behind a duplicate key. PR code runs in the same job as the guard,
+        # so no evidence it produces can admit the test instead.
+        name = "vellum.framework.brand-new"
+        valid = json.dumps({"schema": "vellum.ctest-classes.v1",
+                            "classes": {"pr-fast": ["vellum.a", name], "gpu": [], "slow": []}})
+        duplicate = ('{"schema": "vellum.ctest-classes.v1", "classes": {"pr-fast": ["vellum.a"], '
+                     '"gpu": [], "slow": [], "pr-fast": ["vellum.a", "%s"]}}' % name)
+        base = self.git("rev-parse", "HEAD")
+        for label, manifest in (("valid", valid), ("duplicate keys", duplicate)):
+            with self.subTest(manifest=label):
+                subprocess.run(["git", "-C", str(self.root), "branch", "-q", "-D", "topic"],
+                               capture_output=True)
+                self.git("checkout", "-q", "-B", "main", base)
+                sha = self.merge({"tools/framework-tests/brand_new_test.cpp": "int t() { return 0; }\n",
+                                  "scripts/ctest_classes.json": manifest})
+                result, output = self.run_depth(sha)
+                self.assertEqual(output, "", result.stdout + result.stderr)
+                self.assertIn("the base's classifier says: early", result.stdout)
+                guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
+                self.assertNotEqual(guard.returncode, 0)
+                self.assertIn("the base's classifier says: early", guard.stdout)
+
     def test_a_base_without_a_class_manifest_runs_the_early_full_proof(self) -> None:
         # The rule ships before its data: until a manifest exists on the base
         # every pull request, the one that adds the manifest included, runs the

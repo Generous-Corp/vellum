@@ -110,6 +110,27 @@ class LiveBrowserGateTests(unittest.TestCase):
         self.assertEqual(gradient["centerX"], 0.25)
         self.assertEqual(gradient["centerY"], 0.75)
 
+    def test_computed_material_retains_repeating_pixel_band(self) -> None:
+        node = {"kind": "view", "properties": {}}
+        lower_computed_material(node, {"background-image":
+            "repeating-linear-gradient(rgb(42, 42, 47) 0px, rgb(42, 42, 47) 3px, "
+            "rgb(26, 26, 29) 3px, rgb(26, 26, 29) 5px)"}, (0, 0, 24, 110))
+        self.assertEqual(node["properties"]["paint"]["backgroundGradients"], [{
+            "kind": "linear", "angle": 180, "repeating": True, "repeatLength": 5,
+            "stops": [
+                {"position": 0, "color": "#2a2a2f"},
+                {"position": 0.6, "color": "#2a2a2f"},
+                {"position": 0.6, "color": "#1a1a1d"},
+                {"position": 1, "color": "#1a1a1d"},
+            ],
+        }])
+
+    def test_computed_material_rejects_repeating_band_with_offset_origin(self) -> None:
+        with self.assertRaisesRegex(BackendFailure, "unsupported CSS gradient layer"):
+            lower_computed_material({"kind": "view", "properties": {}}, {"background-image":
+                "repeating-linear-gradient(rgb(42, 42, 47) 2px, rgb(26, 26, 29) 5px)"},
+                (0, 0, 24, 110))
+
     def test_computed_material_rejects_default_radial_gradient(self) -> None:
         node = {"kind": "view", "properties": {}}
         with self.assertRaisesRegex(BackendFailure, "default radial gradients") as raised:
@@ -703,6 +724,26 @@ class WebCaptureArtifactTests(unittest.TestCase):
         # The file shows the page the browser drew: the square, then the background.
         self.assertEqual(pixel(20, 20), (250, 20, 30, 255))
         self.assertEqual(pixel(viewport["width"] // 2, viewport["height"] // 2), (10, 100, 200, 255))
+
+
+    @live_browser.requires_pinned_chrome
+    def test_declared_viewport_applies_before_the_page_initializes(self) -> None:
+        site = self.project / "site"
+        site.mkdir()
+        (site / "index.html").write_text(
+            '<!doctype html><body style="margin:0"><script>'
+            'document.body.style.background = innerWidth === 960 && innerHeight === 640 '
+            '? "rgb(14,101,199)" : "rgb(199,101,14)";'
+            '</script>', encoding="utf-8",
+        )
+        viewport = {"width": 960, "height": 640}
+        plan = validate_interaction_plan({**self.PLAN, "viewport": viewport})
+        envelope = run_chrome_interaction_capture(site, plan)
+        self.assertEqual(envelope["viewport"], viewport)
+        artifact = write_capture_artifact(envelope, self.project / "artifacts/viewport.png")
+        image = vellum_png.read_png(self.project / "artifacts/viewport.png")
+        self.assertEqual((artifact["width"], artifact["height"]), (960, 640))
+        self.assertEqual(tuple(image.pixels[:4]), (14, 101, 199, 255))
 
 
 class WebNoBuildFreshnessTests(unittest.TestCase):

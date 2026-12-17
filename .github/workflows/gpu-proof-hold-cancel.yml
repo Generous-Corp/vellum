@@ -1,0 +1,49 @@
+# Cancels the unfinished GPU proofs of pull-request heads that carry a HOLD:
+# a held head can never be approved, so its proof only holds a Mac. A newer
+# push already cancels the older proof through gpu-macos.yml's concurrency
+# group. Both triggers run only the default branch's definition: there is no
+# manual dispatch, which would run any branch's copy with this token. The
+# job also refuses any ref but main and checks out main's script, and it can
+# only cancel runs; it is not a required check.
+# VELLUM_GPU_HOLD_CANCEL=enforce cancels; anything else only reports.
+name: GPU proof HOLD cancel
+
+on:
+  workflow_run:
+    workflows: [Review verdict]
+    types: [completed]
+  schedule:
+    - cron: '*/20 * * * *'
+
+permissions:
+  actions: write
+  contents: read
+  statuses: read
+
+concurrency:
+  group: gpu-proof-hold-cancel
+  cancel-in-progress: true
+
+jobs:
+  cancel-held:
+    name: cancel-held
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the cancellation script without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/cancel_held_gpu_proofs.py
+          sparse-checkout-cone-mode: false
+
+      - name: Cancel GPU proofs of held heads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ vars.VELLUM_GPU_HOLD_CANCEL == 'enforce' && 'enforce' || 'shadow' }}
+        run: |
+          python3 -I scripts/cancel_held_gpu_proofs.py \
+            --repository "$GITHUB_REPOSITORY" --mode "$MODE"
