@@ -1,3 +1,4 @@
+// timing-stress-exempt: the clock only makes a unique temporary directory name.
 // The preset library over a real PresetManager, PresetMetadataStore and
 // ProgramMap: indexing and search, edits that persist across instances,
 // re-linking a renamed preset by its digest, orphan cleanup, and the program
