@@ -346,7 +346,9 @@ if(APPLE)
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
         MACOSX_RPATH ON)
 endif()
-if(WIN32)
+# Key on the target, not the host: a Windows host configuring another platform
+# keeps WIN32 set and does not carry the Windows-only module.
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     include("${CMAKE_CURRENT_LIST_DIR}/VellumWindowsIcuData.cmake")
     vellum_windows_icu_data_stage("${VELLUM_SKIA_DIR}" vellum-skia-icu-data vellum-skia-dawn-provider)
 endif()
