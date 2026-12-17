@@ -275,6 +275,7 @@ function retainedStyle(context, node, viewport, root) {
         }
         const retainedShadows = shadows.map((shadow) => ({
             ...paintNumbers(shadow, ['offsetX', 'offsetY', 'blurRadius', 'spreadRadius']),
+            ...(shadow.inset === undefined ? {} : { inset: shadow.inset }),
             color: colorSlot(context, refs, 'boxShadow', shadow.color),
         }));
         if (retainedShadows.length > 1 && refs.boxShadow !== undefined) {

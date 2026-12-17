@@ -833,6 +833,138 @@ class ExternalIncludeConfinementTest(unittest.TestCase):
             self.assertIn("is not confined to its dependency", str(caught.exception))
 
 
+class SystemIncludeTest(unittest.TestCase):
+    """A @system include maps to the host directory dpkg proves the recorded package installed."""
+
+    PATH = "@system/libfreetype-dev/2.14.2+dfsg-1ubuntu0.2/freetype2"
+    DIR = "/usr/include/freetype2"
+
+    @staticmethod
+    def dpkg(owners: dict[str, str], versions: dict[str, str]):
+        def query(*args: str) -> str:
+            if args[0] == "-S":
+                return owners.get(args[1], "")
+            return versions.get(args[-1], "")
+        return query
+
+    def resolve(self, path: str = PATH, *, system: str = "Linux", owner: str = "libfreetype-dev:amd64",
+                version: str = "2.14.2+dfsg-1ubuntu0.2", dirs: tuple[str, ...] = (DIR,)) -> str:
+        query = self.dpkg({self.DIR: f"{owner}: {self.DIR}"}, {owner: version})
+        return mp.system_include(path, system=system, query=query, is_dir=lambda p: p in dirs,
+                                 resolve=lambda p: p)
+
+    def test_an_installed_package_maps_to_its_directory(self) -> None:
+        self.assertEqual(self.resolve(), self.DIR)
+
+    def test_map_include_routes_system_paths_here(self) -> None:
+        with mock.patch.object(mp, "system_include", return_value="/usr/include/freetype2") as resolve:
+            self.assertEqual(mp.map_include(self.PATH, Path("/repo"), {}, {}, "B", {}), "/usr/include/freetype2")
+        resolve.assert_called_once_with(self.PATH)
+
+    def test_a_different_debian_revision_is_refused(self) -> None:
+        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2.14.2\\+dfsg-1ubuntu0.3"):
+            self.resolve(version="2.14.2+dfsg-1ubuntu0.3")
+
+    def test_a_native_package_hyphenated_upstream_version_must_match_exactly(self) -> None:
+        path = "@system/libfreetype-dev/1.2-rc1/freetype2"
+        self.assertEqual(self.resolve(path, version="1.2-rc1"), self.DIR)
+        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 1.2-rc2, not 1.2-rc1"):
+            self.resolve(path, version="1.2-rc2")
+
+    def test_an_epoch_mismatch_is_refused_and_an_epoch_match_accepted(self) -> None:
+        # The recorded spelling replaces ':' with '_'.
+        path = "@system/libfreetype-dev/1_2.14.2-1/freetype2"
+        self.assertEqual(self.resolve(path, version="1:2.14.2-1"), self.DIR)
+        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2:2.14.2-1"):
+            self.resolve(path, version="2:2.14.2-1")
+        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2.14.2-1"):
+            self.resolve(path, version="2.14.2-1")
+
+    def test_another_upstream_version_is_refused(self) -> None:
+        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2.15.0-1, not 2.14.2"):
+            self.resolve(version="2.15.0-1")
+
+    def test_another_owner_is_refused(self) -> None:
+        with self.assertRaisesRegex(mp.PlanError, "belongs to libfoo-dev, not libfreetype-dev"):
+            self.resolve(owner="libfoo-dev")
+
+    def test_a_missing_or_unowned_directory_is_refused(self) -> None:
+        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
+            self.resolve(dirs=())
+        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
+            mp.system_include(self.PATH, system="Linux", query=lambda *a: "", is_dir=lambda p: True,
+                              resolve=lambda p: p)
+
+    def test_a_non_linux_host_is_refused(self) -> None:
+        for system in ("Darwin", "Windows"):
+            with self.subTest(system=system), self.assertRaisesRegex(mp.PlanError, "this host is not Linux"):
+                self.resolve(system=system)
+
+    def test_a_climbing_or_malformed_path_is_refused(self) -> None:
+        def installed(*args: str) -> str:
+            if args[0] == "-S":
+                return f"libfreetype-dev: {args[1]}"
+            return "2.14.2+dfsg-1ubuntu0.2"
+
+        for path in ("@system/libfreetype-dev/2.14.2+dfsg-1ubuntu0.2/../../etc",
+                     "@system/libfreetype-dev/2.14.2+dfsg-1ubuntu0.2/a//b"):
+            with self.subTest(path=path), self.assertRaisesRegex(
+                    mp.PlanError, "is not confined to the system include directory"):
+                mp.system_include(path, system="Linux", query=installed, is_dir=lambda _: True,
+                                  resolve=lambda candidate: candidate)
+        for path in ("@system/LibFoo/1.0/x", "@system/libfoo", "@system//1.0/x"):
+            with self.subTest(path=path), self.assertRaises(mp.PlanError):
+                self.resolve(path)
+
+    def test_two_owners_are_not_an_owner(self) -> None:
+        query = self.dpkg({self.DIR: f"libfreetype-dev, libother-dev: {self.DIR}"},
+                          {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
+        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
+            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR,
+                              resolve=lambda p: p)
+
+    def test_a_symlink_that_leaves_the_approved_roots_is_refused(self) -> None:
+        query = self.dpkg({self.DIR: f"libfreetype-dev: {self.DIR}", "/opt/evil/freetype2": "libfreetype-dev: /opt/evil/freetype2"},
+                          {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
+        resolve = lambda p: "/opt/evil/freetype2" if p == self.DIR else p
+        with self.assertRaisesRegex(mp.PlanError, "resolves to /opt/evil/freetype2, outside"):
+            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR, resolve=resolve)
+
+    def test_a_symlinked_root_cannot_move_the_boundary(self) -> None:
+        # /usr/include itself resolves to /opt/evil/include, so the candidate
+        # stays inside the resolved spelling of its root but outside the fixed one.
+        moved = "/opt/evil/include/freetype2"
+        query = self.dpkg({moved: f"libfreetype-dev: {moved}"}, {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
+        resolve = lambda p: p.replace("/usr/include", "/opt/evil/include", 1)
+        with self.assertRaisesRegex(mp.PlanError, "resolves to /opt/evil/include/freetype2, outside"):
+            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR, resolve=resolve)
+
+    def test_a_symlink_inside_the_roots_is_checked_at_its_resolved_path(self) -> None:
+        target = "/usr/include/freetype2-real"
+        query = self.dpkg({target: f"libfreetype-dev: {target}"}, {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
+        resolve = lambda p: target if p == self.DIR else p
+        self.assertEqual(mp.system_include(self.PATH, system="Linux", query=query,
+                                           is_dir=lambda p: p == self.DIR, resolve=resolve), target)
+        unowned = self.dpkg({self.DIR: f"libfreetype-dev: {self.DIR}"}, {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
+        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
+            mp.system_include(self.PATH, system="Linux", query=unowned,
+                              is_dir=lambda p: p == self.DIR, resolve=resolve)
+
+    def test_a_match_under_the_second_root_is_found_after_a_mismatch_under_the_first(self) -> None:
+        first, second = "/usr/include/freetype2", "/usr/local/include/freetype2"
+        query = self.dpkg({first: f"libfoo-dev: {first}", second: f"libfreetype-dev: {second}"},
+                          {"libfoo-dev": "1.0-1", "libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
+        self.assertEqual(mp.system_include(self.PATH, system="Linux", query=query,
+                                           is_dir=lambda p: p in (first, second), resolve=lambda p: p), second)
+
+    def test_a_package_named_diversion_is_still_an_owner(self) -> None:
+        self.assertEqual(mp.dpkg_owner(self.DIR, self.dpkg({self.DIR: f"diversion-tools: {self.DIR}"},
+                                                           {"diversion-tools": "1.0-1"})),
+                         ("diversion-tools", "1.0-1"))
+        diverted = self.dpkg({self.DIR: f"diversion by foo from: {self.DIR}"}, {})
+        self.assertIsNone(mp.dpkg_owner(self.DIR, diverted))
+
+
 class PreludeHeaderTest(unittest.TestCase):
     def js_paths(self, cmake: str) -> list[str]:
         return ["js/web-compat.js", "js/react-shim.js"]
