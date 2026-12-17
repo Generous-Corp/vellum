@@ -314,11 +314,25 @@ The cheap lane runs on the same runner class as the old pull-request proof
 registered with TartCI yet. `decide` routes only runs that report, so the
 cheap lane still builds on the fleet.
 
+### Merge-queue mode (owner switch)
+
+The repository variable `VELLUM_GPU_PR_GATING` is the owner's switch; a pull
+request cannot set it. When it is exactly `merge-queue`, every pull request
+takes the cheap lane, whatever its label or the base's classifier says, and
+"Check changed tests that read a clock" runs in that lane too. The merge
+group, pushes, tags, the nightly run and dispatches always run the full GPU
+proof and the sterile-consumer journey; the cheap-lane guard still fails any
+of them that takes the cheap lane. `gpu-macos-arm64` and `sterile-consumer`
+report under the same names in both modes. The 100x timing stress needs the
+full build, so this mode skips it. Unset, or any other value (the match is
+exact and case-sensitive), changes nothing. `VELLUM_PR_GPU_PROOF=full` still
+wins over this mode. To turn the mode off, delete `VELLUM_GPU_PR_GATING`.
+
 ### Roll back
 
 Set the repository variable `VELLUM_PR_GPU_PROOF` to `full`. Every pull request
-then takes the early full proof again. Delete the variable to return to the
-cheap lane. Nothing else changes: the required context names, the merge group
+then takes the early full proof again, in merge-queue mode too. Delete the
+variable to return to the cheap lane. Nothing else changes: the required context names, the merge group
 and the receipts are the same either way.
 
 ### Retry and alarms

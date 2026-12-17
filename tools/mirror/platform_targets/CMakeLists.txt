@@ -3,6 +3,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(MirrorPlatformProbe LANGUAGES C CXX)
 set(CMAKE_INSTALL_LIBDIR lib)
+set(CMAKE_INSTALL_BINDIR bin)
 set(CMAKE_INSTALL_DATADIR share)
 
 set(PROJECT_SOURCE_DIR "${PROBE_ROOT}")
