@@ -375,6 +375,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_ios_simulator_checks.py",
+        "isolated": true
+      },
+      {
         "script": "tools/mirror/consumer/ios-auv3/test_metal_ios_runtime_contract.py",
         "isolated": true
       },
@@ -638,10 +642,19 @@
         "script": "scripts/test_select_reusable_merge_group_proof.py"
       },
       {
+        "script": "scripts/test_select_merge_group_run.py"
+      },
+      {
         "script": "scripts/test_classify_gpu_proof.py"
       },
       {
+        "script": "scripts/test_gpu_proof_input_key.py"
+      },
+      {
         "script": "scripts/test_gpu_proof_guard.py"
+      },
+      {
+        "script": "scripts/test_gpu_proof_periodic.py"
       },
       {
         "script": "scripts/test_sterile_proof_vm.py"
@@ -687,6 +700,10 @@
       },
       {
         "script": "scripts/test_cancel_held_gpu_proofs.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_order_queue_proofs.py",
         "isolated": true
       },
       {
@@ -787,6 +804,10 @@
       },
       {
         "script": "scripts/test_sdk_repro_inputs.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_gpu_package_receipt.py",
         "isolated": true
       }
     ]

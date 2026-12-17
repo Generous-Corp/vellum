@@ -12,6 +12,8 @@ on:
     tags: ['v[0-9]*']
 
 permissions:
+  # actions: read lets a push to main find the merge_group run it reports.
+  actions: read
   contents: read
 
 env:
@@ -44,6 +46,34 @@ jobs:
           # their native queue tree and are intentionally unchanged.
           persist-credentials: false
 
+      # A push to main carries the commit its merge_group run already checked,
+      # with the same environment, so it reports that run instead of repeating
+      # it when scripts/select_merge_group_run.py proves the newest queue run
+      # of this exact commit ran every step skipped below. The job still runs
+      # and concludes success, which release_request.py and
+      # verify_authority_expansion.py require of the push check run; a tree with a parity completion record never
+      # reuses. Pull requests, the queue and tag pushes always run in full.
+      - name: Reuse the merge-queue run of this exact commit
+        id: reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          if run_id="$(python3 -I scripts/select_merge_group_run.py \
+              --repository "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" \
+              --workflow product-quality.yml --job product-quality \
+              --step "Set up Node.js" \
+              --step "Verify CLI, installer, artifact, and agent contracts" \
+              --step "Verify DesignIR and UI packages" \
+              --step "Upload product-contract evidence" \
+              --summary "${GITHUB_STEP_SUMMARY:-/dev/null}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::notice::product-quality passed on this commit in merge-queue run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
+            echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::no reusable merge-queue run; running product-quality in full"
+          fi
+
       - name: Merge current main into the pull request head
         if: github.event_name == 'pull_request'
         # A local, non-secret identity: a merge needs one even with --no-commit,
@@ -53,6 +83,7 @@ jobs:
           git -c user.name=vellum-ci -c user.email=vellum-ci@users.noreply.github.com merge --no-commit --no-ff origin/main
 
       - name: Set up Node.js
+        if: steps.reuse.outputs.run_id == ''
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 20
@@ -63,17 +94,19 @@ jobs:
             tools/import-design/jsx-runtime/package-lock.json
 
       - name: Verify CLI, installer, artifact, and agent contracts
+        if: steps.reuse.outputs.run_id == ''
         run: |
           python3 -I scripts/run_ci_lane.py --lane product-quality
 
       - name: Verify DesignIR and UI packages
+        if: steps.reuse.outputs.run_id == ''
         run: |
           npm run check --prefix packages/vellum-design-ir
           npm ci --prefix packages/vellum-ui
           npm run check --prefix packages/vellum-ui
 
       - name: Upload product-contract evidence
-        if: always()
+        if: always() && steps.reuse.outputs.run_id == ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-product-contract

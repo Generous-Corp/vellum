@@ -392,7 +392,10 @@ function validateBoxShadow(value, path) {
 
 function validateBoxShadowEntry(value, path) {
     const shadow = paintStyleObject(
-        value, path, ['offsetX', 'offsetY', 'blurRadius', 'spreadRadius', 'color']);
+        value, path, ['offsetX', 'offsetY', 'blurRadius', 'spreadRadius', 'color', 'inset']);
+    if (shadow.inset !== undefined && typeof shadow.inset !== 'boolean') {
+        throw new TypeError(`${path}.inset must be a boolean`);
+    }
     for (const name of ['offsetX', 'offsetY']) {
         finitePaintNumber(shadow[name], `${path}.${name}`, { optional: true });
     }
@@ -1473,16 +1476,22 @@ export function mount(application) {
         renderJSON() {
             return stableStringify({ protocol: PROTOCOL, tree: runtime.render() });
         },
-        dispatchJSON(requestJSON) {
+        dispatchJSON(requestJSON, nativeTransport = false) {
             const request = JSON.parse(requestJSON);
             if (!request || request.protocol !== PROTOCOL || typeof request.action !== 'string') {
                 throw new Error(`invalid ${PROTOCOL} dispatch request`);
             }
             assertPlainJson(request.payload ?? null, 'payload');
-            return stableStringify({
+            const envelope = {
                 protocol: PROTOCOL,
                 tree: runtime.dispatch(request.action, request.payload ?? null),
-            });
+            };
+            // Dispatch constructs a fresh validated tree. Native readers use
+            // object fields by name, so they skip canonical key ordering but still
+            // get the plain-JSON check (sparse arrays and non-finite values reject).
+            if (nativeTransport !== true) return stableStringify(envelope);
+            assertPlainJson(envelope);
+            return JSON.stringify(envelope);
         },
         snapshotStateJSON() {
             return stableStringify({ protocol: PROTOCOL, state: runtime.snapshot() });

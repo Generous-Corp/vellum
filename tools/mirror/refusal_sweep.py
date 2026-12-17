@@ -19,7 +19,7 @@ import ast, subprocess, sys, pathlib
 repo = pathlib.Path(sys.argv[1]); which = sys.argv[2]
 only = {int(x) for x in sys.argv[3:]}
 M = "tools/mirror/mirror_package.py"; F = "tools/mirror/framework_ports.py"; R = "tools/mirror/port_respell.py"; V = "tools/provenance/verify_extraction.py"
-VF = {"derive_framework_transfer","load_framework_ports","framework_ports_history_errors","framework_ports_landed",
+VF = {"derive_framework_transfer","load_framework_ports","framework_ports_history_errors","framework_ports_ordered","framework_row_files_history_errors",
  "framework_ports_joining_errors","framework_ports_pulp_errors","framework_ports_native_errors","framework_ports_state",
  "framework_transfer_state","framework_introduction_errors","framework_landed_respell",
  "framework_transfer_records","framework_record_texts","framework_respell_base_table",

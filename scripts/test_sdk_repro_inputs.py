@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The path filter that decides whether a pull request builds the SDK twice."""
+"""When the full proof builds the SDK twice, and the path filter that decides it
+for a pull request or queue run under VELLUM_SDK_REPRO_PER_CHANGE=on."""
 
 from __future__ import annotations
 
@@ -94,18 +95,22 @@ class SdkReproInputsTests(unittest.TestCase):
         # The comparison runs whenever the SDK was built twice.
         self.assertIn('if [ "$single_build" != true ]; then\n            python3 scripts/compare_sdk_archives.py', step)
         self.assertIn('cmp "$first/SHA256SUMS" "$second/SHA256SUMS"', step)
+        # The rollback is a repository variable, passed through the environment.
+        self.assertIn("SDK_REPRO_PER_CHANGE: ${{ vars.VELLUM_SDK_REPRO_PER_CHANGE }}", step)
+        self.assertIn('if [ "${SDK_REPRO_PER_CHANGE:-}" = on ]; then', arm)
 
 
     def decide(self, event: str, changed: str, *, base_has_decider: bool = True,
                origin_main: str = "", decider_source: str | None = None, ahead: str = "",
-               stale_event_base: bool = False) -> str:
+               stale_event_base: bool = False, per_change: str | None = "on") -> str:
         """Run the workflow's own decision block against a throwaway repository.
 
         ``origin_main`` is the revision ``refs/remotes/origin/main`` points at
         (unset when empty). ``ahead`` is a path changed by a queue entry ahead
         of this one, committed between the base and this change. With
         ``stale_event_base`` the environment also carries the event's base as
-        the parent group, which the step must ignore.
+        the parent group, which the step must ignore. ``per_change`` is the
+        value of VELLUM_SDK_REPRO_PER_CHANGE (unset when None).
         """
         text = WORKFLOW.read_text(encoding="utf-8")
         step = text.split("      - name: Prove the installed SDK artifact is reproducible\n", 1)[1]
@@ -144,6 +149,9 @@ class SdkReproInputsTests(unittest.TestCase):
             environment = {**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_SHA": head,
                            "RUNNER_TEMP": temporary,
                            "QUEUE_BASE": parent if stale_event_base else ""}
+            environment.pop("SDK_REPRO_PER_CHANGE", None)
+            if per_change is not None:
+                environment["SDK_REPRO_PER_CHANGE"] = per_change
             result = subprocess.run(["bash", "-c", f"set -euo pipefail\n{block}\necho single=$single_build"],
                                     cwd=repo, env=environment, capture_output=True, text=True, check=True)
             return result.stdout.strip().splitlines()[-1]
@@ -175,6 +183,28 @@ class SdkReproInputsTests(unittest.TestCase):
         # Control: the same harmless diff with a base builds once on a queue run.
         self.assertEqual(self.decide("merge_group", "docs/a.md", origin_main="HEAD^"), "single=true")
 
+
+    def test_proposals_build_once_unless_per_change_is_on(self) -> None:
+        # Unset, empty or any other value: a pull request or queue run builds
+        # once whatever it changes, with or without a base or a decider.
+        for per_change in (None, "", "off", "ON", "true"):
+            for event in ("pull_request", "merge_group"):
+                with self.subTest(per_change=per_change, event=event):
+                    self.assertEqual(self.decide(event, "cmake/VellumSkiaDawn.cmake",
+                                                 per_change=per_change), "single=true")
+                    self.assertEqual(self.decide(event, "docs/a.md", base_has_decider=False,
+                                                 per_change=per_change), "single=true")
+        # Control: `on` brings the double build back for the same change.
+        self.assertEqual(self.decide("pull_request", "cmake/VellumSkiaDawn.cmake"), "single=false")
+        self.assertEqual(self.decide("merge_group", "cmake/VellumSkiaDawn.cmake",
+                                     origin_main="HEAD^"), "single=false")
+
+    def test_backstop_events_build_twice_whatever_the_variable(self) -> None:
+        for per_change in (None, "on", "off"):
+            for event in ("push", "schedule", "workflow_dispatch"):
+                with self.subTest(per_change=per_change, event=event):
+                    self.assertEqual(self.decide(event, "docs/a.md", per_change=per_change),
+                                     "single=false")
 
     def test_a_queue_entry_behind_a_code_entry_is_judged_against_main(self) -> None:
         # The entry ahead changes SDK build input and has not landed; this entry

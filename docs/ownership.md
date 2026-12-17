@@ -65,8 +65,12 @@ units' kept `PULP_*` macros, `pulp-*` target names and plug-in-host prose are a
 counted debt in
 [`provenance/framework-name-debt.json`](../provenance/framework-name-debt.json)
 that may only fall. An edit may change any file's bytes. The file set changes
-only through the append-only
-[`provenance/framework/ports.json`](../provenance/framework/ports.json): each
+only through the append-only ports ledger:
+[`provenance/framework/ports.json`](../provenance/framework/ports.json) and one
+file per row under `provenance/framework/ports.d/`, where new rows go so that
+concurrent ports never edit the same file
+(`python3 tools/mirror/framework_ports.py name <framework_path>` prints the
+file name). Each
 row adds or removes one `framework/` path and names the Pulp path and commits
 the content came from, or `native` for a file Vellum wrote. A file of Pulp
 origin joins as Pulp's bytes at the named commit put through the transfer's

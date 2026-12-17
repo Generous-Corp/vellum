@@ -17,6 +17,7 @@
 # mirror_package.py refuses a platform without a verified record, so a platform
 # is enabled only by landing one.
 include("${CMAKE_CURRENT_LIST_DIR}/VellumMirrorPlatform.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/VellumWindowsExports.cmake")
 vellum_mirror_platform_args(_vellum_mirror_platform_args)
 # The Apple-only link rules below apply to macOS alone, not to the other Apple
 # systems, which plan from their own closure records.
@@ -159,6 +160,12 @@ foreach(_vellum_mirror_manifest IN ITEMS provenance/framework/ports.json provena
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             "${PROJECT_SOURCE_DIR}/${_vellum_mirror_manifest}")
     endif()
+endforeach()
+# A row file in the ports ledger's directory decides what is compiled too.
+file(GLOB _vellum_mirror_port_rows CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/provenance/framework/ports.d/*.json")
+foreach(_vellum_mirror_port_row IN LISTS _vellum_mirror_port_rows)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vellum_mirror_port_row}")
 endforeach()
 # The plan names this directory for the binary-data include root.
 set(VELLUM_MIRROR_BINARY_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/vellum-mirror-binary-data")
@@ -414,13 +421,15 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         # no native installer, so a mirrored GpuSurface or GpuCompute fails
         # until the host registers one through
         # pulp::render::set_dawn_proc_installer(). The sources are unchanged.
+        # A ported file tests the switch under its Vellum spelling, so both
+        # names are defined.
         # A receipt whose pulp-gpu-device forwards to gpu-runtime compiles no
         # installer at all, and gpu-runtime's own build carries Vellum's
         # host-owned setting, so the switch applies only to the older receipts.
         if(_vellum_mirror_target STREQUAL "pulp-gpu-device"
            AND NOT VELLUM_MIRROR_TARGET_${_tkey}_IN_TREE_INTERFACES)
             target_compile_definitions("${_vellum_mirror_target}" PRIVATE
-                PULP_DAWN_PROCS_HOST_OWNED=1)
+                PULP_DAWN_PROCS_HOST_OWNED=1 VELLUM_DAWN_PROCS_HOST_OWNED=1)
         endif()
         target_compile_options("${_vellum_mirror_target}" PRIVATE
             ${_vellum_mirror_prefix_maps})
@@ -760,6 +769,10 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
                 ${_provider_unit_links})
         endif()
         target_link_libraries(vellum-skia-dawn-provider PRIVATE ${_third_party})
+        # Windows: the provider DLL needs an export list too. Every Skia unit
+        # adds its objects to the one provider, so the list is made once, after
+        # the unit loop, from all of them.
+        vellum_mirror_windows_provider_collect(${_provider_whole})
         # Retain a concrete provider binding in this otherwise empty frontend.
         # Loading the frontend must also load its re-exported provider.
         target_sources("${_library}" PRIVATE
@@ -775,6 +788,10 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         target_link_libraries("${_library}" PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_whole}>"
             ${_third_party})
+        if(WIN32)
+            vellum_mirror_windows_export_def("${_image}"
+                "vellum-mirror-${_vellum_mirror_unit}${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 1 ${_whole})
+        endif()
         if(_unit_links)
             target_link_libraries("${_library}" PUBLIC ${_unit_links})
         endif()
@@ -828,6 +845,29 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     target_link_libraries("${_library}" INTERFACE Vellum::Value)
     list(APPEND _vellum_mirror_unit_libraries "${_library}")
 endforeach()
+
+if(WIN32 AND TARGET vellum-skia-dawn-provider)
+    # Without an export list the provider DLL has no import library. The
+    # frontend image exports vellum_mirror_forwarding_anchor (unit_anchor.cpp).
+    # The provider holds Skia's Direct3D, WGL and GDI font code and the render
+    # loop's DWM call; as a DLL it must name the import libraries they use
+    # (unresolved at link time in hosted run 49604232236).
+    target_link_libraries(vellum-skia-dawn-provider PRIVATE d3dcompiler opengl32 usp10 dwmapi)
+    # The provider also compiles its own objects (graphics/src: SkiaDawnSurface
+    # and the rest). The generated list covers only the whole-archived mirror
+    # libraries, so CMake's export-all supplies the provider's own symbols.
+    set_target_properties(vellum-skia-dawn-provider PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    # Dawn's wgpu* C entry points live in its own archive, which the provider
+    # links but does not whole-archive; export just those names so the harness
+    # and GPU tests link against the provider (6 unresolved externals each in
+    # hosted run 49662216728).
+    set(_vellum_dawn_c_api)
+    if(TARGET VellumGpuRuntime::Dawn)
+        set(_vellum_dawn_c_api C_API_TARGETS VellumGpuRuntime::Dawn C_API_PREFIX wgpu)
+    endif()
+    vellum_mirror_windows_provider_export_def(vellum-skia-dawn-provider
+        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 0 ${_vellum_dawn_c_api})
+endif()
 
 # Service discovery (ServiceBrowser, ServicePublisher and the Bonjour backend
 # they install) is its own library on macOS. The backend imports the DNSService API,

@@ -103,6 +103,7 @@
       "vellum.framework.macos-view-accessibility-install",
       "vellum.framework.macos-window-host-accessibility",
       "vellum.framework.main-thread-timer",
+      "vellum.framework.midi-learn-decode",
       "vellum.framework.midi-learn-persistence",
       "vellum.framework.midi-learn-persistence-linkage",
       "vellum.framework.modifier-keys",
@@ -122,6 +123,8 @@
       "vellum.framework.plugin-view-host-text-input-frameworks",
       "vellum.framework.plugin-view-host-wheel",
       "vellum.framework.pointer-input",
+      "vellum.framework.preset-metadata-store",
+      "vellum.framework.preset-program-map",
       "vellum.framework.react-materialization",
       "vellum.framework.render-pass",
       "vellum.framework.render-surface-logic",
@@ -279,6 +282,9 @@
     ],
     "gpu": [
       "gpu-runtime.blob-cache",
+      "gpu-runtime.blob-cache-adapter-required",
+      "gpu-runtime.blob-cache-no-adapter",
+      "gpu-runtime.blob-cache-setup-failure",
       "gpu-runtime.device",
       "gpu-runtime.device-release",
       "gpu-runtime.graphite-old-sdk-host",
@@ -364,6 +370,7 @@
       "vellum.gpu.faded_command_layers",
       "vellum.gpu.frame-debug",
       "vellum.gpu.frame-driver",
+      "vellum.gpu.frame_readback_has_pixels",
       "vellum.gpu.group_opacity_layers",
       "vellum.gpu.grouping_version_refusal",
       "vellum.gpu.image-node",
@@ -403,7 +410,6 @@
       "vellum.macos-accessibility",
       "vellum.provider-dead-strip",
       "vellum.provider-exports-in-tree",
-      "vellum.provider-public-api",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
@@ -450,6 +456,7 @@
       "vellum.install-consumer-nested-libdir",
       "vellum.mirror-install-consumer",
       "vellum.provenance-unit",
+      "vellum.provider-public-api",
       "vellum.rmlui.cpu-bench",
       "vellum.rmlui.cpu-bench-2x",
       "vellum.rmlui.install-consumer-native",
@@ -476,6 +483,18 @@
   "gpu-only-coverage": {
     "gpu-runtime.blob-cache": [
       "gpu-runtime/tests/dawn_blob_cache_test.cpp"
+    ],
+    "gpu-runtime.blob-cache-adapter-required": [
+      "gpu-runtime/tests/dawn_blob_cache_test.cpp",
+      "gpu-runtime/tests/expect_exit.cmake"
+    ],
+    "gpu-runtime.blob-cache-no-adapter": [
+      "gpu-runtime/tests/dawn_blob_cache_test.cpp",
+      "gpu-runtime/tests/expect_exit.cmake"
+    ],
+    "gpu-runtime.blob-cache-setup-failure": [
+      "gpu-runtime/tests/dawn_blob_cache_test.cpp",
+      "gpu-runtime/tests/expect_exit.cmake"
     ],
     "gpu-runtime.device": [
       "gpu-runtime/tests/device_test.cpp"
@@ -654,6 +673,7 @@
       "tools/framework-tests/test_layout.hpp"
     ],
     "vellum.framework.plugin-view-host-frame-driver": [
+      "tools/framework-tests/frame_spacing.hpp",
       "tools/framework-tests/frame_timing_environment.hpp",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
@@ -661,6 +681,7 @@
     ],
     "vellum.framework.plugin-view-host-frame-driver-required-failure": [
       "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/frame_spacing.hpp",
       "tools/framework-tests/frame_timing_environment.hpp",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
@@ -866,6 +887,9 @@
       "graphics/tests/frame_driver_gpu_test.cpp",
       "graphics/tests/support/gpu_test_environment.hpp",
       "graphics/tests/support/scene_capture_harness.hpp"
+    ],
+    "vellum.gpu.frame_readback_has_pixels": [
+      "graphics/tests/gpu_frame_readback_test.cpp"
     ],
     "vellum.gpu.group_opacity_layers": [
       "graphics/tests/gpu_style_test.cpp"
@@ -1193,6 +1217,9 @@
     ]
   },
   "own-source-unresolved": {
+    "gpu-runtime.blob-cache-adapter-required": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "gpu-runtime.blob-cache-no-adapter": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "gpu-runtime.blob-cache-setup-failure": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "gpu-runtime.install-consumer": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.framework.threejs-render": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.framework.threejs-scene": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
@@ -1222,5 +1249,5 @@
     "vellum.framework.plugin-view-host-live-resize",
     "vellum.framework.plugin-view-host-reentrant-paint"
   ],
-  "note": "slow also covers tests that need an input only the GPU lane provides: vellum.mirror-install-consumer and vellum.design-emitter-conformance need VELLUM_VIEW_AUDIO_ARCHIVE, fetched from a Pulp release by tools/mirror/fetch_view_audio_archive.py; vellum.framework.threejs-modules needs V8, which only the GPU lane configures. cheap-lane-extra names the slow tests the pull-request cheap lane also runs (its configure passes the view-audio archive); run-first names the tests the full proof runs before the rest of ctest. The cheap lane reads cheap-lane-extra from the base branch, so a pull request cannot drop one. gpu-only-coverage names, for every gpu or slow test the cheap lane does not run, the repository paths whose change only that test can catch; scripts/classify_gpu_proof.py runs the early full proof for a pull request that changes one, and scripts/test_ctest_classes.py requires an entry for every such test."
+  "note": "slow also covers tests that need an input only the GPU lane provides: vellum.mirror-install-consumer and vellum.design-emitter-conformance need VELLUM_VIEW_AUDIO_ARCHIVE, fetched from a Pulp release by tools/mirror/fetch_view_audio_archive.py; vellum.framework.threejs-modules needs V8, which only the GPU lane configures. vellum.provider-public-api reads the Skia/Dawn provider and its link map, which only the GPU lane builds; it uses no GPU, so it runs beside the gpu tests rather than among them. cheap-lane-extra names the slow tests the pull-request cheap lane also runs (its configure passes the view-audio archive); run-first names the tests the full proof runs before the rest of ctest. The cheap lane reads cheap-lane-extra from the base branch, so a pull request cannot drop one. gpu-only-coverage names, for every gpu or slow test the cheap lane does not run, the repository paths whose change only that test can catch; scripts/classify_gpu_proof.py runs the early full proof for a pull request that changes one, and scripts/test_ctest_classes.py requires an entry for every such test."
 }
