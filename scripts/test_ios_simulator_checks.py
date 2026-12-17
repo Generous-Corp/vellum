@@ -1,0 +1,137 @@
+"""The command line .github/workflows/ios.yml runs, against fixtures that pass and fail."""
+from pathlib import Path
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ios_simulator_checks as checks
+
+
+def run(*argv):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = checks.main([str(a) for a in argv])
+    return code, out.getvalue()
+
+
+def inventory(*devices, runtime="com.apple.CoreSimulator.SimRuntime.iOS-18-0"):
+    return json.dumps({"devices": {runtime: [
+        {"name": name, "isAvailable": available} for name, available in devices]}})
+
+
+RAN = "progress: Metal device created\nprogress: document loaded x.rml\n"
+
+
+def junit(cases, output=RAN):
+    body = ""
+    for name, outcome in cases.items():
+        inner = {"pass": "", "skip": "<skipped/>", "fail": "<failure/>"}[outcome]
+        body += f'<testcase name="{name}">{inner}<system-out>{output}</system-out></testcase>'
+    return f"<testsuite>{body}</testsuite>"
+
+
+ALL = {name: "pass" for name in checks.REQUIRED_TESTS}
+RUNTIME = "vellum.rmlui.metal-ios-runtime"
+CONTROL = "vellum.rmlui.metal-ios-runtime-control"
+COMPILE = "vellum.rmlui.metal-ios-compile"
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+
+    def write(self, name, text):
+        path = self.dir / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+
+class PreflightTests(Fixture):
+    def test_an_available_iphone_passes(self):
+        path = self.write("d.json", inventory(("iPhone 16", True)))
+        self.assertEqual(run("preflight", "--devices-json", path)[0], 0)
+
+    def test_no_iphone_fails(self):
+        for text in (inventory(("iPad Pro", True)), inventory(("iPhone 16", False)), inventory(),
+                     inventory(("iPhone 16", True), runtime="com.apple.CoreSimulator.SimRuntime.watchOS-11-0")):
+            with self.subTest(text=text):
+                path = self.write("d.json", text)
+                self.assertEqual(run("preflight", "--devices-json", path)[0], 1)
+
+
+class PlatformTests(Fixture):
+    LIB = "libx.a"
+
+    def otool(self, *platforms):
+        return "".join(f"Load command 3\n      cmd LC_BUILD_VERSION\n  platform {p}\n" for p in platforms)
+
+    def test_simulator_only_passes(self):
+        path = self.write("o.txt", self.otool(7, 7))
+        self.assertEqual(run("platform", self.LIB, "--otool-text", path)[0], 0)
+
+    def test_wrong_or_missing_platform_fails(self):
+        for platforms in ((2,), (1,), (), (7, 2)):
+            with self.subTest(platforms=platforms):
+                path = self.write("o.txt", self.otool(*platforms))
+                self.assertEqual(run("platform", self.LIB, "--otool-text", path)[0], 1)
+
+    def test_a_missing_library_fails(self):
+        self.assertEqual(run("platform", self.dir / "absent.a")[0], 1)
+
+
+class ResultsTests(Fixture):
+    def test_every_test_passing_passes(self):
+        self.assertEqual(run("results", self.write("j.xml", junit(ALL)))[0], 0)
+
+    def test_a_skipped_test_fails_even_though_ctest_would_exit_zero(self):
+        cases = dict(ALL, **{RUNTIME: "skip"})
+        code, out = run("results", self.write("j.xml", junit(cases)))
+        self.assertEqual(code, 1)
+        self.assertIn("metal-ios-runtime: skipped", out)
+
+    def test_a_missing_test_fails(self):
+        cases = {k: v for k, v in ALL.items() if k != CONTROL}
+        code, out = run("results", self.write("j.xml", junit(cases)))
+        self.assertEqual(code, 1)
+        self.assertIn("metal-ios-runtime-control: not run", out)
+
+    def test_a_failed_test_fails(self):
+        cases = dict(ALL, **{COMPILE: "fail"})
+        self.assertEqual(run("results", self.write("j.xml", junit(cases)))[0], 1)
+
+
+class RuntimeOutputTests(Fixture):
+    def test_output_that_shows_the_runtime_ran_passes(self):
+        self.assertEqual(run("results", self.write("j.xml", junit(ALL)))[0], 0)
+
+    def test_a_passing_runtime_test_with_no_output_fails(self):
+        # CTest exit 0 and not skipped, yet the harness never reached a Metal device.
+        self.assertEqual(run("results", self.write("j.xml", junit(ALL, output="")))[0], 1)
+
+    def test_each_marker_is_required_for_each_runtime_test(self):
+        for marker in checks.RUNTIME_MARKERS:
+            with self.subTest(marker=marker):
+                xml = junit(ALL, output=RAN.replace(marker, "other"))
+                self.assertEqual(run("results", self.write("j.xml", xml))[0], 1)
+
+
+class WorkflowConfigureTest(unittest.TestCase):
+    def test_the_simulator_build_does_not_sign(self):
+        # Xcode otherwise fails CodeSign on the unsigned runtime metallib in the bundle root.
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
+        self.assertIn("-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO", workflow)
+
+    def test_the_deployment_target_is_below_the_runner_runtimes(self):
+        # The SDK's own version as a minimum OS can exceed the simulator runtime on the image.
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
+        self.assertIn("-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0", workflow)
+
+
+if __name__ == "__main__":
+    unittest.main()
