@@ -89,6 +89,7 @@
       "vellum.framework.gpu-surface-lease",
       "vellum.framework.host-param-surface-model",
       "vellum.framework.host-pointer-session",
+      "vellum.framework.interaction-router",
       "vellum.framework.js-bytecode-embed",
       "vellum.framework.jsx-lock",
       "vellum.framework.knob-fine-drag",
@@ -106,6 +107,8 @@
       "vellum.framework.main-thread-shared-source",
       "vellum.framework.main-thread-timer",
       "vellum.framework.midi-learn-decode",
+      "vellum.framework.midi-learn-persistence",
+      "vellum.framework.midi-learn-persistence-linkage",
       "vellum.framework.modifier-keys",
       "vellum.framework.native-dialog-delivery",
       "vellum.framework.native-materializer-part1",
@@ -295,6 +298,8 @@
       "vellum.app-host-canvas-asset",
       "vellum.app-host-claude-design-import",
       "vellum.app-host-design-anchor-dump",
+      "vellum.app-host-embedded-view",
+      "vellum.app-host-header-consumer",
       "vellum.app-host-html-import-geometry",
       "vellum.app-host-html-import-pixels",
       "vellum.app-host-manual-clock-capture",
@@ -516,8 +521,10 @@
     "vellum.app-host": [
       "apps/app-host/component_registry.cpp",
       "apps/app-host/macos_accessibility.mm",
+      "apps/app-host/main.cpp",
       "apps/app-host/main.mm",
       "apps/app-host/options.cpp",
+      "apps/app-host/tests/application_host_header_consumer.cpp",
       "apps/app-host/text_semantics.mm"
     ],
     "vellum.app-host-agent-workflow": [
@@ -532,6 +539,15 @@
     ],
     "vellum.app-host-design-anchor-dump": [
       "apps/app-host/test_design_anchor_dump.py"
+    ],
+    "vellum.app-host-embedded-view": [
+      "apps/app-host/include/vellum/app_host/application_host.hpp",
+      "apps/app-host/main.mm",
+      "apps/app-host/test_embedded_view.mm"
+    ],
+    "vellum.app-host-header-consumer": [
+      "apps/app-host/include/vellum/app_host/application_host.hpp",
+      "apps/app-host/tests/application_host_header_consumer.cpp"
     ],
     "vellum.app-host-html-import-geometry": [
       "apps/app-host/test_html_import_geometry.py"
