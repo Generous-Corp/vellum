@@ -410,9 +410,9 @@ TEST_CASE("interaction router keeps a pending cancel for every object the consum
         // The first press, its cancel, then the press that followed. Object 22 never
         // reached the consumer, so there is nothing to cancel for it.
         REQUIRE(seen.size() == 3);
-        CHECK(seen[0] == std::pair{InteractionPhase::press, 21u});
-        CHECK(seen[1] == std::pair{InteractionPhase::cancel, 21u});
-        CHECK(seen[2] == std::pair{InteractionPhase::press, 23u});
+        CHECK((seen[0] == std::pair{InteractionPhase::press, 21u}));
+        CHECK((seen[1] == std::pair{InteractionPhase::cancel, 21u}));
+        CHECK((seen[2] == std::pair{InteractionPhase::press, 23u}));
     }
 }
 
