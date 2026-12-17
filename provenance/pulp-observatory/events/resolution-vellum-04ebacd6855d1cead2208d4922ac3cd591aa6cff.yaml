@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-04ebacd6855d1cead2208d4922ac3cd591aa6cff",
+  "kind": "resolution",
+  "created_at": "2026-12-15T03:02:19Z",
+  "resolves": "vellum-04ebacd6855d1cead2208d4922ac3cd591aa6cff",
+  "disposition": "framework-only",
+  "rationale": "Recovers Graphite editor rendering from GPU memory pressure and failed presents in Vellum's retained SkiaDawnSurface (graphics/src/skia_dawn_surface.cpp, graphics/tests/device_recovery_gpu_test.cpp, graphics/tests/test_dawn_bootstrap_source.py: the event's whole mapped scope). Pulp has no graphics/ tree and no SkiaDawnSurface. Evidence, Pulp main 4a844d9673c2fb2a5e8e470fb115bd9ba59388bf: [absent] `git -C <pulp> grep -c -w -F -e 'FrameRetry' 4a844d9673c2fb2a5e8e470fb115bd9ba59388bf` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'present_frame' 4a844d9673c2fb2a5e8e470fb115bd9ba59388bf` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'requires_full_repaint' 4a844d9673c2fb2a5e8e470fb115bd9ba59388bf` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'gpu_cache_limit' 4a844d9673c2fb2a5e8e470fb115bd9ba59388bf` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'set_gpu_memory_pressure' 4a844d9673c2fb2a5e8e470fb115bd9ba59388bf` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'graphite_pressure' 4a844d9673c2fb2a5e8e470fb115bd9ba59388bf` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'dawn_surface_recovery' 4a844d9673c2fb2a5e8e470fb115bd9ba59388bf` = 0 (whole tree); [control] `git -C <pulp> grep -c -w -F -e 'SkiaSurface' 4a844d9673c2fb2a5e8e470fb115bd9ba59388bf` = 389 (whole tree); [control] `git -C <pulp> grep -c -w -F -e 'SkiaCanvas' 4a844d9673c2fb2a5e8e470fb115bd9ba59388bf` = 664 (whole tree). Pulp's .github/vellum-ownership.json at 4a844d9673c2fb2a5e8e470fb115bd9ba59388bf marks the render-skia-dawn slice (which holds core/render/include/pulp/render/skia_surface.hpp) and the canvas-kernel slice framework-authoritative-transferred. Caveat recorded with the ruling: Pulp's frozen pre-transfer pulp::render::SkiaSurface, which Pulp-UI editors use until the cutover, does not have this behaviour either. port-required was considered and not chosen, because the slice is transferred and Pulp's copy is replaced at the cutover rather than ported into; of the framework-to-Pulp rendering observations with a mapped path under graphics/ on Vellum main d962cfd26, 148 are resolved framework-only and none port-required (for example d6d71d4e and 9eeba903). Scope: this rules the event's mapped paths only. The commit's framework/, gpu-runtime/ and tools/ hunks are outside observatory mapping and are not ruled here. Authority: the commit also changes the public render header framework/core/render/include/vellum/render/skia_surface.hpp, which the 2026-11-26 agent rule reserves, so this rests on the Vellum lead's ruling authority under the owner's 2026-11-30 delegation (pulp-planning vellum-move/DECISIONS.md), not on the 2026-11-26 rule. The m3 orchestrator's Fable check at the resolution PR's exact head and the counted reviews follow the 2026-11-26 procedure. Any later resolution overrides this one.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "04ebacd6855d1cead2208d4922ac3cd591aa6cff"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1085"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}

@@ -84,7 +84,7 @@ view::ScriptedUiOptions empty_capability_options(std::string source) {
     return options;
 }
 
-bool near(double a, double b) { return std::abs(a - b) < 1e-6; }
+bool approx_equal(double a, double b) { return std::abs(a - b) < 1e-6; }
 
 FRAMEWORK_TEST(a_model_session_runs_its_script_against_the_model) {
     auto inner = make_model();
@@ -96,7 +96,7 @@ FRAMEWORK_TEST(a_model_session_runs_its_script_against_the_model) {
     std::string error;
     CHECK(session.load(&error));
     CHECK(error.empty());
-    CHECK(near(inner.normalized(inner.resolve("cutoff")), 0.75));
+    CHECK(approx_equal(inner.normalized(inner.resolve("cutoff")), 0.75));
     CHECK(model.writes == 1);
     CHECK(session.bridge() != nullptr);
     CHECK(&session.bridge()->params() == &model);

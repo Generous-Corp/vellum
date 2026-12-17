@@ -13,6 +13,7 @@ import {
     decodeFigmaPluginExport,
     normalizeImport,
     resolveTokenLayers,
+    svgAssetToDesignIR,
 } from '../../vellum-design-ir/src/index.js';
 
 const protocol = 'vellum.authoring-host.v1';
@@ -515,6 +516,34 @@ test('Design refuses path fields it would otherwise drop', () => {
         /design path zig path\.winding is not supported/);
 });
 
+test('Design rejects duplicate path paint sources and effects on text runs', () => {
+    const duplicate = {
+        root: { id: 'root', kind: 'view', children: [{
+            id: 'path', kind: 'path', children: [],
+            properties: {
+                path: { d: 'M0 0 L1 1', fill: '#fff' },
+                paint: { fill: '#000' },
+            },
+        }] },
+    };
+    assert.throws(() => materializeDesign(duplicate), /supplies fill in both path and paint/);
+    const duplicateStroke = structuredClone(duplicate);
+    duplicateStroke.root.children[0].properties.path = { d: 'M0 0 L1 1', stroke: '#fff' };
+    duplicateStroke.root.children[0].properties.paint = { stroke: '#000' };
+    assert.throws(() => materializeDesign(duplicateStroke), /supplies stroke in both path and paint/);
+    const duplicateStrokeWidth = structuredClone(duplicate);
+    duplicateStrokeWidth.root.children[0].properties.path = { d: 'M0 0 L1 1', strokeWidth: 2 };
+    duplicateStrokeWidth.root.children[0].properties.paint = { strokeWidth: 3 };
+    assert.throws(() => materializeDesign(duplicateStrokeWidth), /supplies strokeWidth in both path and paint/);
+    const runEffect = {
+        root: { id: 'root', kind: 'text', children: [{
+            id: 'run', kind: 'text-run', text: 'x', children: [],
+            properties: { text: {}, dropShadow: { color: '#000000' } },
+        }] },
+    };
+    assert.throws(() => materializeDesign(runEffect), /text-run run does not support dropShadow/);
+});
+
 test('Design produces a receipt for every token slot', () => {
     const tree = renderTree(slotDocument());
     const nodes = flatten(tree);
@@ -580,6 +609,15 @@ test('Design forwards a border object', () => {
     const border = { width: 3, style: 'solid', color: '#123456' };
     document.root.properties.paint.border = border;
     assert.deepEqual(renderTree(document).style.border, border);
+});
+
+test('Design preserves the inset marker on a box shadow', () => {
+    const document = fixture();
+    const shadow = { inset: true, offsetY: 4, blurRadius: 5, color: '#00000080' };
+    document.root.properties.paint.boxShadow = shadow;
+    assert.deepEqual(renderTree(document).style.boxShadow, shadow);
+    document.root.properties.paint.boxShadow = { ...shadow, inset: 'true' };
+    assert.throws(() => renderTree(document), /inset must be a boolean/);
 });
 
 test('Design rejects a color token on a later shadow', () => {
@@ -987,4 +1025,53 @@ test('DesignIR plot bindings normalize, materialize and render as a plot node', 
     const bound = (candidate) => (candidate.plot !== undefined ? candidate : candidate.children.map(bound).find(Boolean));
     bound(parented.root).children = [{ id: 'main/inner', kind: 'view', children: [] }];
     assert.throws(() => materializeDesign(parented), /binds a plot and cannot have children/);
+});
+
+test('retains an imported SVG path shadow through the application bridge', () => {
+    const source = { key: 'shadow', adapter: 'svg', adapterVersion: '1', formatVersion: '1.1',
+        revision: 'test' };
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+        <path d="M 4 4 L 32 4 L 32 32 Z"
+            style="filter: drop-shadow(1px 2px 3px rgba(255, 160, 0, 0.5))"/>
+    </svg>`;
+    const { document } = svgAssetToDesignIR(svg, { source, retainDropShadows: true });
+    const app = createApp({
+        id: 'svg-shadow',
+        stateVersion: '1',
+        initialState: {},
+        render: () => materializeDesign(document),
+    });
+    const { tree } = JSON.parse(mount(app).renderJSON());
+    const collect = (node) => [
+        ...(node.style?.dropShadow ? [node.style.dropShadow] : []),
+        ...node.children.flatMap(collect),
+    ];
+    assert.deepEqual(collect(tree), [{ color: '#ffa00080', offsetX: 1, offsetY: 2, sigma: 3 }]);
+});
+
+test('retains root and symbol shadows across CSS spellings and clips their reach', () => {
+    const source = { key: 'shadow-forms', adapter: 'svg', adapterVersion: '1', formatVersion: '1.1', revision: 'test' };
+    const svg = `<svg width="40" height="40" style="filter: drop-shadow(50PX\n 3PX currentColor)">
+      <defs><symbol id="s" viewBox="0 0 10 10" style="filter:drop-shadow(1px 2px #12345678)">
+        <rect x="9" y="9" width="1" height="1"/></symbol></defs>
+      <use href="#s" width="20" height="20"/>
+    </svg>`;
+    const { document } = svgAssetToDesignIR(svg, { source, retainDropShadows: true });
+    const shadows = [];
+    const visit = (node) => {
+        if (node.properties?.dropShadow) shadows.push(node.properties.dropShadow);
+        node.children.forEach(visit);
+    };
+    visit(document.root);
+    assert.deepEqual(shadows, [
+        { color: '#000000', offsetX: 50, offsetY: 3, sigma: 0 },
+        { color: '#12345678', offsetX: 1, offsetY: 2, sigma: 0 },
+    ]);
+    assert.equal(document.root.properties.paint.overflow, 'hidden');
+    const compiled = svgAssetToDesignIR(
+        '<svg width="40" height="40"><path d="M0 0L10 0L10 10Z" style="filter:drop-shadow(1px 2px 3px #0008)"/></svg>',
+        { source, retainDropShadows: true, nodeBudget: 1 },
+    );
+    assert.equal(compiled.mode, 'compiled');
+    assert.match(compiled.document.lossReport.losses[0].message, /cannot carry CSS drop shadows/);
 });

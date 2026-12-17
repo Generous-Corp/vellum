@@ -60,7 +60,7 @@ void BridgeRegistrars::register_widget_style_background_repeat_api(WidgetBridge&
     register_bridge_function(api, "setBackgroundRepeat", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto kw = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_background_repeat(kw);
         return choc::value::Value();
     });
@@ -77,7 +77,7 @@ void BridgeRegistrars::register_widget_style_mask_object_api(WidgetBridge& self)
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto value = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             // A url() mask is decoded from the file it names, so it is held
             // to the same containment rule as every other image path.
             if (v)
@@ -93,7 +93,7 @@ void BridgeRegistrars::register_widget_style_mask_object_api(WidgetBridge& self)
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto value = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_mask(value);
             return choc::value::Value();
         });
@@ -104,7 +104,7 @@ void BridgeRegistrars::register_widget_style_mask_object_api(WidgetBridge& self)
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto value = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_mask_size(value);
             return choc::value::Value();
         });
@@ -119,7 +119,7 @@ void BridgeRegistrars::register_widget_style_mask_object_api(WidgetBridge& self)
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto value = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_appearance(value);
             return choc::value::Value();
         });
@@ -131,7 +131,7 @@ void BridgeRegistrars::register_widget_style_mask_object_api(WidgetBridge& self)
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto value = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_object_fit(value);
             return choc::value::Value();
         });
@@ -142,7 +142,7 @@ void BridgeRegistrars::register_widget_style_mask_object_api(WidgetBridge& self)
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto value = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_object_position(value);
             return choc::value::Value();
         });
@@ -159,7 +159,7 @@ void BridgeRegistrars::register_widget_style_background_subproperty_api(WidgetBr
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto kw = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_background_attachment(kw);
             return choc::value::Value();
         });
@@ -167,7 +167,7 @@ void BridgeRegistrars::register_widget_style_background_subproperty_api(WidgetBr
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto kw = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_background_clip(kw);
             return choc::value::Value();
         });
@@ -175,7 +175,7 @@ void BridgeRegistrars::register_widget_style_background_subproperty_api(WidgetBr
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto kw = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_background_origin(kw);
             return choc::value::Value();
         });
@@ -188,7 +188,7 @@ void BridgeRegistrars::register_widget_style_background_subproperty_api(WidgetBr
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto kw = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_background_position(kw);
             return choc::value::Value();
         });
@@ -196,7 +196,7 @@ void BridgeRegistrars::register_widget_style_background_subproperty_api(WidgetBr
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto kw = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_background_size(kw);
             return choc::value::Value();
         });

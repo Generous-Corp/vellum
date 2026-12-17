@@ -29,7 +29,7 @@ value::InMemoryParamModel make_model() {
     return value::InMemoryParamModel(std::move(specs));
 }
 
-bool near(double a, double b) { return std::abs(a - b) < 1e-6; }
+bool approx_equal(double a, double b) { return std::abs(a - b) < 1e-6; }
 
 FRAMEWORK_TEST(the_surface_reads_and_writes_the_model) {
     auto model = make_model();
@@ -39,11 +39,11 @@ FRAMEWORK_TEST(the_surface_reads_and_writes_the_model) {
 
     CHECK(surface.has_param("cutoff"));
     CHECK(!surface.has_param("missing"));
-    CHECK(near(surface.get_param("cutoff"), 0.25));
+    CHECK(approx_equal(surface.get_param("cutoff"), 0.25));
     surface.set_param("cutoff", 0.75);
-    CHECK(near(model.normalized(cutoff), 0.75));
+    CHECK(approx_equal(model.normalized(cutoff), 0.75));
     model.set_normalized(cutoff, 0.5);
-    CHECK(near(surface.get_param("cutoff"), 0.5));
+    CHECK(approx_equal(surface.get_param("cutoff"), 0.5));
 
     CHECK(surface.param_display_text("cutoff", 0.5) == model.display_text(cutoff, 0.5));
     CHECK(surface.param_display_text("wave", 1.0) == "square");
@@ -106,15 +106,15 @@ FRAMEWORK_TEST(a_design_view_drives_the_model_through_the_surface) {
     const auto cutoff = model.resolve("cutoff");
     model.set_normalized(cutoff, 0.6);
     frame.sync_from_host_params();
-    CHECK(near(frame.element_value(0), 0.6));
+    CHECK(approx_equal(frame.element_value(0), 0.6));
 
     // View to host: a drag on the knob is one model gesture that moves it.
     frame.simulate_drag({50.0f, 60.0f}, {50.0f, 20.0f}, 10);
     CHECK(begins == 1);
     CHECK(ends == 1);
-    CHECK(!near(model.normalized(cutoff), 0.6));
+    CHECK(!approx_equal(model.normalized(cutoff), 0.6));
     frame.sync_from_host_params();
-    CHECK(near(frame.element_value(0), model.normalized(cutoff)));
+    CHECK(approx_equal(frame.element_value(0), model.normalized(cutoff)));
 }
 
 }  // namespace

@@ -32,7 +32,7 @@ void BridgeRegistrars::register_widget_outline_api(WidgetBridge& self) {
     register_bridge_function(api, "setOutlineColor", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto hex = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v || hex.empty()) return choc::value::Value();
         // CSS `currentColor`: resolve to the element's own computed text
         // color first, then the inheritable cascade, then theme fallback.
@@ -64,7 +64,7 @@ void BridgeRegistrars::register_widget_outline_api(WidgetBridge& self) {
     register_bridge_function(api, "setOutlineOffset", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto offset = static_cast<float>(args.get<double>(1, 0.0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_outline_offset(offset);
         return choc::value::Value();
     });
@@ -75,7 +75,7 @@ void BridgeRegistrars::register_widget_outline_api(WidgetBridge& self) {
     register_bridge_function(api, "setOutlineStyle", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto s = args.get<std::string>(1, "solid");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         v->set_outline_style(border_style_from_css(s).value_or(View::BorderStyle::solid));
         return choc::value::Value();
@@ -86,7 +86,7 @@ void BridgeRegistrars::register_widget_outline_api(WidgetBridge& self) {
     register_bridge_function(api, "setOutlineWidth", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto width = static_cast<float>(args.get<double>(1, 0.0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_outline_width(width);
         return choc::value::Value();
     });

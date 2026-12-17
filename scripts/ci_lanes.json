@@ -56,6 +56,10 @@
         "isolated": true
       },
       {
+        "script": "tools/provenance/test_scratch_dir.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_release_path_review.py",
         "isolated": true
       },
@@ -65,6 +69,10 @@
       },
       {
         "script": "scripts/test_flake_policy.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_crash_report_summary.py",
         "isolated": true
       },
       {
@@ -356,6 +364,28 @@
         }
       },
       {
+        "script": "scripts/test_sdk_native_binaries.py",
+        "isolated": true,
+        "linux_covered": {
+          "events": [
+            "pull_request",
+            "merge_group"
+          ],
+          "lane": "product-quality"
+        }
+      },
+      {
+        "script": "scripts/test_sdk_target_profile.py",
+        "isolated": true,
+        "linux_covered": {
+          "events": [
+            "pull_request",
+            "merge_group"
+          ],
+          "lane": "product-quality"
+        }
+      },
+      {
         "script": "scripts/test_verify_rmlui_sdk_artifact.py",
         "isolated": true,
         "linux_covered": {
@@ -368,6 +398,10 @@
       },
       {
         "script": "scripts/test_rmlui_metal_ios_contract.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_ios_simulator_checks.py",
         "isolated": true
       },
       {
@@ -634,10 +668,19 @@
         "script": "scripts/test_select_reusable_merge_group_proof.py"
       },
       {
+        "script": "scripts/test_select_merge_group_run.py"
+      },
+      {
         "script": "scripts/test_classify_gpu_proof.py"
       },
       {
+        "script": "scripts/test_gpu_proof_input_key.py"
+      },
+      {
         "script": "scripts/test_gpu_proof_guard.py"
+      },
+      {
+        "script": "scripts/test_gpu_proof_periodic.py"
       },
       {
         "script": "scripts/test_sterile_proof_vm.py"
@@ -651,6 +694,10 @@
       },
       {
         "script": "scripts/test_renderer_platform_evidence.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_macho_reader.py",
         "isolated": true
       },
       {
@@ -678,6 +725,14 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_cancel_held_gpu_proofs.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_order_queue_proofs.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_pinned_cmake.py",
         "isolated": true
       },
@@ -687,6 +742,14 @@
       },
       {
         "script": "scripts/test_build_sdk_artifact.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_sdk_native_binaries.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_sdk_target_profile.py",
         "isolated": true
       },
       {
@@ -775,6 +838,10 @@
       },
       {
         "script": "scripts/test_sdk_repro_inputs.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_gpu_package_receipt.py",
         "isolated": true
       }
     ]

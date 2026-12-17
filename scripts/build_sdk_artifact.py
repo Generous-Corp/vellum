@@ -3,9 +3,10 @@
 
 The archive is the installation boundary: it contains the authoring CLI,
 DesignIR import backend, SDK metadata, and a relocatable CMake install tree.
-An explicit pinned-Skia mode additionally composes the GPU/authoring runtime,
-the generic native application host, the TypeScript UI package, and the native
-CLI backend when every required payload is present.
+An explicit pinned-Skia mode additionally composes the target's profile: on
+macOS the GPU/authoring runtime, the generic native application host, the
+TypeScript UI package and the native CLI backend; on Linux and Windows the GPU
+renderer and the mirror's units for CMake consumers.
 """
 
 from __future__ import annotations
@@ -34,7 +35,15 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from install_core import (  # noqa: E402
-    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST, runtime_images,
+    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST,
+    declared_runtime_images, runtime_images,
+)
+from sdk_target_profile import (  # noqa: E402
+    ArtifactError, SdkProfile, sdk_profile, signed_vendor_binaries,
+)
+from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests)
+    MACHO_TEMP_ROOT, canonicalize_macho_temp_root, native_identity, normalize_elf_binary,
+    normalize_native_binaries, normalize_pe_binary, pe_checksum, target_architecture,
 )
 
 
@@ -76,14 +85,6 @@ MIRROR_REQUIRED_TARGETS = ("MirrorView_core",)
 UI_PAYLOAD_ENTRIES = (
     "LICENSE.md", "README.md", "package.json", "package-lock.json", "scripts", "src", "test",
 )
-MACHO_TEMP_ROOT = b"vellum-sdk-artifact-00000000"
-MACHO_TEMP_ROOT_TOKEN = re.compile(rb"vellum-sdk-artifact-[A-Za-z0-9_]{8}")
-
-
-class ArtifactError(RuntimeError):
-    pass
-
-
 def run(arguments: list[str], *, cwd: Path | None = None) -> None:
     completed = subprocess.run(
         arguments,
@@ -122,27 +123,6 @@ def installed_cmake_target(install_tree: Path, target: str,
     package = install_tree / package_dir
     marker = f"Vellum::{target}"
     return any(marker in path.read_text(encoding="utf-8") for path in package.glob("*.cmake"))
-
-
-def native_configure_options(skia_archive: Path) -> list[str]:
-    """The CMake options of a native SDK build on the pinned Skia/Dawn archive."""
-
-    return [
-        "-DVELLUM_ENABLE_GPU=ON",
-        "-DVELLUM_REQUIRE_GPU=ON",
-        "-DVELLUM_ENABLE_AUTHORING=ON",
-        f"-DVELLUM_SKIA_ARCHIVE={skia_archive}",
-        # The native package carries the units built from the landed
-        # mirror (Decision 0010).
-        "-DVELLUM_ENABLE_MIRROR=ON",
-        # decode_draco decodes in the SDK (the pinned Draco
-        # decoder is linked into the provider) instead of reporting itself
-        # unavailable.
-        "-DVELLUM_ENABLE_DRACO=ON",
-        # And the RmlUi editor package, with its renderer on Vellum's GPU path.
-        "-DVELLUM_ENABLE_RMLUI=ON",
-        "-DVELLUM_RMLUI_VELLUM_RENDERER=ON",
-    ]
 
 
 def missing_mirror_targets(install_tree: Path) -> list[str]:
@@ -271,15 +251,17 @@ def prepare_ui_payload(repo: Path, payload: Path) -> None:
             )
 
 
-def installed_runtime_images(install_tree: Path, *, required: bool = False) -> dict[str, str]:
+def installed_runtime_images(install_tree: Path, target: str) -> dict[str, str]:
+    """The runtime images a pinned-Skia install tree's manifest names."""
+
     manifest = install_tree / RUNTIME_IMAGES_MANIFEST
     try:
-        return runtime_images(manifest.read_bytes() if required or manifest.exists() else None)
+        return runtime_images(manifest.read_bytes(), target)
     except (OSError, InstallError) as error:
         raise ArtifactError(f"cannot read SDK runtime image manifest: {error}") from error
 
 
-def derive_capabilities(payload: Path, install_tree: Path) -> dict[str, object]:
+def derive_capabilities(payload: Path, install_tree: Path, target: str) -> dict[str, object]:
     cmake_sdk = (install_tree / "lib/cmake/Vellum/VellumConfig.cmake").is_file()
     gpu_renderer = installed_cmake_target(install_tree, "Gpu")
     authoring_runtime = installed_cmake_target(install_tree, "Authoring")
@@ -294,8 +276,14 @@ def derive_capabilities(payload: Path, install_tree: Path) -> dict[str, object]:
     native_backend = all((payload / name).is_file() for name in (
         "vellum_native_backend.py", "vellum_png.py", "vellum_scenario.py",
     ))
-    images = installed_runtime_images(install_tree)
-    native_host = not missing_package_files(install_tree, (
+    manifest = install_tree / RUNTIME_IMAGES_MANIFEST
+    try:
+        images = declared_runtime_images(
+            manifest.read_bytes() if manifest.exists() else None, target, gpu_renderer=gpu_renderer,
+            present=lambda path: (install_tree / path).is_file())
+    except (OSError, InstallError) as error:
+        raise ArtifactError(f"cannot read SDK runtime images: {error}") from error
+    native_host = images is not None and not missing_package_files(install_tree, (
         *NATIVE_HOST_FILES, *(images[name] for name in NATIVE_HOST_IMAGES),
     ))
     node_runtime = (
@@ -374,6 +362,42 @@ def derive_capabilities(payload: Path, install_tree: Path) -> dict[str, object]:
             }},
         },
     }
+
+
+def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) -> None:
+    """Refuse a pinned-Skia install tree that lacks what its profile ships.
+
+    Every profile installs the GPU renderer and the landed mirror's units and
+    carries none of RmlUi's own files; the native application profile also
+    installs the authoring runtime, the app host and the VellumRmlUi package.
+    """
+
+    images = installed_runtime_images(install_tree, target)
+    if not installed_cmake_target(install_tree, "Gpu") or missing_package_files(
+        install_tree, (images["provider"],)
+    ):
+        raise ArtifactError("--skia-archive build did not install the GPU renderer")
+    if profile.application and not (
+        installed_cmake_target(install_tree, "Authoring") and
+        not missing_package_files(install_tree, NATIVE_HOST_FILES)
+    ):
+        raise ArtifactError(
+            "--skia-archive build did not install the complete native application runtime"
+        )
+    if missing_package_files(install_tree, (
+        *MIRROR_PACKAGE_FILES, *(path for name, path in images.items() if name != "provider"),
+    )):
+        raise ArtifactError("--skia-archive build did not install the landed mirror's units")
+    if missing := missing_mirror_targets(install_tree):
+        raise ArtifactError(
+            "--skia-archive build did not export the mirror's " + ", ".join(missing)
+        )
+    if leaks := upstream_rmlui_leaks(install_tree):
+        raise ArtifactError("SDK install tree carries RmlUi's own files: " + ", ".join(leaks))
+    if profile.application and (missing := missing_package_files(install_tree, RMLUI_PACKAGE_FILES)):
+        raise ArtifactError(
+            "--skia-archive build did not install the VellumRmlUi package: " + ", ".join(missing)
+        )
 
 
 def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
@@ -508,25 +532,6 @@ def rewrite_macho_uuid(path: Path, identity: bytes) -> None:
     path.write_bytes(data)
 
 
-def canonicalize_macho_temp_root(path: Path) -> None:
-    """Replace random SDK build-root suffixes without changing Mach-O size."""
-
-    original = path.read_bytes()
-    matches = list(MACHO_TEMP_ROOT_TOKEN.finditer(original))
-    if not matches:
-        return
-    data = bytearray(original)
-    for match in reversed(matches):
-        if len(MACHO_TEMP_ROOT) != match.end() - match.start():
-            raise ArtifactError(
-                f"canonical Mach-O temporary-root token does not fit: {path}"
-            )
-        data[match.start():match.end()] = MACHO_TEMP_ROOT
-    if len(data) != len(original):
-        raise ArtifactError(f"canonical Mach-O temporary-root rewrite changed size: {path}")
-    path.write_bytes(data)
-
-
 # Executables every native SDK installs, and those a configuration may leave
 # out (vellum-design-debug needs the mirrored script unit, and its CMake skips
 # it without one).
@@ -589,17 +594,66 @@ def normalize_macho_dylibs(install_tree: Path, commit: str, target: str) -> None
         run([codesign, "--verify", "--strict", str(path)])
 
 
+def static_archives(install_tree: Path, target: str) -> list[Path]:
+    """The installed static and import libraries, which are ar archives on every target."""
+
+    patterns = ("*.a", "*.lib") if target.startswith("windows-") else ("*.a",)
+    return sorted({path for pattern in patterns for path in install_tree.rglob(pattern)
+                   if not path.is_symlink()})
+
+
+def deterministic_build_flags(target: str, temporary: Path,
+                              canonical_root: str) -> dict[str, str]:
+    """Compiler and linker flags that keep a target's build reproducible.
+
+    GCC and Clang remap the per-build temporary root in source, macro and
+    debug paths. On Linux the linker always writes a GNU build-id, which
+    normalization requires. MSVC has no prefix map: /Brepro replaces its
+    object, library and image timestamps with content hashes, and the
+    temporary root is canonicalized in the installed binaries afterwards. It
+    is passed through the _INIT variables, to which CMake's MSVC platform
+    module appends its defaults (/EHsc, /machine), where setting the flags
+    themselves would replace them.
+    """
+
+    if target.startswith("windows-"):
+        return {f"CMAKE_{name}_FLAGS_INIT": "/Brepro" for name in (
+            "C", "CXX", "EXE_LINKER", "SHARED_LINKER", "STATIC_LINKER",
+        )}
+    path_map_flags = " ".join((
+        f"-ffile-prefix-map={temporary}={canonical_root}",
+        f"-fmacro-prefix-map={temporary}={canonical_root}",
+        f"-fdebug-prefix-map={temporary}={canonical_root}",
+    ))
+    flags = {f"CMAKE_{language}_FLAGS": path_map_flags
+             for language in ("C", "CXX", "OBJC", "OBJCXX")}
+    if target.startswith("linux-"):
+        flags["CMAKE_EXE_LINKER_FLAGS"] = "-Wl,--build-id=sha1"
+        flags["CMAKE_SHARED_LINKER_FLAGS"] = "-Wl,--build-id=sha1"
+    return flags
+
+
+def generator_options(target: str) -> list[str]:
+    """Ninja where it is on PATH, except on Windows, which uses the Visual Studio generator."""
+
+    if target.startswith("windows-"):
+        return ["-A", {"x64": "x64", "arm64": "ARM64"}[target_architecture(target)]]
+    return ["-G", "Ninja"] if shutil.which("ninja") else []
+
+
 def target_name() -> str:
     os_name = platform.system().lower()
     os_part = {"darwin": "darwin", "linux": "linux", "windows": "windows"}.get(os_name)
     if not os_part:
         raise ArtifactError(f"unsupported artifact operating system: {platform.system()}")
     machine = platform.machine().lower()
+    # x64 is the name renderer-lock.json, the release matrix and Pulp's lock
+    # give an x86-64 platform.
     arch_part = {
         "arm64": "arm64",
         "aarch64": "arm64",
-        "x86_64": "x86_64",
-        "amd64": "x86_64",
+        "x86_64": "x64",
+        "amd64": "x64",
     }.get(machine)
     if not arch_part:
         raise ArtifactError(f"unsupported artifact architecture: {platform.machine()}")
@@ -760,7 +814,7 @@ def copy_payload(
         (payload / "node/provenance.json").write_text(
             json.dumps(node_provenance, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
-    capabilities = derive_capabilities(payload, install_tree)
+    capabilities = derive_capabilities(payload, install_tree, target)
     metadata: dict[str, object] = {
         "schema": METADATA_SCHEMA,
         "framework_version": FRAMEWORK_VERSION,
@@ -785,6 +839,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     commit, source_tree_clean = source_identity(repo, args.source_commit, args.allow_dirty)
     target = args.target or target_name()
     skia_archive = args.skia_archive.resolve() if args.skia_archive else None
+    profile = sdk_profile(target) if skia_archive else None
     web_payload = args.web_payload.resolve() if args.web_payload else None
     node_binary = args.node_binary.resolve() if args.node_binary else None
     node_license = args.node_license.resolve() if args.node_license else None
@@ -815,7 +870,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         )
     elif node_license is not None or node_provenance_path is not None:
         raise ArtifactError("--node-license/--node-provenance require --node-binary")
-    if (web_payload is not None or skia_archive is not None) and node_binary is None:
+    if (web_payload is not None or (profile and profile.application)) and node_binary is None:
         raise ArtifactError("application runtime payloads require an exact --node-binary")
     graphics = bool(skia_archive) or args.graphics == "on" or (
         args.graphics == "auto" and platform.system() == "Darwin"
@@ -832,11 +887,6 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         # per-build temporary root in source, macro, and DWARF paths so the
         # installed binaries do not retain a random TemporaryDirectory name.
         canonical_root = "/vellum-sdk-artifact"
-        path_map_flags = " ".join((
-            f"-ffile-prefix-map={temporary}={canonical_root}",
-            f"-fmacro-prefix-map={temporary}={canonical_root}",
-            f"-fdebug-prefix-map={temporary}={canonical_root}",
-        ))
         configure = [
             "cmake", "-S", str(repo), "-B", str(build_dir),
             "-DCMAKE_BUILD_TYPE=Release",
@@ -844,15 +894,14 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             "-DVELLUM_BUILD_SMOKE_NATIVE=OFF",
             f"-DVELLUM_ENABLE_GRAPHICS={'ON' if graphics else 'OFF'}",
         ]
-        for language in ("C", "CXX", "OBJC", "OBJCXX"):
-            configure.append(f"-DCMAKE_{language}_FLAGS={path_map_flags}")
-        if skia_archive:
-            configure.extend(native_configure_options(skia_archive))
+        for name, value in deterministic_build_flags(target, temporary, canonical_root).items():
+            configure.append(f"-D{name}={value}")
+        if profile:
+            configure.extend(profile.configure_options(skia_archive))
             mirror_deps = os.environ.get("VELLUM_MIRROR_DEPS_DIR")
             if mirror_deps:
                 configure.append(f"-DVELLUM_MIRROR_DEPS_DIR={Path(mirror_deps).resolve()}")
-        if shutil.which("ninja"):
-            configure.extend(["-G", "Ninja"])
+        configure.extend(generator_options(target))
         run(configure)
         cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
         if f"CMAKE_PROJECT_VERSION:STATIC={FRAMEWORK_VERSION}" not in cache:
@@ -864,55 +913,36 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "").strip() or "3"
         run(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", jobs])
         run(["cmake", "--install", str(build_dir), "--config", "Release", "--prefix", str(install_tree)])
-        if skia_archive:
+        if profile and profile.application:
             remove_install_component(
                 build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install"
             )
-        for archive in sorted(install_tree.rglob("*.a")):
+        for archive in static_archives(install_tree, target):
             normalize_static_archive(archive)
-        if skia_archive and target == "darwin-arm64":
+        if target.startswith(("linux-", "windows-")):
+            normalize_native_binaries(install_tree, commit, target, signed_vendor_binaries(target))
+        if profile and target == "darwin-arm64":
             normalize_macho_dylibs(install_tree, commit, target)
             for path in executables_to_normalize(install_tree / "bin"):
                 normalize_macho_executable(path, commit, target)
-        if skia_archive:
-            images = installed_runtime_images(install_tree, required=True)
-            if not (
-                installed_cmake_target(install_tree, "Gpu") and
-                installed_cmake_target(install_tree, "Authoring") and
-                not missing_package_files(install_tree, (*NATIVE_HOST_FILES, images["provider"]))
-            ):
-                raise ArtifactError(
-                    "--skia-archive build did not install the complete native application runtime"
-                )
-            if missing_package_files(install_tree, (
-                *MIRROR_PACKAGE_FILES, *(path for name, path in images.items() if name != "provider"),
-            )):
-                raise ArtifactError("--skia-archive build did not install the landed mirror's units")
-        if skia_archive and (missing := missing_mirror_targets(install_tree)):
-            raise ArtifactError(
-                "--skia-archive build did not export the mirror's " + ", ".join(missing)
-            )
-        if skia_archive and (leaks := upstream_rmlui_leaks(install_tree)):
-            raise ArtifactError("SDK install tree carries RmlUi's own files: " + ", ".join(leaks))
-        if skia_archive and (missing := missing_package_files(install_tree, RMLUI_PACKAGE_FILES)):
-            raise ArtifactError(
-                "--skia-archive build did not install the VellumRmlUi package: " + ", ".join(missing)
-            )
-        if skia_archive and target != "darwin-arm64":
-            raise ArtifactError("native application artifacts currently require target darwin-arm64")
+        if profile:
+            check_profile_install(install_tree, profile, target)
         metadata = copy_payload(
             repo, install_tree, payload, commit, source_tree_clean, target,
-            include_ui=bool(skia_archive or web_payload),
+            include_ui=bool((profile and profile.application) or web_payload),
             web_payload=web_payload,
             node_binary=node_binary,
             node_license=node_license,
             node_provenance=node_provenance,
         )
-        if skia_archive and not all(
-            metadata["capabilities"]["commands"][name] for name in NATIVE_COMMANDS
+        if profile and not (
+            metadata["capabilities"]["gpu_renderer"] and all(
+                native == profile.application
+                for native in metadata["capabilities"]["targets"]["macos"]["commands"].values()
+            )
         ):
             raise ArtifactError(
-                "--skia-archive payload did not derive every native application capability"
+                f"--skia-archive payload did not derive the {profile.name} capabilities"
             )
         if web_payload and not all(
             metadata["capabilities"]["targets"]["web"]["commands"][name]
@@ -958,7 +988,9 @@ def parser() -> argparse.ArgumentParser:
     value.add_argument(
         "--skia-archive",
         type=Path,
-        help="compose the exact pinned native GPU host, Authoring, @vellum/ui, and CLI payload",
+        help="compose the target's pinned-Skia profile: on darwin-arm64 the native GPU host, Authoring, "
+             "@vellum/ui and CLI payload (needs --node-binary); on linux-x64 and windows-x64 the GPU "
+             "renderer and mirror units only, without Node",
     )
     value.add_argument(
         "--web-payload", type=Path,

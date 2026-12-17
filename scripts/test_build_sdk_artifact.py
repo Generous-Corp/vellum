@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import inspect
+import json
+import struct
 from pathlib import Path
 import sys
 import tempfile
@@ -15,6 +17,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import build_sdk_artifact as builder  # noqa: E402
+import sdk_target_profile as builder_profile  # noqa: E402
 
 
 def touch(root: Path, relative: str) -> Path:
@@ -32,7 +35,7 @@ class NativeConfigureOptions(unittest.TestCase):
             self.assertIn(emitter, builder.executables_to_normalize(bin_dir))
 
     def test_native_build_enables_the_rmlui_package_and_its_vellum_renderer(self):
-        options = builder.native_configure_options(Path("/locked/skia.tar.gz"))
+        options = builder.sdk_profile("darwin-arm64").configure_options(Path("/locked/skia.tar.gz"))
         self.assertIn("-DVELLUM_ENABLE_RMLUI=ON", options)
         self.assertIn("-DVELLUM_RMLUI_VELLUM_RENDERER=ON", options)
         self.assertIn("-DVELLUM_ENABLE_MIRROR=ON", options)
@@ -41,10 +44,12 @@ class NativeConfigureOptions(unittest.TestCase):
 
     def test_build_configures_installs_and_checks_through_the_helpers(self):
         source = inspect.getsource(builder.build)
-        self.assertIn("native_configure_options(skia_archive)", source)
+        self.assertIn("profile.configure_options(skia_archive)", source)
         self.assertIn("remove_install_component(", source)
-        self.assertIn("missing_package_files(install_tree, RMLUI_PACKAGE_FILES)", source)
-        self.assertIn("upstream_rmlui_leaks(install_tree)", source)
+        self.assertIn("check_profile_install(install_tree, profile, target)", source)
+        checks = inspect.getsource(builder.check_profile_install)
+        self.assertIn("missing_package_files(install_tree, RMLUI_PACKAGE_FILES)", checks)
+        self.assertIn("upstream_rmlui_leaks(install_tree)", checks)
 
 
 class PackageFiles(unittest.TestCase):
@@ -94,7 +99,8 @@ class MirrorTargets(unittest.TestCase):
             self.assertEqual(builder.missing_mirror_targets(tree), ["Vellum::MirrorView_core"])
 
     def test_build_refuses_an_archive_without_the_mirror_targets(self):
-        self.assertIn("missing_mirror_targets(install_tree)", inspect.getsource(builder.build))
+        self.assertIn("check_profile_install(install_tree, profile, target)", inspect.getsource(builder.build))
+        self.assertIn("missing_mirror_targets(install_tree)", inspect.getsource(builder.check_profile_install))
         self.assertIn("MirrorView_core", builder.MIRROR_REQUIRED_TARGETS)
 
 
@@ -231,6 +237,414 @@ class NormalizeMachoDylibs(unittest.TestCase):
                 builder.normalize_macho_dylibs(tree, "0" * 40, "darwin-arm64")
             self.assertEqual(normalized, ["libvellum-gpu.dylib", "libvellum-rmlui-core.0.1.10.dylib"])
             self.assertEqual(sorted(set(signed)), normalized)
+
+
+
+TEMP_A = b"/tmp/vellum-sdk-artifact-abcdef/src/x.cpp\0"
+TEMP_B = b"/tmp/vellum-sdk-artifact-zyxw98/src/x.cpp\0"
+
+
+def make_elf(*, machine=62, build_ids=1, runpath=b"", build_id=b"\xaa" * 20,
+             temp=TEMP_A) -> bytes:
+    """A minimal little-endian ELF64 shared object: notes, strings, dynamic, section table."""
+
+    notes = b"".join(struct.pack("<III", 4, len(build_id), 3) + b"GNU\0" + build_id
+                     for _ in range(build_ids))
+    notes += struct.pack("<III", 4, 4, 1) + b"GNU\0" + b"\0" * 4  # an ABI-tag note
+    strings = b"\0" + runpath + b"\0" + temp
+    strings += b"\0" * (-len(strings) % 8)
+    dynamic = (struct.pack("<qQ", 29, 1) if runpath else b"") + struct.pack("<qQ", 0, 0)
+    notes_at = 64
+    strings_at = notes_at + len(notes) + (-(notes_at + len(notes)) % 8)
+    dynamic_at = strings_at + len(strings)
+    sections_at = dynamic_at + len(dynamic)
+    header = bytearray(64)
+    header[:8] = b"\x7fELF\x02\x01\x01\x00"
+    struct.pack_into("<HH", header, 16, 3, machine)
+    struct.pack_into("<Q", header, 0x28, sections_at)
+    struct.pack_into("<HHH", header, 0x3A, 64, 4, 0)
+
+    def section(kind, offset, size, link=0):
+        value = bytearray(64)
+        struct.pack_into("<I", value, 4, kind)
+        struct.pack_into("<QQ", value, 24, offset, size)
+        struct.pack_into("<I", value, 40, link)
+        return bytes(value)
+
+    body = bytearray(header)
+    body += notes + b"\0" * (strings_at - notes_at - len(notes))
+    body += strings + dynamic
+    body += section(0, 0, 0) + section(7, notes_at, len(notes)) + \
+        section(3, strings_at, len(strings)) + section(6, dynamic_at, len(dynamic), 2)
+    return bytes(body)
+
+
+def make_pe(*, machine=0x8664, magic=0x20B, stamp=0x12345678, guid=b"\x11" * 16,
+            temp=TEMP_A) -> bytes:
+    """A minimal PE32+ DLL: one section holding an export and a CodeView debug directory."""
+
+    data = bytearray(0x400)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 0x3C, 0x40)
+    data[0x40:0x44] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", data, 0x44, machine, 1, stamp, 0, 0, 240, 0x2022)
+    optional = 0x58
+    struct.pack_into("<H", data, optional, magic)
+    struct.pack_into("<I", data, optional + 108, 16)
+    struct.pack_into("<II", data, optional + 112, 0x1000, 40)          # export directory
+    struct.pack_into("<II", data, optional + 112 + 6 * 8, 0x1040, 28)  # debug directory
+    table = optional + 240
+    data[table:table + 8] = b".rdata\0\0"
+    struct.pack_into("<IIII", data, table + 8, 0x200, 0x1000, 0x200, 0x200)
+    struct.pack_into("<I", data, 0x200 + 4, stamp)  # export TimeDateStamp
+    record = b"RSDS" + guid + struct.pack("<I", 1) + temp
+    struct.pack_into("<IIHHIIII", data, 0x240, 0, stamp, 0, 0, 2, len(record), 0x1080, 0x280)
+    data[0x280:0x280 + len(record)] = record
+    return bytes(data)
+
+
+def write(root: Path, relative: str, data: bytes) -> Path:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+class TemporaryRootCanonicalization(unittest.TestCase):
+    def test_matches_python_temporary_directory_names(self):
+        with tempfile.TemporaryDirectory(prefix="vellum-sdk-artifact-") as temporary:
+            path = Path(temporary) / "binary"
+            path.write_bytes(Path(temporary).name.encode() + b"/src/x.cpp\0")
+            builder.canonicalize_macho_temp_root(path)
+            self.assertEqual(path.read_bytes(), builder.MACHO_TEMP_ROOT + b"/src/x.cpp\0")
+
+
+class NormalizeElf(unittest.TestCase):
+    def normalized(self, data: bytes, relative="lib/libvellum-gpu.so", target="linux-x64") -> bytes:
+        with tempfile.TemporaryDirectory() as text:
+            path = write(Path(text), relative, data)
+            builder.normalize_elf_binary(path, relative, COMMIT, target)
+            return path.read_bytes()
+
+    def test_two_builds_with_different_build_ids_and_roots_normalize_identically(self):
+        first = self.normalized(make_elf(build_id=b"\x01" * 20, temp=TEMP_A))
+        second = self.normalized(make_elf(build_id=b"\x02" * 20, temp=TEMP_B))
+        self.assertEqual(first, second)
+        self.assertNotIn(b"abcdefgh", first)
+        self.assertIn(builder.native_identity("vellum-elf", "lib/libvellum-gpu.so", COMMIT,
+                                              "linux-x64")[:20], first)
+
+    def test_the_identity_differs_by_install_path_commit_and_target(self):
+        base = self.normalized(make_elf())
+        self.assertNotEqual(base, self.normalized(make_elf(), relative="lib/other.so"))
+        self.assertNotEqual(base, self.normalized(make_elf(machine=183), target="linux-arm64"))
+
+    def test_a_relative_runpath_is_accepted_and_an_absolute_one_refused(self):
+        self.normalized(make_elf(runpath=b"$ORIGIN/../lib"))
+        with self.assertRaisesRegex(builder.ArtifactError, "absolute library paths"):
+            self.normalized(make_elf(runpath=b"$ORIGIN:/home/runner/work/build/lib"))
+        for runpath in (b"$ORIGIN_BAD/lib", b"${ORIGIN_BAD}/lib"):
+            with self.subTest(runpath=runpath), \
+                    self.assertRaisesRegex(builder.ArtifactError, "absolute library paths"):
+                self.normalized(make_elf(runpath=runpath))
+
+    def test_empty_runpath_components_are_refused(self):
+        for runpath in (b":$ORIGIN", b"$ORIGIN:", b"$ORIGIN::lib"):
+            with self.subTest(runpath=runpath), \
+                    self.assertRaisesRegex(builder.ArtifactError, "absolute library paths"):
+                self.normalized(make_elf(runpath=runpath))
+
+    def test_a_file_without_exactly_one_build_id_is_refused(self):
+        for count in (0, 2):
+            with self.subTest(count=count), \
+                    self.assertRaisesRegex(builder.ArtifactError, "exactly one GNU build-id"):
+                self.normalized(make_elf(build_ids=count))
+
+    def test_a_file_for_another_machine_is_refused(self):
+        with self.assertRaisesRegex(builder.ArtifactError, "not built for linux-x64"):
+            self.normalized(make_elf(machine=183))
+
+    def test_a_32_bit_file_is_refused(self):
+        data = bytearray(make_elf())
+        data[4] = 1
+        with self.assertRaisesRegex(builder.ArtifactError, "ELF64"):
+            self.normalized(bytes(data))
+
+
+class NormalizePe(unittest.TestCase):
+    def normalized(self, data: bytes, relative="bin/vellum-gpu.dll", target="windows-x64") -> bytes:
+        with tempfile.TemporaryDirectory() as text:
+            path = write(Path(text), relative, data)
+            builder.normalize_pe_binary(path, relative, COMMIT, target)
+            return path.read_bytes()
+
+    def test_two_builds_with_different_stamps_guids_and_roots_normalize_identically(self):
+        first = self.normalized(make_pe(stamp=1, guid=b"\x01" * 16, temp=TEMP_A))
+        second = self.normalized(make_pe(stamp=2, guid=b"\x02" * 16, temp=TEMP_B))
+        self.assertEqual(first, second)
+        identity = builder.native_identity("vellum-pe", "bin/vellum-gpu.dll", COMMIT, "windows-x64")
+        self.assertEqual(first[0x48:0x4C], identity[:4])          # COFF TimeDateStamp
+        self.assertEqual(first[0x204:0x208], identity[:4])        # export TimeDateStamp
+        self.assertEqual(first[0x244:0x248], identity[:4])        # debug TimeDateStamp
+        self.assertEqual(first[0x284:0x294], identity[4:20])      # CodeView GUID
+        self.assertNotIn(b"abcdefgh", first)
+
+    def test_the_image_checksum_is_recomputed(self):
+        data = self.normalized(make_pe())
+        checksum_offset = 0x58 + 64
+        stored, = struct.unpack_from("<I", data, checksum_offset)
+        self.assertNotEqual(stored, 0)
+        self.assertEqual(stored, builder.pe_checksum(data, checksum_offset))
+        self.assertNotEqual(stored, builder.pe_checksum(data[:-2] + b"\x01\x00", checksum_offset))
+
+    def test_a_file_for_another_machine_is_refused(self):
+        with self.assertRaisesRegex(builder.ArtifactError, "not built for windows-x64"):
+            self.normalized(make_pe(machine=0xAA64))
+
+    def test_a_pe32_file_is_refused(self):
+        with self.assertRaisesRegex(builder.ArtifactError, "PE32\\+"):
+            self.normalized(make_pe(magic=0x10B))
+
+    def test_a_signed_file_is_refused(self):
+        data = bytearray(make_pe())
+        struct.pack_into("<II", data, 0x58 + 112 + 4 * 8, 0x300, 0x100)
+        with self.assertRaisesRegex(builder.ArtifactError, "carries a signature"):
+            self.normalized(bytes(data))
+
+    def test_a_malformed_codeview_record_is_refused(self):
+        data = bytearray(make_pe())
+        data[0x280:0x284] = b"NB10"
+        with self.assertRaisesRegex(builder.ArtifactError, "CodeView"):
+            self.normalized(bytes(data))
+
+
+class NormalizeNativeBinaries(unittest.TestCase):
+    def test_a_linux_tree_normalizes_each_real_elf_file_once(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            write(tree, "lib/libvellum-gpu.so", make_elf())
+            (tree / "lib/libvellum-gpu.so.1").symlink_to("libvellum-gpu.so")
+            write(tree, "bin/vellum-source-adapter", make_elf())
+            touch(tree, "lib/cmake/Vellum/VellumConfig.cmake")
+            normalized = builder.normalize_native_binaries(tree, COMMIT, "linux-x64", {})
+            self.assertEqual(normalized, ["bin/vellum-source-adapter", "lib/libvellum-gpu.so"])
+
+    def test_a_tree_carrying_another_platforms_format_is_refused(self):
+        for target, relative, data in (("linux-x64", "bin/tool.exe", make_pe()),
+                                       ("windows-x64", "lib/libx.so", make_elf())):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
+                write(Path(text), relative, data)
+                with self.assertRaisesRegex(builder.ArtifactError, "carries an? (ELF|PE) file"):
+                    builder.normalize_native_binaries(Path(text), COMMIT, target, {})
+
+    def test_a_windows_tree_with_a_program_database_is_refused(self):
+        with tempfile.TemporaryDirectory() as text:
+            write(Path(text), "bin/vellum-gpu.dll", make_pe())
+            touch(Path(text), "bin/vellum-gpu.pdb")
+            with self.assertRaisesRegex(builder.ArtifactError, "program databases: bin/vellum-gpu.pdb"):
+                builder.normalize_native_binaries(Path(text), COMMIT, "windows-x64", {})
+
+    def test_a_target_without_elf_or_pe_binaries_is_refused(self):
+        for target in ("darwin-arm64", "linux-riscv64"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as text, \
+                    self.assertRaises(builder.ArtifactError):
+                builder.normalize_native_binaries(Path(text), COMMIT, target, {})
+
+    def test_the_build_normalizes_linux_and_windows_install_trees(self):
+        source = inspect.getsource(builder.build)
+        self.assertIn('if target.startswith(("linux-", "windows-")):\n'
+                      "            normalize_native_binaries(install_tree, commit, target, "
+                      "signed_vendor_binaries(target))", source)
+        self.assertIn("static_archives(install_tree, target)", source)
+
+
+class TargetsAndToolchains(unittest.TestCase):
+    def test_x86_64_hosts_are_named_x64(self):
+        for system, machine, expected in (("Linux", "x86_64", "linux-x64"),
+                                          ("Windows", "AMD64", "windows-x64"),
+                                          ("Linux", "aarch64", "linux-arm64"),
+                                          ("Darwin", "arm64", "darwin-arm64")):
+            with self.subTest(system=system, machine=machine), \
+                    mock.patch.object(builder.platform, "system", return_value=system), \
+                    mock.patch.object(builder.platform, "machine", return_value=machine):
+                self.assertEqual(builder.target_name(), expected)
+
+    def test_darwin_keeps_the_prefix_map_flags_for_every_language(self):
+        temporary = Path("/tmp/vellum-sdk-artifact-abcdefgh")
+        flags = builder.deterministic_build_flags("darwin-arm64", temporary, "/vellum-sdk-artifact")
+        expected = (f"-ffile-prefix-map={temporary}=/vellum-sdk-artifact "
+                    f"-fmacro-prefix-map={temporary}=/vellum-sdk-artifact "
+                    f"-fdebug-prefix-map={temporary}=/vellum-sdk-artifact")
+        self.assertEqual(flags, {f"CMAKE_{language}_FLAGS": expected
+                                 for language in ("C", "CXX", "OBJC", "OBJCXX")})
+
+    def test_linux_always_links_a_build_id(self):
+        flags = builder.deterministic_build_flags("linux-x64", Path("/t"), "/c")
+        self.assertEqual(flags["CMAKE_SHARED_LINKER_FLAGS"], "-Wl,--build-id=sha1")
+        self.assertEqual(flags["CMAKE_EXE_LINKER_FLAGS"], "-Wl,--build-id=sha1")
+        self.assertIn("-ffile-prefix-map=/t=/c", flags["CMAKE_CXX_FLAGS"])
+
+    def test_windows_uses_brepro_without_replacing_msvc_defaults(self):
+        flags = builder.deterministic_build_flags("windows-x64", Path("/t"), "/c")
+        self.assertTrue(all(name.endswith("_INIT") for name in flags))
+        self.assertEqual(set(flags.values()), {"/Brepro"})
+        self.assertIn("CMAKE_CXX_FLAGS_INIT", flags)
+        self.assertIn("CMAKE_SHARED_LINKER_FLAGS_INIT", flags)
+
+    def test_windows_uses_the_visual_studio_generator_for_its_architecture(self):
+        with mock.patch.object(builder.shutil, "which", return_value="/usr/bin/ninja"):
+            self.assertEqual(builder.generator_options("windows-x64"), ["-A", "x64"])
+            self.assertEqual(builder.generator_options("windows-arm64"), ["-A", "ARM64"])
+            self.assertEqual(builder.generator_options("linux-x64"), ["-G", "Ninja"])
+        with mock.patch.object(builder.shutil, "which", return_value=None):
+            self.assertEqual(builder.generator_options("darwin-arm64"), [])
+
+    def test_import_libraries_are_static_archives_only_on_windows(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            touch(tree, "lib/libvellum.a")
+            touch(tree, "lib/vellum-gpu.lib")
+            self.assertEqual([p.name for p in builder.static_archives(tree, "windows-x64")],
+                             ["libvellum.a", "vellum-gpu.lib"])
+            self.assertEqual([p.name for p in builder.static_archives(tree, "linux-x64")],
+                             ["libvellum.a"])
+
+
+
+def signed_pe() -> bytes:
+    data = bytearray(make_pe())
+    struct.pack_into("<II", data, 0x58 + 112 + 4 * 8, 0x300, 0x100)
+    return bytes(data)
+
+
+def gpu_mirror_tree(tree: Path, suffix: str = ".so", directory: str = "lib", prefix: str = "lib") -> None:
+    """An install tree holding what every pinned-Skia profile installs."""
+    touch(tree, "lib/cmake/Vellum/VellumTargets.cmake").write_text("Vellum::Gpu\n", encoding="utf-8")
+    touch(tree, builder.MIRROR_PACKAGE_FILES[0]).write_text("Vellum::MirrorView_core\n", encoding="utf-8")
+    images = {"provider": f"{directory}/{prefix}vellum-skia-dawn-provider-abc123{suffix}",
+              **{unit: f"mirror/{directory}/{prefix}vellum-mirror-{unit}-abc123{suffix}"
+                 for unit in ("canvas", "foundation", "state-core")}}
+    manifest = {**images, "compile_definitions": ["VELLUM_RUNTIME_LOG_SHARED_STATE=1"]}
+    touch(tree, builder.RUNTIME_IMAGES_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+    for relative in images.values():
+        touch(tree, relative)
+
+
+class TargetProfiles(unittest.TestCase):
+    def test_the_macos_profile_keeps_its_configure_options(self):
+        self.assertEqual(builder.sdk_profile("darwin-arm64").configure_options(Path("/s.tar.gz")), [
+            "-DVELLUM_ENABLE_GPU=ON", "-DVELLUM_REQUIRE_GPU=ON", "-DVELLUM_ENABLE_AUTHORING=ON",
+            "-DVELLUM_SKIA_ARCHIVE=/s.tar.gz", "-DVELLUM_ENABLE_MIRROR=ON", "-DVELLUM_ENABLE_DRACO=ON",
+            "-DVELLUM_ENABLE_RMLUI=ON", "-DVELLUM_RMLUI_VELLUM_RENDERER=ON",
+        ])
+
+    def test_linux_and_windows_build_the_gpu_and_mirror_without_authoring(self):
+        for target in ("linux-x64", "windows-x64"):
+            with self.subTest(target=target):
+                profile = builder.sdk_profile(target)
+                self.assertFalse(profile.application)
+                self.assertEqual(profile.configure_options(Path("/s.tar.gz")), [
+                    "-DVELLUM_ENABLE_GPU=ON", "-DVELLUM_REQUIRE_GPU=ON",
+                    "-DVELLUM_ENABLE_AUTHORING=OFF", "-DVELLUM_SKIA_ARCHIVE=/s.tar.gz",
+                    "-DVELLUM_ENABLE_MIRROR=ON",
+                ])
+
+    def test_a_target_without_a_profile_is_refused(self):
+        for target in ("darwin-x64", "windows-arm64", "linux-arm64", "test"):
+            with self.subTest(target=target), \
+                    self.assertRaisesRegex(builder.ArtifactError, "no pinned-Skia SDK profile"):
+                builder.sdk_profile(target)
+
+    def test_only_the_application_profile_needs_node_and_the_ui_payload(self):
+        source = inspect.getsource(builder.build)
+        self.assertIn("(web_payload is not None or (profile and profile.application)) and node_binary is None",
+                      source)
+        self.assertIn("include_ui=bool((profile and profile.application) or web_payload)", source)
+
+
+class ProfileInstallChecks(unittest.TestCase):
+    def test_a_gpu_mirror_tree_is_complete_without_authoring_or_rmlui(self):
+        for target, layout in (("linux-x64", (".so", "lib", "lib")),
+                               ("windows-x64", (".dll", "bin", ""))):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
+                gpu_mirror_tree(Path(text), *layout)
+                builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+
+    def test_a_gpu_mirror_tree_without_a_unit_image_is_refused(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            gpu_mirror_tree(tree)
+            (tree / "mirror/lib/libvellum-mirror-canvas-abc123.so").unlink()
+            with self.assertRaisesRegex(builder.ArtifactError, "landed mirror's units"):
+                builder.check_profile_install(tree, builder.sdk_profile("linux-x64"), "linux-x64")
+
+    def test_a_tree_without_the_gpu_renderer_is_refused(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            gpu_mirror_tree(tree)
+            (tree / "lib/cmake/Vellum/VellumTargets.cmake").write_text("\n", encoding="utf-8")
+            with self.assertRaisesRegex(builder.ArtifactError, "did not install the GPU renderer"):
+                builder.check_profile_install(tree, builder.sdk_profile("linux-x64"), "linux-x64")
+
+    def test_the_application_profile_still_requires_its_native_runtime(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            gpu_mirror_tree(tree, ".dylib")
+            with self.assertRaisesRegex(builder.ArtifactError, "complete native application runtime"):
+                builder.check_profile_install(tree, builder.sdk_profile("darwin-arm64"), "darwin-arm64")
+
+
+class SignedVendorBinaries(unittest.TestCase):
+    def listing(self, rows) -> Path:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "list.json"
+        path.write_text(json.dumps({"schema": "vellum.sdk-signed-vendor-binaries.v1",
+                                    "binaries": rows}), encoding="utf-8")
+        return path
+
+    def row(self, **overrides):
+        return {"target": "windows-x64", "path": "bin/vendor.dll", "sha256": "a" * 64,
+                "publisher": "Example Vendor", "source": "https://example.invalid/vendor", **overrides}
+
+    def test_the_repository_list_is_well_formed(self):
+        for target in builder_profile.PROFILES:
+            builder.signed_vendor_binaries(target)
+
+    def test_rows_are_selected_by_target(self):
+        path = self.listing([self.row(), self.row(target="linux-x64", path="lib/libvendor.so")])
+        self.assertEqual(builder.signed_vendor_binaries("windows-x64", path), {"bin/vendor.dll": "a" * 64})
+        self.assertEqual(builder.signed_vendor_binaries("darwin-arm64", path), {})
+
+    def test_malformed_rows_are_refused(self):
+        for bad in (self.row(sha256="A" * 64), self.row(path="../vendor.dll"), self.row(path="/bin/v.dll"),
+                    self.row(target="windows-arm64"), self.row(publisher=""), {**self.row(), "extra": "x"}):
+            with self.subTest(row=bad), self.assertRaisesRegex(builder.ArtifactError, "malformed row"):
+                builder.signed_vendor_binaries("windows-x64", self.listing([bad]))
+        with self.assertRaisesRegex(builder.ArtifactError, "repeats bin/vendor.dll"):
+            builder.signed_vendor_binaries("windows-x64", self.listing([self.row(), self.row()]))
+
+    def test_a_listed_signed_binary_is_kept_verbatim(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            vendor = write(tree, "bin/vendor.dll", signed_pe())
+            write(tree, "bin/vellum-gpu.dll", make_pe())
+            listed = {"bin/vendor.dll": builder.sha256(vendor)}
+            normalized = builder.normalize_native_binaries(tree, COMMIT, "windows-x64", listed)
+            self.assertEqual(normalized, ["bin/vellum-gpu.dll"])
+            self.assertEqual(vendor.read_bytes(), signed_pe())
+
+    def test_a_signed_binary_that_is_unlisted_or_changed_is_refused(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            write(tree, "bin/vendor.dll", signed_pe())
+            with self.assertRaisesRegex(builder.ArtifactError, "carries a signature"):
+                builder.normalize_native_binaries(tree, COMMIT, "windows-x64", {})
+            with self.assertRaisesRegex(builder.ArtifactError, "differs from its listed digest"):
+                builder.normalize_native_binaries(tree, COMMIT, "windows-x64", {"bin/vendor.dll": "0" * 64})
 
 
 if __name__ == "__main__":

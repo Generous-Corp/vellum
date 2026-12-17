@@ -20,7 +20,7 @@ export function parseArguments(values) {
             continue;
         }
         const key = argument.slice(2);
-        if (key === 'json' || key === 'outline') {
+        if (['json', 'outline', 'fail-on-unbound-buttons', 'fail-on-unbound-interactions'].includes(key)) {
             output[key] = true;
             continue;
         }

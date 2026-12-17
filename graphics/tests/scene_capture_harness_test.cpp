@@ -12,8 +12,21 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 #include <vector>
+
+#if defined(_WIN32)
+// The CRT has no setenv/unsetenv/getpid; map them onto the Windows names.
+namespace {
+int setenv(const char* name, const char* value, int) { return _putenv_s(name, value); }
+int unsetenv(const char* name) { return _putenv_s(name, ""); }
+int getpid() { return _getpid(); }
+}  // namespace
+#endif
 
 namespace {
 

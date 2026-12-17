@@ -60,7 +60,7 @@ const char* render_loop_backend_name(RenderLoopBackend backend) {
 
 class MacRenderLoop : public RenderLoop {
 public:
-    ~MacRenderLoop() override { stop(); }
+    ~MacRenderLoop() override;
 
     void start(FrameCallback on_frame) override {
         if (!state_.start()) {
@@ -110,6 +110,8 @@ private:
         return kCVReturnSuccess;
     }
 };
+
+MacRenderLoop::~MacRenderLoop() { stop(); }
 
 #endif // macOS
 
@@ -194,7 +196,7 @@ private:
 
 class TimerRenderLoop : public RenderLoop {
 public:
-    ~TimerRenderLoop() override { stop(); }
+    ~TimerRenderLoop() override;
 
     void start(FrameCallback on_frame) override {
         if (!state_.start()) {
@@ -239,6 +241,8 @@ private:
     FrameCallback callback_;
     RenderLoopState state_;
 };
+
+TimerRenderLoop::~TimerRenderLoop() { stop(); }
 
 #endif // !__EMSCRIPTEN__
 
