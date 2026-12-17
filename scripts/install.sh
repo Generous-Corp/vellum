@@ -409,7 +409,8 @@ if [ -n "$version" ]; then
     esac
     case "$(uname -m)" in
       arm64|aarch64) release_arch=arm64 ;;
-      x86_64|amd64) release_arch=x86_64 ;;
+      # Release archives name an x86-64 platform x64, as the renderer lock does.
+      x86_64|amd64) release_arch=x64 ;;
       *) printf 'Unsupported release architecture: %s\n' "$(uname -m)" >&2; exit 1 ;;
     esac
     release_target="$release_os-$release_arch"

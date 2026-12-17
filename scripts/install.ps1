@@ -248,10 +248,31 @@ if ($LocalRoot) {
     exit 0
 }
 
+if ($Archive -or $Checksums) {
+    if (!$Archive -or !$Checksums) { throw "-Archive and -Checksums must be given together." }
+    if ($Version) { throw "-Version cannot be combined with -Archive." }
+    # Verification belongs to the canonical install_core.py shipped beside this
+    # script; PowerShell parses nothing of the archive itself. Verification
+    # touches no install prefix.
+    $core = Join-Path $PSScriptRoot "install_core.py"
+    if (!(Test-Path $core)) { throw "The installer core is missing: $core" }
+    $python = Get-Command python -ErrorAction SilentlyContinue
+    if (!$python) { $python = Get-Command python3 -ErrorAction SilentlyContinue }
+    if (!$python) { throw "Python 3 is required to verify a Vellum SDK archive." }
+    $verifyArguments = @($core, "verify-archive", "--archive", $Archive, "--checksums", $Checksums)
+    if ($Target) { $verifyArguments += @("--expected-target", $Target) }
+    & $python.Source @verifyArguments
+    if ($LASTEXITCODE -ne 0) { throw "Vellum SDK archive verification failed." }
+    throw @"
+The archive is verified, but activating a verified SDK is not available in
+PowerShell yet: install_core.py activates through file locks and symlinks that
+this installer does not provide on Windows. Nothing was installed. On macOS use
+scripts/install.sh; PowerShell installs only -LocalRoot development copies.
+"@
+}
+
 throw @"
-Verified archive and release installation are unavailable in PowerShell for
-Vellum v0.2.7. The application SDK currently supports macOS 15.0+ arm64; use
-scripts/install.sh there. That installer delegates archive verification,
-extraction, immutable storage, and activation to the canonical install_core.py.
-PowerShell currently supports only -LocalRoot development installs.
+Release installation is unavailable in PowerShell. Verify a downloaded archive
+with -Archive and -Checksums, or use scripts/install.sh on macOS. PowerShell
+installs only -LocalRoot development copies.
 "@

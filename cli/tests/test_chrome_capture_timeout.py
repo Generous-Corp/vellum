@@ -53,6 +53,9 @@ class _SlowScreenshotClient:
     def settle_idle(self):
         return {}
 
+    def capture_authored_events(self):
+        return []
+
     def capture_screenshot(self):
         if self.timeout < 3:
             raise CdpClientError(

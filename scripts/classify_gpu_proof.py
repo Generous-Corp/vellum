@@ -9,11 +9,15 @@ wrongly, and a caller treats anything but `not-required` as `required`.
 
 With --early-proof it instead prints `early` or `cheap` for a pull request:
 `early` when any changed path can only be proved on a GPU (GPU_RELEVANT), is
-the source of a framework test the base classes as gpu or does not class yet,
+the source of a framework test the base classes as gpu,
 matches a glob the base's ctest_classes.json records under gpu-only-coverage
 for a test only the GPU lane runs, or the list is empty or malformed, and
 `cheap` otherwise. A base without this flag exits 2, which the workflow reads as
 `early`. The merge group runs the full proof whatever this says.
+
+In every mode a malformed list (an unterminated or empty record, text that is
+not UTF-8, a path with a leading `/` or an empty, `.` or `..` component) gets
+the conservative answer: `required`, or `early` with --early-proof.
 
 The proof is required unless every changed path is observatory evidence that
 nothing the proof runs reads: the cursor, the generated reports, and event
@@ -58,6 +62,28 @@ ALWAYS_EARLY = (
 )
 
 
+def canonical_path(path: str) -> bool:
+    """A Git-relative path: no leading slash and no empty, `.` or `..` component."""
+    return bool(path) and not path.startswith("/") and all(
+        part not in ("", ".", "..") for part in path.split("/"))
+
+
+def read_files0(data: bytes) -> list[str] | None:
+    """The paths of a NUL-terminated list, or None when it is malformed: not
+    UTF-8, a last record without its NUL, an empty record, or a path that is
+    not canonical."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not text:
+        return []
+    if not text.endswith("\0"):
+        return None
+    paths = text[:-1].split("\0")
+    return paths if all(canonical_path(path) for path in paths) else None
+
+
 def classify(paths: list[str]) -> tuple[bool, str]:
     """Return (required, reason)."""
     if not paths:
@@ -80,10 +106,10 @@ def classify(paths: list[str]) -> tuple[bool, str]:
 GPU_RELEVANT = (
     re.compile(r"graphics/.*"),
     re.compile(r"gpu-runtime/.*"),
-    re.compile(r"apps/.*"),
-    re.compile(r"packages/vellum-swift/.*"),
+    re.compile(r"apps/.*\.(?:c|cc|cpp|cxx|h|hh|hpp|mm|metal|wgsl)"),
     re.compile(r".*\.(metal|wgsl)"),
     re.compile(r"provenance/third-party-lock\.json"),
+    re.compile(r"cmake/VellumSkiaDawn\.cmake"),
     re.compile(r"\.github/workflows/gpu-macos\.yml"),
     re.compile(r"scripts/(run_parity_proofs|build_web_payload|select_reusable_[a-z_]*proof|classify_gpu_proof)\.py"),
 )
@@ -111,8 +137,7 @@ FRAMEWORK_TEST_SOURCE = re.compile(r"tools/framework-tests/([a-z0-9_]+)_test\.(?
 
 def framework_test_needs_gpu(path: str, classes_text: str | None) -> bool:
     """Whether `path` is a framework test source whose ctest the base lists in
-    the gpu class, or lists in no class at all (a new test: its class is not
-    known from the base, so it is treated as needing the GPU)."""
+    the gpu class."""
     match = FRAMEWORK_TEST_SOURCE.fullmatch(path)
     if not match:
         return False
@@ -124,7 +149,9 @@ def framework_test_needs_gpu(path: str, classes_text: str | None) -> bool:
         return True
     if name in listed.get("gpu", set()):
         return True
-    return not any(name in names for names in listed.values())
+    # A newly added non-GPU framework test is built and covered by pr-fast.
+    # Only a source already classified as gpu needs the adapter on the PR head.
+    return False
 
 
 def glob_rule(glob: str) -> re.Pattern[str]:
@@ -203,9 +230,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args(argv)
-    paths = list(args.paths)
+    paths: list[str] | None = list(args.paths)
     if args.files0_from is not None:
-        paths += [item for item in args.files0_from.read_bytes().decode("utf-8").split("\0") if item]
+        listed = read_files0(args.files0_from.read_bytes())
+        paths = None if listed is None else paths + listed
+    if paths is None or not all(canonical_path(path) for path in paths):
+        # A malformed list gets each mode's conservative answer.
+        print("classify: the changed-path list is malformed", file=sys.stderr)
+        print("early" if args.early_proof else "required")
+        return 0
     if args.early_proof:
         classes_text = None
         if args.classes_file is not None:

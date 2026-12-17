@@ -371,7 +371,7 @@ void BridgeRegistrars::register_widget_typography_overflow_api(WidgetBridge& sel
     register_bridge_function(api, "setTextOverflow", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto mode = args.get<std::string>(1, "clip");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_text_overflow_ellipsis(mode == "ellipsis");
         return choc::value::Value();
     });
@@ -386,7 +386,7 @@ void BridgeRegistrars::register_widget_typography_extended_api(WidgetBridge& sel
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto v = static_cast<float>(args.get<double>(1, 0.0));
-            auto* w = id.empty() ? &self.root_ : self.widget(id);
+            auto* w = id.empty() ? &self.root_view() : self.widget(id);
             if (w) w->set_text_indent(v);
             return choc::value::Value();
         });
@@ -418,7 +418,7 @@ void BridgeRegistrars::register_widget_typography_extended_api(WidgetBridge& sel
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto kw = args.get<std::string>(1, "normal");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_word_break(kw);
             return choc::value::Value();
         });
@@ -429,7 +429,7 @@ void BridgeRegistrars::register_widget_typography_extended_api(WidgetBridge& sel
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto kw = args.get<std::string>(1, "normal");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_font_variant(kw);
             return choc::value::Value();
         });
@@ -440,7 +440,7 @@ void BridgeRegistrars::register_widget_typography_extended_api(WidgetBridge& sel
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto c  = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_text_shadow_color(c);
             return choc::value::Value();
         });
@@ -449,7 +449,7 @@ void BridgeRegistrars::register_widget_typography_extended_api(WidgetBridge& sel
             auto id = args.get<std::string>(0, "");
             auto dx = static_cast<float>(args.get<double>(1, 0.0));
             auto dy = static_cast<float>(args.get<double>(2, 0.0));
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_text_shadow_offset(dx, dy);
             return choc::value::Value();
         });
@@ -457,7 +457,7 @@ void BridgeRegistrars::register_widget_typography_extended_api(WidgetBridge& sel
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto r  = static_cast<float>(args.get<double>(1, 0.0));
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_text_shadow_radius(r);
             return choc::value::Value();
         });
@@ -475,7 +475,7 @@ void BridgeRegistrars::register_widget_typography_shadow_shorthand_api(WidgetBri
             auto dy = static_cast<float>(args.get<double>(2, 0.0));
             auto r  = static_cast<float>(args.get<double>(3, 0.0));
             auto c  = args.get<std::string>(4, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) {
                 v->set_text_shadow_offset(dx, dy);
                 v->set_text_shadow_radius(r);

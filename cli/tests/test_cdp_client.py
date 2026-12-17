@@ -507,5 +507,25 @@ process.stdout.write(JSON.stringify([eval(process.argv[1]), drawn]));
                 CdpClient(admission.endpoint, timeout=121)
 
 
+class AuthoredEventProbeBoundTests(unittest.TestCase):
+    def _client(self, result):
+        client = CdpClient.__new__(CdpClient)
+        client.command = lambda method, params=None: {"result": result}
+        return client
+
+    def test_over_bound_probe_is_not_captured_instead_of_failing(self) -> None:
+        # The probe returns null above 8192 elements; the import must not abort.
+        null = {"type": "object", "subtype": "null", "value": None}
+        self.assertIsNone(self._client(null).capture_authored_events())
+
+    def test_malformed_probe_result_still_raises(self) -> None:
+        with self.assertRaises(CdpClientError):
+            self._client({"type": "string", "value": "nope"}).capture_authored_events()
+
+    def test_bounded_probe_rows_are_returned(self) -> None:
+        rows = [["div", ["click"]]]
+        self.assertEqual(self._client({"type": "object", "value": rows}).capture_authored_events(), rows)
+
+
 if __name__ == "__main__":
     unittest.main()

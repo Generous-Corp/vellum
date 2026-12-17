@@ -553,7 +553,11 @@ private:
                  CapabilitySet granted_capabilities);
 
     ScriptEngine& engine_;
-    View& root_;
+    View* root_view_;
+    View& root_view() const { return *root_view_; }
+    static void transfer_reload_root_style(View& to, View& from, bool swap);
+    void seed_reload_root(View& candidate, const Theme& theme);
+    void publish_reload_root(View& destination);
     // A model-built bridge owns an empty store, so the store-only features see
     // no parameters; a store-built bridge owns the model over its store.
     std::unique_ptr<state::StateStore> owned_store_;
@@ -1086,6 +1090,26 @@ private:
     NavigationOffer last_navigation_offer_{};
 
     friend struct BridgeRegistrars;
+    friend class ScriptedUiSession;
+    struct PendingScopeShaders {
+        std::uint64_t instance_id;
+        std::string body;
+        std::string chart;
+        std::optional<canvas::Canvas::ShaderGeometry> geometry;
+        float reach = 0.0f;
+    };
+    std::unordered_map<std::string, PendingScopeShaders> pending_scope_shaders_;
+    std::string shader_reload_error_;
+
+    std::string shader_reload_failure();
+
+    void record_shader_reload_error(const std::string& error) {
+        if (checking_reload_shaders_ && shader_reload_error_.empty() &&
+            error.rfind("Skia not available", 0) != 0)
+            shader_reload_error_ = error;
+    }
+
+    bool checking_reload_shaders_ = false;
     void register_api();
 
     // Lazily creates the off-UI-thread query service (spawns its worker thread

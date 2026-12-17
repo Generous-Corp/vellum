@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the non-macOS rows of the renderer lock and their release evidence.
 
-The fixtures are real. `evidence-chrome-m158-attested.2.json` is what
+The JSON snapshots are real; release fetchers and iOS Mach-O objects are synthetic. `evidence-chrome-m158-attested.2.json` is what
 `renderer_platform_evidence.py derive` writes for skia-builder's
 chrome/m158-attested.2 release, and `rows-bbb46e7d.json` is the six non-macOS
 rows as first drafted, which carry two wrong values: a one-nibble-wrong
@@ -14,11 +14,16 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import io
 import json
 import shutil
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +31,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import check_renderer_lock as drift  # noqa: E402
 import renderer_platform_evidence as evidence  # noqa: E402
+import ios_renderer_evidence as ios  # noqa: E402
 
 DATA = ROOT / "scripts" / "testdata" / "renderer_platform"
 COPIED = (drift.LOCK, *drift.READERS, *drift.RECORDS, *drift.DOCUMENTS, evidence.PLATFORM_FILE,
@@ -54,19 +60,84 @@ class RowsAgainstEvidenceTest(unittest.TestCase):
         self.commit = self.evidence["builder"]["commit"]
         self.install()
 
-    def test_live_registry_retains_the_existing_renderer_rows(self) -> None:
-        # Exercise the committed files, independent of fixtures with iOS inputs.
+    def test_live_registry_covers_both_ios_rows(self) -> None:
+        ios = {"ios-device-arm64", "ios-simulator-arm64"}
         expected = {"linux-x64", "linux-arm64", "windows-x64", "windows-arm64",
-                    "android-arm64-v8a", "android-x86_64"}
+                    "android-arm64-v8a", "android-x86_64"} | ios
         self.assertEqual(set(evidence.PLATFORM_ASSETS), expected)
         self.assertEqual(evidence.platform_keys(ROOT), expected | {"macos-arm64"})
         pinned = json.loads((ROOT / evidence.EVIDENCE).read_text())
         self.assertEqual(set(pinned["platforms"]), expected)
         for key, record in pinned["platforms"].items():
             with self.subTest(key=key):
-                self.assertNotIn("attestation", record)
+                self.assertEqual("attestation" in record, key in ios)
         lock = json.loads((ROOT / drift.LOCK).read_text())
         self.assertEqual(set(lock["platforms"]), expected | {"macos-arm64"})
+        self.assertEqual(lock["platforms"]["ios-simulator-arm64"]["archive_root"],
+                         "build/ios-gpu/lib/Release/simulator-arm64")
+
+    def test_ios_digest_changes_are_refused(self) -> None:
+        lock = json.loads((ROOT / drift.LOCK).read_text())
+        pinned = (ROOT / evidence.EVIDENCE).read_text()
+        keys = evidence.platform_keys(ROOT)
+        for key in ("ios-device-arm64", "ios-simulator-arm64"):
+            row = lock["platforms"][key]
+            for values, name, label in ((row, "sha256", "asset"),
+                                        (row["archives"], "libskia.a", "libskia.a")):
+                with self.subTest(key=key, name=name):
+                    digest = values[name]
+                    values[name] = self.flip(digest)
+                    problems = []
+                    evidence.check_rows(lock, pinned, keys, drift.LOCK, problems)
+                    values[name] = digest
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn(f"{key} {label} digest", problems[0])
+
+    def test_malformed_ios_attestation_evidence_is_reported_not_raised(self) -> None:
+        lock = json.loads((ROOT / drift.LOCK).read_text())
+        pinned = json.loads((ROOT / evidence.EVIDENCE).read_text())
+        keys = evidence.platform_keys(ROOT)
+        cases = {
+            "per-platform attestation is not an object":
+                lambda e: e["platforms"]["ios-device-arm64"].update(attestation="x"),
+            "per-platform attestation is a list":
+                lambda e: e["platforms"]["ios-simulator-arm64"].update(attestation=[]),
+            "shared attestation is missing": lambda e: e.pop("attestation"),
+            "shared attestation is not an object": lambda e: e.update(attestation=3),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name):
+                mutated = copy.deepcopy(pinned)
+                mutate(mutated)
+                problems = []
+                evidence.check_rows(lock, json.dumps(mutated), keys, drift.LOCK, problems)
+                self.assertTrue(problems)
+
+    def test_an_ios_record_without_its_own_attestation_is_refused(self) -> None:
+        lock = json.loads((ROOT / drift.LOCK).read_text())
+        pinned = json.loads((ROOT / evidence.EVIDENCE).read_text())
+        keys = evidence.platform_keys(ROOT)
+        for key in ("ios-device-arm64", "ios-simulator-arm64"):
+            with self.subTest(key=key):
+                mutated = copy.deepcopy(pinned)
+                del mutated["platforms"][key]["attestation"]
+                problems = []
+                evidence.check_rows(lock, json.dumps(mutated), keys, drift.LOCK, problems)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"{key} attestation digest is missing or malformed", problems[0])
+
+    def test_a_macos_only_pin_update_leaves_the_ios_rows_valid(self) -> None:
+        for relative in (drift.LOCK, evidence.EVIDENCE):
+            shutil.copyfile(ROOT / relative, self.root / relative)
+        record = self.root / drift.RECORDS[1]
+        data = json.loads(record.read_text())
+        bundle = data["build_provenance"]["bundle"]
+        bundle["sha256"] = self.flip(bundle["sha256"])
+        record.write_text(json.dumps(data))
+        problems = []
+        drift.check_platform_evidence(self.root, json.loads((self.root / drift.LOCK).read_text()),
+                                      problems)
+        self.assertEqual(problems, [])
 
     # -- helpers ---------------------------------------------------------
     def corrected(self) -> dict:
@@ -279,10 +350,10 @@ class FakeRelease:
     release = "chrome/m158-attested.2"
     commit = "c" * 40
 
-    def __init__(self, *, simulator: bool = False) -> None:
+    def __init__(self, keys=None, *, simulator: bool = False) -> None:
         self.files: dict[str, bytes] = {}
         self.digests: dict[str, str] = {}
-        self.keys = {"linux-x64": "skia-build-linux-x64-gpu-release.zip",
+        self.keys = keys or {"linux-x64": "skia-build-linux-x64-gpu-release.zip",
                      "windows-x64": "skia-build-win-x64-gpu-release.zip"}
         if simulator:
             self.keys["ios-simulator-arm64"] = "skia-build-ios-simulator-arm64-x86_64-gpu-release.zip"
@@ -307,6 +378,8 @@ class FakeRelease:
             manifest_digest = hashlib.sha256(manifest).hexdigest()
             manifest_name = f"{stem}.legal-manifest.sha256-{manifest_digest}.json"
             self.files[manifest_name] = manifest
+            self.files[asset] = asset.encode()
+            self.digests[asset] = zip_digest
             self.digests[asset] = zip_digest
             self.digests[manifest_name] = manifest_digest
             subjects += [{"name": asset, "digest": {"sha256": zip_digest}},
@@ -359,26 +432,6 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(record["configuration"], "Release")
         self.assertEqual(evidence.render(result), evidence.render(self.derive(fake)))
 
-    def test_simulator_evidence_uses_only_the_arm64_archives(self) -> None:
-        fake = FakeRelease(simulator=True)
-        desktop = fake.statement()
-        mobile = copy.deepcopy(desktop)
-        mobile["predicate"]["runDetails"] = {"metadata": {"invocationId": "ios"}}
-        fake.set_statement(mobile, only="ios-simulator-arm64")
-        result = self.derive(fake)
-        record = result["platforms"]["ios-simulator-arm64"]
-        root = "build/ios-gpu/lib/Release/simulator-arm64"
-        self.assertEqual(record["archive_root"], root)
-        self.assertEqual(record["attestation"]["sha256"], next(
-            digest for name, digest in fake.digests.items()
-            if name.startswith("skia-build-ios-") and ".provenance-attestation." in name
-        ))
-        self.assertNotEqual(record["attestation"], result["attestation"])
-        self.assertEqual(record["archives"], {
-            f"lib{lib}.a": hashlib.sha256(f"{root}{lib}".encode()).hexdigest()
-            for lib in ("skia", "dawn_combined")
-        })
-
     def test_non_ios_rows_must_share_one_attestation(self) -> None:
         fake = FakeRelease()
         changed = fake.statement()
@@ -407,7 +460,13 @@ class DeriveTest(unittest.TestCase):
         for name, change in cases.items():
             with self.subTest(name):
                 key = "ios-simulator-arm64" if name == "attestation" else "linux-x64"
-                record = self.derive(FakeRelease(simulator=True))["platforms"][key]
+                if key == "linux-x64":
+                    record = self.derive(FakeRelease())["platforms"][key]
+                else:
+                    with patch.object(ios.verifier, "verify_subject_with_sigstore"):
+                        fake = IosRelease()
+                        record = evidence.derive(fake.repository, fake.release, fake,
+                                                 fake.keys)["platforms"][key]
                 before: list[str] = []
                 evidence.check_evidence_record(key, record, before)
                 change(record)
@@ -467,28 +526,406 @@ class DeriveTest(unittest.TestCase):
             self.derive(fake)
 
     def test_verify_refuses_evidence_that_differs_from_the_release(self) -> None:
-        fake = FakeRelease()
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "evidence.json"
+            fake = FakeRelease({k: v for k, v in evidence.PLATFORM_ASSETS.items()
+                                if not k.startswith("ios-")})
+            selection = [arg for key in fake.keys for arg in ("--platform", key)]
             args = ["verify", "--release", fake.release, "--repository", fake.repository,
-                    "--evidence", str(path)]
-            keys = evidence.PLATFORM_ASSETS
-            try:
-                evidence.PLATFORM_ASSETS = fake.keys
-                path.write_text(evidence.render(self.derive(fake)), encoding="utf-8")
-                self.assertEqual(evidence.main(args, fetcher=fake), 0)
-                data = json.loads(path.read_text(encoding="utf-8"))
-                data["platforms"]["linux-x64"]["archives"]["libskia.a"] = "6" * 64
-                path.write_text(evidence.render(data), encoding="utf-8")
-                self.assertEqual(evidence.main(args, fetcher=fake), 1)
-            finally:
-                evidence.PLATFORM_ASSETS = keys
+                    "--evidence", str(path), *selection]
+            path.write_text(evidence.render(evidence.derive(fake.repository, fake.release, fake,
+                                                            fake.keys)))
+            self.assertEqual(evidence.main(args, fetcher=fake), 0)
+            out = Path(temporary) / "derived.json"
+            self.assertEqual(evidence.main(["derive", "--release", fake.release,
+                "--repository", fake.repository, "--out", str(out), *selection],
+                fetcher=fake), 0)
+            self.assertEqual(out.read_bytes(), path.read_bytes())
+            data = json.loads(path.read_text())
+            data["platforms"]["linux-x64"]["archives"]["libskia.a"] = "6" * 64
+            path.write_text(evidence.render(data))
+            self.assertEqual(evidence.main(args, fetcher=fake), 1)
 
     def test_the_committed_fixture_is_a_release_derivation_shape(self) -> None:
         pinned = json.loads((ROOT / evidence.EVIDENCE).read_text(encoding="utf-8"))
         self.assertEqual(sorted(pinned["platforms"]), sorted(evidence.PLATFORM_ASSETS))
         for key, record in pinned["platforms"].items():
             self.assertEqual(record["asset"], evidence.PLATFORM_ASSETS[key])
+
+
+def macho_object(arch="arm64", platform=7, sdk=0):
+    cpu, subtype = {"arm64": (0x100000c, 0), "arm64e": (0x100000c, 2),
+                    "x86_64": (0x1000007, 3), "arm": (12, 0)}[arch]
+    return struct.pack("<8I", 0xfeedfacf, cpu, subtype, 1, 1, 24, 0, 0) + struct.pack(
+        "<6I", 0x32, 24, platform, 0x110000, sdk, 0)
+
+
+class IosRelease(FakeRelease):
+    repository = ios.verifier.BUILDER_REPOSITORY_URL
+
+    def __init__(self, target=ios.IosTarget.SIMULATOR):
+        self.target = target
+        self.files, self.digests = {}, {}
+        self.keys = {target.value: target.asset}
+        self.contents = {}
+        self.manifest = {
+            "schema": ios.verifier.LEGAL_MANIFEST_SCHEMA, "exhaustive": True, "gaps": [],
+            "cell": {"platform": "ios", "target": target.target,
+                     "architectures": target.architectures, "variant": "gpu",
+                     "configuration": "Release"},
+            "source_revisions": {name: {"commit": self.commit, "expected": self.commit}
+                                 for name in ("skia", "dawn")},
+            "licenses": {"test": {"text": "license", "sha256": evidence.sha256_hex(b"license")}},
+            "zip_members": [], "static_archives": {},
+        }
+        for arch in target.architectures:
+            for library in drift.REQUIRED_LIBRARIES:
+                name = f"build/ios-gpu/lib/Release/{target.target}-{arch}/lib{library}.a"
+                body = macho_object(arch, 2 if target is ios.IosTarget.DEVICE else 7)
+                header = f'{"x.o/":<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(body):<10}`\n'.encode()
+                data = b"!<arch>\n" + header + body + (b"\n" if len(body) % 2 else b"")
+                self.contents[name] = data
+                self.manifest["zip_members"].append({"kind": "static-archive", "name": name,
+                                                      "sha256": evidence.sha256_hex(data)})
+                self.manifest["static_archives"][name] = {"slices": {arch: {
+                    "members": [{"name": "x.o", "sha256": evidence.sha256_hex(body),
+                                 "objects": ["x.o"], "licenses": ["test"]}], "symbol_tables": []}}}
+        self.contents["include/header.h"] = b"header"
+        self.manifest["zip_members"].append({"kind": "packaged-file", "name": "include/header.h",
+            "sha256": evidence.sha256_hex(b"header"), "licenses": ["test"]})
+        self.publish()
+
+    def publish(self):
+        self.files, self.digests = {}, {}
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as handle:
+            for name, data in self.contents.items():
+                handle.writestr(name, data)
+        asset = self.target.asset
+        self.files[asset] = buffer.getvalue()
+        digest = evidence.sha256_hex(self.files[asset])
+        self.digests[asset] = digest
+        self.manifest["archive"] = {"name": asset, "sha256": digest}
+        data = json.dumps(self.manifest).encode()
+        manifest_digest = evidence.sha256_hex(data)
+        name = f'{asset.removesuffix(".zip")}.legal-manifest.sha256-{manifest_digest}.json'
+        self.files[name], self.digests[name] = data, manifest_digest
+        v = ios.verifier
+        self.set_statement({"_type": v.STATEMENT_TYPE, "predicateType": v.PREDICATE_TYPE,
+            "subject": [{"name": n, "digest": {"sha256": d}} for n, d in self.digests.items()],
+            "predicate": {"buildDefinition": {"buildType": v.BUILD_TYPE,
+                "externalParameters": {"workflow": {"ref": v.BUILDER_SOURCE_REF,
+                    "repository": self.repository, "path": v.BUILDER_WORKFLOW_PATH}},
+                "internalParameters": {"github": {"runner_environment": v.RUNNER_ENVIRONMENT,
+                    "repository_id": v.BUILDER_REPOSITORY_ID,
+                    "repository_owner_id": v.BUILDER_OWNER_ID}},
+                "resolvedDependencies": [{"uri": f"git+{self.repository}@{v.BUILDER_SOURCE_REF}",
+                                          "digest": {"gitCommit": self.commit}}]},
+                "runDetails": {"builder": {"id": v.BUILDER_SIGNER_URI},
+                               "metadata": {"invocationId": "fixture"}}}})
+
+    def rename_root(self, old, new):
+        self.contents = {name.replace(old, new): data for name, data in self.contents.items()}
+        for row in self.manifest["zip_members"]:
+            row["name"] = row["name"].replace(old, new)
+        self.manifest["static_archives"] = {name.replace(old, new): data
+            for name, data in self.manifest["static_archives"].items()}
+
+
+class IosEvidenceTests(unittest.TestCase):
+    def derive(self, fake):
+        # Synthetic signatures are the only mocked verification boundary.
+        with patch.object(ios.verifier, "verify_subject_with_sigstore") as signature:
+            result = evidence.derive(fake.repository, fake.release, fake, fake.keys)
+        self.assertEqual(signature.call_count, 2)
+        return result["platforms"][fake.target.value]
+
+    def test_device_and_dual_root_simulator(self):
+        for target in ios.IosTarget:
+            with self.subTest(target=target):
+                row = self.derive(IosRelease(target))
+                self.assertEqual(row["archive_root"], target.root)
+                self.assertEqual(set(row["archives"]), {f"lib{n}.a" for n in drift.REQUIRED_LIBRARIES})
+                self.assertEqual(evidence.PLATFORM_ASSETS[target.value], target.asset)
+
+    def replace_object(self, fake, root_arch, body):
+        name = f"build/ios-gpu/lib/Release/{fake.target.target}-{root_arch}/libskia.a"
+        header = f'{"x.o/":<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(body):<10}`\n'.encode()
+        data = b"!<arch>\n" + header + body + (b"\n" if len(body) % 2 else b"")
+        fake.contents[name] = data
+        next(r for r in fake.manifest["zip_members"] if r["name"] == name)["sha256"] = evidence.sha256_hex(data)
+        piece = next(iter(fake.manifest["static_archives"][name]["slices"].values()))
+        piece["members"][0]["sha256"] = evidence.sha256_hex(body)
+        fake.publish()
+
+    def test_object_cpu_and_platform_bind_every_root(self):
+        for target in ios.IosTarget:
+            for root in target.architectures:
+                for body in (macho_object("x86_64" if root == "arm64" else "arm64"),
+                             macho_object(root, 7 if target is ios.IosTarget.DEVICE else 2),
+                             macho_object(root, 1), macho_object(root, 3),
+                             macho_object(root, 0), macho_object("arm"), b"text"):
+                    with self.subTest(target=target, root=root, body=body):
+                        fake = IosRelease(target)
+                        self.replace_object(fake, root, body)
+                        with self.assertRaisesRegex(evidence.DeriveError, "iOS"):
+                            self.derive(fake)
+
+    def test_later_object_in_unselected_root_is_checked(self):
+        fake = IosRelease()
+        name = "build/ios-gpu/lib/Release/simulator-x86_64/libskia.a"
+        body = macho_object("x86_64", 2)
+        header = f'{"bad.o/":<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(body):<10}`\n'.encode()
+        fake.contents[name] += header + body
+        next(r for r in fake.manifest["zip_members"] if r["name"] == name)["sha256"] = evidence.sha256_hex(fake.contents[name])
+        fake.manifest["static_archives"][name]["slices"]["x86_64"]["members"].append({
+            "name": "bad.o", "sha256": evidence.sha256_hex(body),
+            "objects": ["bad.o"], "licenses": ["test"]})
+        fake.publish()
+        with self.assertRaisesRegex(evidence.DeriveError, "object platform"):
+            self.derive(fake)
+
+    def test_source_revisions_are_concrete_git_ids(self):
+        for name in ("skia", "dawn"):
+            for value in (None, "", "main", "a" * 39, "a" * 64, "A" * 40, "0" * 40):
+                with self.subTest(name=name, value=value):
+                    fake = IosRelease()
+                    fake.manifest["source_revisions"][name] = dict(commit=value, expected=value)
+                    fake.publish()
+                    with self.assertRaisesRegex(evidence.DeriveError, "source revision"):
+                        self.derive(fake)
+
+    def test_null_builder_object_id_is_rejected(self):
+        fake = IosRelease()
+        fake.commit = "0" * 40
+        fake.publish()
+        with self.assertRaisesRegex(evidence.DeriveError, "builder source revision"):
+            self.derive(fake)
+
+    def test_pinned_source_expectations_are_preserved(self):
+        fake = IosRelease()
+        with patch.object(ios.verifier, "verify_subject_with_sigstore"):
+            with self.assertRaisesRegex(evidence.DeriveError, "revision differs"):
+                evidence.derive(fake.repository, fake.release, fake, fake.keys,
+                                {"skia": "a" * 40, "dawn": fake.commit})
+
+    def test_explicit_inactive_ios_cli_selection(self):
+        fake = IosRelease()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "inactive.json"
+            with patch.object(ios.verifier, "verify_subject_with_sigstore"):
+                self.assertEqual(evidence.main(["derive", "--release", fake.release,
+                    "--repository", fake.repository, "--root", str(root), "--out", str(out),
+                    "--platform", fake.target.value], fetcher=fake), 0)
+            self.assertEqual(set(json.loads(out.read_text())["platforms"]), {fake.target.value})
+            self.assertFalse((root / "gpu-runtime/renderer-lock.json").exists())
+
+    def test_unknown_or_malformed_object_evidence(self):
+        valid = macho_object()
+        malformed = [valid[:31], valid[:-1], valid[:32], macho_object("arm64e", 8)]
+        for offset, value in ((4, 0x1000012), (8, 1), (12, 6), (16, 0),
+                              (16, 2), (20, 16), (32, 0x25), (32, 0x99),
+                              (36, 8), (36, 32), (52, 1)):
+            body = bytearray(valid)
+            struct.pack_into("<I", body, offset, value)
+            malformed.append(bytes(body))
+        for body in malformed:
+            with self.subTest(body=body):
+                fake = IosRelease()
+                self.replace_object(fake, "arm64", body)
+                with self.assertRaisesRegex(evidence.DeriveError, "iOS"):
+                    self.derive(fake)
+
+    def test_unset_sdk_is_valid_platform_evidence(self):
+        for target in ios.IosTarget:
+            fake = IosRelease(target)
+            self.derive(fake)
+            self.replace_object(fake, "arm64", macho_object("arm64", 2 if target is ios.IosTarget.DEVICE else 7, 0x1a0000))
+            self.derive(fake)
+
+    def test_unknown_and_swapped_roots(self):
+        for replacement in ("device-arm64", "simulator-mips", "simulator-arm64/extra"):
+            with self.subTest(replacement=replacement):
+                fake = IosRelease()
+                fake.rename_root("simulator-arm64", replacement)
+                fake.publish()
+                with self.assertRaisesRegex(evidence.DeriveError, "archive roots"):
+                    self.derive(fake)
+
+    def test_duplicate_root_members(self):
+        fake = IosRelease()
+        fake.manifest["zip_members"].append(copy.deepcopy(fake.manifest["zip_members"][0]))
+        fake.publish()
+        with self.assertRaisesRegex(evidence.DeriveError, "more than once"):
+            self.derive(fake)
+
+    def test_missing_library_in_either_root(self):
+        for arch in ("arm64", "x86_64"):
+            fake = IosRelease()
+            name = f"build/ios-gpu/lib/Release/simulator-{arch}/libskia.a"
+            del fake.contents[name], fake.manifest["static_archives"][name]
+            fake.manifest["zip_members"] = [r for r in fake.manifest["zip_members"] if r["name"] != name]
+            fake.publish()
+            with self.assertRaisesRegex(evidence.DeriveError, "missing iOS libraries"):
+                self.derive(fake)
+
+    def test_altered_unselected_library_and_header_digests(self):
+        for name in ("build/ios-gpu/lib/Release/simulator-x86_64/libskia.a", "include/header.h"):
+            fake = IosRelease()
+            next(r for r in fake.manifest["zip_members"] if r["name"] == name)["sha256"] = "0" * 64
+            fake.publish()
+            with self.assertRaisesRegex(evidence.DeriveError, "inventory differs"):
+                self.derive(fake)
+
+    def test_altered_archive_and_manifest_bytes(self):
+        for kind in (".zip", ".legal-manifest."):
+            fake = IosRelease()
+            name = next(n for n in fake.files if n.endswith(kind) or kind in n)
+            fake.files[name] += b" "
+            with self.assertRaisesRegex(evidence.DeriveError, "digest"):
+                self.derive(fake)
+
+    def test_unsupported_platform_architecture_and_swapped_assets(self):
+        for key, asset in (("ios-simulator-x86_64", ios.IosTarget.SIMULATOR.asset),
+                           ("plan9-arm64", ios.IosTarget.DEVICE.asset),
+                           ("ios-device-arm64", ios.IosTarget.SIMULATOR.asset)):
+            fake = IosRelease()
+            fake.keys = {key: asset}
+            with self.assertRaisesRegex(evidence.DeriveError, "unsupported platform or swapped asset"):
+                self.derive(fake)
+        for field, value in (("platform", "macos"), ("architectures", ["x86_64"]),
+                             ("target", "device"), ("configuration", "Debug")):
+            fake = IosRelease()
+            fake.manifest["cell"][field] = value
+            fake.publish()
+            with self.assertRaisesRegex(evidence.DeriveError, "unsupported iOS"):
+                self.derive(fake)
+
+    def test_wrong_slice_architecture(self):
+        fake = IosRelease()
+        row = next(iter(fake.manifest["static_archives"].values()))
+        row["slices"]["x86_64"] = row["slices"].pop("arm64")
+        fake.publish()
+        with self.assertRaisesRegex(evidence.DeriveError, "unsupported iOS archive architecture"):
+            self.derive(fake)
+
+    def test_non_archive_library_is_rejected(self):
+        fake = IosRelease(ios.IosTarget.DEVICE)
+        name = next(iter(fake.manifest["static_archives"]))
+        fake.contents[name] = b"not an archive"
+        next(row for row in fake.manifest["zip_members"] if row["name"] == name)["sha256"] = evidence.sha256_hex(fake.contents[name])
+        fake.publish()
+        with self.assertRaisesRegex(evidence.DeriveError, "not a static archive"):
+            self.derive(fake)
+
+    def test_duplicate_zip_member_is_rejected(self):
+        fake = IosRelease(ios.IosTarget.DEVICE)
+        buffer = io.BytesIO(fake.files[fake.target.asset])
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(buffer, "a") as handle:
+                handle.writestr("include/header.h", b"header")
+        fake.files[fake.target.asset] = buffer.getvalue()
+        digest = evidence.sha256_hex(buffer.getvalue())
+        fake.digests[fake.target.asset] = digest
+        fake.manifest["archive"]["sha256"] = digest
+        old = next(n for n in fake.files if ".legal-manifest." in n)
+        data = json.dumps(fake.manifest).encode()
+        new_digest = evidence.sha256_hex(data)
+        new = old.replace(fake.digests[old], new_digest)
+        del fake.files[old], fake.digests[old]
+        fake.files[new], fake.digests[new] = data, new_digest
+        statement = fake.statement()
+        statement["subject"] = [{"name": n, "digest": {"sha256": d}}
+                                for n, d in fake.digests.items() if ".provenance" not in n]
+        fake.set_statement(statement)
+        with self.assertRaisesRegex(evidence.DeriveError, "duplicate ZIP member"):
+            self.derive(fake)
+
+    def test_signature_failure_stops_selection(self):
+        fake = IosRelease()
+        with patch.object(ios.verifier, "verify_subject_with_sigstore",
+                          side_effect=ios.verifier.VerificationError("invalid signature")):
+            with self.assertRaisesRegex(evidence.DeriveError, "invalid signature"):
+                evidence.derive(fake.repository, fake.release, fake, fake.keys)
+class SignedSubjectsTest(unittest.TestCase):
+    """verify runs Sigstore on each platform's own attestation, for its ZIP and manifest."""
+
+    def setUp(self) -> None:
+        self.fake = IosRelease()
+        with patch.object(ios.verifier, "verify_subject_with_sigstore"):
+            self.derived = evidence.derive(self.fake.repository, self.fake.release, self.fake,
+                                           self.fake.keys)
+        self.calls: list[list[str]] = []
+        self.trusted = evidence.trusted_verifier()
+
+    def runner(self, mutate=None, returncode=0):
+        def run(args):
+            self.calls.append(args)
+            bundle = Path(args[args.index("--bundle") + 1])
+            statement = evidence.statement_of(bundle.read_bytes())
+            certificate = dict(self.trusted.CERTIFICATE_FIELDS,
+                               sourceRepositoryDigest=self.fake.commit,
+                               runInvocationURI="fixture")
+            result = {"verificationResult": {"signature": {"certificate": certificate},
+                                             "statement": statement}}
+            if mutate:
+                mutate(result["verificationResult"])
+            return subprocess.CompletedProcess(args, returncode, json.dumps([result]), "")
+        return run
+
+    def verify(self, runner) -> list[str]:
+        return evidence.verify_signed_subjects(self.fake.repository, self.fake.release,
+                                               self.derived, self.fake, runner)
+
+    def test_the_zip_and_the_manifest_are_verified_against_the_platforms_own_bundle(self) -> None:
+        names = self.verify(self.runner())
+        record = self.derived["platforms"]["ios-simulator-arm64"]
+        self.assertEqual(names, [record["asset"], record["legal_manifest"]["name"]])
+        self.assertEqual(len(self.calls), 2)
+        for call in self.calls:
+            self.assertEqual(call[:3], ["gh", "attestation", "verify"])
+            self.assertIn("--source-digest", call)
+
+    def test_a_refused_signature_is_an_error(self) -> None:
+        with self.assertRaisesRegex(evidence.DeriveError, "does not cover"):
+            self.verify(self.runner(returncode=1))
+
+    def test_a_certificate_for_another_commit_is_an_error(self) -> None:
+        def other_commit(result):
+            result["signature"]["certificate"]["sourceRepositoryDigest"] = "d" * 40
+        with self.assertRaisesRegex(evidence.DeriveError, "sourceRepositoryDigest"):
+            self.verify(self.runner(other_commit))
+
+    def test_a_statement_other_than_the_bundles_is_an_error(self) -> None:
+        with self.assertRaisesRegex(evidence.DeriveError, "not the bundle's statement"):
+            self.verify(self.runner(lambda result: result.update(statement={})))
+
+    def test_a_zip_that_differs_from_the_evidence_is_an_error(self) -> None:
+        asset = self.derived["platforms"]["ios-simulator-arm64"]["asset"]
+        self.fake.files[asset] = b"tampered"
+        with self.assertRaisesRegex(evidence.DeriveError, "do not match the evidence digest"):
+            self.verify(self.runner())
+
+    def test_a_bundle_the_release_does_not_publish_is_an_error(self) -> None:
+        self.derived["platforms"]["ios-simulator-arm64"]["attestation"]["sha256"] = "9" * 64
+        with self.assertRaisesRegex(evidence.DeriveError, "publishes no attestation bundle"):
+            self.verify(self.runner())
+
+    def test_verify_runs_the_signature_check(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "evidence.json"
+            args = ["verify", "--release", self.fake.release, "--repository",
+                    self.fake.repository, "--evidence", str(path)]
+            args += ["--platform", self.fake.target.value, "--root", temporary]
+            path.write_text(evidence.render(self.derived), encoding="utf-8")
+            with patch.object(ios.verifier, "verify_subject_with_sigstore"):
+                self.assertEqual(evidence.main(args, fetcher=self.fake, runner=self.runner()), 0)
+                self.assertEqual(len(self.calls), 2)
+                self.assertEqual(evidence.main(args, fetcher=self.fake,
+                                               runner=self.runner(returncode=1)), 2)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,9 @@
 #import <CoreFoundation/CoreFoundation.h>
 
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -159,6 +162,138 @@ FRAMEWORK_TEST(posting_races_with_destruction_safely) {
         CHECK(ran == at_destroy); // nothing runs after the scope is gone
         CHECK(!handle.post([] {}));
     }
+}
+
+
+FRAMEWORK_TEST(a_nested_run_loop_in_one_scope_task_still_runs_another_scope_posts) {
+    MainThreadScope first;
+    MainThreadScope second;
+    bool second_ran = false;
+    bool first_finished = false;
+    bool second_ran_inside_loop = false;
+    first.post([&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!second_ran && std::chrono::steady_clock::now() < deadline)
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+        second_ran_inside_loop = second_ran;
+        first_finished = true;
+    });
+    second.post([&] { second_ran = true; });
+    spin(0.5);
+    CHECK(first_finished);
+    CHECK(second_ran_inside_loop);
+}
+
+FRAMEWORK_TEST(the_shared_source_gives_back_pending_storage_with_last_scope) {
+    CHECK(detail::main_thread_source_count() == 0);
+    {
+        std::vector<std::unique_ptr<MainThreadScope>> scopes;
+        for (int i = 0; i < 100; ++i) {
+            scopes.push_back(std::make_unique<MainThreadScope>());
+            scopes.back()->post([] {});
+        }
+        CHECK(detail::main_thread_pending_capacity() >= 100);
+    }
+    CHECK(detail::main_thread_source_count() == 0);
+    CHECK(detail::main_thread_pending_capacity() == 0);
+}
+
+FRAMEWORK_TEST(a_task_that_destroys_the_last_scope_completes) {
+    auto scope = std::make_unique<MainThreadScope>();
+    bool completed = false;
+    MainThreadScope* raw = scope.get();
+    raw->post([&] {
+        scope.reset();
+        completed = true;
+    });
+    spin();
+    CHECK(completed);
+    CHECK(detail::main_thread_source_count() == 0);
+    MainThreadScope again;
+    bool ran = false;
+    again.post([&] { ran = true; });
+    spin();
+    CHECK(ran);
+}
+
+namespace {
+
+struct Ticker {
+    int ticks = 0;
+    CFRunLoopTimerRef timer = nullptr;
+    Ticker() {
+        CFRunLoopTimerContext context{};
+        context.info = this;
+        timer = CFRunLoopTimerCreate(
+            kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 0.005, 0.005, 0, 0,
+            [](CFRunLoopTimerRef, void* info) { ++static_cast<Ticker*>(info)->ticks; }, &context);
+        CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
+    }
+    ~Ticker() {
+        CFRunLoopTimerInvalidate(timer);
+        CFRelease(timer);
+    }
+};
+
+template <class Done> void spin_until(Done done, double limit_seconds = 3.0) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::duration<double>(limit_seconds);
+    while (!done() && std::chrono::steady_clock::now() < deadline)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+}
+
+} // namespace
+
+FRAMEWORK_TEST(a_task_that_reposts_to_its_scope_yields_to_the_run_loop) {
+    MainThreadScope scope;
+    Ticker ticker;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    std::vector<std::uint64_t> callouts_seen;
+    std::function<void()> again = [&] {
+        callouts_seen.push_back(detail::main_thread_callouts());
+        if (ticker.ticks < 3 && std::chrono::steady_clock::now() < deadline)
+            scope.post(again);
+    };
+    scope.post(again);
+    spin_until([&] { return ticker.ticks >= 3; });
+    CHECK(ticker.ticks >= 3);
+    CHECK(callouts_seen.size() > 1);
+    for (std::size_t i = 1; i < callouts_seen.size(); ++i)
+        CHECK(callouts_seen[i] > callouts_seen[i - 1]);
+}
+
+FRAMEWORK_TEST(two_scopes_reposting_to_each_other_yield_to_the_run_loop) {
+    MainThreadScope a;
+    MainThreadScope b;
+    Ticker ticker;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    int a_runs = 0;
+    int b_runs = 0;
+    std::function<void()> ping;
+    std::function<void()> pong;
+    int ticks_when_stopped = -1;
+    auto keep_going = [&] {
+        const bool go = ticker.ticks < 3 && std::chrono::steady_clock::now() < deadline;
+        if (!go && ticks_when_stopped < 0)
+            ticks_when_stopped = ticker.ticks;
+        return go;
+    };
+    ping = [&] {
+        ++a_runs;
+        if (keep_going())
+            b.post(pong);
+    };
+    pong = [&] {
+        ++b_runs;
+        if (keep_going())
+            a.post(ping);
+    };
+    a.post(ping);
+    spin_until([&] { return ticker.ticks >= 3; });
+    CHECK(ticks_when_stopped >= 3);
+    CHECK(a_runs > 0);
+    CHECK(b_runs > 0);
+    CHECK(std::abs(a_runs - b_runs) <= 1);
 }
 
 } // namespace

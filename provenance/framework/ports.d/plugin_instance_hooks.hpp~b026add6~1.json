@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/runtime/include/vellum/runtime/plugin_instance_hooks.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Pulp's plug-in instance hook declarations, with two comments that listed plug-in format names reworded to say format adapter. The bytes are Pulp main f93601aef1 put through the transfer rename plus those comments.",
+  "target": null
+}

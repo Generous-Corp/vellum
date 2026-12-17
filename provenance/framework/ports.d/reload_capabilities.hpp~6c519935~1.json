@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/runtime/include/vellum/runtime/reload_capabilities.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Pulp's reload capability flags, which the Linux and Windows foundation and view-script closures list, with one comment that named Pulp's dev-bridge exec CMake option reworded to name the build option generically. The bytes are Pulp main f93601aef1 put through the transfer rename plus that comment.",
+  "target": null
+}

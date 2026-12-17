@@ -132,7 +132,7 @@ def source_argument(arguments: list[str], command: str) -> tuple[int, Path] | No
                 raise ArchiveFailure(f"{value} requires a value")
             index += 2
             continue
-        if value in {"--json", "--outline"}:
+        if value in {"--json", "--outline", "--fail-on-unbound-buttons", "--fail-on-unbound-interactions"}:
             index += 1
             continue
         if value.startswith("--"):
