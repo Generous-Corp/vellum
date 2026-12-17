@@ -491,6 +491,7 @@ check_authority_tests() {
     --require-hashes -r tools/provenance/docs_requirements.txt
   python3 -I tools/provenance/test_verify_authority_activation.py
   python3 -I tools/provenance/test_finalize_authority_reconciliation.py
+  python3 -I tools/provenance/test_scratch_dir.py
   "$docs_python" -I tools/provenance/test_verify_current_state_docs.py
   python3 -I tools/provenance/test_verify_authority_expansion.py
   python3 -I tools/provenance/test_collect_release_evidence.py
