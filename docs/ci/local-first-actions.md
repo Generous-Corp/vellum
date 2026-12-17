@@ -226,12 +226,15 @@ the selector for these two required GPU jobs.
 
 A pull request does not run the full GPU proof by default. `gpu-macos-arm64`
 (the same required context, the same job) runs the cheap lane instead: the
-release-source contract, a configure and build with the same flags as the full
-proof (the pinned Skia/Dawn archive, mirror, RmlUi and the pinned Pulp
-view-audio archive included), and `ctest -L pr-fast`, then the slow-class
+release-source contract, a Release configure and build with
+`VELLUM_REQUIRE_GPU=ON` that shares most of the full proof's flags (the
+pinned Skia/Dawn archive, mirror, Draco, RmlUi with the Vellum renderer and
+the pinned Pulp view-audio archive), and `ctest -L pr-fast`, then the slow-class
 tests the base lists as `cheap-lane-extra` in `scripts/ctest_classes.json`
 (the mirror install consumer and the design emitter conformance test, which
-need that archive). The list and the script that reads it come from the base,
+need that archive). Only the full proof
+configures V8 (`VELLUM_ENABLE_V8`, `VELLUM_V8_ARCHIVE`) and the installed GPU
+runtime prefix (`VELLUM_GPU_RUNTIME_PREFIX`). The list and the script that reads it come from the base,
 so a pull request cannot drop a test from the lane. The full proof runs the
 manifest's `run-first` tests before the rest of ctest, so the tests that most
 often fail end the job early. On a pull request or queue run, the full proof
@@ -279,7 +282,8 @@ fails the proof. The base's list counts too, so a pull request cannot take its
 own test off it. A changed gpu-class framework test that reads a clock must be
 on the list or carry a `timing-stress-exempt: <reason>` comment saying, in at least three
 words, why the clock cannot change its result; `scripts/timing_tests.py check` fails the proof
-otherwise. To stress a test by hand:
+otherwise. The check runs on every pull request, in the cheap lane and the
+full proof alike. To stress a test by hand:
 
 ```sh
 python3 scripts/stress_test.py --build-dir build-gpu \
@@ -323,6 +327,16 @@ last day of queue runs and opens, or updates, one tracking issue titled
 any queue or `main` run failed at a GPU-only step, or more than one in ten
 queue runs failed. The issue closes when the alarms clear. Both live in
 `scripts/gpu_proof_guard.py`.
+
+A third job, `main-proof-watch`, watches the full proof of `main` that runs on
+a schedule: the nightly run, and any periodic run this repository's own
+workflows dispatch. When the latest one failed, was cancelled or timed out, or
+when none started in the last 30 hours, it opens or updates one issue titled
+"Main GPU proof: failed or missing". The issue links the failing runs and the
+range from the last green sha to the first bad one, and closes when a later run
+passes. It runs after each such proof, after every queue run and push to
+`main`, and every six hours. A scheduled run GitHub never started fires no
+event of its own, and GitHub delays this repository's scheduled runs by hours.
 
 ### Organization settings required before enablement
 

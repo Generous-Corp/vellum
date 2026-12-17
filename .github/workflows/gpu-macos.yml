@@ -243,6 +243,10 @@ jobs:
       sterile_vm_mode: ${{ steps.sterile-in-vm.outputs.mode }}
       sterile_vm_result: ${{ steps.sterile-in-vm.outputs.result }}
       sterile_in_proof_vm: ${{ steps.sterile-in-vm.outputs.reported }}
+      # Shadow only: the GPU test input key and, in a queue run, the entry's
+      # pull-request head, for gpu-input-key-lookup. Nothing else reads them.
+      input_key: ${{ steps.input-key.outputs.key }}
+      input_key_pr_head: ${{ steps.input-key.outputs.pr_head }}
     steps:
       # A merge-queue entry's group lives on refs/heads/gh-readonly-queue/main/
       # pr-<n>-<sha> until the queue destroys it. The helper job that cancels
@@ -633,13 +637,11 @@ jobs:
       # the manifest's `timing` list, so the stress step below runs it, or
       # say in its source why the clock it reads cannot change its result.
       # The base's timing list counts too, so a pull request cannot drop its
-      # own test from it. See scripts/timing_tests.py. A pull request that
-      # changes a gpu-class framework test takes this full proof
-      # (scripts/classify_gpu_proof.py).
-      # In the owner's merge-queue mode (VELLUM_GPU_PR_GATING) this check also
-      # runs in the cheap lane: it reads only the tree.
+      # own test from it. See scripts/timing_tests.py. The check reads only
+      # the change and the manifests, so it runs in the cheap lane too and
+      # every pull request meets it.
       - name: Check changed tests that read a clock
-        if: steps.classify.outputs.unaffected != 'true' && (steps.depth.outputs.cheap != 'true' || steps.depth.outputs.queue_mode == 'true') && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
         timeout-minutes: 5
         run: |
           set -uo pipefail
@@ -1407,6 +1409,84 @@ jobs:
             --consumer --require-adapter \
             --output "$RUNNER_TEMP/gpu-runtime-verification.json"
           (cd "$RUNNER_TEMP" && shasum -a 256 "$archive" > vellum-gpu-runtime.sha256)
+
+      # Shadow only: records the input key of the gpu-labelled tests (the
+      # normalized SDK and gpu-runtime archives, each gpu test's command and
+      # the files it names, the locks, fixtures and runner build). It changes
+      # nothing: only the key upload and the job outputs read its result, and
+      # it never fails the proof. The key rules come from the base, never from
+      # the change (scripts/gpu_proof_input_key.py). It holds no credential:
+      # ctest reads the change's build here, so the search for earlier
+      # receipts runs in gpu-input-key-lookup, on a runner that never ran the
+      # change's code. A key computed here is a measurement only.
+      - name: Record the GPU test input key (shadow)
+        id: input-key
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/gpu-input-key"
+          mkdir -p "$out"
+          base="$GITHUB_SHA^1"
+          pr_head=""
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" || base=""
+            pr_head="$(git rev-parse -q --verify "$GITHUB_SHA^2")" || pr_head=""
+          fi
+          keyer="$out/base-gpu-proof-input-key.py"
+          if [ -z "$base" ] || ! git show "$base:scripts/gpu_proof_input_key.py" > "$keyer" 2>/dev/null; then
+            echo "::notice::gpu-input-key: the base has no key script; nothing recorded"
+            exit 0
+          fi
+          if ! ctest --test-dir build-gpu -L '^gpu$' --show-only=json-v1 > "$out/gpu-tests.json"; then
+            echo "::warning::gpu-input-key: the gpu tests could not be listed; nothing recorded"
+            exit 0
+          fi
+          # Each runner probe must answer before it is keyed: a failed or
+          # empty answer would key a different environment as the same one.
+          if ! macos_build="$(sw_vers -buildVersion)" || [ -z "$macos_build" ]; then
+            echo "::warning::gpu-input-key: the macOS build could not be read; nothing recorded"
+            exit 0
+          fi
+          if ! xcode_version="$(xcodebuild -version)" || [ -z "$xcode_version" ]; then
+            echo "::warning::gpu-input-key: the Xcode version could not be read; nothing recorded"
+            exit 0
+          fi
+          xcode_version="$(printf '%s' "$xcode_version" | tr '\n' ' ')"
+          if ! python3 -I "$keyer" --source-commit "$GITHUB_SHA" \
+              --workspace "$GITHUB_WORKSPACE" --build-dir "$GITHUB_WORKSPACE/build-gpu" \
+              --archive "$RUNNER_TEMP/sdk-first/vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz" \
+              --archive "$RUNNER_TEMP/vellum-gpu-runtime-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz" \
+              --ctest-json "$out/gpu-tests.json" \
+              --repo-file gpu-runtime/renderer-lock.json --repo-file provenance/third-party-lock.json \
+              --repo-file .github/workflows/gpu-macos.yml \
+              --repo-file scripts/install.sh --repo-file scripts/install_core.py \
+              --tree fixtures --tree assets --tree templates \
+              --environment "macos=$macos_build" \
+              --environment "xcode=$xcode_version" \
+              --output "$out/key.json" > "$out/key"; then
+            echo "::warning::gpu-input-key: the key could not be computed; nothing recorded"
+            exit 0
+          fi
+          key="$(cat "$out/key")"
+          if [[ ! "$key" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::warning::gpu-input-key: unexpected key"
+            exit 0
+          fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "pr_head=$pr_head" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the GPU test input key (shadow)
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.input-key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-input-key-${{ steps.input-key.outputs.key }}
+          path: ${{ runner.temp }}/gpu-input-key/key.json
+          if-no-files-found: ignore
+          retention-days: 14
 
       # Flake evidence is observation-only. The suite always controls the gate;
       # the separate main workflow judges a failed merge-group run afterwards.
@@ -2662,6 +2742,97 @@ jobs:
           path: ${{ runner.temp }}/sterile-journey-pair.json
           if-no-files-found: error
           retention-days: 90
+
+  gpu-input-key-lookup:
+    name: gpu-input-key-lookup
+    # Shadow only: says whether an earlier run already proved the key the
+    # proof job recorded, and in which tier (scripts/gpu_proof_input_key.py,
+    # receipt_tiers). It runs on a hosted runner that never ran the change's
+    # code, with read scopes only, and runs main's copy of the tier rules.
+    # Its only input from the proof job is two validated strings, and its
+    # only result is an annotation: nothing reads it, and it cannot skip,
+    # satisfy or fail any proof.
+    needs: gpu-macos-arm64
+    if: ${{ !cancelled() && needs.gpu-macos-arm64.outputs.input_key != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out main's receipt rules without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+          # Full commit history (no file contents) so landing is a local
+          # ancestry check against main.
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: |
+            scripts/gpu_proof_input_key.py
+          sparse-checkout-cone-mode: false
+
+      - name: Look up earlier receipts for the key (shadow)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_KEY: ${{ needs.gpu-macos-arm64.outputs.input_key }}
+          PR_HEAD: ${{ needs.gpu-macos-arm64.outputs.input_key_pr_head }}
+        run: |
+          set -uo pipefail
+          if [[ ! "$INPUT_KEY" =~ ^[0-9a-f]{64}$ ]] || { [ -n "$PR_HEAD" ] && [[ ! "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]]; }; then
+            echo "::warning::gpu-input-key: the proof job's key or head is malformed; nothing looked up"
+            exit 0
+          fi
+          if ! grep -q '^def receipt_tiers' scripts/gpu_proof_input_key.py; then
+            echo "::notice::gpu-input-key: main has no receipt rules yet; nothing looked up"
+            exit 0
+          fi
+          out="$RUNNER_TEMP/gpu-input-key"
+          mkdir -p "$out"
+          : > "$out/candidates.jsonl"
+          # Any listing or lookup that fails makes the search incomplete, and
+          # an incomplete search reports every tier as unknown, never a miss.
+          complete=1
+          as_of="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)" || as_of=""
+          [ -n "$as_of" ] || { complete=0; as_of="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }
+          if ! runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=vellum-gpu-input-key-$INPUT_KEY&per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | .workflow_run.id')"; then
+            complete=0
+            runs=""
+          fi
+          for run in $(printf '%s\n' "$runs" | sort -u); do
+            if [[ ! "$run" =~ ^[0-9]+$ ]]; then
+              complete=0
+              continue
+            fi
+            if [ "$run" = "$GITHUB_RUN_ID" ]; then
+              continue
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" \
+              --jq '{id, event, path, conclusion, run_attempt, head_sha, head_branch, created_at, run_started_at, updated_at, repo: .repository.full_name, head_repo: .head_repository.full_name}' \
+              >> "$out/candidates.jsonl" || complete=0
+          done
+          # Every push-to-main run of this workflow since before the oldest
+          # eligible producer, with the commit main moved to. A producer landed
+          # when one of these ran no later than this run's start and carried its
+          # commit, directly or as an ancestor (a later queue group can advance
+          # main over earlier groups in one push). Commit dates cannot say.
+          : > "$out/main-pushes.jsonl"
+          since="$(date -u -d "$as_of - 26 hours" +%Y-%m-%dT%H:%M:%SZ)" || { complete=0; since=""; }
+          if [ -n "$since" ]; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/gpu-macos.yml/runs?event=push&branch=main&created=%3E%3D$since&per_page=100" \
+              --jq '.workflow_runs[] | {created_at, head_sha}' > "$out/main-pushes.jsonl" || complete=0
+          fi
+          incomplete=()
+          [ "$complete" = 1 ] || incomplete=(--incomplete)
+          tiers="$(python3 -I scripts/gpu_proof_input_key.py tiers --candidates "$out/candidates.jsonl" \
+            --repository "$GITHUB_REPOSITORY" --as-of "$as_of" --pr-head "$PR_HEAD" \
+            --main-pushes "$out/main-pushes.jsonl" "${incomplete[@]}")" || tiers='{"complete":false}'
+          printf '::notice title=gpu-input-key::{"schema":"vellum.gpu-input-key-shadow.v3","event":"%s","key":"%s","result":%s}\n' \
+            "$GITHUB_EVENT_NAME" "$INPUT_KEY" "$tiers"
 
   cancel-destroyed-groups:
     name: cancel-destroyed-groups

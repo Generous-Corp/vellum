@@ -1840,7 +1840,9 @@ def framework_ports_pulp_errors(pulp_root: Path, pulp_main_ref: str, rows: list[
     Each commit must be a commit object in the checkout and an ancestor of
     `pulp_main_ref`. For an added row, pulp_path must be a regular file at the
     last named commit; framework_path must be the path the transfer's rename
-    gives it; and framework_blob must be the blob of that file's bytes put
+    gives it, after a path Pulp has since moved is mapped back to where
+    framework/ keeps it (framework_ports.PULP_RELOCATIONS, the mirror build's
+    map); and framework_blob must be the blob of that file's bytes put
     through the transfer's rename (verify_mirror_rename_identity.forward_bytes
     with the transfer record's rename table, the transform the transfer proof
     itself applies), then through the port respell table
@@ -1861,6 +1863,7 @@ def framework_ports_pulp_errors(pulp_root: Path, pulp_main_ref: str, rows: list[
     respell table is derived from.
     """
     identity = load_rename_identity_verifier()
+    ports = load_framework_ports()
     rename = rename or {}
     table_ok = all(key in rename for key in ("from", "to", "include_units", "objc_classes", "objc_class_prefix",
                                              "literal_exclusions", "edge_table"))
@@ -1901,7 +1904,10 @@ def framework_ports_pulp_errors(pulp_root: Path, pulp_main_ref: str, rows: list[
         if not table_ok:
             errors.append(f"{where}: {FRAMEWORK_TRANSFER_RECORD} carries no rename table to put {pulp_path} through")
             continue
-        expected_path = FRAMEWORK_ROOT + identity.renamed_path(pulp_path, rename["from"], rename["to"])
+        # A file Pulp moved since the transfer is ported to where framework/ keeps it,
+        # through the mirror build's own table (framework_ports.relocated).
+        expected_path = FRAMEWORK_ROOT + identity.renamed_path(ports.relocated(pulp_path), rename["from"],
+                                                               rename["to"])
         if row["framework_path"] != expected_path:
             errors.append(f"{where}: Pulp {pulp_path} renames to {expected_path}, not {row['framework_path']}")
             continue

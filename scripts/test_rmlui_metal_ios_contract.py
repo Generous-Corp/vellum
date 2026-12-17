@@ -52,6 +52,12 @@ def main() -> None:
     require(ios_cmake, "fixtures")
     if ios_cmake.count("TARGET_BUNDLE_DIR") < 2:
         raise AssertionError("both iOS runtime apps must receive bundle resources")
+    # The Xcode generator ignores a COMPILE_LANGUAGE expression on a target that
+    # mixes C++ and Objective-C++, so the ARC-only metal tests failed to compile.
+    # ARC must be set per Objective-C++ source.
+    if "$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc" in ios_cmake:
+        raise AssertionError("ARC must not depend on a COMPILE_LANGUAGE expression")
+    require(ios_cmake, 'COMPILE_OPTIONS "-fobjc-arc"')
 
 
 if __name__ == "__main__":

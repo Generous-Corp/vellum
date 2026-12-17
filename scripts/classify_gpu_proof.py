@@ -15,6 +15,10 @@ for a test only the GPU lane runs, or the list is empty or malformed, and
 `cheap` otherwise. A base without this flag exits 2, which the workflow reads as
 `early`. The merge group runs the full proof whatever this says.
 
+In every mode a malformed list (an unterminated or empty record, text that is
+not UTF-8, a path with a leading `/` or an empty, `.` or `..` component) gets
+the conservative answer: `required`, or `early` with --early-proof.
+
 The proof is required unless every changed path is observatory evidence that
 nothing the proof runs reads: the cursor, the generated reports, and event
 records under provenance/pulp-observatory/. The receiver's coalesced evidence
@@ -56,6 +60,28 @@ ALWAYS_EARLY = (
     re.compile(r"scripts/classify_gpu_proof\.py"),
     re.compile(r"scripts/test_classify_gpu_proof\.py"),
 )
+
+
+def canonical_path(path: str) -> bool:
+    """A Git-relative path: no leading slash and no empty, `.` or `..` component."""
+    return bool(path) and not path.startswith("/") and all(
+        part not in ("", ".", "..") for part in path.split("/"))
+
+
+def read_files0(data: bytes) -> list[str] | None:
+    """The paths of a NUL-terminated list, or None when it is malformed: not
+    UTF-8, a last record without its NUL, an empty record, or a path that is
+    not canonical."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not text:
+        return []
+    if not text.endswith("\0"):
+        return None
+    paths = text[:-1].split("\0")
+    return paths if all(canonical_path(path) for path in paths) else None
 
 
 def classify(paths: list[str]) -> tuple[bool, str]:
@@ -203,9 +229,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args(argv)
-    paths = list(args.paths)
+    paths: list[str] | None = list(args.paths)
     if args.files0_from is not None:
-        paths += [item for item in args.files0_from.read_bytes().decode("utf-8").split("\0") if item]
+        listed = read_files0(args.files0_from.read_bytes())
+        paths = None if listed is None else paths + listed
+    if paths is None or not all(canonical_path(path) for path in paths):
+        # A malformed list gets each mode's conservative answer.
+        print("classify: the changed-path list is malformed", file=sys.stderr)
+        print("early" if args.early_proof else "required")
+        return 0
     if args.early_proof:
         classes_text = None
         if args.classes_file is not None:

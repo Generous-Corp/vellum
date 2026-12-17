@@ -136,7 +136,7 @@ bool same_shadows(const std::vector<BoxShadow>& a, const std::vector<BoxShadow>&
                    same_float(left.offset_y, right.offset_y) &&
                    same_float(left.blur_radius, right.blur_radius) &&
                    same_float(left.spread_radius, right.spread_radius) &&
-                   same_color(left.color, right.color);
+                   left.inset == right.inset && same_color(left.color, right.color);
         });
 }
 
@@ -187,6 +187,7 @@ std::optional<Rect> box_paint_bounds(const SceneNode& node, const Rect& absolute
     std::optional<Rect> painted;
     if (!rect_empty(absolute)) painted = absolute;
     for (const auto& shadow : node.box_shadows) {
+        if (shadow.inset) continue;
         const Rect moved{absolute.x + shadow.offset_x, absolute.y + shadow.offset_y,
                          absolute.width, absolute.height};
         const float blur = std::max(0.0F, shadow.blur_radius) * kShadowBlurExtent;
@@ -224,6 +225,7 @@ std::optional<Rect> mapped_box_bounds(const SceneNode& node, const Rect& absolut
     std::optional<Rect> painted;
     if (!rect_empty(absolute)) painted = transformed_bounds(transform, absolute);
     for (const auto& shadow : node.box_shadows) {
+        if (shadow.inset) continue;
         const Rect moved{absolute.x + shadow.offset_x, absolute.y + shadow.offset_y,
                          absolute.width, absolute.height};
         const Rect spread = sorted(outset(moved, shadow.spread_radius));

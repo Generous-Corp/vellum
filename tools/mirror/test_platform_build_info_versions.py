@@ -1,0 +1,34 @@
+"""Every Pulp commit a platform record is exported at needs a build-info version, or Configure refuses it."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("mirror_package", HERE / "mirror_package.py")
+mirror_package = importlib.util.module_from_spec(spec)
+sys.modules.setdefault("mirror_package", mirror_package)
+spec.loader.exec_module(mirror_package)
+
+WINDOWS_EXPORT_SHA = "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"  # Pulp closure run 49550815072
+
+
+class PlatformBuildInfoVersionsTest(unittest.TestCase):
+    def test_the_windows_x64_export_commit_has_its_sdk_version(self) -> None:
+        self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(WINDOWS_EXPORT_SHA), "1.294.6")
+
+    def test_an_unlisted_commit_has_no_version(self) -> None:
+        # Control: a commit with no row yields None, which Configure reports as a missing version.
+        self.assertIsNone(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get("0" * 40))
+
+    def test_every_version_is_a_dotted_triple_for_a_full_commit(self) -> None:
+        for sha, version in mirror_package.PLATFORM_BUILD_INFO_VERSIONS.items():
+            self.assertRegex(sha, r"^[0-9a-f]{40}$")
+            self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+
+
+if __name__ == "__main__":
+    unittest.main()
