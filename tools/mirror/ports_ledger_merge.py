@@ -7,9 +7,8 @@ merge of two branches that each appended rows collides at the tail and can
 leave text that is not JSON, or JSON whose rows interleave. This tool does the
 merge the way the rule reads:
 
-    ports_ledger_merge.py --merge   rewrite the ledger as the rows of the
-                                    reference (origin/main) unchanged and in
-                                    order, then this branch's added rows
+    ports_ledger_merge.py --merge   keep the reference ledger byte for byte
+                                    and move this branch's added rows to ports.d/
     ports_ledger_merge.py --check   fail on an unparseable or invalid ledger,
                                     or one that does not keep the merge base's
                                     rows as a prefix (the trusted judge's rule)
@@ -140,6 +139,15 @@ def ledger_path(root: Path) -> Path:
     return in_tree_path(root, LEDGER)
 
 
+def row_directory(root: Path) -> Path:
+    directory = root / fp.ROW_DIR
+    if directory.is_symlink():
+        raise LedgerMergeError(f"{fp.ROW_DIR}: is a symlink")
+    if directory.exists() and not directory.is_dir():
+        raise LedgerMergeError(f"{fp.ROW_DIR}: is not a directory")
+    return directory
+
+
 def ledger_is_unmerged(root: Path) -> bool:
     """Git lists the ledger as an unmerged path, so its working text is a conflict, not an edit."""
     return bool(git(root, "ls-files", "--unmerged", "--", LEDGER).strip())
@@ -175,6 +183,31 @@ def replay_errors(root: Path, rows: list[Any]) -> list[str]:
     return fp.replay(rows, transferred_paths(root))[2]
 
 
+def replay_equivalent(root: Path, before: list[Any], after: list[Any]) -> bool:
+    transferred = transferred_paths(root)
+    return fp.replay(before, transferred) == fp.replay(after, transferred)
+
+
+def migrate_row_files(root: Path, added: list[Any], existing_files: dict[str, bytes]) -> list[tuple[Path, bytes]]:
+    """Return new row files for added legacy rows, preserving each path's order."""
+    names = set(existing_files)
+    next_numbers: dict[str, int] = {}
+    for name in names:
+        parsed = fp.ROW_FILE.match(name)
+        if parsed:
+            next_numbers[parsed["base"]] = max(next_numbers.get(parsed["base"], 0), int(parsed["n"]))
+    writes: list[tuple[Path, bytes]] = []
+    for row in added:
+        path = row["framework_path"]
+        next_numbers[path] = next_numbers.get(path, 0) + 1
+        name = fp.row_file_name(path, next_numbers[path])
+        if name in names:
+            raise LedgerMergeError(f"{fp.ROW_DIR}/{name}: row file already exists")
+        names.add(name)
+        writes.append((root / fp.ROW_DIR / name, (json.dumps(row, indent=2) + "\n").encode("utf-8")))
+    return writes
+
+
 def run(root: Path, reference: str, write: bool, check: bool) -> int:
     base_sha = git(root, "merge-base", "HEAD", reference).strip()
     base_rows = parse_rows(git(root, "show", f"{base_sha}:{LEDGER}"), f"merge base {base_sha[:9]}")
@@ -198,21 +231,46 @@ def run(root: Path, reference: str, write: bool, check: bool) -> int:
             raise  # an invalid ledger outside a merge conflict is the author's to fix, not ours to replace
         working_rows = None  # conflicted (markers): the committed side carries this branch's rows
     rows = merge_rows(base_rows, main_rows, head_rows, working_rows)
-    out = render(main_text, rows)
-    problems = parse_rows_errors(out) or replay_errors(root, rows)
+    added = rows[len(main_rows):]
+    existing_files, file_errors = fp.read_row_files(root)
+    if file_errors:
+        raise LedgerMergeError(file_errors[0])
+    existing_rows, row_errors = fp.parse_row_files(existing_files)
+    if row_errors:
+        raise LedgerMergeError(row_errors[0])
+    row_writes = migrate_row_files(root, added, existing_files)
+    migrated_files = dict(existing_files)
+    migrated_files.update({target.name: content for target, content in row_writes})
+    migrated_rows, migrated_errors = fp.parse_row_files(migrated_files)
+    before = main_rows + added + [row for _, row in existing_rows]
+    after = main_rows + [row for _, row in migrated_rows]
+    problems = parse_rows_errors(main_text) or replay_errors(root, before) or migrated_errors
+    if not replay_equivalent(root, before, after):
+        problems = problems or ["moving the branch rows to ports.d/ changes framework_ports replay"]
     if problems:
         raise LedgerMergeError(f"the rebuilt ledger is not valid, so nothing was written: {problems[0]}")
     if write:
+        directory = row_directory(root)
+        directory.mkdir(parents=True, exist_ok=True)
         path = ledger_path(root)
         handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".ports-", suffix=".tmp")
         try:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
-                stream.write(out)
+                stream.write(main_text)
             os.replace(temporary, path)
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
-    print(f"ports ledger: {len(main_rows)} rows from {reference} + {len(rows) - len(main_rows)} added by this branch"
+        for target, content in row_writes:
+            handle, temporary = tempfile.mkstemp(dir=directory, prefix=".row-", suffix=".tmp")
+            try:
+                with os.fdopen(handle, "wb") as stream:
+                    stream.write(content)
+                os.replace(temporary, target)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+    print(f"ports ledger: {len(main_rows)} rows from {reference} + {len(added)} migrated to {fp.ROW_DIR}"
           + ("" if write else " (dry run; pass --write)"))
     return 0
 

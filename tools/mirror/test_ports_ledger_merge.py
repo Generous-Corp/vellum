@@ -22,6 +22,14 @@ def row(name: str) -> dict:
             "pulp_path": None, "pulp_commits": [], "framework_blob": None, "reason": name}
 
 
+def source_row(name: str, change: str = "added", platforms: list[str] | None = None) -> dict:
+    value = {**row(name), "framework_path": f"framework/{name}.cpp", "change": change,
+             "target": "target", "reason": f"{name}-{change}"}
+    if platforms is not None:
+        value["platforms"] = platforms
+    return value
+
+
 def ledger(rows: list[dict]) -> str:
     return json.dumps({"schema": "vellum.framework-ports.v2", "rows": rows}, indent=2) + "\n"
 
@@ -80,6 +88,28 @@ class PureRulesTest(unittest.TestCase):
         interleaved = base + mine + main_only  # main's row after the branch's: the shape a tail merge can leave
         self.assertEqual(len(plm.append_only_errors(base + main_only, interleaved)), 1)
 
+    def test_migrated_rows_preserve_multi_row_windows_replay(self) -> None:
+        adding = source_row("shared")
+        scoped = {**adding, "change": "scoped", "platforms": ["macos-arm64", "windows-x64", "windows-arm64"],
+                  "reason": "shared-scoped"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = {}
+            writes = plm.migrate_row_files(root, [adding, scoped], files)
+            files.update({target.name: content for target, content in writes})
+            row_files, errors = plm.fp.parse_row_files(files)
+            self.assertEqual(errors, [])
+            legacy = [adding, scoped]
+            migrated = [row for _, row in row_files]
+            self.assertEqual(plm.fp.replay(legacy, set()), plm.fp.replay(migrated, set()))
+            self.assertEqual([row["reason"] for _, row in row_files], ["shared-added", "shared-scoped"])
+
+    def test_legacy_tail_append_remains_the_negative_control(self) -> None:
+        base, main_only, mine = [row("a")], [row("m")], [row("x")]
+        legacy = base + main_only + mine
+        self.assertEqual(plm.append_only_errors(base + main_only, legacy), [])
+        self.assertEqual([item["reason"] for item in legacy], ["a", "m", "x"])
+
 
 class GitMergeTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -122,13 +152,18 @@ class GitMergeTest(unittest.TestCase):
         return json.loads((self.root / plm.LEDGER).read_text())["rows"]
 
     def test_a_conflicted_merge_is_rebuilt_with_main_first(self) -> None:
+        main_bytes = self.git("show", "origin/main:provenance/framework/ports.json").stdout.encode()
         merge = self.git("merge", "-q", "origin/main", check=False)
         self.assertNotEqual(merge.returncode, 0, "the fixture must conflict at the tail")
         with self.assertRaises(plm.LedgerMergeError):
             plm.parse_rows((self.root / plm.LEDGER).read_text(), "conflicted")
         self.assertEqual(plm.main(["--root", str(self.root), "--merge", "--write"]), 0)
         names = [r["reason"] for r in self.rows()]
-        self.assertEqual(names, ["a", "b", "m", "x"])
+        self.assertEqual(names, ["a", "b", "m"])
+        self.assertEqual((self.root / plm.LEDGER).read_bytes(), main_bytes)
+        files, errors = plm.fp.read_row_files(self.root)
+        self.assertEqual(errors, [])
+        self.assertEqual([r["reason"] for _, r in plm.fp.parse_row_files(files)[0]], ["x"])
         self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 0)
 
     def test_check_fails_on_conflict_markers_and_on_an_interleaved_merge_result(self) -> None:
@@ -146,7 +181,27 @@ class GitMergeTest(unittest.TestCase):
         self.git("merge", "-q", "origin/main", check=False)
         self.write([row("a"), row("b"), row("m")])  # parses, but the branch's x is gone
         self.assertEqual(plm.main(["--root", str(self.root), "--merge", "--write"]), 0)
-        self.assertEqual([r["reason"] for r in self.rows()], ["a", "b", "m", "x"])
+        self.assertEqual([r["reason"] for r in self.rows()], ["a", "b", "m"])
+        self.assertEqual(len(plm.fp.read_row_files(self.root)[0]), 1)
+
+    def test_two_branches_migrated_to_row_files_merge_cleanly(self) -> None:
+        self.git("merge", "-q", "origin/main", check=False)
+        self.assertEqual(plm.main(["--root", str(self.root), "--merge", "--write"]), 0)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "migrate feature row")
+        self.git("branch", "sibling", "origin/main")
+        self.git("checkout", "-q", "sibling")
+        self.write([row("a"), row("b"), row("m"), row("y")])
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "sibling adds y")
+        self.assertEqual(plm.main(["--root", str(self.root), "--reference", "origin/main", "--merge", "--write"]), 0)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "migrate sibling row")
+        self.git("checkout", "-q", "feature")
+        merge = self.git("merge", "-q", "sibling", check=False)
+        self.assertEqual(merge.returncode, 0, merge.stderr)
+        self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 0)
+        self.assertEqual(len(plm.fp.read_row_files(self.root)[0]), 2)
 
     def test_a_symlinked_ledger_is_never_read_or_written_through(self) -> None:
         outside = Path(self.temporary.name + "-outside.json")
@@ -223,7 +278,8 @@ class GitMergeTest(unittest.TestCase):
         (self.root / plm.LEDGER).write_bytes(b"\xff\xfe not utf-8")
         self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 1)
         self.assertEqual(plm.main(["--root", str(self.root), "--merge", "--write"]), 0)  # HEAD carries the branch rows
-        self.assertEqual([r["reason"] for r in self.rows()], ["a", "b", "m", "x"])
+        self.assertEqual([r["reason"] for r in self.rows()], ["a", "b", "m"])
+        self.assertEqual(len(plm.fp.read_row_files(self.root)[0]), 1)
 
     def test_an_edited_base_row_is_refused_by_the_command(self) -> None:
         self.write([dict(row("a"), reason="edited"), row("b"), row("x")])
