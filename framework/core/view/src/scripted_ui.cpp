@@ -1026,6 +1026,8 @@ bool ScriptedUiSession::rebuild_from_code(
             check_deadline();
             if (runtime_import_enabled_)
                 probe_bridge->install_runtime_import_handlers();
+            if (!deadline)
+                probe_bridge->set_value_channel_access(value_channel_access_);
             probe_bridge->set_asset_roots(asset_roots_);
             probe_bridge->set_script_base_dir(source_path.parent_path());
             probe_bridge->set_allow_unreviewed_file_paths(allow_unreviewed_file_paths_);
@@ -1034,7 +1036,10 @@ bool ScriptedUiSession::rebuild_from_code(
             probe_bridge->set_anonymous_font_owner("session/" + std::to_string(identity_));
             probe_bridge->set_host_kind(host_kind_);
             probe_bridge->set_time_source(time_source_);
+            probe_bridge->checking_reload_shaders_ = !deadline;
             load_script_before_deadline(*probe_bridge, *probe_engine, code, deadline);
+            if (!probe_bridge->shader_reload_error_.empty())
+                throw std::runtime_error(probe_bridge->shader_reload_error_);
         }
         const auto t_probe = clock::now();
 

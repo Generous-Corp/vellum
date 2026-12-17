@@ -1389,7 +1389,8 @@ std::string Canvas::compile_sksl(const std::string& sksl) {
 bool Canvas::sksl_declares_uniform(const std::string& sksl,
                                    const std::string& uniform_name) {
     if (sksl.empty() || uniform_name.empty()) return false;
-    auto effect = RuntimeEffectCache::instance().get_or_compile(sksl);
+    std::string error;
+    auto effect = RuntimeEffectCache::instance().get_or_compile(sksl, error);
     if (!effect) return false;  // Won't run, so it declares nothing that matters.
     return effect->findUniform(std::string_view(uniform_name)) != nullptr;
 }

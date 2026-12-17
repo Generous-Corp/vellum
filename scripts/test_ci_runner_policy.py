@@ -1730,8 +1730,9 @@ def python_reach(entries: list[str]) -> set[str]:
 def generated_path_problems(root: Path, declared: list[dict]) -> list[str]:
     """Declared generated paths that are not manifests of an indexed record.
 
-    A path whose platform is not indexed yet is accepted only while no file
-    exists at it (declared ahead of the record that adds it).
+    Every declared path must exist: the fleet reviewer reads the declarations
+    from the base branch and, when any declared path is missing at the pull
+    request's head, drops the exemption for all of them.
     """
     index = json.loads((root / "provenance/framework/platforms/index.json").read_text(encoding="utf-8"))
     problems: list[str] = []
@@ -1742,9 +1743,11 @@ def generated_path_problems(root: Path, declared: list[dict]) -> list[str]:
             problems.append(f"{path}: not a unit manifest path")
             continue
         key, unit = match.groups()
+        if not (root / path).is_file():
+            problems.append(f"{path}: declared but no file exists at it")
+            continue
         if key not in index["platforms"]:
-            if (root / path).exists():
-                problems.append(f"{path}: manifest exists but platform {key} is not indexed")
+            problems.append(f"{path}: manifest exists but platform {key} is not indexed")
             continue
         record = json.loads((root / index["platforms"][key]).read_text(encoding="utf-8"))
         if unit not in [row["name"] for row in record["units"]]:
@@ -1764,9 +1767,9 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
     def test_each_path_is_a_manifest_of_an_indexed_record(self) -> None:
         self.assertEqual(generated_path_problems(ROOT, self.declared), [])
 
-    # The config is read from the base branch, so a platform's paths are declared
-    # in a pull request that lands before the record that adds its manifests.
-    # An unindexed platform is accepted only while no file exists at the path.
+    # The config is read from the base branch, and the reviewer refuses every
+    # declaration when one declared path is missing at the head. A platform's
+    # paths are declared only after the record that adds its manifests lands.
 
     def tree(self, platforms: dict[str, str], files: list[str], units_in_record: bool = True) -> Path:
         root = Path(tempfile.mkdtemp())
@@ -1781,7 +1784,7 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
             target.write_text(json.dumps({"units": units}), encoding="utf-8")
         return root
 
-    def test_linux_arm64_manifest_proofs_match_linux_x64(self) -> None:
+    def test_every_declared_platform_matches_linux_x64(self) -> None:
         def proofs(platform: str) -> dict[str, dict]:
             prefix = f"provenance/framework/platforms/{platform}/"
             return {
@@ -1791,12 +1794,17 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
 
         x64 = proofs("linux-x64")
         self.assertEqual(len(x64), 9)
-        self.assertEqual(proofs("linux-arm64"), x64)
+        platforms = {entry["path"].split("/")[3] for entry in self.declared}
+        for platform in sorted(platforms):
+            with self.subTest(platform=platform):
+                self.assertEqual(proofs(platform), x64)
 
-    def test_an_unindexed_platform_with_no_manifest_is_a_pre_declaration(self) -> None:
-        root = self.tree({}, [])
-        declared = [{"path": "provenance/framework/platforms/linux-arm64/canvas.json"}]
-        self.assertEqual(generated_path_problems(root, declared), [])
+    def test_a_declared_path_with_no_file_fails(self) -> None:
+        path = "provenance/framework/platforms/linux-arm64/canvas.json"
+        self.assertEqual(len(generated_path_problems(self.tree({}, []), [{"path": path}])), 1)
+        record = "provenance/framework/platforms/linux-arm64/record.json"
+        root = self.tree({"linux-arm64": record}, [record])
+        self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1)
 
     def test_an_unindexed_platform_with_a_manifest_present_fails(self) -> None:
         path = "provenance/framework/platforms/linux-arm64/canvas.json"
@@ -1806,7 +1814,7 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
     def test_an_indexed_platform_is_checked_as_before(self) -> None:
         record = "provenance/framework/platforms/linux-arm64/record.json"
         path = "provenance/framework/platforms/linux-arm64/canvas.json"
-        root = self.tree({"linux-arm64": record}, [record], units_in_record=False)
+        root = self.tree({"linux-arm64": record}, [record, path], units_in_record=False)
         self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1)  # not a unit
         root = self.tree({"linux-arm64": record}, [record, path])
         self.assertEqual(generated_path_problems(root, [{"path": path}]), [])
@@ -3228,6 +3236,34 @@ class RunnerPolicyTests(unittest.TestCase):
         )
         self.assertNotIn(guard, reverted)
 
+    def test_provider_public_api_never_shares_ctest_with_the_other_heavy_installer(self) -> None:
+        # vellum.provider-public-api timed out at 900 s on slow m5 runners, twice
+        # beside vellum.install-consumer-nested-libdir, which slowed from about
+        # 300 s to 860-930 s in the same runs. The two take one lock so ctest never
+        # runs them together, and the timeout leaves headroom over the slowest
+        # observed solo pass (833 s).
+        root = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+
+        def properties(name: str) -> dict[str, str]:
+            found: dict[str, str] = {}
+            for block in re.findall(rf"set_tests_properties\({re.escape(name)}\s+PROPERTIES([^)]*)\)", root):
+                tokens = block.split()
+                found.update(zip(tokens[0::2], tokens[1::2]))
+            return found
+
+        api = properties("vellum.provider-public-api")
+        nested = properties("vellum.install-consumer-nested-libdir")
+        self.assertGreaterEqual(int(api["TIMEOUT"]), 1800)
+        self.assertEqual(api["RESOURCE_LOCK"], "vellum-install-heavy")
+        self.assertEqual(nested["RESOURCE_LOCK"], "vellum-install-heavy")
+        # ctest_split_safe refuses a lock used on both sides of the gpu / other
+        # split, so every holder must be in the pr-fast or slow selection.
+        classes = json.loads((ROOT / "scripts/ctest_classes.json").read_text(encoding="utf-8"))["classes"]
+        for name in ("vellum.provider-public-api", "vellum.install-consumer-nested-libdir"):
+            with self.subTest(name):
+                self.assertTrue(any(name in classes[c] for c in ("pr-fast", "slow")))
+                self.assertNotIn(name, classes["gpu"])
+
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
@@ -3987,6 +4023,70 @@ def run_extracted_step(job: str, step: str, env: dict[str, str]) -> subprocess.C
         return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)],
                               env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **env},
                               text=True, capture_output=True, check=False)
+
+
+class GpuCrashCaptureTests(unittest.TestCase):
+    """The GPU proof keeps crash reports when its tests fail, so a signal
+    death has a backtrace. Observation only: it never changes a test."""
+
+    TESTS = "Run native, capture, and sterile-consumer tests"
+    MARK = "Mark the start of the tests for crash-report capture"
+    COLLECT = "Collect crash reports for the failed tests"
+    KEEP = "Keep the crash reports and ctest logs of the failed tests"
+
+    def steps(self) -> dict[str, str]:
+        text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        items, _ = workflow_items(text)
+        found: dict[str, str] = {}
+        for step in items:
+            if step["name"] in (self.TESTS, self.MARK, self.COLLECT, self.KEEP):
+                self.assertNotIn(step["name"], found)
+                found[str(step["name"])] = step_text(step)
+        return found
+
+    def order(self) -> list[str]:
+        text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        items, _ = workflow_items(text)
+        return [str(step["name"]) for step in items]
+
+    def test_the_marker_runs_before_and_the_capture_after_the_tests(self) -> None:
+        steps = self.steps()
+        self.assertEqual(set(steps), {self.TESTS, self.MARK, self.COLLECT, self.KEEP})
+        names = self.order()
+        position = {name: names.index(name) for name in steps}
+        self.assertLess(position[self.MARK], position[self.TESTS])
+        self.assertLess(position[self.TESTS], position[self.COLLECT])
+        self.assertLess(position[self.COLLECT], position[self.KEEP])
+
+    def test_the_capture_runs_only_when_the_tests_failed_and_never_fails_the_job(self) -> None:
+        steps = self.steps()
+        for name in (self.COLLECT, self.KEEP):
+            body = steps[name]
+            self.assertIn("failure() && steps.tests.outcome == 'failure'", body, name)
+            self.assertIn("steps.reuse.outputs.run_id == ''", body, name)
+            self.assertIn("continue-on-error: true", body, name)
+
+    def test_the_capture_reads_reports_after_the_marker_and_the_ctest_logs(self) -> None:
+        body = self.steps()[self.COLLECT]
+        self.assertIn("-newer \"$marker\"", body)
+        self.assertIn("Library/Logs/DiagnosticReports", body)
+        self.assertIn("/Library/Logs/DiagnosticReports", body)
+        self.assertIn("'*.ips'", body)
+        self.assertIn("'*.crash'", body)
+        self.assertIn("build-gpu/Testing/Temporary/LastTest*.log", body)
+        self.assertIn("scripts/crash_report_summary.py --frames 15", body)
+        self.assertIn("scripts/crash_report_summary.py --match", body)
+        self.assertIn('head -n 1 "$matched"', body)
+        self.assertIn("tests-started", self.steps()[self.MARK])
+
+    def test_the_upload_is_pinned_like_the_others_and_short_lived(self) -> None:
+        body = self.steps()[self.KEEP]
+        self.assertIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", body)
+        self.assertIn("retention-days: 7", body)
+        self.assertIn("crash-capture/collected/", body)
+
+    def test_the_tests_step_only_gains_output_on_failure(self) -> None:
+        self.assertIn('CTEST_OUTPUT_ON_FAILURE: "1"', self.steps()[self.TESTS])
 
 
 class WindowsMirrorWorkflowTests(unittest.TestCase):

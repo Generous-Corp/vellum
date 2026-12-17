@@ -553,7 +553,8 @@ private:
                  CapabilitySet granted_capabilities);
 
     ScriptEngine& engine_;
-    View& root_;
+    View* root_view_;
+    View& root_view() const { return *root_view_; }
     // A model-built bridge owns an empty store, so the store-only features see
     // no parameters; a store-built bridge owns the model over its store.
     std::unique_ptr<state::StateStore> owned_store_;
@@ -1086,6 +1087,16 @@ private:
     NavigationOffer last_navigation_offer_{};
 
     friend struct BridgeRegistrars;
+    friend class ScriptedUiSession;
+    std::string shader_reload_error_;
+
+    void record_shader_reload_error(const std::string& error) {
+        if (checking_reload_shaders_ && shader_reload_error_.empty() &&
+            error.rfind("Skia not available", 0) != 0)
+            shader_reload_error_ = error;
+    }
+
+    bool checking_reload_shaders_ = false;
     void register_api();
 
     // Lazily creates the off-UI-thread query service (spawns its worker thread
