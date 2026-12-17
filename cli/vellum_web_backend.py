@@ -1000,6 +1000,16 @@ def _computed_gradient(layer: str) -> dict[str, Any] | None:
         previous = index
     for stop, position in zip(stops, positions):
         stop["position"] = position / 100
+    # CSS interpolates alpha-premultiplied colors. For a single-color fade,
+    # keep the RGB constant across transparent stops so a straight-alpha
+    # shader produces the same ramp instead of darkening toward black.
+    visible_rgb = {stop["color"][:7] for stop in stops
+                   if len(stop["color"]) == 7 or not stop["color"].endswith("00")}
+    if len(visible_rgb) == 1:
+        rgb = visible_rgb.pop()
+        for stop in stops:
+            if len(stop["color"]) == 9 and stop["color"].endswith("00"):
+                stop["color"] = rgb + "00"
     gradient["stops"] = stops
     return gradient
 

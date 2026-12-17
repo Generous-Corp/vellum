@@ -17,6 +17,7 @@
 # mirror_package.py refuses a platform without a verified record, so a platform
 # is enabled only by landing one.
 include("${CMAKE_CURRENT_LIST_DIR}/VellumMirrorPlatform.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/VellumWindowsExports.cmake")
 vellum_mirror_platform_args(_vellum_mirror_platform_args)
 # The Apple-only link rules below apply to macOS alone, not to the other Apple
 # systems, which plan from their own closure records.
@@ -414,13 +415,15 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         # no native installer, so a mirrored GpuSurface or GpuCompute fails
         # until the host registers one through
         # pulp::render::set_dawn_proc_installer(). The sources are unchanged.
+        # A ported file tests the switch under its Vellum spelling, so both
+        # names are defined.
         # A receipt whose pulp-gpu-device forwards to gpu-runtime compiles no
         # installer at all, and gpu-runtime's own build carries Vellum's
         # host-owned setting, so the switch applies only to the older receipts.
         if(_vellum_mirror_target STREQUAL "pulp-gpu-device"
            AND NOT VELLUM_MIRROR_TARGET_${_tkey}_IN_TREE_INTERFACES)
             target_compile_definitions("${_vellum_mirror_target}" PRIVATE
-                PULP_DAWN_PROCS_HOST_OWNED=1)
+                PULP_DAWN_PROCS_HOST_OWNED=1 VELLUM_DAWN_PROCS_HOST_OWNED=1)
         endif()
         target_compile_options("${_vellum_mirror_target}" PRIVATE
             ${_vellum_mirror_prefix_maps})
@@ -775,6 +778,10 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         target_link_libraries("${_library}" PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_whole}>"
             ${_third_party})
+        if(WIN32)
+            vellum_mirror_windows_export_def("${_image}"
+                "vellum-mirror-${_vellum_mirror_unit}${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 1 ${_whole})
+        endif()
         if(_unit_links)
             target_link_libraries("${_library}" PUBLIC ${_unit_links})
         endif()

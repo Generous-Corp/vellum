@@ -121,6 +121,7 @@
       "vellum.framework.plugin-view-host-wheel",
       "vellum.framework.pointer-input",
       "vellum.framework.preset-metadata-store",
+      "vellum.framework.preset-program-map",
       "vellum.framework.react-materialization",
       "vellum.framework.render-pass",
       "vellum.framework.render-surface-logic",
@@ -280,6 +281,9 @@
     ],
     "gpu": [
       "gpu-runtime.blob-cache",
+      "gpu-runtime.blob-cache-adapter-required",
+      "gpu-runtime.blob-cache-no-adapter",
+      "gpu-runtime.blob-cache-setup-failure",
       "gpu-runtime.device",
       "gpu-runtime.device-release",
       "gpu-runtime.graphite-old-sdk-host",
@@ -365,6 +369,7 @@
       "vellum.gpu.faded_command_layers",
       "vellum.gpu.frame-debug",
       "vellum.gpu.frame-driver",
+      "vellum.gpu.frame_readback_has_pixels",
       "vellum.gpu.group_opacity_layers",
       "vellum.gpu.grouping_version_refusal",
       "vellum.gpu.image-node",
@@ -477,6 +482,18 @@
   "gpu-only-coverage": {
     "gpu-runtime.blob-cache": [
       "gpu-runtime/tests/dawn_blob_cache_test.cpp"
+    ],
+    "gpu-runtime.blob-cache-adapter-required": [
+      "gpu-runtime/tests/dawn_blob_cache_test.cpp",
+      "gpu-runtime/tests/expect_exit.cmake"
+    ],
+    "gpu-runtime.blob-cache-no-adapter": [
+      "gpu-runtime/tests/dawn_blob_cache_test.cpp",
+      "gpu-runtime/tests/expect_exit.cmake"
+    ],
+    "gpu-runtime.blob-cache-setup-failure": [
+      "gpu-runtime/tests/dawn_blob_cache_test.cpp",
+      "gpu-runtime/tests/expect_exit.cmake"
     ],
     "gpu-runtime.device": [
       "gpu-runtime/tests/device_test.cpp"
@@ -870,6 +887,9 @@
       "graphics/tests/support/gpu_test_environment.hpp",
       "graphics/tests/support/scene_capture_harness.hpp"
     ],
+    "vellum.gpu.frame_readback_has_pixels": [
+      "graphics/tests/gpu_frame_readback_test.cpp"
+    ],
     "vellum.gpu.group_opacity_layers": [
       "graphics/tests/gpu_style_test.cpp"
     ],
@@ -1196,6 +1216,9 @@
     ]
   },
   "own-source-unresolved": {
+    "gpu-runtime.blob-cache-adapter-required": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "gpu-runtime.blob-cache-no-adapter": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "gpu-runtime.blob-cache-setup-failure": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "gpu-runtime.install-consumer": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.framework.threejs-render": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.framework.threejs-scene": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
