@@ -1,0 +1,14 @@
+{
+  "framework_path": "framework/core/view/include/vellum/view/midi_learn_menu.hpp",
+  "change": "added",
+  "target": null,
+  "origin": "pulp",
+  "pulp_path": "core/view/include/pulp/view/midi_learn_menu.hpp",
+  "pulp_commits": [
+    "6e0f081beabfdda4fd4ab9b3dd880d713385df11",
+    "6a66ffabbee19fc4506ef5a9047acc806a93edaf",
+    "1ab010ceb5328df34a07a9290dd7157406a75243"
+  ],
+  "framework_blob": "798a8d5745d0c034b3bab686f3f2577d85cbe154",
+  "reason": "Header the Linux and Windows view-core closures list."
+}

@@ -242,8 +242,12 @@ class ScriptedUiSession : public ScriptedEditorSession {
     /// attachment; call detach_native_message_handler() before either expires.
     /// Owner/UI thread only. Throws std::invalid_argument for an empty name or
     /// handler.
+    /// validation_query is an explicitly read-only implementation for candidate
+    /// evaluation. It must not mutate host state. Without it, a candidate call
+    /// rejects reload; the ordinary live handler remains unrestricted.
     void attach_native_message_handler(std::string handler_name,
-                                       NativeMessageHandler handler);
+                                       NativeMessageHandler handler,
+                                       NativeMessageHandler validation_query = {});
     /// Remove a named native message endpoint from this and future realms. A
     /// live realm keeps the global symbol but replaces it with a fail-closed
     /// detached response so cached JS call sites cannot reach an expired
@@ -303,15 +307,10 @@ class ScriptedUiSession : public ScriptedEditorSession {
         double total_ms = 0.0;     ///< end-to-end
     };
     const ReloadMetrics& last_reload_metrics() const { return last_reload_metrics_; }
-    /// How many times this session evaluated a script on a throwaway probe
-    /// realm. A reload probes so a broken script cannot take down the live
-    /// editor; the first load has nothing to protect and never probes, so an
-    /// editor open evaluates its document exactly once. Exposed so tests and
-    /// editor-open budgets can assert that by count rather than by wall time.
-    /// Writes a reload probe tried to make to a model-built session's model,
-    /// and dropped: values, plain values and gesture begins. Zero for a store
-    /// session, whose probe writes to its own copy of the store.
+    /// Writes discarded by the bounded inspector-recovery probe. Ordinary
+    /// reload uses a single candidate transaction and does not increment this.
     std::uint64_t probe_dropped_writes() const noexcept { return probe_dropped_writes_; }
+    /// Number of throwaway evaluations used by bounded inspector recovery.
     std::uint64_t probe_realm_evaluations() const noexcept {
         return probe_realm_evaluations_;
     }
@@ -354,8 +353,14 @@ class ScriptedUiSession : public ScriptedEditorSession {
     bool theme_reload_enabled() const { return theme_reload_enabled_; }
 
 private:
+    struct NativeValidation {
+        bool active = true;
+        bool allow_queries = true;
+        std::string error;
+    };
     struct NativeMessageAttachment {
         NativeMessageHandler handler;
+        NativeMessageHandler validation_query;
     };
 
     ScriptedUiSession(View& root, state::StateStore* store, value::ParamModel* params,
@@ -478,11 +483,11 @@ private:
     std::string reset_after_runtime_evaluation(ScriptInspectorPort::EvaluationDeadline deadline);
     LogCallback engine_log_callback();
     void install_native_message_handlers(ScriptEngine& engine,
-                                         bool validation_realm) const;
+                                         std::shared_ptr<NativeValidation> validation) const;
     static void install_native_message_handler(
         ScriptEngine& engine, const std::string& name,
         std::shared_ptr<NativeMessageAttachment> attachment,
-        bool validation_realm);
+        std::shared_ptr<NativeValidation> validation);
     void dispatch_log(std::string_view level, std::string_view message);
 
     static std::string read_text_file(const std::filesystem::path& path);

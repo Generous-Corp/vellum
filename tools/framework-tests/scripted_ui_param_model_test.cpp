@@ -1,8 +1,9 @@
 // Runs a scripted UI session over a vellum::value::ParamModel: its scripts
 // reach the model, a reload rebuilds the bridge over the same model, and the
-// reload probe reads the model without writing to it.
+// rejected candidate cannot write to the model.
 
 #include "framework_test.hpp"
+#include "../../framework/core/view/src/staged_param_model.hpp"
 
 #include <vellum/state/store.hpp>
 #include <vellum/value/in_memory_param_model.hpp>
@@ -86,6 +87,43 @@ view::ScriptedUiOptions empty_capability_options(std::string source) {
 
 bool approx_equal(double a, double b) { return std::abs(a - b) < 1e-6; }
 
+FRAMEWORK_TEST(staged_metadata_reads_snapped_writes_and_delivers_each_change_once) {
+    auto model = make_model();
+    auto staged = view::stage_params(model);
+    auto wave = staged->resolve("wave");
+    auto* metadata = value::metadata_of(*staged);
+    CHECK(metadata != nullptr);
+    int notifications = 0;
+    auto subscription = staged->subscribe([&](auto, double) { ++notifications; });
+    staged->set_normalized(wave, 0.6);
+    CHECK(approx_equal(staged->normalized(wave), 2.0 / 3.0));
+    CHECK(approx_equal(metadata->plain_value(wave), 2.0));
+    staged->set_normalized(wave, 1.0 / 3.0);
+    CHECK(approx_equal(staged->normalized(wave), 1.0 / 3.0));
+    CHECK(approx_equal(model.normalized(wave), 0.0));
+    CHECK(notifications == 2);
+    CHECK(staged->accept());
+    CHECK(approx_equal(model.normalized(wave), 1.0 / 3.0));
+    CHECK(notifications == 2);
+    staged->set_normalized(wave, 1.0);
+    CHECK(notifications == 3);
+    subscription.reset();
+    model.set_normalized(wave, 0.0);
+    CHECK(notifications == 3);
+}
+
+FRAMEWORK_TEST(staged_plain_writes_require_an_exact_preview_contract) {
+    auto model = make_model();
+    auto staged = view::stage_params(model);
+    const auto wave = staged->resolve("wave");
+    bool rejected = false;
+    try { value::metadata_of(*staged)->set_plain_value(wave, 2.0); }
+    catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
+    CHECK(staged->error().find("ParamMetadata::set_plain_value") != std::string::npos);
+    CHECK(approx_equal(model.normalized(wave), 0.0));
+}
+
 FRAMEWORK_TEST(a_model_session_runs_its_script_against_the_model) {
     auto inner = make_model();
     CountingModel model(inner);
@@ -102,7 +140,7 @@ FRAMEWORK_TEST(a_model_session_runs_its_script_against_the_model) {
     CHECK(&session.bridge()->params() == &model);
 }
 
-FRAMEWORK_TEST(a_model_session_reload_probes_without_writing) {
+FRAMEWORK_TEST(a_model_session_reload_publishes_one_write) {
     auto inner = make_model();
     CountingModel model(inner);
     view::View root;
@@ -117,12 +155,60 @@ FRAMEWORK_TEST(a_model_session_reload_probes_without_writing) {
     CHECK(session.probe_dropped_writes() == 0);
     CHECK(session.reload(&error));
     CHECK(error.empty());
-    // The probe evaluated the script and its setParam reached the read-only
-    // view, which dropped it; only the committed realm wrote.
-    CHECK(session.probe_realm_evaluations() == probes + 1);
-    CHECK(session.probe_dropped_writes() == 1);
+    // Ordinary reload evaluates once with a local parameter overlay.
+    CHECK(session.probe_realm_evaluations() == probes);
+    CHECK(session.probe_dropped_writes() == 0);
     CHECK(model.writes == 2);
     CHECK(&session.bridge()->params() == &model);
+}
+
+FRAMEWORK_TEST(reload_reads_candidate_writes_and_rejects_without_host_actions) {
+    auto inner = make_model();
+    CountingModel model(inner);
+    view::View root;
+    root.set_bounds({0, 0, 300, 200});
+    bool reject = true;
+    int actions = 0;
+    view::ScriptedUiSession session(root, model, options_for(
+        "createKnob('cutoff', 0, 0, 40, 40);"
+        "if (typeof hostState === 'function') {"
+        "  setParam('cutoff', 0.75);"
+        "  if (getRootSize().width !== 300 || getParam('cutoff') !== 0.75)"
+        "    throw Error('candidate reads differ');"
+        "  if (JSON.parse(hostState('{}')).reject) throw Error('candidate rejected');"
+        "}"));
+    std::string error;
+    CHECK(session.load(&error));
+    auto* old = session.bridge();
+    auto* old_knob = old->widget("cutoff");
+    session.attach_native_message_handler("hostState",
+        [&](std::string_view) { ++actions; return std::string("{}"); },
+        [&](std::string_view) { return std::string(reject ? "{\"reject\":true}" : "{\"reject\":false}"); });
+    CHECK(!session.reload(&error));
+    CHECK(error.find("candidate rejected") != std::string::npos);
+    CHECK(model.writes == 0 && actions == 0);
+    CHECK(approx_equal(inner.normalized(inner.resolve("cutoff")), 0.5));
+    CHECK(session.bridge() == old && old->widget("cutoff") == old_knob);
+    reject = false;
+    CHECK(session.reload(&error));
+    CHECK(model.writes == 1 && actions == 0);
+    CHECK(approx_equal(inner.normalized(inner.resolve("cutoff")), 0.75));
+    session.bridge()->load_script("hostState('{}')");
+    CHECK(actions == 1);
+    session.bridge()->load_script("setParam('cutoff', 0.25)");
+    CHECK(model.writes == 2);
+
+    // No request-name inference: even a harmless-looking envelope is denied
+    // unless the endpoint owner supplies the read-only contract.
+    session.attach_native_message_handler("hostState", [&](std::string_view) {
+        ++actions;
+        return std::string("{}");
+    });
+    old = session.bridge();
+    CHECK(!session.reload(&error));
+    CHECK(error.find("read-only validation query") != std::string::npos);
+    CHECK(model.writes == 2 && actions == 1);
+    CHECK(session.bridge() == old);
 }
 
 FRAMEWORK_TEST(a_store_session_is_unchanged) {

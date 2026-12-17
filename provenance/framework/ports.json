@@ -2029,17 +2029,14 @@
       "reason": "The Windows plug-in editor's pointer and keyboard state machine and its surface lifecycle, HWND-free so every platform runs their tests."
     },
     {
-      "framework_path": "framework/core/platform/src/main_thread_host.cpp",
+      "framework_path": "framework/core/view/src/staged_param_model.hpp",
       "change": "added",
-      "target": "pulp-platform",
+      "target": null,
       "origin": "native",
       "pulp_path": null,
       "pulp_commits": [],
       "framework_blob": null,
-      "platforms": [
-        "linux-x64"
-      ],
-      "reason": "MainThreadScope and MainThreadTimer where the main thread is a host's, ported from Pulp core/platform/src/main_thread_host.cpp at 1caff65075: scopes and timers run through the HostRunLoop an adapter registers. Native because its local wake-pipe macro is respelled VELLUM_ and two comment lines no longer name plug-in SDKs, so the framework name debt does not rise. Windows joins with its message-window fallback."
+      "reason": "Candidate-side parameter model for staged scripted UI reload: a rejected candidate never writes live parameters and an accepted one replays its writes once. Vellum wrote this; Pulp has no staged reload."
     }
   ]
 }

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <utility>
 
 namespace vellum::view {
 
@@ -239,7 +240,7 @@ void WidgetBridge::clear_realm(const DeadlineCheck& deadline_check) {
     registrations_.clear();
 }
 
-void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check) {
+void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check, bool defer_detach) {
     if (realm_retired_)
         return;
     std::vector<View*> roots_to_retire;
@@ -274,6 +275,11 @@ void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check) {
     // no recursive widget cleanup or user callback runs after this swap.
     commit_realm_retirement(retired_realm_);
 
+    if (defer_detach) {
+        reload_detach_pending_ = true;
+        return;
+    }
+
     // Ordinary reload preserves synchronous native detach notification, but
     // only after the bridge owns a stable retired vector. Deadline replacement
     // skips arbitrary hooks and defers destruction as before.
@@ -287,6 +293,16 @@ void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check) {
     // make the old graph inert before a replacement can become live.
     for (auto& child : retired_realm_.children)
         child->disconnect_frame_clock_for_realm_reset();
+}
+
+void WidgetBridge::finish_reload_retirement() noexcept {
+    if (!std::exchange(reload_detach_pending_, false)) return;
+    for (auto& child : retired_realm_.children) {
+        child->finish_realm_reset_detach();
+        child->disconnect_frame_clock_for_realm_reset();
+    }
+    try { vellum::canvas::clear_declared_font_face_weight_ranges(font_weight_scope()); }
+    catch (...) {}
 }
 
 void WidgetBridge::quarantine_realm() noexcept {

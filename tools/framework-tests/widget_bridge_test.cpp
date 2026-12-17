@@ -32,6 +32,8 @@
 #include <string>
 #include <system_error>
 #include <vector>
+#include <utility>
+#include <cmath>
 
 #ifdef _WIN32
 #include <process.h>
@@ -50,9 +52,21 @@ int current_process_id() {
 }  // namespace
 
 
-namespace {
-
 namespace view = vellum::view;
+
+struct WidgetBridgeReloadTestAccess {
+    static void seed(view::WidgetBridge& bridge, view::View& candidate) {
+        bridge.seed_reload_root(candidate, bridge.root_view().theme());
+    }
+    static void prepare(view::WidgetBridge& bridge, view::View& destination) {
+        bridge.prepare_reload_root(destination);
+    }
+    static void publish(view::WidgetBridge& bridge, view::View& destination) {
+        bridge.publish_reload_root(destination);
+    }
+};
+
+namespace {
 
 struct Harness {
     view::ScriptEngine engine;
@@ -67,6 +81,133 @@ struct Harness {
         return engine.evaluate("String(" + expression + ")").toString();
     }
 };
+
+class ThrowingAttachment final : public view::View {
+public:
+    void set_window_host(view::WindowHost*) override {
+        if (fail) throw std::runtime_error("attachment refused");
+    }
+    bool fail = true;
+};
+
+FRAMEWORK_TEST(candidate_attachment_failure_keeps_the_old_bridge_usable) {
+    Harness live;
+    live.bridge.load_script("createLabel('old', 0, 0, 100, 20); setText('old', 'before');");
+    auto* old = live.bridge.widget("old");
+    view::View candidate;
+    WidgetBridgeReloadTestAccess::seed(live.bridge, candidate);
+    view::ScriptEngine engine;
+    view::WidgetBridge bridge(engine, candidate, live.store);
+    // Insert before enabling the failure so ordinary insertion can attach.
+    auto child = std::make_unique<ThrowingAttachment>();
+    auto* throwing = child.get();
+    throwing->fail = false;
+    candidate.add_child(std::move(child));
+    throwing->fail = true;
+    bool rejected = false;
+    try { WidgetBridgeReloadTestAccess::prepare(bridge, live.root); }
+    catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
+    CHECK(live.bridge.widget("old") == old);
+    CHECK(live.root.child_at(0) == old);
+    live.bridge.load_script("setText('old', 'still usable');");
+    CHECK(dynamic_cast<view::Label*>(old)->text() == "still usable");
+    throwing->fail = false;
+}
+
+FRAMEWORK_TEST(published_named_root_keeps_frame_callbacks_and_canvas_input_routes) {
+    Harness live;
+    live.root.set_id("editor");
+    view::ScriptEngine engine;
+    std::unique_ptr<view::WidgetBridge> candidate_bridge;
+    {
+        view::View candidate;
+        WidgetBridgeReloadTestAccess::seed(live.bridge, candidate);
+        candidate_bridge = std::make_unique<view::WidgetBridge>(engine, candidate, live.store);
+        candidate_bridge->service_frame_callbacks();
+        candidate_bridge->load_script(R"JS(
+            setOpacity('editor', 0.8);
+            setAccessibilityLabel('editor', 'Reloaded editor');
+            createCanvas('target', 'editor'); setAnchor('target', 'surface');
+            createCanvas('source', 'editor');
+            if (!bindCanvasBehaviorAt('surface', 'source', 0, 'source'))
+                throw Error('relay did not bind');
+            registerPointer('editor');
+            on('editor', 'pointerdown', function() { setOpacity('editor', 0.4); });
+            requestAnimationFrame(function() { setOpacity('editor', 0.6); });
+        )JS");
+        candidate.set_focusable(true);
+        candidate_bridge->load_script("if (!setFocus('editor')) throw Error('focus refused');");
+        auto* source = candidate_bridge->widget("source");
+        CHECK(source != nullptr);
+        WidgetBridgeReloadTestAccess::prepare(*candidate_bridge, live.root);
+        live.bridge.clear_for_realm_replacement();
+        WidgetBridgeReloadTestAccess::publish(*candidate_bridge, live.root);
+    }
+    CHECK(candidate_bridge->widget("editor") == &live.root);
+    CHECK(view::focused_input_under_root(live.root) == &live.root);
+    CHECK(live.root.access_label() == "Reloaded editor");
+    candidate_bridge->service_frame_callbacks();
+    CHECK(std::abs(live.root.opacity() - 0.6f) < 1e-5f);
+    view::MouseEvent event;
+    event.phase = view::MousePhase::press;
+    event.is_down = true;
+    if (live.root.on_pointer_event) live.root.on_pointer_event(event);
+    CHECK(std::abs(live.root.opacity() - 0.4f) < 1e-5f);
+    auto* source = candidate_bridge->widget("source");
+    auto* target = candidate_bridge->widget("target");
+    int pointer = 0, move = 0, wheel = 0, click = 0, menu = 0;
+    source->on_dom_pointer_event = [&](const auto&, bool) { ++pointer; };
+    source->on_dom_pointer_move_event = [&](const auto&, bool) { ++move; };
+    source->on_dom_wheel_event = [&](const auto&, bool) { ++wheel; };
+    source->on_click = [&] { ++click; };
+    source->on_context_menu = [&](auto) { ++menu; };
+    target->on_dom_pointer_event(event, true);
+    target->on_dom_pointer_move_event(event, true);
+    target->on_dom_wheel_event(event, true);
+    target->on_click();
+    target->on_context_menu({});
+    CHECK(pointer == 1 && move == 1 && wheel == 1 && click == 1 && menu == 1);
+    candidate_bridge->clear_for_realm_replacement();
+}
+
+FRAMEWORK_TEST(reload_rejects_effectful_groups_even_when_the_script_catches_the_error) {
+    vellum::state::StateStore store;
+    view::View root;
+    view::ScriptedUiOptions options;
+    options.script_source = "if (typeof reloadState === 'function') {"
+                            "try { storageSetItem('', 'value'); } catch (e) {} }";
+    options.enable_hot_reload = false;
+    options.enable_theme_reload = false;
+    view::ScriptedUiSession session(root, store, options);
+    std::string error;
+    CHECK(session.load(&error));
+    const auto query = [](std::string_view) { return std::string("{}"); };
+    session.attach_native_message_handler("reloadState", query, query);
+    auto* old = session.bridge();
+    CHECK(!session.reload(&error));
+    CHECK(error.find("effectful capability: storage") != std::string::npos);
+    CHECK(session.bridge() == old);
+}
+
+FRAMEWORK_TEST(reload_publishes_root_disabled_state) {
+    vellum::state::StateStore store;
+    view::View root;
+    root.set_bounds({0, 0, 300, 200});
+    view::ScriptedUiOptions options;
+    options.script_source = "if (typeof reloadState === 'function') {"
+                            "reloadState('{}'); setEnabled('', 0); }";
+    options.enable_hot_reload = false;
+    options.enable_theme_reload = false;
+    view::ScriptedUiSession session(root, store, options);
+    std::string error;
+    CHECK(session.load(&error));
+    CHECK(root.enabled());
+    const auto query = [](std::string_view) { return std::string("{}"); };
+    session.attach_native_message_handler("reloadState", query, query);
+    CHECK(session.reload(&error));
+    CHECK(!root.enabled());
+}
 
 FRAMEWORK_TEST(script_creates_a_label_and_sets_its_text) {
     Harness h;
@@ -361,6 +502,59 @@ std::unique_ptr<view::ScriptInspectorPort> make_reset_test_port() {
     return std::make_unique<ResetTestPort>();
 }
 
+class ThrowingInspectorPort final : public view::ScriptInspectorPort {
+public:
+    static inline bool reject_next = false;
+    static inline view::ScriptEngine* attached = nullptr;
+    void attach(view::ScriptEngine* engine) override {
+        attached = engine;
+        if (std::exchange(reject_next, false)) throw std::runtime_error("inspector refused");
+    }
+    void detach() override { attached = nullptr; }
+    bool pump() override { return false; }
+    void set_post_evaluation_reset(std::function<std::string(EvaluationDeadline)>) override {}
+    std::string run_pending_post_evaluation_reset() override { return {}; }
+};
+
+std::unique_ptr<view::ScriptInspectorPort> make_throwing_inspector_port() {
+    return std::make_unique<ThrowingInspectorPort>();
+}
+
+FRAMEWORK_TEST(reload_restores_the_old_inspector_after_attachment_throws) {
+    struct FactoryGuard {
+        view::ScriptInspectorPortFactory previous = view::script_inspector_port_factory();
+        ~FactoryGuard() { view::set_script_inspector_port_factory(previous); }
+    } guard;
+    view::set_script_inspector_port_factory(make_throwing_inspector_port);
+    vellum::state::StateStore store;
+    store.add_parameter({.id = 3, .name = "Gain", .range = {0.0f, 1.0f, 0.5f}});
+    view::View root;
+    root.set_bounds({0, 0, 300, 200});
+    view::ScriptedUiOptions options;
+    options.script_source = "createLabel('old', 0, 0, 100, 20);"
+                            "setParam('Gain', 0.75);"
+                            "if (getParam('Gain') !== 0.75) throw Error('overlay read failed');";
+    options.enable_hot_reload = false;
+    options.enable_theme_reload = false;
+    view::ScriptedUiSession session(root, store, options);
+    std::string error;
+    CHECK(session.load(&error));
+    store.set_normalized(3, 0.25f);
+    auto* old = session.bridge();
+    auto* engine = ThrowingInspectorPort::attached;
+    auto* label = old->widget("old");
+    ThrowingInspectorPort::reject_next = true;
+    CHECK(!session.reload(&error));
+    CHECK(error.find("inspector refused") != std::string::npos);
+    CHECK(session.bridge() == old && old->widget("old") == label);
+    CHECK(ThrowingInspectorPort::attached == engine);
+    CHECK(std::abs(store.get_normalized(3) - 0.25f) < 1e-5f);
+    old->load_script("setText('old', 'usable');");
+    CHECK(dynamic_cast<view::Label*>(label)->text() == "usable");
+    CHECK(session.reload(&error));
+    CHECK(std::abs(store.get_normalized(3) - 0.75f) < 1e-5f);
+}
+
 FRAMEWORK_TEST(deadline_recovery_reuses_last_good_sealed_fonts) {
     const auto dir = fresh_temp_dir("recovery");
     std::filesystem::copy_file(VELLUM_TEST_FONT_PATH, dir / "face.ttf");
@@ -529,9 +723,8 @@ FRAMEWORK_TEST(shader_reload_storm_keeps_submitting_the_last_good_shader) {
     view::ScriptedUiSession session(root, store, options);
     std::string error;
     if (!session.load(&error)) throw std::runtime_error(error);
-    session.attach_native_message_handler("shaderHost", [](std::string_view) {
-        return std::string(R"({"ok":true})");
-    });
+    const auto shader_query = [](std::string_view) { return std::string(R"({"ok":true})"); };
+    session.attach_native_message_handler("shaderHost", shader_query, shader_query);
 
     auto check_draw = [&](const std::string& shader) {
         if (!session.bridge()) throw std::runtime_error("Reload lost the live widget bridge");
