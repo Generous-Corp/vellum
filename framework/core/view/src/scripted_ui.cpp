@@ -916,9 +916,12 @@ bool ScriptedUiSession::rebuild_from_code(
         return std::chrono::duration<double, std::milli>(b - a).count();
     };
     last_reload_metrics_ = ReloadMetrics{};   // reset; stays partial on early failure
+    std::optional<View> candidate_root;
     std::unique_ptr<ScriptEngine> next_engine;
     std::unique_ptr<WidgetBridge> next_bridge;
     bool accessibility_retired = false;
+    ViewCapture saved_focus;
+    ViewCapture saved_overlay;
     const auto republish_accessibility_after_failure = [&] {
         // Deadline recovery is fail-closed: once native nodes are retired, a
         // partially cleared or provisional realm must not become observable to
@@ -945,18 +948,24 @@ bool ScriptedUiSession::rebuild_from_code(
             // timers installed before the throw cannot remain pumpable, while
             // leaving the session retryable after the source is corrected.
             next_bridge->clear_for_realm_replacement();
+            if (candidate_root && bridge_) {
+                if (!View::focused_input_)
+                    View::focused_input_ = saved_focus.live_in(root_);
+                if (!View::active_overlay_)
+                    View::active_overlay_ = saved_overlay.live_in(root_);
+            }
             next_bridge.reset();
             next_engine.reset();
-            detach_inspector_port();
-            bridge_.reset();
-            engine_.reset();
+            if (!candidate_root || !bridge_) {
+                detach_inspector_port();
+                bridge_.reset();
+                engine_.reset();
+            }
             return;
         }
-        // The old bridge was already cleared and destroyed before this
-        // provisional bridge could be constructed. Retain the partial realm in
-        // the session so reset_after_runtime_evaluation() can quarantine it in
-        // constant work; destroying it here would leave its root-owned widgets
-        // and callbacks dangling after the deadline.
+        // Deadline recovery already retired the old bridge. Retain the partial
+        // realm so reset_after_runtime_evaluation() can quarantine it without
+        // destroying the tree past the deadline.
         detach_inspector_port();
         engine_ = std::move(next_engine);
         bridge_ = std::move(next_bridge);
@@ -982,15 +991,8 @@ bool ScriptedUiSession::rebuild_from_code(
         const auto sealed_assets = deadline ? last_good_sealed_assets_
                                             : sealed_assets_for(source_path);
         check_deadline();
-        // The probe realm exists to protect a LIVE editor: a reload evaluates
-        // the new code on a throwaway tree first so a script that throws leaves
-        // the current UI untouched. The first load has no live editor to
-        // protect, so probing there only evaluates the whole script twice —
-        // for a captured document that doubled the editor-open cost (runtime
-        // compile, import, mount and settle all ran on a tree nobody sees).
-        // A first load that fails still fails closed: the catch below clears
-        // the provisional realm out of root_, exactly as a failed reload's
-        // provisional realm is cleared.
+        // Probe reloads with writes disabled before giving the candidate real
+        // host services. First load has no live editor to protect.
         const bool needs_probe = bridge_ != nullptr || deadline.has_value();
         if (needs_probe) {
             PULP_TRACE_SCOPE_NAMED("js", "scripted_ui_probe_realm");
@@ -1038,6 +1040,7 @@ bool ScriptedUiSession::rebuild_from_code(
             probe_bridge->set_time_source(time_source_);
             probe_bridge->checking_reload_shaders_ = !deadline;
             load_script_before_deadline(*probe_bridge, *probe_engine, code, deadline);
+            // A probe can skip a binding guarded by live-only host state.
             if (!probe_bridge->shader_reload_error_.empty())
                 throw std::runtime_error(probe_bridge->shader_reload_error_);
         }
@@ -1059,9 +1062,12 @@ bool ScriptedUiSession::rebuild_from_code(
         }
 
         WidgetReloadSnapshot saved_values;
-        if (preserve_state && bridge_) {
+        if (preserve_state && bridge_)
             bridge_->snapshot_values(
                 saved_values, check_deadline, /*include_custom_state=*/!deadline);
+
+        const auto retire_live_realm = [&] {
+            if (!bridge_) return;
             // Native providers borrow Views from the current bridge. Provider
             // disconnection may be deferred while an accessibility callback is
             // active, even during an ordinary reload, so retain the detached
@@ -1092,18 +1098,33 @@ bool ScriptedUiSession::rebuild_from_code(
             auto& retired = retired_runtime_realms_.back();
             retired.engine = std::move(engine_);
             retired.bridge = std::move(bridge_);
-        }
+        };
+        if (deadline) retire_live_realm();
         check_deadline();
         const auto t_snapshot = clock::now();
 
-        root_.set_theme(theme_for_reload);
+        if (bridge_ && !deadline) {
+            // Evaluate with the real viewport and host bindings while the old
+            // tree, inspector and native providers are still available.
+            candidate_root.emplace();
+            if (auto* interaction = root_.existing_interaction()) {
+                if (View::focused_input_ == interaction->focused_input)
+                    saved_focus.set(View::focused_input_);
+                if (View::active_overlay_ == interaction->active_overlay)
+                    saved_overlay.set(View::active_overlay_);
+            }
+            bridge_->seed_reload_root(*candidate_root, theme_for_reload);
+        } else {
+            root_.set_theme(theme_for_reload);
+        }
+        auto& next_root = candidate_root ? *candidate_root : root_;
         check_deadline();
         next_engine = make_engine(js_memory_limit_bytes_, engine_log_callback());
         install_native_message_handlers(*next_engine, false);
         check_deadline();
-        next_bridge = params_ ? std::make_unique<WidgetBridge>(*next_engine, root_, *params_,
+        next_bridge = params_ ? std::make_unique<WidgetBridge>(*next_engine, next_root, *params_,
                                                                gpu_surface_, granted_capabilities_)
-                              : std::make_unique<WidgetBridge>(*next_engine, root_, store_,
+                              : std::make_unique<WidgetBridge>(*next_engine, next_root, store_,
                                                                gpu_surface_, granted_capabilities_);
         check_deadline();
         if (runtime_import_enabled_)
@@ -1118,14 +1139,25 @@ bool ScriptedUiSession::rebuild_from_code(
         next_bridge->set_anonymous_font_owner("session/" + std::to_string(identity_));
         next_bridge->set_host_kind(host_kind_);
         next_bridge->set_time_source(time_source_);
-        if (repaint_callback_) {
+        if (!candidate_root && repaint_callback_)
             next_bridge->set_repaint_callback(repaint_callback_);
-        }
+        next_bridge->checking_reload_shaders_ = !deadline;
         {
             PULP_TRACE_SCOPE_NAMED("js", "scripted_ui_live_realm");
             load_script_before_deadline(*next_bridge, *next_engine, code, deadline);
         }
+        next_bridge->checking_reload_shaders_ = false;
+        if (!deadline) {
+            if (auto shader_error = next_bridge->shader_reload_failure(); !shader_error.empty())
+                throw std::runtime_error(shader_error);
+        }
         check_deadline();
+        if (candidate_root) {
+            if (repaint_callback_)
+                next_bridge->set_repaint_callback(repaint_callback_);
+            retire_live_realm();
+            next_bridge->publish_reload_root(root_);
+        }
         if (!deadline)
             base_theme_ = root_.theme();
 
@@ -1179,6 +1211,7 @@ bool ScriptedUiSession::rebuild_from_code(
             // must not turn an otherwise committed reload into a false failure.
             try {
                 accessibility_tree_changed(root_);
+                if (candidate_root) bridge_->request_repaint();
             } catch (const std::exception& e) {
                 accessibility_retirement_pending_ = true;
                 runtime::log_warn(
