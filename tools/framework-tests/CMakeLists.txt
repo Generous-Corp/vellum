@@ -156,6 +156,12 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES file_drag_test.mm)
 endif()
+# MIDI controller decoding, learn classification and takeover: pure functions
+# over raw bytes, from the state headers the foundation unit carries.
+vellum_add_framework_test(midi-learn-decode
+    SOURCES midi_learn_decode_test.cpp
+    UNITS Vellum::MirrorFoundation)
+
 # The preset program map is pure data. Its source is mirrored only for the
 # Linux and Windows state closures, so this test compiles it directly and runs
 # on every host.
