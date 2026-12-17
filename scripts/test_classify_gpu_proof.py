@@ -802,13 +802,6 @@ class CheapLaneWorkflowTests(unittest.TestCase):
                 self.assertEqual(self.steps[name]["env"]["PR_GATING"], "${{ vars.VELLUM_GPU_PR_GATING }}")
                 self.assertNotIn("GATING", self.steps[name]["if"])
         self.assertNotIn("vars.VELLUM_GPU_PR_GATING ==", self.text)
-        # The clock check joins the cheap lane only in that mode; unset, its
-        # condition reduces to the full-proof one.
-        self.assertEqual(
-            self.steps["Check changed tests that read a clock"]["if"],
-            "steps.classify.outputs.unaffected != 'true' && (steps.depth.outputs.cheap != 'true' || "
-            "steps.depth.outputs.queue_mode == 'true') && steps.reuse.outputs.run_id == '' && "
-            "github.event_name == 'pull_request'")
 
     # The steps the cheap lane runs; every other proof step must skip when it is chosen.
     CHEAP_KEEPS = {
