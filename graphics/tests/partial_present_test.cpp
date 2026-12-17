@@ -2109,6 +2109,62 @@ void large_path() {
            describe(stats) + " " + message);
 }
 
+// Keep the endpoints fixed and repaint the overlapping highlight and shadow
+// while the spline crosses the damage tile boundary in both directions.
+void oscillating_stroke_damage() {
+    constexpr std::uint32_t width = 640;
+    constexpr std::uint32_t height = 300;
+    for (float scale : {1.0F, 2.0F}) {
+        auto full = make_surface(width, height, scale);
+        auto partial = make_surface(width, height, scale);
+        if (!full || !partial) continue;
+        Scene scene;
+        scene.width = static_cast<float>(width);
+        scene.height = static_cast<float>(height);
+        scene.scene_version = kDamageModelSceneVersion;
+        scene.background = Color::hex(0xD7B583);
+        scene.root.id = "root";
+        scene.root.kind = SceneNode::Kind::group;
+        auto string = path_node("core", {64, 96, 512, 48},
+                                Color::hex(0, 0.0F), 2.0F, Color::hex(0x675240));
+        string.effects = {{.kind = EffectKind::drop_shadow, .sigma = 1.5F,
+                           .offset_y = 1.5F, .color = Color::hex(0x382918)}};
+        scene.root.children.push_back(std::move(string));
+        scene.root.children.push_back(path_node("highlight", {64, 96, 512, 48},
+                                               Color::hex(0, 0.0F), 0.7F, Color::hex(0xFFE7B9)));
+
+        for (float deflection : {0.0F, -7.0F, 9.0F, -4.5F, 0.0F}) {
+            for (const auto* id : {"core", "highlight"}) {
+                auto& path = edit_path(scene, id);
+                path.verbs = {PathVerb::move, PathVerb::cubic};
+                path.values = {0, 31, 166, 31 + deflection, 342, 31 + deflection, 512, 31};
+            }
+            if (!render_both(*full, *partial, scene)) return;
+            const std::string label = "oscillating stroke at scale " + std::to_string(scale) +
+                                      ", deflection " + std::to_string(deflection);
+            compare(label, *full, *partial);
+            const auto paint = capture(*full);
+            if (!paint.ok) {
+                expect(false, label + " captures the stroke", paint.error);
+                return;
+            }
+            const auto mid_x = static_cast<std::size_t>(320 * scale);
+            const auto mid_y = static_cast<std::size_t>(127 * scale);
+            const auto red = paint.result.rgba[(mid_y * paint.result.pixel_width + mid_x) * 4];
+            if (deflection == 0.0F) {
+                expect(red != scene.background.red8(), label + " paints the resting string");
+            } else if (deflection == 9.0F) {
+                expect(red == scene.background.red8(), label + " leaves the resting midpoint clear");
+            }
+            if (deflection != 0.0F) {
+                const auto stats = partial->frame_stats();
+                expect(!stats.full_repaint && stats.damage_area_pixels > 0,
+                       label + " uses bounded damage", describe(stats));
+            }
+        }
+    }
+}
+
 Scene without_stroke_reach(Scene scene, const std::string& id) {
     edit_path(scene, id).stroke.width = 0.0F;
     return scene;
@@ -2527,6 +2583,7 @@ int main(int argc, char** argv) {
         path_scenes();
         whole_path_enclosure();
         stroke_outset_negative_control();
+        oscillating_stroke_damage();
         path_corner_enclosure();
         empty_path_extent();
         self_layer_enclosure();
