@@ -13,6 +13,7 @@ input must make calibration NOT CALIBRATED.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -210,16 +212,98 @@ def fixture(root: Path) -> tuple[Path, Path, dict[str, str], dict[str, str]]:
     return corpus_path, impl_path, roots, tools
 
 
+def remove_scratch(path: Path) -> None:
+    """Remove a fixture directory even when Finder writes a .DS_Store or ._* file into it
+    between rmtree listing it and removing it (OSError 66, Directory not empty).
+    Only that error is retried; the directory must be gone afterwards."""
+    for _ in range(5):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            if not path.exists():
+                return
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY:
+                raise
+    shutil.rmtree(path)  # a final attempt that raises if the directory still cannot go
+    if path.exists():
+        raise OSError(errno.ENOTEMPTY, "scratch directory still exists", str(path))
+
+
+def make_scratch(test: unittest.TestCase) -> Path:
+    """A fixture directory whose removal is registered the moment it exists."""
+    root = Path(tempfile.mkdtemp())
+    test.addCleanup(remove_scratch, root)
+    return root
+
+
+class ScratchCleanupTest(unittest.TestCase):
+    def test_cleanup_survives_finder_metadata_appearing_during_removal(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        (root / "inner").mkdir()
+        real_rmdir, planted = os.rmdir, []
+
+        def racing_rmdir(target, *args, **kwargs):
+            if Path(target) == root and not planted:
+                (root / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+                (root / "._inner").write_bytes(b"\x00\x05\x16\x07")
+                planted.append(True)
+            return real_rmdir(target, *args, **kwargs)
+
+        with unittest.mock.patch("os.rmdir", racing_rmdir):
+            remove_scratch(root)
+        self.assertTrue(planted, "the race was not exercised")
+        self.assertFalse(root.exists())
+
+    def test_cleanup_fails_when_the_directory_cannot_be_removed(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        busy = OSError(errno.ENOTEMPTY, "Directory not empty")
+        with unittest.mock.patch("shutil.rmtree", side_effect=busy):
+            with self.assertRaises(OSError):
+                remove_scratch(root)
+        other = OSError(errno.EACCES, "denied")
+        with unittest.mock.patch("shutil.rmtree", side_effect=other) as rmtree:
+            with self.assertRaises(OSError):
+                remove_scratch(root)
+        self.assertEqual(rmtree.call_count, 1, "only ENOTEMPTY is retried")
+
+    def test_a_missing_file_error_is_not_success_while_the_directory_exists(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with unittest.mock.patch("shutil.rmtree", side_effect=FileNotFoundError("inner")):
+            with self.assertRaises(OSError):
+                remove_scratch(root)
+
+    def test_plain_temporary_directory_fails_on_the_same_race(self) -> None:
+        """Negative control: the previous teardown raised OSError 66 here."""
+        tmp = tempfile.TemporaryDirectory()
+        root = Path(tmp.name)
+        real_rmdir, planted = os.rmdir, []
+
+        def racing_rmdir(target, *args, **kwargs):
+            if Path(target) == root and not planted:
+                (root / ".DS_Store").write_bytes(b"x")
+                planted.append(True)
+            return real_rmdir(target, *args, **kwargs)
+
+        try:
+            with unittest.mock.patch("os.rmdir", racing_rmdir):
+                with self.assertRaises(OSError):
+                    tmp.cleanup()
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
 @unittest.skipUnless(HAVE_TOOLCHAIN, "needs macOS with clang, otool, dyld_info and codesign")
 class HostLaneTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = make_scratch(self)
         os.environ.pop("FAKE_IGNORE", None)
 
     def tearDown(self) -> None:
         os.environ.pop("FAKE_IGNORE", None)
-        self.tmp.cleanup()
 
     def calibrate(self):
         corpus, impl, roots, _ = fixture(self.root)
@@ -268,15 +352,11 @@ class StandaloneBackingScaleTest(unittest.TestCase):
     (the display's backing scale) and nothing else."""
 
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = make_scratch(self)
         sys.path.insert(0, str(HERE.parents[1] / "cli"))
         from vellum_png import RgbaImage, encode_png
         self.image, self.encode = RgbaImage, encode_png
         self.host = ph.load_lane_module(HERE / "lanes" / "host.py")
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
 
     def frame(self, side: str, width: int, height: int) -> Path:
         # Sixteen colours, so the frame is not blank.
