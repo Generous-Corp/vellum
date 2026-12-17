@@ -17,18 +17,18 @@ void BridgeRegistrars::register_theme_api(WidgetBridge& self) {
     // Theme control
     register_bridge_function(api, "setTheme", [&self](choc::javascript::ArgumentList args) {
         auto n = args.get<std::string>(0, "dark");
-        self.root_.set_theme(n=="light" ? Theme::light() : n=="pro_audio" ? Theme::pro_audio() : Theme::dark());
+        self.root_view().set_theme(n=="light" ? Theme::light() : n=="pro_audio" ? Theme::pro_audio() : Theme::dark());
         return choc::value::Value();
     });
 
     register_bridge_function(api, "applyTokenDiff", [&self](choc::javascript::ArgumentList args) {
         auto json = args.get<std::string>(0, "");
-        if (!json.empty()) { auto d = Theme::from_json(json); auto c = self.root_.theme(); c.apply_overrides(d); self.root_.set_theme(c); }
+        if (!json.empty()) { auto d = Theme::from_json(json); auto c = self.root_view().theme(); c.apply_overrides(d); self.root_view().set_theme(c); }
         return choc::value::Value();
     });
 
     register_bridge_function(api, "getThemeJson", [&self](choc::javascript::ArgumentList) {
-        return choc::value::createString(self.root_.theme().to_json());
+        return choc::value::createString(self.root_view().theme().to_json());
     });
 
     // importDesignTokens(w3cJson) - parse W3C Design Tokens JSON and apply to theme
@@ -36,16 +36,16 @@ void BridgeRegistrars::register_theme_api(WidgetBridge& self) {
         auto json = args.get<std::string>(0, "");
         if (!json.empty()) {
             auto imported = parse_w3c_tokens(json);
-            auto current = self.root_.theme();
+            auto current = self.root_view().theme();
             current.apply_overrides(imported);
-            self.root_.set_theme(current);
+            self.root_view().set_theme(current);
         }
         return choc::value::Value();
     });
 
     // exportDesignTokens() - export current theme as W3C Design Tokens JSON
     register_bridge_function(api, "exportDesignTokens", [&self](choc::javascript::ArgumentList) {
-        return choc::value::createString(export_w3c_tokens(self.root_.theme()));
+        return choc::value::createString(export_w3c_tokens(self.root_view().theme()));
     });
 }
 

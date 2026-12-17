@@ -1901,6 +1901,30 @@
       "reason": "Header the Linux and Windows state-core closures list."
     },
     {
+      "framework_path": "framework/core/events/platform/win/bonjour_backend.cpp",
+      "change": "added",
+      "target": "pulp-events",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "platforms": [
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "Bonjour SDK backend for network service discovery on Windows, which the events unit compiles there, with its local calling-convention macro respelled from PULP_DNSSD_API to VELLUM_DNSSD_API. Its DNS-SD calls go through the bonjour_dnssd.hpp seam so a fake can drive it in tests; each worker thread co-owns the backend state, so a callback may stop, restart or destroy the backend; each browse has its own session, so a replaced browse delivers nothing more; and dnssd.dll is loaded only from the system directory by absolute path, never by a search by name."
+    },
+    {
+      "framework_path": "framework/core/events/platform/win/bonjour_dnssd.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "The DNS-SD calls behind the Windows Bonjour backend as a seam, dnssd.dll in production and a fake in its test, with the TXT record limit and the backend factory the test drives."
+    },
+    {
       "framework_path": "framework/core/view/include/vellum/view/platform/win_plugin_input_router.hpp",
       "change": "added",
       "target": null,

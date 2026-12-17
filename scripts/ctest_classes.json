@@ -149,6 +149,8 @@
       "vellum.framework.win-plugin-input-router",
       "vellum.framework.win-pointer-input",
       "vellum.framework.windows-accessibility",
+      "vellum.framework.windows-bonjour-backend",
+      "vellum.framework.windows-bonjour-dnssd",
       "vellum.framework.x11-resize-echo",
       "vellum.framework.xml-properties-file-backup",
       "vellum.gpu-runtime-artifact-unit",

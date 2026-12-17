@@ -15,6 +15,7 @@
         "pointerUp",
         "touch",
         "keyDown",
+        "keyUp",
         "focus",
         "blur",
         "change",
