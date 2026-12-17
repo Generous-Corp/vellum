@@ -1,0 +1,13 @@
+{
+  "change": "added",
+  "framework_blob": "a7f7da2fa22b5be5d3cc39acd83f48de15cd69e7",
+  "framework_path": "framework/core/platform/include/vellum/platform/file_drag.hpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "d565c09e0444b9c97398792ce0e16ad8420c8834",
+    "eb276d2cec16c7ada524c0826e233db4a35bf7a5"
+  ],
+  "pulp_path": "core/platform/include/pulp/platform/file_drag.hpp",
+  "reason": "Declares the outgoing file drag the platform unit's file_drag sources define.",
+  "target": null
+}

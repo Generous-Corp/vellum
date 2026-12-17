@@ -165,8 +165,9 @@ def has_complete_plugin_view_host_exports(symbols: list[str]) -> bool:
 
 # Headers of Pulp's view-audio target and its Pulp-kept siblings: the
 # audio/ subtree, the meter/waveform/spectrum family and the named widgets.
+# The recorded Linux and Windows view-core closures include view/midi_learn_menu.hpp.
 AUDIO_HEADER = re.compile(
-    rf"(?:^|/){_INC}/view/(?:audio/|(?:widgets/)?(?:"
+    rf"(?:^|/){_INC}/view/(?!midi_learn_menu\.hpp\Z)(?:audio/|(?:widgets/)?(?:"
     r"audio\w*|meter\w*|level_display\w*|spectrum\w*|visuali[sz]\w*|waveform\w*"
     r"|eq_curve_view|midi_\w+|musical_typing_keyboard\w*|plugin_manager_panel"
     r"|sample_asset_drop_target|step_grid_view|graph_editor_view"

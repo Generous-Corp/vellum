@@ -1013,6 +1013,10 @@ if(TARGET vellum-authoring)
     list(APPEND _vellum_install_targets vellum-authoring)
 endif()
 
+if(TARGET vellum-application-host)
+    list(APPEND _vellum_install_targets vellum-application-host)
+endif()
+
 install(TARGETS ${_vellum_install_targets}
     EXPORT VellumTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
@@ -1097,7 +1101,8 @@ endif()
 configure_package_config_file(
     cmake/VellumConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfig.cmake"
-    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum")
+    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum"
+    PATH_VARS CMAKE_INSTALL_DATADIR)
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfigVersion.cmake"
     VERSION "${PROJECT_VERSION}"

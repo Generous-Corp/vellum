@@ -1,0 +1,18 @@
+{
+  "change": "added",
+  "framework_blob": "df3e144d09cd8e2884f0f328864e3376cfde1f6a",
+  "framework_path": "framework/core/events/src/message_loop_pump_stub.cpp",
+  "origin": "pulp",
+  "platforms": [
+    "linux-x64",
+    "linux-arm64",
+    "windows-x64",
+    "windows-arm64"
+  ],
+  "pulp_commits": [
+    "a4c1b536a31ea1eae11c10ba1865fb977c4c71de"
+  ],
+  "pulp_path": "core/events/src/message_loop_pump_stub.cpp",
+  "reason": "Message-loop pump stub the events unit compiles on Linux and Windows.",
+  "target": "pulp-events"
+}

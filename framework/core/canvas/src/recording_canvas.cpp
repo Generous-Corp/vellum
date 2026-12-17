@@ -1054,6 +1054,20 @@ std::string Canvas::compile_sdf_chart_sksl(SDFShape shape, const std::string& sk
     return "Skia not available: SDF chart shaders require Skia";
 }
 
+std::string Canvas::validate_sksl_body(const std::string& sksl, const ShaderDrawOptions&) {
+    return compile_sksl(sksl);
+}
+
+std::string Canvas::validate_sksl_chart(SDFShape shape, const std::string& sksl,
+                                        const SDFStyle&, const ShaderDrawOptions&) {
+    return compile_sdf_chart_sksl(shape, sksl);
+}
+
+std::string Canvas::validate_sksl_post_effect(const std::string& sksl, float,
+                                              const std::vector<NamedUniform>&) {
+    return compile_sksl(sksl);
+}
+
 // Without Skia there is no compiler to ask, so scan the declarations directly.
 // This answers the same question the Skia path answers via findUniform() — does
 // the source declare a uniform of this name — so the two backends agree.

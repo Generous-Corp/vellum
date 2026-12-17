@@ -285,10 +285,13 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         # The Vellum SDK's own build never turns on what the RmlUi SDK
         # carries, and its leak check still names RmlUi's files.
         import build_sdk_artifact as main_sdk
-        options = main_sdk.native_configure_options(Path("/skia.tar.gz"))
-        for option in ("VELLUM_RMLUI_NATIVE", "VELLUM_RMLUI_METAL", "VELLUM_RMLUI_FONTS",
-                       "VELLUM_RMLUI_NATIVE_PACKAGE", "VELLUM_RMLUI_CPU"):
-            self.assertFalse(any(item.startswith(f"-D{option}=") for item in options), option)
+        from sdk_target_profile import PROFILES
+        for target, profile in PROFILES.items():
+            options = profile.configure_options(Path("/skia.tar.gz"))
+            for option in ("VELLUM_RMLUI_NATIVE", "VELLUM_RMLUI_METAL", "VELLUM_RMLUI_FONTS",
+                           "VELLUM_RMLUI_NATIVE_PACKAGE", "VELLUM_RMLUI_CPU"):
+                self.assertFalse(any(item.startswith(f"-D{option}=") for item in options),
+                                 f"{target}: {option}")
         for relative in ("include/RmlUi/Core.h", "lib/librmlui.a", "lib/librmlui_debugger.a",
                          "lib/libfreetype.a"):
             self.assertTrue(main_sdk.is_upstream_rmlui_path(relative), relative)

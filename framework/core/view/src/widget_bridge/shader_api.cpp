@@ -28,6 +28,41 @@ choc::value::Value shader_result(bool success, const std::string& error) {
     return result;
 }
 
+using ShaderCanvas = canvas::Canvas;
+
+ShaderCanvas::ShaderDrawOptions shader_options(const CustomShaderHost& host) {
+    ShaderCanvas::ShaderDrawOptions options;
+    options.geometry = host.shader_geometry();
+    options.reach = host.shader_reach();
+    options.named_uniforms = host.shader_uniforms();
+    for (const auto& binding : host.shader_value_bindings())
+        options.named_uniforms.push_back({binding.uniform_name});
+    if (host.shader_scope_binding())
+        options.data_texture = host.shader_scope_binding()->data;
+    return options;
+}
+
+std::string validate_chart(const View& view, const std::string& sksl, float chart_reach,
+                           ShaderCanvas::ShaderDrawOptions options) {
+    const auto shape = widget_chart_shape(view);
+    if (!shape) return "Only knobs and faders draw chart shaders";
+    options.reach = std::max(options.reach, chart_reach);
+    const ShaderCanvas::SDFStyle style = options.geometry ? options.geometry->style
+                                                          : ShaderCanvas::SDFStyle{};
+    return ShaderCanvas::validate_sksl_chart(*shape, sksl, style, options);
+}
+
+std::string validate_installed_shaders(const View& view, const CustomShaderHost& host,
+                                       const ShaderCanvas::ShaderDrawOptions& options) {
+    if (host.has_custom_shader()) {
+        auto error = ShaderCanvas::validate_sksl_body(host.custom_shader(), options);
+        if (!error.empty()) return error;
+    }
+    if (!host.chart_shader().empty())
+        return validate_chart(view, host.chart_shader(), host.chart_reach(), options);
+    return {};
+}
+
 std::optional<int> declared_uniform_arity(const std::string& sksl,
                                           const std::string& name) {
     static const std::regex declaration(
@@ -347,45 +382,45 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         return shader_result(error.empty(), error);
     });
 
+    const auto reject = [&self](const std::string& error) {
+        self.record_shader_reload_error(error);
+        return shader_result(false, error);
+    };
+
     // setWidgetShader(id, skslCode) -> {success: bool, error: string}
     //
-    // Installs an SkSL body shader on a shader-capable widget (any
-    // CustomShaderHost). The shader is compiled first and is NOT installed if
-    // it fails: a widget holding un-compilable SkSL paints the CPU fallback
-    // rect forever, which looks like a rendering bug rather than a shader
-    // error. Every rejection path reports why — silently doing nothing was
-    // the old behavior and it stranded callers.
-    register_bridge_function(api, "setWidgetShader", [&self](choc::javascript::ArgumentList args) {
+    // Compile and construct the candidate before changing the live widget.
+    register_bridge_function(api, "setWidgetShader", [&self, reject](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto sksl = args.get<std::string>(1, "");
         const bool has_options = args.numArgs >= 3 && args[2] != nullptr;
 
         auto* v = self.widget(id);
-        if (!v) return shader_result(false, "No widget with id '" + id + "'");
+        if (!v) return reject("No widget with id '" + id + "'");
 
         auto* host = dynamic_cast<CustomShaderHost*>(v);
         if (!host)
-            return shader_result(
-                false, "Widget '" + id + "' does not support custom shaders");
+            return reject(
+                "Widget '" + id + "' does not support custom shaders");
 
         if (sksl.empty())
-            return shader_result(
-                false, "Empty shader code — use clearWidgetShader() to remove a shader");
+            return reject(
+                "Empty shader code. Use clearWidgetShader() to remove a shader");
 
         std::optional<canvas::Canvas::ShaderGeometry> geometry;
         float reach = 0.0f;
         if (has_options) {
             const auto& options = *args[2];
-            if (!options.isObject()) return shader_result(false, "Shader options must be an object");
+            if (!options.isObject()) return reject("Shader options must be an object");
             if (options.hasObjectMember("reach")) {
                 reach = static_cast<float>(options["reach"].getWithDefault<double>(0.0));
                 if (!std::isfinite(reach) || reach < 0.0f)
-                    return shader_result(false, "Shader reach must be finite and non-negative");
+                    return reject("Shader reach must be finite and non-negative");
             }
             if (options.hasObjectMember("geometry")) {
                 geometry = parse_shader_geometry(options);
                 if (!geometry)
-                    return shader_result(false, "Invalid shader geometry; expected auto or a supported shape object");
+                    return reject("Invalid shader geometry; expected auto or a supported shape object");
             }
             if (options.hasObjectMember("feather") && options["feather"].isObject() &&
                 options["feather"].hasObjectMember("sigma")) {
@@ -393,7 +428,7 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
                 const float sigma = static_cast<float>(
                     feather["sigma"].getWithDefault<double>(0.0));
                 if (!std::isfinite(sigma) || sigma < 0.0f)
-                    return shader_result(false, "Feather sigma must be finite and non-negative");
+                    return reject("Feather sigma must be finite and non-negative");
                 reach = std::max(reach, std::ceil(3.0f * sigma));
                 if (geometry) {
                     geometry->style.feather_sigma = sigma;
@@ -412,12 +447,17 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
                 }
             }
         }
-        const bool structured = sksl.find("PulpFragment shade") != std::string::npos;
-        auto error = structured
-                         ? canvas::Canvas::compile_sdf_chart_sksl(
-                               geometry ? geometry->shape : canvas::Canvas::SDFShape::flat_arc, sksl)
-                         : canvas::Canvas::compile_sksl(sksl);
-        if (!error.empty()) return shader_result(false, error);
+        if (!geometry && sksl.find("PulpFragment shade") != std::string::npos) {
+            geometry.emplace();
+            geometry->shape = ShaderCanvas::SDFShape::flat_arc;
+        }
+        auto options = shader_options(*host);
+        options.geometry = geometry;
+        options.reach = reach;
+        auto error = ShaderCanvas::validate_sksl_body(sksl, options);
+        if (error.empty() && !host->chart_shader().empty())
+            error = validate_chart(*v, host->chart_shader(), host->chart_reach(), options);
+        if (!error.empty()) return reject(error);
 
         host->set_custom_shader(std::move(sksl));
         host->set_shader_geometry(std::move(geometry));
@@ -426,25 +466,29 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         return shader_result(true, "");
     });
 
-    register_bridge_function(api, "setWidgetShaderGeometry", [&self](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "setWidgetShaderGeometry", [&self, reject](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         if (args.numArgs < 2 || args[1] == nullptr)
-            return shader_result(false, "Shader geometry must be an object");
+            return reject("Shader geometry must be an object");
         auto* v = self.widget(id);
         auto* host = v ? dynamic_cast<CustomShaderHost*>(v) : nullptr;
         if (!host)
-            return shader_result(false, v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
+            return reject(v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
         const auto validation = validate_geometry_tree(*args[1]);
-        if (!validation.error.empty()) return shader_result(false, validation.error);
+        if (!validation.error.empty()) return reject(validation.error);
         std::string expression_error;
         canvas::Canvas::ShaderGeometry geometry;
         std::uint32_t leaf_index = 0;
         geometry.sdf_expression = emit_geometry_expression(*args[1], expression_error,
                                                             &geometry.leaf_uniforms,
                                                             &leaf_index);
-        if (!expression_error.empty()) return shader_result(false, expression_error);
+        if (!expression_error.empty()) return reject(expression_error);
         geometry.leaf_count = leaf_index;
         geometry.topology_hash = validation.topology_hash;
+        auto options = shader_options(*host);
+        options.geometry = geometry;
+        if (auto error = validate_installed_shaders(*v, *host, options); !error.empty())
+            return reject(error);
         host->set_shader_geometry_spec(choc::json::toString(*args[1], false),
                                        validation.topology_hash);
         host->set_shader_geometry(std::move(geometry));
@@ -452,31 +496,27 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         return shader_result(true, "");
     });
 
-    register_bridge_function(api, "setWidgetShaderChart", [&self](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "setWidgetShaderChart", [&self, reject](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto sksl = args.get<std::string>(1, "");
         auto* v = self.widget(id);
         auto* host = v ? dynamic_cast<CustomShaderHost*>(v) : nullptr;
-        if (!host) return shader_result(false, v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
-        const auto shape = widget_chart_shape(*v);
-        if (!shape)
-            return shader_result(
-                false, "Widget '" + id + "' draws no chart; charts are drawn on knobs and faders");
-        auto error = canvas::Canvas::compile_sdf_chart_sksl(*shape, sksl);
-        if (!error.empty()) return shader_result(false, error);
+        if (!host) return reject(v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
+        auto error = validate_chart(*v, sksl, 0.0f, shader_options(*host));
+        if (!error.empty()) return reject(error);
         host->set_chart_shader(std::move(sksl));
         self.request_repaint();
         return shader_result(true, "");
     });
 
-    register_bridge_function(api, "setWidgetShaderUniforms", [&self](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "setWidgetShaderUniforms", [&self, reject](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
-        if (args.numArgs < 2 || args[1] == nullptr) return shader_result(false, "Uniforms must be an object");
+        if (args.numArgs < 2 || args[1] == nullptr) return reject("Uniforms must be an object");
         const auto& spec = *args[1];
         auto* v = self.widget(id);
         auto* host = v ? dynamic_cast<CustomShaderHost*>(v) : nullptr;
-        if (!host) return shader_result(false, v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
-        if (!spec.isObject()) return shader_result(false, "Uniforms must be an object");
+        if (!host) return reject(v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
+        if (!spec.isObject()) return reject("Uniforms must be an object");
         std::vector<canvas::Canvas::NamedUniform> uniforms;
         bool valid = true;
         std::string failure;
@@ -490,8 +530,8 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
             canvas::Canvas::NamedUniform u;
             u.name = std::string(name);
             if (value.isArray()) {
+                if (value.size() < 1 || value.size() > 4) { valid = false; failure = "Uniform '" + u.name + "' must have 1 to 4 components"; return; }
                 u.count = static_cast<int>(value.size());
-                if (u.count < 1 || u.count > 4) { valid = false; failure = "Uniform '" + u.name + "' must have 1 to 4 components"; return; }
                 for (int i = 0; i < u.count; ++i) u.v[i] = static_cast<float>(value[i].getWithDefault<double>(0.0));
             } else {
                 u.count = 1;
@@ -499,7 +539,7 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
             }
             uniforms.push_back(std::move(u));
         });
-        if (!valid) return shader_result(false, failure);
+        if (!valid) return reject(failure);
         // Once a shader is installed, validate the complete batch against
         // its declarations before replacing any previously bound values.
         // Uniform writes made before installation remain deferred and are
@@ -507,18 +547,24 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         if (!host->custom_shader().empty()) {
             for (const auto& uniform : uniforms) {
                 if (reserved_shader_uniform(uniform.name))
-                    return shader_result(false, "Uniform '" + uniform.name + "' is reserved");
+                    return reject("Uniform '" + uniform.name + "' is reserved");
                 const auto arity = declared_uniform_arity(host->custom_shader(), uniform.name);
                 if (!arity)
-                    return shader_result(false, "Shader does not declare uniform '" + uniform.name + "'");
+                    return reject("Shader does not declare uniform '" + uniform.name + "'");
                 if (*arity != uniform.count)
-                    return shader_result(false, "Uniform '" + uniform.name + "' expects " +
+                    return reject("Uniform '" + uniform.name + "' expects " +
                                          std::to_string(*arity) + " component(s)");
                 for (int i = 0; i < uniform.count; ++i)
                     if (!std::isfinite(uniform.v[i]))
-                        return shader_result(false, "Uniform '" + uniform.name + "' contains a non-finite value");
+                        return reject("Uniform '" + uniform.name + "' contains a non-finite value");
             }
         }
+        auto options = shader_options(*host);
+        options.named_uniforms = uniforms;
+        for (const auto& binding : host->shader_value_bindings())
+            options.named_uniforms.push_back({binding.uniform_name});
+        if (auto error = validate_installed_shaders(*v, *host, options); !error.empty())
+            return reject(error);
         host->set_shader_uniforms(std::move(uniforms));
         self.request_repaint();
         return shader_result(true, "");
@@ -529,7 +575,7 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
     // The frame service owns the source lease and applies the existing
     // publish-sequence/staleness rules; this registration only records the
     // declarative edge.
-    register_bridge_function(api, "bindWidgetShaderUniform", [&self](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "bindWidgetShaderUniform", [&self, reject](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto uniform_name = args.get<std::string>(1, "");
         auto source = args.get<std::string>(2, "");
@@ -575,13 +621,17 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         }
         const choc::value::Value* transform =
             args.numArgs >= 4 && args[3] != nullptr ? args[3] : nullptr;
+        auto options = shader_options(*host);
+        options.named_uniforms.push_back({uniform_name});
+        if (auto error = validate_installed_shaders(*v, *host, options); !error.empty())
+            return reject(error);
         if (!self.add_shader_uniform_binding(id, uniform_name, source, transform))
             return shader_result(false, "Shader uniform binding was rejected");
         self.request_repaint();
         return shader_result(true, "");
     });
 
-    register_bridge_function(api, "bindShaderUniform", [&self](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "bindShaderUniform", [&self, reject](choc::javascript::ArgumentList args) {
         const auto id = args.get<std::string>(0, "");
         const auto uniform_name = args.get<std::string>(1, "");
         const auto source = args.get<std::string>(2, "");
@@ -597,6 +647,10 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         }
         const choc::value::Value* transform =
             args.numArgs >= 4 && args[3] != nullptr ? args[3] : nullptr;
+        auto options = shader_options(*host);
+        options.named_uniforms.push_back({uniform_name});
+        if (auto error = validate_installed_shaders(*view, *host, options); !error.empty())
+            return reject(error);
         if (!self.add_shader_uniform_binding(id, uniform_name, source, transform))
             return shader_result(false, "Shader uniform binding was rejected");
         self.request_repaint();
@@ -614,16 +668,16 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         return shader_result(true, "");
     });
 
-    register_bridge_function(api, "bindWidgetShaderScope", [&self](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "bindWidgetShaderScope", [&self, reject](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto source = args.get<std::string>(1, "");
         auto* v = self.widget(id);
         auto* host = v ? dynamic_cast<CustomShaderHost*>(v) : nullptr;
         if (!host)
-            return shader_result(false, v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
+            return reject(v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
         constexpr std::string_view prefix = "value:";
         if (source.size() <= prefix.size() || source.compare(0, prefix.size(), prefix) != 0)
-            return shader_result(false, "Shader scope source must be value:<vector-channel>");
+            return reject("Shader scope source must be value:<vector-channel>");
         const auto channel_name = source.substr(prefix.size());
         bool found = false;
         float neutral = 0.0f;
@@ -637,20 +691,34 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
                 return;
             }
         });
-        if (!found) return shader_result(false, "No vector value channel named '" + std::string(channel_name) + "'");
+        if (!found) return reject("No vector value channel named '" + std::string(channel_name) + "'");
         CustomShaderHost::ShaderScopeBinding binding;
         binding.channel_name = std::string(channel_name);
         binding.neutral = neutral;
+        auto data = std::make_shared<ShaderCanvas::ShaderDataTexture>();
+        data->name = binding.channel_name;
+        data->neutral = neutral;
+        data->samples.push_back(neutral);
+        data->count = 1;
+        binding.data = std::move(data);
+        auto options = shader_options(*host);
+        options.data_texture = binding.data;
+        if (auto error = validate_installed_shaders(*v, *host, options); !error.empty())
+            return reject(error);
         host->set_shader_scope_binding(std::move(binding));
         self.request_repaint();
         return shader_result(true, "");
     });
 
-    register_bridge_function(api, "clearWidgetShaderScope", [&self](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "clearWidgetShaderScope", [&self, reject](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto* v = self.widget(id);
         auto* host = v ? dynamic_cast<CustomShaderHost*>(v) : nullptr;
-        if (!host) return shader_result(false, v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
+        if (!host) return reject(v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
+        auto options = shader_options(*host);
+        options.data_texture.reset();
+        if (auto error = validate_installed_shaders(*v, *host, options); !error.empty())
+            return reject(error);
         host->set_shader_scope_binding(std::nullopt);
         self.request_repaint();
         return shader_result(true, "");
@@ -700,14 +768,18 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
         return result;
     });
 
-    register_bridge_function(api, "setWidgetShaderReach", [&self](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "setWidgetShaderReach", [&self, reject](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto reach = static_cast<float>(args.get<double>(1, 0.0));
         auto* v = self.widget(id);
         auto* host = v ? dynamic_cast<CustomShaderHost*>(v) : nullptr;
-        if (!host) return shader_result(false, v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
+        if (!host) return reject(v ? "Widget does not support custom shaders" : "No widget with id '" + id + "'");
         if (!std::isfinite(reach) || reach < 0.0f)
-            return shader_result(false, "Shader reach must be finite and non-negative");
+            return reject("Shader reach must be finite and non-negative");
+        auto options = shader_options(*host);
+        options.reach = reach;
+        if (auto error = validate_installed_shaders(*v, *host, options); !error.empty())
+            return reject(error);
         host->set_shader_reach(reach);
         self.request_repaint();
         return shader_result(true, "");
@@ -737,29 +809,29 @@ void BridgeRegistrars::register_shader_widget_api(WidgetBridge& self) {
     // setWidgetShaderChart would install its source, together with the reach
     // the preset needs (a glow's halo), which pads only the chart draw.
     register_bridge_function(
-        api, "setWidgetShaderChartPreset", [&self](choc::javascript::ArgumentList args) {
+        api, "setWidgetShaderChartPreset", [&self, reject](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto* v = self.widget(id);
             auto* host = v ? dynamic_cast<CustomShaderHost*>(v) : nullptr;
             if (!host)
-                return shader_result(false, v ? "Widget does not support custom shaders"
+                return reject(v ? "Widget does not support custom shaders"
                                               : "No widget with id '" + id + "'");
             ChartShaderPresetOptions options;
             if (args.numArgs > 2 && args[2] != nullptr) {
                 if (auto error = parse_chart_preset_options(*args[2], options); !error.empty())
-                    return shader_result(false, error);
+                    return reject(error);
             }
             auto preset = make_chart_shader_preset(args.get<std::string>(1, ""), options);
             if (!preset.error.empty())
-                return shader_result(false, preset.error);
+                return reject(preset.error);
             const auto shape = widget_chart_shape(*v);
             if (!shape)
-                return shader_result(false, "Widget '" + id +
+                return reject("Widget '" + id +
                                                 "' draws no chart; charts are drawn on knobs and "
                                                 "faders");
-            auto error = canvas::Canvas::compile_sdf_chart_sksl(*shape, preset.sksl);
+            auto error = validate_chart(*v, preset.sksl, preset.reach, shader_options(*host));
             if (!error.empty())
-                return shader_result(false, error);
+                return reject(error);
             host->set_chart_shader(std::move(preset.sksl), preset.reach);
             self.request_repaint();
             return shader_result(true, "");
