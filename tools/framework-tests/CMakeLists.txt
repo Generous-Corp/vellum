@@ -195,6 +195,13 @@ set_tests_properties(vellum.framework.test-visibility PROPERTIES
     LABELS framework SKIP_RETURN_CODE 77)
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES test_visibility_test.cpp)
 
+
+# The interaction tracker and router, over the runtime headers the foundation
+# unit carries.
+vellum_add_framework_test(interaction-router
+    SOURCES interaction_router_test.cpp
+    UNITS Vellum::MirrorFoundation)
+
 # Exercise the non-macOS stub on every test host without linking the native
 # view library, whose detector would otherwise mask a missing stub symbol.
 add_executable(vellum-framework-web-view-backend-stub-test
@@ -215,6 +222,51 @@ add_test(NAME vellum.framework.web-view-backend-stub
 set_tests_properties(vellum.framework.web-view-backend-stub PROPERTIES LABELS framework)
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     web_view_backend_stub_test.cpp)
+
+# MIDI-learn persistence is pure data. Its source ships in the Linux and Windows
+# state-core library, so there the test links the library and holds no copy of
+# the source: it fails to link if the library drops the codec. macOS mirrors no
+# such source, so the test compiles the codec directly and runs on every host.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    add_executable(vellum-framework-midi-learn-persistence-test
+        midi_learn_persistence_test.cpp
+        "${PROJECT_SOURCE_DIR}/framework/core/state/src/midi_learn_persistence.cpp")
+    target_include_directories(vellum-framework-midi-learn-persistence-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${PROJECT_SOURCE_DIR}/framework/core/state/include"
+        "${VELLUM_MIRROR_CHOC_ROOT}")
+    # It compiles a framework source, so a tracing build compiles it with the trace
+    # switch like every other framework object.
+    if(TARGET vellum-tracing)
+        target_link_libraries(vellum-framework-midi-learn-persistence-test PRIVATE vellum-tracing)
+    endif()
+    set_target_properties(vellum-framework-midi-learn-persistence-test PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON)
+    add_test(NAME vellum.framework.midi-learn-persistence
+        COMMAND vellum-framework-midi-learn-persistence-test)
+    set_tests_properties(vellum.framework.midi-learn-persistence PROPERTIES LABELS framework)
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        midi_learn_persistence_test.cpp)
+else()
+    vellum_add_framework_test(midi-learn-persistence
+        SOURCES midi_learn_persistence_test.cpp
+        UNITS Vellum::MirrorState_core)
+    # The library must define the codec and the test must leave it undefined, so
+    # the link above is what supplies it. Without nm (an MSVC toolchain) the link
+    # itself is the check.
+    if(CMAKE_NM)
+        add_test(NAME vellum.framework.midi-learn-persistence-linkage
+            COMMAND "${CMAKE_COMMAND}"
+                "-DNM=${CMAKE_NM}"
+                "-DLIBRARY=$<TARGET_FILE:Vellum::MirrorState_core>"
+                "-DCONSUMER=$<TARGET_FILE:vellum-framework-midi-learn-persistence-test>"
+                "-DSYMBOL=parse_midi_mappings"
+                -P "${PROJECT_SOURCE_DIR}/cmake/CheckLibraryCarriesSymbol.cmake")
+        set_tests_properties(vellum.framework.midi-learn-persistence-linkage
+            PROPERTIES LABELS framework)
+    endif()
+endif()
 
 # The routing policy test supplies parser operations without linking a canvas library.
 add_executable(vellum-framework-font-container-route-test font_container_route_test.cpp)
