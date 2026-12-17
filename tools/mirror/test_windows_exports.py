@@ -68,11 +68,24 @@ class WindowsExportsTest(unittest.TestCase):
         names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_LIMIT)}
         we.render_def("dup", names, set(list(names)[:5]))
 
+    def test_a_c_api_archive_keeps_only_its_public_prefix(self) -> None:
+        dump = (
+            "007 00000000 SECT3  notype ()    External     | wgpuCreateInstance\n"
+            "008 00000010 SECT3  notype ()    External     | ?internal@dawn@@YAXXZ\n"
+            "009 00000020 SECT4  notype       External     | wgpuTable\n")
+        self.assertEqual(we.parse_symbols(dump, "wgpu"), ({"wgpuCreateInstance"}, {"wgpuTable"}))
+        # Control: without the prefix the internal C++ symbol is exported too.
+        self.assertIn("?internal@dawn@@YAXXZ", we.parse_symbols(dump)[0])
+
+    def test_a_c_api_archive_without_a_prefix_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            we.main(["--dumpbin", "x", "--library", "l", "--output", "/dev/null", "--c-api-archive", "a.lib"])
+
     def test_an_empty_listing_exports_nothing(self) -> None:
         # Control: this is what WINDOWS_EXPORT_ALL_SYMBOLS gave an image with no objects of its own.
         self.assertEqual(we.parse_symbols("COFF SYMBOL TABLE\n"), (set(), set()))
 
-    def _run_generator(self, dumpbin_output: str) -> tuple[subprocess.CompletedProcess, Path]:
+    def _run_generator(self, dumpbin_output: str, c_api: bool = False) -> tuple[subprocess.CompletedProcess, Path]:
         """Runs the generator against a fake dumpbin that exits 0 printing `dumpbin_output`."""
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
@@ -84,7 +97,9 @@ class WindowsExportsTest(unittest.TestCase):
         output = tmp / "image.def"
         result = subprocess.run(
             [sys.executable, "-I", str(HERE / "windows_exports.py"), "--dumpbin", str(wrapper),
-             "--library", "unit-image", "--output", str(output), "--reserve", "1", str(tmp / "a.lib")],
+             "--library", "unit-image", "--output", str(output), "--reserve", "1",
+             *(["--c-api-prefix", "wgpu", "--c-api-archive", str(tmp / "dawn.lib")] if c_api else []),
+             str(tmp / "a.lib")],
             capture_output=True, text=True, check=False)
         return result, output
 
@@ -98,6 +113,14 @@ class WindowsExportsTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("no exportable symbols", result.stderr)
                 self.assertFalse(output.exists(), "no .def may be written")
+
+    @unittest.skipIf(os.name == "nt", "the fake dumpbin is a shell wrapper")
+    def test_provider_path_with_a_c_api_archive_still_refuses_an_empty_export_set(self) -> None:
+        # Symbols exist but none carries the wgpu prefix and the main archive lists none.
+        result, output = self._run_generator("some other tool output\n", c_api=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("no exportable symbols", result.stderr)
+        self.assertFalse(output.exists(), "no .def may be written")
 
     @unittest.skipIf(os.name == "nt", "the fake dumpbin is a shell wrapper")
     def test_dumpbin_success_with_exports_writes_the_def(self) -> None:
