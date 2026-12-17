@@ -21,7 +21,7 @@ void BridgeRegistrars::register_widget_style_background_color_api(WidgetBridge& 
     register_bridge_function(api, "setBackground", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto hex = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (!v) return choc::value::Value();
         if (hex.empty()) v->clear_background_color();
         else v->set_background_color(parse_bridge_css_color(hex));
@@ -37,7 +37,7 @@ void BridgeRegistrars::register_widget_style_background_color_api(WidgetBridge& 
     // unset state as the empty string, so the restore can be exact.
     register_bridge_function(api, "getBackground", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (!v || !v->has_background_color())
             return choc::value::createString("");
         const auto c = v->background_color();
@@ -57,7 +57,7 @@ void BridgeRegistrars::register_widget_style_background_color_api(WidgetBridge& 
     // show, which is only equivalent when nothing else contributes one.
     register_bridge_function(api, "clearBackground", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (v) v->clear_background_color();
         return choc::value::Value();
     });
@@ -77,7 +77,7 @@ void BridgeRegistrars::register_widget_style_shadow_api(WidgetBridge& self) {
         auto oy = static_cast<float>(args.get<double>(3, 0.0));
         auto opacity = static_cast<float>(args.get<double>(4, 1.0));
         auto radius = static_cast<float>(args.get<double>(5, 0.0));
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (!v) return choc::value::Value();
         auto color = parse_bridge_css_color(hex);
         opacity = std::clamp(opacity, 0.0f, 1.0f);
@@ -94,7 +94,7 @@ void BridgeRegistrars::register_widget_style_opacity_api(WidgetBridge& self) {
     register_bridge_function(api, "setOpacity", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto alpha = args.get<double>(1, 1.0);
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (v) v->set_opacity(static_cast<float>(alpha));
         return choc::value::Value();
     });
@@ -106,7 +106,7 @@ void BridgeRegistrars::register_widget_style_overflow_api(WidgetBridge& self) {
     register_bridge_function(api, "setOverflow", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto mode = args.get<std::string>(1, "hidden");
-        auto* v = id.empty() ? &self.root_ :
+        auto* v = id.empty() ? &self.root_view() :
             (self.scroll_wrapper(id) ? static_cast<View*>(self.scroll_wrapper(id))
                                      : self.widget(id));
         if (!v) return choc::value::Value();
@@ -129,7 +129,7 @@ void BridgeRegistrars::register_widget_style_background_gradient_api(WidgetBridg
     register_bridge_function(api, "setBackgroundGradient", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto gradient = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         // Same removal contract as setBackground above.
         if (gradient.empty()) {
@@ -168,7 +168,7 @@ void BridgeRegistrars::register_widget_style_box_shadow_api(WidgetBridge& self) 
                 inset = (s == "inset" || s == "true" || s == "1");
             }
         }
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return;
         const auto color = parse_bridge_css_color(hex);
         if (append) v->add_box_shadow(ox, oy, blur, spread, color, inset);
@@ -187,7 +187,7 @@ void BridgeRegistrars::register_widget_style_box_shadow_api(WidgetBridge& self) 
 
     register_bridge_function(api, "clearBoxShadow", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->clear_box_shadow();
         return choc::value::Value();
     });

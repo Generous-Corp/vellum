@@ -14,7 +14,7 @@ void BridgeRegistrars::register_widget_style_visibility_api(WidgetBridge& self) 
     // Retain static leaf pixels; command/style mutations still invalidate them.
     register_bridge_function(api, "setRasterCached", [&self](choc::javascript::ArgumentList args) {
         const auto id = args.get<std::string>(0, "");
-        if (auto* v = id.empty() ? &self.root_ : self.widget(id))
+        if (auto* v = id.empty() ? &self.root_view() : self.widget(id))
             v->set_raster_cached(args.get<bool>(1, false));
         return choc::value::Value();
     });
@@ -23,7 +23,7 @@ void BridgeRegistrars::register_widget_style_visibility_api(WidgetBridge& self) 
     register_bridge_function(api, "setVisible", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto vis = args.get<double>(1, 1) > 0.5;
-        if (auto* v = id.empty() ? &self.root_ : self.style_target(id))
+        if (auto* v = id.empty() ? &self.root_view() : self.style_target(id))
             v->set_visible(vis);
         return choc::value::Value();
     });
@@ -44,7 +44,7 @@ void BridgeRegistrars::register_widget_style_interaction_api(WidgetBridge& self)
     register_bridge_function(api, "setPointerEvents", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto mode = args.get<std::string>(1, "auto");
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (!v) return choc::value::Value();
         if (mode == "none") {
             v->set_hit_testable(false);
@@ -68,7 +68,7 @@ void BridgeRegistrars::register_widget_style_interaction_api(WidgetBridge& self)
     // that want a uniform inset pass the same number four times.
     register_bridge_function(api, "setHitSlop", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (!v) return choc::value::Value();
         const auto top    = static_cast<float>(args.get<double>(1, 0.0));
         const auto right  = static_cast<float>(args.get<double>(2, top));
@@ -84,7 +84,7 @@ void BridgeRegistrars::register_widget_style_interaction_api(WidgetBridge& self)
     register_bridge_function(api, "setBackfaceVisibility", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto mode = args.get<std::string>(1, "visible");
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (v) v->set_backface_visible(mode != "hidden");
         return choc::value::Value();
     });
@@ -93,7 +93,7 @@ void BridgeRegistrars::register_widget_style_interaction_api(WidgetBridge& self)
     register_bridge_function(api, "setVisibility", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto vis = args.get<std::string>(1, "visible");
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (v) {
             // visibility:hidden = still takes space but not painted
             // We use opacity 0 + still visible for layout
@@ -115,7 +115,7 @@ void BridgeRegistrars::register_widget_style_interaction_api(WidgetBridge& self)
     register_bridge_function(api, "setWhiteSpace", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto ws = args.get<std::string>(1, "normal");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         // Map keyword to View::WhiteSpaceMode enum. The set_white_space_mode
         // setter also maintains the legacy
@@ -163,7 +163,7 @@ void BridgeRegistrars::register_widget_style_interaction_api(WidgetBridge& self)
     register_bridge_function(api, "setUserSelect", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto kw = args.get<std::string>(1, "auto");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         if      (kw == "none")    v->set_user_select(View::UserSelect::none);
         else if (kw == "text")    v->set_user_select(View::UserSelect::text);

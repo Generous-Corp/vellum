@@ -206,7 +206,7 @@ void BridgeRegistrars::register_style_reset_api(WidgetBridge& self) {
             const auto slot = args.get<std::string>(1, "");
 
             if (slot == "animation") {
-                auto* v = id.empty() ? &self.root_ : self.widget(id);
+                auto* v = id.empty() ? &self.root_view() : self.widget(id);
                 if (!v)
                     return choc::value::createBool(false);
                 v->active_animations().clear();
@@ -216,7 +216,7 @@ void BridgeRegistrars::register_style_reset_api(WidgetBridge& self) {
             }
 
             if (slot.rfind("grid.", 0) == 0) {
-                auto* v = id.empty() ? &self.root_ : self.widget(id);
+                auto* v = id.empty() ? &self.root_view() : self.widget(id);
                 if (!v)
                     return choc::value::createBool(false);
                 GridStyle restored = v->grid();
@@ -231,7 +231,7 @@ void BridgeRegistrars::register_style_reset_api(WidgetBridge& self) {
 
             // Flex slots resolve their target exactly as setFlex does, including
             // the retained-scroll split that routes padding to the inner box.
-            View* v = id.empty() ? &self.root_ : self.style_target(id);
+            View* v = id.empty() ? &self.root_view() : self.style_target(id);
             if (!v)
                 return choc::value::createBool(false);
             if (slot.rfind("padding", 0) == 0 && self.scroll_wrapper(id) != nullptr) {

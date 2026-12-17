@@ -636,7 +636,7 @@ void BridgeRegistrars::register_metadata_source_api(WidgetBridge& self) {
         const auto anchor = args.get<std::string>(0, "");
         if (anchor.empty()) return choc::value::createBool(false);
         int matches = 0;
-        auto* target = unique_anchor(self.root_, anchor, matches);
+        auto* target = unique_anchor(self.root_view(), anchor, matches);
         if (matches != 1 || target == nullptr)
             return choc::value::createBool(false);
         target->set_visible(args.get<bool>(1, true));
@@ -680,7 +680,7 @@ void BridgeRegistrars::register_metadata_source_api(WidgetBridge& self) {
             ? canvas_at(*source_root, static_cast<std::size_t>(raw_index), seen)
             : nullptr;
         return choc::value::createBool(
-            source && bind_canvas_program(self.root_, anchor, source, source_root,
+            source && bind_canvas_program(self.root_view(), anchor, source, source_root,
                                           behavior_owner));
     });
 

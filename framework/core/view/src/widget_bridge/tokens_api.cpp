@@ -18,16 +18,16 @@ void BridgeRegistrars::register_tokens_api(WidgetBridge& self) {
         auto name = args.get<std::string>(0, "");
         auto value = static_cast<float>(args.get<double>(1, 0));
         if (name.empty()) return choc::value::Value();
-        auto theme = self.root_.theme();
+        auto theme = self.root_view().theme();
         theme.dimensions[name] = value;
-        self.root_.set_theme(theme);
+        self.root_view().set_theme(theme);
         return choc::value::Value();
     });
 
     // getMotionToken(tokenName) -> value
     register_bridge_function(api, "getMotionToken", [&self](choc::javascript::ArgumentList args) {
         auto name = args.get<std::string>(0, "");
-        auto d = self.root_.theme().dimension(name);
+        auto d = self.root_view().theme().dimension(name);
         return choc::value::createFloat64(d.value_or(0.0f));
     });
 
@@ -44,9 +44,9 @@ void BridgeRegistrars::register_tokens_api(WidgetBridge& self) {
         auto name = args.get<std::string>(0, "");
         auto value = args.get<std::string>(1, "");
         if (name.empty()) return choc::value::Value();
-        auto theme = self.root_.theme();
+        auto theme = self.root_view().theme();
         theme.strings[name] = value;
-        self.root_.set_theme(theme);
+        self.root_view().set_theme(theme);
         return choc::value::Value();
     });
 
@@ -55,7 +55,7 @@ void BridgeRegistrars::register_tokens_api(WidgetBridge& self) {
     // empty as "miss" and try the next lookup tier.
     register_bridge_function(api, "getStringToken", [&self](choc::javascript::ArgumentList args) {
         auto name = args.get<std::string>(0, "");
-        auto s = self.root_.theme().string_token(name);
+        auto s = self.root_view().theme().string_token(name);
         return choc::value::createString(s.value_or(std::string()));
     });
 
@@ -68,11 +68,11 @@ void BridgeRegistrars::register_tokens_api(WidgetBridge& self) {
         auto name = args.get<std::string>(0, "");
         if (name.empty())
             return choc::value::Value();
-        auto theme = self.root_.theme();
+        auto theme = self.root_view().theme();
         theme.dimensions.erase(name);
         theme.strings.erase(name);
         theme.colors.erase(name);
-        self.root_.set_theme(theme);
+        self.root_view().set_theme(theme);
         return choc::value::Value();
     });
 
@@ -81,10 +81,10 @@ void BridgeRegistrars::register_tokens_api(WidgetBridge& self) {
         auto name = args.get<std::string>(0, "");
         auto color_str = args.get<std::string>(1, "");
         if (name.empty()) return choc::value::Value();
-        auto theme = self.root_.theme();
+        auto theme = self.root_view().theme();
         auto c = parse_bridge_css_color(color_str);
         theme.colors[name] = c;
-        self.root_.set_theme(theme);
+        self.root_view().set_theme(theme);
         return choc::value::Value();
     });
 
@@ -93,9 +93,9 @@ void BridgeRegistrars::register_tokens_api(WidgetBridge& self) {
         auto name = args.get<std::string>(0, "");
         auto val = static_cast<float>(args.get<double>(1, 0));
         if (name.empty()) return choc::value::Value();
-        auto theme = self.root_.theme();
+        auto theme = self.root_view().theme();
         theme.dimensions[name] = val;
-        self.root_.set_theme(theme);
+        self.root_view().set_theme(theme);
         return choc::value::Value();
     });
 }
