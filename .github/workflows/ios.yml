@@ -1,20 +1,10 @@
 name: iOS simulator
 
-# Compiles the iOS UIKit host (the AU editor controller and the Metal editor
-# surface host) for the iPhone simulator SDK, builds the RmlUi Metal renderer
-# and its runtime bundle for the simulator, and runs the simulator tests under
-# `xcrun simctl`. The consumer project is tools/mirror/consumer/ios-auv3.
-#
-# What it does not yet cover: the Skia/Dawn GPU stack and the mirror closure on
-# iOS. Both wait on the iOS renderer-lock rows and the iOS platform closure
-# records; this lane gains those legs when they land. gpu-macos.yml is not
-# touched by this lane.
-#
-# Advisory: not a required check. It runs on pull requests and pushes that touch
-# the iOS host, the consumer project or this lane, never on merge groups.
+# Builds the UIKit host and runs the RmlUi Metal bundles on an iPhone simulator.
+# Checks Skia/Dawn target configuration with fixture archives.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, l9/ios-simulator-ci]
     paths:
       - 'framework/core/view/platform/ios/**'
       - 'framework/core/view/include/vellum/view/platform/**'
@@ -23,6 +13,9 @@ on:
       - 'tools/mirror/consumer/ios-auv3/**'
       - 'tools/framework-tests/ios_au_editor_controller_test.mm'
       - 'rmlui/**'
+      - 'cmake/VellumSkiaDawn*.cmake'
+      - 'gpu-runtime/**'
+      - 'scripts/test_skia_dawn_platform_selection.cmake'
       - 'scripts/ios_simulator_checks.py'
       - '.github/workflows/ios.yml'
   push:
@@ -35,6 +28,9 @@ on:
       - 'tools/mirror/consumer/ios-auv3/**'
       - 'tools/framework-tests/ios_au_editor_controller_test.mm'
       - 'rmlui/**'
+      - 'cmake/VellumSkiaDawn*.cmake'
+      - 'gpu-runtime/**'
+      - 'scripts/test_skia_dawn_platform_selection.cmake'
       - 'scripts/ios_simulator_checks.py'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
@@ -78,6 +74,9 @@ jobs:
           # The runtime tests exit 77 (skip) when no device is available. This
           # lane must run them, so a runner without a device fails here.
           python3 -I scripts/ios_simulator_checks.py preflight
+
+      - name: Check renderer platform selection and iOS framework links
+        run: cmake "-DWORK_DIR=${RUNNER_TEMP}" -P scripts/test_skia_dawn_platform_selection.cmake
 
       - name: Configure the consumer for the simulator
         timeout-minutes: 10
