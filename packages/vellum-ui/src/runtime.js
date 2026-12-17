@@ -127,11 +127,14 @@ function flattenChildren(value, output = []) {
     return output;
 }
 
+const escapedAscii = Array.from({ length: 128 }, (_, code) => code.toString(16).padStart(4, '0'));
+
 function escapedIdentity(value) {
     const text = String(value);
     let encoded = `${text.length}:`;
     for (let index = 0; index < text.length; index += 1) {
-        encoded += text.charCodeAt(index).toString(16).padStart(4, '0');
+        const code = text.charCodeAt(index);
+        encoded += escapedAscii[code] ?? code.toString(16).padStart(4, '0');
     }
     return encoded;
 }
