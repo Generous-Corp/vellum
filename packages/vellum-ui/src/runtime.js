@@ -1188,6 +1188,24 @@ function frameFingerprint(frames) {
     return fnv1a32(stableStringify(shape));
 }
 
+function matchesLegacyImportedFrames(frames, candidateFrames, fingerprint) {
+    if (frameFingerprint(frames) !== fingerprint) return false;
+    const wrapperIds = new Set([View, Stack, Text, TextRun, Button, Image, Canvas, Path, Vector, Plot]
+        .map((component) => escapedIdentity(
+            `${component.displayName}@${fnv1a32(Function.prototype.toString.call(component))}`,
+        )));
+    const retained = new Map(frames);
+    for (const [id, frame] of frames) {
+        const marker = id.lastIndexOf('/component:');
+        if (marker >= 0 && frame.hooks.length === 0 && !candidateFrames.has(id) &&
+            wrapperIds.has(id.slice(marker + '/component:'.length))) {
+            retained.delete(id);
+        }
+    }
+    return retained.size !== frames.size &&
+        frameFingerprint(retained) === frameFingerprint(candidateFrames);
+}
+
 class Runtime {
     constructor(render, options = {}) {
         if (typeof render !== 'function') throw new TypeError('createApp requires a render function');
@@ -1476,7 +1494,8 @@ class Runtime {
         adoptLiveEffects(this.frames, frames);
         const model = durableValue(snapshot.model ?? null, 'model');
         const candidate = this.renderCandidate(frames, model);
-        if (frameFingerprint(candidate.frames) !== snapshot.layout_fingerprint) {
+        if (frameFingerprint(candidate.frames) !== snapshot.layout_fingerprint &&
+            !matchesLegacyImportedFrames(frames, candidate.frames, snapshot.layout_fingerprint)) {
             throw new Error('Vellum state snapshot is incompatible with this application layout');
         }
         const previousFrames = this.frames;
