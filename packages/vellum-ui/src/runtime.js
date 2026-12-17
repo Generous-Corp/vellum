@@ -773,6 +773,23 @@ function validateStyle(style, path) {
             result[name] = validateBoxShadow(value, `${path}.style.${name}`);
             continue;
         }
+        if (name === 'dropShadow') {
+            const where = `${path}.style.dropShadow`;
+            const shadow = paintStyleObject(value, where, ['color', 'offsetX', 'offsetY', 'sigma']);
+            if (typeof shadow.color !== 'string' || !HEX_COLOR.test(shadow.color)) {
+                throw new TypeError(`${where}.color must be a hex color`);
+            }
+            for (const field of ['offsetX', 'offsetY', 'sigma']) {
+                if (shadow[field] !== undefined) {
+                    finitePaintNumber(shadow[field], `${where}.${field}`, { nonNegative: field === 'sigma' });
+                    if (Math.abs(shadow[field]) > (field === 'sigma' ? 128 : 4096)) {
+                        throw new TypeError(`${where}.${field} exceeds the retained effect limit`);
+                    }
+                }
+            }
+            result[name] = { ...shadow };
+            continue;
+        }
         if (name === 'border') {
             result[name] = validateBorder(value, `${path}.style.${name}`);
             continue;
@@ -1027,6 +1044,9 @@ function materialize(value, runtime, path) {
         children,
     };
     const style = validateStyle(value.props.style, path);
+    if (value.type === 'text-run' && style?.dropShadow !== undefined) {
+        throw new TypeError(`${path}.TextRun style.dropShadow is not supported`);
+    }
     if (style !== undefined) node.style = style;
     const tokenRefs = internTokenRefs(
         value.props.tokenRefs, value.type, style, pathProperties, state, path);
