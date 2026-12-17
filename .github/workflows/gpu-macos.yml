@@ -626,11 +626,11 @@ jobs:
       # the manifest's `timing` list, so the stress step below runs it, or
       # say in its source why the clock it reads cannot change its result.
       # The base's timing list counts too, so a pull request cannot drop its
-      # own test from it. See scripts/timing_tests.py. A pull request that
-      # changes a gpu-class framework test takes this full proof
-      # (scripts/classify_gpu_proof.py).
+      # own test from it. See scripts/timing_tests.py. The check reads only
+      # the change and the manifests, so it runs in the cheap lane too and
+      # every pull request meets it.
       - name: Check changed tests that read a clock
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
         timeout-minutes: 5
         run: |
           set -uo pipefail
