@@ -221,7 +221,7 @@ class JunitTests(unittest.TestCase):
 
     def test_stale_junit_is_never_read_for_a_binary_that_dies_before_main(self) -> None:
         self.xml.write_text(PASSING, encoding="utf-8")  # a previous run's file
-        aborting = self.fake("abort", "kill -ABRT $$\n")
+        aborting = self.fake("abort", "kill -KILL $$\n")  # not ABRT: that writes a macOS crash report
         with self.assertRaisesRegex(lane.LaneError, "killed by signal"):
             lane.run_junit(aborting, ["test_a"], self.xml)
         silent = self.fake("silent", "exit 0\n")
