@@ -272,7 +272,7 @@ FRAMEWORK_TEST(runtime_shader_validators_reject_what_a_draw_would_refuse) {
         "uniform float4 tint; half4 main(float2 p) { return half4(tint); }";
     CHECK(Canvas::validate_sksl_body(kTintShader, with_tint).empty());
     with_tint.named_uniforms[0].count = 2;
-    CHECK(contains(Canvas::validate_sksl_body(kTintShader, with_tint), "wrong size"));
+    CHECK(contains(Canvas::validate_sksl_body(kTintShader, with_tint), "wrong type or size"));
 
     // A uniform buffer over 64 KiB.
     CHECK(contains(Canvas::validate_sksl_body(
@@ -327,7 +327,7 @@ FRAMEWORK_TEST(runtime_shader_validators_reject_what_a_draw_would_refuse) {
                        "uniform shader content; uniform float4 tint; "
                        "half4 main(float2 p) { return content.eval(p) * half4(tint); }",
                        0.0f, short_tint),
-                   "wrong size"));
+                   "wrong type or size"));
 }
 
 } // namespace
