@@ -98,7 +98,36 @@ IMAGE_DATA_URLS_EXPRESSION = (
     "canvas.getContext('2d').drawImage(image, 0, 0, width, height); "
     "return canvas.toDataURL('image/png'); } catch (error) { return null; } }); })()"
 )
-FIXED_EXPRESSIONS = {READINESS_EXPRESSION, CANVAS_DATA_URLS_EXPRESSION, IMAGE_DATA_URLS_EXPRESSION}
+AUTHORED_EVENT_NAMES = (
+    "Click", "PointerDown", "PointerMove", "PointerUp", "PointerCancel",
+    "LostPointerCapture", "MouseDown", "MouseMove", "MouseUp", "Wheel", "KeyDown", "KeyUp",
+)
+AUTHORED_EVENTS_EXPRESSION = r"""(() => {
+    const elements = document.querySelectorAll('*');
+    if (elements.length > 8192) return null;
+    const names = """ + json.dumps(AUTHORED_EVENT_NAMES) + r""";
+    return Array.from(elements, element => {
+        const reactKey = Object.keys(element).find(key => key.startsWith('__reactProps$'));
+        const props = reactKey && Object.getOwnPropertyDescriptor(element, reactKey)?.value;
+        const types = [];
+        for (const name of names) {
+            const type = name.toLowerCase();
+            const attr = 'on' + type;
+            const direct = element[attr];
+            // React may install an empty DOM onclick as a delegation shim.
+            // Keep authored attributes and props even when their body is empty.
+            const shim = type === 'click' && typeof direct === 'function' &&
+                /^function(?:\s+[\w$]+)?\s*\(\s*\)\s*\{\s*\}$/.test(Function.prototype.toString.call(direct));
+            if (element.hasAttribute(attr) || (typeof direct === 'function' && !shim) ||
+                (props && typeof Object.getOwnPropertyDescriptor(props, 'on' + name)?.value === 'function')) {
+                types.push(type);
+            }
+        }
+        return [element.localName, types];
+    });
+})()"""
+FIXED_EXPRESSIONS = {READINESS_EXPRESSION, CANVAS_DATA_URLS_EXPRESSION, IMAGE_DATA_URLS_EXPRESSION,
+                     AUTHORED_EVENTS_EXPRESSION}
 MAX_IMAGE_CAPTURE_BYTES = 64 * 1024 * 1024
 
 
@@ -389,6 +418,28 @@ class CdpClient:
         if total > MAX_IMAGE_CAPTURE_BYTES:
             raise CdpClientError("CDP image capture exceeds the bounded total size")
         return captures
+
+    def capture_authored_events(self) -> list[list[Any]] | None:
+        """Return one [tag, events] row per element, or None when the page is over the probe bound.
+
+        None is "not captured", not a failure: an ordinary import keeps working and the
+        strict interaction check fails closed on the missing evidence.
+        """
+        result = self.command("Runtime.evaluate", {
+            "expression": AUTHORED_EVENTS_EXPRESSION, "returnByValue": True,
+        }).get("result")
+        values = result.get("value") if isinstance(result, dict) else None
+        if isinstance(result, dict) and result.get("subtype") == "null":
+            return None
+        allowed = {event.lower() for event in AUTHORED_EVENT_NAMES}
+        if not isinstance(values, list) or len(values) > 8192 or any(
+                not isinstance(row, list) or len(row) != 2 or
+                not isinstance(row[0], str) or len(row[0]) > 128 or
+                not isinstance(row[1], list) or len(row[1]) > len(allowed) or
+                any(not isinstance(event, str) or event not in allowed for event in row[1])
+                for row in values):
+            raise CdpClientError("CDP authored event evidence is malformed or unbounded")
+        return values
 
     def _capture_data_urls(self, expression: str) -> list[dict[str, Any] | None]:
         result = self.command("Runtime.evaluate", {

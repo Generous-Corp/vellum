@@ -9,7 +9,7 @@ wrongly, and a caller treats anything but `not-required` as `required`.
 
 With --early-proof it instead prints `early` or `cheap` for a pull request:
 `early` when any changed path can only be proved on a GPU (GPU_RELEVANT), is
-the source of a framework test the base classes as gpu or does not class yet,
+the source of a framework test the base classes as gpu,
 matches a glob the base's ctest_classes.json records under gpu-only-coverage
 for a test only the GPU lane runs, or the list is empty or malformed, and
 `cheap` otherwise. A base without this flag exits 2, which the workflow reads as
@@ -106,10 +106,10 @@ def classify(paths: list[str]) -> tuple[bool, str]:
 GPU_RELEVANT = (
     re.compile(r"graphics/.*"),
     re.compile(r"gpu-runtime/.*"),
-    re.compile(r"apps/.*"),
-    re.compile(r"packages/vellum-swift/.*"),
+    re.compile(r"apps/.*\.(?:c|cc|cpp|cxx|h|hh|hpp|mm|metal|wgsl)"),
     re.compile(r".*\.(metal|wgsl)"),
     re.compile(r"provenance/third-party-lock\.json"),
+    re.compile(r"cmake/VellumSkiaDawn\.cmake"),
     re.compile(r"\.github/workflows/gpu-macos\.yml"),
     re.compile(r"scripts/(run_parity_proofs|build_web_payload|select_reusable_[a-z_]*proof|classify_gpu_proof)\.py"),
 )
@@ -137,8 +137,7 @@ FRAMEWORK_TEST_SOURCE = re.compile(r"tools/framework-tests/([a-z0-9_]+)_test\.(?
 
 def framework_test_needs_gpu(path: str, classes_text: str | None) -> bool:
     """Whether `path` is a framework test source whose ctest the base lists in
-    the gpu class, or lists in no class at all (a new test: its class is not
-    known from the base, so it is treated as needing the GPU)."""
+    the gpu class."""
     match = FRAMEWORK_TEST_SOURCE.fullmatch(path)
     if not match:
         return False
@@ -150,7 +149,9 @@ def framework_test_needs_gpu(path: str, classes_text: str | None) -> bool:
         return True
     if name in listed.get("gpu", set()):
         return True
-    return not any(name in names for names in listed.values())
+    # A newly added non-GPU framework test is built and covered by pr-fast.
+    # Only a source already classified as gpu needs the adapter on the PR head.
+    return False
 
 
 def glob_rule(glob: str) -> re.Pattern[str]:

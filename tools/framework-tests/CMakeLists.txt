@@ -1344,7 +1344,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set_tests_properties(vellum.framework.plugin-view-host-stationary-hover PROPERTIES TIMEOUT 60)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        main_thread_timer_test.mm native_dialog_delivery_test.cpp
+        main_thread_timer_test.mm main_thread_shared_source_test.mm
+        main_thread_period_grid_test.mm native_dialog_delivery_test.cpp
         durable_file_replacement_test.cpp child_process_input_session_test.cpp
         macos_view_accessibility_install_test.mm
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
@@ -1379,6 +1380,27 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set_tests_properties(vellum.framework.accessibility-geometry PROPERTIES LABELS framework)
 endif()
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES accessibility_geometry_test.mm)
+
+# The Windows Bonjour backend loads dnssd.dll at run time. The test source is
+# named on every platform so the registration check below holds; it builds only
+# where the mirror compiles the backend.
+# The DNS-SD seam test drives the same backend through a fake dnssd.dll.
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    windows_bonjour_backend_test.cpp windows_bonjour_dnssd_test.cpp)
+if(WIN32 AND TARGET Vellum::MirrorFoundation)
+    vellum_add_framework_test(windows-bonjour-backend
+        SOURCES windows_bonjour_backend_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    target_include_directories(vellum-framework-windows-bonjour-backend-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/events/platform/win")
+    set_tests_properties(vellum.framework.windows-bonjour-backend PROPERTIES TIMEOUT 60)
+    vellum_add_framework_test(windows-bonjour-dnssd
+        SOURCES windows_bonjour_dnssd_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    target_include_directories(vellum-framework-windows-bonjour-dnssd-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/events/platform/win")
+    set_tests_properties(vellum.framework.windows-bonjour-dnssd PROPERTIES TIMEOUT 60)
+endif()
 
 # Every test file here must be registered above. A test file that no
 # vellum_add_framework_test() names would build nothing and run nothing while

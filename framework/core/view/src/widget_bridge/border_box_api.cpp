@@ -19,7 +19,7 @@ void BridgeRegistrars::register_widget_border_box_api(WidgetBridge& self) {
         auto hex = args.get<std::string>(1, "");
         auto width = args.get<double>(2, 1.0);
         auto radius = args.get<double>(3, 0.0);
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v && !hex.empty()) v->set_border(parse_bridge_css_color(hex), (float)width, (float)radius);
         return choc::value::Value();
     });
@@ -30,7 +30,7 @@ void BridgeRegistrars::register_widget_border_box_api(WidgetBridge& self) {
         auto side = args.get<std::string>(1, "");
         auto width = static_cast<float>(args.get<double>(2, 1.0));
         auto hex = args.get<std::string>(3, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) {
             auto c = hex.empty() ? canvas::Color::rgba8(128,128,128) : parse_bridge_css_color(hex);
             if (side == "top") v->set_border_top(c, width);
@@ -59,7 +59,7 @@ void BridgeRegistrars::register_widget_border_box_api(WidgetBridge& self) {
             corner = "All";
             r = static_cast<float>(args.get<double>(1, 0));
         }
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         // A ToggleButton paints its own rounded rect from its own radius and
         // ignores the View's, defaulting to 6px -- so buttons and tabs stayed
         // stubbornly square whatever the View was told.
@@ -85,7 +85,7 @@ void BridgeRegistrars::register_widget_border_box_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderColor", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto hex = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v && !hex.empty()) v->set_border_color(parse_bridge_css_color(hex));
         return choc::value::Value();
     });
@@ -94,7 +94,7 @@ void BridgeRegistrars::register_widget_border_box_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderWidth", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto width = static_cast<float>(args.get<double>(1, 1.0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_border_width(width);
         return choc::value::Value();
     });
@@ -105,7 +105,7 @@ void BridgeRegistrars::register_widget_border_box_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderStyle", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto s = args.get<std::string>(1, "solid");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         v->set_border_style(border_style_from_css(s).value_or(View::BorderStyle::solid));
         return choc::value::Value();
@@ -120,7 +120,7 @@ void BridgeRegistrars::register_widget_border_box_api(WidgetBridge& self) {
     // defaulted in the other flickers to a stock blue the moment it is
     // pressed, which is worse than either colour alone.
     auto toggle_of = [&self](const std::string& id) -> ToggleButton* {
-        return dynamic_cast<ToggleButton*>(id.empty() ? &self.root_ : self.widget(id));
+        return dynamic_cast<ToggleButton*>(id.empty() ? &self.root_view() : self.widget(id));
     };
 
     register_bridge_function(api, "setToggleBackground",
