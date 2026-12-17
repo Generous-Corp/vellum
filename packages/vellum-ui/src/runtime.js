@@ -1477,16 +1477,22 @@ export function mount(application) {
         renderJSON() {
             return stableStringify({ protocol: PROTOCOL, tree: runtime.render() });
         },
-        dispatchJSON(requestJSON) {
+        dispatchJSON(requestJSON, nativeTransport = false) {
             const request = JSON.parse(requestJSON);
             if (!request || request.protocol !== PROTOCOL || typeof request.action !== 'string') {
                 throw new Error(`invalid ${PROTOCOL} dispatch request`);
             }
             assertPlainJson(request.payload ?? null, 'payload');
-            return stableStringify({
+            const envelope = {
                 protocol: PROTOCOL,
                 tree: runtime.dispatch(request.action, request.payload ?? null),
-            });
+            };
+            // Dispatch constructs a fresh validated tree. Native readers use
+            // object fields by name, so they skip canonical key ordering but still
+            // get the plain-JSON check (sparse arrays and non-finite values reject).
+            if (nativeTransport !== true) return stableStringify(envelope);
+            assertPlainJson(envelope);
+            return JSON.stringify(envelope);
         },
         snapshotStateJSON() {
             return stableStringify({ protocol: PROTOCOL, state: runtime.snapshot() });

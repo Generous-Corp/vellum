@@ -3010,8 +3010,16 @@ bool materialize_node(
             y = cursor;
             x = cross_cursor;
         }
-        if (width <= 0.0F && horizontal) width = std::max(0.0F, proposed.width - cursor - padding);
-        if (height <= 0.0F && !horizontal) height = std::max(0.0F, proposed.height - cursor - padding);
+        // An explicit zero keeps paths in their parent's coordinate space
+        // without moving the group's transform pivot.
+        const auto explicit_zero = [&](NSString* key) {
+            float declared = 0.0F;
+            return finite_number(child_style[key], declared) && declared == 0.0F;
+        };
+        if (width <= 0.0F && horizontal && !explicit_zero(@"width"))
+            width = std::max(0.0F, proposed.width - cursor - padding);
+        if (height <= 0.0F && !horizontal && !explicit_zero(@"height"))
+            height = std::max(0.0F, proposed.height - cursor - padding);
         vellum::graphics::SceneNode child_output;
         if (!materialize_node(
                 child, {x, y, width, height},

@@ -107,7 +107,8 @@ them. The limits:
 
 - Only events for commits of the agent's own port pull request.
 - Only `ported`, and only when every `framework/` path the event maps is
-  covered by a row of `provenance/framework/ports.json` in the same pull
+  covered by a ports ledger row (`provenance/framework/ports.json` or a
+  `provenance/framework/ports.d/` row file) in the same pull
   request whose origin is `pulp`. The row names the Pulp commits the code came
   from, and the provenance lane proves against a Pulp checkout that the file
   joins as Pulp's bytes at that commit, put through the transfer's rename.

@@ -1790,6 +1790,115 @@
         "windows-arm64"
       ],
       "reason": "GPU startup report the GPU device unit compiles on Linux and Windows."
+    },
+    {
+      "change": "added",
+      "framework_blob": "6aeb5b52acc4eadf82ccdf00b4ed0819fb3a1c04",
+      "framework_path": "framework/core/state/include/vellum/state/preset_program_map.hpp",
+      "origin": "pulp",
+      "pulp_commits": [
+        "824e2c42167a1661b0f25dd96d16d95089eda682",
+        "f5170f669a4350e689ec014392b59d0d388c1797",
+        "c84cca767ca0366d0b0e6cd8fac38ff0c000a764"
+      ],
+      "pulp_path": "core/state/include/pulp/state/preset_program_map.hpp",
+      "reason": "Declares the preset program map preset_program_map.cpp defines.",
+      "target": null
+    },
+    {
+      "change": "added",
+      "framework_blob": "0ccec5104cb1ae65debeae41a12a40e1bd3b1aa1",
+      "framework_path": "framework/core/state/src/preset_program_map.cpp",
+      "origin": "pulp",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "pulp_commits": [
+        "824e2c42167a1661b0f25dd96d16d95089eda682",
+        "f5170f669a4350e689ec014392b59d0d388c1797",
+        "c84cca767ca0366d0b0e6cd8fac38ff0c000a764"
+      ],
+      "pulp_path": "core/state/src/preset_program_map.cpp",
+      "reason": "Preset program map the state unit compiles on Linux and Windows.",
+      "target": "pulp-state"
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_decode.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_decode.hpp",
+      "pulp_commits": [
+        "6a3d6949fde212e2670a9f0dbb46dd7ad122f5ae",
+        "83f25cf6c292253c45d725a1282fa6acd42a48de",
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f",
+        "0d574143d529af77fd2c11491dab4a105b68cd9b",
+        "38786eb3eb8f0cd716179dc1ee26ed2d4fde9cfc",
+        "6d5196ca7bb89801bd062b6b4745c5efcba93dff"
+      ],
+      "framework_blob": "c71ea23220a1a85f2a7656fbc1a41ea7f629a246",
+      "reason": "Header the Linux and Windows state-core closures list."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_learn.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_learn.hpp",
+      "pulp_commits": [
+        "6a3d6949fde212e2670a9f0dbb46dd7ad122f5ae",
+        "83f25cf6c292253c45d725a1282fa6acd42a48de",
+        "38786eb3eb8f0cd716179dc1ee26ed2d4fde9cfc",
+        "ede13b94f7ae2edd922b0896a2969588611a900b",
+        "dd6e2b05681900d2f50500a623f61789c81eac66",
+        "6d5196ca7bb89801bd062b6b4745c5efcba93dff"
+      ],
+      "framework_blob": "cae55bf9cf13d09efc4d9a8e79abf7a925c4d744",
+      "reason": "Header the Linux and Windows state-core closures list."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_map_scale.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_map_scale.hpp",
+      "pulp_commits": [
+        "8a457b38799e6d0fa526c0520df930752ddcf01a",
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f",
+        "bd06b09d78e48da10e73f4abde4e7859a6b9f73e"
+      ],
+      "framework_blob": "4ceea3fb1cb8eaee699cd71200324d9d58f2a176",
+      "reason": "Header the Linux and Windows state-core closures list."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_mapping.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_mapping.hpp",
+      "pulp_commits": [
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f"
+      ],
+      "framework_blob": "7aebc8c9d55239f2254597b1c26f7f4d90def768",
+      "reason": "Header the Linux and Windows state-core closures list."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_source.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_source.hpp",
+      "pulp_commits": [
+        "6a3d6949fde212e2670a9f0dbb46dd7ad122f5ae",
+        "83f25cf6c292253c45d725a1282fa6acd42a48de",
+        "0d574143d529af77fd2c11491dab4a105b68cd9b",
+        "38786eb3eb8f0cd716179dc1ee26ed2d4fde9cfc"
+      ],
+      "framework_blob": "246a10ebccde8354f3503714058326b68829f869",
+      "reason": "Header the Linux and Windows state-core closures list."
     }
   ]
 }

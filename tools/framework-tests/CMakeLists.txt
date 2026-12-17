@@ -79,6 +79,36 @@ set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LAB
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     runtime_log_header_consumer_test.cpp)
 
+# MIDI controller decoding, learn classification and takeover: pure functions
+# over raw bytes, from the state headers the foundation unit carries.
+vellum_add_framework_test(midi-learn-decode
+    SOURCES midi_learn_decode_test.cpp
+    UNITS Vellum::MirrorFoundation)
+
+# The preset program map is pure data. Its source is mirrored only for the
+# Linux and Windows state closures, so this test compiles it directly and runs
+# on every host.
+add_executable(vellum-framework-preset-program-map-test
+    preset_program_map_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/state/src/preset_program_map.cpp")
+target_include_directories(vellum-framework-preset-program-map-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/state/include"
+    "${VELLUM_MIRROR_CHOC_ROOT}")
+# It compiles a framework source, so a tracing build compiles it with the trace
+# switch like every other framework object.
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-preset-program-map-test PRIVATE vellum-tracing)
+endif()
+set_target_properties(vellum-framework-preset-program-map-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.preset-program-map
+    COMMAND vellum-framework-preset-program-map-test)
+set_tests_properties(vellum.framework.preset-program-map PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    preset_program_map_test.cpp)
+
 # The preset metadata store merges edits made by other instances of the same
 # file. It compiles here directly: the macOS unit library does not carry it.
 add_executable(vellum-framework-preset-metadata-store-test

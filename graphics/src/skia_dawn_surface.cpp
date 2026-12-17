@@ -2185,7 +2185,13 @@ public:
         wgpu::DeviceDescriptor device_descriptor{};
         device_descriptor.label = "Vellum Skia/Dawn Device";
         const wgpu::FeatureName timestamp_feature[] = {wgpu::FeatureName::TimestampQuery};
-        if (adapter.HasFeature(wgpu::FeatureName::TimestampQuery)) {
+        // Timestamp queries wrap the frame's passes. On a software adapter
+        // (Windows WARP) that wrapped recording is dropped, and every frame
+        // reads back empty, so GPU timing is requested for hardware only.
+        wgpu::AdapterInfo timing_info{};
+        adapter.GetInfo(&timing_info);
+        if (timing_info.adapterType != wgpu::AdapterType::CPU &&
+            adapter.HasFeature(wgpu::FeatureName::TimestampQuery)) {
             device_descriptor.requiredFeatureCount = 1;
             device_descriptor.requiredFeatures = timestamp_feature;
         }
