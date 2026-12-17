@@ -21,7 +21,7 @@ namespace {
 
 // Forward declarations (defined below, used by build_view_effect's sksl case).
 canvas::Canvas::BlendMode parse_blend_keyword(const std::string& kw);
-void parse_named_uniforms(const choc::value::ValueView& obj,
+bool parse_named_uniforms(const choc::value::ValueView& obj,
                           std::vector<canvas::Canvas::NamedUniform>& out);
 
 // Numeric member with a fallback (non-numeric or missing → fallback).
@@ -77,10 +77,6 @@ std::shared_ptr<canvas::ViewEffect> build_view_effect(
         std::string src(spec.hasObjectMember("source")
                             ? spec["source"].getWithDefault<std::string_view>("") : "");
         if (src.empty()) { error = "sksl effect requires a non-empty 'source'"; return nullptr; }
-        // Validate at install time like setWidgetShader — reject with the
-        // compile error rather than installing a shader that paints nothing.
-        auto compile_error = canvas::Canvas::compile_sksl(src);
-        if (!compile_error.empty()) { error = compile_error; return nullptr; }
         auto e = std::make_shared<canvas::SkslPostEffect>();
         e->sksl = std::move(src);
         e->value = effect_num(spec, "value", 0.0f);
@@ -90,9 +86,13 @@ std::shared_ptr<canvas::ViewEffect> build_view_effect(
             e->blend_mode = parse_blend_keyword(
                 std::string(spec["blend"].getWithDefault<std::string_view>("")));
         }
-        if (spec.hasObjectMember("uniforms"))
-            parse_named_uniforms(spec["uniforms"], e->uniforms);
-        return e;
+        if (spec.hasObjectMember("uniforms") &&
+            !parse_named_uniforms(spec["uniforms"], e->uniforms)) {
+            error = "Post-effect uniforms must contain 1 to 4 values per uniform";
+            return nullptr;
+        }
+        error = canvas::Canvas::validate_sksl_post_effect(e->sksl, e->sample_radius, e->uniforms);
+        return error.empty() ? e : nullptr;
     }
     error = "unknown effect type '" + type + "'";
     return nullptr;
@@ -119,15 +119,16 @@ canvas::Canvas::BlendMode parse_blend_keyword(const std::string& kw) {
 }
 
 // Parse an `{name: number | [x,y,z,w]}` object into arbitrary shader uniforms.
-void parse_named_uniforms(const choc::value::ValueView& obj,
+bool parse_named_uniforms(const choc::value::ValueView& obj,
                           std::vector<canvas::Canvas::NamedUniform>& out) {
-    if (!obj.isObject()) return;
+    if (!obj.isObject()) return false;
     for (uint32_t i = 0; i < obj.size(); ++i) {
         canvas::Canvas::NamedUniform nu;
         nu.name = std::string(obj.getObjectMemberAt(i).name);
         const auto& val = obj[nu.name.c_str()];
         if (val.isArray()) {
-            nu.count = std::min<int>(4, static_cast<int>(val.size()));
+            if (val.size() < 1 || val.size() > 4) return false;
+            nu.count = static_cast<int>(val.size());
             for (int k = 0; k < nu.count; ++k)
                 nu.v[k] = static_cast<float>(val[static_cast<uint32_t>(k)]
                                                  .getWithDefault<double>(0.0));
@@ -137,6 +138,7 @@ void parse_named_uniforms(const choc::value::ValueView& obj,
         }
         out.push_back(std::move(nu));
     }
+    return true;
 }
 
 choc::value::Value effect_result(bool success, const std::string& error) {
@@ -390,19 +392,25 @@ void BridgeRegistrars::register_widget_style_filter_clip_api(WidgetBridge& self)
                 return effect_result(true, "");
             }
 
+            const auto reject = [&self](const choc::value::ValueView& spec, const std::string& error) {
+                if (spec.isObject() && spec.hasObjectMember("type") &&
+                    spec["type"].getWithDefault<std::string_view>("") == "sksl")
+                    self.record_shader_reload_error(error);
+                return effect_result(false, error);
+            };
             std::string error;
             std::shared_ptr<canvas::ViewEffect> effect;
             if (parsed.isArray()) {
                 auto chain = std::make_shared<canvas::EffectChain>();
                 for (uint32_t i = 0; i < parsed.size(); ++i) {
                     auto child = build_view_effect(parsed[i], error);
-                    if (!child) return effect_result(false, error);
+                    if (!child) return reject(parsed[i], error);
                     chain->add(std::move(child));
                 }
                 effect = std::move(chain);
             } else {
                 effect = build_view_effect(parsed, error);
-                if (!effect) return effect_result(false, error);
+                if (!effect) return reject(parsed, error);
             }
 
             v->set_effect(std::move(effect));
