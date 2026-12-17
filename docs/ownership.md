@@ -80,13 +80,16 @@ every event; only an owner decision with a ruleset bypass overrides it. The prov
 proves the rows append-only and the Pulp commits and bytes against a Pulp checkout,
 and the mirror build compiles each added source into the target its row names,
 on the platforms the row's scope lists (`macos-arm64` when it names none).
-Two branches that each append rows collide at the tail of the file, so after
-any merge that touches the ledger run
-`python3 tools/mirror/ports_ledger_merge.py --merge --write`. It rewrites the
-file as the rows of `origin/main` unchanged and in order, then the rows only
-your branch added, and refuses if your branch edited or removed a base row.
-`--check` runs the judge's append-only comparison locally, and
-`test_framework_ports.py` runs it too.
+Two branches that each append rows collide at the tail of the file. After any
+merge that touches the ledger run
+`python3 tools/mirror/ports_ledger_merge.py --merge --write`. It restores
+`ports.json` byte for byte from `origin/main` and writes this branch's added
+rows to `ports.d/`, using
+`python3 tools/mirror/framework_ports.py name <framework_path>` names. Rows for
+one framework path keep their chronological order. `--check` runs the judge's
+append-only comparison and row-file checks locally, and `test_framework_ports.py`
+runs them too. Existing open PRs may still append to the legacy ledger while
+the backlog drains. A follow-up will make new legacy appends an error.
 A platform other than macOS builds only from its closure record in
 [`provenance/framework/platforms/`](../provenance/framework/platforms), Pulp's
 build graph for that platform, with no file content. The provenance lane

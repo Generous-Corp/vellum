@@ -2004,39 +2004,29 @@
       "reason": "MIDI-learn persistence the state unit compiles on Linux and Windows."
     },
     {
-      "framework_path": "framework/core/view/include/vellum/view/midi_learn_menu.hpp",
+      "framework_path": "framework/core/view/include/vellum/view/platform/win_plugin_input_router.hpp",
       "change": "added",
       "target": null,
       "origin": "pulp",
-      "pulp_path": "core/view/include/pulp/view/midi_learn_menu.hpp",
+      "pulp_path": "integrations/legacy-platform-hosts/win/include/pulp/view/platform/win_plugin_input_router.hpp",
       "pulp_commits": [
-        "6e0f081beabfdda4fd4ab9b3dd880d713385df11",
-        "6a66ffabbee19fc4506ef5a9047acc806a93edaf",
-        "1ab010ceb5328df34a07a9290dd7157406a75243"
+        "5b84f69cd52b615a9a5b4d88fa7533761b93c557",
+        "e81819737a9ea600f6c44628c14fed89e3795aab"
       ],
-      "framework_blob": "798a8d5745d0c034b3bab686f3f2577d85cbe154",
-      "reason": "Header the Linux and Windows view-core closures list."
+      "framework_blob": "9e6fe74217a01871ae61ae41e22299ec067198de",
+      "reason": "The Windows plug-in editor's pointer and keyboard state machine and its surface lifecycle, HWND-free so every platform runs their tests."
     },
     {
-      "framework_path": "framework/core/view/src/midi_learn_menu.cpp",
+      "framework_path": "framework/core/view/include/vellum/view/platform/win_surface_lifecycle.hpp",
       "change": "added",
-      "target": "pulp-view-core",
+      "target": null,
       "origin": "pulp",
-      "pulp_path": "core/view/src/midi_learn_menu.cpp",
+      "pulp_path": "core/view/include/pulp/view/platform/win_surface_lifecycle.hpp",
       "pulp_commits": [
-        "6e0f081beabfdda4fd4ab9b3dd880d713385df11",
-        "504ff1de985d661b9618d4718bf9558df884a12a",
-        "6a66ffabbee19fc4506ef5a9047acc806a93edaf",
-        "1ab010ceb5328df34a07a9290dd7157406a75243"
+        "e74b0d3ea9700766b512fc9376dd522c22eb1f7f"
       ],
-      "framework_blob": "ea23e942479b3ffe353863a112acbc2996f9f8a6",
-      "platforms": [
-        "linux-x64",
-        "linux-arm64",
-        "windows-x64",
-        "windows-arm64"
-      ],
-      "reason": "Source the view-core unit compiles on Linux and Windows."
+      "framework_blob": "5ce96fb81ca69b257a5ec259070da3b993a2560e",
+      "reason": "The Windows plug-in editor's pointer and keyboard state machine and its surface lifecycle, HWND-free so every platform runs their tests."
     }
   ]
 }
