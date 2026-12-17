@@ -195,11 +195,14 @@ class ScriptedUiSession : public ScriptedEditorSession {
     /// created in.
     bool poll(std::string* error = nullptr) override;
 
-    // Explicitly reload the current script in place: rebuilds the widget bridge
-    // under the SAME root + GPU surface, preserving widget state, and probes the
-    // new code first so a bad reload keeps the last-good UI. The on-demand
-    // counterpart to enable_hot_reload's file-watched poll() — for a host/editor
-    // that wants to reload a just-edited bundle without a file watcher.
+    /// Evaluate one candidate under the current viewport and host bindings,
+    /// preserving the live tree until validation succeeds. Reentrant reloads
+    /// return false; reentrant poll calls defer work until this call unwinds.
+    /// Candidate parameter writes coalesce to the final value per handle at
+    /// acceptance. ParamWritePreview supplies host-specific quantization.
+    /// Embedded font registration queues native work until acceptance; its
+    /// candidate result acknowledges the queue, and parser failures are logged.
+    /// Native menus and capability effects reject candidate execution.
     bool reload(std::string* error = nullptr);
     // Repoint at a different script file and reload it (e.g. swap to another
     // design bundle's ui.js). Updates script_path()/theme_path(); same in-place,
@@ -399,6 +402,7 @@ private:
     std::size_t js_memory_limit_bytes_ = kDefaultJsMemoryLimitBytes;
     ValueChannelAccess value_channel_access_;
 
+    bool rebuilding_ = false;
     std::unique_ptr<ScriptEngine> engine_;
     std::unique_ptr<WidgetBridge> bridge_;
     struct RetiredRuntimeRealm {
@@ -473,8 +477,13 @@ private:
             return;
         // The grant precedes the engine so the port never reports an
         // evaluable realm it has not yet been told about.
-        inspector_port_->set_realm_capabilities(granted_capabilities_);
-        inspector_port_->attach(engine);
+        try {
+            inspector_port_->set_realm_capabilities(granted_capabilities_);
+            inspector_port_->attach(engine);
+        } catch (...) {
+            inspector_port_->detach();
+            throw;
+        }
     }
     void detach_inspector_port() {
         if (inspector_port_)

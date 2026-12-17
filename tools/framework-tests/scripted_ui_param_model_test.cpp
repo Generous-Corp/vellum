@@ -9,6 +9,7 @@
 #include <vellum/value/in_memory_param_model.hpp>
 #include <vellum/value/param_metadata.hpp>
 #include <vellum/view/scripted_ui.hpp>
+#include <vellum/view/parameter_binding.hpp>
 #include <vellum/view/design_codegen.hpp>
 #include <vellum/view/view.hpp>
 #include <vellum/view/widgets.hpp>
@@ -26,7 +27,7 @@ namespace view = vellum::view;
 namespace value = vellum::value;
 
 // Counts the writes and gestures that reach the model it wraps.
-class CountingModel final : public value::ParamModel {
+class CountingModel : public value::ParamModel {
 public:
     explicit CountingModel(value::InMemoryParamModel& inner) : inner_(inner) {}
     int writes = 0;
@@ -110,6 +111,114 @@ FRAMEWORK_TEST(staged_metadata_reads_snapped_writes_and_delivers_each_change_onc
     subscription.reset();
     model.set_normalized(wave, 0.0);
     CHECK(notifications == 3);
+}
+
+class ReentrantModel final : public CountingModel {
+public:
+    using CountingModel::CountingModel;
+    std::function<void()> after_write;
+    void set_normalized(value::ParamHandle p, double n) override {
+        CountingModel::set_normalized(p, n);
+        auto callback = std::exchange(after_write, {});
+        if (callback) callback();
+    }
+};
+
+FRAMEWORK_TEST(acceptance_does_not_suppress_late_subscribers_or_reentrant_host_changes) {
+    auto inner = make_model();
+    ReentrantModel model(inner);
+    auto staged = view::stage_params(model);
+    auto wave = staged->resolve("wave");
+    std::vector<double> early, late;
+    auto first = staged->subscribe([&](auto, double n) { early.push_back(n); });
+    staged->set_normalized(wave, 1.0 / 3.0);
+    auto second = staged->subscribe([&](auto, double n) { late.push_back(n); });
+    model.after_write = [&] { model.set_normalized(wave, 1.0); };
+    CHECK(staged->accept());
+    CHECK(early.size() == 2 && early.back() == 1.0);
+    CHECK(late.size() == 2 && approx_equal(late.front(), 1.0 / 3.0) && late.back() == 1.0);
+}
+
+class DelayedModel final : public CountingModel {
+public:
+    using CountingModel::CountingModel;
+    value::Subscription subscribe(Listener listener) override {
+        auto slot = std::make_shared<Listener>(std::move(listener));
+        listeners.push_back(slot);
+        return value::Subscription([slot] { *slot = {}; });
+    }
+    void set_normalized(value::ParamHandle p, double n) override {
+        const auto before = normalized(p);
+        CountingModel::set_normalized(p, n);
+        const auto after = normalized(p);
+        if (before == after) return;
+        for (auto listener : listeners)
+            pending.push_back([listener, p, after] { if (*listener) (*listener)(p, after); });
+    }
+    void flush() {
+        auto batch = std::exchange(pending, {});
+        for (auto& notify : batch) notify();
+    }
+    std::vector<std::shared_ptr<Listener>> listeners;
+    std::vector<std::function<void()>> pending;
+};
+
+FRAMEWORK_TEST(delayed_acceptance_delivers_once_per_subscription_and_keeps_external_changes) {
+    auto inner = make_model();
+    DelayedModel model(inner);
+    auto staged = view::stage_params(model);
+    auto wave = staged->resolve("wave");
+    std::vector<double> early, late;
+    auto first = staged->subscribe([&](auto, double n) { early.push_back(n); });
+    staged->set_normalized(wave, 1.0 / 3.0);
+    staged->set_normalized(wave, 2.0 / 3.0);
+    auto second = staged->subscribe([&](auto, double n) { late.push_back(n); });
+    CHECK(staged->accept());
+    model.flush();
+    CHECK(early.size() == 2);
+    CHECK(late.size() == 1 && approx_equal(late.back(), 2.0 / 3.0));
+    model.set_normalized(wave, 1.0);
+    model.flush();
+    CHECK(early.size() == 3 && late.size() == 2);
+    // A rejected candidate's queued notifications must not escape destruction.
+    int rejected_deliveries = 0;
+    value::Subscription retained;
+    {
+        auto rejected = view::stage_params(model);
+        retained = rejected->subscribe([&](auto, double) { ++rejected_deliveries; });
+        rejected->set_normalized(wave, 0.0);
+        model.set_normalized(wave, 1.0 / 3.0);
+    }
+    model.flush();
+    CHECK(early.size() == 4 && late.size() == 3);
+    CHECK(rejected_deliveries == 1);
+}
+
+FRAMEWORK_TEST(store_preview_matches_skew_and_plain_domain_steps_without_writing) {
+    vellum::state::StateStore store;
+    store.add_parameter({.id = 7, .name = "Curve", .range = {0.0f, 10.0f, 0.0f, 2.0f, 0.5f}});
+    vellum::state::ParamInfo integer;
+    integer.id = 8;
+    integer.name = "Integer";
+    integer.range = {-10.0f, 10.0f, 0.0f, 2.0f, 0.5f, true};
+    integer.kind = vellum::state::ParamKind::Integer;
+    store.add_parameter(integer);
+    view::StateStoreParamModel source(store);
+    for (auto key : {"Curve", "Integer"}) {
+        auto p = source.resolve(key);
+        for (double n : {0.13, 0.37, 0.61, 0.89}) {
+            auto staged = view::stage_params(source);
+            const auto before = source.normalized(p);
+            staged->set_normalized(p, n);
+            const auto preview = staged->normalized(p);
+            CHECK(source.normalized(p) == before);
+            CHECK(staged->accept());
+            CHECK(approx_equal(preview, source.normalized(p)));
+        }
+        const auto before = source.normalized(p);
+        { auto rejected = view::stage_params(source); rejected->set_normalized(p, 0.01); }
+        CHECK(source.normalized(p) == before);
+    }
 }
 
 FRAMEWORK_TEST(staged_plain_writes_require_an_exact_preview_contract) {

@@ -1,4 +1,5 @@
 #include <vellum/view/widget_bridge.hpp>
+#include <vellum/view/gesture.hpp>
 #include "staged_param_model.hpp"
 #include <vellum/view/parameter_binding.hpp>
 #include <vellum/canvas/bundled_fonts.hpp>
@@ -38,6 +39,39 @@
 #include <unordered_set>
 
 namespace vellum::view {
+
+namespace {
+template <class R, class... Args> struct ReloadRootCallback {
+    std::function<R(Args...)> host;
+    std::function<R(Args...)> script;
+    bool host_enabled = true;
+    R operator()(Args... args) const {
+        auto host_callback = host_enabled ? host : std::function<R(Args...)>{};
+        auto script_callback = script;
+        if constexpr (std::is_void_v<R>) {
+            if (host_callback) host_callback(args...);
+            if (script_callback) script_callback(args...);
+        } else {
+            if (host_callback && host_callback(args...)) return true;
+            return script_callback && script_callback(args...);
+        }
+    }
+};
+
+template <class R, class... Args>
+void preserve_root_callback(std::function<R(Args...)>& candidate,
+                            const std::function<R(Args...)>& current, bool host_enabled = true) {
+    auto host = current;
+    if (auto* previous = current.template target<ReloadRootCallback<R, Args...>>())
+        host = previous->host;
+    candidate = ReloadRootCallback<R, Args...>{std::move(host), std::move(candidate), host_enabled};
+}
+template <class R, class... Args>
+void accept_root_callback(std::function<R(Args...)>& callback) noexcept {
+    if (auto* wrapped = callback.template target<ReloadRootCallback<R, Args...>>())
+        wrapped->host_enabled = true;
+}
+} // namespace
 
 namespace {
 
@@ -340,7 +374,7 @@ WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, state::StateStore* 
     : engine_(engine), root_view_(&root),
       owned_store_(store ? nullptr : std::make_unique<state::StateStore>()),
       store_(store ? *store : *owned_store_),
-      owned_params_(params ? nullptr : std::make_unique<StateStoreParamModel>(store_)),
+      owned_params_(params ? nullptr : std::make_unique<StateStoreParamModel>(store_, true)),
       staged_params_(stage_parameters ? stage_params(params ? *params : *owned_params_) : nullptr),
       params_(staged_params_ ? *staged_params_ : (params ? *params : *owned_params_)), has_store_(store != nullptr),
       granted_capabilities_(granted_capabilities), gpu_surface_(gpu_surface),
@@ -374,6 +408,8 @@ WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, state::StateStore* 
                            std::string("{cause:'") + cause_name +
                                "',focusVisible:" + (visible ? "true" : "false") + "}");
         };
+        auto host_descendant_focus = root_view().on_descendant_focus_event;
+        auto host_focus = root_view().on_focus_event;
         root_view().on_descendant_focus_event = [notify](View& child, bool gained, FocusCause cause) {
             notify(child, gained, cause);
         };
@@ -381,6 +417,8 @@ WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, state::StateStore* 
             BridgeCallbackScope scope(alive);
             if (auto* view = alive->dispatch_root()) notify(*view, gained, cause);
         };
+        preserve_root_callback(root_view().on_descendant_focus_event, host_descendant_focus);
+        preserve_root_callback(root_view().on_focus_event, host_focus);
     }
     eval_or_throw(engine_, "kJSPreamble", dispatch_prelude_js() + kJSPreamblePart2);
     const auto eval_prelude = [this](const char* name, const auto& prelude) {
@@ -475,7 +513,12 @@ std::string WidgetBridge::reload_side_effect_failure() const {
 }
 
 bool WidgetBridge::accept_parameters() noexcept {
-    return !staged_params_ || staged_params_->accept();
+    bool ok = !staged_params_ || staged_params_->accept();
+    auto effects = std::move(accepted_effects_);
+    for (auto& effect : effects) {
+        try { effect(); } catch (...) { ok = false; }
+    }
+    return ok;
 }
 
 void WidgetBridge::transfer_reload_root_style(View& to, View& from, bool swap) {
@@ -541,6 +584,7 @@ void WidgetBridge::transfer_reload_root_style(View& to, View& from, bool swap) {
 }
 
 void WidgetBridge::seed_reload_root(View& candidate, const Theme& theme) {
+    candidate.provisional_input_ = true;
     candidate.set_bounds(root_view().bounds());
     candidate.set_theme(theme);
     candidate.set_id(root_view().id());
@@ -567,14 +611,36 @@ void WidgetBridge::prepare_reload_root(View& destination) {
             child->set_host_actions(destination.host_actions_);
         }
     }
+    candidate.frame_clock_ = destination.frame_clock_;
+    candidate.notify_frame_clock_changed();
     destination.children_.reserve(destination.children_.size() + candidate.child_count());
+    destination.gesture_recognizers_.reserve(destination.gesture_recognizers_.size() +
+                                           candidate.gesture_recognizers_.size());
+    rebind_canvas_relays(candidate, destination);
+    preserve_root_callback(candidate.on_navigation_key, destination.on_navigation_key, false);
+    preserve_root_callback(candidate.on_global_click, destination.on_global_click, false);
+    preserve_root_callback(candidate.on_descendant_focus_event, destination.on_descendant_focus_event, false);
+    preserve_root_callback(candidate.on_focus_event, destination.on_focus_event, false);
+    preserve_root_callback(candidate.on_click, destination.on_click, false);
+    preserve_root_callback(candidate.on_pointer_event, destination.on_pointer_event, false);
+    preserve_root_callback(candidate.on_dom_pointer_event, destination.on_dom_pointer_event, false);
+    preserve_root_callback(candidate.on_dom_pointer_move_event, destination.on_dom_pointer_move_event, false);
+    preserve_root_callback(candidate.on_dom_wheel_event, destination.on_dom_wheel_event, false);
+    preserve_root_callback(candidate.on_drag, destination.on_drag, false);
+    preserve_root_callback(candidate.on_pointer_move, destination.on_pointer_move, false);
+    preserve_root_callback(candidate.on_gesture_cb, destination.on_gesture_cb, false);
+    preserve_root_callback(candidate.on_context_menu, destination.on_context_menu, false);
+    preserve_root_callback(candidate.on_drop, destination.on_drop, false);
+    preserve_root_callback(candidate.on_hover_enter, destination.on_hover_enter, false);
+    preserve_root_callback(candidate.on_hover_leave, destination.on_hover_leave, false);
+    preserve_root_callback(candidate.on_overlay_dismissed, destination.on_overlay_dismissed, false);
+
     std::lock_guard lock(all_bridges_mutex());
     document_navigation_owners().reserve(document_navigation_owners().size() + 1);
 }
 
 void WidgetBridge::publish_reload_root(View& destination) {
     auto& candidate = root_view();
-    rebind_canvas_relays(candidate, destination);
     {
         std::lock_guard lock(all_bridges_mutex());
         auto& owners = document_navigation_owners();
@@ -585,23 +651,44 @@ void WidgetBridge::publish_reload_root(View& destination) {
             owners.insert(std::move(navigation));
         }
         destination.scripted_navigation_input_ = candidate.scripted_navigation_input_;
+        accept_root_callback(candidate.on_navigation_key);
         destination.on_navigation_key = std::move(candidate.on_navigation_key);
+        accept_root_callback(candidate.on_global_click);
         destination.on_global_click = std::move(candidate.on_global_click);
+        accept_root_callback(candidate.on_descendant_focus_event);
         destination.on_descendant_focus_event = std::move(candidate.on_descendant_focus_event);
+        accept_root_callback(candidate.on_focus_event);
         destination.on_focus_event = std::move(candidate.on_focus_event);
+        accept_root_callback(candidate.on_click);
         destination.on_click = std::move(candidate.on_click);
+        accept_root_callback(candidate.on_pointer_event);
         destination.on_pointer_event = std::move(candidate.on_pointer_event);
+        accept_root_callback(candidate.on_dom_pointer_event);
         destination.on_dom_pointer_event = std::move(candidate.on_dom_pointer_event);
+        accept_root_callback(candidate.on_dom_pointer_move_event);
         destination.on_dom_pointer_move_event = std::move(candidate.on_dom_pointer_move_event);
+        accept_root_callback(candidate.on_dom_wheel_event);
         destination.on_dom_wheel_event = std::move(candidate.on_dom_wheel_event);
+        accept_root_callback(candidate.on_drag);
         destination.on_drag = std::move(candidate.on_drag);
+        accept_root_callback(candidate.on_pointer_move);
         destination.on_pointer_move = std::move(candidate.on_pointer_move);
+        accept_root_callback(candidate.on_gesture_cb);
         destination.on_gesture_cb = std::move(candidate.on_gesture_cb);
+        accept_root_callback(candidate.on_context_menu);
         destination.on_context_menu = std::move(candidate.on_context_menu);
+        accept_root_callback(candidate.on_drop);
         destination.on_drop = std::move(candidate.on_drop);
+        accept_root_callback(candidate.on_hover_enter);
         destination.on_hover_enter = std::move(candidate.on_hover_enter);
+        accept_root_callback(candidate.on_hover_leave);
         destination.on_hover_leave = std::move(candidate.on_hover_leave);
+        accept_root_callback(candidate.on_overlay_dismissed);
         destination.on_overlay_dismissed = std::move(candidate.on_overlay_dismissed);
+        for (auto& recognizer : candidate.gesture_recognizers_)
+            destination.gesture_recognizers_.push_back(std::move(recognizer));
+        candidate.gesture_recognizers_.clear();
+        destination.captured_pointers_ = std::move(candidate.captured_pointers_);
         destination.active_drag_ = std::move(candidate.active_drag_);
         auto& interaction = *candidate.interaction_state_;
         const auto rebind_capture = [&](ViewCapture& capture) {
@@ -618,7 +705,8 @@ void WidgetBridge::publish_reload_root(View& destination) {
         destination.interaction_state_ = std::move(candidate.interaction_state_);
         if (destination.interaction_state_->focused_input == &candidate)
             destination.interaction_state_->focused_input = &destination;
-        if (View::focused_input_ == &candidate) View::focused_input_ = &destination;
+        if (destination.interaction_state_->focused_input)
+            View::focused_input_ = destination.interaction_state_->focused_input;
         destination.has_focus_ = candidate.has_focus_;
         destination.focus_visible_ = candidate.focus_visible_;
         destination.focus_cause_ = candidate.focus_cause_;
@@ -643,7 +731,6 @@ void WidgetBridge::publish_reload_root(View& destination) {
         callback_alive_->rebind_dispatch_root(destination);
     }
 
-    destination.notify_frame_clock_changed();
 }
 
 WidgetBridge::~WidgetBridge() {
@@ -706,7 +793,9 @@ bool WidgetBridge::claim_document_navigation_focus() {
         root_view().scripted_navigation_input_ = false;
         return false;
     }
-    root_view().on_navigation_key = [this](const KeyEvent& event) {
+    auto previous_navigation = root_view().on_navigation_key;
+    root_view().on_navigation_key = [this, alive = callback_alive_](const KeyEvent& event) {
+        if (!alive->load(std::memory_order_acquire)) return false;
         // Record that this exact press really reached script here, so the
         // global fan-out can suppress its duplicate of THIS press without
         // suppressing presses it was never offered.
@@ -716,6 +805,7 @@ bool WidgetBridge::claim_document_navigation_focus() {
             static_cast<int>(event.key), event.modifiers, event.is_down,
             &root_view());
     };
+    preserve_root_callback(root_view().on_navigation_key, previous_navigation);
     owners[&root_view()] = this;
     return true;
 }
@@ -727,7 +817,10 @@ void WidgetBridge::release_document_navigation_focus() noexcept {
     if (it == owners.end() || it->second != this) return;
     owners.erase(it);
     root_view().scripted_navigation_input_ = false;
-    root_view().on_navigation_key = {};
+    if (auto* callback = root_view().on_navigation_key.target<ReloadRootCallback<bool, const KeyEvent&>>()) {
+        auto host = std::move(callback->host);
+        root_view().on_navigation_key = std::move(host);
+    } else root_view().on_navigation_key = {};
     // Without the claim there is no path that offers a key here first, so any
     // stamp left pending could only ever suppress a press that was never
     // offered. Drop it with the claim.

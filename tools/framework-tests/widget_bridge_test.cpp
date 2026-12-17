@@ -20,6 +20,7 @@
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/widget_bridge.hpp>
 #include <vellum/view/widgets.hpp>
+#include <vellum/view/gesture.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -55,6 +56,26 @@ int current_process_id() {
 namespace view = vellum::view;
 
 struct WidgetBridgeReloadTestAccess {
+    static view::WidgetBridge* candidate() {
+        for (auto* bridge : view::WidgetBridge::registered_bridges())
+            if (bridge->parameters_staged()) return bridge;
+        return nullptr;
+    }
+    static void add(view::WidgetBridge& bridge, std::unique_ptr<view::View> child) {
+        auto* pointer = child.get();
+        bridge.root_view().add_child(std::move(child));
+        bridge.widgets_[pointer->id()] = pointer;
+    }
+    static std::unique_ptr<view::WidgetBridge> staged(view::ScriptEngine& engine, view::View& root,
+                                               vellum::state::StateStore& store) {
+        return std::unique_ptr<view::WidgetBridge>(new view::WidgetBridge(
+            engine, root, &store, nullptr, nullptr, view::CapabilitySet::all(), true));
+    }
+    static bool accept(view::WidgetBridge& bridge) { return bridge.accept_parameters(); }
+    static bool uses(view::WidgetBridge& bridge, view::ScriptEngine* engine) { return &bridge.engine_ == engine; }
+    static void evaluate(view::WidgetBridge& bridge, const std::string& code) {
+        bridge.engine_.evaluate(code);
+    }
     static void seed(view::WidgetBridge& bridge, view::View& candidate) {
         bridge.seed_reload_root(candidate, bridge.root_view().theme());
     }
@@ -486,6 +507,138 @@ FRAMEWORK_TEST(anonymous_sessions_keep_private_font_ownership_across_reload) {
     CHECK(a.reload(&error));
 }
 
+class ReentrantDetach final : public view::View {
+public:
+    std::function<void()> detached;
+    bool* destroyed = nullptr;
+    ~ReentrantDetach() override { if (destroyed) *destroyed = true; }
+    void on_detached() override { if (detached) detached(); }
+};
+
+FRAMEWORK_TEST(retired_native_detach_cannot_reenter_reload_or_destroy_its_bridge) {
+    view::View root, other_root;
+    vellum::state::StateStore store, other_store;
+    view::ScriptedUiOptions options;
+    options.script_source = "createLabel('label', 0, 0, 100, 20);";
+    options.enable_theme_reload = false;
+    view::ScriptedUiSession session(root, store, options), other(other_root, other_store, options);
+    std::string error;
+    CHECK(session.load(&error));
+    CHECK(other.load(&error));
+    bool destroyed = false, visited = false;
+    auto native = std::make_unique<ReentrantDetach>();
+    native->destroyed = &destroyed;
+    native->detached = [&] {
+        visited = true;
+        CHECK(!session.poll(&error));
+        CHECK(!session.reload(&error));
+        CHECK(error.find("already active") != std::string::npos);
+        CHECK(!destroyed);
+        CHECK(other.reload(&error));
+        CHECK(!destroyed);
+    };
+    root.add_child(std::move(native));
+    CHECK(session.reload(&error));
+    CHECK(visited && !destroyed);
+    session.poll(&error);
+    CHECK(destroyed);
+    CHECK(session.reload(&error));
+}
+
+FRAMEWORK_TEST(rejected_candidate_focus_does_not_replace_another_editors_global_input) {
+    Harness live, other;
+    other.root.claim_input_focus();
+    CHECK(view::View::focused_input_ == &other.root);
+    {
+        view::View candidate;
+        WidgetBridgeReloadTestAccess::seed(live.bridge, candidate);
+        candidate.claim_input_focus();
+        CHECK(view::View::focused_input_ == &other.root);
+    }
+    CHECK(view::View::focused_input_ == &other.root);
+    view::View accepted;
+    WidgetBridgeReloadTestAccess::seed(live.bridge, accepted);
+    view::ScriptEngine engine;
+    view::WidgetBridge bridge(engine, accepted, live.store);
+    accepted.claim_input_focus();
+    WidgetBridgeReloadTestAccess::prepare(bridge, live.root);
+    live.bridge.clear_for_realm_replacement();
+    WidgetBridgeReloadTestAccess::publish(bridge, live.root);
+    CHECK(view::View::focused_input_ == &live.root);
+}
+
+FRAMEWORK_TEST(root_host_callbacks_and_gestures_survive_script_handler_replacement) {
+    Harness live;
+    live.root.set_id("editor");
+    int clicks = 0, focus = 0;
+    live.root.on_click = [&] { ++clicks; };
+    live.root.on_focus_event = [&](bool, auto) { ++focus; };
+    live.root.add_gesture_recognizer(std::make_unique<view::TapRecognizer>());
+    auto* host_gesture = live.root.gesture_recognizer_at(0);
+    view::View candidate;
+    WidgetBridgeReloadTestAccess::seed(live.bridge, candidate);
+    view::ScriptEngine engine;
+    view::WidgetBridge bridge(engine, candidate, live.store);
+    bridge.load_script("registerTapGesture('editor'); registerGesture('editor');"
+                       "on('editor', 'gesturestart', function() { setOpacity('editor', 0.3); });");
+    CHECK(candidate.gesture_recognizer_count() == 1);
+    WidgetBridgeReloadTestAccess::prepare(bridge, live.root);
+    live.root.on_click();
+    CHECK(clicks == 1);
+    live.bridge.clear_for_realm_replacement();
+    WidgetBridgeReloadTestAccess::publish(bridge, live.root);
+    live.root.on_click();
+    live.root.on_focus_event(true, view::FocusCause::programmatic);
+    CHECK(clicks == 2 && focus == 1);
+    CHECK(live.root.gesture_recognizer_count() == 2);
+    CHECK(live.root.gesture_recognizer_at(0) == host_gesture);
+    view::GestureEvent event;
+    event.phase = view::GesturePhase::began;
+    live.root.on_gesture_cb(event);
+    CHECK(std::abs(live.root.opacity() - 0.3f) < 1e-5f);
+    bridge.clear_for_realm_replacement();
+    CHECK(live.root.gesture_recognizer_count() == 1);
+    CHECK(live.root.gesture_recognizer_at(0) == host_gesture);
+}
+
+FRAMEWORK_TEST(candidate_fonts_register_only_after_acceptance_and_menu_calls_reject) {
+    const auto bytes = read_test_font();
+    const auto rejected_family = probe_family("rejected-candidate");
+    const auto accepted_family = probe_family("accepted-candidate");
+    view::View root;
+    vellum::state::StateStore store;
+    view::ScriptedUiOptions options;
+    options.enable_theme_reload = false;
+    options.embedded_assets = {{"face.ttf", bytes.data(), bytes.size()}};
+    options.script_source =
+        "createLabel('label', 0, 0, 100, 20); var mode = fontMode('');"
+        "if (mode === 'reject') { registerEmbeddedFont('" + rejected_family +
+        "', 'face.ttf'); throw Error('reject font'); }"
+        "if (mode === 'accept') registerEmbeddedFont('" + accepted_family + "', 'face.ttf');"
+        "if (mode === 'menu') { try { showContextMenu('[]', 0, 0); } catch (_) {} }";
+    view::ScriptedUiSession session(root, store, options);
+    std::string mode = "initial", error;
+    auto query = [&](std::string_view) { return mode; };
+    session.attach_native_message_handler("fontMode", query, query);
+    CHECK(session.load(&error));
+    auto* old = session.bridge();
+    mode = "reject";
+    CHECK(!session.reload(&error));
+    CHECK(session.bridge() == old);
+    CHECK(!vellum::canvas::is_font_registered(rejected_family));
+    Harness other(view::CapabilitySet{});
+    other.bridge.set_embedded_assets({{"face.ttf", bytes.data(), bytes.size()}});
+    CHECK(register_embedded(other, rejected_family, "face.ttf"));
+    mode = "menu";
+    CHECK(!session.reload(&error));
+    CHECK(error.find("native context menu") != std::string::npos);
+    CHECK(session.bridge() == old);
+    mode = "accept";
+    CHECK(session.reload(&error));
+    CHECK(vellum::canvas::is_font_registered(accepted_family));
+    CHECK(!register_embedded(other, accepted_family, "face.ttf"));
+}
+
 class ResetTestPort final : public view::ScriptInspectorPort {
 public:
     static inline std::function<std::string(EvaluationDeadline)> reset;
@@ -505,10 +658,21 @@ std::unique_ptr<view::ScriptInspectorPort> make_reset_test_port() {
 class ThrowingInspectorPort final : public view::ScriptInspectorPort {
 public:
     static inline bool reject_next = false;
+    static inline int reject_count = 0;
+    static inline std::function<void(view::ScriptEngine*)> during_attach;
     static inline view::ScriptEngine* attached = nullptr;
     void attach(view::ScriptEngine* engine) override {
+        if (reject_count == 1) {
+            --reject_count;
+            throw std::runtime_error("inspector restoration refused");
+        }
         attached = engine;
+        if (reject_count > 1) {
+            --reject_count;
+            throw std::runtime_error("inspector candidate refused");
+        }
         if (std::exchange(reject_next, false)) throw std::runtime_error("inspector refused");
+        if (during_attach) during_attach(engine);
     }
     void detach() override { attached = nullptr; }
     bool pump() override { return false; }
@@ -551,6 +715,10 @@ FRAMEWORK_TEST(reload_restores_the_old_inspector_after_attachment_throws) {
     CHECK(std::abs(store.get_normalized(3) - 0.25f) < 1e-5f);
     old->load_script("setText('old', 'usable');");
     CHECK(dynamic_cast<view::Label*>(label)->text() == "usable");
+    ThrowingInspectorPort::reject_count = 2;
+    CHECK(!session.reload(&error));
+    CHECK(ThrowingInspectorPort::attached == nullptr);
+    CHECK(session.bridge() == old);
     CHECK(session.reload(&error));
     CHECK(std::abs(store.get_normalized(3) - 0.75f) < 1e-5f);
 }
@@ -699,6 +867,214 @@ FRAMEWORK_TEST(runtime_effect_cache_bounds_compiled_sources_before_binding) {
     const std::string too_large(2 * 1024 * 1024 + 1, ' ');
     CHECK(cache.retain(too_large, retained) == retained);
     CHECK(!cache.find(too_large));
+}
+
+class ReloadHook final : public view::View {
+public:
+    std::function<void()> restore, attach;
+    bool save_reload_state(std::string& blob) const override { blob = "saved"; return true; }
+    bool restore_reload_state(std::string_view) override { if (restore) restore(); return true; }
+    void set_window_host(view::WindowHost* host) override {
+        view::View::set_window_host(host);
+        if (attach) attach();
+    }
+};
+
+FRAMEWORK_TEST(candidate_attachment_gestures_keep_symmetric_store_leases) {
+    Harness live;
+    live.store.add_parameter({.id = 1, .name = "Gain", .range = {0, 1, 0.5f}});
+    int begins = 0, ends = 0;
+    live.store.set_gesture_callbacks([&](auto) { ++begins; }, [&](auto) { ++ends; });
+    view::View candidate;
+    WidgetBridgeReloadTestAccess::seed(live.bridge, candidate);
+    view::ScriptEngine engine;
+    auto bridge = WidgetBridgeReloadTestAccess::staged(engine, candidate, live.store);
+    bridge->load_script("createKnob('a', 0, 0, 40, 40); bindWidgetToParam('a', 'Gain');"
+                        "createKnob('b', 40, 0, 40, 40); bindWidgetToParam('b', 'Gain');");
+    auto* a = dynamic_cast<view::Knob*>(bridge->widget("a"));
+    auto* b = dynamic_cast<view::Knob*>(bridge->widget("b"));
+    CHECK(a != nullptr && b != nullptr);
+    if (!a || !b) return;
+    auto hook = std::make_unique<ReloadHook>();
+    auto* attachment = hook.get();
+    candidate.add_child(std::move(hook));
+    attachment->attach = [&] { a->on_gesture_begin(); b->on_gesture_begin(); };
+    WidgetBridgeReloadTestAccess::prepare(*bridge, live.root);
+    CHECK(begins == 0 && ends == 0 && live.store.open_gesture_count() == 0);
+    attachment->attach = {};
+    live.bridge.clear_for_realm_replacement();
+    WidgetBridgeReloadTestAccess::publish(*bridge, live.root);
+    CHECK(WidgetBridgeReloadTestAccess::accept(*bridge));
+    CHECK(begins == 1 && ends == 0 && live.store.open_gesture_count() == 1);
+    a->on_gesture_end();
+    CHECK(ends == 0 && live.store.open_gesture_count() == 1);
+    b->on_gesture_end();
+    CHECK(ends == 1 && live.store.open_gesture_count() == 0);
+    a->on_gesture_begin();
+    a->on_gesture_end();
+    CHECK(begins == 2 && ends == 2 && live.store.open_gesture_count() == 0);
+}
+
+FRAMEWORK_TEST(rejected_attachment_gestures_cannot_release_a_live_knob) {
+    Harness live;
+    live.store.add_parameter({.id = 1, .name = "Gain", .range = {0, 1, 0.5f}});
+    int begins = 0, ends = 0;
+    live.store.set_gesture_callbacks([&](auto) { ++begins; }, [&](auto) { ++ends; });
+    live.bridge.load_script("createKnob('live', 0, 0, 40, 40); bindWidgetToParam('live', 'Gain');");
+    auto* knob = dynamic_cast<view::Knob*>(live.bridge.widget("live"));
+    CHECK(knob != nullptr);
+    if (!knob) return;
+    knob->on_gesture_begin();
+    for (bool retire : {false, true}) {
+        view::View candidate;
+        WidgetBridgeReloadTestAccess::seed(live.bridge, candidate);
+        view::ScriptEngine engine;
+        auto bridge = WidgetBridgeReloadTestAccess::staged(engine, candidate, live.store);
+        bridge->load_script("createKnob('rejected', 0, 0, 40, 40); bindWidgetToParam('rejected', 'Gain');");
+        auto* rejected = dynamic_cast<view::Knob*>(bridge->widget("rejected"));
+        CHECK(rejected != nullptr);
+        if (!rejected) return;
+        auto hook = std::make_unique<ReloadHook>();
+        auto* attachment = hook.get();
+        candidate.add_child(std::move(hook));
+        attachment->attach = [&] {
+            rejected->on_gesture_begin();
+            throw std::runtime_error("gesture attachment rejected");
+        };
+        bool failed = false;
+        try { WidgetBridgeReloadTestAccess::prepare(*bridge, live.root); }
+        catch (const std::runtime_error&) { failed = true; }
+        CHECK(failed);
+        CHECK(begins == 1 && ends == 0);
+        attachment->attach = {};
+        if (retire) bridge->clear_for_realm_replacement();
+        bridge.reset();
+        live.store.flush_deferred_gesture_releases();
+        CHECK(begins == 1 && ends == 0 && live.store.open_gesture_count() == 1);
+        CHECK(live.bridge.widget("live") == knob);
+    }
+    knob->on_gesture_end();
+    CHECK(ends == 1 && live.store.open_gesture_count() == 0);
+}
+
+FRAMEWORK_TEST(empty_candidate_focus_is_private_and_publishes_to_the_empty_root) {
+    view::View detached;
+    detached.claim_input_focus();
+    Harness live;
+    live.root.set_id("editor");
+    live.root.set_focusable(true);
+    for (bool accept : {false, true}) {
+        view::View candidate;
+        WidgetBridgeReloadTestAccess::seed(live.bridge, candidate);
+        view::ScriptEngine engine;
+        auto bridge = WidgetBridgeReloadTestAccess::staged(engine, candidate, live.store);
+        bridge->load_script("if (!setFocus('editor')) throw Error('empty root focus refused');");
+        CHECK(candidate.child_count() == 0);
+        CHECK(candidate.interaction().focused_input == &candidate);
+        CHECK(detached.interaction().focused_input == &detached);
+        CHECK(view::View::focused_input_ == &detached);
+        if (accept) {
+            WidgetBridgeReloadTestAccess::prepare(*bridge, live.root);
+            live.bridge.clear_for_realm_replacement();
+            WidgetBridgeReloadTestAccess::publish(*bridge, live.root);
+            CHECK(live.root.child_count() == 0);
+            CHECK(live.root.interaction().focused_input == &live.root);
+            CHECK(view::focused_input_under_root(live.root) == &live.root);
+            CHECK(view::View::focused_input_ == &live.root);
+        }
+    }
+    CHECK(detached.interaction().focused_input == &detached);
+    detached.release_input_focus();
+}
+
+FRAMEWORK_TEST(root_pointer_capture_replaces_old_ids_and_preserves_moved_children) {
+    Harness live;
+    live.root.set_pointer_capture(7);
+    for (bool accept : {false, true}) {
+        view::View candidate;
+        WidgetBridgeReloadTestAccess::seed(live.bridge, candidate);
+        view::ScriptEngine engine;
+        auto bridge = WidgetBridgeReloadTestAccess::staged(engine, candidate, live.store);
+        candidate.set_pointer_capture(9);
+        bridge->load_script("createPanel('child', '');");
+        auto* child = bridge->widget("child");
+        CHECK(child != nullptr);
+        if (!child) return;
+        child->set_pointer_capture(11);
+        WidgetBridgeReloadTestAccess::prepare(*bridge, live.root);
+        CHECK(live.root.has_pointer_capture(7));
+        CHECK(!live.root.has_pointer_capture(9));
+        CHECK(!candidate.has_pointer_capture(7));
+        CHECK(candidate.has_pointer_capture(9));
+        if (accept) {
+            live.bridge.clear_for_realm_replacement();
+            WidgetBridgeReloadTestAccess::publish(*bridge, live.root);
+            CHECK(!live.root.has_pointer_capture(7));
+            CHECK(live.root.has_pointer_capture(9));
+            CHECK(child->parent() == &live.root && child->has_pointer_capture(11));
+            live.root.release_pointer_capture(9);
+            child->release_pointer_capture(11);
+            CHECK(!live.root.has_pointer_capture(9) && !child->has_pointer_capture(11));
+        }
+    }
+}
+
+FRAMEWORK_TEST(shader_errors_remain_sticky_through_restore_attachment_and_inspector) {
+    struct FactoryGuard {
+        view::ScriptInspectorPortFactory previous = view::script_inspector_port_factory();
+        ~FactoryGuard() {
+            ThrowingInspectorPort::during_attach = {};
+            view::set_script_inspector_port_factory(previous);
+        }
+    } guard;
+    view::set_script_inspector_port_factory(make_throwing_inspector_port);
+    view::View root;
+    vellum::state::StateStore store;
+    view::ScriptedUiOptions options;
+    options.enable_theme_reload = false;
+    options.script_source = "createKnob('dial', 0, 0, 100, 80); installHook('');";
+    view::ScriptedUiSession session(root, store, options);
+    int phase = 0;
+    const auto invalid_then_valid = std::string("setWidgetShader('dial', 'not a shader');") +
+        "setWidgetShader('dial', `" + kGoodBodyShader + "`);";
+    auto install = [&](std::string_view) {
+        if (auto* bridge = WidgetBridgeReloadTestAccess::candidate()) {
+            auto hook = std::make_unique<ReloadHook>();
+            auto* pointer = hook.get();
+            hook->set_id("hook");
+            WidgetBridgeReloadTestAccess::add(*bridge, std::move(hook));
+            auto fail = [bridge, invalid_then_valid] {
+                WidgetBridgeReloadTestAccess::evaluate(*bridge, invalid_then_valid);
+            };
+            if (phase == 1) pointer->restore = fail;
+            if (phase == 2) pointer->attach = fail;
+        }
+        return std::string("ok");
+    };
+    session.attach_native_message_handler("installHook", install, install);
+    std::string error;
+    CHECK(session.load(&error));
+    auto hook = std::make_unique<ReloadHook>();
+    hook->set_id("hook");
+    WidgetBridgeReloadTestAccess::add(*session.bridge(), std::move(hook));
+    auto* old = session.bridge();
+    for (phase = 1; phase <= 3; ++phase) {
+        ThrowingInspectorPort::during_attach = phase == 3
+            ? std::function<void(view::ScriptEngine*)>([&](auto* engine) {
+                auto* candidate = WidgetBridgeReloadTestAccess::candidate();
+                if (candidate && WidgetBridgeReloadTestAccess::uses(*candidate, engine))
+                    engine->evaluate(invalid_then_valid);
+            }) : std::function<void(view::ScriptEngine*)>{};
+        CHECK(!session.reload(&error));
+        CHECK(!error.empty());
+        CHECK(session.bridge() == old);
+        old->load_script("setOpacity('dial', 0.7);");
+        CHECK(std::abs(old->widget("dial")->opacity() - 0.7f) < 1e-5f);
+    }
+    phase = 0;
+    ThrowingInspectorPort::during_attach = {};
+    CHECK(session.reload(&error));
+    CHECK(session.bridge() != old);
 }
 
 FRAMEWORK_TEST(shader_reload_storm_keeps_submitting_the_last_good_shader) {

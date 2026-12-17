@@ -1,4 +1,5 @@
 #include <vellum/view/widget_bridge.hpp>
+#include <vellum/view/gesture.hpp>
 #include <vellum/view/native_view_host.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/canvas/bundled_fonts.hpp>
@@ -211,7 +212,8 @@ void WidgetBridge::commit_realm_retirement(
     assert(destination.children.empty());
     assert(destination.drag == nullptr);
     assert(destination.interaction == nullptr);
-    destination.root_click_callback = std::move(root_view().on_global_click);
+    // Root callbacks may contain host handlers. Their script closures become
+    // inert with callback_alive_; publication replaces only the script half.
     ComboBox::abandon_active_popup(root_view());
     root_view().retire_interaction_state_for_realm_reset(
         destination.drag, destination.interaction);
@@ -257,7 +259,10 @@ void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check, bool defer_
         if (!denial.empty())
             throw std::runtime_error("Runtime.evaluate " + std::string(denial));
     }
-    const auto removed_recognizers = root_view().collect_realm_reset_gestures();
+    auto removed_recognizers = root_view().collect_realm_reset_gestures();
+    removed_recognizers.insert(removed_recognizers.end(), owned_root_gestures_.begin(),
+                              owned_root_gestures_.end());
+    retired_root_gestures_.reserve(owned_root_gestures_.size());
     defer_all_param_gesture_routes();
     if (!roots_to_retire.empty())
         invalidate_cached_subtrees_everywhere(
@@ -268,6 +273,13 @@ void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check, bool defer_
     // permitted after the bridge leaves the global registry and before the
     // child-vector swap. Retirement is one non-throwing ownership transition.
     root_view().prepare_children_for_realm_reset(removed_recognizers);
+    auto& root_gestures = root_view().gesture_recognizers_;
+    for (auto& recognizer : root_gestures)
+        if (std::find(owned_root_gestures_.begin(), owned_root_gestures_.end(), recognizer.get()) !=
+            owned_root_gestures_.end())
+            retired_root_gestures_.push_back(std::move(recognizer));
+    std::erase_if(root_gestures, [](const auto& recognizer) { return !recognizer; });
+    owned_root_gestures_.clear();
     if (callback_alive_)
         callback_alive_->store(false, std::memory_order_release);
     // This is the single commit point for every realm replacement. The old
