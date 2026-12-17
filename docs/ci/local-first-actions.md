@@ -239,8 +239,11 @@ so a pull request cannot drop a test from the lane. The full proof runs the
 manifest's `run-first` tests before the rest of ctest, so the tests that most
 often fail end the job early. On a pull request or queue run, the full proof
 then runs the gpu-labelled tests in one ctest process and the pr-fast and slow
-tests in a second, side by side. Each process runs one test at a time, so no
-two gpu-labelled tests ever run at once. The split runs only when the two
+tests in a second, side by side. The gpu process runs one test at a time, so
+no two gpu-labelled tests ever run at once. The second process runs two tests
+at a time on a runner with at least 6 build jobs and one on a smaller runner;
+the repository variable `VELLUM_CTEST_OTHER_JOBS` (`1` or `2`) overrides that,
+and `1` is the rollback. The split runs only when the two
 label selections are exactly a partition of the tests by name; otherwise the
 whole pass is serial. Pushes, tags and the nightly run are serial by default.
 The level is chosen in this order: a workflow dispatch's `ctest_parallel`
