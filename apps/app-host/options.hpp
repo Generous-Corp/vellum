@@ -12,12 +12,14 @@ namespace vellum::app_host {
 
 struct AutomationStep final {
     enum class Kind {
-        press, input, key, focus, compose, assert_accessibility, assert_text,
-        touch, command, service_result, expected_throw, advance, capture,
+        press, input, key, key_down, key_up, focus, compose, assert_accessibility, assert_text,
+        touch, drag, command, service_result, expected_throw, advance, capture,
     };
     Kind kind;
     std::string node_id;
     std::string value;
+    int dx = 0;
+    int dy = 0;
 };
 
 struct Options final {

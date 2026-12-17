@@ -186,9 +186,43 @@ constexpr const char* kTextSemanticsBundle = R"JS(
 })();
 )JS";
 
+bool model_snapshot_compatibility() {
+    constexpr std::string_view legacy = R"JS(
+      globalThis.__vellum = {
+        protocol: "vellum.authoring-host.v1",
+        snapshotStateJSON() {
+          return JSON.stringify({protocol: this.protocol,
+            state: {model: {pressure: 0.75}, frames: ["x".repeat(17 * 1024 * 1024)]}});
+        }
+      };
+    )JS";
+    constexpr std::string_view current = R"JS(
+      globalThis.__vellum = {
+        protocol: "vellum.authoring-host.v1",
+        snapshotStateJSON() { throw new Error("persistence should not run"); },
+        snapshotModelJSON() {
+          return JSON.stringify({protocol: this.protocol, state: {model: {pressure: 0.75}}});
+        }
+      };
+    )JS";
+    constexpr std::string_view expected =
+        R"({"protocol":"vellum.authoring-host.v1","state":{"model":{"pressure":0.75}}})";
+    for (const auto bundle : {legacy, current}) {
+        std::string error;
+        auto application = vellum::authoring::JsApplication::create(bundle, &error);
+        std::string model;
+        if (!application || !application->snapshot_model(model, &error) || model != expected) {
+            std::cerr << "Model snapshot differed across bridge versions: " << error << '\n';
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (!model_snapshot_compatibility()) return 1;
     std::string bundle = kBundle;
     const bool external_bundle = argc == 2;
     if (external_bundle) {

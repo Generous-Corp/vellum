@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: MIT
+#include <vellum/app_host/application_host.hpp>
+
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+int main() {
+    @autoreleasepool {
+        NSString* directory = [NSTemporaryDirectory()
+            stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        auto* files = NSFileManager.defaultManager;
+        if (![files createDirectoryAtPath:directory withIntermediateDirectories:YES
+                               attributes:nil error:nullptr]) return 1;
+        NSString* path = [directory stringByAppendingPathComponent:@"bundle.js"];
+        NSString* bundle = @R"JS(
+          (() => {
+            let held = false;
+            let pressure = 0;
+            let keyboard = "paired";
+            let input = false;
+            let cancelled = false;
+            const protocol = "vellum.authoring-host.v1";
+            const render = () => JSON.stringify({protocol, tree: {
+              type: "view", id: "instrument", style: {width: 100, height: 60,
+                backgroundColor: pressure > 1 ? "#9140dd" : "#24242a"},
+              events: {press: "begin", drag: "adjust", release: "end", cancel: "cancel",
+                ...(keyboard === "up" ? {} : {keyDown: "down"}),
+                ...(keyboard === "down" ? {} : {keyUp: "up"})
+              }, children: input ? [{type: "text-input", id: "field",
+                primitiveVersion: 1, value: "test",
+                events: {change: "change"}, style: {width: 80, height: 30},
+                children: []
+              }] : []
+            }});
+            globalThis.__vellum = {
+              protocol,
+              renderJSON: render,
+              restoreStateJSON(raw) {
+                const state = JSON.parse(raw);
+                pressure = state.pressure;
+                keyboard = state.keyboard ?? "paired";
+                input = state.input ?? false;
+                cancelled = state.cancelled ?? false;
+                held = keyboard === "up";
+                return render();
+              },
+              dispatchJSON(raw) { const {action, payload} = JSON.parse(raw);
+                if (action === "adjust") pressure += payload.deltaY / 100;
+                if (action === "up") input = false;
+                if (action === "cancel") cancelled = true;
+                held = action === "down"; return render(); },
+              snapshotStateJSON() {
+                const state = {pressure, held};
+                if (cancelled) state.cancelled = true;
+                return JSON.stringify(state);
+              }
+            };
+          })();
+        )JS";
+        if (![bundle writeToFile:path atomically:YES encoding:NSUTF8StringEncoding
+                           error:nullptr]) return 1;
+
+        const auto key = [](NSEventType type, BOOL repeat) {
+            return [NSEvent keyEventWithType:type
+                location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
+                context:nil characters:@"a" charactersIgnoringModifiers:@"a"
+                isARepeat:repeat keyCode:0];
+        };
+        const auto verifySingleBinding = [&](const char* state,
+                                             const std::vector<std::string>& expected) {
+            std::vector<std::string> snapshots;
+            std::string failure;
+            NSView* surface = vellum::app_host::create_application_view(
+                NSMakeRect(0, 0, 100, 60), path.fileSystemRepresentation, state,
+                [&](auto snapshot) { snapshots.emplace_back(snapshot); }, failure);
+            if (!surface) {
+                std::cerr << failure << '\n';
+                return false;
+            }
+            [surface keyDown:key(NSEventTypeKeyDown, NO)];
+            [surface keyDown:key(NSEventTypeKeyDown, YES)];
+            [surface keyUp:key(NSEventTypeKeyUp, NO)];
+            if (snapshots != expected) {
+                std::cerr << "Wrong single-binding key dispatch for " << state << '\n';
+                return false;
+            }
+            return true;
+        };
+        if (!verifySingleBinding(R"({"pressure":0.75,"keyboard":"down"})",
+                                 {R"({"pressure":0.75,"held":false})", R"({"pressure":0.75,"held":true})"}) ||
+            !verifySingleBinding(R"({"pressure":0.75,"keyboard":"up"})",
+                                 {R"({"pressure":0.75,"held":true})", R"({"pressure":0.75,"held":false})"})) {
+            [files removeItemAtPath:directory error:nullptr];
+            return 1;
+        }
+
+        for (const bool accessibility : {false, true}) {
+            std::vector<std::string> snapshots;
+            std::string failure;
+            NSView* surface = vellum::app_host::create_application_view(
+                NSMakeRect(0, 0, 100, 60), path.fileSystemRepresentation,
+                R"({"pressure":0.75,"input":true})",
+                [&](auto snapshot) { snapshots.emplace_back(snapshot); }, failure);
+            if (!surface) {
+                std::cerr << failure << '\n';
+                return 1;
+            }
+            [surface keyDown:key(NSEventTypeKeyDown, NO)];
+            if (accessibility) {
+                NSAccessibilityCustomAction* focus = nil;
+                for (NSAccessibilityElement* element in surface.accessibilityChildren) {
+                    for (NSAccessibilityCustomAction* action in element.accessibilityCustomActions) {
+                        if ([action.name isEqualToString:@"Focus"]) focus = action;
+                    }
+                }
+                if (!focus || focus.handler()) {
+                    std::cerr << "Accessibility focus did not reject the removed input\n";
+                    return 1;
+                }
+            } else {
+                [surface mouseDown:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+                    location:[surface convertPoint:NSMakePoint(20, 15) toView:nil]
+                    modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0
+                    clickCount:1 pressure:1]];
+            }
+            const auto selection = [(id<NSTextInputClient>)surface selectedRange];
+            if (selection.location != NSNotFound || snapshots.size() != 3 ||
+                snapshots.back() != R"({"pressure":0.75,"held":false})") {
+                std::cerr << "A removed input retained focus after key release\n";
+                return 1;
+            }
+        }
+
+        std::vector<std::string> observed;
+        std::string error;
+        NSView* view = vellum::app_host::create_application_view(
+            NSMakeRect(0, 0, 100, 60), path.fileSystemRepresentation,
+            R"({"pressure":0.75})", [&](auto snapshot) { observed.emplace_back(snapshot); }, error);
+        [files removeItemAtPath:directory error:nullptr];
+        if (!view) {
+            std::cerr << error << '\n';
+            return 1;
+        }
+        NSView* parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 60)];
+        [parent addSubview:view];
+        [view keyDown:key(NSEventTypeKeyDown, NO)];
+        [view keyDown:key(NSEventTypeKeyDown, YES)];
+        [view keyUp:key(NSEventTypeKeyUp, NO)];
+        const auto keySnapshots = observed;
+        const auto mouse = [&](NSEventType type, CGFloat y) {
+            return [NSEvent mouseEventWithType:type
+                location:[view convertPoint:NSMakePoint(20, y) toView:nil]
+                modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0
+                clickCount:1 pressure:1];
+        };
+        [view mouseDown:mouse(NSEventTypeLeftMouseDown, 20)];
+        const auto pressed = observed.size();
+        [view mouseMoved:mouse(NSEventTypeMouseMoved, 50)];
+        if (observed.size() != pressed) {
+            std::cerr << "hover mutated captured drag: " << observed.back() << '\n';
+            return 1;
+        }
+        [view mouseDragged:mouse(NSEventTypeLeftMouseDragged, 25)];
+        if (observed.size() != pressed + 1 || observed.back() != R"({"pressure":0.8,"held":false})") {
+            std::cerr << "wrong drag delta: " << observed.back() << '\n';
+            return 1;
+        }
+        [view mouseUp:mouse(NSEventTypeLeftMouseUp, 25)];
+        using vellum::app_host::PointerPhase;
+        const auto pointer = [&](PointerPhase phase, float y) {
+            return vellum::app_host::dispatch_application_pointer(view, phase, 20, y, error);
+        };
+        std::vector<std::uint8_t> png;
+        std::vector<std::uint8_t> changedPng;
+        if (!vellum::app_host::capture_application_view(view, png, error) ||
+            png.size() < 8 || png[0] != 0x89U || png[1] != 'P' || png[2] != 'N' || png[3] != 'G' ||
+            !pointer(PointerPhase::down, 20) || !pointer(PointerPhase::move, 45) ||
+            !pointer(PointerPhase::up, 45) ||
+            observed.back() != R"({"pressure":1.05,"held":false})" ||
+            !vellum::app_host::capture_application_view(view, changedPng, error) || changedPng == png ||
+            !pointer(PointerPhase::down, 20)) {
+            std::cerr << "Embedded capture or pointer automation failed: " << error << '\n';
+            return 1;
+        }
+        const auto beforeCancel = observed.size();
+        [view performSelector:@selector(windowResignedKey:) withObject:nil];
+        if (observed.size() != beforeCancel + 1 ||
+            observed.back() != R"({"pressure":1.05,"held":false,"cancelled":true})") {
+            std::cerr << "window deactivation did not cancel pointer capture\n";
+            return 1;
+        }
+        if (!pointer(PointerPhase::move, 45) || observed.size() != beforeCancel + 1) {
+            std::cerr << "pointer capture survived window deactivation\n";
+            return 1;
+        }
+        [view removeFromSuperview];
+        NSWindow* window = [[NSWindow alloc]
+            initWithContentRect:NSMakeRect(0, 0, 100, 60)
+                      styleMask:NSWindowStyleMaskBorderless
+                        backing:NSBackingStoreBuffered
+                          defer:NO];
+        [window setContentView:view];
+        [view setFrameSize:NSMakeSize(140, 80)];
+        CAMetalLayer* layer = static_cast<CAMetalLayer*>(view.layer);
+        const CGFloat scale = window.backingScaleFactor;
+        if (layer == nil || std::abs(layer.drawableSize.width - 140 * scale) > 0.5 ||
+            std::abs(layer.drawableSize.height - 80 * scale) > 0.5) {
+            std::cerr << "embedded surface did not follow a host resize\n";
+            return 1;
+        }
+        [window setContentView:nil];
+        [window close];
+        if (keySnapshots != std::vector<std::string>{
+                R"({"pressure":0.75,"held":false})",
+                R"({"pressure":0.75,"held":true})",
+                R"({"pressure":0.75,"held":false})"}) {
+            for (const auto& snapshot : observed) std::cerr << snapshot << '\n';
+            return 1;
+        }
+    }
+    return 0;
+}
