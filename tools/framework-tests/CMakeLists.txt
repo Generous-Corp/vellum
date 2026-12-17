@@ -282,13 +282,14 @@ endif()
 # The test takes its target definitions from the view-core unit it links, so it
 # fails when the closure leaves the backend out.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
+    set(_screenshot_skia_args)
+    if(NOT WIN32)
+        list(APPEND _screenshot_skia_args ARGS "${CMAKE_CURRENT_BINARY_DIR}/screenshot-skia-fixtures")
+    endif()
     vellum_add_framework_test(screenshot-skia
         SOURCES screenshot_skia_test.cpp
         UNITS Vellum::MirrorView_core
-        ARGS "${CMAKE_CURRENT_BINARY_DIR}/screenshot-skia-fixtures")
-    if(WIN32)
-        target_link_libraries(vellum-framework-screenshot-skia-test PRIVATE advapi32)
-    endif()
+        ${_screenshot_skia_args})
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES screenshot_skia_test.cpp)
 endif()

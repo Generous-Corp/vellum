@@ -1,23 +1,8 @@
-// Cross-platform Skia raster screenshot backend.
+// Built-in Skia raster capture for Linux and Windows. SkSurfaces::Raster and
+// SkPngEncoder render and encode on the CPU, including on headless hosts.
 //
-// Apple has a native CoreGraphics + Skia screenshot path in
-// platform/mac/screenshot_mac.mm. On Windows/Linux there was previously NO
-// built-in render backend — render_to_png/file/rgba returned empty unless a
-// host registered a ScreenshotProvider (screenshot_stub.cpp). That left the
-// foreign-host embed SDK (its RGBA and PNG frame render entry points) unable to
-// produce a deterministic frame on non-Apple platforms out of the box.
-//
-// This file provides the missing built-in backend using Skia's portable raster
-// surface (SkSurfaces::Raster — pure CPU, no GPU/llvmpipe required, so it works
-// in a headless VM) and SkPngEncoder for the PNG encode. It is the exact same
-// raster shape as render_*_skia in screenshot_mac.mm, lifted to a platform-
-// neutral C++ TU so Linux + Windows share one implementation.
-//
-// Compilation: only on non-Apple builds that have Skia (VELLUM_HAS_SKIA). The
-// provider-registration API (set/clear/has_screenshot_provider) stays in
-// screenshot_stub.cpp and is always compiled; the stub's render_* fallback
-// impls are gated OFF when this file is present (see screenshot_stub.cpp and
-// core/view/CMakeLists.txt) so there is exactly one definition.
+// screenshot_stub.cpp owns provider registration and compiles its render
+// fallbacks only when the platform has no built-in screenshot backend.
 
 #include <vellum/view/screenshot.hpp>
 #include <vellum/runtime/scoped_no_alloc.hpp>
@@ -45,10 +30,7 @@
 
 namespace vellum::view {
 
-// Defined in screenshot_stub.cpp — the host-registered provider lookup. We
-// declare it here so the built-in Skia backend can still honor an explicit
-// host provider (e.g. a GPU-accurate capture the host wants to override with),
-// preserving the pre-existing contract that a registered provider wins.
+// The host provider registered in screenshot_stub.cpp takes precedence.
 std::vector<uint8_t> invoke_screenshot_provider(View& root, uint32_t width,
                                                 uint32_t height, float scale,
                                                 ScreenshotBackend backend,
