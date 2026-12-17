@@ -310,6 +310,9 @@ class MainProofTests(unittest.TestCase):
         self.assertEqual(len(report["alarms"]), 1)
         self.assertIn("no full proof of main started", report["alarms"][0])
         self.assertTrue(self.evaluate([])["alarms"])
+        # A periodic proof that yielded its Mac never ran: the gap still counts.
+        self.assertTrue(self.evaluate([main_run(2, "cancelled", hours_ago=1, event="workflow_dispatch"),
+                                       main_run(1, "success", hours_ago=40)])["alarms"])
         # A run still in progress counts as started.
         self.assertEqual(self.evaluate([main_run(2, None, hours_ago=1, status="in_progress"),
                                         main_run(1, "success", hours_ago=31)])["alarms"], [])
@@ -392,6 +395,7 @@ class MainProofWorkflowTests(unittest.TestCase):
         self.assertIn("cron: '23 */6 * * *'", self.text)
         for fragment in ("github.event_name != 'workflow_run'", "head_branch == 'main'",
                          "event == 'schedule'", "event == 'workflow_dispatch'",
+                         "event == 'merge_group'", "event == 'push'",
                          "triggering_actor.login == 'github-actions[bot]'",
                          "head_repository.full_name == github.repository"):
             self.assertIn(fragment, self.job)

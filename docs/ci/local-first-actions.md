@@ -316,8 +316,9 @@ workflows dispatch. When the latest one failed, was cancelled or timed out, or
 when none started in the last 30 hours, it opens or updates one issue titled
 "Main GPU proof: failed or missing". The issue links the failing runs and the
 range from the last green sha to the first bad one, and closes when a later run
-passes. It runs after each such proof and every six hours, which catches a
-scheduled run GitHub never started.
+passes. It runs after each such proof, after every queue run and push to
+`main`, and every six hours. A scheduled run GitHub never started fires no
+event of its own, and GitHub delays this repository's scheduled runs by hours.
 
 ### Organization settings required before enablement
 

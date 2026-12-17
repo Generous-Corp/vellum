@@ -292,14 +292,14 @@ def _parse_time(value: str) -> datetime:
 def evaluate_main_proof(runs: list[dict[str, Any]], *, repository: str, now: datetime,
                         max_gap_hours: float) -> dict[str, Any]:
     """The state of main's backstop proof: the latest verdict, any failing streak, and the gap."""
-    mine = sorted((run for run in runs if is_main_proof(run, repository)),
-                  key=lambda run: (run.get("created_at") or "", run.get("id") or 0), reverse=True)
     # A periodic dispatch cancels itself to give its Mac to a waiting queue
-    # proof; that is a yield, not a verdict. A run that never finishes is
-    # still caught by the gap.
+    # proof; that is a yield, neither a verdict nor a proof that started, so
+    # it counts for nothing and the gap still runs.
+    mine = sorted((run for run in runs if is_main_proof(run, repository)
+                   and not (run.get("event") == "workflow_dispatch" and run.get("conclusion") == "cancelled")),
+                  key=lambda run: (run.get("created_at") or "", run.get("id") or 0), reverse=True)
     completed = [run for run in mine if run.get("status") == "completed"
-                 and run.get("conclusion") not in ("neutral", "skipped", None)
-                 and not (run.get("event") == "workflow_dispatch" and run.get("conclusion") == "cancelled")]
+                 and run.get("conclusion") not in ("neutral", "skipped", None)]
     streak: list[dict[str, Any]] = []
     last_green: dict[str, Any] | None = None
     for run in completed:

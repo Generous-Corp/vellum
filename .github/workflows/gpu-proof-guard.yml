@@ -85,16 +85,19 @@ jobs:
     # the queue does not prove, and nothing else reports it. A failed,
     # cancelled or timed-out run opens (or updates) one tracking issue with the
     # run links and the range from the last green sha to the first bad one;
-    # a later green run closes it. The six-hourly schedule also catches a
-    # proof that never started: GitHub drops scheduled runs, and no
-    # workflow_run event fires for a run that does not exist.
+    # a later green run closes it. A proof that never started fires no
+    # workflow_run event, and GitHub delays this repository's scheduled runs
+    # by many hours, so the gap is also checked after every queue run and
+    # every push to main, which complete many times a day.
     if: >-
       github.event_name != 'workflow_run'
-      || (github.event.workflow_run.head_branch == 'main'
-        && github.event.workflow_run.head_repository.full_name == github.repository
-        && (github.event.workflow_run.event == 'schedule'
-          || (github.event.workflow_run.event == 'workflow_dispatch'
-            && github.event.workflow_run.triggering_actor.login == 'github-actions[bot]')))
+      || (github.event.workflow_run.head_repository.full_name == github.repository
+        && (github.event.workflow_run.event == 'merge_group'
+          || (github.event.workflow_run.head_branch == 'main'
+            && (github.event.workflow_run.event == 'schedule'
+              || github.event.workflow_run.event == 'push'
+              || (github.event.workflow_run.event == 'workflow_dispatch'
+                && github.event.workflow_run.triggering_actor.login == 'github-actions[bot]')))))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
