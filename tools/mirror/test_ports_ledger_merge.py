@@ -104,12 +104,6 @@ class PureRulesTest(unittest.TestCase):
             self.assertEqual(plm.fp.replay(legacy, set()), plm.fp.replay(migrated, set()))
             self.assertEqual([row["reason"] for _, row in row_files], ["shared-added", "shared-scoped"])
 
-    def test_legacy_tail_append_remains_the_negative_control(self) -> None:
-        base, main_only, mine = [row("a")], [row("m")], [row("x")]
-        legacy = base + main_only + mine
-        self.assertEqual(plm.append_only_errors(base + main_only, legacy), [])
-        self.assertEqual([item["reason"] for item in legacy], ["a", "m", "x"])
-
 
 class GitMergeTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -150,6 +144,20 @@ class GitMergeTest(unittest.TestCase):
 
     def rows(self) -> list[dict]:
         return json.loads((self.root / plm.LEDGER).read_text())["rows"]
+
+    def test_legacy_tail_append_is_the_conflict_the_row_files_remove(self) -> None:
+        # Negative control: appending to the ledger tail on both sides conflicts in git; the helper's
+        # row-file migration is what resolves it, and --check then validates the migrated row file.
+        merge = self.git("merge", "-q", "origin/main", check=False)
+        self.assertNotEqual(merge.returncode, 0, "legacy tail appends on both sides must conflict")
+        self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 1)
+        self.assertEqual(plm.main(["--root", str(self.root), "--merge", "--write"]), 0)
+        self.assertEqual([r["reason"] for r in self.rows()], ["a", "b", "m"])
+        self.assertEqual(len(plm.fp.read_row_files(self.root)[0]), 1)
+        self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 0)
+        (target,) = sorted((self.root / plm.fp.ROW_DIR).iterdir())
+        target.write_text("{not json", encoding="utf-8")  # the migrated row file is what --check must cover
+        self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 1)
 
     def test_a_conflicted_merge_is_rebuilt_with_main_first(self) -> None:
         main_bytes = self.git("show", "origin/main:provenance/framework/ports.json").stdout.encode()
@@ -201,7 +209,41 @@ class GitMergeTest(unittest.TestCase):
         merge = self.git("merge", "-q", "sibling", check=False)
         self.assertEqual(merge.returncode, 0, merge.stderr)
         self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 0)
-        self.assertEqual(len(plm.fp.read_row_files(self.root)[0]), 2)
+        files, file_errors = plm.fp.read_row_files(self.root)
+        self.assertEqual((len(files), file_errors), (2, []))
+        parsed, parse_errors = plm.fp.parse_row_files(files)
+        self.assertEqual(parse_errors, [])
+        self.assertEqual([r["reason"] for _, r in parsed], ["x", "y"])
+        rows = self.rows() + [r for _, r in parsed]
+        self.assertEqual(plm.replay_errors(self.root, rows), [])
+
+    def merged_with_one_row_file(self) -> Path:
+        self.git("merge", "-q", "origin/main", check=False)
+        self.assertEqual(plm.main(["--root", str(self.root), "--merge", "--write"]), 0)
+        (target,) = sorted((self.root / plm.fp.ROW_DIR).iterdir())
+        self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 0)
+        return target
+
+    def test_check_fails_on_a_malformed_row_file(self) -> None:
+        target = self.merged_with_one_row_file()
+        target.write_text("{not json", encoding="utf-8")
+        self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 1)
+
+    def test_check_fails_on_a_misnamed_row_file(self) -> None:
+        target = self.merged_with_one_row_file()
+        target.rename(target.with_name("stray.json"))
+        self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 1)
+
+    def test_check_fails_on_a_row_file_that_conflicts_in_replay(self) -> None:
+        self.merged_with_one_row_file()
+        clash = row("a")  # the ledger already adds framework/a.txt; a second add cannot replay
+        name = plm.fp.row_file_name(clash["framework_path"], 1)
+        (self.root / plm.fp.ROW_DIR / name).write_text(json.dumps(clash), encoding="utf-8")
+        files, _ = plm.fp.read_row_files(self.root)
+        parsed, parse_errors = plm.fp.parse_row_files(files)
+        self.assertEqual(parse_errors, [])  # well formed: only the replay can reject it
+        self.assertTrue(plm.replay_errors(self.root, self.rows() + [r for _, r in parsed]))
+        self.assertEqual(plm.main(["--root", str(self.root), "--check"]), 1)
 
     def test_a_symlinked_ledger_is_never_read_or_written_through(self) -> None:
         outside = Path(self.temporary.name + "-outside.json")

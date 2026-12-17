@@ -217,7 +217,11 @@ def run(root: Path, reference: str, write: bool, check: bool) -> int:
         except LedgerMergeError as error:
             print(f"ports ledger: {error}", file=sys.stderr)
             return 1
-        errors = append_only_errors(base_rows, rows) + replay_errors(root, rows)
+        files, file_errors = fp.read_row_files(root)
+        row_file_rows, row_errors = fp.parse_row_files(files)
+        errors = append_only_errors(base_rows, rows) + file_errors + row_errors
+        if not file_errors and not row_errors:
+            errors += replay_errors(root, rows + [row for _, row in row_file_rows])
         for error in errors:
             print(f"ports ledger: {error}", file=sys.stderr)
         return 1 if errors else 0
