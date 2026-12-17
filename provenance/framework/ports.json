@@ -1714,6 +1714,84 @@
       "target": "pulp-state"
     },
     {
+      "framework_path": "framework/core/render/include/vellum/render/gpu_pass.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/render/include/pulp/render/gpu_pass.hpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+        "31829c27eeafaface56831aa38c9a7b5c62892c9",
+        "fd0d7f997a82155f585d915d5c1d33375f4420a3",
+        "165c0283992332eec47ca7c1e7a600b095f26813",
+        "cd392ae423e24b47b74a4308caa7e62ee03f5793"
+      ],
+      "framework_blob": "e0e4438e3093b02264404a5aaa1da1bb093d2579",
+      "reason": "Declares the GPU pass gpu_pass.cpp defines."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_readback.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/render/src/gpu_readback.hpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c"
+      ],
+      "framework_blob": "f42058e4f4bf469ddd76520a1630a7d43830550b",
+      "reason": "GPU readback interface gpu_pass.cpp and gpu_readback.cpp include."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_readback_layout.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/render/src/gpu_readback_layout.hpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c"
+      ],
+      "framework_blob": "e7c7d1e95f276781960fe3ae3183bdaed133af14",
+      "reason": "Readback row layout the render-2d closures list."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_readback.cpp",
+      "change": "added",
+      "target": "pulp-render",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/gpu_readback.cpp",
+      "pulp_commits": [
+        "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+        "31829c27eeafaface56831aa38c9a7b5c62892c9",
+        "2127ecd31b93d0f53785cab60c81b4cd4a28fdf8"
+      ],
+      "framework_blob": "5b237d06a435eb067a04119de20f43cbdbb8df07",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "GPU readback the render unit compiles on Linux and Windows."
+    },
+    {
+      "framework_path": "framework/core/render/src/gpu_startup_report.cpp",
+      "change": "added",
+      "target": "pulp-gpu-device",
+      "origin": "pulp",
+      "pulp_path": "core/render/src/gpu_startup_report.cpp",
+      "pulp_commits": [
+        "f531b5166f326835ff7cb3e6d24cfd704cc5878c"
+      ],
+      "framework_blob": "6eb727d00695f7aaaa1b986164b117b4f05e836b",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "GPU startup report the GPU device unit compiles on Linux and Windows."
+    },
+    {
       "change": "added",
       "framework_blob": "6aeb5b52acc4eadf82ccdf00b4ed0819fb3a1c04",
       "framework_path": "framework/core/state/include/vellum/state/preset_program_map.hpp",
