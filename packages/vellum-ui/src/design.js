@@ -3,7 +3,7 @@ import {
     MAX_DESIGN_DEPTH as MAXIMUM_DEPTH,
     MAX_DESIGN_NODES as MAXIMUM_NODES,
 } from './limits.generated.js';
-import { Button, Canvas, Image, Path, Plot, Stack, Text, TextRun, Vector, View, jsx } from './runtime.js';
+import { jsx } from './runtime.js';
 
 const EVENT_PROPERTIES = Object.freeze({
     press: 'onPress',
@@ -459,18 +459,18 @@ function resolveMaskReferences(node, version) {
     }
 }
 
-function componentFor(node) {
-    if (node.plot !== undefined) return Plot;
-    if (node.kind === 'button') return Button;
-    if (node.kind === 'text') return Text;
-    if (node.kind === 'image') return Image;
-    if (node.kind === 'canvas') return Canvas;
-    if (node.kind === 'text-run') return TextRun;
-    if (node.kind === 'path') return Path;
-    if (node.kind === 'vector') return Vector;
+function intrinsicFor(node) {
+    if (node.plot !== undefined) return 'plot';
+    if (node.kind === 'button') return 'button';
+    if (node.kind === 'text') return 'text';
+    if (node.kind === 'image') return 'image';
+    if (node.kind === 'canvas') return 'canvas';
+    if (node.kind === 'text-run') return 'text-run';
+    if (node.kind === 'path') return 'path';
+    if (node.kind === 'vector') return 'vector';
     if (node.kind === 'view') {
         const display = node.properties?.layout?.display;
-        return display === 'flex' || display === 'grid' ? Stack : View;
+        return display === 'flex' || display === 'grid' ? 'stack' : 'view';
     }
     throw new Error(`unsupported materialized design node kind: ${node.kind}`);
 }
@@ -536,7 +536,7 @@ function materializeNode(node, context, depth, root = false) {
         }
         const run = { style, text: typeof node.text === 'string' ? node.text : '' };
         if (Object.keys(refs).length > 0) run.tokenRefs = { ...refs };
-        return jsx(TextRun, run, node.id);
+        return jsx('text-run', run, node.id);
     }
     const properties = {
         id: node.id,
@@ -580,7 +580,7 @@ function materializeNode(node, context, depth, root = false) {
             properties[property] = handler;
         }
     }
-    return jsx(componentFor(node), properties, node.id);
+    return jsx(intrinsicFor(node), properties, node.id);
 }
 
 // Check even hidden descendants before lowering; an unsupported field must
