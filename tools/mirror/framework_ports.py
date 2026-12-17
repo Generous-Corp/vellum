@@ -69,6 +69,30 @@ SCHEMA_V1 = "vellum.framework-ports.v1"
 SCHEMA = "vellum.framework-ports.v2"
 SCHEMAS = (SCHEMA_V1, SCHEMA)
 FRAMEWORK_PREFIX = "framework/"
+# Pulp moved its unported Linux, Windows and web window hosts into
+# integrations/legacy-platform-hosts after the transfer; framework/ keeps them
+# where the transfer put them. A closure exported after the move names the new
+# Pulp path, which maps back here. Each prefix is one directory move in Pulp,
+# applied as a whole, so a path maps only if that whole move did. The mirror
+# build (mirror_package.mirrored) and the ports-ledger proof
+# (verify_extraction.framework_ports_pulp_errors) both read this table.
+PULP_RELOCATIONS = (
+    ("integrations/legacy-platform-hosts/linux/include", "core/view/include"),
+    ("integrations/legacy-platform-hosts/win/include", "core/view/include"),
+    ("integrations/legacy-platform-hosts/web/include", "core/view/include"),
+    ("integrations/legacy-platform-hosts/linux/src", "core/view/platform/linux"),
+    ("integrations/legacy-platform-hosts/win/src", "core/view/platform/win"),
+)
+
+
+def relocated(relative: str) -> str:
+    """The transfer-time spelling of a Pulp path Pulp has since moved."""
+    for moved, original in PULP_RELOCATIONS:
+        if relative == moved or relative.startswith(moved + "/"):
+            return original + relative[len(moved):]
+    return relative
+
+
 # Third-party source is pinned by blob and changes only through
 # provenance/framework/external-updates.json, never through this ledger.
 EXTERNAL_PREFIX = "framework/external/"
