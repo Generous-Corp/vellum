@@ -370,8 +370,22 @@ def configured_boundary(root: Path) -> dict[str, object]:
     return json.loads((root / "provenance/active-source-boundary.json").read_text())
 
 
+def is_finder_metadata(path: Path) -> bool:
+    """A macOS Finder file (.DS_Store, AppleDouble ._*); only an untracked one is outside the file set."""
+    return path.name == ".DS_Store" or path.name.startswith("._")
+
+
+def tracked_paths(root: Path) -> set[str]:
+    """Paths git tracks under root; empty when root is not a git checkout."""
+    done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=False)
+    if done.returncode:
+        return set()
+    return set(done.stdout.decode("utf-8", errors="surrogateescape").split("\0"))
+
+
 def active_files(root: Path, roots: Iterable[str]) -> Iterable[Path]:
     seen: set[Path] = set()
+    tracked: set[str] | None = None
     for relative in roots:
         candidate = root / relative
         if candidate.is_file():
@@ -385,6 +399,10 @@ def active_files(root: Path, roots: Iterable[str]) -> Iterable[Path]:
                 continue
             if any(part in {"node_modules", "__pycache__", ".git"} for part in path.parts):
                 continue
+            if is_finder_metadata(path):
+                tracked = tracked_paths(root) if tracked is None else tracked
+                if path.relative_to(root).as_posix() not in tracked:
+                    continue
             seen.add(path)
             yield path
 
@@ -1822,7 +1840,9 @@ def framework_ports_pulp_errors(pulp_root: Path, pulp_main_ref: str, rows: list[
     Each commit must be a commit object in the checkout and an ancestor of
     `pulp_main_ref`. For an added row, pulp_path must be a regular file at the
     last named commit; framework_path must be the path the transfer's rename
-    gives it; and framework_blob must be the blob of that file's bytes put
+    gives it, after a path Pulp has since moved is mapped back to where
+    framework/ keeps it (framework_ports.PULP_RELOCATIONS, the mirror build's
+    map); and framework_blob must be the blob of that file's bytes put
     through the transfer's rename (verify_mirror_rename_identity.forward_bytes
     with the transfer record's rename table, the transform the transfer proof
     itself applies), then through the port respell table
@@ -1843,6 +1863,7 @@ def framework_ports_pulp_errors(pulp_root: Path, pulp_main_ref: str, rows: list[
     respell table is derived from.
     """
     identity = load_rename_identity_verifier()
+    ports = load_framework_ports()
     rename = rename or {}
     table_ok = all(key in rename for key in ("from", "to", "include_units", "objc_classes", "objc_class_prefix",
                                              "literal_exclusions", "edge_table"))
@@ -1883,7 +1904,10 @@ def framework_ports_pulp_errors(pulp_root: Path, pulp_main_ref: str, rows: list[
         if not table_ok:
             errors.append(f"{where}: {FRAMEWORK_TRANSFER_RECORD} carries no rename table to put {pulp_path} through")
             continue
-        expected_path = FRAMEWORK_ROOT + identity.renamed_path(pulp_path, rename["from"], rename["to"])
+        # A file Pulp moved since the transfer is ported to where framework/ keeps it,
+        # through the mirror build's own table (framework_ports.relocated).
+        expected_path = FRAMEWORK_ROOT + identity.renamed_path(ports.relocated(pulp_path), rename["from"],
+                                                               rename["to"])
         if row["framework_path"] != expected_path:
             errors.append(f"{where}: Pulp {pulp_path} renames to {expected_path}, not {row['framework_path']}")
             continue
@@ -2573,7 +2597,11 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
                             capture_output=True, check=False)
     present = {entry.split("\t", 1)[1] for entry in staged.stdout.decode("utf-8", errors="surrogateescape").split("\0")
                if entry.startswith("160000 ")}
-    present |= {p.relative_to(root).as_posix() for p in framework.rglob("*") if p.is_file() or p.is_symlink()}
+    tracked = {entry.split("\t", 1)[1] for entry in
+               staged.stdout.decode("utf-8", errors="surrogateescape").split("\0") if "\t" in entry}
+    present |= {p.relative_to(root).as_posix() for p in framework.rglob("*")
+                if (p.is_file() or p.is_symlink())
+                and (not is_finder_metadata(p) or p.relative_to(root).as_posix() in tracked)}
     unrecorded, missing = sorted(present - recorded), sorted(recorded - present)
     checks["framework_external_unrecorded"] = [p for p in unrecorded if p.startswith(FRAMEWORK_ROOT + "external/")]
     checks["framework_unrecorded_files"] = unrecorded

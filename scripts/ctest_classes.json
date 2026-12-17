@@ -120,6 +120,7 @@
       "vellum.framework.plugin-view-host-text-input-frameworks",
       "vellum.framework.plugin-view-host-wheel",
       "vellum.framework.pointer-input",
+      "vellum.framework.preset-metadata-store",
       "vellum.framework.react-materialization",
       "vellum.framework.render-pass",
       "vellum.framework.render-surface-logic",
@@ -147,6 +148,7 @@
       "vellum.framework.win-pointer-input",
       "vellum.framework.windows-accessibility",
       "vellum.framework.x11-resize-echo",
+      "vellum.framework.xml-properties-file-backup",
       "vellum.gpu-runtime-artifact-unit",
       "vellum.grouping",
       "vellum.hit-test",
@@ -653,6 +655,7 @@
       "tools/framework-tests/test_layout.hpp"
     ],
     "vellum.framework.plugin-view-host-frame-driver": [
+      "tools/framework-tests/frame_spacing.hpp",
       "tools/framework-tests/frame_timing_environment.hpp",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
@@ -660,6 +663,7 @@
     ],
     "vellum.framework.plugin-view-host-frame-driver-required-failure": [
       "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/frame_spacing.hpp",
       "tools/framework-tests/frame_timing_environment.hpp",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",

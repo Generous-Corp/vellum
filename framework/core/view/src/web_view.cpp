@@ -470,6 +470,7 @@ WebViewOptions::FetchResource make_webview_directory_resource_fetcher(
 
 class ChocWebViewPanel : public WebViewPanel {
 public:
+    ~ChocWebViewPanel() override;
     explicit ChocWebViewPanel(const WebViewOptions& options) {
         choc::ui::WebView::Options choc_opts;
         choc_opts.enableDebugMode = options.enable_debug;
@@ -711,6 +712,8 @@ private:
     std::atomic<uint64_t> eval_counter_{1};
     std::atomic<bool> ready_seen_{false};
 };
+
+ChocWebViewPanel::~ChocWebViewPanel() = default;
 
 std::unique_ptr<WebViewPanel> WebViewPanel::create(const WebViewOptions& options) {
     auto panel = std::make_unique<ChocWebViewPanel>(options);

@@ -19,6 +19,7 @@
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/ui_components.hpp>
 
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -89,13 +90,17 @@ public:
         ++downs;
         if (on_down_cb) on_down_cb();
     }
-    void on_mouse_up(Point) override { ++ups; }
+    void on_mouse_up(Point) override {
+        ++ups;
+        if (throw_on_up) throw std::runtime_error("release callback threw");
+    }
     void on_mouse_cancel(Point) override { ++cancels; }
     void on_mouse_drag(Point) override { ++drags; }
 
     std::vector<MouseButton> presses;
     int downs = 0, ups = 0, cancels = 0, cancelled_events = 0, drags = 0;
     std::function<void()> on_down_cb;
+    bool throw_on_up = false;
 };
 
 class ClaimOnPressRecognizer final : public GestureRecognizer {
@@ -416,6 +421,31 @@ FRAMEWORK_TEST(a_release_for_a_button_that_is_not_the_captured_one_is_ignored) {
     CHECK(router.gesture_button() == MouseButton::left);
     CHECK(probe->ups == 0);
     CHECK(host.count("release") == 0);
+}
+
+FRAMEWORK_TEST(a_throwing_release_callback_still_frees_capture_and_finishes_terminal) {
+    Fixture fx;
+    auto* probe = fx.probe;
+    RecordingHost host(fx.root);
+    PluginInputRouter router(host);
+
+    router.on_mouse_down({10, 10}, MouseButton::left, 0);
+    CHECK(host.capture_held);
+    probe->throw_on_up = true;
+
+    router.on_mouse_up({10, 10}, MouseButton::left, 0);
+
+    CHECK(probe->ups == 1);
+    CHECK(host.count("release") == 1);
+    CHECK(!host.capture_held);
+    CHECK(!router.gesture_active());
+
+    // The session must be reusable: a leaked terminal phase would refuse
+    // the next press.
+    probe->throw_on_up = false;
+    router.on_mouse_down({10, 10}, MouseButton::left, 0);
+    CHECK(router.gesture_active());
+    CHECK(host.capture_held);
 }
 
 // ── Re-entrancy: Windows delivers messages from inside our own calls ────────
