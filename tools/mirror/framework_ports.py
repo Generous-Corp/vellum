@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -231,12 +232,17 @@ def parse_row_files(files: dict[str, bytes]) -> tuple[list[tuple[str, dict[str, 
     return ([] if errors else [(ident, row) for _, _, ident, row in found]), errors
 
 
+def path_present(repo: Path, relative: str) -> bool:
+    """Whether the path is in the checkout at all: a dangling link counts, which Path.exists() does not."""
+    return os.path.lexists(repo / relative)
+
+
 def read_row_files(repo: Path) -> tuple[dict[str, bytes], list[str]]:
     """{file name: bytes} for the checkout's ports.d/; a missing directory holds none."""
     directory = repo / ROW_DIR
     if directory.is_symlink():
         return {}, [f"{ROW_DIR}: is a symlink"]
-    if not directory.exists():
+    if not path_present(repo, ROW_DIR):
         return {}, []
     if not directory.is_dir():
         return {}, [f"{ROW_DIR}: is not a directory"]

@@ -1755,6 +1755,30 @@ def framework_ports_history_errors(root: Path, ports) -> list[str]:
     return []
 
 
+def framework_indexed_link_errors(root: Path, ports) -> list[str]:
+    """A tracked symlink or gitlink at the ledger or under ports.d/, which the checkout can disguise.
+
+    A gitlink checks out as an empty directory, so the row reader sees "no row files", and a tracked
+    symlink can be materialized as a regular file. The index says what is tracked. An unreadable index is
+    no evidence either way: the checkout reader still judges what it can see.
+    """
+    listed = subprocess.run(["git", "-C", str(root), "ls-files", "-s", "-z", "--", FRAMEWORK_PORTS, ports.ROW_DIR],
+                            capture_output=True, check=False)
+    if listed.returncode != 0:
+        return []
+    errors = []
+    for record in listed.stdout.decode("utf-8", errors="surrogateescape").split("\0"):
+        if not record:
+            continue
+        meta, name = record.split("\t", 1)
+        mode = meta.split(" ")[0]
+        if mode == "160000":
+            errors.append(f"{name}: is a gitlink; the ports ledger's files are regular files")
+        elif mode == "120000":
+            errors.append(f"{name}: is a tracked symlink; the ports ledger's files are regular files")
+    return errors
+
+
 def framework_row_files_at_base(root: Path, base: str, ports) -> tuple[dict[str, bytes], list[str]]:
     """{file name: bytes} for ports.d/ at the history base; a failed read is an error, never "no files"."""
     listed = subprocess.run(["git", "-C", str(root), "ls-tree", "-z", f"{base}:{ports.ROW_DIR}"],
@@ -1814,19 +1838,33 @@ def framework_ports_base_entries(root: Path, ports) -> tuple[list[tuple[str, dic
     return ports.entries_of(ledger, row_files), []
 
 
-def framework_ports_ordered(root: Path, ports, entries: list[tuple[str, dict]]) -> tuple[list[dict], int]:
-    """(rows, landed): this checkout's rows with the ones the history base holds first, in the base's order.
+def framework_ports_ordered(root: Path, ports, entries: list[tuple[str, dict]]) -> tuple[list[dict], set[int]]:
+    """(rows, landed): this checkout's rows in replay order, and the indexes of the ones the history base holds.
 
-    Row files sort by path, so a row file a later change adds can sort before
-    one that already landed. Replay judges each path on its own and keeps each
-    path's own order, so moving the landed rows to the front changes no
-    result, and the checks keyed on "the first `landed` rows" keep their meaning.
+    The rows keep the order replay applies them in (the ledger's rows, then the row files), so the proof
+    judges the same addition replay leaves active for a path. An entry is landed by its id, never by its
+    contents, and landed and appended entries may interleave: a row file a later change adds can sort before
+    one that already landed, and a legacy ledger row appended after a landed row file replays before it.
     """
-    base_entries, _ = framework_ports_base_entries(root, ports)  # an unreadable base is the history check's
-    order = {ident: index for index, (ident, _) in enumerate(base_entries)}
-    landed = sorted((entry for entry in entries if entry[0] in order), key=lambda entry: order[entry[0]])
-    appended = [entry for entry in entries if entry[0] not in order]
-    return [row for _, row in landed + appended], len(landed)
+    # An unreadable base is the history check's to report.
+    base_ids = {ident for ident, _ in framework_ports_base_entries(root, ports)[0]}
+    return [row for _, row in entries], {index for index, (ident, _) in enumerate(entries) if ident in base_ids}
+
+
+def framework_landed(index: int, landed: int | set[int]) -> bool:
+    """Whether rows[index] is one the history base holds: `landed` is a set of indexes, or a leading count."""
+    return index in landed if isinstance(landed, set) else index < landed
+
+
+def framework_active_additions(rows: list[dict]) -> dict[str, int]:
+    """{framework_path: index of the row whose addition is active after replay}; a removed path has none."""
+    active: dict[str, int] = {}
+    for index, row in enumerate(rows):
+        if row["change"] == "added":
+            active[row["framework_path"]] = index
+        elif row["change"] == "removed":
+            active.pop(row["framework_path"], None)
+    return active
 
 
 # A change that gives a Pulp-origin file another origin fails on every event, judged against the event's base
@@ -1848,17 +1886,19 @@ def framework_ports_origin_errors(root: Path, ports, transferred: set[str]) -> l
     base, base_error = load_mirror_export_verifier().history_base(root)
     if base_error or base is None:
         return []  # the history check reports an unavailable base
-    rows, row_errors = ports.load(root)
+    entries, row_errors = ports.load_entries(root)
     if row_errors:
         return []  # reported by the ledger's own reading
     base_entries, read_errors = framework_ports_base_entries(root, ports)
     if read_errors:
         return read_errors  # an unreadable base names no landed origins to hold rows to
-    landed = [row for _, row in base_entries]
-    pulp_paths = set(transferred) | {row["framework_path"] for row in landed if row.get("origin") == "pulp"}
-    # Only a row this change adds or edits can move a file; a removal row
-    # changes the file set while leaving the removed file's origin intact.
-    moved = sorted({row["framework_path"] for row in rows if isinstance(row, dict) and row not in landed
+    landed = dict(base_entries)  # entry id -> row: the ledger index or the row file's name identifies an entry
+    pulp_paths = set(transferred) | {row["framework_path"] for row in landed.values() if row.get("origin") == "pulp"}
+    # Only an entry this change adds or edits can move a file; a removal row
+    # changes the file set while leaving the removed file's origin intact. An entry is new by its id, never
+    # by its contents: a fresh row equal to a historical one is still a separate entry to judge.
+    moved = sorted({row["framework_path"] for ident, row in entries if isinstance(row, dict)
+                    and (ident not in landed or landed[ident] != row)
                     and row.get("change") != "removed"
                     and row.get("origin") != "pulp" and isinstance(row.get("framework_path"), str)
                     and row["framework_path"] in pulp_paths})
@@ -1869,7 +1909,7 @@ def framework_ports_origin_errors(root: Path, ports, transferred: set[str]) -> l
             "decision with a ruleset bypass"]
 
 
-def framework_ports_joining_errors(root: Path, rows: list[dict], added: dict[str, dict], landed: int) -> list[str]:
+def framework_ports_joining_errors(root: Path, rows: list[dict], added: dict[str, dict], landed: int | set[int]) -> list[str]:
     """A file of Pulp origin joins framework/ with exactly the blob its row records.
 
     Judged for the rows this change appends, and needing no Pulp checkout: the
@@ -1880,7 +1920,8 @@ def framework_ports_joining_errors(root: Path, rows: list[dict], added: dict[str
     errors: list[str] = []
     for index, row in enumerate(rows):
         path = row["framework_path"]
-        if index < landed or row["change"] != "added" or row["origin"] != "pulp" or added.get(path) != row:
+        if (framework_landed(index, landed) or row["change"] != "added" or row["origin"] != "pulp"
+                or added.get(path) != row):
             continue
         file = root / path
         if not file.is_file() or file.is_symlink():
@@ -1895,7 +1936,7 @@ def framework_ports_joining_errors(root: Path, rows: list[dict], added: dict[str
 
 def framework_ports_pulp_errors(pulp_root: Path, pulp_main_ref: str, rows: list[dict],
                                 rename: dict | None = None, respell: list[dict] | None = None,
-                                collect: dict[str, str] | None = None, landed: int = 0,
+                                collect: dict[str, str] | None = None, landed: int | set[int] = 0,
                                 landed_respell: list[dict] | None = None) -> list[str]:
     """Prove every Pulp claim a row makes against the Pulp checkout, never from the row's text.
 
@@ -1909,7 +1950,7 @@ def framework_ports_pulp_errors(pulp_root: Path, pulp_main_ref: str, rows: list[
     (port_respell.apply_bytes) when one is given. A removed row's pulp_path is
     not looked up: the file may be gone from every commit it names.
 
-    The first `landed` rows are the ones the history base already holds. Each
+    `landed` marks the rows the history base already holds (a set of indexes, or a leading count). Each
     was proved through the table in force when it landed, and a later table
     entry respells its file by a reviewed edit the respell edit check judges,
     never by rewriting the append-only row. The table at landing is the base
@@ -1935,6 +1976,7 @@ def framework_ports_pulp_errors(pulp_root: Path, pulp_main_ref: str, rows: list[
     main_sha = main.stdout.decode().strip()
     errors: list[str] = []
     proved: dict[str, bool] = {}
+    active = framework_active_additions(rows)
     for index, row in enumerate(rows):
         if row["origin"] != "pulp":
             continue
@@ -1978,11 +2020,14 @@ def framework_ports_pulp_errors(pulp_root: Path, pulp_main_ref: str, rows: list[
             protected = [x["literal"].encode() for x in rename["literal_exclusions"] if x.get("path") == pulp_path]
             data, _ = identity.forward_bytes(data, rename, protected)
         respeller = load_port_respell()
-        if collect is not None and respeller.respells(row["framework_path"]):
+        # Evidence is the active addition's: a path replay leaves added by another row, or removed, keeps none
+        # from this one.
+        if (collect is not None and active.get(row["framework_path"]) == index
+                and respeller.respells(row["framework_path"])):
             collect[row["framework_path"]] = data.decode("utf-8", errors="replace")
         renamed = data
         try:
-            if index < landed:
+            if framework_landed(index, landed):
                 data = framework_landed_respell(data, landed_respell or [], row["framework_path"],
                                                 row["framework_blob"])
             elif respell:
@@ -2138,6 +2183,7 @@ def framework_ports_state(root: Path, transferred: set[str], pulp_root: Path | N
     """The file set framework/ must hold, and what is wrong with the ledger: (expected, errors, checks)."""
     ports = load_framework_ports()
     expected, added, removed, errors = ports.file_set(root, transferred)
+    errors = errors + framework_indexed_link_errors(root, ports)
     errors = errors + framework_ports_history_errors(root, ports)
     errors = errors + framework_row_files_history_errors(root, ports)
     errors = errors + framework_ports_origin_errors(root, ports, transferred)
@@ -2152,7 +2198,7 @@ def framework_ports_state(root: Path, transferred: set[str], pulp_root: Path | N
     errors = errors + unit_errors
     checks["framework_units_declared"] = [target["name"] for target in declared]
     entries, row_errors = ports.load_entries(root)
-    rows, landed = framework_ports_ordered(root, ports, entries) if not row_errors else ([], 0)
+    rows, landed = framework_ports_ordered(root, ports, entries) if not row_errors else ([], set())
     if not row_errors:
         errors.extend(framework_ports_joining_errors(root, rows, added, landed))
         # Rows appended to ports.json still pass while pull requests that append there are open, but a
@@ -2177,8 +2223,11 @@ def framework_ports_state(root: Path, transferred: set[str], pulp_root: Path | N
     errors.extend(table_errors)
     base, base_table, base_errors = framework_respell_base_table(root)
     errors.extend(base_errors)
-    landed_rows = [row for row in rows[:landed] if row["origin"] == "pulp" and row["change"] == "added"]
-    appended_rows = [row for row in rows[landed:] if row["origin"] == "pulp" and row["change"] == "added"]
+    # The respell exemptions follow each path's active addition (the one replay leaves), not any addition.
+    active = framework_active_additions(rows)
+    landed_rows = [rows[i] for i in active.values() if framework_landed(i, landed) and rows[i]["origin"] == "pulp"]
+    appended_rows = [rows[i] for i in active.values()
+                     if not framework_landed(i, landed) and rows[i]["origin"] == "pulp"]
     # Each ported source's Pulp bytes after the rename, when a Pulp checkout
     # proves them; None when there is none, so the respell proof is deferred.
     ported: dict[str, str] | None = None
@@ -2492,7 +2541,7 @@ def framework_transfer_state(root: Path) -> tuple[dict[str, object], list[str]]:
         "base": None, "base_framework": None, "base_record": None, "introduction": False,
     }
     errors: list[str] = []
-    present = [path for path in FRAMEWORK_DATA_FILES if (root / path).exists()]
+    present = [path for path in FRAMEWORK_DATA_FILES if load_framework_ports().path_present(root, path)]
     if present and not state["head_framework"]:
         state["head_data_without_framework"] = present
         errors.append(f"{', '.join(present)} exist without framework/: the transfer's data lands only with "
