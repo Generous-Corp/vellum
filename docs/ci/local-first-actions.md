@@ -327,11 +327,14 @@ with the TartCI admission receipt before the repository variable is set.
 
 `gpu-proof-periodic.yml` proves main's tip with the full GPU proof about every
 four hours, so that the merge queue can later run less than the full proof on
-every entry. Every 30 minutes it decides whether to dispatch Locked macOS GPU
-proof on `main` (the same workflow and job, at the merge queue's ctest level).
-It dispatches only when the last periodic proof is at least four hours old,
-none is still running, main moved since its last green full proof, and no
-merge-queue proof is waiting for a Mac. While pull-request proofs wait for a Mac
+every entry. On every push to `main`, whenever a GPU proof is requested or
+completes, and on a fallback schedule (GitHub delays this repository's
+scheduled runs by hours), it decides whether to dispatch Locked macOS GPU proof
+on `main` (the same workflow and job, at the merge queue's ctest level). It
+dispatches only when the last periodic proof is at least four hours old, none
+is still running, main moved since its last green full proof, main's tip is no
+observatory reconcile (release-tag.yml tags those by their newest check runs),
+and no merge-queue proof is waiting for a Mac. While pull-request proofs wait for a Mac
 it holds back until the last periodic proof is eight hours old. A periodic proof
 that has not reached a Mac is cancelled while a merge-queue proof waits.
 

@@ -43,10 +43,12 @@ def mac_job(status, name="gpu-macos-arm64"):
 
 
 class DecideTests(unittest.TestCase):
-    def decide(self, backstop, unfinished=(), jobs=None, main_sha="tip", mode="shadow"):
+    def decide(self, backstop, unfinished=(), jobs=None, main_sha="tip", mode="shadow", release_commit=False,
+               previous_tick=None):
         return periodic.decide(now=NOW, backstop=periodic.newest_first(list(backstop)),
                                unfinished=list(unfinished), jobs_of=lambda run_id: (jobs or {}).get(run_id, []),
-                               main_sha=main_sha, repository=REPO, interval=4 * HOUR, stale=8 * HOUR, mode=mode)
+                               main_sha=main_sha, repository=REPO, interval=4 * HOUR, stale=8 * HOUR, mode=mode,
+                               release_commit=release_commit, previous_tick=previous_tick)
 
     def test_a_due_proof_of_a_moved_main_is_dispatched(self) -> None:
         decision = self.decide([run(1, hours_ago=5, sha="old")])
@@ -69,6 +71,7 @@ class DecideTests(unittest.TestCase):
              {"backstop": [last], "unfinished": [run(5, event="pull_request", status="queued")],
               "jobs": {5: [mac_job("queued")]}}, "holding back"),
             ("switched off", {"backstop": [last], "mode": "off"}, "off"),
+            ("main's tip is a release reconcile", {"backstop": [last], "release_commit": True}, "release-tag"),
         ):
             with self.subTest(case=label):
                 decision = self.decide(**kwargs)
@@ -112,19 +115,41 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(self.decide([], unfinished=[mine, queue], mode="off",
                                      jobs={3: [mac_job("queued")], 4: [mac_job("queued")]})["cancel"], [])
 
-    def test_a_recent_failure_asks_for_one_bisect_report(self) -> None:
-        failed = run(2, conclusion="failure", hours_ago=2, finished_hours_ago=0.2)
-        self.assertEqual(self.decide([failed, run(1, hours_ago=6)])["bisect_run"], 2)
+    def test_a_yielded_proof_does_not_restart_the_interval(self) -> None:
+        backstop = [run(2, conclusion="cancelled", hours_ago=1), run(1, hours_ago=5, sha="old")]
+        self.assertTrue(self.decide(backstop)["dispatch"])
+        # The control: a periodic proof that ran an hour ago does.
+        self.assertFalse(self.decide([run(2, conclusion="failure", hours_ago=1), run(1, hours_ago=5, sha="old")])["dispatch"])
+
+    def test_the_first_tick_after_a_failure_asks_for_its_bisect_report(self) -> None:
+        failed = run(2, conclusion="failure", hours_ago=7, finished_hours_ago=6)
+        before, after = NOW - 6.5 * HOUR, NOW - 5 * HOUR
+        # However late the tick: the previous tick ran before the failure finished.
+        self.assertEqual(self.decide([failed, run(1, hours_ago=12)], previous_tick=before)["bisect_run"], 2)
         nightly = {**failed, "event": "schedule", "triggering_actor": {"login": "x"}}
-        self.assertEqual(self.decide([nightly])["bisect_run"], 2)
-        for label, runs in (
-            ("finished long ago", [run(2, conclusion="failure", hours_ago=3, finished_hours_ago=2)]),
-            ("a later green run", [run(3, hours_ago=1, finished_hours_ago=0.1), failed]),
-            ("a cancelled run", [run(2, conclusion="cancelled", hours_ago=1, finished_hours_ago=0.1)]),
-            ("a person's dispatch", [run(2, conclusion="failure", actor="someone", finished_hours_ago=0.1)]),
+        self.assertEqual(self.decide([nightly], previous_tick=before)["bisect_run"], 2)
+        # With no earlier tick, only a failure in the last hour.
+        self.assertEqual(self.decide([run(2, conclusion="failure", finished_hours_ago=0.5)])["bisect_run"], 2)
+        for label, runs, previous in (
+            ("an earlier tick already saw it", [failed], after),
+            ("no earlier tick and it is old", [failed], None),
+            ("a later green run", [run(3, hours_ago=1, finished_hours_ago=0.1), failed], before),
+            ("a cancelled run", [run(2, conclusion="cancelled", hours_ago=7, finished_hours_ago=6)], before),
+            ("a person's dispatch", [{**failed, "triggering_actor": {"login": "someone"}}], before),
         ):
             with self.subTest(case=label):
-                self.assertIsNone(self.decide(runs)["bisect_run"])
+                self.assertIsNone(self.decide(runs, previous_tick=previous)["bisect_run"])
+
+    def test_the_previous_tick_is_the_newest_earlier_finished_run(self) -> None:
+        ticks = {"workflow_runs": [{"id": 30, "created_at": stamp(0.1), "run_started_at": stamp(0.1)},
+                                   {"id": 20, "created_at": stamp(2), "run_started_at": stamp(1.9)},
+                                   {"id": 10, "created_at": stamp(5), "run_started_at": stamp(5)}]}
+        seen = []
+        api = lambda path: seen.append(path) or ticks
+        self.assertEqual(periodic.previous_tick(api, REPO, 25), NOW - 1.9 * HOUR)
+        self.assertIn("gpu-proof-periodic.yml/runs?status=success", seen[0])
+        self.assertEqual(periodic.previous_tick(api, REPO, None), NOW - 0.1 * HOUR)
+        self.assertIsNone(periodic.previous_tick(lambda path: {"workflow_runs": []}, REPO, 25))
 
 
 class TickTests(unittest.TestCase):
@@ -143,6 +168,21 @@ class TickTests(unittest.TestCase):
         self.assertTrue(decision["dispatch"])
         self.assertEqual(posts, [(f"repos/{REPO}/actions/workflows/gpu-macos.yml/dispatches",
                                   {"ref": "main", "inputs": {"ctest_parallel": "split"}})])
+
+    def test_it_never_dispatches_on_an_observatory_reconcile(self) -> None:
+        posts: list[tuple[str, object]] = []
+
+        def api(path):
+            if path.endswith("/commits/main"):
+                return {"sha": "tip", "files": [{"filename": periodic.RELEASE_CURSOR}]}
+            if "event=workflow_dispatch" in path:
+                return {"workflow_runs": [run(1, hours_ago=5, sha="old")]}
+            return {"workflow_runs": [], "jobs": []}
+
+        decision = periodic.tick(repository=REPO, api=api, post=lambda p, b: posts.append((p, b)), now=NOW,
+                                 interval_hours=4, stale_hours=8, ctest_parallel="split", mode="shadow")
+        self.assertFalse(decision["dispatch"])
+        self.assertEqual(posts, [])
 
     def test_it_cancels_by_run_id_and_does_not_dispatch_while_yielding(self) -> None:
         posts: list[tuple[str, object]] = []
@@ -311,6 +351,10 @@ class WorkflowTests(unittest.TestCase):
 
     def test_it_runs_only_main_with_the_least_it_needs(self) -> None:
         self.assertIn("cron: '7,37 * * * *'", self.text)
+        # Scheduled runs are delayed for hours, so the tick also follows main and the proofs.
+        self.assertIn("on:\n  push:\n    branches: [main]\n", self.text)
+        self.assertIn("    workflows: [Locked macOS GPU proof]\n    types: [requested, completed]\n", self.text)
+        self.assertIn('--self-run-id "$GITHUB_RUN_ID"', self.text)
         self.assertEqual(self.text.count("if: github.ref == 'refs/heads/main'"), 2)
         self.assertIn("permissions:\n  contents: read\n", self.text)
         tick = self.text[self.text.index("  tick:"):self.text.index("  bisect:")]

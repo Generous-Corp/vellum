@@ -12,11 +12,14 @@ tip on a cadence, and a way to find the merge that broke it. This is that
 backstop, run in shadow: it gates nothing, is no required check, and reverts
 nothing.
 
-`tick` (every 30 minutes) dispatches Locked macOS GPU proof on main through
+`tick` (on every push to main, every GPU proof requested or completed, and a
+fallback schedule) dispatches Locked macOS GPU proof on main through
 workflow_dispatch, so the proof is the workflow's own job, unchanged. It
 dispatches only when the last periodic proof is older than the interval, no
 periodic proof is unfinished, main has moved since the last green full proof
-of main, and no merge-queue proof is waiting for a Mac. While other proofs wait
+of main, main's tip is no observatory reconcile (release-tag.yml tags those
+from their newest check runs, so a periodic proof there could hold a release),
+and no merge-queue proof is waiting for a Mac. While other proofs wait
 for a Mac it also holds back, until the last periodic proof is older than the
 stale limit. It yields: a periodic proof whose Mac job has not started is
 cancelled while a merge-queue proof waits for a Mac. A green periodic run of
@@ -59,10 +62,11 @@ CTEST_PARALLEL = ("off", "split", "on")
 MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+) ")
 ISSUE_TITLE = "Main GPU proof: failed or missing"
 BISECT_MARKER = "<!-- periodic-bisect-run: {} -->"
-# How recently a failed run must have finished for a tick to ask for its
-# bisect report: a little more than one tick, so each failure is reported
-# about once without any state of its own.
-BISECT_WINDOW = timedelta(minutes=40)
+SELF_WORKFLOW = "gpu-proof-periodic.yml"
+# The file whose change makes a main commit one release-tag.yml may tag.
+RELEASE_CURSOR = "provenance/pulp-observatory/cursor.json"
+# With no earlier tick to compare against, a failure this recent is reported.
+FIRST_TICK_WINDOW = timedelta(hours=1)
 
 Api = Callable[[str], Any]
 Post = Callable[[str, dict[str, Any] | None], Any]
@@ -85,6 +89,11 @@ def is_periodic(run: dict[str, Any], repository: str) -> bool:
     return (first_party(run, repository) and run.get("event") == "workflow_dispatch"
             and run.get("head_branch") == "main"
             and (run.get("triggering_actor") or {}).get("login") == BOT_LOGIN)
+
+
+def yielded(run: dict[str, Any]) -> bool:
+    """A dispatch that was cancelled: a periodic proof gives its Mac back this way."""
+    return run.get("event") == "workflow_dispatch" and run.get("conclusion") == "cancelled"
 
 
 def is_backstop(run: dict[str, Any], repository: str) -> bool:
@@ -131,7 +140,8 @@ def proof_not_started(jobs: list[dict[str, Any]]) -> bool:
 
 def decide(*, now: datetime, backstop: list[dict[str, Any]], unfinished: list[dict[str, Any]],
            jobs_of: Callable[[int], list[dict[str, Any]]], main_sha: str, repository: str,
-           interval: timedelta, stale: timedelta, mode: str) -> dict[str, Any]:
+           interval: timedelta, stale: timedelta, mode: str, release_commit: bool = False,
+           previous_tick: datetime | None = None) -> dict[str, Any]:
     """What one tick does: which periodic runs yield, whether to dispatch, what to bisect."""
     backstop = newest_first([run for run in backstop if is_backstop(run, repository)])
     periodic = [run for run in backstop if is_periodic(run, repository)]
@@ -139,12 +149,17 @@ def decide(*, now: datetime, backstop: list[dict[str, Any]], unfinished: list[di
                   and run.get("conclusion") == "success"), None)
     queue_waiting = sum(waiting_mac_jobs(jobs_of(run["id"])) for run in unfinished
                         if run.get("event") == "merge_group")
-    others_waiting = sum(waiting_mac_jobs(jobs_of(run["id"])) for run in unfinished
-                         if run.get("event") != "merge_group" and not is_periodic(run, repository))
+
+    def others_waiting() -> int:  # read only when it decides, to spare the API
+        return sum(waiting_mac_jobs(jobs_of(run["id"])) for run in unfinished
+                   if run.get("event") != "merge_group" and not is_periodic(run, repository))
+
+    others = None
     active = [run for run in unfinished if is_periodic(run, repository)]
     cancel = [run["id"] for run in active
               if queue_waiting and proof_not_started(jobs_of(run["id"]))] if mode != "off" else []
-    last = _time(periodic[0].get("created_at")) if periodic else None
+    ran = [run for run in periodic if not yielded(run)]
+    last = _time(ran[0].get("created_at")) if ran else None
     reason = None
     if mode == "off":
         reason = "the periodic proof is off (VELLUM_GPU_PERIODIC_PROOF=off)"
@@ -154,26 +169,43 @@ def decide(*, now: datetime, backstop: list[dict[str, Any]], unfinished: list[di
         reason = f"not due: the last periodic proof started {last:%Y-%m-%d %H:%M} UTC"
     elif green is not None and green.get("head_sha") == main_sha:
         reason = f"main has not moved since its last green full proof ({main_sha[:12]})"
+    elif release_commit:
+        reason = f"main's tip {main_sha[:12]} is an observatory reconcile release-tag.yml may tag"
     elif queue_waiting:
         reason = f"{queue_waiting} merge-queue proof job(s) are waiting for a Mac"
-    elif others_waiting and last is not None and now - last < stale:
-        reason = f"{others_waiting} other proof job(s) are waiting for a Mac; holding back until the last periodic proof is {stale} old"
+    elif last is not None and now - last < stale and (others := others_waiting()):
+        reason = f"{others} other proof job(s) are waiting for a Mac; holding back until the last periodic proof is {stale} old"
+    # The newest verdict, reported by the first tick that runs after it:
+    # ticks are serialized, so no state is kept and a dropped tick loses nothing.
     bisect = None
+    since = previous_tick or now - FIRST_TICK_WINDOW
     for run in backstop:
         if run.get("status") != "completed" or run.get("conclusion") in ("cancelled", "skipped", "neutral"):
             continue
         finished = _time(run.get("updated_at"))
-        if run.get("conclusion") != "success" and finished is not None and now - finished <= BISECT_WINDOW:
+        if run.get("conclusion") != "success" and finished is not None and finished >= since:
             bisect = run["id"]
         break
     return {"dispatch": reason is None, "reason": reason or "due", "main_sha": main_sha,
             "last_green_sha": green.get("head_sha") if green else None,
-            "cancel": cancel, "queue_waiting": queue_waiting, "others_waiting": others_waiting,
+            "cancel": cancel, "queue_waiting": queue_waiting, "others_waiting": others,
             "bisect_run": bisect}
 
 
+def previous_tick(api: Api, repository: str, self_run_id: int | None) -> datetime | None:
+    """When the newest earlier tick that ran to the end started."""
+    try:
+        runs = api(f"repos/{repository}/actions/workflows/{SELF_WORKFLOW}/runs?status=success&per_page=10")
+    except Exception:  # unreadable: fall back to the first-tick window, never fail the tick
+        return None
+    for run in newest_first(runs.get("workflow_runs", [])):
+        if run.get("id") != self_run_id and (self_run_id is None or (run.get("id") or 0) < self_run_id):
+            return _time(run.get("run_started_at") or run.get("created_at"))
+    return None
+
+
 def tick(*, repository: str, api: Api, post: Post, now: datetime, interval_hours: float,
-         stale_hours: float, ctest_parallel: str, mode: str) -> dict[str, Any]:
+         stale_hours: float, ctest_parallel: str, mode: str, self_run_id: int | None = None) -> dict[str, Any]:
     cache: dict[int, list[dict[str, Any]]] = {}
 
     def jobs_of(run_id: int) -> list[dict[str, Any]]:
@@ -181,11 +213,13 @@ def tick(*, repository: str, api: Api, post: Post, now: datetime, interval_hours
             cache[run_id] = api(f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", [])
         return cache[run_id]
 
-    main_sha = api(f"repos/{repository}/commits/main")["sha"]
+    tip = api(f"repos/{repository}/commits/main")
+    release_commit = any(entry.get("filename") == RELEASE_CURSOR for entry in tip.get("files") or [])
     decision = decide(now=now, backstop=backstop_runs(api, repository),
-                      unfinished=unfinished_runs(api, repository), jobs_of=jobs_of, main_sha=main_sha,
+                      unfinished=unfinished_runs(api, repository), jobs_of=jobs_of, main_sha=tip["sha"],
                       repository=repository, interval=timedelta(hours=interval_hours),
-                      stale=timedelta(hours=stale_hours), mode=mode)
+                      stale=timedelta(hours=stale_hours), mode=mode, release_commit=release_commit,
+                      previous_tick=previous_tick(api, repository, self_run_id))
     for run_id in decision["cancel"]:
         post(f"repos/{repository}/actions/runs/{run_id}/cancel", None)
     if decision["dispatch"]:
@@ -385,6 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--stale-hours", type=float, default=8)
     one.add_argument("--ctest-parallel", choices=CTEST_PARALLEL, default="split")
     one.add_argument("--mode", choices=("shadow", "off"), default="shadow")
+    one.add_argument("--self-run-id", type=int)
     two = sub.add_parser("report")
     two.add_argument("--repository", required=True)
     two.add_argument("--days", type=float, default=7)
@@ -399,7 +434,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "tick":
             decision = tick(repository=args.repository, api=gh_api, post=gh_post, now=now,
                             interval_hours=args.interval_hours, stale_hours=args.stale_hours,
-                            ctest_parallel=args.ctest_parallel, mode=args.mode)
+                            ctest_parallel=args.ctest_parallel, mode=args.mode,
+                            self_run_id=args.self_run_id)
             print(json.dumps(decision, indent=2, sort_keys=True))
             summarize(f"Periodic full proof: {'dispatched' if decision['dispatch'] else 'not dispatched'} "
                       f"({decision['reason']}); yielded: {decision['cancel'] or 'none'}")
