@@ -105,6 +105,8 @@
       "vellum.framework.macos-window-host-accessibility",
       "vellum.framework.main-thread-timer",
       "vellum.framework.midi-learn-decode",
+      "vellum.framework.midi-learn-persistence",
+      "vellum.framework.midi-learn-persistence-linkage",
       "vellum.framework.modifier-keys",
       "vellum.framework.native-dialog-delivery",
       "vellum.framework.native-materializer-part1",

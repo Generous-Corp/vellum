@@ -1971,6 +1971,37 @@
       ],
       "framework_blob": "26066acb10df770f24b41c0249df0ca9aae2100d",
       "reason": "Interaction router the Linux and Windows foundation closures list."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_learn_persistence.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_learn_persistence.hpp",
+      "pulp_commits": [
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f"
+      ],
+      "framework_blob": "1df8538e12bd246530962aed830dfa8d961047d4",
+      "reason": "Declares the MIDI-learn persistence midi_learn_persistence.cpp defines."
+    },
+    {
+      "framework_path": "framework/core/state/src/midi_learn_persistence.cpp",
+      "change": "added",
+      "target": "pulp-state",
+      "origin": "pulp",
+      "pulp_path": "core/state/src/midi_learn_persistence.cpp",
+      "pulp_commits": [
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f",
+        "62f989cff75094101139f7a72ad866b208a9a5a3"
+      ],
+      "framework_blob": "3473a4ef266ebb332d10809467bc4adbb6b07d1d",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "MIDI-learn persistence the state unit compiles on Linux and Windows."
     }
   ]
 }
