@@ -265,10 +265,9 @@ def closure_definition_names(repo: Path) -> set[str]:
 
 def ledger_targets(repo: Path) -> dict[str, set[str]]:
     """framework path -> the mirrored targets its ledger rows name."""
-    ledger = confined(repo, fp.LEDGER, "ports ledger")
-    try:
-        rows = json.loads(ledger.read_text()).get("rows") or []
-    except (OSError, ValueError, AttributeError):
+    confined(repo, fp.LEDGER, "ports ledger")
+    rows, errors = fp.load(repo)  # the ledger's rows, then every ports.d/ row file, in replay order
+    if errors:
         return {}
     targets: dict[str, set[str]] = {}
     for row in rows:
@@ -650,6 +649,22 @@ class PlantedTreeTest(unittest.TestCase):
         self.assertEqual(undefined_tested(repo, self.SKIA), {})
         # Without the respelling the closure's Pulp definition defines nothing Vellum tests.
         self.assertEqual(sorted(undefined_tested(repo, {})), ["VELLUM_HAS_SKIA"])
+
+    def test_a_row_that_lives_only_in_ports_d_still_names_its_target(self) -> None:
+        # ports_ledger_merge.py --merge moves a branch's rows out of ports.json into ports.d/.
+        path, target = self.A_ROW
+        row = json.loads(self.ledger(*self.A_ROW))["rows"][0]
+        repo = self.plant({
+            "framework/core/a.cpp": self.SKIA_ONLY,
+            fp.LEDGER: json.dumps({"schema": fp.SCHEMA, "rows": []}),
+            f"{fp.ROW_DIR}/{fp.row_file_name(path, 1)}": json.dumps(row),
+            **self.records({"macos-arm64": {"a.json": self.closure(target, "PULP_HAS_SKIA=1")}}),
+        })
+        self.assertEqual(ledger_targets(repo), {path: {target}})
+        self.assertEqual(undefined_tested(repo, self.SKIA), {})
+        # Control on the same instrument: without the row file nothing maps the path to the target.
+        (repo / fp.ROW_DIR / fp.row_file_name(path, 1)).unlink()
+        self.assertEqual(ledger_targets(repo), {})
 
     def test_a_unit_definition_does_not_reach_the_static_targets(self) -> None:
         # The build applies a unit's definitions to the unit library's consumers
