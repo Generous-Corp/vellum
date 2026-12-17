@@ -25,7 +25,7 @@ constexpr float kGap = 18.0f;
 constexpr float kPad = 27.0f;
 constexpr float kContentWidth = kCardWidth * 4.0f + kGap * 3.0f;
 
-bool near(float a, float b) { return std::fabs(a - b) <= 0.5f; }
+bool approx_equal(float a, float b) { return std::fabs(a - b) <= 0.5f; }
 
 view::View* find_anchor(view::View& root, std::string_view anchor) {
     if (root.anchor_id() == anchor)
@@ -110,7 +110,7 @@ FRAMEWORK_TEST(a_multi_column_grid_lowers_onto_wrapped_rows) {
     if (!controls)
         return;
     CHECK(controls->child_count() == 6);
-    CHECK(near(controls->bounds().width, kContentWidth));
+    CHECK(approx_equal(controls->bounds().width, kContentWidth));
 
     std::set<int> rows;
     for (size_t i = 0; i < controls->child_count(); ++i) {
@@ -119,12 +119,12 @@ FRAMEWORK_TEST(a_multi_column_grid_lowers_onto_wrapped_rows) {
         if (!card)
             continue;
         const auto b = card->bounds();
-        CHECK(near(b.width, kCardWidth));
+        CHECK(approx_equal(b.width, kCardWidth));
         CHECK(b.x >= -0.5f);
         CHECK(b.x + b.width <= controls->bounds().width + 0.5f);
         CHECK(b.y + b.height <= controls->bounds().height + 0.5f);
-        CHECK(near(b.x, static_cast<float>(i % 4) * (kCardWidth + kGap)));
-        CHECK(near(b.y, static_cast<float>(i / 4) * (kCardHeight + kGap)));
+        CHECK(approx_equal(b.x, static_cast<float>(i % 4) * (kCardWidth + kGap)));
+        CHECK(approx_equal(b.y, static_cast<float>(i / 4) * (kCardHeight + kGap)));
         rows.insert(static_cast<int>(b.y + 0.5f));
     }
     CHECK(rows.size() == 2);

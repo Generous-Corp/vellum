@@ -95,6 +95,7 @@ struct BoxShadow final {
     float blur_radius = 0.0F;
     float spread_radius = 0.0F;
     Color color = Color::rgba(0.0F, 0.0F, 0.0F, 0.0F);
+    bool inset = false;
 };
 
 struct TextStyle final {

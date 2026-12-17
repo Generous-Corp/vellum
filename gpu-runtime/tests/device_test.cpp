@@ -17,6 +17,18 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+// MSVC has no setenv/unsetenv; _putenv_s with an empty value removes the variable.
+namespace {
+int setenv(const char* name, const char* value, int) {
+    return _putenv_s(name, value);
+}
+int unsetenv(const char* name) {
+    return _putenv_s(name, "");
+}
+}  // namespace
+#endif
+
 namespace {
 
 using namespace gpu_runtime;

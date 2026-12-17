@@ -272,6 +272,43 @@ if(GPU_RUNTIME_BUILD_TESTS)
                 GPU_RUNTIME_HOST_OWNS_DAWN_PROCS=1)
         endif()
         add_test(NAME gpu-runtime.blob-cache COMMAND gpu-runtime-blob-cache-test)
+        # 77 means the device part found no adapter: Skipped, never Passed.
+        set_tests_properties(gpu-runtime.blob-cache PROPERTIES SKIP_RETURN_CODE 77)
+        # Each control runs the same executable through expect_exit.cmake, which
+        # pins the GPU policy it tests (the caller's VELLUM_REQUIRE_GPU and
+        # GPU_RUNTIME_REQUIRE_ADAPTER are cleared) and requires the exact exit
+        # code and diagnostics. A regex alone ignores the exit code, and
+        # SKIP_RETURN_CODE or WILL_FAIL would accept other outcomes.
+        set(_blob_cache_policy_env VELLUM_REQUIRE_GPU GPU_RUNTIME_REQUIRE_ADAPTER)
+        # No adapter, none required: the child must exit 77 (skipped), not 0.
+        add_test(NAME gpu-runtime.blob-cache-no-adapter
+            COMMAND "${CMAKE_COMMAND}"
+                "-DCOMMAND=$<TARGET_FILE:gpu-runtime-blob-cache-test>"
+                -DEXPECT_EXIT=77
+                "-DEXPECT_OUTPUT=skipped the device part"
+                "-DSET_ENV=VELLUM_TEST_NO_GPU_ADAPTER=1"
+                "-DUNSET_ENV=${_blob_cache_policy_env}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_exit.cmake")
+        # No adapter, one required: exactly one failure (the required adapter),
+        # exit 1. A skip, a success, a crash or a second failure all fail this.
+        add_test(NAME gpu-runtime.blob-cache-adapter-required
+            COMMAND "${CMAKE_COMMAND}"
+                "-DCOMMAND=$<TARGET_FILE:gpu-runtime-blob-cache-test>"
+                -DEXPECT_EXIT=1
+                "-DEXPECT_OUTPUT=FAIL: no GPU adapter, and an adapter is required;dawn_blob_cache_test: 1 failure\\(s\\)"
+                "-DSET_ENV=VELLUM_TEST_NO_GPU_ADAPTER=1;VELLUM_REQUIRE_GPU=1"
+                "-DUNSET_ENV=GPU_RUNTIME_REQUIRE_ADAPTER"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_exit.cmake")
+        # An adapter is present but setup fails: a failure, never a skip, even
+        # when no adapter is required.
+        add_test(NAME gpu-runtime.blob-cache-setup-failure
+            COMMAND "${CMAKE_COMMAND}"
+                "-DCOMMAND=$<TARGET_FILE:gpu-runtime-blob-cache-test>"
+                -DEXPECT_EXIT=1
+                "-DEXPECT_OUTPUT=FAIL: GPU setup failed with an adapter present;dawn_blob_cache_test: 1 failure\\(s\\)"
+                "-DSET_ENV=VELLUM_TEST_GPU_SETUP_FAILURE=1"
+                "-DUNSET_ENV=${_blob_cache_policy_env}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_exit.cmake")
         add_executable(gpu-runtime-device-release-test tests/device_release_test.cpp)
         target_link_libraries(gpu-runtime-device-release-test PRIVATE
             VellumGpuRuntime::Device VellumGpuRuntime::Dawn)

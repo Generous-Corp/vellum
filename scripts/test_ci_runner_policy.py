@@ -55,6 +55,7 @@ EXPECTED_RUNNERS = {
         '["ubuntu-latest"]',
     ),
     "gpu-proof-guard.yml": ("__hosted__", "ubuntu-latest"),
+    "gpu-proof-hold-cancel.yml": ("__hosted__", "ubuntu-24.04"),
     "pulp-observatory-watchdog.yml": ("__hosted__", "ubuntu-latest"),
     "review-verdict.yml": ("__hosted__", "ubuntu-24.04"),
     "review-verdict-merge-group.yml": ("__hosted__", "ubuntu-24.04"),
@@ -171,6 +172,7 @@ STERILE_RUNS_ON = (
 # run a proof, so they are not held to the GPU selector.
 GPU_HOSTED_JOBS = {
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
+    "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
 }
 # decide runs only when switched on and only where it can decide, so with the
@@ -894,8 +896,9 @@ def workflow_jobs(text: str) -> dict[str, str]:
             jobs[current] = []
             continue
         # A two-space entry that is not a recognized header would corrupt the
-        # split. Job bodies are indented four or more spaces.
-        if re.match(r"^  [^\s]", line):
+        # split. Job bodies are indented four or more spaces. A two-space
+        # comment is not an entry; it stays with the job above it.
+        if re.match(r"^  [^\s#]", line):
             raise AssertionError(
                 f"line {number}: unrecognized two-space entry in jobs mapping: "
                 f"{line.strip()!r}"
@@ -1157,7 +1160,7 @@ REVIEW_VERDICT_PRODUCERS = {"review-verdict.yml", "review-verdict-merge-group.ym
 # table changing in the same diff. A failing digest prints the new value.
 STATUS_OR_CHECK_WRITERS = {
     ("framework-trusted-verify.yml", "framework-trusted-judge"):
-        "2a9c1a3f6c998e89c7d0aa8811f3056e01b7e1ffe2519c3f8f5f4345434010ed",
+        "a85e9b666c77c3afcb21bd4f9eba0a55904996c97f76d614d85a5e5578950682",
     ("release-path-review.yml", "judge"):
         "7e660d573096f33bce1ea3c0a21e9a12b4426bee7989e95c5a375637256e8a29",
     ("authority-activation.yml", "authority-active"):
@@ -1173,7 +1176,14 @@ STATUS_OR_CHECK_WRITERS = {
 }
 # Jobs that may call a reusable workflow. A called workflow runs with the
 # caller's token, so none is allowed until it is reviewed here.
-REUSABLE_WORKFLOW_CALLERS: set[tuple[str, str]] = set()
+# offgate-report.yml holds only `contents: read` and `issues: write`, so it
+# cannot write statuses or checks; each lane workflow calls it from one job.
+# Each entry is bound to the exact `uses` target that was reviewed, so the job id alone grants nothing.
+OFFGATE_REPORT_USES = "./.github/workflows/offgate-report.yml"
+REUSABLE_WORKFLOW_CALLERS: dict[tuple[str, str], str] = {
+    ("linux.yml", "offgate-report"): OFFGATE_REPORT_USES,
+    ("windows.yml", "offgate-report"): OFFGATE_REPORT_USES,
+}
 # Dynamic job names are allowed only when their complete template is reviewed.
 REVIEWED_JOB_NAME_TEMPLATES = {
     ("sdk-release.yml", "validate-sdk-artifacts"): "validate-sdk-artifacts (${{ matrix.platform }})",
@@ -1481,7 +1491,7 @@ def review_verdict_producer_problems(files: dict[str, str], *,
                                 f"its definition changed; reviewed digest {expected}, "
                                 f"now {holder_digest(doc, pair[1])}")
         for job, body in jobs.items():
-            if "uses" in body and (name, job) not in REUSABLE_WORKFLOW_CALLERS:
+            if "uses" in body and REUSABLE_WORKFLOW_CALLERS.get((name, job)) != body["uses"]:
                 problems.append(f"{name}: job {job} calls an unreviewed reusable workflow")
             problems += _job_name_problems(name, job, body)
     return problems
@@ -1607,6 +1617,31 @@ def python_reach(entries: list[str]) -> set[str]:
     return found
 
 
+def generated_path_problems(root: Path, declared: list[dict]) -> list[str]:
+    """Declared generated paths that are not manifests of an indexed record.
+
+    A path whose platform is not indexed yet is accepted only while no file
+    exists at it (declared ahead of the record that adds it).
+    """
+    index = json.loads((root / "provenance/framework/platforms/index.json").read_text(encoding="utf-8"))
+    problems: list[str] = []
+    for entry in declared:
+        path = entry["path"]
+        match = re.fullmatch(r"provenance/framework/platforms/([a-z0-9-]+)/([a-z0-9-]+)\.json", path)
+        if match is None or match.group(2) == "record":
+            problems.append(f"{path}: not a unit manifest path")
+            continue
+        key, unit = match.groups()
+        if key not in index["platforms"]:
+            if (root / path).exists():
+                problems.append(f"{path}: manifest exists but platform {key} is not indexed")
+            continue
+        record = json.loads((root / index["platforms"][key]).read_text(encoding="utf-8"))
+        if unit not in [row["name"] for row in record["units"]]:
+            problems.append(f"{path}: {unit} is not a unit of {key}")
+    return problems
+
+
 class ReviewGeneratedPathsTests(unittest.TestCase):
     """The base config's generated paths must stay provable by the step they name."""
 
@@ -1617,15 +1652,48 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         self.assertTrue(self.declared)
 
     def test_each_path_is_a_manifest_of_an_indexed_record(self) -> None:
-        index = json.loads((ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8"))
-        for entry in self.declared:
-            with self.subTest(path=entry["path"]):
-                match = re.fullmatch(r"provenance/framework/platforms/([a-z0-9-]+)/([a-z0-9-]+)\.json", entry["path"])
-                self.assertIsNotNone(match)
-                key, unit = match.groups()
-                self.assertNotEqual(unit, "record")
-                record = json.loads((ROOT / index["platforms"][key]).read_text(encoding="utf-8"))
-                self.assertIn(unit, [row["name"] for row in record["units"]])
+        self.assertEqual(generated_path_problems(ROOT, self.declared), [])
+
+    # The config is read from the base branch, so a platform's paths are declared
+    # in a pull request that lands before the record that adds its manifests.
+    # An unindexed platform is accepted only while no file exists at the path.
+
+    def tree(self, platforms: dict[str, str], files: list[str], units_in_record: bool = True) -> Path:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        base = root / "provenance/framework/platforms"
+        base.mkdir(parents=True)
+        (base / "index.json").write_text(json.dumps({"platforms": platforms}), encoding="utf-8")
+        for name in files:
+            target = root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            units = [] if name.endswith("/record.json") and not units_in_record else [{"name": "canvas"}]
+            target.write_text(json.dumps({"units": units}), encoding="utf-8")
+        return root
+
+    def test_an_unindexed_platform_with_no_manifest_is_a_pre_declaration(self) -> None:
+        root = self.tree({}, [])
+        declared = [{"path": "provenance/framework/platforms/linux-arm64/canvas.json"}]
+        self.assertEqual(generated_path_problems(root, declared), [])
+
+    def test_an_unindexed_platform_with_a_manifest_present_fails(self) -> None:
+        path = "provenance/framework/platforms/linux-arm64/canvas.json"
+        root = self.tree({}, [path])
+        self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1)
+
+    def test_an_indexed_platform_is_checked_as_before(self) -> None:
+        record = "provenance/framework/platforms/linux-arm64/record.json"
+        path = "provenance/framework/platforms/linux-arm64/canvas.json"
+        root = self.tree({"linux-arm64": record}, [record], units_in_record=False)
+        self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1)  # not a unit
+        root = self.tree({"linux-arm64": record}, [record, path])
+        self.assertEqual(generated_path_problems(root, [{"path": path}]), [])
+
+    def test_a_path_outside_the_record_layout_fails_even_when_unindexed(self) -> None:
+        root = self.tree({}, [])
+        for path in ("provenance/framework/platforms/linux-arm64/sub/canvas.json",
+                     "provenance/framework/platforms/linux-arm64/record.json"):
+            self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1, path)
 
     def test_the_proof_step_downloads_and_compares_the_pulp_export(self) -> None:
         doc = load_workflow_strict((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))
@@ -1863,6 +1931,94 @@ class RunnerPolicyTests(unittest.TestCase):
             pattern = args[args.index("-R") + 1]
             self.assertRegex("vellum.skia-dawn-platform-selection", pattern)
             self.assertNotRegex("fixture.python", pattern)
+
+    def test_ci_sdk_consumer_resolves_only_the_staged_prefix(self) -> None:
+        cmake = shutil.which("cmake")
+        if cmake is None:
+            self.skipTest("cmake is not installed")
+        consumer = ROOT / "scripts" / "ci_sdk_consumer"
+
+        def fake_package(prefix: Path) -> Path:
+            package = prefix / "lib" / "cmake" / "Vellum"
+            package.mkdir(parents=True)
+            (package / "VellumConfig.cmake").write_text(
+                "add_library(Vellum::Runtime INTERFACE IMPORTED)\n", encoding="utf-8")
+            return package
+
+        def configure(root: Path, prefix: Path, *extra: str, env: dict | None = None) -> subprocess.CompletedProcess:
+            build = root / f"build-{len(list(root.glob('build-*')))}"
+            return subprocess.run([cmake, "-S", str(consumer), "-B", str(build), f"-DVELLUM_SDK_PREFIX={prefix}", *extra],
+                                  capture_output=True, text=True, encoding="utf-8", env={**os.environ, **(env or {})})
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            staged, ambient = root / "staged", root / "ambient"
+            ambient_package = fake_package(ambient)
+            staged_package = fake_package(staged)
+            ok = configure(root, staged)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            # A different Vellum offered through each ambient route must not be picked up.
+            empty = root / "empty"
+            (empty / "lib" / "cmake" / "Vellum").mkdir(parents=True)
+            for label, extra, env in (
+                ("cached Vellum_DIR", (f"-DVellum_DIR={ambient_package}",), None),
+                ("CMAKE_PREFIX_PATH", (f"-DCMAKE_PREFIX_PATH={ambient}",), None),
+                ("Vellum_ROOT variable", (f"-DVellum_ROOT={ambient}",), None),
+                ("Vellum_ROOT environment", (), {"Vellum_ROOT": str(ambient)}),
+            ):
+                with self.subTest(label):
+                    failed = configure(root, empty, *extra, env=env)
+                    self.assertNotEqual(failed.returncode, 0, "an ambient Vellum satisfied the staged prefix")
+            self.assertEqual(configure(root, staged, f"-DVellum_DIR={ambient_package}").returncode, 0)
+            self.assertNotEqual(configure(root, root / "does-not-exist").returncode, 0)
+
+    def test_ci_sdk_manifest_rejects_trees_without_an_sdk_payload(self) -> None:
+        script = ROOT / "scripts" / "write_ci_sdk_artifact_manifest.py"
+
+        def run(tree: Path, **overrides: str) -> subprocess.CompletedProcess:
+            command = [sys.executable, "-I", str(script), "--install-tree", str(tree),
+                       "--platform", overrides.get("platform", "linux-x64"), "--vellum-sha", overrides.get("sha", "a" * 40)]
+            return subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
+
+        def stage(root: Path, *, package=True, header=True, library=True, targets="add_library(Vellum::Runtime STATIC IMPORTED)\n") -> Path:
+            tree = root / "install"
+            cmake = tree / "lib" / "cmake" / "Vellum"
+            cmake.mkdir(parents=True)
+            if package:
+                (cmake / "VellumConfig.cmake").write_text("# config\n", encoding="utf-8")
+                (cmake / "VellumTargets.cmake").write_text(targets, encoding="utf-8")
+            if header:
+                (tree / "include" / "vellum").mkdir(parents=True)
+                (tree / "include" / "vellum" / "kernel.hpp").write_text("// h\n", encoding="utf-8")
+            if library:
+                (tree / "lib" / "libvellum_runtime.a").write_bytes(b"!<arch>\n")
+            return tree
+
+        with tempfile.TemporaryDirectory() as temp:
+            tree = stage(Path(temp) / "ok")
+            done = run(tree)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads((tree / "vellum-artifact.json").read_text(encoding="utf-8")), {
+                "schema": "vellum.ci-sdk-artifact.v1", "platform": "linux-x64", "vellum_sha": "a" * 40})
+            cases = {
+                "comment-only CMake files and nothing else": dict(header=False, library=False, targets="# test\n"),
+                "no header": dict(header=False),
+                "no library": dict(library=False),
+                "targets file with no imported target": dict(targets="# nothing\n"),
+                "no package files": dict(package=False),
+            }
+            for label, options in cases.items():
+                with self.subTest(label):
+                    failed = run(stage(Path(temp) / label.replace(" ", "-"), **options))
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertTrue("no SDK payload" in failed.stderr or "missing Vellum CMake files" in failed.stderr, failed.stderr)
+                    self.assertFalse((Path(temp) / label.replace(" ", "-") / "install" / "vellum-artifact.json").exists())
+            for args in (dict(platform="unknown"), dict(sha="short")):
+                with self.subTest(args):
+                    self.assertNotEqual(run(stage(Path(temp) / ("bad-" + next(iter(args)))), **args).returncode, 0)
+            missing = run(Path(temp) / "missing")
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("install tree does not exist", missing.stderr)
 
     def test_windows_checks_out_with_committed_line_endings(self) -> None:
         # The runner image sets core.autocrlf=true. A checkout or mirror fetch
@@ -2891,7 +3047,7 @@ class RunnerPolicyTests(unittest.TestCase):
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
-        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide",
+        self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
                                         "gpu-macos-arm64", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
@@ -2905,6 +3061,10 @@ class RunnerPolicyTests(unittest.TestCase):
                           if line.startswith("    if:")], [GPU_JOB_GUARD])
         for job in ("gpu-macos-arm64", "sterile-consumer"):
             self.assertNotIn("cancel-destroyed-groups", jobs[job], job)
+        # The shadow receipt lookup comes after the proof, and no job waits on it
+        # (the needs of both proof jobs are pinned above).
+        self.assertEqual(needs["gpu-input-key-lookup"], ["needs: gpu-macos-arm64"])
+        self.assertFalse(any("gpu-input-key-lookup" in line for lines in needs.values() for line in lines))
         helper = jobs["cancel-destroyed-groups"]
         self.assertEqual([line for line in helper.splitlines() if line.startswith("    if:")],
                          ["    if: github.event_name == 'merge_group' || "
@@ -5569,6 +5729,39 @@ class ReviewVerdictProducerTests(unittest.TestCase):
         self.assertRefused(one_job(
             "steps:\n  - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3\n"
             "    with:\n      permission-contents: read\n"), "pull-request-controlled")
+
+    def test_the_reviewed_offgate_report_callers_are_the_only_reusable_calls(self) -> None:
+        self.assertEqual(REUSABLE_WORKFLOW_CALLERS, {("linux.yml", "offgate-report"): OFFGATE_REPORT_USES,
+                                                     ("windows.yml", "offgate-report"): OFFGATE_REPORT_USES})
+        files = workflow_texts()
+        reusable = {(name, job): body["uses"] for name, text in files.items()
+                    for job, body in load_workflow_strict(text)["jobs"].items() if "uses" in body}
+        # The reviewed callers may exist before every one of them is added; none outside the list, and none
+        # calling another target, may.
+        for pair, uses in reusable.items():
+            self.assertEqual(REUSABLE_WORKFLOW_CALLERS.get(pair), uses, pair)
+        called = load_workflow_strict(files["offgate-report.yml"])
+        self.assertEqual(status_or_check_writers(called, "offgate-report.yml")[0], set())
+
+    def test_a_reviewed_job_name_calling_another_workflow_is_still_refused(self) -> None:
+        self.assertRefused(HEADER + READ_ONLY + "jobs:\n  offgate-report:\n    uses: ./.github/workflows/other.yml\n",
+                           "unreviewed reusable workflow", name="macos.yml")
+
+    def test_an_allowlisted_caller_pointing_at_another_workflow_is_refused(self) -> None:
+        for name in ("linux.yml", "windows.yml"):
+            for uses in ("./.github/workflows/other.yml", "owner/repo/.github/workflows/offgate-report.yml@v1",
+                         "./.github/workflows/offgate-report.yml@main"):
+                with self.subTest(name=name, uses=uses):
+                    self.assertRefused(HEADER + READ_ONLY + f"jobs:\n  offgate-report:\n    uses: {uses}\n",
+                                       "unreviewed reusable workflow", name=name)
+        ok = self.problems(HEADER + READ_ONLY + f"jobs:\n  offgate-report:\n    uses: {OFFGATE_REPORT_USES}\n", "linux.yml")
+        self.assertFalse(any("unreviewed reusable workflow" in problem for problem in ok), ok)
+
+    def test_a_two_space_comment_between_jobs_is_not_a_job_header(self) -> None:
+        text = "jobs:\n  a:\n    runs-on: x\n\n  # note\n  b:\n    runs-on: y\n"
+        self.assertEqual(sorted(workflow_jobs(text)), ["a", "b"])
+        with self.assertRaisesRegex(AssertionError, "unrecognized two-space entry"):
+            workflow_jobs("jobs:\n  a:\n    runs-on: x\n  bogus entry\n")
 
     def test_a_reusable_workflow_call(self) -> None:
         for uses in ("./.github/workflows/other.yml", "owner/repo/.github/workflows/x.yml@v1"):
