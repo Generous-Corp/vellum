@@ -136,6 +136,7 @@
       "vellum.framework.runtime-import-parsers",
       "vellum.framework.runtime-log-header-consumer",
       "vellum.framework.screenshot-orientation",
+      "vellum.framework.screenshot-skia",
       "vellum.framework.scripted-ui-param-model",
       "vellum.framework.selection-delimiter-only-except-list-fails",
       "vellum.framework.selection-empty-except-list-fails",

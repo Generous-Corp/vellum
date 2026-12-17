@@ -270,6 +270,9 @@ def ledger_targets(repo: Path) -> dict[str, set[str]]:
         rows = json.loads(ledger.read_text()).get("rows") or []
     except (OSError, ValueError, AttributeError):
         return {}
+    files, _ = fp.read_row_files(repo)
+    entries, _ = fp.parse_row_files(files)
+    rows = list(rows) + [row for _, row in entries]
     targets: dict[str, set[str]] = {}
     for row in rows:
         if isinstance(row, dict) and isinstance(row.get("framework_path"), str) and isinstance(row.get("target"), str):
