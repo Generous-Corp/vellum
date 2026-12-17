@@ -26,4 +26,5 @@ When you merge `origin/main` into a PR (merge, never rebase) and `provenance/fra
     python3 tools/mirror/ports_ledger_merge.py --check
 
 - Keep the rows that landed on main in order and unchanged, then append your new rows after them. Never hand-edit the file or put your rows first.
+- The merge helper keeps `ports.json` byte for byte at `origin/main` and writes this branch's added rows to `provenance/framework/ports.d/`, using `python3 tools/mirror/framework_ports.py name <framework_path>` names. It preserves successive rows for one framework path in chronological order. `--check` validates the ledger and the row files.
 - For a conflict in `tools/framework-tests/CMakeLists.txt`, keep both blocks.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the browser parity fixture through the real native app host."""
+"""Exercise authored text and pointer/keyboard controls in the native host."""
 
 from __future__ import annotations
 
@@ -43,6 +43,19 @@ def main() -> int:
                 f"{completed.stdout}\n{completed.stderr}"
             )
         print(completed.stdout.strip())
+        automation_bundle = Path(temporary) / "key-drag.js"
+        subprocess.run([
+            str(node),
+            str(source / "packages/vellum-ui/scripts/build-project.mjs"),
+            str(source / "apps/app-host/fixtures/key-drag.tsx"),
+            str(automation_bundle),
+        ], env=environment, check=True)
+        subprocess.run([
+            str(host), "--bundle", str(automation_bundle), "--self-test",
+            "--key-down", "instrument", "z", "--assert-text", "status", "held z",
+            "--key-up", "instrument", "z", "--assert-text", "status", "released z",
+            "--drag", "knob", "12", "9", "--assert-text", "status", "dragged 12,9",
+        ], check=True)
     return 0
 
 

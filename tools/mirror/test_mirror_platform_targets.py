@@ -114,6 +114,10 @@ def probe(tmp: Path, system: str, processor: str, v8: bool) -> dict[tuple[str, s
     for line in report.read_text(encoding="utf-8").splitlines():
         target, prop, value = line.split("|", 2)
         properties[(target, prop)] = value
+    # What the generate step wrote: the runtime image manifest and the install
+    # rules that place the files it names.
+    properties[("runtime-images.json", "")] = (tmp / "build/runtime-images.json").read_text(encoding="utf-8")
+    properties[("cmake_install.cmake", "")] = (tmp / "build/cmake_install.cmake").read_text(encoding="utf-8")
     return properties
 
 
@@ -204,6 +208,40 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                       props[("vellum-mirror-canvas-image", "LINK_OPTIONS")])
         self.assertIn("reexport_library",
                       props[("vellum-mirror-canvas-image", "LINK_OPTIONS")])
+
+    def runtime_images_as_installed(self, props, target: str) -> dict[str, str]:
+        """The manifest the module generated, read by the installer that ships with it."""
+        import runpy
+        install_core = runpy.run_path(str(REPO / "scripts/install_core.py"))
+        return install_core["runtime_images"](
+            props[("runtime-images.json", "")].encode("utf-8"), target)
+
+    def test_windows_dlls_install_to_bin_where_the_manifest_names_them(self) -> None:
+        props = self.run_platform("Windows", "AMD64")
+        images = self.runtime_images_as_installed(props, "windows-x64")
+        self.assertRegex(images["provider"], r"\Abin/vellum-skia-dawn-provider-[0-9a-f]+\.dll\Z")
+        for unit in ("canvas", "foundation", "state-core"):
+            self.assertRegex(images[unit], rf"\Amirror/bin/vellum-mirror-{unit}-[0-9a-f]+\.dll\Z")
+        rules = props[("cmake_install.cmake", "")]
+        self.assertRegex(rules, r'DESTINATION "\$\{CMAKE_INSTALL_PREFIX\}/mirror/bin" TYPE SHARED_LIBRARY')
+
+    def test_linux_shared_objects_install_to_lib_where_the_manifest_names_them(self) -> None:
+        props = self.run_platform("Linux", "x86_64")
+        images = self.runtime_images_as_installed(props, "linux-x64")
+        self.assertRegex(images["provider"], r"\Alib/libvellum-skia-dawn-provider-[0-9a-f]+\.so\Z")
+        for unit in ("canvas", "foundation", "state-core"):
+            self.assertRegex(images[unit], rf"\Amirror/lib/libvellum-mirror-{unit}-[0-9a-f]+\.so\Z")
+        self.assertNotIn("/mirror/bin", props[("cmake_install.cmake", "")])
+
+    def test_darwin_runtime_images_stay_in_lib(self) -> None:
+        if os.uname().sysname != "Darwin":
+            self.skipTest("the Darwin control needs a macOS host")
+        props = self.run_platform("Darwin", "arm64")
+        images = self.runtime_images_as_installed(props, "darwin-arm64")
+        self.assertRegex(images["provider"], r"\Alib/libvellum-skia-dawn-provider-[0-9a-f]+\.dylib\Z")
+        for unit in ("canvas", "foundation", "state-core"):
+            self.assertRegex(images[unit], rf"\Amirror/lib/libvellum-mirror-{unit}-[0-9a-f]+\.dylib\Z")
+        self.assertNotIn("/mirror/bin", props[("cmake_install.cmake", "")])
 
     def test_an_undeclared_system_is_refused_by_the_module(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

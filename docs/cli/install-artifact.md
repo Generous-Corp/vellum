@@ -29,10 +29,13 @@ The minimum CLI version provides the immutable-release verification commands
 required by the installer.
 
 Verified archive and release installation is currently exposed only through
-`install.sh` on the supported macOS target. `install.ps1` supports explicit
-`-LocalRoot` development installs only; its archive and release parameters fail
-closed before reading, downloading, extracting, or installing anything. This
-prevents PowerShell from becoming a second artifact-verification authority.
+`install.sh` on the supported macOS target. `install.ps1` installs explicit
+`-LocalRoot` development copies. Given `-Archive` and `-Checksums`, it runs
+`install_core.py verify-archive` beside it and then stops: it reports the
+verified archive and installs nothing, because activation is not yet available
+on Windows. Its release parameters fail closed before downloading anything.
+PowerShell parses no archive itself, so it never becomes a second
+artifact-verification authority.
 
 Each step runs only if the one before it succeeded, so a failed verification
 never reaches `sh`:
@@ -191,9 +194,10 @@ GPU artifacts claim `custom_components` (native only) when the installed
 complete native backend are all present. The verifier derives that claim again
 from archive bytes.
 
-Pass the verified pinned Skia archive explicitly to compose the installed
-`Vellum::Gpu` and `Vellum::Authoring` targets plus `@vellum/ui` and its exact
-esbuild/TypeScript dependencies:
+Pass the verified pinned Skia archive explicitly to compose the target's
+pinned-Skia profile. On `darwin-arm64` that is the native application SDK: the
+installed `Vellum::Gpu` and `Vellum::Authoring` targets plus `@vellum/ui` and its
+exact esbuild/TypeScript dependencies, which need an exact Node runtime:
 
 ```sh
 skia_archive="$(python3 scripts/fetch_pinned_renderer.py)" &&
@@ -204,6 +208,17 @@ python3 scripts/build_sdk_artifact.py \
   --node-provenance /path/to/node-provenance.json \
   --output-dir dist --json
 ```
+
+On `linux-x64` and `windows-x64` the same option composes the GPU + mirror SDK:
+`Vellum::Gpu`, the Skia/Dawn provider and the mirror's units for CMake consumers,
+installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
+`bin/` on Windows, with their import libraries in `lib/`). It carries no
+Authoring, app host, `@vellum/ui` or RmlUi package, so it takes no Node runtime:
+only the macOS application profile, or a `--web-payload`, needs one. Build it
+with the command above, without the `--node-*` options, on a host of that
+target: `--skia-archive` names the verified pinned Skia/Dawn archive built for
+that target (`scripts/fetch_pinned_renderer.py` fetches the macOS one), and
+`VELLUM_MIRROR_DEPS_DIR` may name the mirror's prebuilt dependencies.
 
 `node-provenance.json` uses `vellum.node-runtime-provenance.v1` and contains
 exactly `schema`, `name` (`Node.js`), `version`, SDK `target`, HTTPS
@@ -343,8 +358,10 @@ installed build/run/test/capture/package journey.
 
 The mirror, inertness and native-journey checks each run only when the
 artifact claims the capability they cover. The release lanes therefore pass
-`--require-gpu-claims`, which fails unless the artifact claims the GPU
-renderer and every native macOS command, together with the provenance-pinned
+`--require-gpu-claims`, which fails unless the artifact claims what its
+profile releases: a macOS SDK the GPU renderer and every native macOS
+command, a Linux or Windows GPU + mirror SDK the GPU renderer and no
+application command. The lanes also pass the provenance-pinned
 `--view-audio-archive` the mirror inertness proof needs.
 
 The template gate uses only the installed launcher and SDK bytes:
