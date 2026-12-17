@@ -233,6 +233,18 @@ REFUSE_NOTHING = ""
 
 
 class ExportConsumerScriptTest(unittest.TestCase):
+    def test_the_installed_package_receives_the_android_target_identity(self) -> None:
+        result = run_export_consumer('''if(CMAKE_CROSSCOMPILING)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Android" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+        message(STATUS "Android consumer reached the installed package")
+    else()
+        message(FATAL_ERROR "unsupported target platform")
+    endif()
+endif()''', host_system="Linux")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not refuse a Android consumer", result.stderr)
+        self.assertIn("Android consumer reached the installed package", result.stderr)
+
     def test_script_reaches_the_freebsd_packaging_guard(self) -> None:
         # A package stand-in exercises the script without building a GPU SDK.
         # The real platform module must produce the final FreeBSD refusal.
