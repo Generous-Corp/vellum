@@ -414,13 +414,15 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         # no native installer, so a mirrored GpuSurface or GpuCompute fails
         # until the host registers one through
         # pulp::render::set_dawn_proc_installer(). The sources are unchanged.
+        # A ported file tests the switch under its Vellum spelling, so both
+        # names are defined.
         # A receipt whose pulp-gpu-device forwards to gpu-runtime compiles no
         # installer at all, and gpu-runtime's own build carries Vellum's
         # host-owned setting, so the switch applies only to the older receipts.
         if(_vellum_mirror_target STREQUAL "pulp-gpu-device"
            AND NOT VELLUM_MIRROR_TARGET_${_tkey}_IN_TREE_INTERFACES)
             target_compile_definitions("${_vellum_mirror_target}" PRIVATE
-                PULP_DAWN_PROCS_HOST_OWNED=1)
+                PULP_DAWN_PROCS_HOST_OWNED=1 VELLUM_DAWN_PROCS_HOST_OWNED=1)
         endif()
         target_compile_options("${_vellum_mirror_target}" PRIVATE
             ${_vellum_mirror_prefix_maps})
