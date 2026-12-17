@@ -895,7 +895,7 @@ std::string Canvas::validate_sksl_body(const std::string& sksl, const ShaderDraw
 std::string Canvas::validate_sksl_chart(SDFShape shape, const std::string& sksl,
                                         const SDFStyle& style, const ShaderDrawOptions& options) {
     std::string error;
-    build_chart_shader(shape, 1.0f, 1.0f, style, options, 1.0f, {1, 0, 0, 1}, error);
+    build_chart_shader(shape, 1.0f, 1.0f, style, sksl, options, 1.0f, {1, 0, 0, 1}, error);
     return error;
 }
 
