@@ -3216,6 +3216,34 @@ class RunnerPolicyTests(unittest.TestCase):
         )
         self.assertNotIn(guard, reverted)
 
+    def test_provider_public_api_never_shares_ctest_with_the_other_heavy_installer(self) -> None:
+        # vellum.provider-public-api timed out at 900 s on slow m5 runners, twice
+        # beside vellum.install-consumer-nested-libdir, which slowed from about
+        # 300 s to 860-930 s in the same runs. The two take one lock so ctest never
+        # runs them together, and the timeout leaves headroom over the slowest
+        # observed solo pass (833 s).
+        root = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+
+        def properties(name: str) -> dict[str, str]:
+            found: dict[str, str] = {}
+            for block in re.findall(rf"set_tests_properties\({re.escape(name)}\s+PROPERTIES([^)]*)\)", root):
+                tokens = block.split()
+                found.update(zip(tokens[0::2], tokens[1::2]))
+            return found
+
+        api = properties("vellum.provider-public-api")
+        nested = properties("vellum.install-consumer-nested-libdir")
+        self.assertGreaterEqual(int(api["TIMEOUT"]), 1800)
+        self.assertEqual(api["RESOURCE_LOCK"], "vellum-install-heavy")
+        self.assertEqual(nested["RESOURCE_LOCK"], "vellum-install-heavy")
+        # ctest_split_safe refuses a lock used on both sides of the gpu / other
+        # split, so every holder must be in the pr-fast or slow selection.
+        classes = json.loads((ROOT / "scripts/ctest_classes.json").read_text(encoding="utf-8"))["classes"]
+        for name in ("vellum.provider-public-api", "vellum.install-consumer-nested-libdir"):
+            with self.subTest(name):
+                self.assertTrue(any(name in classes[c] for c in ("pr-fast", "slow")))
+                self.assertNotIn(name, classes["gpu"])
+
     def test_destroyed_group_cancellation_cannot_skip_or_satisfy_a_proof(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
