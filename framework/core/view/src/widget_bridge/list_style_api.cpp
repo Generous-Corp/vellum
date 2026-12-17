@@ -26,7 +26,7 @@ void BridgeRegistrars::register_list_style_api(WidgetBridge& self) {
     register_bridge_function(api, "setListStyleType", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto s = args.get<std::string>(1, "disc");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         if (s == "none")                       v->set_list_style_type(View::ListStyleType::none);
         else if (s == "circle")                v->set_list_style_type(View::ListStyleType::circle);
@@ -51,7 +51,7 @@ void BridgeRegistrars::register_list_style_api(WidgetBridge& self) {
     register_bridge_function(api, "setListStyleImage", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto url = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         if (url == "none") v->set_list_style_image("");
         else               v->set_list_style_image(url);
@@ -62,7 +62,7 @@ void BridgeRegistrars::register_list_style_api(WidgetBridge& self) {
     register_bridge_function(api, "setListStylePosition", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto s = args.get<std::string>(1, "outside");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         if (s == "inside") v->set_list_style_position(View::ListStylePosition::inside);
         else               v->set_list_style_position(View::ListStylePosition::outside);

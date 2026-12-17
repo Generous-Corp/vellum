@@ -331,14 +331,14 @@ WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, value::ParamModel& 
 WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, state::StateStore* store,
                            value::ParamModel* params, render::GpuSurface* gpu_surface,
                            CapabilitySet granted_capabilities)
-    : engine_(engine), root_(root),
+    : engine_(engine), root_view_(&root),
       owned_store_(store ? nullptr : std::make_unique<state::StateStore>()),
       store_(store ? *store : *owned_store_),
       owned_params_(params ? nullptr : std::make_unique<StateStoreParamModel>(store_)),
       params_(params ? *params : *owned_params_), has_store_(store != nullptr),
       granted_capabilities_(granted_capabilities), gpu_surface_(gpu_surface),
       widgets_(owned_widgets_),
-      callback_alive_(std::make_shared<BridgeCallbackState>(&root_)) {
+      callback_alive_(std::make_shared<BridgeCallbackState>(&root)) {
     BridgeCallCounterGuard counter_guard(engine_, bridge_call_count_);
     callback_alive_->track_engine(engine.liveness_token());
     if (detail::widget_bridge_gpu_info(gpu_surface_).native_bridge) {
@@ -370,10 +370,10 @@ WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, state::StateStore* 
                            std::string("{cause:'") + cause_name +
                                "',focusVisible:" + (visible ? "true" : "false") + "}");
         };
-        root_.on_descendant_focus_event = [notify](View& child, bool gained, FocusCause cause) {
+        root_view().on_descendant_focus_event = [notify](View& child, bool gained, FocusCause cause) {
             notify(child, gained, cause);
         };
-        root_.on_focus_event = [notify, root = &root_](bool gained, FocusCause cause) {
+        root_view().on_focus_event = [notify, root = &root_view()](bool gained, FocusCause cause) {
             notify(*root, gained, cause);
         };
     }
@@ -480,7 +480,7 @@ WidgetBridge::~WidgetBridge() {
     // realm may have installed its own callback on the shared root while this
     // bridge awaited owner teardown, so do not erase it here.
     if (!realm_quarantined_ && !realm_retired_)
-        root_.on_global_click = {};
+        root_view().on_global_click = {};
     if (realm_quarantined_) {
         try {
             end_root_quarantine();
@@ -498,7 +498,7 @@ WidgetBridge::~WidgetBridge() {
 bool WidgetBridge::claim_document_navigation_focus() {
     std::lock_guard<std::recursive_mutex> lock(all_bridges_mutex());
     auto& owners = document_navigation_owners();
-    if (auto it = owners.find(&root_);
+    if (auto it = owners.find(&root_view());
         it != owners.end() && it->second != this) {
         // A replacement realm for the same root supersedes the old claim.
         // Clear it before transferring focus so only one bridge can ever make
@@ -506,16 +506,16 @@ bool WidgetBridge::claim_document_navigation_focus() {
         it->second->release_document_navigation_focus();
     }
 
-    root_.scripted_navigation_input_ = true;
-    const bool was_focusable = root_.focusable();
-    root_.set_focusable(true);
-    const bool claimed = transfer_input_focus(root_, &root_);
-    root_.set_focusable(was_focusable);
+    root_view().scripted_navigation_input_ = true;
+    const bool was_focusable = root_view().focusable();
+    root_view().set_focusable(true);
+    const bool claimed = transfer_input_focus(root_view(), &root_view());
+    root_view().set_focusable(was_focusable);
     if (!claimed) {
-        root_.scripted_navigation_input_ = false;
+        root_view().scripted_navigation_input_ = false;
         return false;
     }
-    root_.on_navigation_key = [this](const KeyEvent& event) {
+    root_view().on_navigation_key = [this](const KeyEvent& event) {
         // Record that this exact press really reached script here, so the
         // global fan-out can suppress its duplicate of THIS press without
         // suppressing presses it was never offered.
@@ -523,26 +523,26 @@ bool WidgetBridge::claim_document_navigation_focus() {
                                   event.is_down, /*pending=*/true};
         return forward_key_event_handled(
             static_cast<int>(event.key), event.modifiers, event.is_down,
-            &root_);
+            &root_view());
     };
-    owners[&root_] = this;
+    owners[&root_view()] = this;
     return true;
 }
 
 void WidgetBridge::release_document_navigation_focus() noexcept {
     std::lock_guard<std::recursive_mutex> lock(all_bridges_mutex());
     auto& owners = document_navigation_owners();
-    const auto it = owners.find(&root_);
+    const auto it = owners.find(&root_view());
     if (it == owners.end() || it->second != this) return;
     owners.erase(it);
-    root_.scripted_navigation_input_ = false;
-    root_.on_navigation_key = {};
+    root_view().scripted_navigation_input_ = false;
+    root_view().on_navigation_key = {};
     // Without the claim there is no path that offers a key here first, so any
     // stamp left pending could only ever suppress a press that was never
     // offered. Drop it with the claim.
     last_navigation_offer_ = {};
-    if (focused_input_under_root(root_) == &root_) {
-        transfer_input_focus(root_, nullptr, FocusCause::programmatic);
+    if (focused_input_under_root(root_view()) == &root_view()) {
+        transfer_input_focus(root_view(), nullptr, FocusCause::programmatic);
     }
 }
 
@@ -574,13 +574,13 @@ WidgetBridge::foreign_owned_widget_states() const {
         // Only successive realms attached to this exact View tree can own
         // descendants that must survive our retirement. Other roots may live
         // on other UI threads; their containers are deliberately out of scope.
-        if (bridge != this && &bridge->root_ == &root_)
+        if (bridge != this && &bridge->root_view() == &root_view())
             count += bridge->owned_widgets_.size();
     }
     std::vector<BridgeWidgetState> foreign;
     foreign.reserve(count);
     for (const auto* bridge : all_bridges_set()) {
-        if (bridge == this || &bridge->root_ != &root_)
+        if (bridge == this || &bridge->root_view() != &root_view())
             continue;
         foreign.insert(foreign.end(), bridge->owned_widgets_.begin(),
                        bridge->owned_widgets_.end());
@@ -590,14 +590,14 @@ WidgetBridge::foreign_owned_widget_states() const {
 
 void WidgetBridge::begin_root_quarantine() noexcept {
     if (realm_quarantined_)
-        root_.refresh_visibility_quarantine();
+        root_view().refresh_visibility_quarantine();
     else
-        root_.begin_visibility_quarantine();
+        root_view().begin_visibility_quarantine();
     realm_quarantined_ = true;
 }
 
 void WidgetBridge::end_root_quarantine() {
-    root_.end_visibility_quarantine();
+    root_view().end_visibility_quarantine();
 }
 
 void WidgetBridge::invalidate_cached_subtrees_everywhere(
@@ -630,7 +630,7 @@ void WidgetBridge::invalidate_cached_subtrees_everywhere(
         // Cache entries can only refer to nodes in the bridge's own root.
         // Restricting cleanup to that root also preserves the one-UI-thread
         // ownership boundary for widgets_ and registrations_.
-        if (&bridge->root_ != &root_)
+        if (&bridge->root_view() != &root_view())
             continue;
         if (deadline_check) deadline_check();
         for (const auto& [id, state] : bridge->widgets_) {
@@ -709,7 +709,7 @@ bool WidgetBridge::dispatch_key_for_root(View& root, int key_code,
     std::lock_guard<std::recursive_mutex> lock(all_bridges_mutex());
     bool handled = false;
     for (auto* bridge : all_bridges_set()) {
-        if (&bridge->root_ == &root)
+        if (&bridge->root_view() == &root)
             handled = bridge->forward_key_event_handled(
                           key_code, modifiers, is_down, &root) || handled;
     }
@@ -873,7 +873,7 @@ void WidgetBridge::request_frame() {
         return;
     }
     PULP_TRACE_SCOPE_NAMED("render", "repaint_frame_only");
-    root_.request_frame();
+    root_view().request_frame();
 }
 
 void WidgetBridge::request_repaint_after(const DamageLedger& ledger) {
@@ -881,9 +881,9 @@ void WidgetBridge::request_repaint_after(const DamageLedger& ledger) {
     // the repaint. It changed nothing at all (a handler that only queued a
     // requestAnimationFrame): ask for a frame and let that frame mark what it
     // draws. Anything else keeps the whole-surface request.
-    if (ledger.self_damaged(root_))
+    if (ledger.self_damaged(root_view()))
         return;
-    if (ledger.untouched(root_)) {
+    if (ledger.untouched(root_view())) {
         request_frame();
         return;
     }
@@ -892,7 +892,7 @@ void WidgetBridge::request_repaint_after(const DamageLedger& ledger) {
 
 WidgetBridge::DamageLedger WidgetBridge::damage_ledger() const {
     return {View::damage_request_count(), View::unmarked_paint_mutation_count(),
-            root_.tree_layout_generation()};
+            root_view().tree_layout_generation()};
 }
 
 bool WidgetBridge::DamageLedger::untouched(const View& root) const {
@@ -937,11 +937,11 @@ View* WidgetBridge::widget(const std::string& id) {
             // `cached` lives under root_, and add_child never detaches, so it must
             // still be there. Only remove_child bumps the generation (and a fresh
             // entry carries the 0 sentinel), forcing the authoritative walk below.
-            const std::uint64_t gen = root_.root_structure_generation();
+            const std::uint64_t gen = root_view().root_structure_generation();
             if (it->second.validated_generation == gen) {
                 return cached;
             }
-            if (subtree_contains_view(root_, cached)) {
+            if (subtree_contains_view(root_view(), cached)) {
                 it->second.validated_generation = gen;
                 return cached;
             }
@@ -949,7 +949,7 @@ View* WidgetBridge::widget(const std::string& id) {
         widgets_.erase(it); forget_widget_registrations(id);
     }
 
-    if (auto* live = find_view_by_id(root_, id)) {
+    if (auto* live = find_view_by_id(root_view(), id)) {
         widgets_.cache(id, live);
         return live;
     }
@@ -976,14 +976,14 @@ void WidgetBridge::sync_from_store() {
 }
 
 View* WidgetBridge::resolve_parent(const std::string& parent_id, const View* child) {
-    if (parent_id.empty()) return &root_;
+    if (parent_id.empty()) return &root_view();
     auto it = widgets_.find(parent_id);
-    if (it == widgets_.end() || !it->second.view) return &root_;
+    if (it == widgets_.end() || !it->second.view) return &root_view();
     View* parent = it->second.view;
     if (child)
         for (const View* ancestor = parent; ancestor; ancestor = ancestor->parent())
             if (ancestor == child)
-                return &root_;
+                return &root_view();
     return parent;
 }
 

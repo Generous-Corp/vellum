@@ -280,7 +280,7 @@ void BridgeRegistrars::register_layout_flex_api(WidgetBridge& self) {
         auto id = args.get<std::string>(0, "");
         auto key = snake_case_key(args.get<std::string>(1, ""));
         if (key == "flex_direction") key = "direction";
-        View* v = id.empty() ? &self.root_ : self.style_target(id);
+        View* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (!v) return choc::value::Value();
         // Padding is an INNER-box property. A retained scroll container is
         // two boxes: the wrapper owns the parent's flex line and the authored
@@ -778,28 +778,28 @@ void BridgeRegistrars::register_layout_flex_api(WidgetBridge& self) {
 }
 
 void WidgetBridge::ensure_layout() {
-    const auto generation = root_.tree_layout_generation();
+    const auto generation = root_view().tree_layout_generation();
     if (generation == last_layout_generation_) return;
-    root_.layout_children_if_needed();
+    root_view().layout_children_if_needed();
     // Record the generation AFTER the pass, not the value sampled before it.
     // `layout_children()` assigns child bounds, and `set_bounds` bumps the
     // generation, so the counter reliably moves DURING a layout. Storing the
     // pre-pass value would leave generation != last on every subsequent read
     // and elide nothing — the optimisation would silently do nothing while
     // still looking correct.
-    last_layout_generation_ = root_.tree_layout_generation();
+    last_layout_generation_ = root_view().tree_layout_generation();
 }
 
 void BridgeRegistrars::register_layout_query_api(WidgetBridge& self) {
     BridgeApiContext api{self.engine_};
 
     register_bridge_function(api, "layout", [&self](choc::javascript::ArgumentList) {
-        self.root_.clear_layout_dirty();
-        self.root_.layout_children();
-        self.root_.mark_layout_current();
+        self.root_view().clear_layout_dirty();
+        self.root_view().layout_children();
+        self.root_view().mark_layout_current();
         // Explicit "lay out now" still always forces — but record the
         // generation so the geometry reads that typically follow it are elided.
-        self.last_layout_generation_ = self.root_.tree_layout_generation();
+        self.last_layout_generation_ = self.root_view().tree_layout_generation();
         self.request_repaint();
         return choc::value::Value();
     });
@@ -822,7 +822,7 @@ void BridgeRegistrars::register_layout_query_api(WidgetBridge& self) {
     register_bridge_function(api, "getLayoutRect", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         self.ensure_layout();
-        View* v = id.empty() ? &self.root_ : self.widget(id);
+        View* v = id.empty() ? &self.root_view() : self.widget(id);
         return make_layout_rect_value(v);
     });
 
@@ -834,7 +834,7 @@ void BridgeRegistrars::register_layout_query_api(WidgetBridge& self) {
     register_bridge_function(api, "getLayoutBoxMetrics", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         self.ensure_layout();
-        View* v = id.empty() ? &self.root_ : self.widget(id);
+        View* v = id.empty() ? &self.root_view() : self.widget(id);
         return make_layout_box_metrics_value(v);
     });
 
@@ -845,14 +845,14 @@ void BridgeRegistrars::register_layout_query_api(WidgetBridge& self) {
     register_bridge_function(api, "getLayoutAncestorRects", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         self.ensure_layout();
-        View* v = id.empty() ? &self.root_ : self.widget(id);
+        View* v = id.empty() ? &self.root_view() : self.widget(id);
         return make_layout_ancestor_chain_value(v);
     });
 
 
     // getRootSize() -> {width, height} — actual root view dimensions for vw/vh/matchMedia
     register_bridge_function(api, "getRootSize", [&self](choc::javascript::ArgumentList) {
-        auto b = self.root_.bounds();
+        auto b = self.root_view().bounds();
         auto r = choc::value::createObject("");
         r.addMember("width", choc::value::createFloat64(b.width));
         r.addMember("height", choc::value::createFloat64(b.height));
@@ -872,7 +872,7 @@ void BridgeRegistrars::register_layout_box_model_api(WidgetBridge& self) {
     register_bridge_function(api, "setBoxSizing", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto kw = args.get<std::string>(1, "content-box");
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (!v) return choc::value::Value();
         capture_layout_baseline(*v);
         auto& f = v->flex();
@@ -904,7 +904,7 @@ void BridgeRegistrars::register_layout_position_api(WidgetBridge& self) {
         }
         auto id = args.get<std::string>(0, "");
         auto pos = args.get<std::string>(1, "static");
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (!v) return choc::value::Value();
         if (pos == "relative") v->set_position(View::Position::relative);
         else if (pos == "absolute") v->set_position(View::Position::absolute);
@@ -925,7 +925,7 @@ void BridgeRegistrars::register_layout_position_api(WidgetBridge& self) {
     // unless a design subtree is present.
     register_bridge_function(api, "setSubpixelLayout", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_subpixel_layout(args.get<bool>(1, true));
         return choc::value::Value();
     });
@@ -936,7 +936,7 @@ void BridgeRegistrars::register_layout_position_api(WidgetBridge& self) {
     register_bridge_function(api, "setCapturedFrameRoot",
                              [&self](choc::javascript::ArgumentList args) {
                                  auto id = args.get<std::string>(0, "");
-                                 auto* v = id.empty() ? &self.root_ : self.widget(id);
+                                 auto* v = id.empty() ? &self.root_view() : self.widget(id);
                                  if (v)
                                      v->set_captured_frame_root(args.get<bool>(1, true));
                                  return choc::value::Value();
