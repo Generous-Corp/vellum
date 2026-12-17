@@ -19,12 +19,14 @@ ScriptEngine::ScriptEngine(JsEngineType engine_type)
 ScriptEngine::~ScriptEngine() = default;
 
 ScriptEngine::ScriptEngine(ScriptEngine&& other) noexcept
-    : engine_(std::move(other.engine_)),
+    : registration_guard_(std::move(other.registration_guard_)),
+      engine_(std::move(other.engine_)),
       bridge_call_counter_(std::move(other.bridge_call_counter_)),
       choc_context_(other.choc_context_) {}
 
 ScriptEngine& ScriptEngine::operator=(ScriptEngine&& other) noexcept {
     if (this != &other) {
+        registration_guard_ = std::move(other.registration_guard_);
         engine_ = std::move(other.engine_);
         choc_context_ = other.choc_context_;
         bridge_call_counter_ = std::move(other.bridge_call_counter_);
@@ -56,13 +58,19 @@ void ScriptEngine::run_module(const std::string& code,
 }
 
 void ScriptEngine::register_function(const std::string& name, NativeFunction fn) {
+    if (registration_guard_) {
+        fn = [guard = registration_guard_, handler = std::move(fn)](const choc::value::Value* args, size_t count) {
+            guard();
+            return handler(args, count);
+        };
+    }
     engine_->register_function(name, std::move(fn));
 }
 
 void ScriptEngine::register_function(const std::string& name,
                                      choc::javascript::Context::NativeFunction fn) {
     // Adapt CHOC's ArgumentList-based signature to Pulp's NativeFunction
-    engine_->register_function(name,
+    register_function(name,
         [fn = std::move(fn)](const choc::value::Value* args, size_t num_args) -> choc::value::Value {
             choc::javascript::ArgumentList arg_list;
             arg_list.args = args;

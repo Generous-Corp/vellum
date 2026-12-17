@@ -1,4 +1,5 @@
 #include <vellum/view/widget_bridge.hpp>
+#include "staged_param_model.hpp"
 #include <vellum/view/parameter_binding.hpp>
 #include <vellum/canvas/bundled_fonts.hpp>
 #include <vellum/view/data_display.hpp>
@@ -319,6 +320,10 @@ std::atomic<std::uint64_t>& WidgetBridge::next_anonymous_font_owner() {
     return next;
 }
 
+std::unordered_set<WidgetBridge*>& WidgetBridge::registered_bridges() {
+    return all_bridges_set();
+}
+
 WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, state::StateStore& store,
                            render::GpuSurface* gpu_surface,
                            CapabilitySet granted_capabilities)
@@ -331,12 +336,13 @@ WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, value::ParamModel& 
 
 WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, state::StateStore* store,
                            value::ParamModel* params, render::GpuSurface* gpu_surface,
-                           CapabilitySet granted_capabilities)
+                           CapabilitySet granted_capabilities, bool stage_parameters)
     : engine_(engine), root_view_(&root),
       owned_store_(store ? nullptr : std::make_unique<state::StateStore>()),
       store_(store ? *store : *owned_store_),
       owned_params_(params ? nullptr : std::make_unique<StateStoreParamModel>(store_)),
-      params_(params ? *params : *owned_params_), has_store_(store != nullptr),
+      staged_params_(stage_parameters ? stage_params(params ? *params : *owned_params_) : nullptr),
+      params_(staged_params_ ? *staged_params_ : (params ? *params : *owned_params_)), has_store_(store != nullptr),
       granted_capabilities_(granted_capabilities), gpu_surface_(gpu_surface),
       widgets_(owned_widgets_),
       callback_alive_(std::make_shared<BridgeCallbackState>(&root)) {
@@ -455,6 +461,23 @@ WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, state::StateStore* 
     counter_guard.release();
 }
 
+value::ParamModel& WidgetBridge::params() noexcept {
+    return staged_params_ && !staged_params_->staging() ? staged_params_->source() : params_;
+}
+
+bool WidgetBridge::parameters_staged() const {
+    return staged_params_ && staged_params_->staging();
+}
+
+std::string WidgetBridge::reload_side_effect_failure() const {
+    if (staged_params_ && !staged_params_->error().empty()) return staged_params_->error();
+    return staged_effect_error_;
+}
+
+bool WidgetBridge::accept_parameters() noexcept {
+    return !staged_params_ || staged_params_->accept();
+}
+
 void WidgetBridge::transfer_reload_root_style(View& to, View& from, bool swap) {
     const auto transfer = [&](auto... fields) {
         const auto apply = [&](auto field) {
@@ -474,7 +497,10 @@ void WidgetBridge::transfer_reload_root_style(View& to, View& from, bool swap) {
     // Only the layout and style slots available to scripts move with the tree.
     transfer(
         &View::flex_, &View::grid_, &View::layout_mode_, &View::subpixel_layout_,
-        &View::visible_, &View::hit_testable_, &View::backface_visible_,
+        &View::enabled_, &View::focusable_, &View::access_role_,
+        &View::access_label_, &View::derived_access_label_, &View::access_value_,
+        &View::access_pressed_, &View::access_checked_, &View::access_disabled_,
+        &View::access_hidden_, &View::visible_, &View::hit_testable_, &View::backface_visible_,
         &View::hit_slop_, &View::pointer_events_, &View::opacity_,
         &View::bg_color_, &View::has_bg_, &View::bg_gradients_, &View::background_repeat_,
         &View::border_color_, &View::border_width_, &View::corner_radius_,
@@ -526,8 +552,29 @@ void WidgetBridge::seed_reload_root(View& candidate, const Theme& theme) {
     candidate.tree_interaction();
 }
 
+void WidgetBridge::prepare_reload_root(View& destination) {
+    // Virtual host setters may throw. Attach only the candidate while the old
+    // tree and all of its callback registrations remain usable.
+    auto& candidate = root_view();
+    std::vector<ViewCapture> children(candidate.child_count());
+    for (size_t i = 0; i < children.size(); ++i) children[i].set(candidate.child_at(i));
+    for (auto& capture : children) {
+        if (auto* child = capture.live_in(candidate)) {
+            DispatchLease lease(*child);
+            child->set_window_host(destination.window_host_);
+            child->set_plugin_view_host(destination.plugin_view_host_);
+            child->set_host_params(destination.host_params_);
+            child->set_host_actions(destination.host_actions_);
+        }
+    }
+    destination.children_.reserve(destination.children_.size() + candidate.child_count());
+    std::lock_guard lock(all_bridges_mutex());
+    document_navigation_owners().reserve(document_navigation_owners().size() + 1);
+}
+
 void WidgetBridge::publish_reload_root(View& destination) {
     auto& candidate = root_view();
+    rebind_canvas_relays(candidate, destination);
     {
         std::lock_guard lock(all_bridges_mutex());
         auto& owners = document_navigation_owners();
@@ -542,7 +589,32 @@ void WidgetBridge::publish_reload_root(View& destination) {
         destination.on_global_click = std::move(candidate.on_global_click);
         destination.on_descendant_focus_event = std::move(candidate.on_descendant_focus_event);
         destination.on_focus_event = std::move(candidate.on_focus_event);
+        destination.on_click = std::move(candidate.on_click);
+        destination.on_pointer_event = std::move(candidate.on_pointer_event);
+        destination.on_dom_pointer_event = std::move(candidate.on_dom_pointer_event);
+        destination.on_dom_pointer_move_event = std::move(candidate.on_dom_pointer_move_event);
+        destination.on_dom_wheel_event = std::move(candidate.on_dom_wheel_event);
+        destination.on_drag = std::move(candidate.on_drag);
+        destination.on_pointer_move = std::move(candidate.on_pointer_move);
+        destination.on_gesture_cb = std::move(candidate.on_gesture_cb);
+        destination.on_context_menu = std::move(candidate.on_context_menu);
+        destination.on_drop = std::move(candidate.on_drop);
+        destination.on_hover_enter = std::move(candidate.on_hover_enter);
+        destination.on_hover_leave = std::move(candidate.on_hover_leave);
+        destination.on_overlay_dismissed = std::move(candidate.on_overlay_dismissed);
         destination.active_drag_ = std::move(candidate.active_drag_);
+        auto& interaction = *candidate.interaction_state_;
+        const auto rebind_capture = [&](ViewCapture& capture) {
+            if (capture.live_in(candidate) == &candidate) capture.set(&destination);
+        };
+        for (auto& press : interaction.pressed_targets) rebind_capture(press.capture);
+        for (auto& capture : interaction.hover_pointer.path) rebind_capture(capture);
+        for (auto& overlay : interaction.overlay_stack)
+            if (overlay == &candidate) overlay = &destination;
+        for (auto& overlay : interaction.overlay_queue)
+            if (overlay.owner == &candidate) overlay.owner = &destination;
+        if (interaction.active_overlay == &candidate) interaction.active_overlay = &destination;
+        if (View::active_overlay_ == &candidate) View::active_overlay_ = &destination;
         destination.interaction_state_ = std::move(candidate.interaction_state_);
         if (destination.interaction_state_->focused_input == &candidate)
             destination.interaction_state_->focused_input = &destination;
@@ -553,35 +625,24 @@ void WidgetBridge::publish_reload_root(View& destination) {
 
         transfer_reload_root_style(destination, candidate, true);
         std::swap(destination.theme_, candidate.theme_);
-        // Keep any host-owned child inserted by a retirement hook.
-        if (destination.children_.empty()) {
-            destination.children_.swap(candidate.children_);
-            for (auto& child : destination.children_) child->parent_ = &destination;
-        } else {
-            destination.children_.reserve(destination.children_.size() + candidate.child_count());
-            for (auto& child : candidate.children_)
-                destination.adopt_child_for_realm_reset(std::move(child));
-            candidate.children_.clear();
-        }
+        // Retirement defers native detach hooks until after publication, so
+        // no host callback can insert children between reservation and swap.
+        destination.children_.swap(candidate.children_);
+        for (auto& child : destination.children_) child->parent_ = &destination;
         destination.publish_structure_change();
         destination.invalidate_layout();
         destination.invalidate_subtree_caches_up();
         last_layout_generation_ = 0;
+        for (auto& [id, state] : widgets_) {
+            if (state.view == &candidate) state = &destination;
+            else state.validated_generation = 0;
+        }
+        for (auto& state : owned_widgets_)
+            if (state.view == &candidate) state = &destination;
         root_view_ = &destination;
         callback_alive_->rebind_dispatch_root(destination);
     }
-    // Host attachment is delayed until the staged tree becomes visible.
-    std::vector<ViewCapture> children(destination.child_count());
-    for (size_t i = 0; i < children.size(); ++i) children[i].set(destination.child_at(i));
-    for (auto& capture : children) {
-        if (auto* child = capture.live_in(destination)) {
-            DispatchLease lease(*child);
-            child->set_window_host(destination.window_host_);
-            child->set_plugin_view_host(destination.plugin_view_host_);
-            child->set_host_params(destination.host_params_);
-            child->set_host_actions(destination.host_actions_);
-        }
-    }
+
     destination.notify_frame_clock_changed();
 }
 
@@ -589,6 +650,7 @@ WidgetBridge::~WidgetBridge() {
     vellum::canvas::clear_declared_font_face_weight_ranges(font_weight_scope());
     if (callback_alive_->engine_alive() && engine_.bridge_call_counter() == bridge_call_count_)
         engine_.set_bridge_call_counter(nullptr);
+    finish_reload_retirement();
     release_document_navigation_focus();
     unregister_global_dispatch();
     if (callback_alive_) {
@@ -1416,7 +1478,17 @@ void WidgetBridge::register_api() {
 
     for (const auto& group : kGroups) {
         if (group.gate && !granted_capabilities_.has(*group.gate)) continue;
-        group.install(*this);
+        if (group.gate && staged_params_) {
+            engine_.set_registration_guard([this, capability = *group.gate] {
+                if (!parameters_staged()) return;
+                staged_effect_error_ = "Reload cannot invoke effectful capability: " +
+                                       std::string(capability_name(capability));
+                throw std::runtime_error(staged_effect_error_);
+            });
+        }
+        try { group.install(*this); }
+        catch (...) { engine_.set_registration_guard({}); throw; }
+        engine_.set_registration_guard({});
     }
 }
 

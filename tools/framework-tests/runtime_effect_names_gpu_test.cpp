@@ -208,7 +208,7 @@ FRAMEWORK_TEST(runtime_effect_locals_named_like_graphites_parameters_render_as_w
 }
 
 FRAMEWORK_TEST(runtime_post_effect_samples_content_and_keeps_a_plain_layer_on_rejection) {
-    auto f = make_fixture(2 * kCell, kCell);
+    auto f = make_fixture(3 * kCell, kCell);
     if (!f.gpu || !f.skia || !f.gpu->begin_frame())
         throw std::runtime_error("Could not begin the post-effect readback frame");
     auto* c = f.skia->begin_frame();
@@ -221,11 +221,11 @@ FRAMEWORK_TEST(runtime_post_effect_samples_content_and_keeps_a_plain_layer_on_re
         "uniform shader content; uniform int factor;"
         "half4 main(float2 p) { return content.eval(p) * half(factor); }";
     const std::vector<canvas::Canvas::NamedUniform> uniforms{{"factor", 1, {1.0f}}};
-    for (uint32_t column = 0; column < 2; ++column) {
+    for (uint32_t column = 0; column < 3; ++column) {
         const float x = static_cast<float>(column * kCell);
         const bool installed = c->save_layer_with_sksl_post_effect(
-            x, 0, kCell, kCell, column == 0 ? source : wrong_type, {}, 0, uniforms);
-        CHECK(installed == (column == 0));
+            x, 0, kCell, kCell, column != 1 ? source : wrong_type, {}, 0, uniforms);
+        CHECK(installed == (column != 1));
         c->set_fill_color(canvas::Color::rgba8(255, 0, 0, 255));
         c->fill_rect(x, 0, kCell, kCell);
         c->restore();
@@ -235,12 +235,14 @@ FRAMEWORK_TEST(runtime_post_effect_samples_content_and_keeps_a_plain_layer_on_re
 
     Frame frame;
     if (!f.skia->read_current_rgba(frame.px, frame.w, frame.h) ||
-        frame.w != 2 * kCell || frame.h != kCell)
+        frame.w != 3 * kCell || frame.h != kCell)
         throw std::runtime_error("Could not read the post-effect test pixels");
     const auto* filtered = pixel(frame, kCell / 2, kCell / 2);
     CHECK(filtered[0] < 10 && filtered[1] > 245 && filtered[2] < 10 && filtered[3] > 245);
     const auto* plain = pixel(frame, kCell + kCell / 2, kCell / 2);
     CHECK(plain[0] > 245 && plain[1] < 10 && plain[2] < 10 && plain[3] > 245);
+    const auto* recovered = pixel(frame, 2 * kCell + kCell / 2, kCell / 2);
+    CHECK(recovered[0] < 10 && recovered[1] > 245 && recovered[2] < 10 && recovered[3] > 245);
 }
 
 // The validators build the same effect and bindings a draw builds, without
