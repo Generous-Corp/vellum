@@ -635,13 +635,16 @@ bool ScriptedUiSession::reload(std::string* error) {
     auto code = current_script_code(error);
     if (code.empty())
         return false;
-    // preserve_state=true: keep widget values across the rebuild; rebuild_from_code
-    // probes the new code on a throwaway tree first, so a bad reload leaves the
-    // current UI intact.
+    // Keep widget values across the rebuild. Candidate validation finishes
+    // before publication, so a rejected reload leaves the current UI intact.
     return rebuild_from_code(code, script_path_, /*preserve_state=*/true, error);
 }
 
 bool ScriptedUiSession::reload_from(std::filesystem::path script_path, std::string* error) {
+    if (rebuilding_) {
+        if (error) *error = "Scripted UI reload is already active";
+        return false;
+    }
     if (script_path.empty() && script_source_.empty()) {
         if (error)
             *error = "reload_from: no script path and no embedded script source";
@@ -674,6 +677,7 @@ std::string ScriptedUiSession::current_script_code(std::string* error) const {
 }
 
 bool ScriptedUiSession::poll(std::string* error) {
+    if (rebuilding_) return false;
     if (document_load_pending_) {
         // The first poll after a deferred load() lets the host present one
         // frame of the empty, correctly sized editor; the second evaluates the
@@ -916,6 +920,15 @@ void ScriptedUiSession::install_native_message_handler(
 bool ScriptedUiSession::rebuild_from_code(
     const std::string& code, const std::filesystem::path& source_path, bool preserve_state,
     std::string* error, std::optional<ScriptInspectorPort::EvaluationDeadline> deadline) {
+    if (rebuilding_) {
+        if (error) *error = "Scripted UI reload is already active";
+        return false;
+    }
+    rebuilding_ = true;
+    struct RebuildGuard {
+        bool& active;
+        ~RebuildGuard() { active = false; }
+    } rebuild_guard{rebuilding_};
     // JS-axis reload timings (item 1.2). steady_clock; UI/control thread only.
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
@@ -950,6 +963,7 @@ bool ScriptedUiSession::rebuild_from_code(
     };
     const auto retain_provisional_realm = [&] {
         if (inspector_prepared && bridge_) {
+            detach_inspector_port();
             try { attach_inspector_port(engine_.get()); }
             catch (...) { runtime::log_warn("Could not restore inspector attachment after rejected reload"); }
             inspector_prepared = false;
@@ -1096,8 +1110,10 @@ bool ScriptedUiSession::rebuild_from_code(
             // deadline path defers only the potentially blocking disconnect
             // drain and replacement publication to poll(); it must not leave
             // stale providers callable against an invisible retained realm.
-            accessibility_retired = true;
-            accessibility_tree_will_change(root_);
+            if (!accessibility_retired) {
+                accessibility_retired = true;
+                accessibility_tree_will_change(root_);
+            }
             if (deadline)
                 accessibility_retirement_pending_ = true;
             try {
@@ -1164,7 +1180,6 @@ bool ScriptedUiSession::rebuild_from_code(
             PULP_TRACE_SCOPE_NAMED("js", "scripted_ui_live_realm");
             load_script_before_deadline(*next_bridge, *next_engine, code, deadline);
         }
-        next_bridge->checking_reload_shaders_ = false;
         if (!deadline) {
             if (auto shader_error = next_bridge->shader_reload_failure(); !shader_error.empty())
                 throw std::runtime_error(shader_error);
@@ -1194,11 +1209,16 @@ bool ScriptedUiSession::rebuild_from_code(
             inspector_prepared = true;
             detach_inspector_port();
             attach_inspector_port(next_engine.get());
+            accessibility_retired = true;
+            accessibility_tree_will_change(root_);
             if (!native_validation->error.empty())
                 throw std::runtime_error(native_validation->error);
             if (auto failure = next_bridge->reload_side_effect_failure(); !failure.empty())
                 throw std::runtime_error(failure);
+            if (auto failure = next_bridge->shader_reload_failure(); !failure.empty())
+                throw std::runtime_error(failure);
             retire_live_realm();
+            next_bridge->checking_reload_shaders_ = false;
             next_bridge->publish_reload_root(root_);
         }
         if (!deadline)
@@ -1249,11 +1269,12 @@ bool ScriptedUiSession::rebuild_from_code(
             std::swap(last_good_effective_theme_, next_good_theme);
             last_good_sealed_assets_.swap(next_good_assets);
         }
+        bridge_->checking_reload_shaders_ = false;
         native_validation->active = false;
         for (auto& retired : retired_runtime_realms_)
             if (retired.bridge) retired.bridge->finish_reload_retirement();
         if (!bridge_->accept_parameters())
-            runtime::log_warn("Accepted UI reload: host parameter delivery threw");
+            runtime::log_warn("Accepted UI reload: deferred host delivery failed");
         if (!deadline) {
             // The pre-clear will-change barrier already made every old native
             // node inert. Republishing the replacement tree is best-effort and

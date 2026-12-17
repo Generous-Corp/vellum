@@ -380,11 +380,10 @@ void BridgeRegistrars::register_pointer_event_api(WidgetBridge& self) {
     // registerGesture(id) - enables gesture event dispatch for a widget.
     register_bridge_function(api, "registerGesture", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
-        auto it = self.widgets_.find(id);
-        if (it != self.widgets_.end()) {
+        if (View* w = self.widget(id)) {
             auto alive = self.callback_alive_;
             auto* engine = &self.engine_;
-            it->second->on_gesture_cb = [alive, engine, id](const GestureEvent& ge) {
+            w->on_gesture_cb = [alive, engine, id](const GestureEvent& ge) {
                 BridgeCallbackScope scope(alive);
                 std::string type;
                 switch (ge.phase) {
@@ -410,22 +409,24 @@ void BridgeRegistrars::register_pointer_event_api(WidgetBridge& self) {
             const std::string& key,
             std::unique_ptr<GestureRecognizer> recognizer) {
         if (!recognizer) return;
-        auto it = self.widgets_.find(id);
-        if (it == self.widgets_.end() || !it->second)
+        View* w = self.widget(id);
+        if (!w)
             return;
         if (!self.claim_gesture_registration(id, key))
             return;
-        it->second->add_gesture_recognizer(std::move(recognizer));
+        if (w == &self.root_view())
+            self.owned_root_gestures_.push_back(recognizer.get());
+        w->add_gesture_recognizer(std::move(recognizer));
     };
 
     auto allow_pinch_rotate_simultaneous = [&self](const std::string& id) {
-        auto it = self.widgets_.find(id);
-        if (it == self.widgets_.end() || !it->second) return;
+        View* w = self.widget(id);
+        if (!w) return;
         PinchRecognizer* pinch = nullptr;
         RotateRecognizer* rotate = nullptr;
-        const size_t count = it->second->gesture_recognizer_count();
+        const size_t count = w->gesture_recognizer_count();
         for (size_t i = 0; i < count; ++i) {
-            auto* recognizer = it->second->gesture_recognizer_at(i);
+            auto* recognizer = w->gesture_recognizer_at(i);
             if (!recognizer) continue;
             if (!pinch) pinch = dynamic_cast<PinchRecognizer*>(recognizer);
             if (!rotate) rotate = dynamic_cast<RotateRecognizer*>(recognizer);
@@ -703,7 +704,11 @@ void BridgeRegistrars::register_context_menu_event_api(WidgetBridge& self) {
     });
 
     // showContextMenu(itemsJSON, x, y) -> selected id or -1.
-    register_bridge_function(api, "showContextMenu", [](choc::javascript::ArgumentList args) {
+    register_bridge_function(api, "showContextMenu", [&self](choc::javascript::ArgumentList args) {
+        if (self.parameters_staged()) {
+            self.staged_effect_error_ = "Reload cannot show a native context menu before acceptance";
+            throw std::runtime_error(self.staged_effect_error_);
+        }
         auto json = args.get<std::string>(0, "");
         auto x = args.get<double>(1, 0);
         auto y = args.get<double>(2, 0);

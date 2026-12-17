@@ -15,6 +15,7 @@ namespace vellum::view {
 class StagedParamModel : public value::ParamModel {
 public:
     explicit StagedParamModel(value::ParamModel& source) : source_(source) {}
+    ~StagedParamModel() override { *alive_ = false; }
     value::ParamModel& source() { return source_; }
     bool staging() const { return staging_; }
     const std::string& error() const { return error_; }
@@ -36,16 +37,20 @@ public:
     void set_normalized(value::ParamHandle p, double n) override {
         if (!staging_) { source_.set_normalized(p, n); return; }
         if (!p.valid() || std::isnan(n)) return;
-        n = std::clamp(n, 0.0, 1.0);
-        const auto count = value_count(p);
-        if (count > 1)
-            n = value::value_index_to_normalized(value::normalized_to_value_index(n, count), count);
+        if (auto* preview = dynamic_cast<value::ParamWritePreview*>(&source_)) {
+            n = preview->preview_normalized(p, n);
+        } else {
+            n = std::clamp(n, 0.0, 1.0);
+            const auto count = source_.value_count(p);
+            if (count > 1)
+                n = value::value_index_to_normalized(value::normalized_to_value_index(n, count), count);
+        }
         const bool changed = normalized(p) != n;
         edits_.push_back({Kind::write, p, n});
         if (!changed) return;
         const auto listeners = listeners_;
         for (const auto& listener : listeners)
-            if (listener->callback) listener->callback(p, n);
+            listener->deliver(p, n);
     }
     void begin(value::ParamHandle p) override {
         if (staging_) edits_.push_back({Kind::begin, p, 0}); else source_.begin(p);
@@ -59,9 +64,13 @@ public:
         auto listener = std::make_shared<Registration>();
         listener->callback = std::move(callback);
         // Register while rollback is possible; subscribe itself may throw.
-        listener->source = source_.subscribe([this, weak = std::weak_ptr(listener)](auto p, double n) {
-            if (auto entry = weak.lock(); !staging_ && !replaying_ && entry && entry->callback)
-                entry->callback(p, n);
+        listener->source = source_.subscribe([this, alive = std::weak_ptr(alive_), weak = std::weak_ptr(listener)](auto p, double n) {
+            auto life = alive.lock();
+            if (!life || !*life) return;
+            if (auto entry = weak.lock(); entry && entry->callback) {
+                if (staging_) entry->pending.push_back(p);
+                else entry->deliver(p, n);
+            }
         });
         listeners_.push_back(listener);
         return value::Subscription([listener] { listener->callback = {}; listener->source.reset(); });
@@ -80,28 +89,58 @@ public:
     // ParamModel has no rollback protocol. Deliver accepted edits only after
     // publication; a host exception cannot turn acceptance into rejection.
     bool accept() noexcept {
+        if (!staging_) return true;
         staging_ = false;
-        replaying_ = true;
         auto edits = std::move(edits_);
         bool ok = true;
-        for (const auto& edit : edits) {
+        for (auto it = edits.begin(); it != edits.end(); ++it) {
+            const auto& edit = *it;
+            // The candidate has already observed its intermediate values.
+            // Publish only its final value so delayed host notifications cannot
+            // replay an obsolete candidate state into the accepted tree.
+            if (edit.kind == Kind::write && std::any_of(it + 1, edits.end(),
+                [&](const auto& later) { return later.kind == Kind::write && later.param == edit.param; }))
+                continue;
             try {
                 if (edit.kind == Kind::write) source_.set_normalized(edit.param, edit.value);
                 else if (edit.kind == Kind::begin) source_.begin(edit.param);
                 else source_.end(edit.param);
             } catch (...) { ok = false; }
         }
-        replaying_ = false;
+        const auto listener_count = listeners_.size();
+        for (std::size_t i = 0; i < listener_count; ++i) {
+            auto listener = listeners_[i];
+            auto pending = std::move(listener->pending);
+            for (auto p : pending) {
+                try { listener->deliver(p, source_.normalized(p)); }
+                catch (...) { ok = false; }
+            }
+        }
         return ok;
     }
 private:
     enum class Kind { write, begin, end };
     struct Edit { Kind kind; value::ParamHandle param; double value; };
-    struct Registration { Listener callback; value::Subscription source; };
+    struct Registration {
+        Listener callback;
+        value::Subscription source;
+        std::vector<std::pair<value::ParamHandle, double>> seen;
+        std::vector<value::ParamHandle> pending;
+        void deliver(value::ParamHandle p, double n) {
+            auto found = std::find_if(seen.begin(), seen.end(),
+                [p](const auto& entry) { return entry.first == p; });
+            if (found != seen.end()) {
+                if (found->second == n) return;
+                found->second = n;
+            } else seen.emplace_back(p, n);
+            auto sink = callback;
+            if (sink) sink(p, n);
+        }
+    };
     value::ParamModel& source_;
     std::string error_;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     bool staging_ = true;
-    bool replaying_ = false;
     std::vector<Edit> edits_;
     std::vector<std::shared_ptr<Registration>> listeners_;
 };

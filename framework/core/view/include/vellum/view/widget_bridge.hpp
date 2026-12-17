@@ -576,6 +576,7 @@ private:
     std::unique_ptr<value::ParamModel> owned_params_;
     std::unique_ptr<StagedParamModel> staged_params_;
     std::string staged_effect_error_;
+    std::vector<std::function<void()>> accepted_effects_;
     value::ParamModel& params_;
     bool has_store_ = true;
     // Effectful-API-group gate. See the constructor doc + reload_capabilities.hpp.
@@ -805,6 +806,8 @@ private:
         std::unique_ptr<View::RootInteractionState> interaction;
         std::function<void(const std::string&, uint16_t)> root_click_callback;
     };
+    std::vector<GestureRecognizer*> owned_root_gestures_;
+    std::vector<std::unique_ptr<GestureRecognizer>> retired_root_gestures_;
     RetiredRealmState retired_realm_;
     RetiredRealmState emergency_retired_realm_;
 

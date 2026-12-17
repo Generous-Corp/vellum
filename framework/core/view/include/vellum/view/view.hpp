@@ -3407,6 +3407,7 @@ private:
 
     // Pointer capture: pointer_id → this view receives all events for that pointer
     std::vector<int> captured_pointers_;
+    bool provisional_input_ = false;
     std::vector<std::unique_ptr<GestureRecognizer>> gesture_recognizers_; std::unique_ptr<GestureArbiter> gesture_arbiter_;
 
     // CSS-style typography inheritance. Unset by default; only
