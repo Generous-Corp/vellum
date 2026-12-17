@@ -3,7 +3,7 @@ import {
     MAX_DESIGN_DEPTH as MAXIMUM_DEPTH,
     MAX_DESIGN_NODES as MAXIMUM_NODES,
 } from './limits.generated.js';
-import { jsx } from './runtime.js';
+import { jsx, retainDesignLeaf } from './runtime.js';
 
 const EVENT_PROPERTIES = Object.freeze({
     press: 'onPress',
@@ -504,6 +504,22 @@ function plotBindingOf(node, version) {
     return node.plot;
 }
 
+const immutableLeaves = new WeakMap();
+
+function isFrozenData(value, depth = 0) {
+    if (value === null || typeof value !== 'object') return typeof value !== 'function';
+    if (depth > 32 || !Object.isFrozen(value)) return false;
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== null && prototype !== Object.prototype && prototype !== Array.prototype) {
+        return false;
+    }
+    return Reflect.ownKeys(value).every(key => {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        return typeof key === 'string' && Object.hasOwn(descriptor, 'value') &&
+            isFrozenData(descriptor.value, depth + 1);
+    });
+}
+
 function materializeNode(node, context, depth, root = false) {
     if (depth > MAXIMUM_DEPTH || ++context.nodes > MAXIMUM_NODES) {
         throw new Error('materialized design exceeds the node or depth limit');
@@ -515,6 +531,14 @@ function materializeNode(node, context, depth, root = false) {
     if (context.ids.has(node.id)) throw new Error(`duplicate materialized design id: ${node.id}`);
     context.ids.add(node.id);
     if (!Array.isArray(node.children)) throw new Error(`design node ${node.id} requires children`);
+    const reusable = !root && context.tokenFree && node.children.length === 0 &&
+        (node.kind === 'text' || node.kind === 'path') && node.plot === undefined &&
+        context.actions[node.id] === undefined && Object.isFrozen(node);
+    if (reusable) {
+        const cached = immutableLeaves.get(node);
+        if (cached?.version === context.version &&
+            cached.element.props.anchor === anchorFor(node, context.document)) return cached.element;
+    }
     const { style, refs } = retainedStyle(context, node, context.viewport, root);
     if (node.kind === 'text-run' && style.dropShadow !== undefined) {
         throw new TypeError(`design text-run ${node.id} does not support dropShadow`);
@@ -580,7 +604,12 @@ function materializeNode(node, context, depth, root = false) {
             properties[property] = handler;
         }
     }
-    return jsx(intrinsicFor(node), properties, node.id);
+    const element = jsx(intrinsicFor(node), properties, node.id);
+    if (reusable && !properties.tokenRefs && isFrozenData(node)) {
+        retainDesignLeaf(element);
+        immutableLeaves.set(node, { version: context.version, element });
+    }
+    return element;
 }
 
 // Check even hidden descendants before lowering; an unsupported field must
@@ -641,6 +670,7 @@ function materialize(document, options, missingActionTarget) {
         nodes: 0,
         version,
         tokenLayers: options.tokenLayers,
+        tokenFree: options.tokenLayers === undefined && !Object.keys(document.tokens ?? {}).length,
         visitedActions: new Set(),
         viewport,
     };

@@ -898,6 +898,13 @@ function textNode(value, runtime, path) {
     return { type: 'text-run', id, text: String(value), children: [] };
 }
 
+const retainedDesignLeaves = new WeakMap();
+
+export function retainDesignLeaf(element) {
+    freezeJson(element.props);
+    retainedDesignLeaves.set(element, null);
+}
+
 function materialize(value, runtime, path) {
     if (typeof value === 'string' || typeof value === 'number') {
         return [textNode(value, runtime, path)];
@@ -927,6 +934,13 @@ function materialize(value, runtime, path) {
         throw new TypeError(`${path}.type is not a supported Vellum intrinsic`);
     }
 
+    const leaf = retainedDesignLeaves.get(value);
+    if (leaf) {
+        const ids = runtime.renderState.nodeIds;
+        if (ids.has(leaf.id)) throw new Error(`duplicate Vellum node id: ${leaf.id}`);
+        ids.add(leaf.id);
+        return [leaf];
+    }
     const childValues = flattenChildren(value.props.children);
     if (value.type === 'text') {
         if (value.props.text !== undefined && typeof value.props.text !== 'string') {
@@ -1135,6 +1149,7 @@ function materialize(value, runtime, path) {
         }
     }
     if (Object.keys(events).length > 0) node.events = events;
+    if (leaf === null) retainedDesignLeaves.set(value, freezeJson(node));
     return [node];
 }
 
@@ -1265,7 +1280,9 @@ class Runtime {
             for (const id of [...state.frames.keys()]) {
                 if (!state.visitedFrames.has(id)) state.frames.delete(id);
             }
-            const rootStyle = materialized[0].style ?? Object.create(null);
+            if (Object.isFrozen(materialized[0])) materialized[0] = { ...materialized[0] };
+            const sourceStyle = materialized[0].style ?? Object.create(null);
+            const rootStyle = Object.isFrozen(sourceStyle) ? { ...sourceStyle } : sourceStyle;
             if (typeof rootStyle.width !== 'number') rootStyle.width = 800;
             if (typeof rootStyle.height !== 'number') rootStyle.height = 600;
             materialized[0].style = rootStyle;
