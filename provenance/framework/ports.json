@@ -1925,6 +1925,85 @@
       "reason": "The DNS-SD calls behind the Windows Bonjour backend as a seam, dnssd.dll in production and a fake in its test, with the TXT record limit and the backend factory the test drives."
     },
     {
+      "framework_path": "framework/core/runtime/include/vellum/runtime/interaction_event.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/runtime/include/pulp/runtime/interaction_event.hpp",
+      "pulp_commits": [
+        "f4fdbeaf5f24049966d7edc0f2baff78082f1242",
+        "db69b271380d6c7a54c8ddb14f473183f895a317",
+        "43316a59e869005e7c933564dd246f057dcc57f7",
+        "1f8d2f67864bd82574f1d1d0f7d6d6423c975503",
+        "47e167391362d1b03f4630e0489eaf29a2651c9e",
+        "a219bfa203624968cea0004dd7becae6ead6e5d2",
+        "ee71130be264fcc86c6771dc3a531740a5c8734b",
+        "3679c48c360808a3a22cd82c99053ba9d3abe629",
+        "fbfd3fac493793f1f57f40498985d386b6f95fd7",
+        "71d9a8ab4c9ff19e7a33251511af8f0183253494",
+        "da344accc1f24f0899a253243b5c88637f548754",
+        "741ddc52dcae6b72f19879710887b79e8838355e",
+        "72ea5ba5dfb12f4eca0601e4a1d2c98fc3c0fd57",
+        "14246ca9d510c6d063757ec4d78fb81fa8fcf087",
+        "d1f5b9d71500644a18a07feb11b27f35f65be6b4",
+        "cd9e88bd6f55b951da8440d3e76158bfce9d65f2"
+      ],
+      "framework_blob": "a51c5da3062c9fa72d2844d06d733ac6e39dc283",
+      "reason": "Interaction event type the Linux and Windows foundation closures list."
+    },
+    {
+      "framework_path": "framework/core/runtime/include/vellum/runtime/interaction_router.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/runtime/include/pulp/runtime/interaction_router.hpp",
+      "pulp_commits": [
+        "2f6f762553032619d4b31d6bf64beb060ea39b1d",
+        "50d4b8b0890b7e31c3fec17aa1000d70210ac656",
+        "df3d3185d8e0819c68e7734d48d506eb55ee49a9",
+        "8d138f19d6210b5491b03e1fbd85d8928407e7b2",
+        "345928f0048061cf6b48f99f45ce75470f1814dc",
+        "af3cc021eaa88c2a4dc03d2959e785efaf090c51",
+        "72ea5ba5dfb12f4eca0601e4a1d2c98fc3c0fd57",
+        "e9244437e24fe7b4cf3ead8eb0a9231e008f70e4",
+        "cd9e88bd6f55b951da8440d3e76158bfce9d65f2",
+        "0d18ab6ba160359a291e449448a1d2a5a13e4a80"
+      ],
+      "framework_blob": "26066acb10df770f24b41c0249df0ca9aae2100d",
+      "reason": "Interaction router the Linux and Windows foundation closures list."
+    },
+    {
+      "framework_path": "framework/core/state/include/vellum/state/midi_learn_persistence.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/state/include/pulp/state/midi_learn_persistence.hpp",
+      "pulp_commits": [
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f"
+      ],
+      "framework_blob": "1df8538e12bd246530962aed830dfa8d961047d4",
+      "reason": "Declares the MIDI-learn persistence midi_learn_persistence.cpp defines."
+    },
+    {
+      "framework_path": "framework/core/state/src/midi_learn_persistence.cpp",
+      "change": "added",
+      "target": "pulp-state",
+      "origin": "pulp",
+      "pulp_path": "core/state/src/midi_learn_persistence.cpp",
+      "pulp_commits": [
+        "c3dbfd3e9bd95a4332d7692998c7194f044ec67f",
+        "62f989cff75094101139f7a72ad866b208a9a5a3"
+      ],
+      "framework_blob": "3473a4ef266ebb332d10809467bc4adbb6b07d1d",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "windows-x64",
+        "windows-arm64"
+      ],
+      "reason": "MIDI-learn persistence the state unit compiles on Linux and Windows."
+    },
+    {
       "framework_path": "framework/core/view/include/vellum/view/platform/win_plugin_input_router.hpp",
       "change": "added",
       "target": null,
