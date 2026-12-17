@@ -1,0 +1,12 @@
+{
+  "framework_path": "framework/core/platform/src/main_thread_win32.hpp",
+  "change": "added",
+  "target": null,
+  "origin": "pulp",
+  "pulp_path": "core/platform/src/main_thread_win32.hpp",
+  "pulp_commits": [
+    "1caff65075ae3c1fd32fe5bd40b43c8f0c59fe43"
+  ],
+  "framework_blob": "9fee7b4214d987da205b17552b57aa841b5ab319",
+  "reason": "Internal declaration for the Windows main-thread fallback, ported from Pulp at the pinned commit with the Vellum namespace and include path."
+}

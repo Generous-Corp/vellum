@@ -1,0 +1,15 @@
+{
+  "framework_path": "framework/core/platform/src/main_thread_win32.cpp",
+  "change": "added",
+  "target": "pulp-platform",
+  "origin": "pulp",
+  "pulp_path": "core/platform/src/main_thread_win32.cpp",
+  "pulp_commits": [
+    "1caff65075ae3c1fd32fe5bd40b43c8f0c59fe43"
+  ],
+  "framework_blob": "11059616457b75192b3fbeef4f54632865ca4f03",
+  "platforms": [
+    "windows-x64"
+  ],
+  "reason": "Windows message-only-window fallback for MainThreadScope and MainThreadTimer when a host exposes no run loop. Ported from Pulp at the pinned commit with the Vellum namespace and include path."
+}

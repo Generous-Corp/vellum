@@ -636,12 +636,28 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), expected)
 
+    def test_windows_main_thread_fallback_is_pinned_and_scoped(self) -> None:
+        rows, errors = fp.load(HERE.parents[1])
+        self.assertEqual(errors, [])
+        by_path = {row["framework_path"]: row for row in rows}
+        source = by_path["framework/core/platform/src/main_thread_win32.cpp"]
+        header = by_path["framework/core/platform/src/main_thread_win32.hpp"]
+        self.assertEqual(source["platforms"], ["windows-x64"])
+        self.assertEqual(source["pulp_commits"], ["1caff65075ae3c1fd32fe5bd40b43c8f0c59fe43"])
+        self.assertEqual(header["pulp_commits"], source["pulp_commits"])
+        self.assertEqual(source["target"], "pulp-platform")
+        self.assertIsNone(header["target"])
+        source_text = (HERE.parents[1] / source["framework_path"]).read_text(encoding="utf-8")
+        self.assertIn("namespace vellum::platform::detail", source_text)
+        self.assertIn("PostMessageW", source_text)
+        self.assertIn("SetTimer", source_text)
+        self.assertNotIn("namespace pulp::", source_text)
+
     def test_main_thread_scope_is_macos_and_linux_x64(self) -> None:
         # Pulp compiles main_thread.cpp on every platform: its body is the
         # Apple run-loop source and is empty on Linux, where the host run loop
-        # supplies the main thread, so Linux x64 compiles it. Windows has no
-        # MainThreadScope definitions without main_thread_win32, so it stays
-        # out until that backend is ported.
+        # supplies the main thread, so Linux x64 compiles it. Windows uses the
+        # separate message-window fallback source added for that platform.
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
         self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
