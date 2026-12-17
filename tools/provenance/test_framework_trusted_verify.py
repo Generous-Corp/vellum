@@ -33,6 +33,52 @@ spec.loader.exec_module(trusted)
 verifier = trusted.load_verifier()
 
 
+
+def git_tracked(root: Path) -> set[str] | None:
+    """Paths git tracks under root, relative to it, or None when git cannot say for this exact tree.
+
+    Bound to root with -C, with every inherited GIT_* variable (GIT_DIR, GIT_INDEX_FILE,
+    GIT_WORK_TREE, ...) removed so the index read is root's own, and refused when root is
+    not inside the worktree git reports.
+    """
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                             capture_output=True, check=False, env=env)
+        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
+                              capture_output=True, check=False, env=env)
+    except OSError:
+        return None
+    if top.returncode or done.returncode:
+        return None
+    toplevel = Path(os.fsdecode(top.stdout).strip())
+    try:
+        Path(root).resolve().relative_to(toplevel.resolve())
+    except ValueError:
+        return None
+    return set(os.fsdecode(done.stdout).split("\0")) - {""}
+
+
+def copy_ignore(source_root: Path = ROOT):
+    """shutil.copytree ignore for fixture copies of this checkout: skip __pycache__ and
+    UNTRACKED Finder metadata (.DS_Store, ._*); a tracked one is still copied."""
+    tracked = git_tracked(source_root)  # None means git could not say: keep every Finder-named file
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        relative = Path(directory).relative_to(source_root).as_posix()
+        skip = set()
+        for name in names:
+            if name == "__pycache__":
+                skip.add(name)
+            elif (name == ".DS_Store" or name.startswith("._")) and os.path.isfile(os.path.join(directory, name)):
+                path = name if relative == "." else f"{relative}/{name}"
+                if tracked is not None and path not in tracked:
+                    skip.add(name)
+        return skip
+
+    return ignore
+
+
 def git(root: Path, *args: str) -> str:
     return run_git(root, *args).strip()
 
@@ -41,6 +87,76 @@ def commit_all(root: Path, message: str) -> str:
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", message)
     return git(root, "rev-parse", "HEAD")
+
+
+class FixtureCopyIgnoreTests(unittest.TestCase):
+    """Fixture copies of the checkout skip untracked Finder metadata and keep tracked files."""
+
+    def test_untracked_finder_metadata_is_not_copied_but_a_tracked_one_is(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source"
+            (source / "tools").mkdir(parents=True)
+            git(source, "init", "-q")
+            (source / "tools/a.py").write_text("a\n", encoding="utf-8")
+            (source / "tools/._tracked").write_bytes(b"x")
+            git(source, "add", "-f", "tools/a.py", "tools/._tracked")
+            (source / "tools/.DS_Store").write_bytes(b"x")
+            (source / "tools/._loose").write_bytes(b"x")
+            copied = Path(temporary) / "copy"
+            shutil.copytree(source / "tools", copied, ignore=copy_ignore(source))
+            # copytree passes directories under tools/, so check against the tracked set of the source root.
+            self.assertEqual(sorted(p.name for p in copied.iterdir()), ["._tracked", "a.py"])
+
+    def test_the_filter_fails_closed_when_the_git_lookup_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source"  # not a git checkout: ls-files exits nonzero
+            source.mkdir()
+            (source / ".DS_Store").write_bytes(b"x")
+            (source / "a.py").write_text("a\n", encoding="utf-8")
+            copied = Path(temporary) / "copy"
+            shutil.copytree(source, copied, ignore=copy_ignore(source))
+            self.assertEqual(sorted(p.name for p in copied.iterdir()), [".DS_Store", "a.py"])
+            with mock.patch.object(subprocess, "run", side_effect=OSError("no git")):
+                ignore = copy_ignore(source)
+            self.assertEqual(ignore(str(source), [".DS_Store", "a.py"]), set())
+
+    def test_inherited_git_context_cannot_hide_a_tracked_finder_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, other = Path(temporary) / "source", Path(temporary) / "other"
+            source.mkdir()
+            other.mkdir()
+            (other / "x").write_text("x\n", encoding="utf-8")
+            git(source, "init", "-q")
+            git(other, "init", "-q")
+            (source / ".DS_Store").write_bytes(b"x")
+            git(source, "add", "-f", ".DS_Store")
+            git(other, "add", "x")
+            for name, value in (("GIT_INDEX_FILE", other / ".git/index"), ("GIT_DIR", other / ".git")):
+                with mock.patch.dict(os.environ, {name: str(value)}):
+                    ignore = copy_ignore(source)
+                self.assertEqual(ignore(str(source), [".DS_Store"]), set(), name)
+
+    def test_the_filter_descends_into_directories_named_like_finder_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source"
+            (source / "._x").mkdir(parents=True)
+            (source / "._x/keep.py").write_text("k\n", encoding="utf-8")
+            git(source, "init", "-q")
+            copied = Path(temporary) / "copy"
+            shutil.copytree(source, copied, ignore=copy_ignore(source))
+            self.assertTrue((copied / "._x/keep.py").exists())
+
+    def test_the_checkout_copy_works_with_a_planted_ds_store(self):
+        planted = ROOT / "tools/provenance/.DS_Store"
+        existed = planted.exists()
+        planted.write_bytes(b"x") if not existed else None
+        try:
+            with tempfile.TemporaryDirectory() as temporary:
+                shutil.copytree(ROOT / "tools/provenance", Path(temporary) / "p", ignore=copy_ignore())
+                self.assertFalse((Path(temporary) / "p/.DS_Store").exists())
+        finally:
+            if not existed:
+                planted.unlink()
 
 
 class HermeticGitTests(unittest.TestCase):
@@ -870,7 +986,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         (work / "README.md").write_text("old main\n", encoding="utf-8")
         self.old_main = commit_all(work, "old main, before the judge")
         for tree in ("tools/provenance", "tools/mirror"):
-            shutil.copytree(ROOT / tree, work / tree, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(ROOT / tree, work / tree, ignore=copy_ignore())
         self.new_main = commit_all(work, "new main, with the judge")
         git(work, "checkout", "-q", "-b", "change", self.old_main)
         (work / "docs").mkdir()
@@ -1217,7 +1333,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         work = self.top / "work-repo"
         git(work, "checkout", "-q", "-b", "legacy", self.old_main)
         for tree in ("tools/provenance", "tools/mirror"):
-            shutil.copytree(ROOT / tree, work / tree, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(ROOT / tree, work / tree, ignore=copy_ignore())
         script = work / "tools/provenance/framework_trusted_verify.py"
         text = script.read_text(encoding="utf-8")
         self.assertIn("newest_run_main", text)  # control: the rewrite below changes something
@@ -1434,7 +1550,7 @@ def verify_framework(root, *args, **kwargs):
         self.repo = repo
         git(work, "checkout", "-q", "main")
         for tree in ("tools/provenance", "tools/mirror"):
-            shutil.copytree(ROOT / tree, work / tree, ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+            shutil.copytree(ROOT / tree, work / tree, ignore=copy_ignore(), dirs_exist_ok=True)
         repo.write("tools/mirror/rename_literal_exclusions.json", b"[]\n")
         self.main_b = commit_all(work, "main B, with the judge")
         repo.write(".github/workflows/pulp-observatory-watchdog.yml", b"name: a later workflow edit on main\n")
@@ -1819,8 +1935,8 @@ class WorkflowFleetLintTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             tools = Path(temporary) / "tools"
             shutil.copytree(ROOT / "tools/provenance", tools / "provenance",
-                            ignore=shutil.ignore_patterns("__pycache__"))
-            shutil.copytree(ROOT / "tools/mirror", tools / "mirror", ignore=shutil.ignore_patterns("__pycache__"))
+                            ignore=copy_ignore())
+            shutil.copytree(ROOT / "tools/mirror", tools / "mirror", ignore=copy_ignore())
             # collect_release_evidence.py also appends scripts/ for the counted-verdict parser.
             (Path(temporary) / "scripts").mkdir()
             shutil.copy2(ROOT / "scripts/counted_verdicts.py", Path(temporary) / "scripts/counted_verdicts.py")

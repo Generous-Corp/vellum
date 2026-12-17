@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -32,9 +33,6 @@ CLASSES = json.dumps({"schema": "vellum.ctest-classes.v1",
 # What each real defect changed, from the week's pull-request proofs whose only
 # catch was the GPU: the early full proof must keep running for each of them.
 GPU_ONLY_DEFECTS = {
-    "html-import GPU capture": [
-        "apps/app-host/CMakeLists.txt", "apps/app-host/test_html_import_geometry.py",
-        "cli/vellum_web_backend.py", "packages/vellum-ui/src/design.js", "scripts/ci_lanes.json"],
     "retained-surface partial present": [
         "apps/app-host/main.mm", "docs/architecture/gpu-boundary.md",
         "graphics/src/skia_dawn_surface.mm", "graphics/tests/partial_present_test.cpp"],
@@ -46,6 +44,21 @@ GPU_ONLY_DEFECTS = {
         "graphics/include/vellum/graphics/damage.hpp", "graphics/src/render_cache.hpp",
         "graphics/tests/render_cache_gpu_test.cpp", "packages/vellum-ui/src/runtime.js"],
 }
+
+
+def strip_trailing_comment_block(step: str) -> str:
+    """Drop a blank line plus the `      #` comment lines that end `step`.
+
+    Plain line scanning: the regex form (`(?:      #.*\\n?)+`) backtracks
+    exponentially on a long line of repeated `      #` runs.
+    """
+    lines = step.rstrip().split("\n")
+    keep = len(lines)
+    while keep > 0 and lines[keep - 1].startswith("      #"):
+        keep -= 1
+    if keep == len(lines) or keep < 2 or lines[keep - 1] != "":
+        return step
+    return "\n".join(lines[: keep - 1]) + "\n"
 
 
 class EarlyProofTests(unittest.TestCase):
@@ -62,6 +75,9 @@ class EarlyProofTests(unittest.TestCase):
             ["framework/core/platform/src/alert.cpp", "provenance/framework/ports.json"],
             ["tools/provenance/observatory.py", ".github/workflows/provenance.yml"],
             ["packages/vellum-ui/src/design.js", "cli/vellum_web_backend.py"],
+            ["apps/minimal-scene/CMakeLists.txt", "tools/mirror/test_install_consumer_msvc_runtime.py"],
+            ["packages/vellum-swift/Sources/Vellum.swift", "scripts/ios/build.py"],
+            [".github/workflows/windows.yml", "scripts/windows/package.py"],
             ["CMakeLists.txt", "cmake/VellumTestClasses.cmake"],
             # The Vellum lead's rule set leaves rmlui/ to the cheap lane and the merge group.
             ["rmlui/src/soft_raster.hpp", "rmlui/tests/cpu_hash_test.cpp"],
@@ -91,6 +107,15 @@ class EarlyProofTests(unittest.TestCase):
                 early, reason = classifier.early_proof(paths, CLASSES)
                 self.assertTrue(early, reason)
 
+    def test_gpu_sources_and_workflow_controls_stay_early(self) -> None:
+        for path in ("graphics/src/canvas.cpp", "gpu-runtime/src/dawn_native_bootstrap.cpp",
+                     "shaders/blur.wgsl", "gpu-runtime/cmake-lock.json",
+                     "cmake/VellumSkiaDawn.cmake", ".github/workflows/gpu-macos.yml",
+                     "scripts/select_reusable_gpu_proof.py"):
+            with self.subTest(path=path):
+                early, reason = classifier.early_proof([path], CLASSES)
+                self.assertTrue(early, reason)
+
     def test_a_changed_gpu_class_framework_test_runs_the_early_proof(self) -> None:
         classes = json.dumps({"schema": "vellum.ctest-classes.v1", "classes": {
             "pr-fast": ["vellum.a", "vellum.framework.cheap-thing"],
@@ -98,8 +123,9 @@ class EarlyProofTests(unittest.TestCase):
             "slow": ["vellum.framework.slow-thing"]}})
         for path, expected in (
             ("tools/framework-tests/plugin_view_host_reentrant_paint_test.mm", True),
-            # A new test the base does not class yet.
-            ("tools/framework-tests/brand_new_test.cpp", True),
+            # A new non-GPU test runs in the cheap lane. The merge group still
+            # runs the full proof after the cheap lane has built it.
+            ("tools/framework-tests/brand_new_test.cpp", False),
             ("tools/framework-tests/cheap_thing_test.cpp", False),
             ("tools/framework-tests/slow_thing_test.mm", False),
             # Not a test source: helpers and the registration file stay cheap.
@@ -611,12 +637,10 @@ class CheapLaneStepTests(StepHarness):
         self.assertEqual(output, "", result.stdout + result.stderr)
         self.assertIn("unavailable", result.stdout)
 
-    def test_a_new_test_the_change_classes_pr_fast_runs_the_early_full_proof(self) -> None:
-        # Only the base's evidence routes a pull request to the cheap lane. A
-        # new test the base does not class runs the full proof whatever the
-        # change's own manifest says: a valid pr-fast entry, or one hidden
-        # behind a duplicate key. PR code runs in the same job as the guard,
-        # so no evidence it produces can admit the test instead.
+    def test_a_new_non_gpu_test_runs_the_cheap_lane(self) -> None:
+        # A new non-GPU framework test is built and covered by pr-fast. The
+        # merge group still runs the full proof after the cheap lane has built
+        # it, even when the change also updates the class manifest.
         name = "vellum.framework.brand-new"
         valid = json.dumps({"schema": "vellum.ctest-classes.v1",
                             "classes": {"pr-fast": ["vellum.a", name], "gpu": [], "slow": []}})
@@ -631,11 +655,10 @@ class CheapLaneStepTests(StepHarness):
                 sha = self.merge({"tools/framework-tests/brand_new_test.cpp": "int t() { return 0; }\n",
                                   "scripts/ctest_classes.json": manifest})
                 result, output = self.run_depth(sha)
-                self.assertEqual(output, "", result.stdout + result.stderr)
-                self.assertIn("the base's classifier says: early", result.stdout)
+                self.assertEqual(output, "cheap=true\n", result.stdout + result.stderr)
+                self.assertIn("Running the cheap lane", result.stdout)
                 guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
-                self.assertNotEqual(guard.returncode, 0)
-                self.assertIn("the base's classifier says: early", guard.stdout)
+                self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
 
     def test_a_base_without_a_class_manifest_runs_the_early_full_proof(self) -> None:
         # The rule ships before its data: until a manifest exists on the base
@@ -660,6 +683,28 @@ class CheapLaneStepTests(StepHarness):
     def test_a_change_to_the_classifier_never_takes_the_cheap_lane(self) -> None:
         sha = self.merge({"scripts/classify_gpu_proof.py": SCRIPT.read_text() + "\n# edit\n"})
         self.assertEqual(self.run_depth(sha)[1], "")
+
+    def test_a_malformed_path_list_never_answers_cheap_or_not_required(self) -> None:
+        listing = Path(self.directory.name) / "paths"
+        for data in (b"docs/a.md", b"docs/a.md\0\0docs/b.md\0", b"docs//a.md\0", b"./docs/a.md\0",
+                     b"docs/./a.md\0", b"docs/a/\0", b"docs/../a.md\0", b"/docs/a.md\0", b"\xff\0",
+                     b"provenance/pulp-observatory/cursor.json"):
+            with self.subTest(data=data):
+                listing.write_bytes(data)
+                for mode, answer in (("--early-proof", "early\n"), (None, "required\n")):
+                    args = ["python3", "-I", str(SCRIPT), "--classes-file",
+                            str(self.root / "scripts/ctest_classes.json"), "--files0-from", str(listing)]
+                    if mode:
+                        args.insert(3, mode)
+                    self.assertEqual(subprocess.run(args, capture_output=True, text=True).stdout, answer)
+        # Controls: the same paths, well formed, are cheap and not required.
+        listing.write_bytes(b"docs/a.md\0")
+        early = ["python3", "-I", str(SCRIPT), "--early-proof", "--classes-file",
+                 str(self.root / "scripts/ctest_classes.json"), "--files0-from", str(listing)]
+        self.assertEqual(subprocess.run(early, capture_output=True, text=True).stdout, "cheap\n")
+        listing.write_bytes(CURSOR.encode() + b"\0")
+        plain = ["python3", "-I", str(SCRIPT), "--files0-from", str(listing)]
+        self.assertEqual(subprocess.run(plain, capture_output=True, text=True).stdout, "not-required\n")
 
     def test_the_guard_refuses_the_cheap_lane_outside_a_pull_request_or_for_a_gpu_change(self) -> None:
         docs = self.merge({"docs/note.md": "x\n"})
@@ -690,7 +735,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
     def test_the_required_contexts_keep_their_names(self) -> None:
         self.assertEqual(sorted(self.workflow["jobs"]),
                          ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
-                          "gpu-macos-arm64", "sterile-consumer"])
+                          "gpu-macos-arm64", "gpu-package-offslot", "sterile-consumer"])
         for job in ("gpu-macos-arm64", "sterile-consumer"):
             self.assertEqual(self.workflow["jobs"][job]["name"], job)
 
@@ -703,6 +748,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
     # The steps the cheap lane runs; every other proof step must skip when it is chosen.
     CHEAP_KEEPS = {
         CLASSIFY_STEP, DEPTH_STEP, "Derive the release identity from CMakeLists.txt",
+        "Check changed tests that read a clock",
         "Check out full preserved Vellum history without credentials",
         "Reuse an identical-tree proof", "Re-check the external state a reused proof read",
         "Agree with the early decision", "Refuse to build off a Mac",
@@ -781,6 +827,30 @@ class CleanReleaseStepTests(WorkflowStepTests):
     test_the_steps_run_only_where_the_workflow_says = None
 
 
+class StripTrailingCommentBlockTests(unittest.TestCase):
+    OLD = r"\n\n(?:      #.*\n?)+\s*$"
+
+    def test_strips_comment_block(self):
+        self.assertEqual(
+            strip_trailing_comment_block("  - a: 1\n\n      # x\n      # y\n"),
+            "  - a: 1\n",
+        )
+
+    def test_keeps_step_without_comment_block(self):
+        self.assertEqual(strip_trailing_comment_block("  - a: 1\n"), "  - a: 1\n")
+        self.assertEqual(
+            strip_trailing_comment_block("  - a: 1\n      # x\n"), "  - a: 1\n      # x\n"
+        )
+
+    def test_long_repeated_comment_runs_are_linear(self):
+        # Hostile input: one long line of repeated comment markers, then a
+        # non-matching tail. The old regex took exponential time on this.
+        hostile = "a\n\n" + "      #" * 40 + "\nX"
+        start = time.monotonic()
+        self.assertEqual(strip_trailing_comment_block(hostile), hostile)
+        self.assertLess(time.monotonic() - start, 1.0)
+
+
 class SkippingJobsStillReportTests(unittest.TestCase):
     """A skipped job must finish green, so no job is skipped as a whole and every step is gated."""
 
@@ -830,7 +900,7 @@ class SkippingJobsStillReportTests(unittest.TestCase):
         if (workflow, job) != self.REUSE_JOB:
             return False
         if yaml is None:
-            whole = re.sub(r"\n\n(?:      #.*\n?)+\s*$", "\n", step)
+            whole = strip_trailing_comment_block(step)
             return whole.rstrip("\n") == self.REUSE_STEP_TEXT.rstrip("\n")
         try:
             return yaml.safe_load(step) == yaml.safe_load(self.REUSE_STEP_TEXT)

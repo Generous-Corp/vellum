@@ -92,6 +92,22 @@ never queue ahead of a merge-queue entry. The only reviewed value is
 label TartCI's Vellum lanes register for their merge-group tier. Unset it to
 roll back; every event then selects the generic class again.
 
+### SDK reproducibility
+
+The full proof builds the installed SDK artifact twice and compares the bytes
+only on the nightly run, pushes to main that do not reuse a queue proof,
+release tags and dispatches. A pull request or queue run builds it once; that
+build still feeds the archive verification and the sterile consumer. The push
+to main reuses the queue's proof, so the nightly run is what proves main's tip
+reproducible, and a mismatch shows up there rather than on the change that
+caused it.
+
+To restore the per-change double build, set the repository variable
+`VELLUM_SDK_REPRO_PER_CHANGE` to `on`. Pull requests and queue runs then build
+twice unless every changed path is known documentation
+(`scripts/sdk_repro_inputs.py`, read from the base). Delete the variable to
+go back to one build.
+
 ### Proofs of entries already in main
 
 A passing merge group merges every entry ahead of it and leaves their own
@@ -226,18 +242,24 @@ the selector for these two required GPU jobs.
 
 A pull request does not run the full GPU proof by default. `gpu-macos-arm64`
 (the same required context, the same job) runs the cheap lane instead: the
-release-source contract, a configure and build with the same flags as the full
-proof (the pinned Skia/Dawn archive, mirror, RmlUi and the pinned Pulp
-view-audio archive included), and `ctest -L pr-fast`, then the slow-class
+release-source contract, a Release configure and build with
+`VELLUM_REQUIRE_GPU=ON` that shares most of the full proof's flags (the
+pinned Skia/Dawn archive, mirror, Draco, RmlUi with the Vellum renderer and
+the pinned Pulp view-audio archive), and `ctest -L pr-fast`, then the slow-class
 tests the base lists as `cheap-lane-extra` in `scripts/ctest_classes.json`
 (the mirror install consumer and the design emitter conformance test, which
-need that archive). The list and the script that reads it come from the base,
+need that archive). Only the full proof
+configures V8 (`VELLUM_ENABLE_V8`, `VELLUM_V8_ARCHIVE`) and the installed GPU
+runtime prefix (`VELLUM_GPU_RUNTIME_PREFIX`). The list and the script that reads it come from the base,
 so a pull request cannot drop a test from the lane. The full proof runs the
 manifest's `run-first` tests before the rest of ctest, so the tests that most
 often fail end the job early. On a pull request or queue run, the full proof
 then runs the gpu-labelled tests in one ctest process and the pr-fast and slow
-tests in a second, side by side. Each process runs one test at a time, so no
-two gpu-labelled tests ever run at once. The split runs only when the two
+tests in a second, side by side. The gpu process runs one test at a time, so
+no two gpu-labelled tests ever run at once. The second process runs two tests
+at a time on a runner with at least 6 build jobs and one on a smaller runner;
+the repository variable `VELLUM_CTEST_OTHER_JOBS` (`1` or `2`) overrides that,
+and `1` is the rollback. The split runs only when the two
 label selections are exactly a partition of the tests by name; otherwise the
 whole pass is serial. Pushes, tags and the nightly run are serial by default.
 The level is chosen in this order: a workflow dispatch's `ctest_parallel`
@@ -279,7 +301,8 @@ fails the proof. The base's list counts too, so a pull request cannot take its
 own test off it. A changed gpu-class framework test that reads a clock must be
 on the list or carry a `timing-stress-exempt: <reason>` comment saying, in at least three
 words, why the clock cannot change its result; `scripts/timing_tests.py check` fails the proof
-otherwise. To stress a test by hand:
+otherwise. The check runs on every pull request, in the cheap lane and the
+full proof alike. To stress a test by hand:
 
 ```sh
 python3 scripts/stress_test.py --build-dir build-gpu \
@@ -332,3 +355,31 @@ An organization administrator must update runner group **8**
 
 These settings are part of the local runner boundary and must be delta-checked
 with the TartCI admission receipt before the repository variable is set.
+
+### Periodic full proof of main (shadow)
+
+`gpu-proof-periodic.yml` proves main's tip with the full GPU proof about every
+four hours, so that the merge queue can later run less than the full proof on
+every entry. On every push to `main`, whenever a GPU proof is requested or
+completes, and on a fallback schedule (GitHub delays this repository's
+scheduled runs by hours), it decides whether to dispatch Locked macOS GPU proof
+on `main` (the same workflow and job, at the merge queue's ctest level). It
+dispatches only when the last periodic proof is at least four hours old, none
+is still running, main moved since its last green full proof, main's tip is no
+observatory reconcile (release-tag.yml tags those by their newest check runs),
+and no merge-queue proof is waiting for a Mac. While pull-request proofs wait for a Mac
+it holds back until the last periodic proof is eight hours old. A periodic proof
+that has not reached a Mac is cancelled while a merge-queue proof waits.
+
+When a periodic or nightly proof fails, a second job lists the first-parent
+merges between the last green full proof of main and the failing sha. It marks
+each merge whose exact commit already passed the full proof in the queue, ranks
+the rest by the base's GPU classifier, and gives the order in which to prove
+them. The report goes to the job summary and, once, to the "Main GPU proof:
+failed or missing" issue when it is open. It starts no proof and reverts
+nothing. `python3 scripts/gpu_proof_periodic.py report --repository
+Generous-Corp/vellum` prints the periodic runs of the last week with their red
+rate.
+
+It gates nothing and is no required check. Set the repository variable
+`VELLUM_GPU_PERIODIC_PROOF` to `off` to stop it.

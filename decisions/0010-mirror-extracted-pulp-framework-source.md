@@ -250,8 +250,10 @@ still held to" stays as the record of the earlier rule, and this section is
 the rule in force. No export follows the transfer, so a Pulp change reaches
 `framework/` as an ordinary reviewed Vellum port.
 
-- **The ports ledger.** `provenance/framework/ports.json` lists every change
-  to the file set after the transfer. Each row names one `framework/` path,
+- **The ports ledger.** `provenance/framework/ports.json`, followed by one
+  file per row under `provenance/framework/ports.d/`, lists every change
+  to the file set after the transfer. New rows go in `ports.d/`, so two ports
+  in flight at once never edit the same file. Each row names one `framework/` path,
   whether it is `added` or `removed`, its `origin`, and a `reason`. A row of
   origin `pulp` names the Pulp path and the Pulp commits the content came from,
   and a row that adds such a file records the git blob the file joins with.
