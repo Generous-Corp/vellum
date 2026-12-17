@@ -8,6 +8,7 @@
 //
 // The editor attaches into a borderless window that is never ordered in.
 
+#include "frame_spacing.hpp"
 #include "frame_timing_environment.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
@@ -368,11 +369,15 @@ public:
             const double stall = refresh_ms * (1.55 + 0.1 * static_cast<double>(stalls % 5));
             ++stalls;
             std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(stall));
+            paints_after_stall = 0;
+            return;
         }
+        ++paints_after_stall;
     }
     std::vector<std::chrono::steady_clock::time_point> paints;
     double refresh_ms = 0;
     int stalls = 0;
+    int paints_after_stall = 0;  // paints since the latest stall's own paint
 };
 
 FRAMEWORK_TEST(a_late_refresh_and_the_next_stay_half_a_refresh_apart) {
@@ -390,23 +395,109 @@ FRAMEWORK_TEST(a_late_refresh_and_the_next_stay_half_a_refresh_apart) {
     int ticks = 0;
     const int id = subscribe_dirtying(*clock, root, ticks);
     root.request_repaint();
-    run_main_loop_for(2.0);
+    // Run until enough stalls have been followed by a paint, within a deadline.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    const auto completed = [&root] {
+        return framework_test::completed_stalls(root.stalls, root.paints_after_stall);
+    };
+    while (completed() < framework_test::kMinFrameSpacingStalls &&
+           std::chrono::steady_clock::now() < deadline)
+        run_main_loop_for(0.25);
     clock->unsubscribe(id);
     run_main_loop_for(0.1);
-    double closest_ms = 1e9;
-    for (std::size_t i = 1; i < root.paints.size(); ++i)
-        closest_ms = std::min(closest_ms, std::chrono::duration<double, std::milli>(
-                                              root.paints[i] - root.paints[i - 1])
-                                              .count());
-    const int stalls = root.stalls;
+    const int stalls = completed();
+    const framework_test::FrameSpacing spacing =
+        framework_test::judge_frame_spacing(root.paints, refresh_ms / 2 - 2.0, stalls);
     std::printf("%zu frame(s), %d stall(s) of 1.55-1.95 refreshes; closest two %.2f ms apart (half "
-                "a refresh %.2f ms)\n",
-                root.paints.size(), stalls, closest_ms, refresh_ms / 2);
-    CHECK(stalls >= 10);  // control: the editor animated through every stall length
+                "a refresh %.2f ms); %d gap(s) under the floor, %d allowed\n",
+                root.paints.size(), stalls, spacing.closest_ms, refresh_ms / 2,
+                spacing.short_gaps, spacing.allowed);
+    // control: the editor animated through every stall length, enough times
+    // that one stall length in five without the skip exceeds the allowance.
+    if (!spacing.enough)
+        std::printf("FAIL: only %d of the %d stall(s) needed completed before the deadline\n",
+                    stalls, framework_test::kMinFrameSpacingStalls);
+    CHECK(spacing.enough);
     // Main-run-loop wakeups can land a little after the half-refresh boundary
-    // when the preceding paint held the thread across two refreshes.
-    CHECK(closest_ms >= refresh_ms / 2 - 2.0);
+    // when the preceding paint held the thread across two refreshes, and a
+    // paravirtual runner descheduling the main thread there leaves a gap that
+    // is short with no fault in the host. Such a gap is allowed once, and once
+    // more per ten stalls; a host that does not skip leaves one after most.
+    if (spacing.ok && spacing.short_gaps > 0)
+        std::printf("note: %d short gap(s) tolerated as scheduling jitter\n", spacing.short_gaps);
+    CHECK(spacing.ok);
     editor.close();
+}
+
+// The judgement itself, on timestamps: one hiccup passes, a host that stopped
+// skipping fails. No editor or display is involved.
+FRAMEWORK_TEST(frame_spacing_tolerates_one_hiccup_and_fails_a_missing_skip) {
+    using clock = std::chrono::steady_clock;
+    const auto at = [](double ms) {
+        return clock::time_point{} + std::chrono::duration_cast<clock::duration>(
+                                         std::chrono::duration<double, std::milli>(ms));
+    };
+    constexpr double kRefresh = 1000.0 / 60.0;
+    constexpr double kFloor = kRefresh / 2 - 2.0;
+    // A correct host follows each late frame a refresh later.
+    const auto build = [&](int short_every, int stalls = 20, int phase = 0) {
+        std::vector<clock::time_point> paints;
+        double now = 0;
+        for (int i = 0; i < stalls; ++i) {
+            paints.push_back(at(now));
+            now += 1.75 * kRefresh;  // the late frame
+            paints.push_back(at(now));
+            const bool follows_closely = short_every > 0 && i % short_every == phase;
+            now += follows_closely ? 2.6 : kRefresh;
+        }
+        paints.push_back(at(now));  // the frame after the last late one
+        return paints;
+    };
+    const auto clean = framework_test::judge_frame_spacing(build(0), kFloor, 20);
+    CHECK(clean.ok);
+    CHECK(clean.short_gaps == 0);
+    const auto one = framework_test::judge_frame_spacing(build(20), kFloor, 20);
+    CHECK(one.short_gaps == 1);
+    CHECK(one.ok);  // the 2.61 ms gap a paravirtual runner produced
+    const auto missing = framework_test::judge_frame_spacing(build(1), kFloor, 20);
+    CHECK(missing.short_gaps == 20);
+    CHECK(!missing.ok);  // control: a skip that never happens still fails
+    const auto some = framework_test::judge_frame_spacing(build(5), kFloor, 20);
+    CHECK(some.short_gaps == 4);
+    CHECK(!some.ok);  // one stall length in five without the skip fails too
+    // At the minimum sample size the one-in-five regression is still caught.
+    constexpr int kMin = framework_test::kMinFrameSpacingStalls;
+    const auto at_min = framework_test::judge_frame_spacing(build(5, kMin), kFloor, kMin);
+    CHECK(at_min.enough);
+    CHECK(at_min.short_gaps > at_min.allowed);
+    CHECK(!at_min.ok);
+    // A stall completes only once two paints follow it: the late frame, then
+    // the paint whose gap to it is the one measured. With one paint after the
+    // last stall its gap does not exist yet, so it must not count.
+    CHECK(framework_test::completed_stalls(kMin, 2) == kMin);
+    CHECK(framework_test::completed_stalls(kMin, 1) == kMin - 1);
+    CHECK(framework_test::completed_stalls(kMin, 0) == kMin - 1);
+    CHECK(framework_test::completed_stalls(0, 0) == 0);
+    // The last stall length of the five, one-in-five regression, 20 stalls:
+    // the final stall's gap is the 4th short gap. Judged on 19 completed
+    // stalls (one paint after the last) it would be absent and seen as 3.
+    const auto full = build(5, kMin, 4);  // the fifth stall length, ending on the 20th stall
+    CHECK(framework_test::judge_frame_spacing(full, kFloor, kMin).short_gaps == 4);
+    auto without_second = full;
+    without_second.pop_back();  // the paint after the last late frame
+    CHECK(framework_test::judge_frame_spacing(without_second, kFloor, kMin).short_gaps == 3);
+    CHECK(!framework_test::judge_frame_spacing(
+               full, kFloor, framework_test::completed_stalls(kMin, 2)).ok);
+    CHECK(!framework_test::judge_frame_spacing(
+               full, kFloor, framework_test::completed_stalls(kMin, 1)).enough);
+    // Ten stalls leave two short gaps, within the allowance of two, so such a
+    // run is refused rather than passed.
+    const auto ten = framework_test::judge_frame_spacing(build(5, 10), kFloor, 10);
+    CHECK(ten.short_gaps == ten.allowed);
+    CHECK(!ten.enough);
+    CHECK(!ten.ok);
+    const auto ten_clean = framework_test::judge_frame_spacing(build(0, 10), kFloor, 10);
+    CHECK(!ten_clean.ok);  // too few samples is never a pass
 }
 
 FRAMEWORK_TEST(a_static_editor_and_an_unchanged_subscriber_present_nothing) {

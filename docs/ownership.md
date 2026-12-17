@@ -65,8 +65,12 @@ units' kept `PULP_*` macros, `pulp-*` target names and plug-in-host prose are a
 counted debt in
 [`provenance/framework-name-debt.json`](../provenance/framework-name-debt.json)
 that may only fall. An edit may change any file's bytes. The file set changes
-only through the append-only
-[`provenance/framework/ports.json`](../provenance/framework/ports.json): each
+only through the append-only ports ledger:
+[`provenance/framework/ports.json`](../provenance/framework/ports.json) and one
+file per row under `provenance/framework/ports.d/`, where new rows go so that
+concurrent ports never edit the same file
+(`python3 tools/mirror/framework_ports.py name <framework_path>` prints the
+file name). Each
 row adds or removes one `framework/` path and names the Pulp path and commits
 the content came from, or `native` for a file Vellum wrote. A file of Pulp
 origin joins as Pulp's bytes at the named commit put through the transfer's
@@ -76,6 +80,13 @@ every event; only an owner decision with a ruleset bypass overrides it. The prov
 proves the rows append-only and the Pulp commits and bytes against a Pulp checkout,
 and the mirror build compiles each added source into the target its row names,
 on the platforms the row's scope lists (`macos-arm64` when it names none).
+Two branches that each append rows collide at the tail of the file, so after
+any merge that touches the ledger run
+`python3 tools/mirror/ports_ledger_merge.py --merge --write`. It rewrites the
+file as the rows of `origin/main` unchanged and in order, then the rows only
+your branch added, and refuses if your branch edited or removed a base row.
+`--check` runs the judge's append-only comparison locally, and
+`test_framework_ports.py` runs it too.
 A platform other than macOS builds only from its closure record in
 [`provenance/framework/platforms/`](../provenance/framework/platforms), Pulp's
 build graph for that platform, with no file content. The provenance lane

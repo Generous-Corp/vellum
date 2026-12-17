@@ -162,6 +162,21 @@ class HTMLSourceTests(unittest.TestCase):
             self.assertEqual(fingerprint["fingerprint"], "claude-design-v1")
             self.assertEqual(fingerprint["markers"], ["script-type:__bundler/template"])
 
+    def test_component_export_requires_markup_and_component_suffix(self) -> None:
+        cases = (
+            ("Instrument.dc.html", '<x-dc><dc-import name="Panel"></dc-import></x-dc>', True),
+            ("Panel.dc.html", '<x-dc><script type="text/x-dc" data-dc-script></script></x-dc>', True),
+            ("Panel.dc.html", '<x-dc><div>Generic</div></x-dc>', False),
+            ("Panel.dc.html", '<dc-import name="Panel"></dc-import>', False),
+            ("Panel.html", '<x-dc><dc-import name="Panel"></dc-import></x-dc>', False),
+        )
+        for name, markup, expected in cases:
+            with self.subTest(name=name, markup=markup), tempfile.TemporaryDirectory() as temporary:
+                source = Path(temporary) / name
+                source.write_text(markup, encoding="utf-8")
+                result = fingerprint_html(source)
+                self.assertEqual(result["producer"], "claude-design" if expected else "generic-html")
+
     def test_the_script_type_is_trimmed_and_compared_without_case(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             fingerprint = fingerprint_html(self.write_export(Path(temporary), " __Bundler/Template\t"))

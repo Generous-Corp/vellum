@@ -125,6 +125,133 @@ class LedgerReadTest(unittest.TestCase):
             self.assertEqual(fp.load(repo), ([row()], []))
 
 
+class RowFileTest(unittest.TestCase):
+    """ports.d/: one row per file, so concurrent ports add different files and never conflict."""
+
+    def write(self, repo: Path, entry: dict, n: int = 1, name: str | None = None) -> Path:
+        path = repo / fp.ROW_DIR / (name or fp.row_file_name(entry["framework_path"], n))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(entry), encoding="utf-8")
+        return path
+
+    def test_row_files_load_after_the_ledger_in_path_order(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            (repo / fp.LEDGER).parent.mkdir(parents=True)
+            (repo / fp.LEDGER).write_text(ledger([row("framework/core/a/src/z.cpp")]), encoding="utf-8")
+            b, a = row("framework/core/a/src/b.cpp"), row("framework/core/a/src/a.cpp")
+            self.write(repo, b)
+            self.write(repo, a)
+            scoped = row("framework/core/a/src/a.cpp", "scoped", platforms=["macos-arm64", "linux-x64"],
+                         framework_blob=None, target="a-target")
+            self.write(repo, scoped, 2)
+            entries, errors = fp.load_entries(repo)
+            self.assertEqual(errors, [])
+            self.assertEqual([ident.split("/")[-1] for ident, _ in entries],
+                             ["ports.json rows[0]", fp.row_file_name(a["framework_path"], 1),
+                              fp.row_file_name(a["framework_path"], 2), fp.row_file_name(b["framework_path"], 1)])
+            self.assertEqual(fp.scopes(repo, set()), ({"framework/core/a/src/a.cpp": frozenset(["macos-arm64",
+                                                       "linux-x64"]), "framework/core/a/src/b.cpp":
+                                                       frozenset(["macos-arm64"]), "framework/core/a/src/z.cpp":
+                                                       frozenset(["macos-arm64"])}, []))
+
+    def test_a_row_file_must_carry_its_own_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            self.write(repo, row())
+            self.assertEqual(fp.load(repo), ([row()], []))  # control
+            cases = {
+                "misnamed": (fp.row_file_name("framework/core/a/src/other.cpp", 1), "names another path"),
+                "wrong pattern": ("new.cpp.json", "is named <basename>"),
+                "numbered from 2": (fp.row_file_name(row()["framework_path"], 2), "count from 1"),
+            }
+            for label, (name, fragment) in cases.items():
+                with self.subTest(label), tempfile.TemporaryDirectory() as other:
+                    self.write(Path(other), row(), name=name)
+                    rows, errors = fp.load(Path(other))
+                    self.assertEqual(rows, [])
+                    self.assertTrue(any(fragment in error for error in errors), errors)
+
+    def test_a_row_file_is_a_regular_file_and_a_well_formed_row(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            target = self.write(repo, row())
+            link = target.parent / fp.row_file_name("framework/core/a/src/linked.cpp", 1)
+            link.symlink_to(target.name)
+            self.assertTrue(any("not a link" in e for e in fp.load(repo)[1]))
+            link.unlink()
+            target.write_text(json.dumps(dict(row(), reason="")), encoding="utf-8")
+            self.assertTrue(any("reason must be" in e for e in fp.load(repo)[1]))
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            (repo / fp.ROW_DIR).parent.mkdir(parents=True)
+            (repo / "elsewhere").mkdir()
+            (repo / fp.ROW_DIR).symlink_to(repo / "elsewhere")
+            self.assertEqual(fp.load(repo), ([], [f"{fp.ROW_DIR}: is a symlink"]))
+
+    def test_two_concurrent_ports_load_the_same_in_either_merge_order(self) -> None:
+        first, second = row("framework/core/a/src/first.cpp"), row("framework/core/b/src/second.cpp")
+        results = []
+        for order in ((first, second), (second, first)):
+            with tempfile.TemporaryDirectory() as temporary:
+                repo = Path(temporary)
+                for entry in order:
+                    self.write(repo, entry)
+                results.append(fp.load_entries(repo))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0][1], [])
+        # Distinct paths give distinct file names, so the two pull requests touch no common file.
+        self.assertNotEqual(fp.row_file_name(first["framework_path"], 1),
+                            fp.row_file_name(second["framework_path"], 1))
+
+    def test_replay_judges_each_path_on_its_own(self) -> None:
+        # The reason row files may sort by path: interleaving the rows of different
+        # paths, each path's own order kept, never changes replay's result.
+        import random
+        a, b, c = "framework/core/a/src/a.cpp", "framework/core/a/src/b.cpp", "framework/core/a/src/c.cpp"
+        transferred = {c}
+        per_path = [
+            [row(a), row(a, "scoped", platforms=["macos-arm64", "linux-x64"], framework_blob=None, target="a-target"),
+             row(a, "removed", target=None, framework_blob=None)],
+            [row(b, platforms=["linux-x64"]), row(b, "scoped", platforms=["wasm32"], framework_blob=None, target="a-target")],
+            [row(c, "removed", target=None, framework_blob=None), row(c)],  # re-adding a transferred path fails
+        ]
+        reference = fp.replay_scoped([r for rows in per_path for r in rows], transferred)
+        generator = random.Random(1215)
+        for _ in range(200):
+            queues = [list(rows) for rows in per_path]
+            merged = []
+            while any(queues):
+                queue = generator.choice([q for q in queues if q])
+                merged.append(queue.pop(0))
+            result = fp.replay_scoped(merged, transferred)
+            self.assertEqual(result[:3], reference[:3])
+            self.assertEqual(sorted(e.split(": ", 1)[1] for e in result[3]),
+                             sorted(e.split(": ", 1)[1] for e in reference[3]))
+        self.assertTrue(reference[3])  # control: the fixture does exercise an error
+
+    def test_row_file_paths_fit_the_windows_checkout(self) -> None:
+        repo = HERE.parents[1]
+        paths = [p.relative_to(repo).as_posix() for p in (repo / "framework").rglob("*") if p.is_file()]
+        self.assertTrue(paths)
+        longest = max(len(f"{fp.ROW_DIR}/{fp.row_file_name(path, 99)}") for path in paths)
+        self.assertLessEqual(longest, fp.ROW_PATH_LIMIT)
+        # The loader refuses a name past the limit.
+        long_name = "x" * 120 + ".cpp"
+        path = f"framework/core/a/src/{long_name}"
+        with tempfile.TemporaryDirectory() as temporary:
+            self.write(Path(temporary), row(path))
+            self.assertTrue(any("Windows checkout" in e for e in fp.load(Path(temporary))[1]))
+
+    def test_the_name_command_prints_the_next_free_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            path = "framework/core/a/src/new.cpp"
+            self.assertEqual(fp.next_row_file(repo, path), f"{fp.ROW_DIR}/{fp.row_file_name(path, 1)}")
+            self.write(repo, row(path))
+            self.assertEqual(fp.next_row_file(repo, path), f"{fp.ROW_DIR}/{fp.row_file_name(path, 2)}")
+
+
 class ReplayTest(unittest.TestCase):
     TRANSFERRED = {"framework/core/a/src/a.cpp", "framework/core/a/src/b.cpp"}
 
@@ -567,6 +694,49 @@ class PlatformScopeTest(unittest.TestCase):
                                                                                     [target, lib_b], added)))
         v1 = json.dumps({"schema": fp.UNITS_SCHEMA_V1, "targets": [target]})
         self.assertTrue(any("needs schema" in e for e in fp.parse_units(v1)[1]))
+
+
+class CheckedInLedgerIsAppendOnlyTest(unittest.TestCase):
+    """The judge's append-only rule, run before CI: the ledger parses and keeps the merge base's rows first."""
+
+    @staticmethod
+    def ledger_text(root: Path) -> str:
+        """The ledger text through the helper's guarded reader: a symlink on the path is an error, not followed."""
+        plm_spec = importlib.util.spec_from_file_location("ports_ledger_merge", HERE / "ports_ledger_merge.py")
+        assert plm_spec and plm_spec.loader
+        plm = importlib.util.module_from_spec(plm_spec)
+        plm_spec.loader.exec_module(plm)
+        return plm.read_working(root)
+
+    def test_a_symlinked_ledger_is_refused_even_with_no_comparison_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            outside = Path(directory) / "outside.json"
+            outside.write_text('{"schema": "x", "rows": []}', encoding="utf-8")
+            (root / fp.LEDGER).parent.mkdir(parents=True)
+            (root / fp.LEDGER).symlink_to(outside)  # no git repo, so no origin/main: the helper never runs
+            with self.assertRaises(Exception) as caught:
+                self.ledger_text(root)
+            self.assertIn("symlink", str(caught.exception))
+
+    def test_the_checked_in_ledger_parses_and_is_append_only_against_origin_main(self) -> None:
+        import subprocess
+        import sys
+        root = HERE.parents[1]
+        text = self.ledger_text(root)
+        self.assertEqual(fp.parse(text)[1], [], "the ledger must parse; if a merge broke it, run "
+                         "tools/mirror/ports_ledger_merge.py --merge --write")
+        ref = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "origin/main"],
+                             capture_output=True, text=True, check=False)
+        if ref.returncode == 1:  # rev-parse --verify --quiet: 1 means the ref is absent
+            self.skipTest("no origin/main to compare against")
+        self.assertEqual(ref.returncode, 0, f"git rev-parse origin/main failed: {ref.stderr.strip()}")
+        probe = subprocess.run(["git", "-C", str(root), "merge-base", "HEAD", "origin/main"],
+                               capture_output=True, text=True, check=False)
+        self.assertEqual(probe.returncode, 0, f"origin/main exists but git merge-base failed: {probe.stderr.strip()}")
+        done = subprocess.run([sys.executable, str(HERE / "ports_ledger_merge.py"), "--root", str(root), "--check"],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 class ShippedLedgerScopeTest(unittest.TestCase):
