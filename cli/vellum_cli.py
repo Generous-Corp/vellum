@@ -213,6 +213,45 @@ def selected_template(requested: str | None, has_import: bool) -> str:
     return requested
 
 
+def is_finder_metadata(path: Path) -> bool:
+    """A macOS Finder file (.DS_Store, AppleDouble ._*)."""
+    return path.name == ".DS_Store" or path.name.startswith("._")
+
+
+def inside_git_checkout(path: Path) -> bool:
+    """True when path sits under a .git entry; an installed template copy does not."""
+    return any((parent / ".git").exists() for parent in (path.resolve(), *path.resolve().parents))
+
+
+def tracked_paths(root: Path) -> set[str] | None:
+    """Paths git tracks under root, relative to it, or None when git cannot say for this exact tree.
+
+    An installed copy outside any checkout tracks nothing (empty set).
+
+    Bound to root with -C, with every inherited GIT_* variable (GIT_DIR, GIT_INDEX_FILE,
+    GIT_WORK_TREE, ...) removed so the index read is root's own, and refused when root is
+    not inside the worktree git reports.
+    """
+    if not inside_git_checkout(root):
+        return set()
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                             capture_output=True, check=False, env=env)
+        done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
+                              capture_output=True, check=False, env=env)
+    except OSError:
+        return None
+    if top.returncode or done.returncode:
+        return None
+    toplevel = Path(os.fsdecode(top.stdout).strip())
+    try:
+        Path(root).resolve().relative_to(toplevel.resolve())
+    except ValueError:
+        return None
+    return set(os.fsdecode(done.stdout).split("\0")) - {""}
+
+
 def template_files(root: Path, template_name: str) -> dict[str, Path]:
     layers = TEMPLATE_LAYERS.get(template_name)
     if layers is None:
@@ -222,6 +261,8 @@ def template_files(root: Path, template_name: str) -> dict[str, Path]:
             exit_code=EXIT_USAGE,
         )
     files: dict[str, Path] = {}
+    tracked: set[str] | None = None
+    looked_up = False
     for layer in layers:
         source = root / layer
         if not source.is_dir():
@@ -239,6 +280,18 @@ def template_files(root: Path, template_name: str) -> dict[str, Path]:
                 )
             if not path.is_file():
                 continue
+            if is_finder_metadata(path):
+                # Finder litter is not template content; a tracked one still fails below.
+                if not looked_up:
+                    tracked, looked_up = tracked_paths(root), True
+                if tracked is not None and path.relative_to(root).as_posix() not in tracked:
+                    continue
+                # Tracked, or git could not say: fail closed.
+                raise CliFailure(
+                    f"Template contains tracked or unverifiable Finder metadata: {layer}/{path.relative_to(source).as_posix()}",
+                    status="invalid_template",
+                    exit_code=EXIT_PROJECT,
+                )
             relative = path.relative_to(source).as_posix()
             if not relative.endswith(".template"):
                 raise CliFailure(
@@ -548,6 +601,8 @@ def invoke_import_backend(
     interaction_plan_path: str | None,
     invoke: Any,
     command: str = "import",
+    fail_on_unbound_buttons: bool = False,
+    fail_on_unbound_interactions: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Capture HTML once, then hand the immutable staged source to the backend."""
     if source_type not in {"html", "claude-design"}:
@@ -602,6 +657,10 @@ def invoke_import_backend(
             else:
                 arguments = [str(staging / str(receipt["entry"])), "--source-type", capture_type,
                              "--capture-envelope", str(envelope_path), "--as", source_key]
+            if fail_on_unbound_buttons:
+                arguments.append("--fail-on-unbound-buttons")
+            if fail_on_unbound_interactions:
+                arguments.append("--fail-on-unbound-interactions")
             return invoke(command, root, lock, arguments)
     except (HTMLSourceError, BackendFailure, OSError, ValueError) as error:
         raise CliFailure(str(error), status="invalid_html_source", exit_code=EXIT_PROJECT) from error
@@ -1282,6 +1341,8 @@ def backend_command(args: argparse.Namespace, forwarded: list[str]) -> dict[str,
         backend_payload, return_code = invoke_import_backend(
             root, lock, args.source_type, source_path, args.source_key,
             args.interaction_plan, invoke_backend,
+            fail_on_unbound_buttons=args.fail_on_unbound_buttons,
+            fail_on_unbound_interactions=args.fail_on_unbound_interactions,
         )
     elif args.command == "reimport":
         source_path = Path(args.source).expanduser().resolve()
@@ -1928,7 +1989,11 @@ def parser() -> argparse.ArgumentParser:
             ("--detect-only", {"action": "store_true", "help": "report the detected source without importing"}),
             ("--report-new-format", {"action": "store_true", "help": "print a draft detection entry for an unrecognized export"}),
             ("--compat", {"help": "detection manifest for --detect-only"}),
-            ("--source-type", {"choices": ["fig", "figma", "figma-plugin", "design-ir", "html", "claude-design", "pencil", "designmd", "v0", "stitch", "jsx", "preconverted-svg"], "default": "figma"}),
+            ("--fail-on-unbound-buttons", {"action": "store_true",
+                "help": "refuse a browser import with button targets lacking resolved press bindings"}),
+            ("--fail-on-unbound-interactions", {"action": "store_true",
+                "help": "refuse a browser import with authored gestures lacking resolved native bindings"}),
+            ("--source-type", {"choices": ["fig", "figma", "figma-plugin", "design-ir", "html", "claude-design", "pencil", "designmd", "v0", "stitch", "jsx", "preconverted-svg"]}),
             ("--as", {"dest": "source_key", "default": "main"}),
             ("--interaction-plan", {}),
             ("--frame", {"help": "select a Figma frame by GUID or name"}),
@@ -2370,6 +2435,9 @@ def main(argv: Iterable[str] | None = None) -> int:
                     status="invalid_arguments", exit_code=EXIT_USAGE,
                 )
         if args.command == "import":
+            if args.source_type is None:
+                suffix = Path(args.source).suffix.casefold()
+                args.source_type = "html" if suffix in {".html", ".htm"} else "figma"
             detecting = args.detect_only or args.report_new_format
             if args.compat is not None and not detecting:
                 raise CliFailure(
@@ -2379,6 +2447,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             if detecting:
                 detection_forbidden = {
                     "--as", "--emit", "--file", "--frame", "--interaction-plan",
+                    "--fail-on-unbound-buttons", "--fail-on-unbound-interactions",
                     "--manifest", "--mode", "--out", "--output", "--page",
                     "--project", "--provenance", "--source-out", "--source-type",
                     "--strict-fidelity", "--timeout", "--validate-only", "--dry-run",
@@ -2396,6 +2465,12 @@ def main(argv: Iterable[str] | None = None) -> int:
                         "--detect-only takes one file or directory and no import options.",
                         status="invalid_arguments", exit_code=EXIT_USAGE,
                     )
+            elif (args.fail_on_unbound_buttons or args.fail_on_unbound_interactions) and (
+                    args.source_type not in {"html", "claude-design"} or args.emit != "js"):
+                raise CliFailure(
+                    "Strict interaction checks require a browser HTML import.",
+                    status="invalid_arguments", exit_code=EXIT_USAGE,
+                )
             elif args.emit not in BAKED_EMITS and (args.dry_run or args.strict_fidelity):
                 raise CliFailure(
                     "--dry-run and --strict-fidelity apply only to --emit cpp or swiftui.",

@@ -19,6 +19,13 @@ from pathlib import Path
 from unittest import mock
 
 try:
+    from .scratch_dir import scratch_dir
+except ImportError:  # Direct script execution.
+    import sys
+    sys.path.append(str(Path(__file__).resolve().parent))  # -I drops the script dir; append keeps the standard library first
+    from scratch_dir import scratch_dir
+
+try:
     from .git_test_environment import disable_auto_maintenance
 except ImportError:  # Direct script execution.
     import sys
@@ -78,7 +85,7 @@ class Tests(unittest.TestCase):
             )
 
     def _partial_clone_fixture(self) -> Path:
-        temporary_directory = tempfile.TemporaryDirectory(
+        temporary_directory = scratch_dir(
             prefix="authority-partial-clone-", dir=ROOT.parent
         )
         self.addCleanup(temporary_directory.cleanup)
@@ -114,7 +121,7 @@ class Tests(unittest.TestCase):
         return root
 
     def test_full_clone_is_not_partial(self) -> None:
-        with tempfile.TemporaryDirectory(
+        with scratch_dir(
             prefix="authority-full-clone-", dir=ROOT.parent
         ) as directory:
             root = Path(directory)
@@ -532,7 +539,7 @@ class Tests(unittest.TestCase):
         self.assertIn('test "$conclusion" = success', workflow)
 
     def copy(self) -> tuple[tempfile.TemporaryDirectory[str], Path, Path]:
-        temporary = tempfile.TemporaryDirectory()
+        temporary = scratch_dir()
         root = Path(temporary.name)
         target = root / verifier.PROPOSAL_PATH
         target.parent.mkdir(parents=True)
@@ -852,7 +859,7 @@ class Tests(unittest.TestCase):
         authority_commit, authority_tree = self.init_git_repo(
             root, remote="https://github.com/Generous-Corp/vellum.git"
         )
-        delivery_temporary = tempfile.TemporaryDirectory()
+        delivery_temporary = scratch_dir()
         self.addCleanup(delivery_temporary.cleanup)
         delivery_root = Path(delivery_temporary.name) / "vellum"
         subprocess.run(
@@ -1018,7 +1025,7 @@ class Tests(unittest.TestCase):
         commit, tree = self.init_git_repo(
             root, remote="https://github.com/Generous-Corp/vellum.git"
         )
-        delivery_temporary = tempfile.TemporaryDirectory()
+        delivery_temporary = scratch_dir()
         self.addCleanup(delivery_temporary.cleanup)
         delivery_root = Path(delivery_temporary.name) / "vellum"
         subprocess.run(["git", "clone", "-q", str(root), str(delivery_root)], check=True)
@@ -1297,7 +1304,7 @@ class Tests(unittest.TestCase):
         self, acknowledgement: dict
     ) -> tuple[Path, str, str, Path, str]:
         """Build a Pulp checkout whose landed acceptance binds ``acknowledgement``."""
-        pulp_temporary = tempfile.TemporaryDirectory()
+        pulp_temporary = scratch_dir()
         self.addCleanup(pulp_temporary.cleanup)
         pulp_root = Path(pulp_temporary.name)
         (pulp_root / "README.md").write_text("Pulp fixture\n")
@@ -1544,7 +1551,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
         self.assertTrue(any("refreshed overlap audit commit" in error for error in errors))
 
     def test_exact_acknowledgement_rejects_unmerged_vellum_amendment(self) -> None:
-        temporary = tempfile.TemporaryDirectory()
+        temporary = scratch_dir()
         self.addCleanup(temporary.cleanup)
         vellum_root = Path(temporary.name) / "vellum"
         subprocess.run(["git", "clone", "-q", str(ROOT), str(vellum_root)], check=True)
@@ -2126,7 +2133,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
             self.assertEqual(
                 verifier.validate_delivery_repository_retirement(root), (True, [])
             )
-        foreign = tempfile.TemporaryDirectory()
+        foreign = scratch_dir()
         self.addCleanup(foreign.cleanup)
         foreign_root = Path(foreign.name)
         (foreign_root / "foreign.txt").write_text("not authority history\n")
@@ -2177,7 +2184,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
         authority_commit, authority_tree = self.init_git_repo(
             root, remote="https://github.com/Generous-Corp/vellum.git"
         )
-        foreign = tempfile.TemporaryDirectory()
+        foreign = scratch_dir()
         self.addCleanup(foreign.cleanup)
         delivery_root = Path(foreign.name)
         (delivery_root / "foreign.txt").write_text("not authority history\n")
@@ -2267,7 +2274,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
 
     def retired_authority_clone(self) -> tuple[Path, str, str]:
         """A full-history clone of this checkout carrying the working-tree artifacts."""
-        temporary = tempfile.TemporaryDirectory()
+        temporary = scratch_dir()
         self.addCleanup(temporary.cleanup)
         clone = Path(temporary.name) / "vellum"
         subprocess.run(["git", "clone", "-q", str(ROOT), str(clone)], check=True)
@@ -2582,7 +2589,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
         (root / "second.txt").write_text("second\n")
         subprocess.run(["git", "-C", str(root), "add", "."], check=True)
         subprocess.run(["git", "-C", str(root), "commit", "-qm", "second"], check=True)
-        temporary = tempfile.TemporaryDirectory()
+        temporary = scratch_dir()
         self.addCleanup(temporary.cleanup)
         shallow = Path(temporary.name) / "shallow"
         subprocess.run(
@@ -2602,7 +2609,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
     def test_symlinked_retirement_record_is_rejected(self) -> None:
         root, _ = self.retired_fixture()
         record = root / verifier.DELIVERY_RETIREMENT_PATH
-        elsewhere = tempfile.TemporaryDirectory()
+        elsewhere = scratch_dir()
         self.addCleanup(elsewhere.cleanup)
         target = Path(elsewhere.name) / "record.json"
         shutil.copy2(ROOT / verifier.DELIVERY_RETIREMENT_PATH, target)

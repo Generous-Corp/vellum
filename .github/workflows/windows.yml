@@ -62,13 +62,22 @@ jobs:
             runs_on: '["windows-11-arm"]'
             mirror_gpu: 'OFF'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
       WINDOWS_ARCH: ${{ matrix.arch }}
       WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}
     steps:
+      - name: Keep line endings as committed
+        shell: bash
+        run: |
+          # The runner image sets core.autocrlf=true, so a dependency the mirror
+          # fetches would hold CRLF bytes and miss the digests the closure
+          # record pins from the committed blobs.
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -168,19 +177,36 @@ jobs:
           if len(names) < 20:
               sys.exit(f"::error::only {len(names)} C++ tests registered")
           print(f"{len(names)} C++ tests of {len(tests)}", file=sys.stderr)
-          if not all(re.fullmatch(r"[A-Za-z0-9.-]+", n) for n in names):
-              sys.exit("::error::a test name needs escaping beyond '.'")
+          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", n) for n in names):
+              sys.exit("::error::a test name needs escaping beyond '.' and '_'")
           print("^(" + "|".join(n.replace(".", r"\.") for n in names) + ")$")
           PY
           )"
+          # Tests of the slow class (scripts/ctest_classes.json) rebuild or
+          # reinstall large trees, and one of them took 23 minutes and ate the
+          # step's budget. They run last, in their own ctest call with their own
+          # per-test timeout, so a slow or hung one cannot hide the fast
+          # results, and every test has a timeout so none can run unbounded.
+          fast_status=0
           ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests=error -R "$regex" --output-junit "$RUNNER_TEMP/windows-ctest.xml"
+            --no-tests=error --label-exclude '^slow$' --timeout 300 -R "$regex" \
+            --output-junit "$RUNNER_TEMP/windows-ctest.xml" || fast_status=$?
+          slow_status=0
+          ctest --test-dir build-windows -C Release --output-on-failure \
+            --no-tests=error --label-regex '^slow$' --timeout 1800 -R "$regex" \
+            --output-junit "$RUNNER_TEMP/windows-ctest-slow.xml" || slow_status=$?
+          if [ "$fast_status" -ne 0 ] || [ "$slow_status" -ne 0 ]; then
+            echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
+            exit 1
+          fi
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-windows-${{ matrix.arch }}
-          path: ${{ runner.temp }}/windows-ctest.xml
+          path: |
+            ${{ runner.temp }}/windows-ctest.xml
+            ${{ runner.temp }}/windows-ctest-slow.xml
           if-no-files-found: warn
           retention-days: 30

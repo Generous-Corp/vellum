@@ -32,7 +32,7 @@ void BridgeRegistrars::register_widget_border_radius_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderRadius", [&self, parseRadiusArg](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto [px, pct] = parseRadiusArg(args, 1);
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         if (pct > 0.0f) {
             v->set_border_radius_pct(pct);
@@ -52,7 +52,7 @@ void BridgeRegistrars::register_widget_border_radius_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderTopLeftRadius", [&self, parseRadiusArg](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto [px, pct] = parseRadiusArg(args, 1);
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         if (pct > 0.0f) v->set_corner_radius_tl_pct(pct);
         else v->set_corner_radius_tl(px);
@@ -62,7 +62,7 @@ void BridgeRegistrars::register_widget_border_radius_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderTopRightRadius", [&self, parseRadiusArg](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto [px, pct] = parseRadiusArg(args, 1);
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         if (pct > 0.0f) v->set_corner_radius_tr_pct(pct);
         else v->set_corner_radius_tr(px);
@@ -72,7 +72,7 @@ void BridgeRegistrars::register_widget_border_radius_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderBottomLeftRadius", [&self, parseRadiusArg](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto [px, pct] = parseRadiusArg(args, 1);
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         if (pct > 0.0f) v->set_corner_radius_bl_pct(pct);
         else v->set_corner_radius_bl(px);
@@ -82,7 +82,7 @@ void BridgeRegistrars::register_widget_border_radius_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderBottomRightRadius", [&self, parseRadiusArg](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto [px, pct] = parseRadiusArg(args, 1);
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         if (pct > 0.0f) v->set_corner_radius_br_pct(pct);
         else v->set_corner_radius_br(px);

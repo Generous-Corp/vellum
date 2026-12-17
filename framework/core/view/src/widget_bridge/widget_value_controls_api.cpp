@@ -223,7 +223,7 @@ void BridgeRegistrars::register_widget_value_controls_api(WidgetBridge& self) {
     });
 
     auto toggle_of = [&self](const std::string& id) -> ToggleButton* {
-        return dynamic_cast<ToggleButton*>(id.empty() ? &self.root_ : self.widget(id));
+        return dynamic_cast<ToggleButton*>(id.empty() ? &self.root_view() : self.widget(id));
     };
 
     // A momentary action on a ToggleButton latches: press once and it acts,

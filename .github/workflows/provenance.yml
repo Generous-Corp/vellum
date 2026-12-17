@@ -37,6 +37,42 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # A push to main carries the commit its merge_group run already checked,
+      # and this job does the same work on both events (its Pulp reads are
+      # pinned to committed evidence either way). So that push reports the
+      # queue run instead of repeating it, when scripts/select_merge_group_run.py
+      # proves the newest queue run of this exact commit ran every step skipped
+      # below. The job still runs and concludes success, so release_request.py's
+      # newest-run rule and verify_authority_expansion.py's push-run binding
+      # still see a successful push check run; a tree with a parity completion
+      # record never reuses, and neither does a push that changes a platform
+      # closure record, whose Pulp export artifact must be proved live. Any
+      # doubt runs the full job. Tag pushes never reuse.
+      - name: Reuse the merge-queue run of this exact commit
+        id: reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -uo pipefail
+          if run_id="$(python3 -I scripts/select_merge_group_run.py \
+              --repository "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" \
+              --workflow provenance.yml --job forbidden-deps \
+              --before "$PUSH_BEFORE" --live-path provenance/framework/platforms \
+              --step "Resolve landed mirror export receipts" \
+              --step "Check out Pulp main with full history for mirror identity" \
+              --step "Pin mirror Pulp reads to committed Decision 0010 evidence" \
+              --step "Test active-source quarantine and forbidden dependencies" \
+              --step "Verify active-source quarantine and forbidden dependencies" \
+              --step "Retain forbidden-dependency evidence" \
+              --summary "${GITHUB_STEP_SUMMARY:-/dev/null}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::notice::forbidden-deps passed on this commit in merge-queue run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
+            echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::no reusable merge-queue run; running forbidden-deps in full"
+          fi
+
       # An evidence-only change (the coalesced observatory evidence pull
       # requests) cannot reach what this job checks, so its steps are skipped
       # and the job still reports success. The classifier is the Locked GPU
@@ -76,7 +112,7 @@ jobs:
           fi
 
       - name: Resolve landed mirror export receipts
-        if: steps.classify.outputs.unaffected != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         id: mirror-receipts
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
@@ -86,7 +122,7 @@ jobs:
           PY
 
       - name: Check out Pulp main with full history for mirror identity
-        if: steps.classify.outputs.unaffected != 'true' && steps.mirror-receipts.outputs.present == 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && steps.mirror-receipts.outputs.present == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Generous-Corp/pulp
@@ -96,7 +132,7 @@ jobs:
           persist-credentials: false
 
       - name: Pin mirror Pulp reads to committed Decision 0010 evidence
-        if: steps.classify.outputs.unaffected != 'true' && steps.mirror-receipts.outputs.present == 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && steps.mirror-receipts.outputs.present == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -123,13 +159,13 @@ jobs:
           test "$(git -C .mirror-pulp rev-parse HEAD)" = "$pulp_ref"
 
       - name: Test active-source quarantine and forbidden dependencies
-        if: steps.classify.outputs.unaffected != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         run: |
           python3 -I tools/provenance/test_verify_extraction.py
           python3 -I tools/provenance/test_verify_mirror_export.py
 
       - name: Verify active-source quarantine and forbidden dependencies
-        if: steps.classify.outputs.unaffected != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         env:
           MIRROR_PULP_ROOT: ${{ steps.mirror-receipts.outputs.present == 'true' && '.mirror-pulp' || '' }}
           VELLUM_REQUIRE_PULP_IDENTITY: '1'
@@ -141,7 +177,7 @@ jobs:
             --output "$RUNNER_TEMP/forbidden-deps-report.json"
 
       - name: Retain forbidden-dependency evidence
-        if: always() && steps.classify.outputs.unaffected != 'true'
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-forbidden-deps

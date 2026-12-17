@@ -9,6 +9,17 @@ if(APPLE)
     enable_language(OBJCXX)
 endif()
 
+# The locked Skia and Dawn archives are built against the static MSVC runtime
+# (/MT), as Pulp builds everything that links them. A target on /MD fails to
+# link them (LNK2038), so the Windows build takes the static runtime unless the
+# caller names one. The default is a normal variable, so it covers only this
+# directory and its subdirectories and never the targets of a parent project
+# that adds Vellum with add_subdirectory().
+include(cmake/VellumMsvcRuntime.cmake)
+
+# Executables and DLLs share one directory on Windows (no rpath there).
+include(cmake/VellumWindowsRuntimeLayout.cmake)
+
 include(CTest)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -459,7 +470,16 @@ if(VELLUM_BUILD_TESTS)
                     # Service discovery's own library exports its part of the API.
                     "$<$<TARGET_EXISTS:vellum-mirror-service-discovery>:--also-exported-by=$<TARGET_FILE:vellum-mirror-service-discovery>>"
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-            set_tests_properties(vellum.provider-public-api PROPERTIES TIMEOUT 900)
+            # TIMEOUT is a hang guard, not a speed target. Run alone on the
+            # gpu-macos lane, this test takes 300-460 s on the m5studio and
+            # studio runners and 520-830 s on the slower m5 and m1 runners. All
+            # three timeouts at 900 s were on m5 runners, two of them beside
+            # vellum.install-consumer-nested-libdir, which then took 860-930 s
+            # instead of 270-340 s. 1800 s is about twice the slowest pass
+            # alone. The lock keeps the two installers apart in one ctest run.
+            set_tests_properties(vellum.provider-public-api PROPERTIES
+                TIMEOUT 1800
+                RESOURCE_LOCK vellum-install-heavy)
             # The provider is dead-stripped against its export list: unreachable
             # archive code is gone, and exports, initializers and Objective-C
             # classes remain.
@@ -483,6 +503,12 @@ if(VELLUM_BUILD_TESTS)
         add_executable(vellum-gpu-style-test
             graphics/tests/gpu_style_test.cpp)
         target_link_libraries(vellum-gpu-style-test PRIVATE Vellum::Gpu Vellum::DawnHeaders)
+
+        add_executable(vellum-gpu-frame-readback-test
+            graphics/tests/gpu_frame_readback_test.cpp)
+        target_link_libraries(vellum-gpu-frame-readback-test PRIVATE Vellum::Gpu Vellum::DawnHeaders)
+        add_test(NAME vellum.gpu.frame_readback_has_pixels
+            COMMAND vellum-gpu-frame-readback-test)
 
         add_executable(vellum-text-shaping-concurrency-test
             graphics/tests/text_shaping_concurrency_test.cpp)
@@ -606,6 +632,11 @@ if(VELLUM_BUILD_TESTS)
                     "-DVELLUM_MIRROR_DEPS_DIR=${VELLUM_MIRROR_DEPS_DIR}"
                 "-DTEST_CONFIG=$<CONFIG>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunNestedInstallConsumer.cmake")
+            # Installs and compiles for minutes, like vellum.provider-public-api,
+            # which holds the same lock so the two never share the "other"
+            # ctest process. Both lasted 3x longer than usual when they did.
+            set_tests_properties(vellum.install-consumer-nested-libdir PROPERTIES
+                RESOURCE_LOCK vellum-install-heavy)
             add_test(NAME vellum.install-legacy-config-consumer
                 COMMAND "${CMAKE_COMMAND}"
                     "-DVELLUM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
@@ -1054,6 +1085,14 @@ else()
     set(VELLUM_PACKAGE_TRACING OFF)
     set(VELLUM_PACKAGE_PERFETTO_VERSION "")
     set(VELLUM_PACKAGE_PERFETTO_SHA256 "")
+endif()
+# The installed libraries are built against this runtime; a consumer that
+# picks a different one fails to link them (LNK2038), so the package config
+# hands it on. Empty off MSVC.
+if(MSVC)
+    set(VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY "${CMAKE_MSVC_RUNTIME_LIBRARY}")
+else()
+    set(VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY "")
 endif()
 configure_package_config_file(
     cmake/VellumConfig.cmake.in

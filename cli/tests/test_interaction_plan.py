@@ -20,6 +20,15 @@ class InteractionPlanTests(unittest.TestCase):
         value = validate_interaction_plan(plan({"action": "snapshot"}))
         self.assertEqual(value["steps"][0]["computedStyles"], ["display", "visibility", "color", "font-size"])
 
+    def test_validation_accepts_bounded_viewport_dimensions(self) -> None:
+        base = plan({"action": "snapshot"})
+        viewport = {"width": 1280, "height": 800}
+        self.assertEqual(validate_interaction_plan({**base, "viewport": viewport})["viewport"], viewport)
+        for invalid in (None, [1280, 800], {"width": 1280}, {**viewport, "height": 4097},
+                        {**viewport, "width": True}, {**viewport, "height": 0}):
+            with self.assertRaises(InteractionPlanError):
+                validate_interaction_plan({**base, "viewport": invalid})
+
     def test_validation_accepts_only_numeric_loopback_navigation(self) -> None:
         value = validate_interaction_plan(plan({"action": "navigate", "url": "http://127.0.0.1:8000/"}))
         self.assertEqual(value["steps"][0]["url"], "http://127.0.0.1:8000/")

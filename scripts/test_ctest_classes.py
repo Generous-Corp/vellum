@@ -564,7 +564,40 @@ class PullRequestHeadCoverageTest(unittest.TestCase):
         step = workflow.split(PR_HEAD_STEP, 1)[1].split("\n      - name: ", 1)[0]
         self.assertIn("if: github.event_name == 'pull_request'", step)
         self.assertIn("git fetch --no-tags origin main", step)
-        self.assertIn("git merge --no-commit --no-ff origin/main", step)
+        self.assertIn("git -c user.name=vellum-ci -c user.email=vellum-ci@users.noreply.github.com merge --no-commit --no-ff origin/main", step)
+
+    def test_merge_main_step_runs_on_a_runner_with_no_git_identity(self) -> None:
+        # A real (non-fast-forward) merge needs a committer identity even with --no-commit; a runner has none, so
+        # the step died with exit 128 "empty ident name" on a PR whose base was not main.
+        step = PRODUCT_WORKFLOW.read_text(encoding="utf-8").split(PR_HEAD_STEP, 1)[1].split("\n      - name: ", 1)[0]
+        command = step.split("run: |\n", 1)[1]
+        command = "\n".join(line.strip() for line in command.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            clean = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_AUTHOR", "GIT_COMMITTER", "EMAIL"))}
+            clean.update(HOME=str(home), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+            def git(cwd: Path, *args: str, ident: bool = False) -> None:
+                prefix = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"] if ident else []
+                subprocess.run(["git", *prefix, *args], cwd=cwd, env=clean, check=True, capture_output=True)
+
+            origin = Path(tmp) / "origin"
+            git(Path(tmp), "init", "-q", "-b", "main", str(origin))
+            git(origin, "commit", "-q", "--allow-empty", "-m", "base", ident=True)
+            clone = Path(tmp) / "clone"
+            git(Path(tmp), "clone", "-q", str(origin), str(clone))
+            git(clone, "checkout", "-q", "-b", "feature")
+            (clone / "f.txt").write_text("f\n", encoding="utf-8")
+            git(clone, "add", "f.txt")
+            git(clone, "commit", "-q", "-m", "f", ident=True)
+            (origin / "m.txt").write_text("m\n", encoding="utf-8")
+            git(origin, "add", "m.txt")
+            git(origin, "commit", "-q", "-m", "m", ident=True)
+            done = subprocess.run(["bash", "-ec", command], cwd=clone, env=clean, capture_output=True, text=True,
+                                  encoding="utf-8", check=False)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue((clone / "m.txt").exists())
 
     def test_fixture_pr_head_requires_coverage_and_revert_restores_failure(self) -> None:
         document = {
@@ -990,19 +1023,59 @@ def running_ctest_lines(step: str) -> list[str]:
 class GpuTestsNeverOverlapTest(unittest.TestCase):
     """No two gpu-labelled tests run at once, at any parallel level."""
 
-    def test_every_running_ctest_in_the_full_proof_is_pinned_to_one_job(self) -> None:
+    def test_every_running_ctest_that_can_run_a_gpu_test_is_pinned_to_one_job(self) -> None:
         lines = running_ctest_lines(workflow_step(FULL_STEP))
         self.assertGreaterEqual(len(lines), 4, lines)  # control: run-first, serial, gpu, other
+        other_runs = [line for line in lines if '"$other_label"' in line]
+        self.assertEqual(len(other_runs), 1, lines)
         for line in lines:
+            if line in other_runs:
+                # The pr-fast and slow process, which no gpu test reaches.
+                self.assertIn(' -j"$other_jobs" ', f" {line} ", line)
+                self.assertNotRegex(line, r"(?:^|\s)(?:-j(?!\"\$other_jobs\")\S*|--parallel)", line)
+                continue
             self.assertIn(" -j1 ", f" {line} ", line)
             self.assertNotRegex(line, r"(?:^|\s)(?:-j(?!1\b)\S*|--parallel)", line)
         gpu_runs = [line for line in lines if '"$gpu_label"' in line]
         self.assertEqual(len(gpu_runs), 1, lines)
 
+    def other_jobs(self, setting: str | None, build_jobs: str | None) -> str:
+        step = workflow_step(FULL_STEP)
+        body = step.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in body.splitlines())
+        block = script[script.index('case "${CTEST_OTHER_JOBS_SETTING:-}" in'):]
+        block = block[:block.index("\nesac\n") + len("\nesac\n")]
+        env = {k: v for k, v in os.environ.items() if k not in ("CTEST_OTHER_JOBS_SETTING", "VELLUM_BUILD_JOBS")}
+        if setting is not None:
+            env["CTEST_OTHER_JOBS_SETTING"] = setting
+        if build_jobs is not None:
+            env["VELLUM_BUILD_JOBS"] = build_jobs
+        return subprocess.run(["bash", "-c", "set -uo pipefail\n" + block + 'echo "$other_jobs"'],
+                              env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def test_the_other_process_runs_at_most_two_tests_at_once(self) -> None:
+        self.assertIn("CTEST_OTHER_JOBS_SETTING: ${{ vars.VELLUM_CTEST_OTHER_JOBS }}", workflow_step(FULL_STEP))
+        # Unset: two on a runner with at least 6 build jobs, one otherwise.
+        for build_jobs, expected in (("7", "2"), ("6", "2"), ("5", "1"), ("3", "1"), ("", "1"),
+                                     (None, "1"), ("x", "1"), ("16", "2")):
+            with self.subTest(build_jobs=build_jobs):
+                self.assertEqual(self.other_jobs(None, build_jobs), expected)
+        # The variable pins 1 or 2; anything else falls back to the default.
+        for setting, build_jobs, expected in (("1", "7", "1"), ("2", "3", "2"), ("4", "7", "2"),
+                                              ("4", "3", "1"), ("0", "7", "2"), ("", "7", "2")):
+            with self.subTest(setting=setting, build_jobs=build_jobs):
+                self.assertEqual(self.other_jobs(setting, build_jobs), expected)
+
     def test_a_step_without_the_pin_is_caught(self) -> None:
         # Negative control: the same check on the step with -j1 removed.
         step = workflow_step(FULL_STEP).replace(" -j1 ", " ")
         self.assertTrue([line for line in running_ctest_lines(step) if " -j1 " not in f" {line} "])
+        # And on one whose gpu process takes the other process's job count.
+        step = workflow_step(FULL_STEP).replace('-j1 ${excl[@]+"${excl[@]}"} -L "$gpu_label"',
+                                                '-j"$other_jobs" ${excl[@]+"${excl[@]}"} -L "$gpu_label"')
+        self.assertNotEqual(step, workflow_step(FULL_STEP))
+        gpu_runs = [line for line in running_ctest_lines(step) if '"$gpu_label"' in line]
+        self.assertTrue([line for line in gpu_runs if " -j1 " not in f" {line} "])
 
     @unittest.skipUnless(CMAKE, "cmake is required")
     def test_gpu_tests_run_one_at_a_time_beside_the_other_process(self) -> None:
@@ -1015,8 +1088,8 @@ class GpuTestsNeverOverlapTest(unittest.TestCase):
         gpu = ["g.a", "g.b", "g.c", "g.d"]
         other = ["o.a", "o.b", "o.c", "o.d"]
 
-        def run(classes: dict[str, list[str]], both: str = "",
-                run_first: list[str] | None = None) -> tuple[int, str, dict[str, tuple[float, float]]]:
+        def run(classes: dict[str, list[str]], both: str = "", run_first: list[str] | None = None,
+                build_jobs: str = "1") -> tuple[int, str, dict[str, tuple[float, float]]]:
             source = tmp / f"src{len(list(tmp.iterdir()))}"
             (source / "cmake").mkdir(parents=True)
             shutil.copy(MODULE, source / "cmake" / "VellumTestClasses.cmake")
@@ -1044,8 +1117,9 @@ class GpuTestsNeverOverlapTest(unittest.TestCase):
                 log.unlink()
             result = subprocess.run(
                 ["bash", "-e", "-c", script], cwd=work, capture_output=True, text=True,
-                env={**os.environ, "CTEST_PARALLEL_SETTING": "split", "RUNNER_TEMP": str(work),
-                     "CTEST_PARALLEL_LEVEL": "4", "GITHUB_EVENT_NAME": "push"})
+                env={**{k: v for k, v in os.environ.items() if k != "CTEST_OTHER_JOBS_SETTING"},
+                     "CTEST_PARALLEL_SETTING": "split", "RUNNER_TEMP": str(work),
+                     "CTEST_PARALLEL_LEVEL": "4", "GITHUB_EVENT_NAME": "push", "VELLUM_BUILD_JOBS": build_jobs})
             spans: dict[str, list[float]] = {}
             for line in log.read_text().splitlines() if log.exists() else []:
                 mark, when = line.split()
@@ -1067,6 +1141,19 @@ class GpuTestsNeverOverlapTest(unittest.TestCase):
         # Control: the two processes really ran at the same time, so the
         # check above would see an overlap if the gpu process ran in parallel.
         self.assertTrue(any(overlaps(spans[g], spans[o]) for g in gpu for o in other), spans)
+
+        # On a runner with 6 or more build jobs the pr-fast and slow tests
+        # run two at a time, and the gpu tests still one at a time.
+        code, out, spans = run(classes, build_jobs="8")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(spans), sorted(gpu + other), out)
+        self.assertIn("pr-fast and slow tests 2 at a time", out)
+        for i, a in enumerate(gpu):
+            for b in gpu[i + 1:]:
+                self.assertFalse(overlaps(spans[a], spans[b]), ("j2", a, b, spans))
+        # Control: two of the other tests really overlapped.
+        self.assertTrue(any(overlaps(spans[a], spans[b]) for i, a in enumerate(other) for b in other[i + 1:]),
+                        spans)
 
         # The run-first pass runs its gpu tests one at a time too.
         code, out, spans = run(classes, run_first=["g.a", "g.b"])

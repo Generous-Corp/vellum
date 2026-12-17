@@ -582,6 +582,15 @@ test('Design forwards a border object', () => {
     assert.deepEqual(renderTree(document).style.border, border);
 });
 
+test('Design preserves the inset marker on a box shadow', () => {
+    const document = fixture();
+    const shadow = { inset: true, offsetY: 4, blurRadius: 5, color: '#00000080' };
+    document.root.properties.paint.boxShadow = shadow;
+    assert.deepEqual(renderTree(document).style.boxShadow, shadow);
+    document.root.properties.paint.boxShadow = { ...shadow, inset: 'true' };
+    assert.throws(() => renderTree(document), /inset must be a boolean/);
+});
+
 test('Design rejects a color token on a later shadow', () => {
     const document = fixture();
     document.root.properties.paint.boxShadow = [

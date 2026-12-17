@@ -1,4 +1,6 @@
 import { normalizeImport } from './normalize.js';
+import { importSvgAsset } from './svg-asset.js';
+import { extractBrowserSvgLabels, indexBrowserSvgDefinitions, indexSnapshotSvgDefinitions, serializeBrowserSvg } from './browser-svg-gradients.js';
 
 export const BROWSER_CAPTURE_ENVELOPE_SCHEMA = 'vellum.browser-capture-envelope.v1';
 const MAX_CAPTURE_ID = 128;
@@ -85,6 +87,145 @@ export function validateBrowserCaptureEnvelope(value) {
     return normalized;
 }
 
+function identifySvgEventSources(svg, sourceId) {
+    const usedIds = new Set();
+    const pending = [svg];
+    while (pending.length > 0) {
+        const node = pending.pop();
+        if (node.properties?.attributes?.id) usedIds.add(node.properties.attributes.id);
+        pending.push(...(node.children ?? []));
+    }
+    const events = new Map();
+    const last = svg.children?.findLast(child => child.kind !== 'text' || child.text?.trim());
+    const transparent = last?.properties;
+    // A topmost transparent rectangle often exists solely for pointer capture.
+    // Keep its browser box as a view even though the SVG painter has no ink.
+    const hitRegion = last?.name === 'rect' &&
+        !/(?:^|;)\s*(?:fill|stroke|filter|transform|clip-path|mask)\s*:/.test(transparent?.attributes?.style ?? '') &&
+        transparent?.attributes?.fill === 'transparent' &&
+        [undefined, 'none'].includes(transparent.attributes.stroke) &&
+        transparent.authoredEvents?.length &&
+        transparent.layout?.width > 0 && transparent.layout?.height > 0 ? last : null;
+    function identify(node, root = false) {
+        const children = (node.children ?? []).map(child => identify(child));
+        const { authoredEvents, domNodeIndex, attributes } = node.properties ?? {};
+        if (root || !authoredEvents?.length || !Number.isSafeInteger(domNodeIndex)) return { ...node, children };
+        let id = attributes?.id;
+        if (!id) {
+            id = `vellum-event-${domNodeIndex}`;
+            while (usedIds.has(id)) id += '-';
+            usedIds.add(id);
+        }
+        events.set(`${sourceId}:${id.length}_${id}`, { authoredEvents, domNodeIndex });
+        return { ...node, children, properties: { ...node.properties, attributes: { ...attributes, id } } };
+    }
+    const geometry = identify(hitRegion ? { ...svg, children: svg.children.filter(child => child !== hitRegion) } : svg, true);
+    return {
+        geometry,
+        hitRegion: hitRegion ? {
+            kind: 'view', sourceId: `${sourceId}:hit-region`, children: [],
+            properties: {
+                domNodeIndex: transparent.domNodeIndex,
+                authoredEvents: transparent.authoredEvents,
+                layout: transparent.layout,
+                browserHitRegion: true,
+            },
+        } : null,
+        restore(node) {
+            const properties = events.get(node.sourceId);
+            return {
+                ...node,
+                ...(properties ? { properties: { ...node.properties, ...properties } } : {}),
+                children: (node.children ?? []).map(child => this.restore(child)),
+            };
+        },
+    };
+}
+
+function lowerInlineSvg(root, diagnostics) {
+    const snapshot = root.properties?.captureEvidence?.settledSnapshot;
+    if (!snapshot) return root;
+    const names = snapshot.documents?.[0]?.nodes?.nodeName;
+    if (!Array.isArray(names) || !Array.isArray(snapshot.strings)) return root;
+    const tagName = (node) => snapshot.strings[names[node.properties?.domNodeIndex]] ?? node.name;
+    const definitions = indexSnapshotSvgDefinitions(snapshot) ?? indexBrowserSvgDefinitions(root, tagName);
+    const unresolved = [];
+    const partial = [];
+    const labelOverlays = [];
+    function lower(node) {
+        if (node.kind === 'view' && node.name === 'svg') {
+            let reasons;
+            try {
+                const { geometry, labels } = extractBrowserSvgLabels(node, tagName);
+                // The outer capture identity comes from the annotated SVG
+                // root. Its named paths must survive unrelated DOM insertions.
+                const anchor = node.semanticId;
+                const sourceId = typeof anchor === 'string' && /^[A-Za-z0-9._:-]{1,100}$/.test(anchor)
+                    ? `browser-svg-anchor-${anchor}`
+                    : `browser-svg-${node.properties.domNodeIndex}`;
+                const eventSources = identifySvgEventSources(geometry, sourceId);
+                const imported = importSvgAsset(serializeBrowserSvg(eventSources.geometry, definitions, tagName), {
+                    sourceId,
+                });
+                // The captured wrapper retains the browser layout. These
+                // attributes have no effect on the vector path's paint.
+                const losses = imported.diagnostics.filter(({ code, disposition, message }) => {
+                    const wrapperStyle = code === 'svg-attribute-dropped' &&
+                        /^<svg> (?:will-change|touch-action|flex) is not supported and was dropped$/.test(message);
+                    return !wrapperStyle && ['unsupported', 'rasterized', 'web-only'].includes(disposition);
+                });
+                reasons = [...new Set(losses.map(({ message }) => message))].slice(0, 8);
+                // Keep editable geometry when only the SVG filter is missing.
+                if ((imported.root.children.length || labels.length) && losses.every(
+                    ({code, message}) => code === 'svg-raster-feature-dropped' &&
+                        message.startsWith('filter needs rasterization;'),
+                )) {
+                    const { domNodeIndex } = node.properties;
+                    if (losses.length) partial.push({ domNodeIndex, reasons });
+                    if (labels.length) labelOverlays.push({ domNodeIndex, labels: labels.length });
+                    return { ...node, children: [
+                        ...imported.root.children.map(child => eventSources.restore(child)), ...labels,
+                        ...(eventSources.hitRegion ? [eventSources.hitRegion] : []),
+                    ] };
+                }
+                if (!reasons.length) reasons = ['The SVG produced no native paint.'];
+            } catch (error) {
+                if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
+                reasons = [error.message.slice(0, 512)];
+            }
+            unresolved.push({ domNodeIndex: node.properties.domNodeIndex, reasons });
+            return node;
+        }
+        if (!node.children?.length) return node;
+        return { ...node, children: node.children.map(lower) };
+    }
+    const result = lower(root);
+    const original = diagnostics.findIndex(({ code }) => code === 'browser-svg-paint-unmaterialized');
+    if (original >= 0) diagnostics.splice(original, 1);
+    if (unresolved.length) diagnostics.push({
+        code: 'browser-svg-paint-unmaterialized',
+        disposition: 'unsupported',
+        severity: 'warning',
+        message: `${unresolved.length} inline SVG roots could not be lowered without paint losses.`,
+        detail: unresolved.slice(0, 32),
+    });
+    if (partial.length) diagnostics.push({
+        code: 'browser-svg-filter-unmaterialized',
+        disposition: 'unsupported',
+        severity: 'warning',
+        message: `${partial.length} inline SVG roots retain native geometry with unresolved filters.`,
+        detail: partial.slice(0, 32),
+    });
+    if (labelOverlays.length) diagnostics.push({
+        code: 'browser-svg-label-paint-order-approximated',
+        disposition: 'unsupported',
+        severity: 'warning',
+        message: 'Simple SVG labels use browser layout and are drawn above vector geometry.',
+        detail: labelOverlays.slice(0, 32),
+    });
+    return result;
+}
+
 /** Lower a validated browser envelope through the canonical DesignIR path. */
 export function lowerBrowserCaptureToDesignIR(value, options = {}) {
     const envelope = validateBrowserCaptureEnvelope(value);
@@ -98,6 +239,8 @@ export function lowerBrowserCaptureToDesignIR(value, options = {}) {
     if (typeof sourceType !== 'string' || sourceType.length === 0 || sourceType.length > 128) {
         throw new TypeError('capture sourceType must be a bounded non-empty string');
     }
+    const diagnostics = [...envelope.diagnostics];
+    const root = lowerInlineSvg(envelope.root, diagnostics);
     return normalizeImport({
         source: {
             key: sourceKey,
@@ -121,8 +264,50 @@ export function lowerBrowserCaptureToDesignIR(value, options = {}) {
                 dependencies: envelope.source.dependencies ?? [],
             },
         },
-        root: envelope.root,
+        root,
         assets: envelope.assets,
-        diagnostics: envelope.diagnostics,
+        diagnostics,
     });
+}
+
+const NATIVE_EVENT = {
+    click: 'press', pointerdown: 'press', mousedown: 'press',
+    pointermove: 'drag', mousemove: 'drag',
+    pointerup: 'release', mouseup: 'release',
+    pointercancel: 'cancel', lostpointercapture: 'cancel',
+    keydown: 'keyDown', keyup: 'keyUp', wheel: 'wheel',
+};
+
+/** Match browser gesture receipts with the native targets and their resolved bindings. */
+export function collectBrowserInteractionCoverage(document, resolvedBindings) {
+    const evidence = document.root.properties?.captureEvidence;
+    if (evidence?.authoredEventStatus !== 'captured' || !Array.isArray(evidence.authoredEventCandidates)) {
+        return { status: 'missing-evidence', required: 0, missing: [] };
+    }
+    const native = new Map();
+    const pending = [document.root];
+    while (pending.length) {
+        const node = pending.pop();
+        const { domNodeIndex, authoredEvents } = node.properties ?? {};
+        if (Number.isSafeInteger(domNodeIndex) && authoredEvents?.length) {
+            const owners = native.get(domNodeIndex) ?? [];
+            owners.push(node.id);
+            native.set(domNodeIndex, owners);
+        }
+        pending.push(...(node.children ?? []));
+    }
+    const bound = new Set(resolvedBindings.map(binding =>
+        JSON.stringify([binding.resolvedNodeId, binding.event])));
+    const missing = [];
+    let required = 0;
+    for (const { domNodeIndex, events } of evidence.authoredEventCandidates) {
+        const owners = native.get(domNodeIndex) ?? [];
+        for (const type of new Set(events.map(event => Object.hasOwn(NATIVE_EVENT, event) ? NATIVE_EVENT[event] : event))) {
+            required++;
+            if (owners.length !== 1 || !bound.has(JSON.stringify([owners[0], type]))) {
+                missing.push({ domNodeIndex, type, owners });
+            }
+        }
+    }
+    return { status: missing.length ? 'unbound' : 'bound', required, missing };
 }

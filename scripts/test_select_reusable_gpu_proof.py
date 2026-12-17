@@ -899,6 +899,7 @@ CHEAP_ONLY_STEPS = {
     "Prove the cheap lane was allowed": "always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'",
 }
 DEPTH_STEP = "Choose the pull-request proof depth"
+CLOCK_STEP = "Check changed tests that read a clock"
 # test_ci_runner_policy.py holds this step to a byte-exact canonical text
 # shared with the release finalizer, so it carries no condition. It only
 # fetches and verifies a digest-pinned archive, so a reused run still passes it
@@ -1000,6 +1001,10 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         if name == JOIN_STEP:
             # Joined once per lane: the cheap lane's join, then the full proof's.
             test.assertIn(condition, (CHEAP_ONLY_STEPS["Build the cheap pull-request slice"], GPU_GATE), name)
+            continue
+        if name == CLOCK_STEP:
+            # Pull requests only, cheap lane included, so every one meets the clock policy.
+            test.assertEqual(condition, f"{CHEAP_KEPT_GATE} && github.event_name == 'pull_request'", name)
             continue
         if name in CHEAP_KEPT_STEPS:
             test.assertEqual(condition, CHEAP_KEPT_GATE, name)

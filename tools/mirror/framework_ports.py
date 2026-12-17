@@ -18,6 +18,17 @@ tools/mirror/mirror_package.py, which compiles the added sources.
 
 A missing ledger is an empty one.
 
+Row files. One ledger file conflicts whenever two pull requests append to it,
+so a row may instead live alone in `provenance/framework/ports.d/`, one file
+per row, named `<basename>~<8 hex of sha256(framework_path)>~<n>.json`, where
+n counts that path's row files from 1. The name is short so the Windows
+checkout stays under its path limit, and it is checked against the row, so a
+file cannot claim another path. The rows replay as the ledger's rows followed
+by the row files in (framework_path, n) order. Replay judges each path on its
+own (nothing in replay_scoped relates two paths), so only the order within
+one path matters, and n fixes it. New rows belong in ports.d/; the ledger
+still accepts appended rows while pull requests that append to it are open.
+
 A row's target is usually a mirrored target a closure describes. A port may
 also need a target no closure builds (the closures describe only what Pulp
 exported). Such a target is declared in `provenance/framework/units.json`:
@@ -40,16 +51,48 @@ document may hold neither `platforms` nor `scoped` rows.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
 LEDGER = "provenance/framework/ports.json"
+ROW_DIR = "provenance/framework/ports.d"
+ROW_FILE = re.compile(r"(?P<base>[A-Za-z0-9_.+@-]+)~(?P<digest>[0-9a-f]{8})~(?P<n>[1-9][0-9]*)\.json\Z")
+# A row file's repository path stays within this many characters, leaving the
+# rest of Windows' 260 for the checkout root.
+ROW_PATH_LIMIT = 120
 SCHEMA_V1 = "vellum.framework-ports.v1"
 SCHEMA = "vellum.framework-ports.v2"
 SCHEMAS = (SCHEMA_V1, SCHEMA)
 FRAMEWORK_PREFIX = "framework/"
+# Pulp moved its unported Linux, Windows and web window hosts into
+# integrations/legacy-platform-hosts after the transfer; framework/ keeps them
+# where the transfer put them. A closure exported after the move names the new
+# Pulp path, which maps back here. Each prefix is one directory move in Pulp,
+# applied as a whole, so a path maps only if that whole move did. The mirror
+# build (mirror_package.mirrored) and the ports-ledger proof
+# (verify_extraction.framework_ports_pulp_errors) both read this table.
+PULP_RELOCATIONS = (
+    ("integrations/legacy-platform-hosts/linux/include", "core/view/include"),
+    ("integrations/legacy-platform-hosts/win/include", "core/view/include"),
+    ("integrations/legacy-platform-hosts/web/include", "core/view/include"),
+    ("integrations/legacy-platform-hosts/linux/src", "core/view/platform/linux"),
+    ("integrations/legacy-platform-hosts/win/src", "core/view/platform/win"),
+)
+
+
+def relocated(relative: str) -> str:
+    """The transfer-time spelling of a Pulp path Pulp has since moved."""
+    for moved, original in PULP_RELOCATIONS:
+        if relative == moved or relative.startswith(moved + "/"):
+            return original + relative[len(moved):]
+    return relative
+
+
 # Third-party source is pinned by blob and changes only through
 # provenance/framework/external-updates.json, never through this ledger.
 EXTERNAL_PREFIX = "framework/external/"
@@ -166,8 +209,82 @@ def parse(text: str) -> tuple[list[dict[str, Any]], list[str]]:
     return ([] if errors else document["rows"]), errors
 
 
-def load(repo: Path) -> tuple[list[dict[str, Any]], list[str]]:
-    """(rows, errors) for the checkout's ledger; a missing ledger has no rows."""
+def row_file_name(framework_path: str, n: int) -> str:
+    """The ports.d/ file name for the nth row file of framework_path."""
+    digest = hashlib.sha256(framework_path.encode("utf-8")).hexdigest()[:8]
+    return f"{framework_path.rsplit('/', 1)[-1]}~{digest}~{n}.json"
+
+
+def parse_row_files(files: dict[str, bytes]) -> tuple[list[tuple[str, dict[str, Any]]], list[str]]:
+    """(entries, errors) for ports.d/ given as {file name: bytes}; entries are (id, row) in replay order.
+
+    Rows are returned only when every file is well formed and correctly named.
+    """
+    errors: list[str] = []
+    found: list[tuple[str, int, str, dict[str, Any]]] = []
+    for name in sorted(files):
+        where = f"{ROW_DIR}/{name}"
+        match = ROW_FILE.match(name)
+        if not match:
+            errors.append(f"{where}: a row file is named <basename>~<8 hex of sha256(framework_path)>~<n>.json")
+            continue
+        if len(where) > ROW_PATH_LIMIT:
+            errors.append(f"{where}: longer than {ROW_PATH_LIMIT} characters, which the Windows checkout cannot hold")
+        try:
+            row = json.loads(files[name].decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            errors.append(f"{where}: unreadable: {exc}")
+            continue
+        shape = row_errors(row, where)
+        if shape:
+            errors.extend(shape)
+            continue
+        n = int(match["n"])
+        if name != row_file_name(row["framework_path"], n):
+            errors.append(f"{where}: names another path; the row file for {row['framework_path']} is "
+                          f"{row_file_name(row['framework_path'], n)}")
+            continue
+        found.append((row["framework_path"], n, f"{ROW_DIR}/{name}", row))
+    found.sort(key=lambda item: (item[0], item[1]))
+    counts: dict[str, list[int]] = {}
+    for path, n, _, _ in found:
+        counts.setdefault(path, []).append(n)
+    for path, numbers in sorted(counts.items()):
+        if numbers != list(range(1, len(numbers) + 1)):
+            errors.append(f"{ROW_DIR}: the row files for {path} are numbered {numbers}; they count from 1 "
+                          "with no gap")
+    return ([] if errors else [(ident, row) for _, _, ident, row in found]), errors
+
+
+def path_present(repo: Path, relative: str) -> bool:
+    """Whether the path is in the checkout at all: a dangling link counts, which Path.exists() does not."""
+    return os.path.lexists(repo / relative)
+
+
+def read_row_files(repo: Path) -> tuple[dict[str, bytes], list[str]]:
+    """{file name: bytes} for the checkout's ports.d/; a missing directory holds none."""
+    directory = repo / ROW_DIR
+    if directory.is_symlink():
+        return {}, [f"{ROW_DIR}: is a symlink"]
+    if not path_present(repo, ROW_DIR):
+        return {}, []
+    if not directory.is_dir():
+        return {}, [f"{ROW_DIR}: is not a directory"]
+    files: dict[str, bytes] = {}
+    errors: list[str] = []
+    for entry in sorted(directory.iterdir()):
+        if entry.is_symlink() or not entry.is_file():
+            errors.append(f"{ROW_DIR}/{entry.name}: a row file is a regular file, not a link or directory")
+            continue
+        try:
+            files[entry.name] = entry.read_bytes()
+        except OSError as exc:
+            errors.append(f"{ROW_DIR}/{entry.name}: unreadable: {exc}")
+    return files, errors
+
+
+def load_ledger(repo: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """(rows, errors) for ports.json alone; a missing ledger has no rows."""
     path = repo / LEDGER
     if path.is_symlink():
         return [], [f"{LEDGER}: is a symlink"]
@@ -179,13 +296,43 @@ def load(repo: Path) -> tuple[list[dict[str, Any]], list[str]]:
         return [], [f"{LEDGER}: unreadable: {exc}"]
 
 
+def entries_of(ledger_rows: list[dict[str, Any]], row_files: list[tuple[str, dict[str, Any]]]
+               ) -> list[tuple[str, dict[str, Any]]]:
+    """Every row with its id, in replay order: the ledger's rows, then the row files."""
+    return [(f"{LEDGER} rows[{index}]", row) for index, row in enumerate(ledger_rows)] + row_files
+
+
+def load_entries(repo: Path) -> tuple[list[tuple[str, dict[str, Any]]], list[str]]:
+    """(entries, errors): every row of the checkout with its id, in replay order."""
+    rows, errors = load_ledger(repo)
+    files, file_errors = read_row_files(repo)
+    row_files, parse_errors = parse_row_files(files)
+    errors = errors + file_errors + parse_errors
+    return ([] if errors else entries_of(rows, row_files)), errors
+
+
+def load(repo: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """(rows, errors) for the checkout's ledger and row files; a missing ledger has no rows."""
+    entries, errors = load_entries(repo)
+    return [row for _, row in entries], errors
+
+
+def next_row_file(repo: Path, framework_path: str) -> str:
+    """The ports.d/ path a new row for framework_path is written to."""
+    files, _ = read_row_files(repo)
+    n = 1
+    while row_file_name(framework_path, n) in files:
+        n += 1
+    return f"{ROW_DIR}/{row_file_name(framework_path, n)}"
+
+
 def replay(rows: list[dict[str, Any]], transferred: set[str]) -> tuple[dict[str, dict[str, Any]], set[str], list[str]]:
     """Apply well-formed rows in order to the transferred set: (added, removed, errors)."""
     added, removed, _, errors = replay_scoped(rows, transferred)
     return added, removed, errors
 
 
-def replay_scoped(rows: list[dict[str, Any]], transferred: set[str]
+def replay_scoped(rows: list[dict[str, Any]], transferred: set[str], labels: list[str] | None = None
                   ) -> tuple[dict[str, dict[str, Any]], set[str], dict[str, frozenset[str]], list[str]]:
     """Apply well-formed rows in order to the transferred set: (added, removed, scopes, errors).
 
@@ -214,7 +361,8 @@ def replay_scoped(rows: list[dict[str, Any]], transferred: set[str]
     on_macos: set[str] = set()  # paths the ledger has compiled on macOS at some point
     errors: list[str] = []
     for index, row in enumerate(rows):
-        where, path = f"{LEDGER} rows[{index}]", row["framework_path"]
+        where = labels[index] if labels else f"{LEDGER} rows[{index}]"
+        path = row["framework_path"]
         if row["change"] == "scoped":
             if path not in added:
                 errors.append(f"{where}: {path} is not a source the ledger adds, so it cannot be scoped")
@@ -452,8 +600,9 @@ def file_set_scoped(repo: Path, transferred: set[str]
 
     With errors no source is added or scoped.
     """
-    rows, errors = load(repo)
-    added, removed, scoped, replay_errors = replay_scoped(rows, transferred)
+    entries, errors = load_entries(repo)
+    added, removed, scoped, replay_errors = replay_scoped([row for _, row in entries], transferred,
+                                                          [ident for ident, _ in entries])
     errors = errors + replay_errors
     if errors:
         return set(transferred), {}, set(), {}, errors
@@ -472,3 +621,16 @@ def scopes(repo: Path, transferred: set[str]) -> tuple[dict[str, frozenset[str]]
 def compiled_on(scope: dict[str, frozenset[str]], path: str, platform: str) -> bool:
     """Whether the ledger-added source at path is compiled on platform."""
     return platform in scope.get(path, frozenset())
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or argv[0] != "name" or not argv[1].startswith(FRAMEWORK_PREFIX):
+        print("usage: framework_ports.py name framework/<path>  (prints the ports.d/ file for its next row)",
+              file=sys.stderr)
+        return 2
+    print(next_row_file(Path(__file__).resolve().parents[2], argv[1]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
