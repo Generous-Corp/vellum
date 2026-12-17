@@ -121,7 +121,9 @@ class ExpectExitWrapperTest(unittest.TestCase):
         self.assertEqual(self.run_wrapper(77, expect_exit=77).returncode, 0)
 
     def test_control_a_crash_fails(self) -> None:
-        crash = "import os, signal; print('diag'); os.kill(os.getpid(), signal.SIGSEGV)"
+        # SIGKILL, not SIGSEGV: the wrapper treats any signal exit as a failure, and
+        # SIGSEGV/SIGABRT make macOS write a crash report (Python-*.ips) every run.
+        crash = "import os, signal; print('diag'); os.kill(os.getpid(), signal.SIGKILL)"
         self.assertNotEqual(self.run_wrapper(0, child_code=crash).returncode, 0)
 
     def test_control_missing_output_fails(self) -> None:
