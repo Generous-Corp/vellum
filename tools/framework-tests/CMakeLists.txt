@@ -1547,7 +1547,6 @@ if(WIN32 AND TARGET Vellum::MirrorFoundation)
         "${PROJECT_SOURCE_DIR}/framework/core/events/platform/win")
     set_tests_properties(vellum.framework.windows-bonjour-dnssd PROPERTIES TIMEOUT 60)
 endif()
-endif()
 
 # Every test file here must be registered above. A test file that no
 # vellum_add_framework_test() names would build nothing and run nothing while
