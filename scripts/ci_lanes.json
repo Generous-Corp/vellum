@@ -72,6 +72,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_crash_report_summary.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_check_no_root_next.py",
         "isolated": true
       },

@@ -1528,6 +1528,17 @@ jobs:
           base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" || base=""
           printf '{"main_sha": "%s", "workspace": "%s"}\n' "$base" "${GITHUB_WORKSPACE:-}" > "$dir/meta.json"
 
+      # Crash evidence: a test that dies on a signal leaves its backtrace only
+      # in the macOS crash reporter, so remember when the tests began and read
+      # the reports written after it. Observation only; no test changes.
+      - name: Mark the start of the tests for crash-report capture
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/crash-capture"
+          touch "$RUNNER_TEMP/crash-capture/tests-started"
+
       - name: Run native, capture, and sterile-consumer tests
         id: tests
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
@@ -1540,6 +1551,8 @@ jobs:
           # at once: `1` or `2`; unset, 2 on a runner with at least 6 build
           # jobs and 1 on a smaller one.
           CTEST_OTHER_JOBS_SETTING: ${{ vars.VELLUM_CTEST_OTHER_JOBS }}
+          # Print a failing test's output (an abort or trap message) in the log.
+          CTEST_OUTPUT_ON_FAILURE: "1"
         run: |
           set -uo pipefail
           export VELLUM_MIRROR_LIVE_GPU=1
@@ -1707,6 +1720,69 @@ jobs:
             ${{ runner.temp }}/flake/ctest/
             ${{ runner.temp }}/ctest-gpu.out
             ${{ runner.temp }}/ctest-other.out
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Runs only when the tests step failed. Collects the crash reports the
+      # test processes wrote (selected by modification time after the marker
+      # above; those of a build-tree executable are listed first), ctest's own
+      # logs, and prints the crashing thread of the first report, so the log
+      # alone explains a SIGTRAP or SIGSEGV. Observation only.
+      - name: Collect crash reports for the failed tests
+        id: crash-capture
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.tests.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/crash-capture/collected"
+          marker="$RUNNER_TEMP/crash-capture/tests-started"
+          mkdir -p "$out/reports" "$out/ctest"
+          [ -f "$marker" ] || { echo "::warning::no start marker; collecting no crash reports"; exit 0; }
+          # Names of the build tree's executables, to match report file names.
+          names="$RUNNER_TEMP/crash-capture/executables"
+          find build-gpu -type f -perm -u+x ! -name '*.dylib' ! -name '*.so' ! -name '*.a' ! -name '*.sh' ! -name '*.py' \
+            -exec basename {} \; 2>/dev/null | sort -u > "$names"
+          list="$RUNNER_TEMP/crash-capture/reports.list"
+          : > "$list"
+          for dir in "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports; do
+            [ -d "$dir" ] && [ -r "$dir" ] || continue
+            find "$dir" -maxdepth 2 -type f \( -name '*.ips' -o -name '*.crash' \) -newer "$marker" >> "$list" 2>/dev/null
+          done
+          # Reports of a build-tree executable first, the others after.
+          ordered="$RUNNER_TEMP/crash-capture/reports.ordered"
+          : > "$ordered"
+          while IFS= read -r report; do
+            base="$(basename "$report")"; proc="${base%%_20*}"
+            if grep -qxF "$proc" "$names"; then printf '%s\n' "$report"; fi
+          done < "$list" >> "$ordered"
+          grep -vxFf "$ordered" "$list" >> "$ordered" || true
+          count=0
+          while IFS= read -r report; do
+            [ -n "$report" ] || continue
+            cp -p "$report" "$out/reports/" && count=$((count + 1))
+          done < "$ordered"
+          echo "::notice::collected $count crash report(s) newer than the start of the tests"
+          # ctest's own per-run logs for the gpu build tree.
+          for log in build-gpu/Testing/Temporary/LastTest*.log; do
+            [ -f "$log" ] && cp -p "$log" "$out/ctest/"
+          done
+          cp -p "$names" "$out/executables.txt" 2>/dev/null || true
+          first="$(head -n 1 "$ordered")"
+          if [ -n "$first" ]; then
+            echo "::group::Crashing thread of $first"
+            python3 -I scripts/crash_report_summary.py --frames 15 "$first" || echo "::warning::could not summarize $first"
+            echo "::endgroup::"
+          else
+            echo "No crash report was written after the tests began (the process may have been killed by the runner, not the crash reporter)."
+          fi
+
+      - name: Keep the crash reports and ctest logs of the failed tests
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && failure() && steps.tests.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-crash-reports-${{ github.job }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/crash-capture/collected/
           if-no-files-found: ignore
           retention-days: 7
 
