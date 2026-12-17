@@ -202,6 +202,8 @@ int main() {
                       styleMask:NSWindowStyleMaskBorderless
                         backing:NSBackingStoreBuffered
                           defer:NO];
+        // ARC owns the window; the AppKit default would release it again on close.
+        window.releasedWhenClosed = NO;
         [window setContentView:view];
         [view setFrameSize:NSMakeSize(140, 80)];
         CAMetalLayer* layer = static_cast<CAMetalLayer*>(view.layer);
