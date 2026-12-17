@@ -27,6 +27,7 @@
 #include <thread>
 #include <chrono>
 #include <algorithm>
+#include <type_traits>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
@@ -351,10 +352,7 @@ WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, state::StateStore* 
     // standalone window's top-level editor) replace this via
     // `set_repaint_callback`.
     //
-    // Capture-by-reference is sound: the bridge already holds `View& root_`
-    // as a member and cannot outlive `root` without UB. The lambda lives at
-    // most as long as the bridge.
-    repaint_callback_ = [&root] { root.request_repaint(); };
+    repaint_callback_ = [this] { this->root_view().request_repaint(); };
     register_api();
     {
         auto alive = callback_alive_;
@@ -373,8 +371,9 @@ WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, state::StateStore* 
         root_view().on_descendant_focus_event = [notify](View& child, bool gained, FocusCause cause) {
             notify(child, gained, cause);
         };
-        root_view().on_focus_event = [notify, root = &root_view()](bool gained, FocusCause cause) {
-            notify(*root, gained, cause);
+        root_view().on_focus_event = [notify, alive](bool gained, FocusCause cause) {
+            BridgeCallbackScope scope(alive);
+            if (auto* view = alive->dispatch_root()) notify(*view, gained, cause);
         };
     }
     eval_or_throw(engine_, "kJSPreamble", dispatch_prelude_js() + kJSPreamblePart2);
@@ -454,6 +453,136 @@ WidgetBridge::WidgetBridge(ScriptEngine& engine, View& root, state::StateStore* 
         all_bridges_set().insert(this);
     }
     counter_guard.release();
+}
+
+void WidgetBridge::transfer_reload_root_style(View& to, View& from, bool swap) {
+    const auto transfer = [&](auto... fields) {
+        const auto apply = [&](auto field) {
+            auto& dest = to.*field;
+            auto& src = from.*field;
+            if (swap) {
+                std::swap(dest, src);
+            } else if constexpr (std::is_array_v<std::remove_reference_t<decltype(dest)>>) {
+                std::copy(std::begin(src), std::end(src), std::begin(dest));
+            } else {
+                dest = src;
+            }
+        };
+        (apply(fields), ...);
+    };
+    // The host keeps its View identity, callbacks and bindings across reload.
+    // Only the layout and style slots available to scripts move with the tree.
+    transfer(
+        &View::flex_, &View::grid_, &View::layout_mode_, &View::subpixel_layout_,
+        &View::visible_, &View::hit_testable_, &View::backface_visible_,
+        &View::hit_slop_, &View::pointer_events_, &View::opacity_,
+        &View::bg_color_, &View::has_bg_, &View::bg_gradients_, &View::background_repeat_,
+        &View::border_color_, &View::border_width_, &View::corner_radius_,
+        &View::corner_radius_pct_, &View::border_curve_, &View::has_border_,
+        &View::border_style_, &View::outline_color_, &View::outline_offset_,
+        &View::outline_width_, &View::outline_style_, &View::border_top_,
+        &View::border_right_, &View::border_bottom_, &View::border_left_,
+        &View::has_border_sides_, &View::border_top_set_, &View::border_right_set_,
+        &View::border_bottom_set_, &View::border_left_set_, &View::border_top_color_set_,
+        &View::border_right_color_set_, &View::border_bottom_color_set_,
+        &View::border_left_color_set_, &View::corner_radii_, &View::corner_radii_pct_,
+        &View::has_corner_radii_, &View::position_, &View::top_, &View::right_,
+        &View::bottom_, &View::left_, &View::has_top_, &View::has_right_,
+        &View::has_bottom_, &View::has_left_, &View::top_unit_, &View::right_unit_,
+        &View::bottom_unit_, &View::left_unit_, &View::z_index_, &View::overflow_,
+        &View::scroll_offset_x_, &View::scroll_offset_y_, &View::shadows_,
+        &View::scale_, &View::translate_x_, &View::translate_y_, &View::rotation_deg_,
+        &View::skew_x_, &View::skew_y_, &View::origin_x_, &View::origin_y_,
+        &View::origin_explicit_, &View::has_transform_matrix_, &View::transform_matrix_a_,
+        &View::transform_matrix_b_, &View::transform_matrix_c_, &View::transform_matrix_d_,
+        &View::transform_matrix_e_, &View::transform_matrix_f_, &View::filter_blur_,
+        &View::filter_chain_, &View::transitions_, &View::active_animations_,
+        &View::text_indent_, &View::word_break_, &View::scroll_behavior_,
+        &View::overscroll_behavior_, &View::include_font_padding_, &View::font_variant_,
+        &View::writing_mode_, &View::isolation_, &View::resize_, &View::animation_play_state_,
+        &View::text_shadow_color_, &View::text_shadow_dx_, &View::text_shadow_dy_,
+        &View::text_shadow_radius_, &View::needs_layer_, &View::effect_,
+        &View::text_ellipsis_, &View::white_space_nowrap_, &View::white_space_mode_,
+        &View::cursor_, &View::user_select_, &View::direction_, &View::mix_blend_mode_,
+        &View::list_style_type_, &View::list_style_image_, &View::list_style_position_,
+        &View::inh_text_color_, &View::inh_font_size_, &View::inh_letter_spacing_,
+        &View::inh_font_weight_, &View::inh_text_align_, &View::inh_font_family_);
+    if (swap) {
+        to.style_extras_.swap(from.style_extras_);
+    } else if (from.style_extras_) {
+        to.style_extras_ = std::make_unique<View::ViewStyleExtras>(*from.style_extras_);
+    }
+}
+
+void WidgetBridge::seed_reload_root(View& candidate, const Theme& theme) {
+    candidate.set_bounds(root_view().bounds());
+    candidate.set_theme(theme);
+    candidate.set_id(root_view().id());
+    candidate.painter_ = root_view().painter_;
+    candidate.metrics_ = root_view().metrics_;
+    candidate.focusable_ = root_view().focusable_;
+    candidate.enabled_ = root_view().enabled_;
+    transfer_reload_root_style(candidate, root_view(), false);
+    candidate.tree_interaction();
+}
+
+void WidgetBridge::publish_reload_root(View& destination) {
+    auto& candidate = root_view();
+    {
+        std::lock_guard lock(all_bridges_mutex());
+        auto& owners = document_navigation_owners();
+        if (const auto old = owners.find(&destination); old != owners.end())
+            old->second->release_document_navigation_focus();
+        if (auto navigation = owners.extract(&candidate); !navigation.empty()) {
+            navigation.key() = &destination;
+            owners.insert(std::move(navigation));
+        }
+        destination.scripted_navigation_input_ = candidate.scripted_navigation_input_;
+        destination.on_navigation_key = std::move(candidate.on_navigation_key);
+        destination.on_global_click = std::move(candidate.on_global_click);
+        destination.on_descendant_focus_event = std::move(candidate.on_descendant_focus_event);
+        destination.on_focus_event = std::move(candidate.on_focus_event);
+        destination.active_drag_ = std::move(candidate.active_drag_);
+        destination.interaction_state_ = std::move(candidate.interaction_state_);
+        if (destination.interaction_state_->focused_input == &candidate)
+            destination.interaction_state_->focused_input = &destination;
+        if (View::focused_input_ == &candidate) View::focused_input_ = &destination;
+        destination.has_focus_ = candidate.has_focus_;
+        destination.focus_visible_ = candidate.focus_visible_;
+        destination.focus_cause_ = candidate.focus_cause_;
+
+        transfer_reload_root_style(destination, candidate, true);
+        std::swap(destination.theme_, candidate.theme_);
+        // Keep any host-owned child inserted by a retirement hook.
+        if (destination.children_.empty()) {
+            destination.children_.swap(candidate.children_);
+            for (auto& child : destination.children_) child->parent_ = &destination;
+        } else {
+            destination.children_.reserve(destination.children_.size() + candidate.child_count());
+            for (auto& child : candidate.children_)
+                destination.adopt_child_for_realm_reset(std::move(child));
+            candidate.children_.clear();
+        }
+        destination.publish_structure_change();
+        destination.invalidate_layout();
+        destination.invalidate_subtree_caches_up();
+        last_layout_generation_ = 0;
+        root_view_ = &destination;
+        callback_alive_->rebind_dispatch_root(destination);
+    }
+    // Host attachment is delayed until the staged tree becomes visible.
+    std::vector<ViewCapture> children(destination.child_count());
+    for (size_t i = 0; i < children.size(); ++i) children[i].set(destination.child_at(i));
+    for (auto& capture : children) {
+        if (auto* child = capture.live_in(destination)) {
+            DispatchLease lease(*child);
+            child->set_window_host(destination.window_host_);
+            child->set_plugin_view_host(destination.plugin_view_host_);
+            child->set_host_params(destination.host_params_);
+            child->set_host_actions(destination.host_actions_);
+        }
+    }
+    destination.notify_frame_clock_changed();
 }
 
 WidgetBridge::~WidgetBridge() {

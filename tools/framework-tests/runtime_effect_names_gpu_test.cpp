@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -206,6 +207,42 @@ FRAMEWORK_TEST(runtime_effect_locals_named_like_graphites_parameters_render_as_w
     }
 }
 
+FRAMEWORK_TEST(runtime_post_effect_samples_content_and_keeps_a_plain_layer_on_rejection) {
+    auto f = make_fixture(2 * kCell, kCell);
+    if (!f.gpu || !f.skia || !f.gpu->begin_frame())
+        throw std::runtime_error("Could not begin the post-effect readback frame");
+    auto* c = f.skia->begin_frame();
+    if (!c) throw std::runtime_error("Could not begin the Skia frame");
+
+    constexpr auto source =
+        "uniform shader content; uniform half factor;"
+        "half4 main(float2 p) { half4 s = content.eval(p); return half4(0, s.r * factor, 0, s.a); }";
+    constexpr auto wrong_type =
+        "uniform shader content; uniform int factor;"
+        "half4 main(float2 p) { return content.eval(p) * half(factor); }";
+    const std::vector<canvas::Canvas::NamedUniform> uniforms{{"factor", 1, {1.0f}}};
+    for (uint32_t column = 0; column < 2; ++column) {
+        const float x = static_cast<float>(column * kCell);
+        const bool installed = c->save_layer_with_sksl_post_effect(
+            x, 0, kCell, kCell, column == 0 ? source : wrong_type, {}, 0, uniforms);
+        CHECK(installed == (column == 0));
+        c->set_fill_color(canvas::Color::rgba8(255, 0, 0, 255));
+        c->fill_rect(x, 0, kCell, kCell);
+        c->restore();
+    }
+    f.skia->end_frame();
+    f.gpu->end_frame();
+
+    Frame frame;
+    if (!f.skia->read_current_rgba(frame.px, frame.w, frame.h) ||
+        frame.w != 2 * kCell || frame.h != kCell)
+        throw std::runtime_error("Could not read the post-effect test pixels");
+    const auto* filtered = pixel(frame, kCell / 2, kCell / 2);
+    CHECK(filtered[0] < 10 && filtered[1] > 245 && filtered[2] < 10 && filtered[3] > 245);
+    const auto* plain = pixel(frame, kCell + kCell / 2, kCell / 2);
+    CHECK(plain[0] > 245 && plain[1] < 10 && plain[2] < 10 && plain[3] > 245);
+}
+
 // The validators build the same effect and bindings a draw builds, without
 // drawing, so a rejected source or binding is reported before it replaces a live
 // shader. Each rejection here is a rule of the validators or of the checked
@@ -235,7 +272,7 @@ FRAMEWORK_TEST(runtime_shader_validators_reject_what_a_draw_would_refuse) {
         "uniform float4 tint; half4 main(float2 p) { return half4(tint); }";
     CHECK(Canvas::validate_sksl_body(kTintShader, with_tint).empty());
     with_tint.named_uniforms[0].count = 2;
-    CHECK(contains(Canvas::validate_sksl_body(kTintShader, with_tint), "wrong size"));
+    CHECK(contains(Canvas::validate_sksl_body(kTintShader, with_tint), "wrong type or size"));
 
     // A uniform buffer over 64 KiB.
     CHECK(contains(Canvas::validate_sksl_body(
@@ -290,7 +327,7 @@ FRAMEWORK_TEST(runtime_shader_validators_reject_what_a_draw_would_refuse) {
                        "uniform shader content; uniform float4 tint; "
                        "half4 main(float2 p) { return content.eval(p) * half4(tint); }",
                        0.0f, short_tint),
-                   "wrong size"));
+                   "wrong type or size"));
 }
 
 } // namespace

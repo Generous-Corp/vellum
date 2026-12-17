@@ -40,7 +40,10 @@ struct BridgeCallbackState {
 
     /// The tree whose mutation gate a callback scope raises. Null for the
     /// always-alive sentinels and after the owning bridge is retired.
-    View* dispatch_root() const noexcept { return dispatch_root_; }
+    View* dispatch_root() const noexcept { return dispatch_root_.load(std::memory_order_acquire); }
+    void rebind_dispatch_root(View& root) noexcept {
+        dispatch_root_.store(&root, std::memory_order_release);
+    }
     void retire_dispatch() noexcept;
 
     void track_engine(std::weak_ptr<const void> token) noexcept {
@@ -56,7 +59,7 @@ struct BridgeCallbackState {
 private:
     // Cleared by retire_dispatch() so a callback that fires after its bridge is
     // retired raises no gate on a tree the bridge no longer serves.
-    View* dispatch_root_ = nullptr;
+    std::atomic<View*> dispatch_root_{nullptr};
     // Native input may race an owner-driven realm teardown. Serialize the
     // alive check and engine evaluation with retirement so no callback can
     // dereference the borrowed ScriptEngine after its bridge is retired.
