@@ -6,6 +6,7 @@
 
 #include "include/core/SkTypeface.h"
 #include <vellum/canvas/bundled_fonts.hpp>
+#include <vellum/dataplane/value_channel_set.hpp>
 #include <vellum/runtime/log_sink.hpp>
 #include <vellum/state/store.hpp>
 #include <vellum/view/design_codegen.hpp>
@@ -420,6 +421,79 @@ FRAMEWORK_TEST(basename_script_path_seals_fonts_from_current_directory) {
     CHECK(session.load(&error));
     CHECK(vellum::canvas::is_font_registered(family));
     std::filesystem::current_path(guard.previous);
+    std::filesystem::remove_all(dir);
+}
+
+constexpr auto kGoodBodyShader = "half4 main(float2 p) { return half4(1, 0, 0, 1); }";
+
+FRAMEWORK_TEST(shader_reload_storm_keeps_submitting_the_last_good_shader) {
+    namespace canvas = vellum::canvas;
+    const auto dir = fresh_temp_dir("shader-reload");
+    const auto path = dir / "ui.js";
+    const std::string prefix = "createKnob('dial', 0, 0, 100, 80); setWidgetShader('dial', `";
+    auto write_shader = [&](const std::string& shader) { write_file(path, prefix + shader + "`);"); };
+    write_shader(kGoodBodyShader);
+
+    vellum::dataplane::ValueChannelSet channels;
+    CHECK(channels.declare_vector("scope", {}, 0.25f) != nullptr);
+    view::ScriptedUiOptions options;
+    options.value_channels = &channels;
+    options.script_path = path;
+    options.enable_hot_reload = options.enable_theme_reload = false;
+    view::View root;
+    root.set_bounds({0, 0, 100, 80});
+    vellum::state::StateStore store;
+    view::ScriptedUiSession session(root, store, options);
+    std::string error;
+    if (!session.load(&error)) throw std::runtime_error(error);
+
+    auto check_draw = [&](const std::string& shader) {
+        if (!session.bridge()) throw std::runtime_error("Reload lost the live widget bridge");
+        auto* widget = session.bridge()->widget("dial");
+        auto* host = dynamic_cast<view::CustomShaderHost*>(widget);
+        if (!host) throw std::runtime_error("Reload lost the live knob");
+        CHECK(host->custom_shader() == shader);
+        canvas::RecordingCanvas recorder;
+        widget->paint_all(recorder);
+        const auto& commands = recorder.commands();
+        CHECK(std::any_of(commands.begin(), commands.end(), [&](const auto& command) {
+            return command.type == canvas::DrawCommand::Type::draw_sksl && command.text == shader;
+        }));
+    };
+
+    std::string last_good = kGoodBodyShader;
+    check_draw(last_good);
+    for (int i = 0; i < 12; ++i) {
+        auto* live_bridge = session.bridge();
+        write_shader("uniform float3 resolution; half4 main(float2 p) { return half4(resolution, 1); }");
+        error.clear();
+        CHECK(!session.reload(&error));
+        CHECK(error.find("wrong size") != std::string::npos);
+        CHECK(session.bridge() == live_bridge);
+        check_draw(last_good);
+
+        write_shader("half4 main(float2 p) { return unknown_" + std::to_string(i) + "; }");
+        error.clear();
+        CHECK(!session.reload(&error));
+        CHECK(error.find("unknown_" + std::to_string(i)) != std::string::npos);
+        CHECK(session.bridge() == live_bridge);
+        check_draw(last_good);
+
+        last_good = "half4 main(float2 p) { return half4(0, 0." + std::to_string(i + 1) +
+                    ", 0, 1); }";
+        write_shader(last_good);
+        error.clear();
+        CHECK(session.reload(&error));
+        check_draw(last_good);
+    }
+    const std::string scope_shader =
+        "uniform shader scope; half4 main(float2 p) { return scope.eval(p); }";
+    write_file(path, "createKnob('dial', 0, 0, 100, 80);"
+                     "bindWidgetShaderScope('dial', 'value:scope');"
+                     "setWidgetShader('dial', `" + scope_shader + "`);");
+    error.clear();
+    CHECK(session.reload(&error));
+    check_draw(scope_shader);
     std::filesystem::remove_all(dir);
 }
 

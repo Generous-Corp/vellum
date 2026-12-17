@@ -2004,21 +2004,29 @@
       "reason": "MIDI-learn persistence the state unit compiles on Linux and Windows."
     },
     {
-      "framework_path": "framework/core/platform/src/main_thread.cpp",
-      "change": "scoped",
-      "target": "pulp-platform",
+      "framework_path": "framework/core/view/include/vellum/view/platform/win_plugin_input_router.hpp",
+      "change": "added",
+      "target": null,
       "origin": "pulp",
-      "pulp_path": "core/platform/src/main_thread.cpp",
+      "pulp_path": "integrations/legacy-platform-hosts/win/include/pulp/view/platform/win_plugin_input_router.hpp",
       "pulp_commits": [
-        "fc9d03229e474dd30edeb08e8af9a1abb340d2ab",
-        "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+        "5b84f69cd52b615a9a5b4d88fa7533761b93c557",
+        "e81819737a9ea600f6c44628c14fed89e3795aab"
       ],
-      "framework_blob": null,
-      "platforms": [
-        "macos-arm64",
-        "linux-x64"
+      "framework_blob": "9e6fe74217a01871ae61ae41e22299ec067198de",
+      "reason": "The Windows plug-in editor's pointer and keyboard state machine and its surface lifecycle, HWND-free so every platform runs their tests."
+    },
+    {
+      "framework_path": "framework/core/view/include/vellum/view/platform/win_surface_lifecycle.hpp",
+      "change": "added",
+      "target": null,
+      "origin": "pulp",
+      "pulp_path": "core/view/include/pulp/view/platform/win_surface_lifecycle.hpp",
+      "pulp_commits": [
+        "e74b0d3ea9700766b512fc9376dd522c22eb1f7f"
       ],
-      "reason": "Pulp compiles this translation unit on every platform: its body is the Apple run-loop source, empty elsewhere, where the host run loop supplies the main thread. Windows joins once its message-window backend is ported."
+      "framework_blob": "5ce96fb81ca69b257a5ec259070da3b993a2560e",
+      "reason": "The Windows plug-in editor's pointer and keyboard state machine and its surface lifecycle, HWND-free so every platform runs their tests."
     }
   ]
 }
