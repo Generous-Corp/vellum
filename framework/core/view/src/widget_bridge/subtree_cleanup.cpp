@@ -164,7 +164,7 @@ void WidgetBridge::retire_removed_widget(std::unique_ptr<View> widget) {
     // is destroyed here. The previous bridge-local queue silently degraded to
     // immediate destruction whenever the callback depth happened to be zero,
     // which is exactly the case a native lifecycle hook could reach.
-    root_.retire(std::move(widget));
+    root_view().retire(std::move(widget));
 }
 
 } // namespace vellum::view

@@ -102,7 +102,7 @@ void BridgeRegistrars::register_widget_style_state_api(WidgetBridge& self) {
     register_bridge_function(api, "setEnabled", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto enabled = args.get<double>(1, 1) > 0.5;
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_enabled(enabled);
         return choc::value::Value();
     });
@@ -111,9 +111,9 @@ void BridgeRegistrars::register_widget_style_state_api(WidgetBridge& self) {
     register_bridge_function(api, "setDebugPaint", [&self](choc::javascript::ArgumentList args) {
         auto on = args.get<double>(0, 0) > 0.5;
         // Store as a dimension token on root theme.
-        auto theme = self.root_.theme();
+        auto theme = self.root_view().theme();
         theme.dimensions["debug.paint"] = on ? 1.0f : 0.0f;
-        self.root_.set_theme(theme);
+        self.root_view().set_theme(theme);
         return choc::value::Value();
     });
 }

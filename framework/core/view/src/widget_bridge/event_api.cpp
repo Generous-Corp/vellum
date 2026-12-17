@@ -259,12 +259,12 @@ void BridgeRegistrars::register_pointer_event_api(WidgetBridge& self) {
         View* view = self.widget(args.get<std::string>(0, ""));
         if (!view || !view->focusable() || !view->effectively_enabled())
             return choc::value::createBool(false);
-        for (View* cur = view; cur && cur != &self.root_; cur = cur->parent()) {
+        for (View* cur = view; cur && cur != &self.root_view(); cur = cur->parent()) {
             if (!cur->visible()) return choc::value::createBool(false);
         }
-        if (focused_input_under_root(self.root_) == view)
+        if (focused_input_under_root(self.root_view()) == view)
             return choc::value::createBool(true);
-        return choc::value::createBool(transfer_input_focus(self.root_, view,
+        return choc::value::createBool(transfer_input_focus(self.root_view(), view,
                                                              FocusCause::programmatic));
     });
     // clearFocus(id) - blur `id` if, and only if, it holds this root's focus.
@@ -272,11 +272,11 @@ void BridgeRegistrars::register_pointer_event_api(WidgetBridge& self) {
     // off whichever view took it since. Returns true when focus was removed.
     register_bridge_function(api, "clearFocus", [&self](choc::javascript::ArgumentList args) {
         View* view = self.widget(args.get<std::string>(0, ""));
-        if (!view || focused_input_under_root(self.root_) != view)
+        if (!view || focused_input_under_root(self.root_view()) != view)
             return choc::value::createBool(false);
-        transfer_input_focus(self.root_, nullptr, FocusCause::programmatic);
+        transfer_input_focus(self.root_view(), nullptr, FocusCause::programmatic);
         return choc::value::createBool(
-            focused_input_under_root(self.root_) != view);
+            focused_input_under_root(self.root_view()) != view);
     });
 
     // registerPointer(id) - enables pointer event dispatch for a widget.
@@ -632,7 +632,7 @@ void BridgeRegistrars::register_pointer_event_api(WidgetBridge& self) {
     register_bridge_function(api, "enableInspectClick", [&self](choc::javascript::ArgumentList) {
         auto alive = self.callback_alive_;
         auto* engine = &self.engine_;
-        self.root_.on_global_click = [alive, engine](const std::string& id, uint16_t mods) {
+        self.root_view().on_global_click = [alive, engine](const std::string& id, uint16_t mods) {
             BridgeCallbackScope scope(alive);
             bool cmd = (mods & (0x10 | 0x08)) != 0;
             if (cmd) {

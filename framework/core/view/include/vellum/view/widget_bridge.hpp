@@ -553,7 +553,8 @@ private:
                  CapabilitySet granted_capabilities);
 
     ScriptEngine& engine_;
-    View& root_;
+    View* root_view_;
+    View& root_view() const { return *root_view_; }
     // A model-built bridge owns an empty store, so the store-only features see
     // no parameters; a store-built bridge owns the model over its store.
     std::unique_ptr<state::StateStore> owned_store_;

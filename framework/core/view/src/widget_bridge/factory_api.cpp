@@ -70,7 +70,7 @@ void BridgeRegistrars::register_widget_factory_controls_api(WidgetBridge& self) 
             auto* ptr = knob.get();
             self.widgets_[id] = ptr;
             self.wire_callbacks(id, ptr);
-            self.root_.add_child(std::move(knob));
+            self.root_view().add_child(std::move(knob));
         }
         return choc::value::createString(id);
     });
@@ -97,7 +97,7 @@ void BridgeRegistrars::register_widget_factory_controls_api(WidgetBridge& self) 
             auto* ptr = fader.get();
             self.widgets_[id] = ptr;
             self.wire_callbacks(id, ptr);
-            self.root_.add_child(std::move(fader));
+            self.root_view().add_child(std::move(fader));
         }
         return choc::value::createString(id);
     });
@@ -120,7 +120,7 @@ void BridgeRegistrars::register_widget_factory_controls_api(WidgetBridge& self) 
             auto* ptr = toggle.get();
             self.widgets_[id] = ptr;
             self.wire_callbacks(id, ptr);
-            self.root_.add_child(std::move(toggle));
+            self.root_view().add_child(std::move(toggle));
         }
         return choc::value::createString(id);
     });
@@ -237,7 +237,7 @@ void BridgeRegistrars::register_widget_factory_form_api(WidgetBridge& self) {
             label->set_bounds({(float)args.get<double>(2,0), (float)args.get<double>(3,0),
                               (float)args.get<double>(4,100), (float)args.get<double>(5,20)});
             self.widgets_[id] = label.get();
-            self.root_.add_child(std::move(label));
+            self.root_view().add_child(std::move(label));
         } else {
             auto pid = args.get<std::string>(2, "");
             self.widgets_[id] = label.get();

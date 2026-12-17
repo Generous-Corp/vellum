@@ -269,3 +269,45 @@ export function lowerBrowserCaptureToDesignIR(value, options = {}) {
         diagnostics,
     });
 }
+
+const NATIVE_EVENT = {
+    click: 'press', pointerdown: 'press', mousedown: 'press',
+    pointermove: 'drag', mousemove: 'drag',
+    pointerup: 'release', mouseup: 'release',
+    pointercancel: 'cancel', lostpointercapture: 'cancel',
+    keydown: 'keyDown', keyup: 'keyUp', wheel: 'wheel',
+};
+
+/** Match browser gesture receipts with the native targets and their resolved bindings. */
+export function collectBrowserInteractionCoverage(document, resolvedBindings) {
+    const evidence = document.root.properties?.captureEvidence;
+    if (evidence?.authoredEventStatus !== 'captured' || !Array.isArray(evidence.authoredEventCandidates)) {
+        return { status: 'missing-evidence', required: 0, missing: [] };
+    }
+    const native = new Map();
+    const pending = [document.root];
+    while (pending.length) {
+        const node = pending.pop();
+        const { domNodeIndex, authoredEvents } = node.properties ?? {};
+        if (Number.isSafeInteger(domNodeIndex) && authoredEvents?.length) {
+            const owners = native.get(domNodeIndex) ?? [];
+            owners.push(node.id);
+            native.set(domNodeIndex, owners);
+        }
+        pending.push(...(node.children ?? []));
+    }
+    const bound = new Set(resolvedBindings.map(binding =>
+        JSON.stringify([binding.resolvedNodeId, binding.event])));
+    const missing = [];
+    let required = 0;
+    for (const { domNodeIndex, events } of evidence.authoredEventCandidates) {
+        const owners = native.get(domNodeIndex) ?? [];
+        for (const type of new Set(events.map(event => Object.hasOwn(NATIVE_EVENT, event) ? NATIVE_EVENT[event] : event))) {
+            required++;
+            if (owners.length !== 1 || !bound.has(JSON.stringify([owners[0], type]))) {
+                missing.push({ domNodeIndex, type, owners });
+            }
+        }
+    }
+    return { status: missing.length ? 'unbound' : 'bound', required, missing };
+}
