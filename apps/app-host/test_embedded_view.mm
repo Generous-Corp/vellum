@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include <vellum/app_host/application_host.hpp>
 
+#import <QuartzCore/CAMetalLayer.h>
+
 #include <cmath>
 #include <iostream>
 #include <vector>
