@@ -80,7 +80,7 @@ void WidgetBridge::clear_for_realm_replacement(
 
 std::string_view WidgetBridge::bounded_realm_retirement_denial() const noexcept {
     return bounded_retirement_denial(
-        validate_bounded_retirement_tree(root_, nullptr));
+        validate_bounded_retirement_tree(root_view(), nullptr));
 }
 
 void WidgetBridge::clear_quarantined_realm() {
@@ -123,8 +123,8 @@ void WidgetBridge::clear_quarantined_realm() {
             self(self, *node.child_at(index), this_realm);
     };
     realm_views.reserve(owned_widgets_.size());
-    for (std::size_t index = 0; index < root_.child_count(); ++index)
-        classify(classify, *root_.child_at(index), false);
+    for (std::size_t index = 0; index < root_view().child_count(); ++index)
+        classify(classify, *root_view().child_at(index), false);
     const auto owns = [&](const View* candidate) {
         return std::find(realm_views.begin(), realm_views.end(), candidate)
                != realm_views.end();
@@ -148,7 +148,7 @@ void WidgetBridge::clear_quarantined_realm() {
         parent.children_.reserve(final_count);
         return final_count;
     };
-    reserve_final_children(reserve_final_children, root_);
+    reserve_final_children(reserve_final_children, root_view());
 
     const auto retire_owned = [&](auto&& self, View& parent) -> void {
         for (auto index = parent.child_count(); index > 0; --index) {
@@ -169,7 +169,7 @@ void WidgetBridge::clear_quarantined_realm() {
             retired_realm_.children.push_back(std::move(removed));
         }
     };
-    retire_owned(retire_owned, root_);
+    retire_owned(retire_owned, root_view());
 
     // Foreign descendants have now been lifted out of the retired components,
     // so invalidating these roots cannot erase the newer bridge's live cache.
@@ -194,7 +194,7 @@ void WidgetBridge::force_retire_root_for_owner_teardown() noexcept {
     unregister_global_dispatch();
     if (callback_alive_)
         callback_alive_->store(false, std::memory_order_release);
-    if (root_.child_count() == 0)
+    if (root_view().child_count() == 0)
         return;
 
     // This is deliberately broader than selective quarantine cleanup. It is
@@ -210,11 +210,11 @@ void WidgetBridge::commit_realm_retirement(
     assert(destination.children.empty());
     assert(destination.drag == nullptr);
     assert(destination.interaction == nullptr);
-    destination.root_click_callback = std::move(root_.on_global_click);
-    ComboBox::abandon_active_popup(root_);
-    root_.retire_interaction_state_for_realm_reset(
+    destination.root_click_callback = std::move(root_view().on_global_click);
+    ComboBox::abandon_active_popup(root_view());
+    root_view().retire_interaction_state_for_realm_reset(
         destination.drag, destination.interaction);
-    root_.retire_children_for_realm_reset(destination.children);
+    root_view().retire_children_for_realm_reset(destination.children);
     realm_retired_ = true;
 }
 
@@ -224,10 +224,10 @@ void WidgetBridge::clear_realm(const DeadlineCheck& deadline_check) {
     release_all_param_gesture_routes();
     param_bindings_.clear();
 
-    ComboBox::close_active_popup(root_);
-    for (auto index = root_.child_count(); index > 0; --index) {
-        auto* child = root_.child_at(index - 1);
-        auto removed = root_.remove_child(child);
+    ComboBox::close_active_popup(root_view());
+    for (auto index = root_view().child_count(); index > 0; --index) {
+        auto* child = root_view().child_at(index - 1);
+        auto removed = root_view().remove_child(child);
         forget_widget_subtree(
             removed.get(), false, deadline_check, true);
         retire_removed_widget(std::move(removed));
@@ -243,20 +243,20 @@ void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check) {
     if (realm_retired_)
         return;
     std::vector<View*> roots_to_retire;
-    roots_to_retire.reserve(root_.child_count());
-    for (std::size_t index = 0; index < root_.child_count(); ++index)
-        roots_to_retire.push_back(root_.child_at(index));
+    roots_to_retire.reserve(root_view().child_count());
+    for (std::size_t index = 0; index < root_view().child_count(); ++index)
+        roots_to_retire.push_back(root_view().child_at(index));
 
     // All fallible work precedes the ownership transition. A bounded reset
     // rejects trees whose validation cannot fit inside its fixed grace window;
     // an ordinary reload uses the same transition without imposing that cap.
     if (deadline_check) {
         const auto denial = bounded_retirement_denial(
-            validate_bounded_retirement_tree(root_, &deadline_check));
+            validate_bounded_retirement_tree(root_view(), &deadline_check));
         if (!denial.empty())
             throw std::runtime_error("Runtime.evaluate " + std::string(denial));
     }
-    const auto removed_recognizers = root_.collect_realm_reset_gestures();
+    const auto removed_recognizers = root_view().collect_realm_reset_gestures();
     defer_all_param_gesture_routes();
     if (!roots_to_retire.empty())
         invalidate_cached_subtrees_everywhere(
@@ -266,7 +266,7 @@ void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check) {
     // No deadline callback, allocating operation, or virtual lifecycle hook is
     // permitted after the bridge leaves the global registry and before the
     // child-vector swap. Retirement is one non-throwing ownership transition.
-    root_.prepare_children_for_realm_reset(removed_recognizers);
+    root_view().prepare_children_for_realm_reset(removed_recognizers);
     if (callback_alive_)
         callback_alive_->store(false, std::memory_order_release);
     // This is the single commit point for every realm replacement. The old
@@ -297,7 +297,7 @@ void WidgetBridge::quarantine_realm() noexcept {
     // teardown pass may run after a replacement realm has installed its own
     // callback on the shared root, so repeated quarantine must not erase it.
     if (!realm_quarantined_)
-        root_.on_global_click = {};
+        root_view().on_global_click = {};
     begin_root_quarantine();
     try {
         // set_visible() invalidates retained scene caches but does not schedule

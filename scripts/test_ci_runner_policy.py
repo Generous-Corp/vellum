@@ -1781,6 +1781,18 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
             target.write_text(json.dumps({"units": units}), encoding="utf-8")
         return root
 
+    def test_linux_arm64_manifest_proofs_match_linux_x64(self) -> None:
+        def proofs(platform: str) -> dict[str, dict]:
+            prefix = f"provenance/framework/platforms/{platform}/"
+            return {
+                entry["path"].removeprefix(prefix): {key: value for key, value in entry.items() if key != "path"}
+                for entry in self.declared if entry["path"].startswith(prefix)
+            }
+
+        x64 = proofs("linux-x64")
+        self.assertEqual(len(x64), 9)
+        self.assertEqual(proofs("linux-arm64"), x64)
+
     def test_an_unindexed_platform_with_no_manifest_is_a_pre_declaration(self) -> None:
         root = self.tree({}, [])
         declared = [{"path": "provenance/framework/platforms/linux-arm64/canvas.json"}]
