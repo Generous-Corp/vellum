@@ -300,6 +300,8 @@ class StepHarness(unittest.TestCase):
 
     workflow = WORKFLOW
     guard_step = GUARD_STEP
+    # The repository variable VELLUM_GPU_PR_GATING as the steps' env sees it.
+    gating = ""
 
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
@@ -359,7 +361,8 @@ class StepHarness(unittest.TestCase):
             ["bash", "-e", "-c", step_script(self.text, name)],
             cwd=self.root, capture_output=True, text=True,
             env=dict(os.environ, GITHUB_SHA=sha, GITHUB_OUTPUT=str(output),
-                     GITHUB_EVENT_NAME=event, RUNNER_TEMP=str(temp), QUEUE_BASE=queue_base),
+                     GITHUB_EVENT_NAME=event, RUNNER_TEMP=str(temp), QUEUE_BASE=queue_base,
+                     PR_GATING=self.gating),
         )
         return result, output.read_text()
 
@@ -574,7 +577,8 @@ class CheapLaneStepTests(StepHarness):
             cwd=self.root, capture_output=True, text=True,
             env=dict(os.environ, GITHUB_SHA=sha, GITHUB_OUTPUT=str(output), GITHUB_EVENT_NAME=event,
                      GITHUB_REPOSITORY="o/r", RUNNER_TEMP=str(temp), PR_NUMBER="7", GH_TOKEN="x",
-                     PAYLOAD_LABELS=payload, PROOF_MODE=mode, PATH=f"{bin_dir}:{os.environ['PATH']}"),
+                     PAYLOAD_LABELS=payload, PROOF_MODE=mode, PR_GATING=self.gating,
+                     PATH=f"{bin_dir}:{os.environ['PATH']}"),
         )
         return result, output.read_text()
 
@@ -719,6 +723,75 @@ class CheapLaneStepTests(StepHarness):
         self.assertIn("the base's classifier says: early", guard.stdout)
 
 
+# A value that is not exactly `merge-queue` must leave every test above as it
+# is: each subclass reruns the whole suite with that value set.
+class StrayGatingEmptyTests(CheapLaneStepTests):
+    gating = " "
+
+
+class StrayGatingCaseTests(CheapLaneStepTests):
+    gating = "Merge-Queue"
+
+
+class StrayGatingUnderscoreTests(CheapLaneStepTests):
+    gating = "merge_queue"
+
+
+class StrayGatingPaddedTests(CheapLaneStepTests):
+    gating = "merge-queue "
+
+
+class StrayGatingTrueTests(CheapLaneStepTests):
+    gating = "true"
+
+
+class MergeQueueGatingTests(StepHarness):
+    """VELLUM_GPU_PR_GATING=merge-queue: every pull request is cheap, nothing else is."""
+
+    gating = "merge-queue"
+    run_depth = CheapLaneStepTests.run_depth
+
+    def test_every_pull_request_takes_the_cheap_lane_and_the_guard_agrees(self) -> None:
+        for name, changes, kwargs in (
+            ("a GPU source", {SDK: "int changed;\n"}, {}),
+            ("the classifier", {"scripts/classify_gpu_proof.py": SCRIPT.read_text() + "\n# edit\n"}, {}),
+            ("the gpu-proof label", {"docs/note.md": "x\n"}, {"labels": "gpu-proof\n"}),
+            ("an unreadable label list", {"docs/note.md": "y\n"}, {"labels": None, "payload": "x"}),
+        ):
+            with self.subTest(change=name):
+                subprocess.run(["git", "-C", str(self.root), "branch", "-q", "-D", "topic"],
+                               capture_output=True)
+                sha = self.merge(changes)
+                result, output = self.run_depth(sha, **kwargs)
+                self.assertEqual(output, "cheap=true\nqueue_mode=true\n", result.stdout + result.stderr)
+                guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
+                self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
+                # Negative control: unset, the same GPU change takes the full proof.
+                if name == "a GPU source":
+                    self.gating = ""
+                    try:
+                        self.assertEqual(self.run_depth(sha)[1], "")
+                        self.assertNotEqual(self.run_step(CHEAP_GUARD_STEP, sha)[0].returncode, 0)
+                    finally:
+                        self.gating = "merge-queue"
+
+    def test_the_owner_rollback_still_runs_the_full_proof(self) -> None:
+        sha = self.merge({"docs/note.md": "x\n"})
+        result, output = self.run_depth(sha, mode="full")
+        self.assertEqual(output, "", result.stdout + result.stderr)
+        self.assertIn("VELLUM_PR_GPU_PROOF=full", result.stdout)
+
+    def test_the_merge_group_and_every_other_event_never_take_the_cheap_lane(self) -> None:
+        sha = self.merge({"docs/note.md": "x\n"})
+        for event in ("merge_group", "push", "workflow_dispatch", "schedule"):
+            with self.subTest(event=event):
+                guard, _ = self.run_step(CHEAP_GUARD_STEP, sha, event=event)
+                self.assertNotEqual(guard.returncode, 0)
+                self.assertIn("may not take the cheap lane", guard.stdout)
+        # Negative control: the same commit as a pull request passes the guard.
+        self.assertEqual(self.run_step(CHEAP_GUARD_STEP, sha)[0].returncode, 0)
+
+
 try:
     import yaml
 except ImportError:  # the isolated lane has no PyYAML; the text-level wiring tests still run
@@ -744,6 +817,14 @@ class CheapLaneWorkflowTests(unittest.TestCase):
         self.assertIn("github.event_name == 'pull_request'", condition)
         self.assertNotIn("merge_group", condition)
         self.assertEqual(self.steps[DEPTH_STEP]["id"], "depth")
+
+    def test_the_merge_queue_mode_is_read_from_the_repository_variable_in_bash(self) -> None:
+        # Expression `==` ignores case, so the exact match lives in the scripts.
+        for name in (DEPTH_STEP, CHEAP_GUARD_STEP):
+            with self.subTest(step=name):
+                self.assertEqual(self.steps[name]["env"]["PR_GATING"], "${{ vars.VELLUM_GPU_PR_GATING }}")
+                self.assertNotIn("GATING", self.steps[name]["if"])
+        self.assertNotIn("vars.VELLUM_GPU_PR_GATING ==", self.text)
 
     # The steps the cheap lane runs; every other proof step must skip when it is chosen.
     CHEAP_KEEPS = {
