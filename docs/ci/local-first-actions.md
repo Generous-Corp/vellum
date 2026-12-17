@@ -92,6 +92,22 @@ never queue ahead of a merge-queue entry. The only reviewed value is
 label TartCI's Vellum lanes register for their merge-group tier. Unset it to
 roll back; every event then selects the generic class again.
 
+### SDK reproducibility
+
+The full proof builds the installed SDK artifact twice and compares the bytes
+only on the nightly run, pushes to main that do not reuse a queue proof,
+release tags and dispatches. A pull request or queue run builds it once; that
+build still feeds the archive verification and the sterile consumer. The push
+to main reuses the queue's proof, so the nightly run is what proves main's tip
+reproducible, and a mismatch shows up there rather than on the change that
+caused it.
+
+To restore the per-change double build, set the repository variable
+`VELLUM_SDK_REPRO_PER_CHANGE` to `on`. Pull requests and queue runs then build
+twice unless every changed path is known documentation
+(`scripts/sdk_repro_inputs.py`, read from the base). Delete the variable to
+go back to one build.
+
 ### Proofs of entries already in main
 
 A passing merge group merges every entry ahead of it and leaves their own

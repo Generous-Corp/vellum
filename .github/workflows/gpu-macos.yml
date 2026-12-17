@@ -21,9 +21,9 @@ on:
         default: 'off'
   pull_request:
   # The nightly run is the reproducibility backstop: a pull request or queue
-  # run whose changed paths cannot alter the SDK link builds it once, and
-  # merge-queue proofs are reused by the push to main, so this run builds the
-  # SDK twice on main's tip when nothing else did.
+  # run builds the SDK once (unless VELLUM_SDK_REPRO_PER_CHANGE is `on`), and
+  # merge-queue proofs are reused by the push to main, so this run is what
+  # builds the SDK twice on main's tip.
   schedule:
     - cron: '23 9 * * *'
   # Merge-queue builds: the queue merges main's tip with the PR head on a
@@ -1185,42 +1185,59 @@ jobs:
         env:
           # A byte comparison must never compare a cached object with itself.
           CCACHE_DISABLE: "1"
+          # `on` restores the per-change double build on pull requests and
+          # queue runs (the rollback); unset, they build once.
+          SDK_REPRO_PER_CHANGE: ${{ vars.VELLUM_SDK_REPRO_PER_CHANGE }}
         run: |
           set -euo pipefail
           first="$RUNNER_TEMP/sdk-first"
           second="$RUNNER_TEMP/sdk-second"
           # Building the SDK twice and comparing the bytes is the
-          # reproducibility proof. A pull request or queue run builds it once
-          # only when every changed path is known documentation
-          # (scripts/sdk_repro_inputs.py, read from the base, never from the
-          # change). Pushes to main, release tags, the nightly run and
-          # dispatches always build twice, and so does any doubt: no base, an
-          # unreadable diff, an unexpected answer.
+          # reproducibility proof. Pushes to main, release tags, the nightly
+          # run and dispatches always build twice. A pull request or queue run
+          # builds once: its single build still feeds the archive checks,
+          # verification and the sterile consumer below, and the nightly run
+          # proves main's tip reproducible (the push to main reuses the queue's
+          # proof, so it does not). A mismatch is found at the next nightly run
+          # instead of on the change that caused it.
+          # With VELLUM_SDK_REPRO_PER_CHANGE set to `on`, a pull request or
+          # queue run builds twice again unless every changed path is known
+          # documentation (scripts/sdk_repro_inputs.py, read from the base,
+          # never from the change); any doubt there (no base, an unreadable
+          # diff, an unexpected answer) builds twice.
           single_build=false
           case "$GITHUB_EVENT_NAME" in
             pull_request|merge_group)
-              # A queue entry is judged against main's tip. Its first parent, like the
-              # base the merge_group event names, can be an unlanded entry's group.
-              # Unless main's tip is strictly below this commit, the base stays empty
-              # and nothing is skipped.
-              base="$GITHUB_SHA^1"
-              if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-                base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
-                  [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
-                  git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
-              fi
-              decider="$RUNNER_TEMP/base-sdk-repro-inputs.py"
               repro_verdict=""
-              if [ -n "$base" ] &&
-                 git show "$base:scripts/sdk_repro_inputs.py" > "$decider" 2>/dev/null &&
-                 git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
-                   > "$RUNNER_TEMP/sdk-repro-paths" &&
-                 repro_verdict="$(python3 -I "$decider" --files0-from "$RUNNER_TEMP/sdk-repro-paths")" &&
-                 [ "$repro_verdict" = not-required ]; then
-                single_build=true
-                echo "::notice::Only known documentation changed; building the SDK once"
+              if [ "${SDK_REPRO_PER_CHANGE:-}" = on ]; then
+                # A queue entry is judged against main's tip. Its first parent, like the
+                # base the merge_group event names, can be an unlanded entry's group.
+                # Unless main's tip is strictly below this commit, the base stays empty
+                # and nothing is skipped.
+                base="$GITHUB_SHA^1"
+                if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+                  base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+                    [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+                    git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+                fi
+                decider="$RUNNER_TEMP/base-sdk-repro-inputs.py"
+                if [ -n "$base" ] &&
+                   git show "$base:scripts/sdk_repro_inputs.py" > "$decider" 2>/dev/null &&
+                   git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
+                     > "$RUNNER_TEMP/sdk-repro-paths" &&
+                   repro_verdict="$(python3 -I "$decider" --files0-from "$RUNNER_TEMP/sdk-repro-paths")" &&
+                   [ "$repro_verdict" = not-required ]; then
+                  echo "::notice::Only known documentation changed; building the SDK once"
+                else
+                  echo "::notice::Building the SDK twice (verdict: ${repro_verdict:-unavailable})"
+                  repro_verdict=required
+                fi
               else
-                echo "::notice::Building the SDK twice (verdict: ${repro_verdict:-unavailable})"
+                repro_verdict=nightly
+                echo "::notice::Building the SDK once; the nightly run and release tags prove it reproducible"
+              fi
+              if [ "$repro_verdict" = nightly ] || [ "$repro_verdict" = not-required ]; then
+                single_build=true
               fi
               ;;
           esac
