@@ -1087,6 +1087,16 @@ private:
     NavigationOffer last_navigation_offer_{};
 
     friend struct BridgeRegistrars;
+    friend class ScriptedUiSession;
+    std::string shader_reload_error_;
+
+    void record_shader_reload_error(const std::string& error) {
+        if (checking_reload_shaders_ && shader_reload_error_.empty() &&
+            error.rfind("Skia not available", 0) != 0)
+            shader_reload_error_ = error;
+    }
+
+    bool checking_reload_shaders_ = false;
     void register_api();
 
     // Lazily creates the off-UI-thread query service (spawns its worker thread
