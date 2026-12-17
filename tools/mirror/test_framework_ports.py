@@ -636,12 +636,35 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), expected)
 
-    def test_main_thread_keeps_macos_only_scope(self) -> None:
-        # The Windows main thread needs a newer main_thread.hpp than
-        # framework/ has, so the source stays out of the other platforms.
+    def test_main_thread_scope_is_macos_and_linux_x64(self) -> None:
+        # Pulp compiles main_thread.cpp on every platform: its body is the
+        # Apple run-loop source and is empty on Linux, where the host run loop
+        # supplies the main thread, so Linux x64 compiles it. Windows has no
+        # MainThreadScope definitions without main_thread_win32, so it stays
+        # out until that backend is ported.
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"), frozenset({"macos-arm64"}))
+        self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
+                         frozenset({"macos-arm64", "linux-x64"}))
+
+    def test_main_thread_dependent_sources_stay_on_macos(self) -> None:
+        # file_drag.cpp posts through MainThreadScope and the popup stub takes
+        # one; only macOS has a backend for it, so they are not compiled on
+        # Linux or Windows until that backend lands.
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        for name in ("file_drag.cpp", "file_drag_stub.cpp", "popup_window_stub.cpp"):
+            with self.subTest(name=name):
+                self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"), frozenset({"macos-arm64"}))
+
+    def test_plugin_instance_hooks_are_compiled_where_pulp_compiles_them(self) -> None:
+        # Pulp's core/runtime/CMakeLists.txt adds plugin_instance_hooks.cpp to
+        # pulp-runtime on every platform, so the ledger scope names macOS too.
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        scope = scopes.get("framework/core/runtime/src/plugin_instance_hooks.cpp")
+        self.assertIn("macos-arm64", scope)
+        self.assertTrue({"linux-x64", "windows-x64"} <= scope)
 
     def test_scopes_reads_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
