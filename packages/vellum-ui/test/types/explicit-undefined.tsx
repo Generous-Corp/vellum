@@ -1,7 +1,8 @@
-import { Stack, Text, TextInput, TextRun, View, type Style } from '@vellum/ui';
+import { Stack, Text, TextInput, TextRun, View, type Style, type TextRunStyle } from '@vellum/ui';
 
 declare const active: boolean;
 declare const panel: Style;
+declare const runStyle: TextRunStyle;
 
 // Optional props accept an explicit `undefined` under exactOptionalPropertyTypes.
 export const conditional = (
@@ -15,7 +16,7 @@ export const conditional = (
     >
         <Text text={active ? 'Active' : undefined} />
         <View key={active ? 1 : undefined} />
-        <TextRun text={active ? 'run' : undefined} style={active ? panel : undefined} />
+        <TextRun text={active ? 'run' : undefined} style={active ? runStyle : undefined} />
         <TextInput
             id="field"
             value=""
@@ -24,4 +25,10 @@ export const conditional = (
             selection={active ? { start: 0, end: 0 } : undefined}
         />
     </Stack>
+);
+
+// A text run has no drop shadow, so the style type rejects one.
+export const shadowedRun = (
+    // @ts-expect-error TextRun does not support dropShadow
+    <TextRun text="run" style={{ dropShadow: { color: '#000000' } }} />
 );

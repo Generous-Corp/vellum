@@ -103,6 +103,42 @@ test('nothing is rasterized: what only a rasterizer draws is a recorded loss', a
         /rasterize is not supported/);
 });
 
+test('retains bounded root and symbol drop shadows with CSS color controls', () => {
+    const svg = `<svg width="10" height="10" color="#12345678" style="filter:drop-shadow(20PX\n 0PX currentColor)">
+      <defs><symbol id="s" viewBox="0 0 2 2" style="filter:drop-shadow(1px 2px #abcdef12)">
+        <rect width="2" height="2"/></symbol></defs><use href="#s" width="2" height="2"/></svg>`;
+    const imported = svgAssetToDesignIR(svg, { source, retainDropShadows: true });
+    assert.equal(imported.mode, 'subtree');
+    const shadows = [];
+    const visit = (node) => {
+        if (node.properties?.dropShadow) shadows.push(node.properties.dropShadow);
+        node.children.forEach(visit);
+    };
+    visit(imported.document.root);
+    assert.deepEqual(shadows, [
+        { color: '#12345678', offsetX: 20, offsetY: 0, sigma: 0 },
+        { color: '#abcdef12', offsetX: 1, offsetY: 2, sigma: 0 },
+    ]);
+    assert.equal(imported.document.root.properties.paint.overflow, 'hidden');
+    const sheared = svgAssetToDesignIR(
+        '<svg width="10" height="10" transform="matrix(1 0 1 0.1 0 0)" style="filter:drop-shadow(0 0 4px currentColor)"><rect x="4" y="4" width="1" height="1"/></svg>',
+        { source, retainDropShadows: true },
+    );
+    assert.equal(sheared.document.root.properties.paint.overflow, 'hidden');
+    const compiled = svgAssetToDesignIR(
+        '<svg width="10" height="10"><path d="M0 0L1 0L1 1Z" style="filter:drop-shadow(1px 2px 3px #0008)"/></svg>',
+        { source, retainDropShadows: true, nodeBudget: 1 },
+    );
+    assert.equal(compiled.mode, 'compiled');
+    assert.match(compiled.document.lossReport.losses[0].message, /cannot carry CSS drop shadows/);
+    const malformed = svgAssetToDesignIR(
+        '<svg width="10" height="10"><rect width="2" height="2" style="filter:drop-shadow(1px red 2px)"/></svg>',
+        { source, retainDropShadows: true },
+    );
+    assert.equal(malformed.document.root.children[0].children[0].properties.dropShadow, undefined);
+    assert.ok(codes(malformed.document).includes('svg-raster-feature-dropped'));
+});
+
 test('every dropped or approximated feature is a loss entry', () => {
     const svg = wrap(
         '<style>rect { fill: red }</style>' +
