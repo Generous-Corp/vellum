@@ -4024,6 +4024,8 @@ class GpuCrashCaptureTests(unittest.TestCase):
         self.assertIn("'*.crash'", body)
         self.assertIn("build-gpu/Testing/Temporary/LastTest*.log", body)
         self.assertIn("scripts/crash_report_summary.py --frames 15", body)
+        self.assertIn("scripts/crash_report_summary.py --match", body)
+        self.assertIn('head -n 1 "$matched"', body)
         self.assertIn("tests-started", self.steps()[self.MARK])
 
     def test_the_upload_is_pinned_like_the_others_and_short_lived(self) -> None:

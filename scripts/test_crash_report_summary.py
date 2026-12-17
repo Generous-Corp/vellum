@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crash_report_summary as summary
 
 
@@ -42,6 +44,15 @@ class CrashReportSummaryTests(unittest.TestCase):
         self.assertIn("SIGTRAP", out)
         self.assertIn("0 a 0x1 f + 1", out)
         self.assertNotIn("9 z", out)
+
+    def test_reports_are_matched_to_executables_by_process_name(self) -> None:
+        exe = {"vellum-plugin-view-host-frame-driver"}
+        ips_name = "/r/vellum-plugin-view-host-frame-driver-2026-12-17-120000.ips"
+        crash_name = "/r/vellum-plugin-view-host-frame-driver_2026-12-17-120000_host.crash"
+        other = "/r/Safari-2026-12-17-120000.ips"
+        self.assertEqual(summary.process_name(ips_name), "vellum-plugin-view-host-frame-driver")
+        self.assertEqual(summary.process_name(crash_name), "vellum-plugin-view-host-frame-driver")
+        self.assertEqual(summary.matching([other, ips_name, crash_name], exe), [ips_name, crash_name])
 
     def test_garbage_is_reported_not_raised(self) -> None:
         self.assertIn("could not parse", self.run_on("a.ips", "not json\nnot json"))

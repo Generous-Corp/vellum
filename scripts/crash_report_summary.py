@@ -77,11 +77,31 @@ def summarize(path: Path, frames: int = 15) -> str:
     return "\n".join(lines)
 
 
+def process_name(filename: str) -> str:
+    """The process a report is named for: `name-2026-12-17-120000.ips` (current)
+    or `name_2026-12-17-120000_host.crash` (legacy)."""
+    return re.split(r"[-_]20\d\d-\d\d-\d\d", Path(filename).name, maxsplit=1)[0]
+
+
+def matching(reports: list[str], executables: set[str]) -> list[str]:
+    """The reports of a process whose name is one of the executables."""
+    return [r for r in reports if process_name(r) in executables]
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("report", type=Path)
+    parser.add_argument("report", type=Path, nargs="?")
     parser.add_argument("--frames", type=int, default=15)
+    parser.add_argument("--match", type=Path, metavar="EXECUTABLES",
+                        help="read report paths on stdin and print those of the executables named in this file")
     args = parser.parse_args(argv)
+    if args.match is not None:
+        names = {line.strip() for line in args.match.read_text(encoding="utf-8").splitlines() if line.strip()}
+        for report in matching([l.rstrip("\n") for l in sys.stdin if l.strip()], names):
+            print(report)
+        return 0
+    if args.report is None:
+        parser.error("a report is required")
     print(summarize(args.report, args.frames))
     return 0
 

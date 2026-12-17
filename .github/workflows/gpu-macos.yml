@@ -1748,14 +1748,25 @@ jobs:
             [ -d "$dir" ] && [ -r "$dir" ] || continue
             find "$dir" -maxdepth 2 -type f \( -name '*.ips' -o -name '*.crash' \) -newer "$marker" >> "$list" 2>/dev/null
           done
-          # Reports of a build-tree executable first, the others after.
+          # Reports of a build-tree executable (by process name) come first and
+          # alone supply the log summary; the others stay in the artifact.
           ordered="$RUNNER_TEMP/crash-capture/reports.ordered"
-          : > "$ordered"
-          while IFS= read -r report; do
-            base="$(basename "$report")"; proc="${base%%_20*}"
-            if grep -qxF "$proc" "$names"; then printf '%s\n' "$report"; fi
-          done < "$list" >> "$ordered"
-          grep -vxFf "$ordered" "$list" >> "$ordered" || true
+          matched="$RUNNER_TEMP/crash-capture/reports.matched"
+          select_reports() {
+            python3 -I scripts/crash_report_summary.py --match "$names" < "$list" > "$matched" || : > "$matched"
+            cp "$matched" "$ordered"
+            grep -vxFf "$matched" "$list" >> "$ordered" || true
+          }
+          select_reports
+          if [ ! -s "$matched" ]; then
+            # The crash reporter writes after the process dies; give it a moment.
+            sleep 10
+            for dir in "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports; do
+              [ -d "$dir" ] && [ -r "$dir" ] || continue
+              find "$dir" -maxdepth 2 -type f \( -name '*.ips' -o -name '*.crash' \) -newer "$marker" 2>/dev/null
+            done | sort -u > "$list"
+            select_reports
+          fi
           count=0
           while IFS= read -r report; do
             [ -n "$report" ] || continue
@@ -1767,13 +1778,13 @@ jobs:
             [ -f "$log" ] && cp -p "$log" "$out/ctest/"
           done
           cp -p "$names" "$out/executables.txt" 2>/dev/null || true
-          first="$(head -n 1 "$ordered")"
+          first="$(head -n 1 "$matched")"
           if [ -n "$first" ]; then
             echo "::group::Crashing thread of $first"
             python3 -I scripts/crash_report_summary.py --frames 15 "$first" || echo "::warning::could not summarize $first"
             echo "::endgroup::"
           else
-            echo "No crash report was written after the tests began (the process may have been killed by the runner, not the crash reporter)."
+            echo "No crash report from a build-tree executable was written after the tests began ($(wc -l < "$list" | tr -d ' ') other report(s) are in the artifact); the process may have been killed by the runner, not the crash reporter."
           fi
 
       - name: Keep the crash reports and ctest logs of the failed tests
