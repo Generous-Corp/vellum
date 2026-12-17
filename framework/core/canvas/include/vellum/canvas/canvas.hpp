@@ -1654,6 +1654,9 @@ public:
     /// `count` selects the arity (1..4); only that many of `v` are read. Bound
     /// via `SkRuntimeEffectBuilder::uniform(name)` guarded by `findUniform`, so
     /// names the shader doesn't declare are ignored.
+    /// When the shader declares `name`, its declared width must equal `count`:
+    /// a mismatch (a float4 bound with two values, say) fails the whole shader
+    /// with a "wrong size" error rather than binding a prefix.
     struct NamedUniform {
         std::string name;
         int count = 1;             ///< 1=float, 2=vec2, 3=vec3, 4=vec4

@@ -243,6 +243,93 @@ FRAMEWORK_TEST(runtime_post_effect_samples_content_and_keeps_a_plain_layer_on_re
     CHECK(plain[0] > 245 && plain[1] < 10 && plain[2] < 10 && plain[3] > 245);
 }
 
+// The validators build the same effect and bindings a draw builds, without
+// drawing, so a rejected source or binding is reported before it replaces a live
+// shader. Each rejection here is a rule of the validators or of the checked
+// runtime shader: with that rule removed the case returns an empty error.
+FRAMEWORK_TEST(runtime_shader_validators_reject_what_a_draw_would_refuse) {
+    using canvas::Canvas;
+    const Canvas::ShaderDrawOptions options{};
+    const auto contains = [](const std::string& text, const char* part) {
+        return text.find(part) != std::string::npos;
+    };
+
+    // Body shaders.
+    CHECK(Canvas::validate_sksl_body("half4 main(float2 p) { return half4(1, 0, 0, 1); }",
+                                     options)
+              .empty());
+    CHECK(!Canvas::validate_sksl_body("half4 main(float2 p) { return ; }", options).empty());
+    CHECK(!Canvas::validate_sksl_body("", options).empty());
+
+    // A named uniform whose declared width differs from its count fails the
+    // whole shader instead of binding a prefix.
+    Canvas::ShaderDrawOptions with_tint;
+    Canvas::NamedUniform tint;
+    tint.name = "tint";
+    tint.count = 4;
+    with_tint.named_uniforms.push_back(tint);
+    const char* kTintShader =
+        "uniform float4 tint; half4 main(float2 p) { return half4(tint); }";
+    CHECK(Canvas::validate_sksl_body(kTintShader, with_tint).empty());
+    with_tint.named_uniforms[0].count = 2;
+    CHECK(contains(Canvas::validate_sksl_body(kTintShader, with_tint), "wrong size"));
+
+    // A uniform buffer over 64 KiB.
+    CHECK(contains(Canvas::validate_sksl_body(
+                       "uniform float4 huge[4097]; "
+                       "half4 main(float2 p) { return half4(huge[4096]); }",
+                       options),
+                   "exceeds 64 KiB"));
+
+    // A child the host cannot bind.
+    CHECK(contains(Canvas::validate_sksl_body(
+                       "uniform shader missing; half4 main(float2 p) { return missing.eval(p); }",
+                       options),
+                   "Missing or incompatible"));
+
+    // Chart shaders.
+    const Canvas::SDFStyle style{};
+    Canvas::ShaderDrawOptions chart_options;
+    chart_options.reach = 64.0f;
+    CHECK(Canvas::validate_sksl_chart(Canvas::SDFShape::flat_arc,
+                                      "half4 shade(PulpChart g) { return half4(1, 0, 0, 1); }",
+                                      style, chart_options)
+              .empty());
+    CHECK(!Canvas::validate_sksl_chart(Canvas::SDFShape::flat_arc,
+                                       "half4 shade(PulpChart g) { return ; }", style,
+                                       chart_options)
+               .empty());
+    CHECK(!Canvas::validate_sksl_chart(Canvas::SDFShape::flat_arc, "", style, chart_options)
+               .empty());
+
+    // Post effects need exactly one shader child named 'content'.
+    const std::vector<Canvas::NamedUniform> none;
+    CHECK(Canvas::validate_sksl_post_effect(
+              "uniform shader content; half4 main(float2 p) { return content.eval(p); }", 0.0f,
+              none)
+              .empty());
+    CHECK(contains(Canvas::validate_sksl_post_effect(
+                       "half4 main(float2 p) { return half4(1); }", 0.0f, none),
+                   "named 'content'"));
+    CHECK(contains(Canvas::validate_sksl_post_effect(
+                       "uniform shader other; half4 main(float2 p) { return other.eval(p); }",
+                       0.0f, none),
+                   "named 'content'"));
+    CHECK(contains(Canvas::validate_sksl_post_effect(
+                       "uniform shader content; uniform shader other; "
+                       "half4 main(float2 p) { return content.eval(p) * other.eval(p); }",
+                       0.0f, none),
+                   "exactly one child"));
+    CHECK(!Canvas::validate_sksl_post_effect("half4 main(float2 p) { return ; }", 0.0f, none)
+               .empty());
+    const std::vector<Canvas::NamedUniform> short_tint{{"tint", 2, {0, 0, 0, 0}}};
+    CHECK(contains(Canvas::validate_sksl_post_effect(
+                       "uniform shader content; uniform float4 tint; "
+                       "half4 main(float2 p) { return content.eval(p) * half4(tint); }",
+                       0.0f, short_tint),
+                   "wrong size"));
+}
+
 } // namespace
 
 int main() {
