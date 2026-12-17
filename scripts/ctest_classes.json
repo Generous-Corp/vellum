@@ -121,6 +121,7 @@
       "vellum.framework.plugin-view-host-wheel",
       "vellum.framework.pointer-input",
       "vellum.framework.preset-metadata-store",
+      "vellum.framework.preset-program-map",
       "vellum.framework.react-materialization",
       "vellum.framework.render-pass",
       "vellum.framework.render-surface-logic",
