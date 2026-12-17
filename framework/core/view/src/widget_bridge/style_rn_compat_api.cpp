@@ -27,7 +27,7 @@ void BridgeRegistrars::register_widget_style_rn_compat_api(WidgetBridge& self) {
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto hex = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_box_shadow_color(parse_bridge_css_color(hex));
             return choc::value::Value();
         });
@@ -36,7 +36,7 @@ void BridgeRegistrars::register_widget_style_rn_compat_api(WidgetBridge& self) {
             auto id = args.get<std::string>(0, "");
             auto dx = static_cast<float>(args.get<double>(1, 0.0));
             auto dy = static_cast<float>(args.get<double>(2, 0.0));
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_box_shadow_offset(dx, dy);
             return choc::value::Value();
         });
@@ -44,7 +44,7 @@ void BridgeRegistrars::register_widget_style_rn_compat_api(WidgetBridge& self) {
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto a  = static_cast<float>(args.get<double>(1, 1.0));
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_box_shadow_opacity(a);
             return choc::value::Value();
         });
@@ -52,7 +52,7 @@ void BridgeRegistrars::register_widget_style_rn_compat_api(WidgetBridge& self) {
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto r  = static_cast<float>(args.get<double>(1, 0.0));
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_box_shadow_radius(r);
             return choc::value::Value();
         });
@@ -78,7 +78,7 @@ void BridgeRegistrars::register_widget_style_rn_compat_api(WidgetBridge& self) {
     register_bridge_function(api, "setIncludeFontPadding",
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
-            auto v  = id.empty() ? &self.root_ : self.widget(id);
+            auto v  = id.empty() ? &self.root_view() : self.widget(id);
             // Accept the value, store it, no paint impact — Pulp's
             // text shaping doesn't add Android-vestigial padding
             // regardless of this flag.
@@ -97,7 +97,7 @@ void BridgeRegistrars::register_widget_style_rn_compat_api(WidgetBridge& self) {
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto kw = args.get<std::string>(1, "circular");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (!v) return choc::value::Value();
             v->set_border_curve(kw == "continuous"
                                 ? View::BorderCurve::continuous
@@ -125,7 +125,7 @@ void BridgeRegistrars::register_widget_style_rn_compat_api(WidgetBridge& self) {
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto kw = args.get<std::string>(1, "auto");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_isolation(kw);
             return choc::value::Value();
         });
@@ -153,7 +153,7 @@ void BridgeRegistrars::register_widget_style_rn_compat_api(WidgetBridge& self) {
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto e  = static_cast<float>(args.get<double>(1, 0.0));
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (!v) return choc::value::Value();
             if (e <= 0.0f) {
                 v->clear_box_shadow();
@@ -178,7 +178,7 @@ void BridgeRegistrars::register_widget_style_rn_compat_api(WidgetBridge& self) {
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto kw = args.get<std::string>(1, "smooth");
-            auto* v = id.empty() ? &self.root_ :
+            auto* v = id.empty() ? &self.root_view() :
                 (self.scroll_wrapper(id) ? static_cast<View*>(self.scroll_wrapper(id))
                                          : self.widget(id));
             if (v) v->set_scroll_behavior(kw);
@@ -188,7 +188,7 @@ void BridgeRegistrars::register_widget_style_rn_compat_api(WidgetBridge& self) {
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto kw = args.get<std::string>(1, "auto");
-            auto* v = id.empty() ? &self.root_ :
+            auto* v = id.empty() ? &self.root_view() :
                 (self.scroll_wrapper(id) ? static_cast<View*>(self.scroll_wrapper(id))
                                          : self.widget(id));
             if (v) v->set_overscroll_behavior(kw);
