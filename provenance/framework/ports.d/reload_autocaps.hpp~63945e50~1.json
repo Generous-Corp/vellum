@@ -1,0 +1,13 @@
+{
+  "change": "added",
+  "framework_blob": "a4d7a60a9b49d7a4194f48a5621bb77d62aaf0e0",
+  "framework_path": "framework/core/runtime/include/vellum/runtime/reload_autocaps.hpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "9d22f24c1b82ec8c710912f9ed9c4d916e4cb684",
+    "7c51c69fca36fc4ac3bc362adaf908323aecf780"
+  ],
+  "pulp_path": "core/runtime/include/pulp/runtime/reload_autocaps.hpp",
+  "reason": "Reload capability defaults the Linux and Windows foundation closures list.",
+  "target": null
+}

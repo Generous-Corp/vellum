@@ -653,6 +653,15 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"), frozenset({"macos-arm64"}))
 
+    def test_plugin_instance_hooks_are_compiled_where_pulp_compiles_them(self) -> None:
+        # Pulp's core/runtime/CMakeLists.txt adds plugin_instance_hooks.cpp to
+        # pulp-runtime on every platform, so the ledger scope names macOS too.
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        scope = scopes.get("framework/core/runtime/src/plugin_instance_hooks.cpp")
+        self.assertIn("macos-arm64", scope)
+        self.assertTrue({"linux-x64", "windows-x64"} <= scope)
+
     def test_scopes_reads_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)

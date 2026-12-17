@@ -666,6 +666,46 @@ class ClassifierConfigureTest(unittest.TestCase):
         return subprocess.run(["ctest", "--test-dir", str(self.build), "-N", "-L", label],
                               capture_output=True, text=True).stdout
 
+    def offscreen_environment(self, cmake_version: str) -> str:
+        """Configure a project whose test prints VELLUM_TEST_OFFSCREEN; returns what ctest ran."""
+        tmp = Path(tempfile.mkdtemp(prefix="vellum-offscreen-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "cmake").mkdir()
+        shutil.copy(MODULE, tmp / "cmake" / "VellumTestClasses.cmake")
+        (tmp / "sub").mkdir()
+        (tmp / "sub" / "CMakeLists.txt").write_text(
+            "add_test(NAME sub.env COMMAND ${CMAKE_COMMAND} -E environment)\n"
+            "set_tests_properties(sub.env PROPERTIES PASS_REGULAR_EXPRESSION "
+            "\"VELLUM_TEST_OFFSCREEN=1\")\n")
+        (tmp / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.24)\nproject(offscreen NONE)\nenable_testing()\n"
+            "add_subdirectory(sub)\n"
+            "include(cmake/VellumTestClasses.cmake)\nvellum_apply_test_offscreen()\n")
+        build = tmp / "b"
+        environment = {k: v for k, v in os.environ.items() if k != "VELLUM_TEST_OFFSCREEN"}
+        args = [CMAKE, "-S", str(tmp), "-B", str(build)]
+        if cmake_version:
+            args.append(f"-DVELLUM_TEST_OFFSCREEN_CMAKE_VERSION={cmake_version}")
+        configured = subprocess.run(args, capture_output=True, text=True, env=environment)
+        self.assertEqual(configured.returncode, 0, configured.stderr)
+        ran = subprocess.run(["ctest", "--test-dir", str(build), "--output-on-failure"],
+                             capture_output=True, text=True, env=environment)
+        return ran.stdout + ran.stderr
+
+    def test_offscreen_is_set_for_a_subdirectory_test_on_new_cmake(self) -> None:
+        self.assertIn("100% tests passed", self.offscreen_environment("3.28"))
+
+    def test_offscreen_has_a_working_fallback_below_cmake_3_28(self) -> None:
+        self.assertIn("100% tests passed", self.offscreen_environment("3.27"))
+
+    def test_the_directory_form_of_set_property_is_guarded_by_the_cmake_version(self) -> None:
+        text = MODULE.read_text(encoding="utf-8")
+        start = text.index("function(vellum_apply_test_offscreen)")
+        body = text[start:text.index("endfunction()", start)]
+        guard = body.index("VERSION_GREATER_EQUAL 3.28")
+        self.assertLess(guard, body.index("set_property(TEST"))
+        self.assertIn("TEST_INCLUDE_FILES", body)
+
     def test_without_a_manifest_configure_succeeds_and_labels_nothing(self) -> None:
         # The rule ships before its data: no manifest means no enforcement,
         # even for a test no manifest lists, under the strict policy.

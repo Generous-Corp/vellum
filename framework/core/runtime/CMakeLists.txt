@@ -137,6 +137,7 @@ target_sources(pulp-runtime PRIVATE
     src/license.cpp
     src/primes.cpp
     src/expression.cpp
+    src/plugin_instance_hooks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../external/pugixml/pugixml.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../external/miniz/miniz.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../external/miniz/miniz_tdef.c

@@ -231,6 +231,48 @@ set_tests_properties(vellum.framework.xml-properties-file-backup PROPERTIES LABE
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     xml_properties_file_backup_test.cpp)
 
+# The scripted-UI capability model and the autocap scanner over the runtime
+# headers the foundation unit carries.
+vellum_add_framework_test(reload-capabilities
+    SOURCES reload_capabilities_test.cpp
+    UNITS Vellum::MirrorFoundation)
+vellum_add_framework_test(reload-autocaps
+    SOURCES reload_autocaps_test.cpp
+    UNITS Vellum::MirrorFoundation)
+
+# The plug-in instance hook registry compiles its own source: it is mirrored
+# only for the Linux and Windows closures.
+add_executable(vellum-framework-plugin-instance-hooks-test
+    plugin_instance_hooks_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/src/plugin_instance_hooks.cpp")
+target_include_directories(vellum-framework-plugin-instance-hooks-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/src")
+set_target_properties(vellum-framework-plugin-instance-hooks-test PROPERTIES
+    CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-plugin-instance-hooks-test PRIVATE vellum-tracing)
+endif()
+add_test(NAME vellum.framework.plugin-instance-hooks
+    COMMAND vellum-framework-plugin-instance-hooks-test)
+set_tests_properties(vellum.framework.plugin-instance-hooks PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES plugin_instance_hooks_test.cpp)
+
+# The offscreen switch's header is dependency-free; this test also proves ctest
+# sets VELLUM_TEST_OFFSCREEN for every registered test.
+add_executable(vellum-framework-test-visibility-test test_visibility_test.cpp)
+target_include_directories(vellum-framework-test-visibility-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/platform/include")
+set_target_properties(vellum-framework-test-visibility-test PROPERTIES
+    CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.test-visibility COMMAND vellum-framework-test-visibility-test)
+set_tests_properties(vellum.framework.test-visibility PROPERTIES
+    LABELS framework SKIP_RETURN_CODE 77)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES test_visibility_test.cpp)
+
+
 # The interaction tracker and router, over the runtime headers the foundation
 # unit carries.
 vellum_add_framework_test(interaction-router
@@ -1284,6 +1326,20 @@ vellum_add_framework_test(design-frame-host-param
 vellum_add_framework_test(singleton-across-images
     SOURCES singleton_across_images_test.cpp
     UNITS Vellum::MirrorView_core Vellum::MirrorState_core Vellum::Value)
+
+# The preset library is a Linux and Windows port: the macOS unit library is
+# built from Pulp and does not carry it. Where the state unit is built from
+# the framework sources, this test links the ported preset_library.cpp (with
+# the metadata store, program map and preset manager it sits on), so the port
+# must compile, link and behave.
+if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32) AND TARGET Vellum::MirrorState_core)
+    vellum_add_framework_test(preset-library
+        SOURCES preset_library_test.cpp
+        UNITS Vellum::MirrorState_core)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        preset_library_test.cpp)
+endif()
 
 vellum_add_framework_test(host-param-surface-model
     SOURCES host_param_surface_model_test.cpp

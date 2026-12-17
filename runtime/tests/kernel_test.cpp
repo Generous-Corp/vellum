@@ -1,4 +1,5 @@
 #include <vellum/runtime/kernel.hpp>
+#include <vellum/runtime/reload_capabilities.hpp>
 
 #include <iostream>
 
@@ -6,6 +7,15 @@ int main() {
     using vellum::runtime::Kernel;
     using vellum::runtime::KernelConfiguration;
     using vellum::runtime::KernelState;
+    using vellum::runtime::ReloadCapability;
+    using vellum::runtime::CapabilitySet;
+
+    auto explicit_capabilities = CapabilitySet::all();
+    explicit_capabilities.grant(ReloadCapability::Exec);
+    if (explicit_capabilities.is_legacy_default()) {
+        std::cerr << "an explicit grant retained the legacy default state\n";
+        return 1;
+    }
 
     Kernel first(KernelConfiguration{.application_id = "dev.vellum.first"});
     Kernel second(KernelConfiguration{.application_id = "dev.vellum.second"});
