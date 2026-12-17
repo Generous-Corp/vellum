@@ -4017,6 +4017,70 @@ def run_extracted_step(job: str, step: str, env: dict[str, str]) -> subprocess.C
                               text=True, capture_output=True, check=False)
 
 
+class GpuCrashCaptureTests(unittest.TestCase):
+    """The GPU proof keeps crash reports when its tests fail, so a signal
+    death has a backtrace. Observation only: it never changes a test."""
+
+    TESTS = "Run native, capture, and sterile-consumer tests"
+    MARK = "Mark the start of the tests for crash-report capture"
+    COLLECT = "Collect crash reports for the failed tests"
+    KEEP = "Keep the crash reports and ctest logs of the failed tests"
+
+    def steps(self) -> dict[str, str]:
+        text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        items, _ = workflow_items(text)
+        found: dict[str, str] = {}
+        for step in items:
+            if step["name"] in (self.TESTS, self.MARK, self.COLLECT, self.KEEP):
+                self.assertNotIn(step["name"], found)
+                found[str(step["name"])] = step_text(step)
+        return found
+
+    def order(self) -> list[str]:
+        text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        items, _ = workflow_items(text)
+        return [str(step["name"]) for step in items]
+
+    def test_the_marker_runs_before_and_the_capture_after_the_tests(self) -> None:
+        steps = self.steps()
+        self.assertEqual(set(steps), {self.TESTS, self.MARK, self.COLLECT, self.KEEP})
+        names = self.order()
+        position = {name: names.index(name) for name in steps}
+        self.assertLess(position[self.MARK], position[self.TESTS])
+        self.assertLess(position[self.TESTS], position[self.COLLECT])
+        self.assertLess(position[self.COLLECT], position[self.KEEP])
+
+    def test_the_capture_runs_only_when_the_tests_failed_and_never_fails_the_job(self) -> None:
+        steps = self.steps()
+        for name in (self.COLLECT, self.KEEP):
+            body = steps[name]
+            self.assertIn("failure() && steps.tests.outcome == 'failure'", body, name)
+            self.assertIn("steps.reuse.outputs.run_id == ''", body, name)
+            self.assertIn("continue-on-error: true", body, name)
+
+    def test_the_capture_reads_reports_after_the_marker_and_the_ctest_logs(self) -> None:
+        body = self.steps()[self.COLLECT]
+        self.assertIn("-newer \"$marker\"", body)
+        self.assertIn("Library/Logs/DiagnosticReports", body)
+        self.assertIn("/Library/Logs/DiagnosticReports", body)
+        self.assertIn("'*.ips'", body)
+        self.assertIn("'*.crash'", body)
+        self.assertIn("build-gpu/Testing/Temporary/LastTest*.log", body)
+        self.assertIn("scripts/crash_report_summary.py --frames 15", body)
+        self.assertIn("scripts/crash_report_summary.py --match", body)
+        self.assertIn('head -n 1 "$matched"', body)
+        self.assertIn("tests-started", self.steps()[self.MARK])
+
+    def test_the_upload_is_pinned_like_the_others_and_short_lived(self) -> None:
+        body = self.steps()[self.KEEP]
+        self.assertIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", body)
+        self.assertIn("retention-days: 7", body)
+        self.assertIn("crash-capture/collected/", body)
+
+    def test_the_tests_step_only_gains_output_on_failure(self) -> None:
+        self.assertIn('CTEST_OUTPUT_ON_FAILURE: "1"', self.steps()[self.TESTS])
+
+
 class WindowsMirrorWorkflowTests(unittest.TestCase):
     def step(self, name: str) -> str:
         spec = importlib.util.spec_from_file_location(
