@@ -156,6 +156,7 @@ export interface LinearGradientStyle {
     stops: Array<{ position: number; color: string }>;
 }
 export interface BoxShadowStyle {
+    inset?: boolean;
     offsetX?: number;
     offsetY?: number;
     blurRadius?: number;
@@ -223,7 +224,28 @@ export interface Style {
 }
 
 export type EventPayload = JsonValue;
+export interface KeyboardEventPayload {
+    key: string;
+    source: 'keyboard';
+    repeat: boolean;
+}
+export interface PointerEventPayload {
+    pointerType: 'mouse';
+    x: number;
+    y: number;
+    startX: number;
+    startY: number;
+    deltaX: number;
+    deltaY: number;
+    over: boolean;
+    shift: boolean;
+    control: boolean;
+    alt: boolean;
+    meta: boolean;
+}
 export type EventHandler = string | ((payload: EventPayload) => void);
+export type KeyboardEventHandler = string | ((payload: KeyboardEventPayload) => void);
+export type PointerEventHandler = string | ((payload: PointerEventPayload) => void);
 
 export interface TokenReceipt {
     path: string;
@@ -262,10 +284,14 @@ export interface ElementProps {
         expanded?: boolean | undefined;
     } | undefined;
     scroll?: 'horizontal' | 'vertical' | undefined;
-    onPress?: EventHandler | undefined;
+    onPress?: PointerEventHandler | undefined;
     onChange?: EventHandler | undefined;
     onSubmit?: EventHandler | undefined;
-    onKeyDown?: EventHandler | undefined;
+    onKeyDown?: KeyboardEventHandler | undefined;
+    onKeyUp?: KeyboardEventHandler | undefined;
+    onDrag?: PointerEventHandler | undefined;
+    onRelease?: PointerEventHandler | undefined;
+    onCancel?: PointerEventHandler | undefined;
     onSelectionChange?: EventHandler | undefined;
     onCompositionStart?: EventHandler | undefined;
     onCompositionUpdate?: EventHandler | undefined;
@@ -477,6 +503,7 @@ export interface VellumBridge {
     renderJSON(): string;
     dispatchJSON(requestJSON: string): string;
     snapshotStateJSON(): string;
+    snapshotModelJSON(): string;
     restoreStateJSON(snapshotJSON: string): string;
     pumpJSON(): string;
     isDirty(): boolean;

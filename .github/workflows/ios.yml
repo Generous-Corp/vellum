@@ -1,0 +1,137 @@
+name: iOS simulator
+
+# Builds the UIKit host and runs the RmlUi Metal bundles on an iPhone simulator.
+# Checks Skia/Dawn target configuration with fixture archives.
+on:
+  pull_request:
+    branches: [main, l9/ios-simulator-ci]
+    paths:
+      - 'framework/core/view/platform/ios/**'
+      - 'framework/core/view/include/vellum/view/platform/**'
+      - 'integrations/vellum-auv3-ios/**'
+      - 'integrations/pulp-auv3/**'
+      - 'tools/mirror/consumer/ios-auv3/**'
+      - 'tools/framework-tests/ios_au_editor_controller_test.mm'
+      - 'rmlui/**'
+      - 'cmake/VellumSkiaDawn*.cmake'
+      - 'gpu-runtime/**'
+      - 'scripts/test_skia_dawn_platform_selection.cmake'
+      - 'scripts/ios_simulator_checks.py'
+      - '.github/workflows/ios.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'framework/core/view/platform/ios/**'
+      - 'framework/core/view/include/vellum/view/platform/**'
+      - 'integrations/vellum-auv3-ios/**'
+      - 'integrations/pulp-auv3/**'
+      - 'tools/mirror/consumer/ios-auv3/**'
+      - 'tools/framework-tests/ios_au_editor_controller_test.mm'
+      - 'rmlui/**'
+      - 'cmake/VellumSkiaDawn*.cmake'
+      - 'gpu-runtime/**'
+      - 'scripts/test_skia_dawn_platform_selection.cmake'
+      - 'scripts/ios_simulator_checks.py'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('vellum-ios-pr-{0}', github.ref) || format('vellum-ios-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # No git call may wait for a person. A configure that clones or fetches over
+  # HTTPS (RmlUi's FetchContent) and is refused by the server must fail at
+  # once, not sit on a credential prompt until the job times out. The checkout
+  # keeps no credentials, so no step needs a helper.
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
+
+jobs:
+  ios-simulator:
+    name: ios-simulator
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Check the simulator SDK and an available iPhone device exist
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun --sdk iphonesimulator --show-sdk-path
+          # The runtime tests exit 77 (skip) when no device is available. This
+          # lane must run them, so a runner without a device fails here.
+          python3 -I scripts/ios_simulator_checks.py preflight
+
+      - name: Check renderer platform selection and iOS framework links
+        run: cmake "-DWORK_DIR=${RUNNER_TEMP}" -P scripts/test_skia_dawn_platform_selection.cmake
+
+      - name: Configure the consumer for the simulator
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The Xcode generator builds the iOS app bundle layout that simctl
+          # installs; a Ninja-built bundle is refused with "Missing bundle ID".
+          # Signing is off: the simulator does not check signatures, and Xcode
+          # refuses the loose runtime metallib beside the executable as an
+          # unsigned subcomponent.
+          cmake -S tools/mirror/consumer/ios-auv3 -B build-ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphonesimulator \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0
+
+      - name: Build the host, the controller proof and the Metal runtime bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build-ios --config Release --parallel 4 --target \
+            vellum-ios-auv3-integration vellum-ios-auv3-proof \
+            vellum-rmlui-metal-ios-compile
+
+      - name: Check the objects target the simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ios_simulator_checks.py platform \
+            build-ios/Release-iphonesimulator/libvellum-ios-auv3-proof.a \
+            build-ios/Release-iphonesimulator/libvellum-ios-auv3-integration.a
+
+      - name: Run the simulator tests with none skipped
+        shell: bash
+        run: |
+          set -euo pipefail
+          # This lane runs the simulator itself, on a GitHub-hosted runner.
+          ctest --test-dir build-ios -C Release --output-on-failure --no-tests=error \
+            --output-junit "$RUNNER_TEMP/ios-ctest.xml" | tee "$RUNNER_TEMP/ios-ctest.log"
+          python3 -I scripts/ios_simulator_checks.py results "$RUNNER_TEMP/ios-ctest.xml"
+
+      - name: Shut the simulators down
+        if: always()
+        shell: bash
+        run: xcrun simctl shutdown all || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-ios-simulator
+          path: |
+            ${{ runner.temp }}/ios-ctest.log
+            ${{ runner.temp }}/ios-ctest.xml
+          if-no-files-found: warn
+          retention-days: 30

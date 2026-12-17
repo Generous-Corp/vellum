@@ -56,8 +56,12 @@ jobs:
           test "$(uname -m)" = x86_64
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            dbus-x11 libglib2.0-dev libvulkan1 libvulkan-dev libx11-dev libxcursor-dev libxi-dev \
-            libxrandr-dev libxtst-dev mesa-vulkan-drivers ninja-build xauth xvfb
+            dbus-x11 libasound2-dev libdbus-1-dev libdrm-dev libegl1-mesa-dev libfontconfig1-dev \
+            libfreetype-dev libpng-dev \
+            libgbm-dev libgl1-mesa-dev libglib2.0-dev libvulkan-dev libvulkan1 libwayland-dev \
+            libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev \
+            libxkbcommon-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev \
+            mesa-vulkan-drivers ninja-build wayland-protocols xauth xvfb
 
       - name: Download and verify the locked Skia and Dawn archive
         shell: bash
