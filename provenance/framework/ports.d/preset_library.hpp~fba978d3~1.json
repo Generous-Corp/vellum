@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/state/include/vellum/state/preset_library.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Declares the preset library preset_library.cpp defines, with the API version macro under its Vellum spelling.",
+  "target": null
+}
