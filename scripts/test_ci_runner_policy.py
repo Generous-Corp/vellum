@@ -171,10 +171,9 @@ STERILE_RUNS_ON = (
 GPU_HOSTED_JOBS = {
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
-    # Builds no GPU proof: the off-slot packaging measurement, hosted unless
-    # its own variable names another class.
-    "gpu-package-offslot":
-        "runs-on: ${{ fromJSON(vars.VELLUM_GPU_PACKAGE_RUNS_ON_JSON || '[\"macos-15\"]') }}",
+    # Builds no GPU proof: the off-slot packaging measurement, always hosted
+    # because it executes merge-group candidate code.
+    "gpu-package-offslot": "runs-on: macos-15",
 }
 # decide runs only when switched on and only where it can decide, so with the
 # variable unset the proof job starts exactly as it did before.
@@ -5723,6 +5722,13 @@ class GpuPackageOffslotTests(unittest.TestCase):
         self.assertIn("\n    needs: decide\n", self.body)
         self.assertIn("\n    continue-on-error: true\n", self.body)
         self.assertIn("\n    permissions:\n      contents: read\n    outputs:\n", self.body)
+
+    def test_it_runs_candidate_code_only_on_a_hosted_runner(self) -> None:
+        runs_on = [line for line in self.body.splitlines() if line.startswith("    runs-on:")]
+        self.assertEqual(runs_on, ["    runs-on: macos-15"])
+        # Control: the old selector, which accepted any label, is gone.
+        self.assertNotIn("VELLUM_GPU_PACKAGE_RUNS_ON_JSON", self.text)
+        self.assertNotIn("fromJSON", self.body)
 
     def test_no_proof_job_reads_it_yet(self) -> None:
         for job, body in self.jobs.items():

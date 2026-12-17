@@ -2657,11 +2657,13 @@ jobs:
     # package yet, so the proof job runs exactly as before and this job can
     # never change its result. It runs only for a merge group that decide did
     # not route to a report, where the full proof always builds, and never for
-    # a fork. VELLUM_GPU_PACKAGE_RUNS_ON_JSON (a JSON label list) picks the
-    # runner; unset, hosted macos-15.
+    # a fork. It runs only on a GitHub-hosted runner: a merge group names a
+    # queue ref, not the origin of its constituent pull requests, so the
+    # candidate code must never run on a persistent self-hosted host. A
+    # non-VM fleet lane needs a verified isolation boundary first.
     needs: decide
     if: ${{ !cancelled() && (vars.VELLUM_GPU_COMPILE_SPLIT == 'shadow' || vars.VELLUM_GPU_COMPILE_SPLIT == 'on') && github.event_name == 'merge_group' && !(needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '')) }}
-    runs-on: ${{ fromJSON(vars.VELLUM_GPU_PACKAGE_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: macos-15
     timeout-minutes: 60
     # A measurement: a failure here must not redden the run, which a later
     # push reads before it may reuse this run's proof.
