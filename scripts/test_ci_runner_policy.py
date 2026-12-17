@@ -175,6 +175,9 @@ GPU_HOSTED_JOBS = {
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
     "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
+    # Builds no GPU proof: the off-slot packaging measurement, always hosted
+    # because it executes merge-group candidate code.
+    "gpu-package-offslot": "runs-on: macos-15",
 }
 # decide runs only when switched on and only where it can decide, so with the
 # variable unset the proof job starts exactly as it did before.
@@ -3217,7 +3220,7 @@ class RunnerPolicyTests(unittest.TestCase):
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
         self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
-                                        "gpu-macos-arm64", "sterile-consumer"])
+                                        "gpu-macos-arm64", "gpu-package-offslot", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
         # needs only decide, and runs whatever it concluded.
@@ -5636,7 +5639,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 37)
+        self.assertEqual(count, 39)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older
@@ -5998,6 +6001,92 @@ class ReviewVerdictProducerTests(unittest.TestCase):
         if shutil.which("ruby") is None:
             self.skipTest("ruby is not installed; the PyYAML path is checked above")
         self.assertEqual(review_verdict_producer_problems(workflow_texts(), allow_pyyaml=False), [])
+
+
+class GpuPackageOffslotTests(unittest.TestCase):
+    """The off-slot packaging job measures; it can never change a proof."""
+
+    JOB = "gpu-package-offslot"
+    GUARD = (
+        "    if: ${{ !cancelled() && (vars.VELLUM_GPU_COMPILE_SPLIT == 'shadow' || "
+        "vars.VELLUM_GPU_COMPILE_SPLIT == 'on') && github.event_name == 'merge_group' && "
+        "!(needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || "
+        "needs.decide.outputs.reused_run != '')) }}"
+    )
+    CALL = re.compile(r'^        run: \|\n          "\$RUNNER_TEMP/run-proof-step\.sh" "(?P<step>.+)"$', re.M)
+
+    def setUp(self) -> None:
+        self.text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        self.jobs = workflow_jobs(self.text)
+        self.body = self.jobs[self.JOB]
+
+    def test_it_runs_only_when_switched_on_for_a_building_merge_group(self) -> None:
+        guards = [line for line in self.body.splitlines() if line.startswith("    if:")]
+        self.assertEqual(guards, [self.GUARD])
+        self.assertIn("\n    needs: decide\n", self.body)
+        self.assertIn("\n    continue-on-error: true\n", self.body)
+        self.assertIn("\n    permissions:\n      contents: read\n    outputs:\n", self.body)
+
+    def test_it_runs_candidate_code_only_on_a_hosted_runner(self) -> None:
+        runs_on = [line for line in self.body.splitlines() if line.startswith("    runs-on:")]
+        self.assertEqual(runs_on, ["    runs-on: macos-15"])
+        # Control: the old selector, which accepted any label, is gone.
+        self.assertNotIn("VELLUM_GPU_PACKAGE_RUNS_ON_JSON", self.text)
+        self.assertNotIn("fromJSON", self.body)
+
+    def test_no_proof_job_reads_it_yet(self) -> None:
+        for job, body in self.jobs.items():
+            if job != self.JOB:
+                with self.subTest(job=job):
+                    self.assertNotIn(self.JOB, body)
+                    self.assertNotIn("vellum-gpu-package-", body)
+
+    def test_each_step_it_runs_is_the_proof_jobs_own(self) -> None:
+        steps = [match["step"] for match in self.CALL.finditer(self.body)]
+        self.assertEqual(steps, [
+            "Derive the release identity from CMakeLists.txt",
+            "Size builds to this runner",
+            "Download and verify the locked Skia and Dawn archive",
+            "Build the installed TypeScript and JSX Phase 3 fixture",
+            "Install the pinned Emscripten SDK",
+            "Export the pinned Chrome browser path",
+            "Record exact Chrome browser provenance",
+            "Build the source-matched browser payload",
+            "Prove the installed SDK artifact is reproducible",
+            "Scan the SDK archive for the builder's own paths",
+        ])
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import extract_workflow_step
+        for step in steps:
+            with self.subTest(step=step):
+                script = extract_workflow_step.step_script(self.text, "gpu-macos-arm64", step)
+                self.assertTrue(script.strip())
+        self.assertIn("\n      VELLUM_PROOF_JOB: gpu-macos-arm64\n", self.body)
+        # Control: a step the proof job does not have is refused.
+        with self.assertRaises(extract_workflow_step.StepError):
+            extract_workflow_step.step_script(self.text, "gpu-macos-arm64", "Build everything")
+
+    def test_the_sdk_pair_builds_without_a_compiler_cache(self) -> None:
+        step = self.body.split("      - name: Prove the installed SDK artifact is reproducible\n", 1)[1]
+        step = step.split("\n      - name:", 1)[0]
+        self.assertIn('          CCACHE_DISABLE: "1"\n', step)
+        self.assertNotIn("LAUNCHER", step)
+
+    def test_mirror_dependencies_are_populated_before_the_sdk_pair(self) -> None:
+        setup = self.body.split("      - name: Populate the mirror dependencies for the SDK pair\n", 1)[1]
+        setup = setup.split("\n      - name:", 1)[0]
+        sdk = self.body.index("      - name: Prove the installed SDK artifact is reproducible\n")
+        setup_start = self.body.index("      - name: Populate the mirror dependencies for the SDK pair\n")
+        self.assertLess(setup_start, sdk)
+        self.assertIn('cmake -S . -B "$RUNNER_TEMP/mirror-plan"', setup)
+        self.assertIn('-DVELLUM_ENABLE_MIRROR=ON', setup)
+        self.assertIn('-DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR"', setup)
+        self.assertIn('-DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"', setup)
+
+    def test_the_receipt_digest_leaves_only_through_the_job_outputs(self) -> None:
+        self.assertIn("      receipt_sha256: ${{ steps.receipt.outputs.sha256 }}\n", self.body)
+        self.assertIn('echo "sha256=$sha256" >> "$GITHUB_OUTPUT"', self.body)
+        self.assertIn("scripts/gpu_package_receipt.py verify", self.body)
 
 
 if __name__ == "__main__":
