@@ -1,0 +1,81 @@
+name: GPU proof periodic
+
+# Proves main's tip with the full GPU proof every four hours, in shadow, so the
+# merge queue can later stop running it on every entry. It dispatches Locked
+# macOS GPU proof on main (the workflow's own job, unchanged) only when main
+# moved since its last green full proof and no merge-queue proof is waiting
+# for a Mac, and cancels a periodic proof that has not reached a Mac while a
+# queue proof waits. When a periodic or nightly proof fails, a second job lists
+# the merges since the last green one and the order to prove them in. It gates
+# nothing, is no required check and reverts nothing. Both triggers run only the
+# default branch's definition, and the jobs refuse any other ref.
+# VELLUM_GPU_PERIODIC_PROOF=off stops it; anything else runs it in shadow.
+# scripts/gpu_proof_periodic.py has the rules.
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpu-proof-periodic
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    name: tick
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      bisect_run: ${{ steps.tick.outputs.bisect_run }}
+    steps:
+      - name: Check out the periodic script without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: scripts/gpu_proof_periodic.py
+          sparse-checkout-cone-mode: false
+
+      - name: Dispatch, yield or wait
+        id: tick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ vars.VELLUM_GPU_PERIODIC_PROOF == 'off' && 'off' || 'shadow' }}
+          # The same ctest level a merge-queue proof takes.
+          CTEST_PARALLEL: ${{ vars.VELLUM_CTEST_PARALLEL || 'split' }}
+        run: |
+          python3 -I scripts/gpu_proof_periodic.py tick --repository "$GITHUB_REPOSITORY" \
+            --interval-hours 4 --stale-hours 8 --ctest-parallel "$CTEST_PARALLEL" --mode "$MODE"
+
+  bisect:
+    name: bisect
+    needs: tick
+    if: github.ref == 'refs/heads/main' && needs.tick.outputs.bisect_run != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      issues: write
+      contents: read
+    steps:
+      - name: Check out main's history without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Report the merges to prove
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.tick.outputs.bisect_run }}
+        run: |
+          python3 -I scripts/gpu_proof_periodic.py bisect --repository "$GITHUB_REPOSITORY" \
+            --run-id "$RUN_ID" --git-dir . --comment

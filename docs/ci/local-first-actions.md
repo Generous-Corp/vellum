@@ -322,3 +322,28 @@ An organization administrator must update runner group **8**
 
 These settings are part of the local runner boundary and must be delta-checked
 with the TartCI admission receipt before the repository variable is set.
+
+### Periodic full proof of main (shadow)
+
+`gpu-proof-periodic.yml` proves main's tip with the full GPU proof about every
+four hours, so that the merge queue can later run less than the full proof on
+every entry. Every 30 minutes it decides whether to dispatch Locked macOS GPU
+proof on `main` (the same workflow and job, at the merge queue's ctest level).
+It dispatches only when the last periodic proof is at least four hours old,
+none is still running, main moved since its last green full proof, and no
+merge-queue proof is waiting for a Mac. While pull-request proofs wait for a Mac
+it holds back until the last periodic proof is eight hours old. A periodic proof
+that has not reached a Mac is cancelled while a merge-queue proof waits.
+
+When a periodic or nightly proof fails, a second job lists the first-parent
+merges between the last green full proof of main and the failing sha. It marks
+each merge whose exact commit already passed the full proof in the queue, ranks
+the rest by the base's GPU classifier, and gives the order in which to prove
+them. The report goes to the job summary and, once, to the "Main GPU proof:
+failed or missing" issue when it is open. It starts no proof and reverts
+nothing. `python3 scripts/gpu_proof_periodic.py report --repository
+Generous-Corp/vellum` prints the periodic runs of the last week with their red
+rate.
+
+It gates nothing and is no required check. Set the repository variable
+`VELLUM_GPU_PERIODIC_PROOF` to `off` to stop it.
