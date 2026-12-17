@@ -38,7 +38,8 @@ constexpr const char* kBundle = R"JS(
   globalThis.__vellum = {
     protocol: "vellum.authoring-host.v1",
     renderJSON: render,
-    dispatchJSON(request) {
+    dispatchJSON(request, nativeTransport) {
+      if (nativeTransport !== true) throw new Error("expected native dispatch transport");
       const parsed = JSON.parse(request);
       if (parsed.action === "add:press") count += 1;
       return render();

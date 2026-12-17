@@ -151,7 +151,7 @@ public:
         }
         NSString* request_json = [[NSString alloc]
             initWithData:request_data encoding:NSUTF8StringEncoding];
-        return call_tree(@"dispatchJSON", @[request_json], output, error);
+        return call_tree(@"dispatchJSON", @[request_json, @YES], output, error);
     }
 
     bool configure_service_host(
