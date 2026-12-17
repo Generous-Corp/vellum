@@ -1730,8 +1730,9 @@ def python_reach(entries: list[str]) -> set[str]:
 def generated_path_problems(root: Path, declared: list[dict]) -> list[str]:
     """Declared generated paths that are not manifests of an indexed record.
 
-    A path whose platform is not indexed yet is accepted only while no file
-    exists at it (declared ahead of the record that adds it).
+    Every declared path must exist: the fleet reviewer reads the declarations
+    from the base branch and, when any declared path is missing at the pull
+    request's head, drops the exemption for all of them.
     """
     index = json.loads((root / "provenance/framework/platforms/index.json").read_text(encoding="utf-8"))
     problems: list[str] = []
@@ -1742,9 +1743,11 @@ def generated_path_problems(root: Path, declared: list[dict]) -> list[str]:
             problems.append(f"{path}: not a unit manifest path")
             continue
         key, unit = match.groups()
+        if not (root / path).is_file():
+            problems.append(f"{path}: declared but no file exists at it")
+            continue
         if key not in index["platforms"]:
-            if (root / path).exists():
-                problems.append(f"{path}: manifest exists but platform {key} is not indexed")
+            problems.append(f"{path}: manifest exists but platform {key} is not indexed")
             continue
         record = json.loads((root / index["platforms"][key]).read_text(encoding="utf-8"))
         if unit not in [row["name"] for row in record["units"]]:
@@ -1764,9 +1767,9 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
     def test_each_path_is_a_manifest_of_an_indexed_record(self) -> None:
         self.assertEqual(generated_path_problems(ROOT, self.declared), [])
 
-    # The config is read from the base branch, so a platform's paths are declared
-    # in a pull request that lands before the record that adds its manifests.
-    # An unindexed platform is accepted only while no file exists at the path.
+    # The config is read from the base branch, and the reviewer refuses every
+    # declaration when one declared path is missing at the head. A platform's
+    # paths are declared only after the record that adds its manifests lands.
 
     def tree(self, platforms: dict[str, str], files: list[str], units_in_record: bool = True) -> Path:
         root = Path(tempfile.mkdtemp())
@@ -1781,7 +1784,7 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
             target.write_text(json.dumps({"units": units}), encoding="utf-8")
         return root
 
-    def test_linux_arm64_manifest_proofs_match_linux_x64(self) -> None:
+    def test_every_declared_platform_matches_linux_x64(self) -> None:
         def proofs(platform: str) -> dict[str, dict]:
             prefix = f"provenance/framework/platforms/{platform}/"
             return {
@@ -1791,12 +1794,17 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
 
         x64 = proofs("linux-x64")
         self.assertEqual(len(x64), 9)
-        self.assertEqual(proofs("linux-arm64"), x64)
+        platforms = {entry["path"].split("/")[3] for entry in self.declared}
+        for platform in sorted(platforms):
+            with self.subTest(platform=platform):
+                self.assertEqual(proofs(platform), x64)
 
-    def test_an_unindexed_platform_with_no_manifest_is_a_pre_declaration(self) -> None:
-        root = self.tree({}, [])
-        declared = [{"path": "provenance/framework/platforms/linux-arm64/canvas.json"}]
-        self.assertEqual(generated_path_problems(root, declared), [])
+    def test_a_declared_path_with_no_file_fails(self) -> None:
+        path = "provenance/framework/platforms/linux-arm64/canvas.json"
+        self.assertEqual(len(generated_path_problems(self.tree({}, []), [{"path": path}])), 1)
+        record = "provenance/framework/platforms/linux-arm64/record.json"
+        root = self.tree({"linux-arm64": record}, [record])
+        self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1)
 
     def test_an_unindexed_platform_with_a_manifest_present_fails(self) -> None:
         path = "provenance/framework/platforms/linux-arm64/canvas.json"
@@ -1806,7 +1814,7 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
     def test_an_indexed_platform_is_checked_as_before(self) -> None:
         record = "provenance/framework/platforms/linux-arm64/record.json"
         path = "provenance/framework/platforms/linux-arm64/canvas.json"
-        root = self.tree({"linux-arm64": record}, [record], units_in_record=False)
+        root = self.tree({"linux-arm64": record}, [record, path], units_in_record=False)
         self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1)  # not a unit
         root = self.tree({"linux-arm64": record}, [record, path])
         self.assertEqual(generated_path_problems(root, [{"path": path}]), [])
