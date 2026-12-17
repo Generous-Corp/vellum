@@ -2022,7 +2022,8 @@ class RunnerPolicyTests(unittest.TestCase):
         workflow = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         names = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
                  "vellum.install-consumer", "gpu-runtime.bootstrap",
-                 "vellum.skia-dawn-platform-selection"] + [f"fixture.{n}" for n in range(14)]
+                 "vellum.skia-dawn-platform-selection",
+                 "vellum.framework.windows-accessibility"] + [f"fixture.{n}" for n in range(14)]
         tests = [{"name": name, "command": ["cmake", "-P", "fixture.cmake"]} for name in names]
         tests.append({"name": "fixture.python", "command": ["python3", "fixture.py"]})
         with tempfile.TemporaryDirectory() as temp:
@@ -2057,10 +2058,18 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             args = json.loads((root / "ctest.args").read_text())
             self.assertEqual(args[:5], ["--test-dir", "build-windows", "-C", "Release", "--output-on-failure"])
-            self.assertIn("--no-tests=error", args)
+            # The fake ctest keeps the last call, which is the slow pass. Without
+            # the GPU build no slow test is registered, so it may be empty.
+            self.assertIn("--no-tests=ignore", args)
             pattern = args[args.index("-R") + 1]
             self.assertRegex("vellum.skia-dawn-platform-selection", pattern)
             self.assertNotRegex("fixture.python", pattern)
+            # With the GPU build the slow pass still fails on an empty selection.
+            with_gpu = dict(env, WINDOWS_MIRROR_GPU="ON")
+            done = subprocess.run(["bash", "-c", run_block(workflow, "Test the C++")],
+                                  env=with_gpu, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("--no-tests=error", json.loads((root / "ctest.args").read_text()))
 
     def test_ci_sdk_consumer_resolves_only_the_staged_prefix(self) -> None:
         cmake = shutil.which("cmake")
