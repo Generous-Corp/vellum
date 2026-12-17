@@ -419,11 +419,18 @@ class CdpClient:
             raise CdpClientError("CDP image capture exceeds the bounded total size")
         return captures
 
-    def capture_authored_events(self) -> list[list[Any]]:
+    def capture_authored_events(self) -> list[list[Any]] | None:
+        """Return one [tag, events] row per element, or None when the page is over the probe bound.
+
+        None is "not captured", not a failure: an ordinary import keeps working and the
+        strict interaction check fails closed on the missing evidence.
+        """
         result = self.command("Runtime.evaluate", {
             "expression": AUTHORED_EVENTS_EXPRESSION, "returnByValue": True,
         }).get("result")
         values = result.get("value") if isinstance(result, dict) else None
+        if isinstance(result, dict) and result.get("subtype") == "null":
+            return None
         allowed = {event.lower() for event in AUTHORED_EVENT_NAMES}
         if not isinstance(values, list) or len(values) > 8192 or any(
                 not isinstance(row, list) or len(row) != 2 or
