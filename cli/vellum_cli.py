@@ -1928,7 +1928,7 @@ def parser() -> argparse.ArgumentParser:
             ("--detect-only", {"action": "store_true", "help": "report the detected source without importing"}),
             ("--report-new-format", {"action": "store_true", "help": "print a draft detection entry for an unrecognized export"}),
             ("--compat", {"help": "detection manifest for --detect-only"}),
-            ("--source-type", {"choices": ["fig", "figma", "figma-plugin", "design-ir", "html", "claude-design", "pencil", "designmd", "v0", "stitch", "jsx", "preconverted-svg"], "default": "figma"}),
+            ("--source-type", {"choices": ["fig", "figma", "figma-plugin", "design-ir", "html", "claude-design", "pencil", "designmd", "v0", "stitch", "jsx", "preconverted-svg"]}),
             ("--as", {"dest": "source_key", "default": "main"}),
             ("--interaction-plan", {}),
             ("--frame", {"help": "select a Figma frame by GUID or name"}),
@@ -2370,6 +2370,9 @@ def main(argv: Iterable[str] | None = None) -> int:
                     status="invalid_arguments", exit_code=EXIT_USAGE,
                 )
         if args.command == "import":
+            if args.source_type is None:
+                suffix = Path(args.source).suffix.casefold()
+                args.source_type = "html" if suffix in {".html", ".htm"} else "figma"
             detecting = args.detect_only or args.report_new_format
             if args.compat is not None and not detecting:
                 raise CliFailure(

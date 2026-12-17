@@ -97,8 +97,16 @@ def headless_mode_arguments(path: Path | str) -> list[str]:
 
     chrome-headless-shell is headless by construction and rejects the full
     browser's ``--headless=new``.
+
+    The full browser also gets ``--use-mock-keychain``. On macOS it reads the
+    login keychain at startup; under a HOME with no keychain (a fresh job
+    HOME, as the in-VM sterile journey uses) that lookup never returns and the
+    browser serves nothing for as long as it is left. The flag keeps it off
+    the keychain, and does nothing on other platforms.
     """
-    return [] if browser_kind(path) == "headless-shell" else ["--headless=new"]
+    if browser_kind(path) == "headless-shell":
+        return []
+    return ["--headless=new", "--use-mock-keychain"]
 
 
 def sibling_headless_shell(chrome: Path) -> Path | None:

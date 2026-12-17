@@ -77,12 +77,18 @@ class _ReferenceParser(HTMLParser):
         self.generators: list[str] = []
         self.inline_styles: list[str] = []
         self._in_style = False
+        self.has_component_root = False
+        self.has_component_content = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.casefold()
         if tag == "style":
             self._in_style = True
         values = {key.casefold(): value for key, value in attrs if value is not None}
+        if tag == "x-dc":
+            self.has_component_root = True
+        if tag == "dc-import" and values.get("name", "").strip():
+            self.has_component_content = True
         for key, value in values.items():
             if len(value.encode("utf-8")) > MAX_ATTRIBUTE_BYTES:
                 raise HTMLSourceError(f"HTML attribute '{key}' exceeds the bounded size")
@@ -108,6 +114,10 @@ class _ReferenceParser(HTMLParser):
             script_type = next((value for key, value in attrs
                                 if key.casefold() == "type" and value is not None), "")
             script_type = script_type.strip(SCRIPT_TYPE_WHITESPACE).casefold()
+            if script_type == "text/x-dc" and any(
+                    key.casefold() == "data-dc-script" for key, _ in attrs
+            ):
+                self.has_component_content = True
             if script_type in CLAUDE_SCRIPT_TYPES:
                 self.markers.add(f"script-type:{script_type}")
 
@@ -209,6 +219,9 @@ def fingerprint_html(source: Path) -> dict[str, object]:
         parser.close()
     except UnicodeDecodeError as error:
         raise HTMLSourceError("HTML source must be valid UTF-8") from error
+    if (source.name.casefold().endswith(COMPONENT_SUFFIX)
+            and parser.has_component_root and parser.has_component_content):
+        parser.markers.add("claude-component-document")
     claude = bool(parser.markers or any(CLAUDE_GENERATOR_RE.search(value) for value in parser.generators))
     sidecars = {name for name in ("claude.json", "claude-design.json", "design.json")
                 if (source.parent / name).is_file()}

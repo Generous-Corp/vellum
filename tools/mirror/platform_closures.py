@@ -53,6 +53,10 @@ SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 UNIT_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 # The platform the export receipt's closures describe; it has no record.
 RECEIPT_PLATFORM = "macos-arm64"
+# Pulp builds its view-audio target for macOS only. Membership is read from the
+# recorded closure (the targets it carries and links), never from file names:
+# pulp-view-core itself owns sources such as midi_learn_menu.cpp.
+VIEW_AUDIO_TARGET = "pulp-view-audio"
 # Each platform key and the configure identity its closures must carry
 # (CMake's CMAKE_SYSTEM_NAME and CMAKE_SYSTEM_PROCESSOR, as Pulp's exporter
 # records them).
@@ -377,6 +381,13 @@ def _check_identity(at: str, key: str, identity: Any) -> None:
         raise RecordError(f"{at}: configure identity must describe the Release GPU Skia build")
 
 
+def carries_view_audio(closure: dict[str, Any]) -> bool:
+    """Whether a recorded closure builds or links Pulp's view-audio target."""
+    targets = [target for target in closure.get("targets", []) if isinstance(target, dict)]
+    return any(target.get("name") == VIEW_AUDIO_TARGET or VIEW_AUDIO_TARGET in target.get("link_targets", [])
+               for target in targets)
+
+
 def _load_closure(repo: Path, manifest: str, key: str, name: str) -> dict[str, Any]:
     closure = _load_json(repo, manifest, "the closure manifest")
     if not isinstance(closure, dict) or closure.get("schema") not in CLOSURE_SCHEMAS:
@@ -394,6 +405,9 @@ def _load_closure(repo: Path, manifest: str, key: str, name: str) -> dict[str, A
     _check_options_platform(manifest, key, options)
     _check_options_claims(manifest, options)
     _check_graph_shape(manifest, closure, key)
+    if key != RECEIPT_PLATFORM and carries_view_audio(closure):
+        raise RecordError(f"{manifest}: non-macOS platform closure carries {VIEW_AUDIO_TARGET}, "
+                          "which Pulp builds for macOS only")
     return closure
 
 
