@@ -121,6 +121,7 @@
       "vellum.framework.plugin-view-host-wheel",
       "vellum.framework.pointer-input",
       "vellum.framework.preset-metadata-store",
+      "vellum.framework.preset-program-map",
       "vellum.framework.react-materialization",
       "vellum.framework.render-pass",
       "vellum.framework.render-surface-logic",
@@ -366,6 +367,7 @@
       "vellum.gpu.faded_command_layers",
       "vellum.gpu.frame-debug",
       "vellum.gpu.frame-driver",
+      "vellum.gpu.frame_readback_has_pixels",
       "vellum.gpu.group_opacity_layers",
       "vellum.gpu.grouping_version_refusal",
       "vellum.gpu.image-node",
@@ -405,7 +407,6 @@
       "vellum.macos-accessibility",
       "vellum.provider-dead-strip",
       "vellum.provider-exports-in-tree",
-      "vellum.provider-public-api",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
@@ -452,6 +453,7 @@
       "vellum.install-consumer-nested-libdir",
       "vellum.mirror-install-consumer",
       "vellum.provenance-unit",
+      "vellum.provider-public-api",
       "vellum.rmlui.cpu-bench",
       "vellum.rmlui.cpu-bench-2x",
       "vellum.rmlui.install-consumer-native",
@@ -883,6 +885,9 @@
       "graphics/tests/support/gpu_test_environment.hpp",
       "graphics/tests/support/scene_capture_harness.hpp"
     ],
+    "vellum.gpu.frame_readback_has_pixels": [
+      "graphics/tests/gpu_frame_readback_test.cpp"
+    ],
     "vellum.gpu.group_opacity_layers": [
       "graphics/tests/gpu_style_test.cpp"
     ],
@@ -1241,5 +1246,5 @@
     "vellum.framework.plugin-view-host-live-resize",
     "vellum.framework.plugin-view-host-reentrant-paint"
   ],
-  "note": "slow also covers tests that need an input only the GPU lane provides: vellum.mirror-install-consumer and vellum.design-emitter-conformance need VELLUM_VIEW_AUDIO_ARCHIVE, fetched from a Pulp release by tools/mirror/fetch_view_audio_archive.py; vellum.framework.threejs-modules needs V8, which only the GPU lane configures. cheap-lane-extra names the slow tests the pull-request cheap lane also runs (its configure passes the view-audio archive); run-first names the tests the full proof runs before the rest of ctest. The cheap lane reads cheap-lane-extra from the base branch, so a pull request cannot drop one. gpu-only-coverage names, for every gpu or slow test the cheap lane does not run, the repository paths whose change only that test can catch; scripts/classify_gpu_proof.py runs the early full proof for a pull request that changes one, and scripts/test_ctest_classes.py requires an entry for every such test."
+  "note": "slow also covers tests that need an input only the GPU lane provides: vellum.mirror-install-consumer and vellum.design-emitter-conformance need VELLUM_VIEW_AUDIO_ARCHIVE, fetched from a Pulp release by tools/mirror/fetch_view_audio_archive.py; vellum.framework.threejs-modules needs V8, which only the GPU lane configures. vellum.provider-public-api reads the Skia/Dawn provider and its link map, which only the GPU lane builds; it uses no GPU, so it runs beside the gpu tests rather than among them. cheap-lane-extra names the slow tests the pull-request cheap lane also runs (its configure passes the view-audio archive); run-first names the tests the full proof runs before the rest of ctest. The cheap lane reads cheap-lane-extra from the base branch, so a pull request cannot drop one. gpu-only-coverage names, for every gpu or slow test the cheap lane does not run, the repository paths whose change only that test can catch; scripts/classify_gpu_proof.py runs the early full proof for a pull request that changes one, and scripts/test_ctest_classes.py requires an entry for every such test."
 }

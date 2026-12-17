@@ -626,11 +626,11 @@ jobs:
       # the manifest's `timing` list, so the stress step below runs it, or
       # say in its source why the clock it reads cannot change its result.
       # The base's timing list counts too, so a pull request cannot drop its
-      # own test from it. See scripts/timing_tests.py. A pull request that
-      # changes a gpu-class framework test takes this full proof
-      # (scripts/classify_gpu_proof.py).
+      # own test from it. See scripts/timing_tests.py. The check reads only
+      # the change and the manifests, so it runs in the cheap lane too and
+      # every pull request meets it.
       - name: Check changed tests that read a clock
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
         timeout-minutes: 5
         run: |
           set -uo pipefail
@@ -1491,6 +1491,10 @@ jobs:
           # every other event; unset, pull requests and queue runs split and
           # everything else is serial.
           CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || ((github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'split') || 'off' }}
+          # How many pr-fast and slow tests the split's second process runs
+          # at once: `1` or `2`; unset, 2 on a runner with at least 6 build
+          # jobs and 1 on a smaller one.
+          CTEST_OTHER_JOBS_SETTING: ${{ vars.VELLUM_CTEST_OTHER_JOBS }}
         run: |
           set -uo pipefail
           export VELLUM_MIRROR_LIVE_GPU=1
@@ -1503,16 +1507,26 @@ jobs:
           : > "$flake_out/status"
           # The levels `split` and `on` run two ctest processes at once: the
           # gpu-labelled tests (one at a time, as before) beside the pr-fast
-          # and slow ones (also one at a time). The labels are the classes of
+          # and slow ones (two at a time on a runner with at least 6 build
+          # jobs, otherwise one). The labels are the classes of
           # scripts/ctest_classes.json, disjoint and complete by construction,
           # and the counts are checked here too: any gap runs the serial pass.
           # A gpu-labelled test never runs beside another: they all run in
-          # one process, and every ctest that runs tests here passes -j1, so a
+          # one process, and every ctest that can run one passes -j1, so a
           # CTEST_PARALLEL_LEVEL in the runner's environment cannot change
           # that. The overlap check below sends a test carrying both labels
           # to the serial pass.
           gpu_label='^gpu$'
           other_label='^(pr-fast|slow)$'
+          case "${CTEST_OTHER_JOBS_SETTING:-}" in
+            1|2) other_jobs="$CTEST_OTHER_JOBS_SETTING" ;;
+            *)
+              other_jobs=1
+              if [[ "${VELLUM_BUILD_JOBS:-}" =~ ^[0-9]+$ ]] && [ "$VELLUM_BUILD_JOBS" -ge 6 ]; then
+                other_jobs=2
+              fi
+              ;;
+          esac
           # The tests the manifest lists under run-first run before the rest,
           # so the ones that most often fail end the job early instead of
           # after the whole pass. They are left out of every later selection,
@@ -1614,7 +1628,8 @@ jobs:
             ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
               --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.capture" 2>&1 &
             gpu_pid=$!
-            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
+            echo "::notice::ctest runs the gpu tests one at a time and the pr-fast and slow tests $other_jobs at a time"
+            ctest --test-dir build-gpu -j"$other_jobs" ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
               --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.capture" 2>&1 &
             other_pid=$!
             gpu_status=0

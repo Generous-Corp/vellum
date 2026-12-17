@@ -53,6 +53,13 @@ function(_gpu_runtime_define_dawn library include_dirs digest)
     elseif(ANDROID)
         set_property(TARGET VellumGpuRuntime::Dawn APPEND PROPERTY INTERFACE_LINK_LIBRARIES
             android log)
+    elseif(WIN32)
+        # Dawn's D3D12 backend references WKPDID_D3DDebugObjectName (dxguid), and
+        # its SharedFence calls CompareObjectHandles, which kernel32.lib does not
+        # import; the OneCore umbrella library carries it (Windows 10+). Pulp
+        # links the same pair beside Skia.
+        set_property(TARGET VellumGpuRuntime::Dawn APPEND PROPERTY INTERFACE_LINK_LIBRARIES
+            dxguid onecore)
     endif()
 endfunction()
 
