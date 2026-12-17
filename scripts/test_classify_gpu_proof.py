@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -46,6 +47,21 @@ GPU_ONLY_DEFECTS = {
         "graphics/include/vellum/graphics/damage.hpp", "graphics/src/render_cache.hpp",
         "graphics/tests/render_cache_gpu_test.cpp", "packages/vellum-ui/src/runtime.js"],
 }
+
+
+def strip_trailing_comment_block(step: str) -> str:
+    """Drop a blank line plus the `      #` comment lines that end `step`.
+
+    Plain line scanning: the regex form (`(?:      #.*\\n?)+`) backtracks
+    exponentially on a long line of repeated `      #` runs.
+    """
+    lines = step.rstrip().split("\n")
+    keep = len(lines)
+    while keep > 0 and lines[keep - 1].startswith("      #"):
+        keep -= 1
+    if keep == len(lines) or keep < 2 or lines[keep - 1] != "":
+        return step
+    return "\n".join(lines[: keep - 1]) + "\n"
 
 
 class EarlyProofTests(unittest.TestCase):
@@ -804,6 +820,30 @@ class CleanReleaseStepTests(WorkflowStepTests):
     test_the_steps_run_only_where_the_workflow_says = None
 
 
+class StripTrailingCommentBlockTests(unittest.TestCase):
+    OLD = r"\n\n(?:      #.*\n?)+\s*$"
+
+    def test_strips_comment_block(self):
+        self.assertEqual(
+            strip_trailing_comment_block("  - a: 1\n\n      # x\n      # y\n"),
+            "  - a: 1\n",
+        )
+
+    def test_keeps_step_without_comment_block(self):
+        self.assertEqual(strip_trailing_comment_block("  - a: 1\n"), "  - a: 1\n")
+        self.assertEqual(
+            strip_trailing_comment_block("  - a: 1\n      # x\n"), "  - a: 1\n      # x\n"
+        )
+
+    def test_long_repeated_comment_runs_are_linear(self):
+        # Hostile input: one long line of repeated comment markers, then a
+        # non-matching tail. The old regex took exponential time on this.
+        hostile = "a\n\n" + "      #" * 40 + "\nX"
+        start = time.monotonic()
+        self.assertEqual(strip_trailing_comment_block(hostile), hostile)
+        self.assertLess(time.monotonic() - start, 1.0)
+
+
 class SkippingJobsStillReportTests(unittest.TestCase):
     """A skipped job must finish green, so no job is skipped as a whole and every step is gated."""
 
@@ -853,7 +893,7 @@ class SkippingJobsStillReportTests(unittest.TestCase):
         if (workflow, job) != self.REUSE_JOB:
             return False
         if yaml is None:
-            whole = re.sub(r"\n\n(?:      #.*\n?)+\s*$", "\n", step)
+            whole = strip_trailing_comment_block(step)
             return whole.rstrip("\n") == self.REUSE_STEP_TEXT.rstrip("\n")
         try:
             return yaml.safe_load(step) == yaml.safe_load(self.REUSE_STEP_TEXT)
