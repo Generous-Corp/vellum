@@ -224,8 +224,8 @@ FRAMEWORK_TEST(a_target_removed_during_native_focus_transfer_is_not_dereferenced
 
     router.on_mouse_down({10, 10}, MouseButton::left, 0);
 
-    CHECK_FALSE(router.gesture_active());
-    CHECK_FALSE(router.has_captured_target());
+    CHECK(!(router.gesture_active()));
+    CHECK(!(router.has_captured_target()));
 }
 
 FRAMEWORK_TEST(a_stale_gesture_callback_frame_preserves_its_replacement_press) {
@@ -538,8 +538,8 @@ FRAMEWORK_TEST(a_target_retired_between_pointer_messages_is_not_dereferenced) {
     router.on_mouse_move({20, 20}, kLeftHeld, 0);
     router.on_mouse_up({20, 20}, MouseButton::left, 0);
 
-    CHECK_FALSE(router.gesture_active());
-    CHECK_FALSE(router.has_captured_target());
+    CHECK(!(router.gesture_active()));
+    CHECK(!(router.has_captured_target()));
     CHECK(host.count("release") == 1);
 }
 
@@ -823,7 +823,7 @@ FRAMEWORK_TEST(escape_closes_an_open_dropdown_before_the_overlay_behind_it) {
     CHECK(combo->is_open());
 
     CHECK(router.on_key(KeyCode::escape, 0, true, false));
-    CHECK_FALSE(combo->is_open());
+    CHECK(!(combo->is_open()));
     CHECK(root.interaction().active_overlay == popover);
 
     CHECK(router.on_key(KeyCode::escape, 0, true, false));

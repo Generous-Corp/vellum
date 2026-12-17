@@ -132,12 +132,12 @@ FRAMEWORK_TEST(windows_capture_loss_terminalizes_an_unclaimed_gesture_candidate)
     const auto terminal = session.terminalize();
     CHECK(terminal.owns_terminal);
     CHECK(terminal.cancel_gesture);
-    CHECK_FALSE(terminal.was_claimed);
+    CHECK(!(terminal.was_claimed));
     CHECK(terminal.button == MouseButton::left);
     CHECK(session.phase() == PointerSession::Phase::terminal);
 
     session.finish_terminal(terminal);
-    CHECK_FALSE(session.active());
+    CHECK(!(session.active()));
 }
 
 FRAMEWORK_TEST(windows_gesture_claim_is_reentrancy_visible_before_handoff_callbacks) {
@@ -161,13 +161,13 @@ FRAMEWORK_TEST(windows_continuation_eligibility_is_bound_to_one_pointer_generati
     CHECK(session.accepts(original, MouseButton::left));
 
     const auto terminal = session.terminalize();
-    CHECK_FALSE(session.accepts(original, MouseButton::left));
+    CHECK(!(session.accepts(original, MouseButton::left)));
     session.finish_terminal(terminal);
     CHECK(session.begin(MouseButton::left));
 
     // A later same-button bracket must not authorize capture or other writes
     // by the stale caller frame.
-    CHECK_FALSE(session.accepts(original, MouseButton::left));
+    CHECK(!(session.accepts(original, MouseButton::left)));
     CHECK(session.accepts(session.generation(), MouseButton::left));
 }
 
@@ -177,7 +177,7 @@ FRAMEWORK_TEST(windows_terminal_session_rejects_a_nested_button_down) {
     const auto terminal = session.terminalize();
     CHECK(session.phase() == PointerSession::Phase::terminal);
 
-    CHECK_FALSE(session.begin(MouseButton::right));
+    CHECK(!(session.begin(MouseButton::right)));
     CHECK(session.generation() == terminal.generation);
     CHECK(session.button() == MouseButton::left);
 
@@ -195,8 +195,8 @@ FRAMEWORK_TEST(windows_terminal_cancellation_dispatch_is_idempotent) {
     CHECK(first.owns_terminal);
     CHECK(first.cancel_gesture);
     CHECK(first.was_claimed);
-    CHECK_FALSE(nested.cancel_gesture);
-    CHECK_FALSE(nested.owns_terminal);
+    CHECK(!(nested.cancel_gesture));
+    CHECK(!(nested.owns_terminal));
     CHECK(nested.was_claimed);
     CHECK(nested.generation == first.generation);
     session.finish_terminal(nested);
@@ -206,7 +206,7 @@ FRAMEWORK_TEST(windows_terminal_cancellation_dispatch_is_idempotent) {
 FRAMEWORK_TEST(windows_button_chord_cannot_overwrite_an_open_capture_bracket) {
     PointerSession session;
     CHECK(session.begin(MouseButton::left));
-    CHECK_FALSE(session.begin(MouseButton::right));
+    CHECK(!(session.begin(MouseButton::right)));
     CHECK(session.button() == MouseButton::left);
 
     const auto left = session.terminalize();
