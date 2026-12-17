@@ -792,7 +792,6 @@ bool SkiaCanvas::draw_with_sksl(const std::string& sksl,
                                  const ShaderUniforms& uniforms) {
     if (!canvas_ || sksl.empty()) return false;
 
-    // Compile and cache the shader effect (process-lifetime cache)
     auto& cache = RuntimeEffectCache::instance();
     auto effect = cache.get_or_compile(sksl);
     if (!effect) return false;
