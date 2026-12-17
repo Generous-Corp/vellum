@@ -21,9 +21,9 @@ on:
         default: 'off'
   pull_request:
   # The nightly run is the reproducibility backstop: a pull request or queue
-  # run whose changed paths cannot alter the SDK link builds it once, and
-  # merge-queue proofs are reused by the push to main, so this run builds the
-  # SDK twice on main's tip when nothing else did.
+  # run builds the SDK once (unless VELLUM_SDK_REPRO_PER_CHANGE is `on`), and
+  # merge-queue proofs are reused by the push to main, so this run is what
+  # builds the SDK twice on main's tip.
   schedule:
     - cron: '23 9 * * *'
   # Merge-queue builds: the queue merges main's tip with the PR head on a
@@ -192,6 +192,34 @@ jobs:
           else
             echo "::notice::Running the full proof"
           fi
+
+      # Merge groups only, and only for an entry whose proof needs a Mac:
+      # gpu-macos-arm64 is queued the moment this job ends, and runners take
+      # queued jobs roughly in queued order, so this waits, bounded, until the
+      # entry ahead in the base chain has queued its proof. The script holds
+      # the token, so it comes from main's tip, never from the candidate's
+      # checkout; without a tip strictly below this commit it does not run.
+      # Any failure leaves the outputs above as they were: the proof runs.
+      - name: Queue behind the entry ahead
+        if: github.event_name == 'merge_group' && steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
+        continue-on-error: true
+        timeout-minutes: 11
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -uo pipefail
+          trusted="$RUNNER_TEMP/trusted-order-queue-proofs.py"
+          if ! { tip="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$tip" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$tip" "$GITHUB_SHA" &&
+              git show "$tip:scripts/order_queue_proofs.py" > "$trusted" 2>/dev/null; }; then
+            echo "::notice::no trusted order_queue_proofs.py on main's tip; the proof queues now"
+            exit 0
+          fi
+          python3 -I "$trusted" --repository "$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF" --event-base "${EVENT_BASE:-}" --max-wait 600
 
   gpu-macos-arm64:
     name: gpu-macos-arm64
@@ -626,11 +654,11 @@ jobs:
       # the manifest's `timing` list, so the stress step below runs it, or
       # say in its source why the clock it reads cannot change its result.
       # The base's timing list counts too, so a pull request cannot drop its
-      # own test from it. See scripts/timing_tests.py. A pull request that
-      # changes a gpu-class framework test takes this full proof
-      # (scripts/classify_gpu_proof.py).
+      # own test from it. See scripts/timing_tests.py. The check reads only
+      # the change and the manifests, so it runs in the cheap lane too and
+      # every pull request meets it.
       - name: Check changed tests that read a clock
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'
         timeout-minutes: 5
         run: |
           set -uo pipefail
@@ -1157,42 +1185,59 @@ jobs:
         env:
           # A byte comparison must never compare a cached object with itself.
           CCACHE_DISABLE: "1"
+          # `on` restores the per-change double build on pull requests and
+          # queue runs (the rollback); unset, they build once.
+          SDK_REPRO_PER_CHANGE: ${{ vars.VELLUM_SDK_REPRO_PER_CHANGE }}
         run: |
           set -euo pipefail
           first="$RUNNER_TEMP/sdk-first"
           second="$RUNNER_TEMP/sdk-second"
           # Building the SDK twice and comparing the bytes is the
-          # reproducibility proof. A pull request or queue run builds it once
-          # only when every changed path is known documentation
-          # (scripts/sdk_repro_inputs.py, read from the base, never from the
-          # change). Pushes to main, release tags, the nightly run and
-          # dispatches always build twice, and so does any doubt: no base, an
-          # unreadable diff, an unexpected answer.
+          # reproducibility proof. Pushes to main, release tags, the nightly
+          # run and dispatches always build twice. A pull request or queue run
+          # builds once: its single build still feeds the archive checks,
+          # verification and the sterile consumer below, and the nightly run
+          # proves main's tip reproducible (the push to main reuses the queue's
+          # proof, so it does not). A mismatch is found at the next nightly run
+          # instead of on the change that caused it.
+          # With VELLUM_SDK_REPRO_PER_CHANGE set to `on`, a pull request or
+          # queue run builds twice again unless every changed path is known
+          # documentation (scripts/sdk_repro_inputs.py, read from the base,
+          # never from the change); any doubt there (no base, an unreadable
+          # diff, an unexpected answer) builds twice.
           single_build=false
           case "$GITHUB_EVENT_NAME" in
             pull_request|merge_group)
-              # A queue entry is judged against main's tip. Its first parent, like the
-              # base the merge_group event names, can be an unlanded entry's group.
-              # Unless main's tip is strictly below this commit, the base stays empty
-              # and nothing is skipped.
-              base="$GITHUB_SHA^1"
-              if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
-                base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
-                  [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
-                  git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
-              fi
-              decider="$RUNNER_TEMP/base-sdk-repro-inputs.py"
               repro_verdict=""
-              if [ -n "$base" ] &&
-                 git show "$base:scripts/sdk_repro_inputs.py" > "$decider" 2>/dev/null &&
-                 git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
-                   > "$RUNNER_TEMP/sdk-repro-paths" &&
-                 repro_verdict="$(python3 -I "$decider" --files0-from "$RUNNER_TEMP/sdk-repro-paths")" &&
-                 [ "$repro_verdict" = not-required ]; then
-                single_build=true
-                echo "::notice::Only known documentation changed; building the SDK once"
+              if [ "${SDK_REPRO_PER_CHANGE:-}" = on ]; then
+                # A queue entry is judged against main's tip. Its first parent, like the
+                # base the merge_group event names, can be an unlanded entry's group.
+                # Unless main's tip is strictly below this commit, the base stays empty
+                # and nothing is skipped.
+                base="$GITHUB_SHA^1"
+                if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+                  base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+                    [ "$base" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+                    git merge-base --is-ancestor "$base" "$GITHUB_SHA" || base=""
+                fi
+                decider="$RUNNER_TEMP/base-sdk-repro-inputs.py"
+                if [ -n "$base" ] &&
+                   git show "$base:scripts/sdk_repro_inputs.py" > "$decider" 2>/dev/null &&
+                   git diff --name-only -z --no-renames "$base" "$GITHUB_SHA" \
+                     > "$RUNNER_TEMP/sdk-repro-paths" &&
+                   repro_verdict="$(python3 -I "$decider" --files0-from "$RUNNER_TEMP/sdk-repro-paths")" &&
+                   [ "$repro_verdict" = not-required ]; then
+                  echo "::notice::Only known documentation changed; building the SDK once"
+                else
+                  echo "::notice::Building the SDK twice (verdict: ${repro_verdict:-unavailable})"
+                  repro_verdict=required
+                fi
               else
-                echo "::notice::Building the SDK twice (verdict: ${repro_verdict:-unavailable})"
+                repro_verdict=nightly
+                echo "::notice::Building the SDK once; the nightly run and release tags prove it reproducible"
+              fi
+              if [ "$repro_verdict" = nightly ] || [ "$repro_verdict" = not-required ]; then
+                single_build=true
               fi
               ;;
           esac
@@ -1491,6 +1536,10 @@ jobs:
           # every other event; unset, pull requests and queue runs split and
           # everything else is serial.
           CTEST_PARALLEL_SETTING: ${{ (github.event_name == 'workflow_dispatch' && inputs.ctest_parallel) || vars.VELLUM_CTEST_PARALLEL || ((github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'split') || 'off' }}
+          # How many pr-fast and slow tests the split's second process runs
+          # at once: `1` or `2`; unset, 2 on a runner with at least 6 build
+          # jobs and 1 on a smaller one.
+          CTEST_OTHER_JOBS_SETTING: ${{ vars.VELLUM_CTEST_OTHER_JOBS }}
         run: |
           set -uo pipefail
           export VELLUM_MIRROR_LIVE_GPU=1
@@ -1503,16 +1552,26 @@ jobs:
           : > "$flake_out/status"
           # The levels `split` and `on` run two ctest processes at once: the
           # gpu-labelled tests (one at a time, as before) beside the pr-fast
-          # and slow ones (also one at a time). The labels are the classes of
+          # and slow ones (two at a time on a runner with at least 6 build
+          # jobs, otherwise one). The labels are the classes of
           # scripts/ctest_classes.json, disjoint and complete by construction,
           # and the counts are checked here too: any gap runs the serial pass.
           # A gpu-labelled test never runs beside another: they all run in
-          # one process, and every ctest that runs tests here passes -j1, so a
+          # one process, and every ctest that can run one passes -j1, so a
           # CTEST_PARALLEL_LEVEL in the runner's environment cannot change
           # that. The overlap check below sends a test carrying both labels
           # to the serial pass.
           gpu_label='^gpu$'
           other_label='^(pr-fast|slow)$'
+          case "${CTEST_OTHER_JOBS_SETTING:-}" in
+            1|2) other_jobs="$CTEST_OTHER_JOBS_SETTING" ;;
+            *)
+              other_jobs=1
+              if [[ "${VELLUM_BUILD_JOBS:-}" =~ ^[0-9]+$ ]] && [ "$VELLUM_BUILD_JOBS" -ge 6 ]; then
+                other_jobs=2
+              fi
+              ;;
+          esac
           # The tests the manifest lists under run-first run before the rest,
           # so the ones that most often fail end the job early instead of
           # after the whole pass. They are left out of every later selection,
@@ -1614,7 +1673,8 @@ jobs:
             ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$gpu_label" --no-tests=error --output-on-failure \
               --output-log "$RUNNER_TEMP/ctest-gpu.log" > "$RUNNER_TEMP/ctest-gpu.capture" 2>&1 &
             gpu_pid=$!
-            ctest --test-dir build-gpu -j1 ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
+            echo "::notice::ctest runs the gpu tests one at a time and the pr-fast and slow tests $other_jobs at a time"
+            ctest --test-dir build-gpu -j"$other_jobs" ${excl[@]+"${excl[@]}"} -L "$other_label" --no-tests=error --output-on-failure \
               --output-log "$RUNNER_TEMP/ctest-other.log" > "$RUNNER_TEMP/ctest-other.capture" 2>&1 &
             other_pid=$!
             gpu_status=0
@@ -2727,6 +2787,219 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  gpu-package-offslot:
+    name: gpu-package-offslot
+    # Measures moving the relocatable half of a queue proof off its macOS VM
+    # slot. Apple's licence allows two macOS VMs per host and every gate
+    # shares them, but the browser payload and the reproducible SDK pair need
+    # no GPU: they compile with ccache disabled on purpose and leave archives
+    # that do not name the build directory. This job runs those steps of
+    # gpu-macos-arm64 on a runner that holds no VM slot, reading each script
+    # from that job with scripts/extract_workflow_step.py so the two cannot
+    # drift, and uploads the outputs with a receipt
+    # (scripts/gpu_package_receipt.py) whose digest is this job's output.
+    #
+    # Off unless the repository variable VELLUM_GPU_COMPILE_SPLIT is `shadow`
+    # or `on`. Both modes only build and upload here; nothing reads the
+    # package yet, so the proof job runs exactly as before and this job can
+    # never change its result. It runs only for a merge group that decide did
+    # not route to a report, where the full proof always builds, and never for
+    # a fork. It runs only on a GitHub-hosted runner: a merge group names a
+    # queue ref, not the origin of its constituent pull requests, so the
+    # candidate code must never run on a persistent self-hosted host. A
+    # non-VM fleet lane needs a verified isolation boundary first.
+    needs: decide
+    if: ${{ !cancelled() && (vars.VELLUM_GPU_COMPILE_SPLIT == 'shadow' || vars.VELLUM_GPU_COMPILE_SPLIT == 'on') && github.event_name == 'merge_group' && !(needs.decide.result == 'success' && (needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '')) }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    # A measurement: a failure here must not redden the run, which a later
+    # push reads before it may reuse this run's proof.
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      receipt_sha256: ${{ steps.receipt.outputs.sha256 }}
+    env:
+      VELLUM_PROOF_JOB: gpu-macos-arm64
+    steps:
+      - name: Check out full preserved Vellum history without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The proof VM compiles with its golden's Xcode, and a package built by
+      # another compiler is other code, not only another LC_UUID. The
+      # repository variable VELLUM_GPU_PACKAGE_DEVELOPER_DIR selects one of
+      # this image's Xcodes to match it; unset, the image default. Every Xcode
+      # the image holds is listed, and the receipt records the one used.
+      #
+      # Each later step runs one gpu-macos-arm64 step's script as written.
+      # The helper refuses a step that is missing, repeated, or uses an
+      # expression only Actions can expand.
+      - name: Record the packaging toolchain
+        shell: bash
+        env:
+          PACKAGE_DEVELOPER_DIR: ${{ vars.VELLUM_GPU_PACKAGE_DEVELOPER_DIR }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PACKAGE_DEVELOPER_DIR:-}" ]; then
+            [[ "$PACKAGE_DEVELOPER_DIR" =~ ^/Applications/Xcode[A-Za-z0-9_.-]*\.app/Contents/Developer$ ]] || { echo "::error::the developer directory has an unexpected form"; exit 1; }
+            test -d "$PACKAGE_DEVELOPER_DIR"
+            export DEVELOPER_DIR="$PACKAGE_DEVELOPER_DIR"
+            printf 'DEVELOPER_DIR=%s\n' "$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            echo "$app: $(DEVELOPER_DIR="$app/Contents/Developer" xcrun clang --version 2>/dev/null | head -n 1)"
+          done
+          mkdir -p "$RUNNER_TEMP/gpu-package"
+          python3 -I scripts/gpu_package_receipt.py toolchain > "$RUNNER_TEMP/gpu-package/toolchain.json"
+          cat "$RUNNER_TEMP/gpu-package/toolchain.json"
+          cat > "$RUNNER_TEMP/run-proof-step.sh" <<'SH'
+          #!/bin/bash
+          set -euo pipefail
+          script="$(mktemp "$RUNNER_TEMP/proof-step.XXXXXX")"
+          python3 -I scripts/extract_workflow_step.py --workflow .github/workflows/gpu-macos.yml \
+            --job "$VELLUM_PROOF_JOB" --step "$1" --output "$script"
+          started=$SECONDS
+          bash --noprofile --norc -e -o pipefail "$script"
+          echo "$1: $((SECONDS - started)) s" | tee -a "$RUNNER_TEMP/gpu-package/step-seconds.txt"
+          SH
+          chmod +x "$RUNNER_TEMP/run-proof-step.sh"
+
+      - name: Derive the release identity from CMakeLists.txt
+        id: release-identity
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Derive the release identity from CMakeLists.txt"
+
+      - name: Size builds to this runner
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Size builds to this runner"
+
+      - name: Download and verify the locked Skia and Dawn archive
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Download and verify the locked Skia and Dawn archive"
+
+      - name: Populate the mirror dependencies for the SDK pair
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The full GPU job fills this directory during its configure. The
+          # off-slot job has no GPU build, so run the same mirror planning
+          # configure explicitly before the extracted SDK reproducibility step.
+          cmake -S . -B "$RUNNER_TEMP/mirror-plan" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVELLUM_BUILD_TESTS=OFF \
+            -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
+            -DVELLUM_ENABLE_GRAPHICS=OFF \
+            -DVELLUM_ENABLE_AUTHORING=OFF \
+            -DVELLUM_ENABLE_GPU=ON \
+            -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"
+
+      - name: Set up the authoring toolchain
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: packages/vellum-ui/package-lock.json
+
+      # The browser payload's check of the authoring fixture builds it with the
+      # packages this step installs.
+      - name: Build the installed TypeScript and JSX Phase 3 fixture
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Build the installed TypeScript and JSX Phase 3 fixture"
+
+      - name: Install the pinned Emscripten SDK
+        timeout-minutes: 60
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Install the pinned Emscripten SDK"
+
+      - name: Install the pinned Chrome browser
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
+        with:
+          chrome-version: 151.0.7922.47
+
+      - name: Export the pinned Chrome browser path
+        shell: bash
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Export the pinned Chrome browser path"
+
+      - name: Record exact Chrome browser provenance
+        shell: bash
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Record exact Chrome browser provenance"
+
+      - name: Build the source-matched browser payload
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Build the source-matched browser payload"
+
+      - name: Prove the installed SDK artifact is reproducible
+        timeout-minutes: 40
+        shell: bash
+        env:
+          # A byte comparison must never compare a cached object with itself.
+          CCACHE_DISABLE: "1"
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Prove the installed SDK artifact is reproducible"
+
+      - name: Scan the SDK archive for the builder's own paths
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/run-proof-step.sh" "Scan the SDK archive for the builder's own paths"
+
+      # The receipt names the commit, the toolchain and every file's sha256.
+      # Its own sha256 leaves only through this job's outputs, so a consumer
+      # never trusts a digest that travelled inside the artifact it checks.
+      - name: Write the package receipt
+        id: receipt
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.release-identity.outputs.archive }}
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/gpu-package"
+          [[ "$ARCHIVE" =~ ^vellum-sdk-[0-9]+\.[0-9]+\.[0-9]+-darwin-arm64\.tar\.gz$ ]] || { echo "::error::archive has an unexpected form"; exit 1; }
+          for file in "$ARCHIVE" SHA256SUMS install.sh install_core.py \
+              vellum-sdk.sha256 sdk-verification.json node-provenance.json \
+              vellum-sterile-acceptance.tar.gz sterile-acceptance-bundle.json \
+              sdk-builder-paths.json web-payload.json phase3-browser-evidence.json \
+              browser-provenance.json; do
+            cp "$RUNNER_TEMP/$file" "$package/$file"
+          done
+          cp -R "$RUNNER_TEMP/web-payload" "$package/web-payload"
+          sha256="$(python3 -I scripts/gpu_package_receipt.py write --dir "$package" \
+            --source-sha "$GITHUB_SHA" --event "$GITHUB_EVENT_NAME" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --toolchain-json "$package/toolchain.json")"
+          python3 -I scripts/gpu_package_receipt.py verify --dir "$package" \
+            --expected-sha256 "$sha256" --source-sha "$GITHUB_SHA"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          echo "::notice title=gpu-package receipt::$sha256 ($(du -sh "$package" | cut -f1))"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-package-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gpu-package/
+          if-no-files-found: error
+          retention-days: 3
+
   gpu-input-key-lookup:
     name: gpu-input-key-lookup
     # Shadow only: says whether an earlier run already proved the key the
@@ -2817,6 +3090,7 @@ jobs:
             --main-pushes "$out/main-pushes.jsonl" "${incomplete[@]}")" || tiers='{"complete":false}'
           printf '::notice title=gpu-input-key::{"schema":"vellum.gpu-input-key-shadow.v3","event":"%s","key":"%s","result":%s}\n' \
             "$GITHUB_EVENT_NAME" "$INPUT_KEY" "$tiers"
+
 
   cancel-destroyed-groups:
     name: cancel-destroyed-groups

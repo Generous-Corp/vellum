@@ -1428,6 +1428,112 @@ class VerifyExtractionTests(unittest.TestCase):
             self.write_ports(root, [first_row, self.ports_row(self.PORTED, "removed")])
             self.assertEqual(self.ports_verdict(root)[0], [])
 
+    def write_row_file(self, root: Path, row: dict, n: int = 1) -> Path:
+        ports = verify_extraction.load_framework_ports()
+        path = root / ports.ROW_DIR / ports.row_file_name(row["framework_path"], n)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(row), encoding="utf-8")
+        return path
+
+    def row_file_verdict(self, root: Path) -> list[str]:
+        """verify_framework's errors about the file set, the ledger and its row files."""
+        ports = verify_extraction.load_framework_ports()
+        errors, _ = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
+        return [e for e in errors if "file set" in e or verify_extraction.FRAMEWORK_PORTS in e or ports.ROW_DIR in e]
+
+    def test_row_files_are_append_only(self) -> None:
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            second = "framework/core/a/src/second.cpp"
+            self.framework_fixture(root, {"framework/core/a/src/a.cpp": b"int a;\n", self.PORTED: b"int n;\n"})
+            record = json.loads((root / verify_extraction.FRAMEWORK_TRANSFER_RECORD).read_text(encoding="utf-8"))
+            record["records"] = [r for r in record["records"] if r["framework_path"].endswith("/a.cpp")]
+            (root / verify_extraction.FRAMEWORK_TRANSFER_RECORD).write_text(json.dumps(record), encoding="utf-8")
+            landed = self.write_row_file(root, self.ports_row(self.PORTED))
+            base = self.git_commit_all(root, "a port landed as a row file")
+            os.environ["VELLUM_GIT_BASE"] = base
+            append_only = "row files are append-only"
+            # Control: the landed row file, unchanged, passes.
+            self.assertEqual(self.row_file_verdict(root), [])
+            # Adding a row file, with its file, passes.
+            (root / second).write_bytes(b"int s;\n")
+            added = self.write_row_file(root, self.ports_row(second))
+            self.assertEqual(self.row_file_verdict(root), [])
+            # Editing a landed row file fails, even when only its bytes change.
+            text = landed.read_text(encoding="utf-8")
+            for edited in (json.dumps(dict(self.ports_row(self.PORTED), reason="rewritten")), text + "\n"):
+                landed.write_text(edited, encoding="utf-8")
+                errors = self.row_file_verdict(root)
+                self.assertTrue(any(append_only in e for e in errors), errors)
+            landed.write_text(text, encoding="utf-8")
+            # Deleting it with its file fails, though the file set then agrees.
+            landed.unlink()
+            (root / self.PORTED).unlink()
+            errors = self.row_file_verdict(root)
+            self.assertTrue(any("removed or renamed" in e for e in errors), errors)
+            # So does renaming it.
+            (root / self.PORTED).write_bytes(b"int n;\n")
+            landed.parent.joinpath("renamed.json").write_text(text, encoding="utf-8")
+            self.assertTrue(any("removed or renamed" in e for e in self.row_file_verdict(root)))
+            landed.parent.joinpath("renamed.json").unlink()
+            landed.write_text(text, encoding="utf-8")
+            # The recorded way to take the file out is a second row file.
+            added.unlink()
+            (root / second).unlink()
+            (root / self.PORTED).unlink()
+            self.write_row_file(root, self.ports_row(self.PORTED, "removed"), 2)
+            self.assertEqual(self.row_file_verdict(root), [])
+
+    def test_ports_json_still_accepts_appended_rows_beside_row_files(self) -> None:
+        # Open pull requests that append to ports.json must not need another merge of main.
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            second = "framework/core/a/src/second.cpp"
+            self.framework_fixture(root, {"framework/core/a/src/a.cpp": b"int a;\n", self.PORTED: b"int n;\n"})
+            record = json.loads((root / verify_extraction.FRAMEWORK_TRANSFER_RECORD).read_text(encoding="utf-8"))
+            record["records"] = [r for r in record["records"] if r["framework_path"].endswith("/a.cpp")]
+            (root / verify_extraction.FRAMEWORK_TRANSFER_RECORD).write_text(json.dumps(record), encoding="utf-8")
+            self.write_ports(root, [self.ports_row(self.PORTED)])
+            os.environ["VELLUM_GIT_BASE"] = self.git_commit_all(root, "a landed ledger row")
+            (root / second).write_bytes(b"int s;\n")
+            self.write_ports(root, [self.ports_row(self.PORTED), self.ports_row(second)])
+            errors, checks = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
+            self.assertEqual([e for e in errors if "ports" in e or "file set" in e], [])
+            self.assertEqual(checks["framework_ports_ledger_appended"], 1)
+            # A row file for the same path as an appended ledger row is a second add, and fails.
+            self.write_row_file(root, self.ports_row(second))
+            self.assertTrue(any("already added" in e for e in self.row_file_verdict(root)))
+
+    def test_a_new_row_file_that_sorts_before_a_landed_one_is_judged_as_new(self) -> None:
+        # Row files sort by path, so a later port can sort first. The joining
+        # blob check must still treat it as appended, and the landed row as landed.
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            early, late = "framework/core/a/src/aa_early.cpp", "framework/core/a/src/zz_late.cpp"
+            self.framework_fixture(root, {"framework/core/a/src/a.cpp": b"int a;\n", late: b"int z;\n"})
+            record = json.loads((root / verify_extraction.FRAMEWORK_TRANSFER_RECORD).read_text(encoding="utf-8"))
+            record["records"] = [r for r in record["records"] if r["framework_path"].endswith("/a.cpp")]
+            (root / verify_extraction.FRAMEWORK_TRANSFER_RECORD).write_text(json.dumps(record), encoding="utf-8")
+            self.write_row_file(root, self.ports_row(late))
+            os.environ["VELLUM_GIT_BASE"] = self.git_commit_all(root, "a landed row file")
+            (root / early).write_bytes(b"int e;\n")
+            right = verify_extraction.git_blob_sha(b"int e;\n")
+            row = self.ports_row(early, commits=["c" * 40], blob=right)
+            self.write_row_file(root, row)
+            ports = verify_extraction.load_framework_ports()
+            entries, errors = ports.load_entries(root)
+            self.assertEqual(errors, [])
+            self.assertEqual([r["framework_path"] for _, r in entries], [early, late])  # sorts first
+            rows, landed = verify_extraction.framework_ports_ordered(root, ports, entries)
+            self.assertEqual(([r["framework_path"] for r in rows], landed), ([early, late], {1}))  # replay order
+            self.assertEqual(self.row_file_verdict(root), [])
+            # Control: the same row with a wrong blob is refused as a joining file.
+            self.write_row_file(root, dict(row, framework_blob="d" * 40))
+            self.assertTrue(any("joins as Pulp" in e for e in self.row_file_verdict(root)))
+
     def write_ports_v2(self, root: Path, rows: list[dict]) -> None:
         path = root / verify_extraction.FRAMEWORK_PORTS
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -3825,6 +3931,45 @@ class VerifyExtractionTests(unittest.TestCase):
         run("update-ref", "refs/remotes/origin/main", commit)
         return commit, run("rev-parse", f"{commit}:{pulp_path}")
 
+    def test_respell_evidence_comes_only_from_the_active_addition(self) -> None:
+        pulp_path, ported = "core/a/include/pulp/a/new.hpp", "framework/core/a/include/vellum/a/new.hpp"
+        data = b"#include <pulp/a/a.hpp>\nnamespace pulp::a { int first(); }\n"
+        renamed = verify_extraction.git_blob_sha(
+            b"#include <vellum/a/a.hpp>\nnamespace vellum::a { int first(); }\n")
+        with tempfile.TemporaryDirectory() as temporary:
+            pulp = Path(temporary) / "pulp"
+            commit, _ = self.pulp_with_file(pulp, pulp_path, data)
+            row = self.ports_row(ported, commits=[commit], pulp_path=pulp_path, blob=renamed)
+            removal = self.ports_row(ported, "removed")
+
+            def collected(rows: list[dict]) -> dict[str, str]:
+                evidence: dict[str, str] = {}
+                self.assertEqual(verify_extraction.framework_ports_pulp_errors(
+                    pulp, "origin/main", rows, self.RENAME, None, evidence), [])
+                return evidence
+
+            self.assertEqual(list(collected([row])), [ported])  # control: the active addition is collected
+            self.assertEqual(collected([row, removal]), {})  # removed after: no active addition, no evidence
+            self.assertEqual(list(collected([removal, row])), [ported])
+
+    def test_a_tracked_symlink_under_the_row_directory_is_refused_even_when_materialized(self) -> None:
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.framework_fixture(root, {"framework/core/a/src/a.cpp": b"int a;\n"})
+            ports = verify_extraction.load_framework_ports()
+            row = root / ports.ROW_DIR / ports.row_file_name(self.PORTED, 1)
+            row.parent.mkdir(parents=True)
+            row.write_text("{}\n")  # a regular file in the checkout...
+            self.git_commit_all(root, "a framework")
+            blob = subprocess.run(["git", "-C", str(root), "hash-object", "-w", "--stdin"], input="target",
+                                  text=True, capture_output=True, check=True).stdout.strip()
+            subprocess.run(["git", "-C", str(root), "update-index", "--cacheinfo",  # ...tracked as a symlink
+                            f"120000,{blob},{ports.ROW_DIR}/{row.name}"], check=True)
+            errors = verify_extraction.framework_indexed_link_errors(root, ports)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("is a tracked symlink", errors[0])
+
     def test_a_ports_row_s_pulp_proof_refuses_each_way_the_row_can_misstate_pulp(self) -> None:
         pulp_path, ported = "core/a/include/pulp/a/new.hpp", "framework/core/a/include/vellum/a/new.hpp"
         data = b"#include <pulp/a/a.hpp>\nnamespace pulp::a { int first(); }\n"
@@ -3987,6 +4132,123 @@ class VerifyExtractionTests(unittest.TestCase):
             (root / "framework").mkdir()
             _, errors = verify_extraction.framework_transfer_state(root)
             self.assertIn(f"framework/ exists without {verify_extraction.FRAMEWORK_TRANSFER_RECORD}", errors)
+
+    def test_ports_row_files_without_framework_are_refused_not_read_as_framework_absent(self) -> None:
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            row_dir = root / "provenance/framework/ports.d"
+            row_dir.mkdir(parents=True)
+            (row_dir / "a.cpp~00000000~1.json").write_text("{}\n")
+            _, errors = verify_extraction.framework_transfer_state(root)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("exist without framework/: the transfer's data lands only with the transferred tree", errors[0])
+            self.assertIn("provenance/framework/ports.d", errors[0])
+            errors, checks = verify_extraction.verify_framework(root, None, "main")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("provenance/framework/ports.d", errors[0])
+            self.assertNotIn("framework", checks)  # never reported as "absent"
+
+    def test_a_dangling_row_directory_link_counts_as_transfer_data_without_framework(self) -> None:
+        # Path.exists() follows the link, so a dangling ports.d link read as "absent" and verify_framework
+        # returned "framework absent" without judging it.
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "provenance/framework").mkdir(parents=True)
+            (root / "provenance/framework/ports.d").symlink_to(root / "nowhere")
+            self.assertFalse((root / "provenance/framework/ports.d").exists())
+            _, errors = verify_extraction.framework_transfer_state(root)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("provenance/framework/ports.d", errors[0])
+            errors, checks = verify_extraction.verify_framework(root, None, "main")
+            self.assertEqual(len(errors), 1, errors)
+            self.assertNotIn("framework", checks)
+            # The checkout reader refuses the same link when framework/ exists.
+            self.assertEqual(verify_extraction.load_framework_ports().read_row_files(root)[1],
+                             ["provenance/framework/ports.d: is a symlink"])
+
+    def test_a_gitlink_at_the_row_directory_is_refused_not_read_as_no_row_files(self) -> None:
+        # A gitlink checks out as an empty directory, which the checkout reader reads as "no row files".
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.framework_fixture(root, {"framework/core/a/src/a.cpp": b"int a;\n"})
+            self.git_commit_all(root, "a framework")
+            ports = verify_extraction.load_framework_ports()
+            self.assertEqual(verify_extraction.framework_indexed_link_errors(root, ports), [])
+            (root / ports.ROW_DIR).mkdir(parents=True)
+            subprocess.run(["git", "-C", str(root), "update-index", "--add", "--cacheinfo",
+                            f"160000,{'a' * 40},{ports.ROW_DIR}"], check=True)
+            self.assertEqual(ports.read_row_files(root), ({}, []))  # the checkout alone cannot tell
+            errors = verify_extraction.framework_indexed_link_errors(root, ports)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("is a gitlink", errors[0])
+            verdict, _ = verify_extraction.verify_framework(root, None, "main", defer_identity=True)
+            self.assertTrue(any("is a gitlink" in e for e in verdict), verdict)
+
+    def test_the_origin_guard_identifies_entries_by_position_not_by_contents(self) -> None:
+        # A new entry equal to a historical native row is still a separate entry: the path has since
+        # acquired a landed Pulp origin, so it moves a Pulp file to native.
+        path = "framework/core/a/src/p.cpp"
+        native = self.ports_row(path)
+        removed = self.ports_row(path, "removed")
+        pulp = self.ports_row(path, commits=["a" * 40])
+        history = [native, removed, pulp]
+        self.assertEqual(len(self.origin_guard(history + [native], history)), 1)  # ports.json, new row
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.hide_ci_git_base()
+            self.framework_fixture(root, {self.TRANSFERRED: b"int a;\n"})
+            for number, row in enumerate(history, 1):
+                self.write_row_file(root, row, number)
+            base = self.git_commit_all(root, "the base")
+            ports = verify_extraction.load_framework_ports()
+            env = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/pull/1/merge", "VELLUM_GIT_BASE": base}
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(verify_extraction.framework_ports_origin_errors(root, ports, {self.TRANSFERRED}), [])
+                self.write_row_file(root, native, 4)  # a new row file equal to the first
+                errors = verify_extraction.framework_ports_origin_errors(root, ports, {self.TRANSFERRED})
+            self.assertEqual(len(errors), 1, errors)
+
+    def test_the_proof_keeps_replay_order_and_the_active_addition_for_a_path_in_both_stores(self) -> None:
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = "framework/core/a/src/mixed.cpp"
+            self.framework_fixture(root, {"framework/core/a/src/a.cpp": b"int a;\n", path: b"int m;\n"})
+            self.write_respell(root, [])
+            landed_row = self.ports_row(path, commits=["c" * 40])
+            gone = self.ports_row(path, "removed")
+            self.write_row_file(root, landed_row, 1)
+            self.write_row_file(root, gone, 2)
+            os.environ["VELLUM_GIT_BASE"] = self.git_commit_all(root, "a port landed as a row file, then removed")
+            appended = self.ports_row(path, commits=["d" * 40])
+            self.write_ports(root, [appended])  # a legacy row, appended later, replays before the row files
+            ports = verify_extraction.load_framework_ports()
+            entries, errors = ports.load_entries(root)
+            self.assertEqual(errors, [])
+            rows, landed = verify_extraction.framework_ports_ordered(root, ports, entries)
+            self.assertEqual(rows, [appended, landed_row, gone])  # replay order, not landed-first
+            self.assertEqual(landed, {1, 2})
+            # The active addition is the one replay leaves: here the path is removed, so none.
+            self.assertEqual(verify_extraction.framework_active_additions(rows), {})
+            self.assertEqual(verify_extraction.framework_active_additions(rows[:2]), {path: 1})
+            # The respell exemptions follow the active addition: the landed one, not the appended one.
+            seen = {}
+
+            def capture(*args, **kwargs):
+                seen.update(kwargs)
+                return [], {}
+            with mock.patch.object(verify_extraction, "framework_respell_errors", side_effect=capture):
+                verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
+            self.assertEqual(seen.get("landed"), set())  # removed: neither
+            self.assertEqual(seen.get("appended"), set())
+            os.remove(root / ports.ROW_DIR / ports.row_file_name(path, 2))  # the removal is not in this checkout
+            self.write_ports(root, [])
+            with mock.patch.object(verify_extraction, "framework_respell_errors", side_effect=capture):
+                verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
+            self.assertEqual((seen.get("landed"), seen.get("appended")), ({path}, set()))
 
     def test_the_transfer_state_refuses_a_history_base_that_is_missing_or_that_lost_framework(self) -> None:
         self.hide_ci_git_base()
