@@ -377,6 +377,9 @@ set(CMAKE_SYSTEM_PROCESSOR "")
 set(CMAKE_OSX_SYSROOT iphonesimulator)
 set(CMAKE_OSX_ARCHITECTURES arm64)
 set(APPLE TRUE)
+# A Windows host cross-configuring iOS still has WIN32 set; mirror that here so the
+# Windows-only provider steps are proven to stay off for a non-Windows target.
+set(WIN32 TRUE)
 set(VELLUM_REQUIRE_GPU ON)
 set(VELLUM_SKIA_DIR "${CMAKE_SOURCE_DIR}/asset")
 set(VELLUM_MACOS_DEPLOYMENT_TARGET 13.3)
