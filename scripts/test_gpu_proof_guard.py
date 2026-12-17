@@ -7,7 +7,7 @@ import glob
 import importlib.util
 import os
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 try:
@@ -269,6 +269,139 @@ class GuardWorkflowTests(unittest.TestCase):
         triggers = self.workflow.get("on") or self.workflow.get(True)
         self.assertIn("schedule", triggers)
         self.assertEqual(triggers["workflow_run"]["workflows"], ["Locked macOS GPU proof"])
+
+
+NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+
+
+def main_run(number, conclusion, *, hours_ago, sha=None, event="schedule", status="completed",
+             actor="github-actions[bot]", branch="main"):
+    created = NOW - timedelta(hours=hours_ago)
+    return {"id": number, "conclusion": conclusion if status == "completed" else None, "status": status,
+            "event": event, "head_branch": branch, "head_sha": sha or f"sha{number}",
+            "path": guard.WORKFLOW_PATH, "created_at": f"{created:%Y-%m-%dT%H:%M:%SZ}",
+            "html_url": f"https://github.com/{REPO}/actions/runs/{number}",
+            "head_repository": {"full_name": REPO}, "triggering_actor": {"login": actor}}
+
+
+class MainProofTests(unittest.TestCase):
+    def evaluate(self, runs, gap=30):
+        return guard.evaluate_main_proof(runs, repository=REPO, now=NOW, max_gap_hours=gap)
+
+    def test_a_green_nightly_within_the_window_raises_nothing(self) -> None:
+        report = self.evaluate([main_run(2, "success", hours_ago=3), main_run(1, "failure", hours_ago=27)])
+        self.assertEqual(report["alarms"], [])
+        self.assertIsNone(report["bad_range"])
+
+    def test_a_failed_cancelled_or_timed_out_nightly_alarms_with_the_bad_range(self) -> None:
+        for conclusion in ("failure", "cancelled", "timed_out", "startup_failure"):
+            with self.subTest(conclusion=conclusion):
+                runs = [main_run(3, conclusion, hours_ago=2, sha="bbb"), main_run(2, "failure", hours_ago=26, sha="aaa"),
+                        main_run(1, "success", hours_ago=50, sha="ggg")]
+                report = self.evaluate(runs)
+                self.assertEqual(len(report["alarms"]), 1, report)
+                self.assertIn(conclusion, report["alarms"][0])
+                self.assertEqual(report["first_bad_sha"], "aaa")
+                self.assertEqual(report["bad_range"], f"https://github.com/{REPO}/compare/ggg...aaa")
+                self.assertEqual([run["id"] for run in report["failing_runs"]], [3, 2])
+
+    def test_no_run_in_the_window_alarms_even_when_the_last_one_passed(self) -> None:
+        report = self.evaluate([main_run(1, "success", hours_ago=31)])
+        self.assertEqual(len(report["alarms"]), 1)
+        self.assertIn("no full proof of main started", report["alarms"][0])
+        self.assertTrue(self.evaluate([])["alarms"])
+        # A run still in progress counts as started.
+        self.assertEqual(self.evaluate([main_run(2, None, hours_ago=1, status="in_progress"),
+                                        main_run(1, "success", hours_ago=31)])["alarms"], [])
+
+    def test_only_backstop_runs_count(self) -> None:
+        green = main_run(1, "success", hours_ago=2)
+        for label, other in (
+            ("a person's dispatch", main_run(5, "failure", hours_ago=1, event="workflow_dispatch", actor="someone")),
+            ("a push", main_run(5, "failure", hours_ago=1, event="push")),
+            ("another branch", main_run(5, "failure", hours_ago=1, branch="dry-run/v1")),
+            ("a fork", {**main_run(5, "failure", hours_ago=1), "head_repository": {"full_name": "x/y"}}),
+            ("another workflow", {**main_run(5, "failure", hours_ago=1), "path": "other.yml"}),
+            ("a periodic proof that yielded its Mac",
+             main_run(5, "cancelled", hours_ago=1, event="workflow_dispatch")),
+        ):
+            with self.subTest(case=label):
+                self.assertEqual(self.evaluate([green, other])["alarms"], [])
+        # The control: the bot's own dispatch is a backstop run, and its failure alarms.
+        bot = main_run(5, "failure", hours_ago=1, event="workflow_dispatch")
+        self.assertTrue(self.evaluate([green, bot])["alarms"])
+
+    def test_the_issue_opens_comments_once_per_new_bad_run_and_closes_on_green(self) -> None:
+        posts, patches = [], []
+        post = lambda path, payload: posts.append((path, payload))
+        patch = lambda path, payload: patches.append((path, payload))
+        bad = self.evaluate([main_run(2, "failure", hours_ago=1, sha="bbb"), main_run(1, "success", hours_ago=25, sha="ggg")])
+        self.assertEqual(guard.sync_main_proof_issue(REPO, bad, lambda p: [], post, patch), "opened an issue")
+        self.assertEqual(posts[-1][0], f"repos/{REPO}/issues")
+        self.assertEqual(posts[-1][1]["title"], guard.MAIN_PROOF_ISSUE_TITLE)
+        body = posts[-1][1]["body"]
+        for fragment in ("runs/2", "compare/ggg...bbb", "Last green", "<!-- main-proof-run: 2 -->"):
+            self.assertIn(fragment, body)
+        open_issue = [{"number": 7, "title": guard.MAIN_PROOF_ISSUE_TITLE, "body": body},
+                      {"number": 9, "title": guard.MAIN_PROOF_ISSUE_TITLE, "body": ""},
+                      {"number": 8, "title": guard.ISSUE_TITLE, "body": ""}]
+        posts.clear()
+        # The same bad run again: the body is refreshed, nobody is notified, the duplicate closes.
+        self.assertEqual(guard.sync_main_proof_issue(REPO, bad, lambda p: open_issue, post, patch), "updated issue 7")
+        self.assertEqual(posts, [])
+        self.assertIn((f"repos/{REPO}/issues/9", {"state": "closed", "state_reason": "not_planned"}), patches)
+        # A newer bad run comments.
+        worse = self.evaluate([main_run(3, "failure", hours_ago=0.5), main_run(2, "failure", hours_ago=1, sha="bbb"),
+                               main_run(1, "success", hours_ago=25, sha="ggg")])
+        self.assertIn("commented", guard.sync_main_proof_issue(REPO, worse, lambda p: open_issue[:1], post, patch))
+        self.assertEqual(posts[-1][0], f"repos/{REPO}/issues/7/comments")
+        # A green run closes it, and never touches the cheap-lane alarm issue.
+        patches.clear()
+        healthy = self.evaluate([main_run(4, "success", hours_ago=0.2), main_run(3, "failure", hours_ago=0.5)])
+        outcome = guard.sync_main_proof_issue(REPO, healthy, lambda p: open_issue[::2], post, patch)
+        self.assertEqual(outcome, "main proof healthy; closed issue 7")
+        self.assertEqual(patches, [(f"repos/{REPO}/issues/7", {"state": "closed", "state_reason": "completed"})])
+
+    def test_its_issue_is_not_the_cheap_lane_alarm_issue(self) -> None:
+        # sync_issue closes every open issue titled ISSUE_TITLE when the
+        # cheap-lane alarms clear; sharing it would close this one silently.
+        self.assertNotEqual(guard.MAIN_PROOF_ISSUE_TITLE, guard.ISSUE_TITLE)
+
+    def test_it_reads_scheduled_and_dispatched_runs_of_main(self) -> None:
+        seen: list[str] = []
+
+        def api(path):
+            seen.append(path)
+            return {"workflow_runs": [main_run(1, "success", hours_ago=2)] if "schedule" in path else []}
+
+        self.assertEqual(guard.main_proof(repository=REPO, max_gap_hours=30, api=api, now=NOW)["alarms"], [])
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all("branch=main" in path and guard.WORKFLOW_FILE in path for path in seen), seen)
+
+
+class MainProofWorkflowTests(unittest.TestCase):
+    """Text checks, so they run (and fail) without PyYAML too."""
+
+    def setUp(self) -> None:
+        self.text = (ROOT / ".github/workflows/gpu-proof-guard.yml").read_text(encoding="utf-8")
+        start = self.text.find("\n  main-proof-watch:\n")
+        self.assertNotEqual(start, -1, "gpu-proof-guard.yml has no main-proof-watch job")
+        self.job = self.text[start:]
+
+    def test_the_watch_runs_on_the_schedule_and_on_completed_main_proofs(self) -> None:
+        self.assertIn("cron: '23 */6 * * *'", self.text)
+        for fragment in ("github.event_name != 'workflow_run'", "head_branch == 'main'",
+                         "event == 'schedule'", "event == 'workflow_dispatch'",
+                         "triggering_actor.login == 'github-actions[bot]'",
+                         "head_repository.full_name == github.repository"):
+            self.assertIn(fragment, self.job)
+        self.assertIn("gpu_proof_guard.py main-proof", self.job)
+        self.assertIn("--issue", self.job)
+
+    def test_the_watch_can_only_read_runs_and_write_issues(self) -> None:
+        self.assertIn("      actions: read\n      issues: write\n      contents: read\n", self.job)
+        self.assertNotIn("actions: write", self.job)
+        self.assertIn("group: gpu-proof-guard-main-proof", self.job)
 
 
 if __name__ == "__main__":

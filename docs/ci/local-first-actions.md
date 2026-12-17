@@ -310,6 +310,15 @@ any queue or `main` run failed at a GPU-only step, or more than one in ten
 queue runs failed. The issue closes when the alarms clear. Both live in
 `scripts/gpu_proof_guard.py`.
 
+A third job, `main-proof-watch`, watches the full proof of `main` that runs on
+a schedule: the nightly run, and any periodic run this repository's own
+workflows dispatch. When the latest one failed, was cancelled or timed out, or
+when none started in the last 30 hours, it opens or updates one issue titled
+"Main GPU proof: failed or missing". The issue links the failing runs and the
+range from the last green sha to the first bad one, and closes when a later run
+passes. It runs after each such proof and every six hours, which catches a
+scheduled run GitHub never started.
+
 ### Organization settings required before enablement
 
 An organization administrator must update runner group **8**
