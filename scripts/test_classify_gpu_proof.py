@@ -661,6 +661,28 @@ class CheapLaneStepTests(StepHarness):
         sha = self.merge({"scripts/classify_gpu_proof.py": SCRIPT.read_text() + "\n# edit\n"})
         self.assertEqual(self.run_depth(sha)[1], "")
 
+    def test_a_malformed_path_list_never_answers_cheap_or_not_required(self) -> None:
+        listing = Path(self.directory.name) / "paths"
+        for data in (b"docs/a.md", b"docs/a.md\0\0docs/b.md\0", b"docs//a.md\0", b"./docs/a.md\0",
+                     b"docs/./a.md\0", b"docs/a/\0", b"docs/../a.md\0", b"/docs/a.md\0", b"\xff\0",
+                     b"provenance/pulp-observatory/cursor.json"):
+            with self.subTest(data=data):
+                listing.write_bytes(data)
+                for mode, answer in (("--early-proof", "early\n"), (None, "required\n")):
+                    args = ["python3", "-I", str(SCRIPT), "--classes-file",
+                            str(self.root / "scripts/ctest_classes.json"), "--files0-from", str(listing)]
+                    if mode:
+                        args.insert(3, mode)
+                    self.assertEqual(subprocess.run(args, capture_output=True, text=True).stdout, answer)
+        # Controls: the same paths, well formed, are cheap and not required.
+        listing.write_bytes(b"docs/a.md\0")
+        early = ["python3", "-I", str(SCRIPT), "--early-proof", "--classes-file",
+                 str(self.root / "scripts/ctest_classes.json"), "--files0-from", str(listing)]
+        self.assertEqual(subprocess.run(early, capture_output=True, text=True).stdout, "cheap\n")
+        listing.write_bytes(CURSOR.encode() + b"\0")
+        plain = ["python3", "-I", str(SCRIPT), "--files0-from", str(listing)]
+        self.assertEqual(subprocess.run(plain, capture_output=True, text=True).stdout, "not-required\n")
+
     def test_the_guard_refuses_the_cheap_lane_outside_a_pull_request_or_for_a_gpu_change(self) -> None:
         docs = self.merge({"docs/note.md": "x\n"})
         for event in ("merge_group", "push", "workflow_dispatch"):
@@ -703,6 +725,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
     # The steps the cheap lane runs; every other proof step must skip when it is chosen.
     CHEAP_KEEPS = {
         CLASSIFY_STEP, DEPTH_STEP, "Derive the release identity from CMakeLists.txt",
+        "Check changed tests that read a clock",
         "Check out full preserved Vellum history without credentials",
         "Reuse an identical-tree proof", "Re-check the external state a reused proof read",
         "Agree with the early decision", "Refuse to build off a Mac",

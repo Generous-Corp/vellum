@@ -161,6 +161,12 @@ foreach(_vellum_mirror_manifest IN ITEMS provenance/framework/ports.json provena
             "${PROJECT_SOURCE_DIR}/${_vellum_mirror_manifest}")
     endif()
 endforeach()
+# A row file in the ports ledger's directory decides what is compiled too.
+file(GLOB _vellum_mirror_port_rows CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/provenance/framework/ports.d/*.json")
+foreach(_vellum_mirror_port_row IN LISTS _vellum_mirror_port_rows)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vellum_mirror_port_row}")
+endforeach()
 # The plan names this directory for the binary-data include root.
 set(VELLUM_MIRROR_BINARY_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/vellum-mirror-binary-data")
 include("${_vellum_mirror_plan_cmake}")
