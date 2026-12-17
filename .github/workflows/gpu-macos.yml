@@ -193,6 +193,34 @@ jobs:
             echo "::notice::Running the full proof"
           fi
 
+      # Merge groups only, and only for an entry whose proof needs a Mac:
+      # gpu-macos-arm64 is queued the moment this job ends, and runners take
+      # queued jobs roughly in queued order, so this waits, bounded, until the
+      # entry ahead in the base chain has queued its proof. The script holds
+      # the token, so it comes from main's tip, never from the candidate's
+      # checkout; without a tip strictly below this commit it does not run.
+      # Any failure leaves the outputs above as they were: the proof runs.
+      - name: Queue behind the entry ahead
+        if: github.event_name == 'merge_group' && steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
+        continue-on-error: true
+        timeout-minutes: 11
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -uo pipefail
+          trusted="$RUNNER_TEMP/trusted-order-queue-proofs.py"
+          if ! { tip="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$tip" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$tip" "$GITHUB_SHA" &&
+              git show "$tip:scripts/order_queue_proofs.py" > "$trusted" 2>/dev/null; }; then
+            echo "::notice::no trusted order_queue_proofs.py on main's tip; the proof queues now"
+            exit 0
+          fi
+          python3 -I "$trusted" --repository "$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF" --event-base "${EVENT_BASE:-}" --max-wait 600
+
   gpu-macos-arm64:
     name: gpu-macos-arm64
     needs: decide

@@ -196,6 +196,112 @@ DECIDE_STEPS = (
     "Classify the change against the base's rules",
     "Reuse an identical-tree proof",
 )
+# decide's one step of its own, after the copies: a merge group's wait for the
+# entry ahead to queue its proof (scripts/order_queue_proofs.py).
+ORDER_STEP = "Queue behind the entry ahead"
+ORDER_IF = ("        if: github.event_name == 'merge_group' && "
+            "steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''\n")
+
+
+# The queue-order step's whole run text, byte for byte. The script holds the
+# token, so it must be main's copy: tip is main's tip from the checkout, the
+# same ref the classifier and selector come from, strictly below this commit;
+# a failed extraction ends the step before anything runs; and only the
+# extracted copy runs.
+ORDER_RUN = """\
+          set -uo pipefail
+          trusted="$RUNNER_TEMP/trusted-order-queue-proofs.py"
+          if ! { tip="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" &&
+              [ "$tip" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ] &&
+              git merge-base --is-ancestor "$tip" "$GITHUB_SHA" &&
+              git show "$tip:scripts/order_queue_proofs.py" > "$trusted" 2>/dev/null; }; then
+            echo "::notice::no trusted order_queue_proofs.py on main's tip; the proof queues now"
+            exit 0
+          fi
+          python3 -I "$trusted" --repository "$GITHUB_REPOSITORY" \\
+            --ref "$GITHUB_REF" --event-base "${EVENT_BASE:-}" --max-wait 600
+"""
+
+
+# decide's whole body, every step in order with every key, but no comments or
+# blank lines, and the two run bodies it copies from gpu-macos-arm64 folded to
+# a marker (test_decide_reaches_the_answer_the_proof_job_reaches holds them
+# byte-equal to the proof job's). Any added, unnamed or duplicate step, and any
+# change to a shell, env, working directory, the checkout's settings or the
+# job's own keys, breaks the equality.
+COPIED_RUN = "        run: | <the proof job's copy>"
+DECIDE_SKELETON = """\
+    name: decide
+    if: """ + DECIDE_IF[8:] + """
+    runs-on: ${{ fromJSON(vars.VELLUM_DECIDE_RUNS_ON_JSON || '["ubuntu-24.04"]') }}
+    timeout-minutes: 15
+    continue-on-error: true
+    outputs:
+""" + DECIDE_OUTPUTS + """
+    steps:
+      - name: Check out full preserved Vellum history without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify the change against the base's rules
+        id: classify
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        timeout-minutes: 5
+        shell: bash
+""" + COPIED_RUN + """
+      - name: Reuse an identical-tree proof
+        id: reuse
+        if: (github.event_name == 'merge_group' && steps.classify.outputs.unaffected != 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        timeout-minutes: 5
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_BEFORE: ${{ github.event.before }}
+""" + COPIED_RUN + """
+      - name: Queue behind the entry ahead
+""" + ORDER_IF + """\
+        continue-on-error: true
+        timeout-minutes: 11
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+""" + ORDER_RUN
+# The workflow-wide keys every job inherits: no defaults, and only this env.
+WORKFLOW_ENV = ["VELLUM_UNLISTED_TEST_POLICY", "GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "SSH_ASKPASS",
+                "GCM_INTERACTIVE", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"]
+
+
+def decide_skeleton(text: str) -> str:
+    out, folding, step = [], False, None
+    for line in workflow_jobs(text)["decide"].splitlines():
+        if folding and (not line.strip() or line.startswith(" " * 10)):
+            continue
+        folding = False
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line.startswith("      - "):
+            named = re.match(r"      - name: (.*)$", line)
+            step = named.group(1) if named else None
+        if step in DECIDE_STEPS[1:] and line == "        run: |":
+            out.append(COPIED_RUN)
+            folding = True
+            continue
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def inherited_problems(text: str) -> list[str]:
+    head = text.split("\njobs:\n", 1)[0]
+    problems = ["defaults"] if re.search(r"(?m)^defaults:", head) else []
+    env = re.search(r"(?ms)^env:\n(.*?)^\S", head)
+    if not env or re.findall(r"(?m)^  ([A-Za-z_][A-Za-z0-9_]*):", env.group(1)) != WORKFLOW_ENV:
+        problems.append("env")
+    return problems
+
+
 AGREE_STEP = "Agree with the early decision"
 OFF_MAC_STEP = "Refuse to build off a Mac"
 
@@ -2866,7 +2972,7 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertNotIn("write", decide)
         decide_steps = job_step_blocks(decide)
         proof_steps = job_step_blocks(jobs["gpu-macos-arm64"])
-        self.assertEqual(list(decide_steps), list(DECIDE_STEPS))
+        self.assertEqual(list(decide_steps), [*DECIDE_STEPS, ORDER_STEP])
         for name in DECIDE_STEPS:
             with self.subTest(step=name):
                 self.assertEqual(decide_steps[name], proof_steps[name])
@@ -2877,6 +2983,68 @@ class RunnerPolicyTests(unittest.TestCase):
         drifted = gpu.replace("verdict=\"\"\n", "verdict=\"x\"\n", 1)
         self.assertNotEqual(job_step_blocks(workflow_jobs(drifted)["decide"])[DECIDE_STEPS[1]],
                             proof_steps[DECIDE_STEPS[1]])
+
+    def test_the_queue_order_wait_runs_only_in_merge_groups_and_never_holds_the_proof(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        jobs = workflow_jobs(gpu)
+        step = job_step_blocks(jobs["decide"])[ORDER_STEP]
+        guards = [line for line in step.splitlines(keepends=True) if line.startswith("        if:")]
+        # Merge groups only, and only for a proof that still needs a Mac.
+        self.assertEqual(guards, [ORDER_IF])
+        # It may fail or time out without touching decide's answer, inside
+        # decide's own 15 minutes, and it reads only the workflow token.
+        self.assertIn("        continue-on-error: true\n", step)
+        self.assertIn("        timeout-minutes: 11\n", step)
+        # The token reaches only main's copy of the script, never the candidate's,
+        # and nothing in decide before it runs the candidate's code.
+        self.assertEqual(decide_skeleton(gpu), DECIDE_SKELETON)
+        self.assertEqual(inherited_problems(gpu), [])
+        decide = gpu[gpu.index("\n  decide:\n"):gpu.index("\n  gpu-macos-arm64:\n")]
+        tip = "tip=\"$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')\""
+        show = 'git show "$tip:scripts/order_queue_proofs.py" > "$trusted" 2>/dev/null; }; then'
+        order_env = "          EVENT_BASE: ${{ github.event.merge_group.base_sha }}\n"
+        drifts = {
+            "tip from the group's parent": (tip, 'tip="$(git rev-parse "$GITHUB_SHA^1")"'),
+            "tip from the event's base": (tip, 'tip="$EVENT_BASE"'),
+            "no ancestry check": ('git merge-base --is-ancestor "$tip" "$GITHUB_SHA" &&', "true &&"),
+            "extraction unchecked": (show, "true; }; then\n          " + show[:-12]),
+            "run before extraction": ("          set -uo pipefail\n          trusted",
+                                      '          set -uo pipefail\n          python3 -I "$trusted"\n          trusted'),
+            "workspace copy": ('python3 -I "$trusted"', "python3 -I scripts/order_queue_proofs.py"),
+            "unnamed leading step": ("    steps:\n", "    steps:\n      - run: ./x\n"),
+            "duplicate-named step": ("      - name: Queue behind the entry ahead\n",
+                                     "      - name: Queue behind the entry ahead\n        run: ./x\n\n"
+                                     "      - name: Queue behind the entry ahead\n"),
+            "rcfile shell": ("        timeout-minutes: 11\n        shell: bash\n",
+                             "        timeout-minutes: 11\n        shell: bash --rcfile ./x {0}\n"),
+            "BASH_ENV": (order_env, order_env + "          BASH_ENV: ./x\n"),
+            "ENV in the reuse step": ("          EVENT_BEFORE:", "          ENV: ./x\n          EVENT_BEFORE:"),
+            "working directory": (order_env, order_env + "        working-directory: ./x\n"),
+            "job defaults": ("    steps:\n", "    defaults:\n      run:\n        shell: bash --rcfile ./x {0}\n    steps:\n"),
+            "job container": ("    timeout-minutes: 15\n", "    timeout-minutes: 15\n    container: x\n"),
+            "checkout ref": ("          fetch-depth: 0\n", "          fetch-depth: 0\n          ref: ${{ github.sha }}\n"),
+            "checkout path": ("          fetch-depth: 0\n", "          fetch-depth: 0\n          path: x\n"),
+            "checkout credentials": ("persist-credentials: false", "persist-credentials: true"),
+            "a step after the wait": ("--max-wait 600\n", "--max-wait 600\n      - run: ./x\n"),
+        }
+        for name, (old, new) in drifts.items():
+            with self.subTest(drift=name):
+                # The last occurrence: the copied bodies above are folded away.
+                at = decide.rindex(old)
+                drifted = gpu.replace(decide, decide[:at] + new + decide[at + len(old):], 1)
+                self.assertNotEqual(decide_skeleton(drifted), DECIDE_SKELETON)
+        for name, (old, new) in {
+                "workflow defaults": ("\njobs:\n", "\ndefaults:\n  run:\n    shell: bash --rcfile ./x {0}\njobs:\n"),
+                "workflow BASH_ENV": ("\nenv:\n", "\nenv:\n  BASH_ENV: ./x\n")}.items():
+            with self.subTest(drift=name):
+                self.assertNotEqual(inherited_problems(gpu.replace(old, new, 1)), [])
+        self.assertIn("--max-wait 600\n", step)
+        self.assertNotIn(ORDER_STEP, jobs["gpu-macos-arm64"])
+        # Control: an event-wide guard is caught.
+        widened = gpu.replace(ORDER_IF, "        if: steps.reuse.outputs.run_id == ''\n", 1)
+        self.assertNotEqual(
+            [line for line in job_step_blocks(workflow_jobs(widened)["decide"])[ORDER_STEP]
+             .splitlines(keepends=True) if line.startswith("        if:")], [ORDER_IF])
 
     def test_no_skippable_ancestor_can_skip_a_required_context(self) -> None:
         # GitHub skips every job below a skipped or failed one, through the
