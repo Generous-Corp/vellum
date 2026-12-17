@@ -621,12 +621,10 @@ class CheapLaneStepTests(StepHarness):
         self.assertEqual(output, "", result.stdout + result.stderr)
         self.assertIn("unavailable", result.stdout)
 
-    def test_a_new_test_the_change_classes_pr_fast_runs_the_early_full_proof(self) -> None:
-        # Only the base's evidence routes a pull request to the cheap lane. A
-        # new test the base does not class runs the full proof whatever the
-        # change's own manifest says: a valid pr-fast entry, or one hidden
-        # behind a duplicate key. PR code runs in the same job as the guard,
-        # so no evidence it produces can admit the test instead.
+    def test_a_new_non_gpu_test_runs_the_cheap_lane(self) -> None:
+        # A new non-GPU framework test is built and covered by pr-fast. The
+        # merge group still runs the full proof after the cheap lane has built
+        # it, even when the change also updates the class manifest.
         name = "vellum.framework.brand-new"
         valid = json.dumps({"schema": "vellum.ctest-classes.v1",
                             "classes": {"pr-fast": ["vellum.a", name], "gpu": [], "slow": []}})
@@ -641,11 +639,10 @@ class CheapLaneStepTests(StepHarness):
                 sha = self.merge({"tools/framework-tests/brand_new_test.cpp": "int t() { return 0; }\n",
                                   "scripts/ctest_classes.json": manifest})
                 result, output = self.run_depth(sha)
-                self.assertEqual(output, "", result.stdout + result.stderr)
-                self.assertIn("the base's classifier says: early", result.stdout)
+                self.assertEqual(output, "cheap=true\n", result.stdout + result.stderr)
+                self.assertIn("Running the cheap lane", result.stdout)
                 guard, _ = self.run_step(CHEAP_GUARD_STEP, sha)
-                self.assertNotEqual(guard.returncode, 0)
-                self.assertIn("the base's classifier says: early", guard.stdout)
+                self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
 
     def test_a_base_without_a_class_manifest_runs_the_early_full_proof(self) -> None:
         # The rule ships before its data: until a manifest exists on the base
