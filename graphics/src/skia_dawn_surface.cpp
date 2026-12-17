@@ -585,6 +585,7 @@ bool draw_rectangle(SkCanvas& canvas, const PaintCommand& command, float opacity
         command.bounds.x, command.bounds.y,
         command.bounds.width, command.bounds.height);
     for (const auto& shadow : command.box_shadows) {
+        if (shadow.inset) continue;
         SkPaint shadow_paint;
         shadow_paint.setAntiAlias(true);
         shadow_paint.setColor4f(sk_color(shadow.color, opacity));
@@ -623,6 +624,33 @@ bool draw_rectangle(SkCanvas& canvas, const PaintCommand& command, float opacity
         if (!draw_linear_gradient(canvas, command, gradient, opacity, resources, error)) {
             return false;
         }
+    }
+    for (const auto& shadow : command.box_shadows) {
+        if (!shadow.inset || shadow.color.alpha <= 0.0F) continue;
+        SkPaint shadow_paint;
+        shadow_paint.setAntiAlias(true);
+        shadow_paint.setColor4f(sk_color(shadow.color, opacity));
+        auto hole = rect.makeInset(shadow.spread_radius, shadow.spread_radius);
+        hole.offset(shadow.offset_x, shadow.offset_y);
+        canvas.save();
+        canvas.clipRRect(rounded_rect(rect, command.corner_radii), SkClipOp::kIntersect, true);
+        if (hole.isEmpty()) {
+            canvas.drawRect(rect, shadow_paint);
+        } else {
+            if (shadow.blur_radius > 0.0F) {
+                shadow_paint.setMaskFilter(SkMaskFilter::MakeBlur(
+                    kNormal_SkBlurStyle, shadow.blur_radius * 0.5F, true));
+            }
+            // Blur the outside of the shifted hole through the clipped box.
+            // Keep the outer edge of the mask beyond the blur's reach.
+            auto mask = rect;
+            mask.join(hole);
+            const float padding = 1.5F * shadow.blur_radius + 2.0F;
+            mask.outset(padding, padding);
+            canvas.drawDRRect(SkRRect::MakeRect(mask),
+                rounded_rect(hole, command.corner_radii, -shadow.spread_radius), shadow_paint);
+        }
+        canvas.restore();
     }
     if (command.border_width > 0.0F && command.border_color.alpha > 0.0F) {
         // A CSS border lies inside the box, so the stroke is centred half a

@@ -655,6 +655,7 @@
       "tools/framework-tests/test_layout.hpp"
     ],
     "vellum.framework.plugin-view-host-frame-driver": [
+      "tools/framework-tests/frame_spacing.hpp",
       "tools/framework-tests/frame_timing_environment.hpp",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
@@ -662,6 +663,7 @@
     ],
     "vellum.framework.plugin-view-host-frame-driver-required-failure": [
       "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/frame_spacing.hpp",
       "tools/framework-tests/frame_timing_environment.hpp",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",

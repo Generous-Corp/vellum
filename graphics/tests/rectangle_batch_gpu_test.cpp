@@ -204,6 +204,41 @@ void border_inside_box() {
     expect(fill[0] == 0U && fill[2] == 255U, "fill inside border");
 }
 
+void inset_shadow_clips_to_box() {
+    auto scene = rectangles(1U);
+    auto& box = scene.root.children.front();
+    box.bounds = {24.0F, 24.0F, 56.0F, 56.0F};
+    box.fill = Color::hex(0xFFFFFF);
+    box.corner_radii = CornerRadii{8.0F, 8.0F, 8.0F, 8.0F};
+    box.box_shadows = {{.offset_y = 8.0F, .blur_radius = 4.0F,
+                        .color = Color::hex(0x000000), .inset = true}};
+    auto created = harness::create_gpu_surface({.width = 320U, .height = 240U});
+    if (!created.surface) {
+        expect(false, "inset shadow surface", created.status.message);
+        return;
+    }
+    std::string error;
+    harness::CaptureResult pixels;
+    if (!created.surface->render(scene, &error) || !capture(*created.surface, pixels, error)) {
+        expect(false, "inset shadow render", error);
+        return;
+    }
+    const auto red = [&](std::size_t x, std::size_t y) {
+        return pixels.rgba[(y * pixels.pixel_width + x) * 4U];
+    };
+    expect(red(52, 26) < 24U && red(52, 52) == 255U,
+           "inset shadow darkens the top edge while preserving the fill");
+    expect(red(52, 81) == scene.background.red8() && red(24, 24) == scene.background.red8(),
+           "inset shadow respects bounds and rounded corners");
+    box.box_shadows.front().inset = false;
+    if (!created.surface->render(scene, &error) || !capture(*created.surface, pixels, error)) {
+        expect(false, "outset comparison render", error);
+        return;
+    }
+    expect(red(52, 26) == 255U && red(52, 81) < scene.background.red8(),
+           "switching only the inset flag updates cached paint");
+}
+
 void benchmark() {
     auto scene = rectangles(6000U);
     for (std::size_t index = 0; index < scene.root.children.size(); ++index) {
@@ -272,6 +307,7 @@ int rectangle_batch_checks(bool run_benchmark) {
     }
     fallback_checks();
     border_inside_box();
+    inset_shadow_clips_to_box();
     if (failures == 0 && run_benchmark) benchmark();
     return failures == 0 ? 0 : 1;
 }
