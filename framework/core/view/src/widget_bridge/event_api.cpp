@@ -299,8 +299,13 @@ void BridgeRegistrars::register_pointer_event_api(WidgetBridge& self) {
             auto previous_pointer = w->on_pointer_event;
             auto* bridge = &self;
             w->on_pointer_event =
-                [w, previous_pointer](const MouseEvent& me) {
+                [alive, bridge, id, previous_pointer](const MouseEvent& me) {
+                    BridgeCallbackScope scope(alive);
+                    if (!alive->load(std::memory_order_acquire) || !alive->engine_alive()) return;
                     if (previous_pointer) previous_pointer(me);
+                    if (!alive->load(std::memory_order_acquire) || !alive->engine_alive()) return;
+                    auto* w = bridge->widget(id);
+                    if (!w) return;
                     // Platform delivery owns the target-to-root DOM walk under
                     // one token. Preserve the historical direct
                     // View::on_mouse_event seam used by hosts and tests without
