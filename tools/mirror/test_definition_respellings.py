@@ -556,10 +556,9 @@ class TestedMacrosAreDefinedTest(unittest.TestCase):
         self.assertEqual(never_defined_violations(REPO, mp.NEVER_DEFINED_SWITCHES, mp.DEFINITION_RESPELLINGS), [])
 
     def test_the_selected_closures_cover_the_recorded_platforms(self) -> None:
-        # Control: the real build records the reference platform and both landed platforms,
-        # and every manifest it names is read.
+        # Check that the scan reads every recorded platform.
         selected = selected_closures(REPO)
-        self.assertEqual(set(selected), {REFERENCE_PLATFORM, "linux-x64", "windows-x64"})
+        self.assertEqual(set(selected), {REFERENCE_PLATFORM, "android-arm64-v8a", "linux-x64", "windows-x64"})
         self.assertTrue(all(selected.values()))
         self.assertTrue(closure_definitions(REPO))
 

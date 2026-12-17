@@ -1781,7 +1781,7 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
             target.write_text(json.dumps({"units": units}), encoding="utf-8")
         return root
 
-    def test_linux_arm64_manifest_proofs_match_linux_x64(self) -> None:
+    def test_platform_manifest_proofs_match_linux_x64(self) -> None:
         def proofs(platform: str) -> dict[str, dict]:
             prefix = f"provenance/framework/platforms/{platform}/"
             return {
@@ -1791,7 +1791,9 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
 
         x64 = proofs("linux-x64")
         self.assertEqual(len(x64), 9)
-        self.assertEqual(proofs("linux-arm64"), x64)
+        for platform in ("linux-arm64", "android-arm64-v8a", "windows-x64"):
+            with self.subTest(platform=platform):
+                self.assertEqual(proofs(platform), x64)
 
     def test_an_unindexed_platform_with_no_manifest_is_a_pre_declaration(self) -> None:
         root = self.tree({}, [])

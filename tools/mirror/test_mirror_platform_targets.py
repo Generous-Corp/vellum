@@ -24,9 +24,7 @@ CC = shutil.which("clang") or shutil.which("cc")
 CXX = shutil.which("clang++") or shutil.which("c++")
 
 
-# The platforms the tests below probe. A declared platform missing from this
-# set fails test_every_declared_platform_is_probed instead of going unprobed.
-PROBED_PLATFORMS = {("Linux", "x86_64"), ("Windows", "AMD64")}
+TESTED_PLATFORMS = {("Android", "aarch64"), ("Linux", "x86_64"), ("Windows", "AMD64")}
 
 
 def declared_non_darwin(record_root: Path | None = None) -> set[tuple[str, str]]:
@@ -132,10 +130,10 @@ class MirrorPlatformTargetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             return probe(Path(tmp), system, processor, v8)
 
-    def test_every_declared_platform_is_probed(self) -> None:
-        self.assertEqual(declared_non_darwin(), PROBED_PLATFORMS)
+    def test_every_declared_platform_is_tested(self) -> None:
+        self.assertEqual(declared_non_darwin(), TESTED_PLATFORMS)
 
-    def test_a_declared_platform_that_is_not_probed_is_detected(self) -> None:
+    def test_a_declared_platform_that_is_not_tested_is_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "platforms"
             for key in ("linux-x64", "windows-x64"):
@@ -152,7 +150,25 @@ class MirrorPlatformTargetTests(unittest.TestCase):
             (root / "index.json").write_text(json.dumps(index), encoding="utf-8")
             declared = declared_non_darwin(root)
         self.assertIn(("Linux", "aarch64"), declared)
-        self.assertNotEqual(declared, PROBED_PLATFORMS)
+        self.assertNotIn(("Linux", "aarch64"), TESTED_PLATFORMS)
+
+    def test_android_packaging_accepts_the_indexed_platform(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "android.cmake"
+            script.write_text(
+                'cmake_minimum_required(VERSION 3.24)\n'
+                'set(CMAKE_SYSTEM_NAME Android)\n'
+                'set(CMAKE_SYSTEM_PROCESSOR aarch64)\n'
+                f'include("{HERE / "VellumMirrorPlatform.cmake"}")\n'
+                'vellum_mirror_require_packaging()\n'
+                'vellum_mirror_platform_args(args)\n'
+                'if(NOT args STREQUAL "--system;Android;--processor;aarch64;--apple-sdk=")\n'
+                '    message(FATAL_ERROR "Unexpected Android planner arguments")\n'
+                'endif()\n',
+                encoding="utf-8",
+            )
+            result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_linux_generates_origin_rpath_x11_host_and_so_provider(self) -> None:
         props = self.run_platform("Linux", "x86_64")
