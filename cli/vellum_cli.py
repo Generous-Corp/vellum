@@ -601,6 +601,8 @@ def invoke_import_backend(
     interaction_plan_path: str | None,
     invoke: Any,
     command: str = "import",
+    fail_on_unbound_buttons: bool = False,
+    fail_on_unbound_interactions: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Capture HTML once, then hand the immutable staged source to the backend."""
     if source_type not in {"html", "claude-design"}:
@@ -655,6 +657,10 @@ def invoke_import_backend(
             else:
                 arguments = [str(staging / str(receipt["entry"])), "--source-type", capture_type,
                              "--capture-envelope", str(envelope_path), "--as", source_key]
+            if fail_on_unbound_buttons:
+                arguments.append("--fail-on-unbound-buttons")
+            if fail_on_unbound_interactions:
+                arguments.append("--fail-on-unbound-interactions")
             return invoke(command, root, lock, arguments)
     except (HTMLSourceError, BackendFailure, OSError, ValueError) as error:
         raise CliFailure(str(error), status="invalid_html_source", exit_code=EXIT_PROJECT) from error
@@ -1335,6 +1341,8 @@ def backend_command(args: argparse.Namespace, forwarded: list[str]) -> dict[str,
         backend_payload, return_code = invoke_import_backend(
             root, lock, args.source_type, source_path, args.source_key,
             args.interaction_plan, invoke_backend,
+            fail_on_unbound_buttons=args.fail_on_unbound_buttons,
+            fail_on_unbound_interactions=args.fail_on_unbound_interactions,
         )
     elif args.command == "reimport":
         source_path = Path(args.source).expanduser().resolve()
@@ -1981,6 +1989,10 @@ def parser() -> argparse.ArgumentParser:
             ("--detect-only", {"action": "store_true", "help": "report the detected source without importing"}),
             ("--report-new-format", {"action": "store_true", "help": "print a draft detection entry for an unrecognized export"}),
             ("--compat", {"help": "detection manifest for --detect-only"}),
+            ("--fail-on-unbound-buttons", {"action": "store_true",
+                "help": "refuse a browser import with button targets lacking resolved press bindings"}),
+            ("--fail-on-unbound-interactions", {"action": "store_true",
+                "help": "refuse a browser import with authored gestures lacking resolved native bindings"}),
             ("--source-type", {"choices": ["fig", "figma", "figma-plugin", "design-ir", "html", "claude-design", "pencil", "designmd", "v0", "stitch", "jsx", "preconverted-svg"]}),
             ("--as", {"dest": "source_key", "default": "main"}),
             ("--interaction-plan", {}),
@@ -2435,6 +2447,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             if detecting:
                 detection_forbidden = {
                     "--as", "--emit", "--file", "--frame", "--interaction-plan",
+                    "--fail-on-unbound-buttons", "--fail-on-unbound-interactions",
                     "--manifest", "--mode", "--out", "--output", "--page",
                     "--project", "--provenance", "--source-out", "--source-type",
                     "--strict-fidelity", "--timeout", "--validate-only", "--dry-run",
@@ -2452,6 +2465,12 @@ def main(argv: Iterable[str] | None = None) -> int:
                         "--detect-only takes one file or directory and no import options.",
                         status="invalid_arguments", exit_code=EXIT_USAGE,
                     )
+            elif (args.fail_on_unbound_buttons or args.fail_on_unbound_interactions) and (
+                    args.source_type not in {"html", "claude-design"} or args.emit != "js"):
+                raise CliFailure(
+                    "Strict interaction checks require a browser HTML import.",
+                    status="invalid_arguments", exit_code=EXIT_USAGE,
+                )
             elif args.emit not in BAKED_EMITS and (args.dry_run or args.strict_fidelity):
                 raise CliFailure(
                     "--dry-run and --strict-fidelity apply only to --emit cpp or swiftui.",

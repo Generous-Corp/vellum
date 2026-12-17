@@ -473,6 +473,35 @@ class BrowserCaptureLoweringTests(unittest.TestCase):
                 self.assertEqual(properties["layout"], {"x": 5, "y": 6, "width": 80, "height": 60})
                 self.assertEqual(properties["paint"]["backgroundGradients"][0]["radiusX"], 0.8)
 
+    def test_dom_snapshot_keeps_authored_events_on_nodes_without_layout_rows(self) -> None:
+        """A display: contents element has no box but its gestures still need bindings."""
+        snapshot = {
+            "strings": ["#document", "BODY", "DIV", "SPAN"],
+            "documents": [{
+                "nodes": {
+                    "nodeType": [9, 1, 1, 1],
+                    "nodeName": [0, 1, 2, 3],
+                    "nodeValue": [-1, -1, -1, -1],
+                    "parentIndex": [-1, 0, 1, 2],
+                    "attributes": [[], [], [], []],
+                },
+                "layout": {
+                    "nodeIndex": [0, 1, 3],
+                    "styles": [[], [], []],
+                    "bounds": [[0, 0, 800, 600], [0, 0, 800, 600], [0, 0, 10, 10]],
+                },
+            }],
+        }
+        root, _assets, evidence = lower_dom_snapshot(
+            snapshot, settled_snapshot=snapshot, screenshot={},
+            authored_events=[["body", []], ["div", ["click"]], ["span", []]],
+        )
+        self.assertEqual(evidence["authoredEventStatus"], "captured")
+        self.assertEqual(evidence["authoredEventCandidates"],
+                         [{"domNodeIndex": 2, "events": ["click"]}])
+        contents = root["children"][0]["children"][0]
+        self.assertEqual(contents["properties"]["authoredEvents"], ["click"])
+
     def test_dom_snapshot_lowers_chrome_boxes_relative_to_parent(self) -> None:
         """Each laid-out node keeps Chrome's box as a parent-relative frame."""
         snapshot = {
