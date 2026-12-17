@@ -636,12 +636,16 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), expected)
 
-    def test_main_thread_keeps_macos_only_scope(self) -> None:
-        # The Windows main thread needs a newer main_thread.hpp than
-        # framework/ has, so the source stays out of the other platforms.
+    def test_main_thread_scope_is_macos_and_linux_x64(self) -> None:
+        # Pulp compiles main_thread.cpp on every platform: its body is the
+        # Apple run-loop source and is empty on Linux, where the host run loop
+        # supplies the main thread, so Linux x64 compiles it. Windows has no
+        # MainThreadScope definitions without main_thread_win32, so it stays
+        # out until that backend is ported.
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"), frozenset({"macos-arm64"}))
+        self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
+                         frozenset({"macos-arm64", "linux-x64"}))
 
     def test_plugin_instance_hooks_are_compiled_where_pulp_compiles_them(self) -> None:
         # Pulp's core/runtime/CMakeLists.txt adds plugin_instance_hooks.cpp to

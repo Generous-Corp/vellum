@@ -1,6 +1,7 @@
 #include <vellum/platform/main_thread.hpp>
 
 #include <atomic>
+#include <cmath>
 #include <deque>
 #include <mutex>
 #include <utility>
@@ -22,9 +23,20 @@ std::atomic<std::uint64_t> g_callouts{0};
 // A timer that is not due is parked this far ahead. CFRunLoopTimer invalidates
 // a non-repeating timer once it fires, so every timer here is created
 // repeating and, when not in use, parked with SetNextFireDate. A timer used for
-// fire_every is created with its period as the native interval, so the run loop
-// re-arms it without repositioning it on every fire.
+// fire_every is created with its period as the native interval, so the run
+// loop re-arms it and a fire costs no reposition in the loop's timer list.
 constexpr CFTimeInterval kParked = 1.0e10;
+
+// Repeating timers at least this long start on a common grid.
+constexpr CFTimeInterval kGridMinPeriod = 0.05;
+
+// First fire of a repeating timer: the first grid tick at least one period
+// away. CFRunLoop repeats from that date at the native interval, so timers of
+// one period started at different moments stay on the same ticks without any
+// per-fire reposition, and no interval is ever shorter than the period.
+CFAbsoluteTime grid_first_fire(CFAbsoluteTime now, CFTimeInterval period) {
+    return std::ceil((now + period) / period) * period;
+}
 
 std::atomic<std::uint64_t> g_rearms{0};
 
@@ -49,7 +61,10 @@ struct MainThreadScopeState : std::enable_shared_from_this<MainThreadScopeState>
     std::mutex mutex;
     bool alive = true;
     std::deque<std::function<void()>> queue;
-    CFRunLoopSourceRef source = nullptr;
+    // Whether this scope is on the shared source's pending list.
+    bool scheduled = false;
+    // Whether this scope counts as a user of the shared source.
+    bool holds_source = false;
     // Timers bound to this scope; touched only on the main thread.
     std::vector<MainThreadTimerState*> timers;
     // Teardown hooks; touched only on the main thread.
@@ -57,47 +72,133 @@ struct MainThreadScopeState : std::enable_shared_from_this<MainThreadScopeState>
     std::uint64_t next_teardown_id = 1;
     bool tearing_down = false;
 
-    ~MainThreadScopeState() {
-        if (source != nullptr)
-            CFRelease(source);
+    bool post(std::function<void()> fn);
+};
+
+// One run-loop source for every scope in the process. A source per scope made
+// the run loop walk every live scope's source on each wake, so thousands of idle
+// scopes cost the main thread real time with nothing to run. Scopes that have
+// work wait on `pending`; the source is signalled once and its callback visits
+// only them. The source exists while at least one scope does, so no run-loop
+// callback into this binary remains once the last scope is gone.
+struct SharedSource {
+    std::mutex mutex;
+    std::size_t users = 0;
+    CFRunLoopSourceRef source = nullptr;
+    // Each entry carries the ticket it was queued under, so a callout can tell
+    // the scopes pending when it started from the ones posted during it.
+    std::vector<std::pair<std::uint64_t, std::weak_ptr<MainThreadScopeState>>> pending;
+    std::uint64_t next_ticket = 0;
+
+    static SharedSource& instance() {
+        // Never destroyed: a scope in a plug-in's statics may outlive main().
+        static SharedSource* shared = new SharedSource;
+        return *shared;
     }
 
-    bool post(std::function<void()> fn) {
-        if (!fn)
-            return false;
+    // Main thread. False when the source cannot be made.
+    bool acquire() {
         std::lock_guard<std::mutex> lock(mutex);
-        if (!alive)
-            return false;
-        queue.push_back(std::move(fn));
-        // Signal under the lock so a concurrent shutdown cannot invalidate the
-        // source between the alive check and the signal.
-        CFRunLoopSourceSignal(source);
-        CFRunLoopWakeUp(CFRunLoopGetMain());
+        if (users == 0) {
+            CFRunLoopSourceContext context{};
+            context.perform = &SharedSource::perform;
+            source = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context);
+            if (source == nullptr)
+                return false;
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+        }
+        ++users;
         return true;
     }
 
-    static void perform(void* info) {
-        g_callouts.fetch_add(1, std::memory_order_relaxed);
-        auto* raw = static_cast<MainThreadScopeState*>(info);
-        // A task may destroy the scope; keep the state alive for this pass.
-        std::shared_ptr<MainThreadScopeState> self = raw->shared_from_this();
+    // Main thread, after the scope stopped taking posts.
+    void release() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (users == 0 || --users != 0)
+            return;
+        // The singleton outlives the last scope, so give back what it grew to:
+        // clear() would keep the vector storage for the life of the process.
+        decltype(pending)().swap(pending);
+        CFRunLoopSourceInvalidate(source);
+        CFRelease(source);
+        source = nullptr;
+    }
+
+    // Any thread, with the scope's own mutex held and its queue non-empty.
+    void schedule(std::weak_ptr<MainThreadScopeState> scope) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (source == nullptr)
+            return;
+        pending.emplace_back(next_ticket++, std::move(scope));
+        CFRunLoopSourceSignal(source);
+        CFRunLoopWakeUp(CFRunLoopGetMain());
+    }
+
+    static void perform(void*);
+};
+
+bool MainThreadScopeState::post(std::function<void()> fn) {
+    if (!fn)
+        return false;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!alive)
+        return false;
+    queue.push_back(std::move(fn));
+    if (!scheduled) {
+        scheduled = true;
+        SharedSource::instance().schedule(weak_from_this());
+    }
+    return true;
+}
+
+void SharedSource::perform(void*) {
+    g_callouts.fetch_add(1, std::memory_order_relaxed);
+    // One scope per step. Scopes not yet visited stay on `pending` with the
+    // source signalled, so a task that enters a nested run loop lets that loop
+    // run the remaining scopes instead of stranding them in a local batch.
+    // Only scopes queued before this callout started are visited: a task that
+    // posts again (to its own scope or another) waits for the next callout,
+    // which the post already signalled, so the run loop gets a turn between.
+    std::uint64_t limit;
+    {
+        SharedSource& shared = instance();
+        std::lock_guard<std::mutex> lock(shared.mutex);
+        limit = shared.next_ticket;
+    }
+    for (;;) {
+        std::weak_ptr<MainThreadScopeState> weak;
+        {
+            SharedSource& shared = instance();
+            std::lock_guard<std::mutex> lock(shared.mutex);
+            if (shared.pending.empty() || shared.pending.front().first >= limit)
+                break;
+            weak = std::move(shared.pending.front().second);
+            shared.pending.erase(shared.pending.begin());
+            if (!shared.pending.empty() && shared.source != nullptr)
+                CFRunLoopSourceSignal(shared.source);
+        }
+        // A task may destroy its scope; keep the state alive for this pass.
+        std::shared_ptr<MainThreadScopeState> self = weak.lock();
+        if (!self)
+            continue;
         std::deque<std::function<void()>> batch;
         {
             std::lock_guard<std::mutex> lock(self->mutex);
+            self->scheduled = false;
             if (!self->alive)
-                return;
+                continue;
             batch.swap(self->queue);
         }
         for (auto& task : batch) {
             {
                 std::lock_guard<std::mutex> lock(self->mutex);
                 if (!self->alive)
-                    return; // the scope died during this pass: drop the rest
+                    break; // the scope died during this pass: drop the rest
             }
             run_contained(task);
         }
     }
-};
+}
 
 struct MainThreadTimerState : std::enable_shared_from_this<MainThreadTimerState> {
     std::weak_ptr<MainThreadScopeState> scope;
@@ -142,9 +243,9 @@ struct MainThreadTimerState : std::enable_shared_from_this<MainThreadTimerState>
     void schedule(CFTimeInterval delay, CFTimeInterval repeat) {
         if (timer == nullptr)
             return;
-        // Repeating schedules need a native interval equal to their period.
-        // Replace the timer when the period changes or a repeat follows a
-        // one-shot schedule.
+        // A repeating schedule needs the timer's native interval to be its
+        // period; replace the timer when it differs (a period change, or the
+        // first repeat after one-shots). The old timer is dropped, not re-armed.
         if (repeat > 0 && native_interval != repeat) {
             CFRunLoopTimerRef fresh = make_timer(this, repeat);
             if (fresh == nullptr)
@@ -154,9 +255,19 @@ struct MainThreadTimerState : std::enable_shared_from_this<MainThreadTimerState>
             timer = fresh;
             native_interval = repeat;
         }
+        // Tolerance stays zero for every timer. A non-zero tolerance makes
+        // CoreFoundation arm the timer through libdispatch instead of a
+        // plain kernel timer, which costs idle CPU; wake-ups are coalesced by
+        // the shared grid instead.
+        CFRunLoopTimerSetTolerance(timer, 0);
         pending = true;
         period = repeat;
-        set_next_fire(timer, CFAbsoluteTimeGetCurrent() + delay);
+        // A repeating timer of one period starts on the grid, once, and the
+        // run loop owns every later repeat. Any other schedule fires exactly
+        // one delay away (the documented contract).
+        const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        const bool on_grid = repeat >= kGridMinPeriod && delay == repeat;
+        set_next_fire(timer, on_grid ? grid_first_fire(now, repeat) : now + delay);
     }
 
     static void fire(CFRunLoopTimerRef, void* info) {
@@ -171,7 +282,7 @@ struct MainThreadTimerState : std::enable_shared_from_this<MainThreadTimerState>
             if (!owner->alive)
                 return;
         }
-        // A repeating timer is re-armed by the run loop. Only a one-shot parks.
+        // A repeating timer is re-armed by the run loop; only a one-shot parks.
         if (self->period <= 0)
             self->park();
         // Hold the callback itself: the timer may be destroyed while it runs.
@@ -189,10 +300,31 @@ std::uint64_t main_thread_timer_rearms() noexcept {
     return g_rearms.load(std::memory_order_relaxed);
 }
 
+std::size_t main_thread_pending_capacity() noexcept {
+    SharedSource& shared = SharedSource::instance();
+    std::lock_guard<std::mutex> lock(shared.mutex);
+    return shared.pending.capacity();
+}
+
+std::size_t main_thread_source_count() noexcept {
+    SharedSource& shared = SharedSource::instance();
+    std::lock_guard<std::mutex> lock(shared.mutex);
+    return shared.source != nullptr ? 1 : 0;
+}
+
 } // namespace detail
 
 bool main_thread_supported() noexcept {
     return true;
+}
+
+// The main run loop is always there: a host's own loop is never needed.
+HostRunLoopToken register_host_run_loop(HostRunLoop&) {
+    return 0;
+}
+
+bool unregister_host_run_loop(HostRunLoopToken) {
+    return false;
 }
 
 bool is_main_thread() noexcept {
@@ -200,14 +332,10 @@ bool is_main_thread() noexcept {
 }
 
 MainThreadScope::MainThreadScope() : state_(std::make_shared<detail::MainThreadScopeState>()) {
-    CFRunLoopSourceContext context{};
-    context.info = state_.get();
-    context.perform = &detail::MainThreadScopeState::perform;
-    state_->source = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context);
-    if (state_->source != nullptr)
-        CFRunLoopAddSource(CFRunLoopGetMain(), state_->source, kCFRunLoopCommonModes);
-    else
+    if (!detail::SharedSource::instance().acquire())
         state_->alive = false;
+    else
+        state_->holds_source = true;
 }
 
 MainThreadScope::~MainThreadScope() {
@@ -215,9 +343,9 @@ MainThreadScope::~MainThreadScope() {
         std::lock_guard<std::mutex> lock(state_->mutex);
         state_->alive = false;
         state_->queue.clear();
-        if (state_->source != nullptr)
-            CFRunLoopSourceInvalidate(state_->source);
     }
+    if (state_->holds_source)
+        detail::SharedSource::instance().release();
     // Timers are bound on the main thread, and so is this destructor.
     auto timers = std::move(state_->timers);
     for (auto* timer : timers)
@@ -244,6 +372,10 @@ void MainThreadScope::remove_teardown(std::uint64_t id) {
             return;
         }
     }
+}
+
+MainThreadScope::FdWatch MainThreadScope::watch_fd(int, std::function<void()>) {
+    return {};
 }
 
 bool MainThreadScope::post(std::function<void()> fn) {
@@ -333,61 +465,6 @@ std::chrono::microseconds MainThreadTimer::tolerance() const {
         return std::chrono::microseconds(0);
     return std::chrono::microseconds(
         static_cast<long long>(CFRunLoopTimerGetTolerance(state_->timer) * 1.0e6));
-}
-
-#else // !__APPLE__
-
-namespace detail {
-struct MainThreadScopeState {};
-struct MainThreadTimerState {};
-std::uint64_t main_thread_callouts() noexcept {
-    return 0;
-}
-} // namespace detail
-
-bool main_thread_supported() noexcept {
-    return false;
-}
-
-bool is_main_thread() noexcept {
-    return false;
-}
-
-MainThreadScope::MainThreadScope() : state_(std::make_shared<detail::MainThreadScopeState>()) {}
-MainThreadScope::~MainThreadScope() = default;
-bool MainThreadScope::post(std::function<void()>) {
-    return false;
-}
-MainThreadScope::Handle MainThreadScope::handle() const {
-    return Handle(state_);
-}
-std::uint64_t MainThreadScope::add_teardown(std::function<void()>) {
-    return 0;
-}
-void MainThreadScope::remove_teardown(std::uint64_t) {}
-MainThreadScope::Handle::Handle(std::weak_ptr<detail::MainThreadScopeState> state)
-    : state_(std::move(state)) {}
-bool MainThreadScope::Handle::post(std::function<void()>) const {
-    return false;
-}
-bool MainThreadScope::Handle::alive() const {
-    return !state_.expired();
-}
-
-MainThreadTimer::MainThreadTimer(MainThreadScope&, std::function<void()>)
-    : state_(std::make_shared<detail::MainThreadTimerState>()) {}
-MainThreadTimer::~MainThreadTimer() = default;
-void MainThreadTimer::fire_after(std::chrono::milliseconds) {}
-void MainThreadTimer::fire_every(std::chrono::milliseconds) {}
-void MainThreadTimer::cancel() {}
-bool MainThreadTimer::pending() const {
-    return false;
-}
-std::optional<std::chrono::steady_clock::time_point> MainThreadTimer::next_fire() const {
-    return std::nullopt;
-}
-std::chrono::microseconds MainThreadTimer::tolerance() const {
-    return std::chrono::microseconds(0);
 }
 
 #endif

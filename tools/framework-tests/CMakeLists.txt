@@ -1338,6 +1338,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-main-thread-timer-test PRIVATE "-framework CoreFoundation")
     set_tests_properties(vellum.framework.main-thread-timer PROPERTIES TIMEOUT 20)
 
+    vellum_add_framework_test(main-thread-shared-source
+        SOURCES main_thread_shared_source_test.mm
+        UNITS Vellum::MirrorFoundation)
+    target_link_libraries(vellum-framework-main-thread-shared-source-test PRIVATE "-framework CoreFoundation")
+    set_tests_properties(vellum.framework.main-thread-shared-source PROPERTIES TIMEOUT 60)
+
+    vellum_add_framework_test(main-thread-period-grid
+        SOURCES main_thread_period_grid_test.mm
+        UNITS Vellum::MirrorFoundation)
+    target_link_libraries(vellum-framework-main-thread-period-grid-test PRIVATE "-framework CoreFoundation")
+    set_tests_properties(vellum.framework.main-thread-period-grid PROPERTIES TIMEOUT 60)
+
     vellum_add_framework_test(native-dialog-delivery
         SOURCES native_dialog_delivery_test.cpp
         UNITS Vellum::MirrorFoundation)
@@ -1466,7 +1478,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set_tests_properties(vellum.framework.plugin-view-host-stationary-hover PROPERTIES TIMEOUT 60)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        main_thread_timer_test.mm native_dialog_delivery_test.cpp
+        main_thread_timer_test.mm main_thread_shared_source_test.mm
+        main_thread_period_grid_test.mm native_dialog_delivery_test.cpp
         durable_file_replacement_test.cpp child_process_input_session_test.cpp
         macos_view_accessibility_install_test.mm
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
