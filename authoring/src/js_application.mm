@@ -300,9 +300,37 @@ public:
         return true;
     }
 
-    bool snapshot(std::string& output, std::string* error) {
-        NSString* result = call_string(@"snapshotStateJSON", @[], error);
+    bool snapshot(std::string& output, std::string* error, bool model_only = false) {
+        JSValue* model_method = model_only ? context_[@"__vellum"][@"snapshotModelJSON"] : nil;
+        const bool dedicated_model = model_method != nil && !model_method.isUndefined;
+        NSString* result = call_string(dedicated_model ? @"snapshotModelJSON" : @"snapshotStateJSON", @[], error);
         if (result == nil) return false;
+        if (model_only && !dedicated_model) {
+            // Released v1 bundles expose only the persistence snapshot.
+            NSData* data = [result dataUsingEncoding:NSUTF8StringEncoding];
+            id raw = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingFragmentsAllowed
+                                                       error:nullptr];
+            if (raw == nil) {
+                set_error(error, "legacy state snapshot is not JSON");
+                return false;
+            }
+            if ([raw isKindOfClass:NSDictionary.class] &&
+                [raw[@"protocol"] isEqual:@"vellum.authoring-host.v1"]) {
+                id state = raw[@"state"];
+                id model = [state isKindOfClass:NSDictionary.class] ? state[@"model"] : nil;
+                if (model == nil) {
+                    set_error(error, "legacy state snapshot has no application model");
+                    return false;
+                }
+                auto projected = json_object(@{@"protocol": @"vellum.authoring-host.v1",
+                                               @"state": @{@"model": model}});
+                if (!projected) {
+                    set_error(error, "could not encode the legacy application model");
+                    return false;
+                }
+                result = ns_string(*projected);
+            }
+        }
         if ([result lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > kMaximumJsonBytes) {
             set_error(error, "state snapshot exceeds 16 MiB");
             return false;
@@ -632,6 +660,10 @@ bool JsApplication::invoke_command(
 
 bool JsApplication::snapshot_state(std::string& output_json, std::string* error) {
     @autoreleasepool { return impl_->snapshot(output_json, error); }
+}
+
+bool JsApplication::snapshot_model(std::string& output_json, std::string* error) {
+    @autoreleasepool { return impl_->snapshot(output_json, error, true); }
 }
 
 bool JsApplication::restore_state(

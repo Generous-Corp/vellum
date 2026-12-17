@@ -202,7 +202,7 @@ void BridgeRegistrars::register_dom_api(WidgetBridge& self) {
                         // still be executing on it. The original exception is
                         // the one that propagates.
                         self.forget_widget_subtree(moved.get());
-                        self.root_.retire(std::move(moved));
+                        self.root_view().retire(std::move(moved));
                     }
                 }
                 throw;
@@ -531,7 +531,7 @@ void BridgeRegistrars::register_dom_api(WidgetBridge& self) {
                             // unwind — a callback above may still be running on
                             // it. Then rethrow the ORIGINAL failure.
                             self.forget_widget_subtree(removed.get());
-                            self.root_.retire(std::move(removed));
+                            self.root_view().retire(std::move(removed));
                         }
                     }
                     throw;
