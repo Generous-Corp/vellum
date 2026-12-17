@@ -2353,6 +2353,39 @@ int main() {
         return 1;
     }
 
+    constexpr std::string_view kDropShadow = R"JSON({
+      "protocol":"vellum.authoring-host.v2","kind":"render-result","tree":{
+        "type":"view","id":"drop-shadow","style":{"width":80,"height":80,
+          "dropShadow":{"color":"#ffa00080","sigma":3,"offsetX":1,"offsetY":2}},
+        "children":[]}}
+    )JSON";
+    decltype(rendered) drop_shadow_tree;
+    if (!vellum::authoring::materialize_rendered_tree(kDropShadow, drop_shadow_tree, &error)) {
+        std::cerr << error << '\n';
+        return 1;
+    }
+    const auto* shadow_node = vellum::graphics::find_node(drop_shadow_tree.scene, "drop-shadow");
+    if (shadow_node == nullptr || shadow_node->effects.size() != 1U ||
+        shadow_node->effects[0].kind != vellum::graphics::EffectKind::drop_shadow ||
+        shadow_node->effects[0].sigma != 3.0F || shadow_node->effects[0].offset_x != 1.0F ||
+        shadow_node->effects[0].offset_y != 2.0F) {
+        std::cerr << "retained drop shadow did not reach the scene\n";
+        return 1;
+    }
+    auto invalid_drop_shadow = std::string(kDropShadow);
+    invalid_drop_shadow.replace(invalid_drop_shadow.find("\"width\":80"), 10, "\"width\":81");
+    invalid_drop_shadow.replace(invalid_drop_shadow.find("\"sigma\":3"), 9, "\"sigma\":129");
+    if (vellum::authoring::materialize_rendered_tree(invalid_drop_shadow, drop_shadow_tree, &error) ||
+        error != "dropShadow exceeds the retained effect limits" || drop_shadow_tree.scene.width != 80.0F ||
+        vellum::graphics::find_node(drop_shadow_tree.scene, "drop-shadow") == nullptr ||
+        vellum::graphics::find_node(drop_shadow_tree.scene, "drop-shadow")->effects.size() != 1U ||
+        vellum::graphics::find_node(drop_shadow_tree.scene, "drop-shadow")->effects[0].sigma != 3.0F ||
+        vellum::graphics::find_node(drop_shadow_tree.scene, "drop-shadow")->effects[0].offset_x != 1.0F ||
+        vellum::graphics::find_node(drop_shadow_tree.scene, "drop-shadow")->effects[0].offset_y != 2.0F) {
+        std::cerr << "out-of-range drop shadow did not fail atomically\n";
+        return 1;
+    }
+
     constexpr std::string_view kAmbiguousText = R"JSON({
       "protocol":"vellum.authoring-host.v2","kind":"render-result","tree":{
         "type":"text","id":"ambiguous-text","text":"Parent",
