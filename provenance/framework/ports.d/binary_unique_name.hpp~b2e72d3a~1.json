@@ -1,0 +1,12 @@
+{
+  "change": "added",
+  "framework_blob": "efe04ea3ca58d42c9bf4cd1d5ff82d831bc6860f",
+  "framework_path": "framework/core/platform/include/vellum/platform/binary_unique_name.hpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "b1daafddd7a3188fd60e8e5ad0cdb508dfae2944"
+  ],
+  "pulp_path": "core/platform/include/pulp/platform/binary_unique_name.hpp",
+  "reason": "Declares the per-binary unique name binary_unique_name.cpp defines.",
+  "target": null
+}

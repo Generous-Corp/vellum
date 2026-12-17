@@ -1,0 +1,18 @@
+{
+  "change": "added",
+  "framework_blob": "73009b90fd60244b82bd7dad8f926c41b4dd2dfe",
+  "framework_path": "framework/core/platform/src/binary_unique_name.cpp",
+  "origin": "pulp",
+  "platforms": [
+    "linux-x64",
+    "linux-arm64",
+    "windows-x64",
+    "windows-arm64"
+  ],
+  "pulp_commits": [
+    "b1daafddd7a3188fd60e8e5ad0cdb508dfae2944"
+  ],
+  "pulp_path": "core/platform/src/binary_unique_name.cpp",
+  "reason": "Per-binary unique name the platform unit compiles on Linux and Windows.",
+  "target": "pulp-platform"
+}
