@@ -1519,15 +1519,6 @@ jobs:
 
       # Flake evidence is observation-only. The suite always controls the gate;
       # the separate main workflow judges a failed merge-group run afterwards.
-      - name: Prepare flake observation input
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'merge_group'
-        run: |
-          set -uo pipefail
-          dir="$RUNNER_TEMP/flake"
-          mkdir -p "$dir"
-          base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" || base=""
-          printf '{"main_sha": "%s", "workspace": "%s"}\n' "$base" "${GITHUB_WORKSPACE:-}" > "$dir/meta.json"
-
       # Crash evidence: a test that dies on a signal leaves its backtrace only
       # in the macOS crash reporter, so remember when the tests began and read
       # the reports written after it. Observation only; no test changes.
@@ -1538,6 +1529,15 @@ jobs:
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/crash-capture"
           touch "$RUNNER_TEMP/crash-capture/tests-started"
+
+      - name: Prepare flake observation input
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'merge_group'
+        run: |
+          set -uo pipefail
+          dir="$RUNNER_TEMP/flake"
+          mkdir -p "$dir"
+          base="$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" || base=""
+          printf '{"main_sha": "%s", "workspace": "%s"}\n' "$base" "${GITHUB_WORKSPACE:-}" > "$dir/meta.json"
 
       - name: Run native, capture, and sterile-consumer tests
         id: tests
@@ -1723,6 +1723,19 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Runs only after the tests step passed.
+      - name: Capture the native GPU self-test
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        run: |
+          set -euo pipefail
+          export VELLUM_MIRROR_LIVE_GPU=1
+          ./build-gpu/apps/gpu-native/vellum-gpu-native.app/Contents/MacOS/vellum-gpu-native \
+            --self-test --capture "$RUNNER_TEMP/vellum-gpu-proof.png" \
+            | tee "$RUNNER_TEMP/vellum-gpu-proof.txt"
+          file "$RUNNER_TEMP/vellum-gpu-proof.png"
+          shasum -a 256 "$RUNNER_TEMP/vellum-gpu-proof.png" \
+            > "$RUNNER_TEMP/vellum-gpu-proof.sha256"
+
       # Runs only when the tests step failed. Collects the crash reports the
       # test processes wrote (selected by modification time after the marker
       # above; those of a build-tree executable are listed first), ctest's own
@@ -1796,19 +1809,6 @@ jobs:
           path: ${{ runner.temp }}/crash-capture/collected/
           if-no-files-found: ignore
           retention-days: 7
-
-      # Runs only after the tests step passed.
-      - name: Capture the native GPU self-test
-        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
-        run: |
-          set -euo pipefail
-          export VELLUM_MIRROR_LIVE_GPU=1
-          ./build-gpu/apps/gpu-native/vellum-gpu-native.app/Contents/MacOS/vellum-gpu-native \
-            --self-test --capture "$RUNNER_TEMP/vellum-gpu-proof.png" \
-            | tee "$RUNNER_TEMP/vellum-gpu-proof.txt"
-          file "$RUNNER_TEMP/vellum-gpu-proof.png"
-          shasum -a 256 "$RUNNER_TEMP/vellum-gpu-proof.png" \
-            > "$RUNNER_TEMP/vellum-gpu-proof.sha256"
 
       # A timing test can pass once and fail often on a loaded gate VM, and
       # then fails merge group after merge group. A pull request that changes
