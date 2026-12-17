@@ -88,9 +88,54 @@ def failure_suppressed(value: str) -> bool:
     return value.lower() != "false"
 
 
-def unconditional_step(block: dict, arguments: list[str], isolated: bool = True) -> dict | None:
+# A push to main may report the merge_group run of the same commit instead of
+# repeating it (scripts/select_merge_group_run.py). The reuse step runs only on
+# a push to main, so on the events a `linux_covered` claim may name
+# (pull_request, merge_group) its output is empty and a step gated on
+# SKIP_WHEN_REUSED always runs. Matched exactly, like the judge step: it writes
+# only GITHUB_OUTPUT, never the source or GITHUB_ENV.
+REUSE_STEP_IF = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+SKIP_WHEN_REUSED = "steps.reuse.outputs.run_id == ''"
+REUSE_STEP_RUNS = {
+    "product-quality": (
+        "set -uo pipefail\n"
+        "if run_id=\"$(python3 -I scripts/select_merge_group_run.py \\\n"
+        "    --repository \"$GITHUB_REPOSITORY\" --sha \"$GITHUB_SHA\" \\\n"
+        "    --workflow product-quality.yml --job product-quality \\\n"
+        "    --step \"Set up Node.js\" \\\n"
+        "    --step \"Verify CLI, installer, artifact, and agent contracts\" \\\n"
+        "    --step \"Verify DesignIR and UI packages\" \\\n"
+        "    --step \"Upload product-contract evidence\" \\\n"
+        "    --summary \"${GITHUB_STEP_SUMMARY:-/dev/null}\")\" && [[ \"$run_id\" =~ ^[1-9][0-9]*$ ]]; then\n"
+        "  echo \"::notice::product-quality passed on this commit in merge-queue run "
+        "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id\"\n"
+        "  echo \"run_id=$run_id\" >> \"$GITHUB_OUTPUT\"\n"
+        "else\n"
+        "  echo \"::notice::no reusable merge-queue run; running product-quality in full\"\n"
+        "fi\n"
+    ),
+}
+
+
+def is_reuse_step(step: dict, job: str | None) -> bool:
+    return (job in REUSE_STEP_RUNS
+            and set(step) == {"name", "id", "if", "env", "run"}
+            and step["name"] == "Reuse the merge-queue run of this exact commit"
+            and step["id"] == "reuse"
+            and step["if"] == REUSE_STEP_IF
+            and step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+            and step["run"] == REUSE_STEP_RUNS[job])
+
+
+def unconditional_step(block: dict, arguments: list[str], isolated: bool = True,
+                       job: str | None = None) -> dict | None:
+    reuse_seen = False
     for step in block.get("steps", []):
-        if ("if" not in step
+        if is_reuse_step(step, job):
+            reuse_seen = True
+            continue
+        condition = step.get("if")
+        if ((condition is None or (reuse_seen and condition == SKIP_WHEN_REUSED))
                 and not failure_suppressed(step.get("continue-on-error", "false"))
                 and runs_command(step, arguments, isolated)):
             return step
@@ -148,7 +193,7 @@ def coverage_environment_problem(scope: dict) -> bool:
                    for key, value in environment.items()))
 
 
-def checkout_problem(block: dict, covering_step: dict) -> str | None:
+def checkout_problem(block: dict, covering_step: dict, job: str | None = None) -> str | None:
     """Prove the prefix cannot replace the event checkout or bypass the command.
 
     Only pinned checkout and Node setup actions may precede the test. Shell
@@ -157,6 +202,8 @@ def checkout_problem(block: dict, covering_step: dict) -> str | None:
     """
     source_seen = False
     for step in block.get("steps", []):
+        if source_seen and step is not covering_step and is_reuse_step(step, job):
+            continue
         if coverage_environment_problem(step):
             return "unsupported coverage execution environment"
         if step is covering_step:
@@ -166,7 +213,7 @@ def checkout_problem(block: dict, covering_step: dict) -> str | None:
         if source_seen and step == {
             "name": "Merge current main into the pull request head",
             "if": "github.event_name == 'pull_request'",
-            "run": "git fetch --no-tags origin main\ngit merge --no-commit --no-ff origin/main\n",
+            "run": "git fetch --no-tags origin main\ngit -c user.name=vellum-ci -c user.email=vellum-ci@users.noreply.github.com merge --no-commit --no-ff origin/main\n",
         }:
             continue
         uses = step.get("uses", "")
@@ -287,11 +334,11 @@ def linux_claim_problems(manifest: dict, root: Path = ROOT) -> list[str]:
                     problems.append(f"{label}: unsupported coverage execution environment")
                 if "working-directory" in scope.get("defaults", {}).get("run", {}):
                     problems.append(f"{label}: unsupported default working-directory")
-            covering_step = unconditional_step(block, arguments, isolated)
+            covering_step = unconditional_step(block, arguments, isolated, job)
             if covering_step is None:
                 problems.append(f"{label}: job `{job}` has no unconditional step running `{needle}`")
             else:
-                checkout = checkout_problem(block, covering_step)
+                checkout = checkout_problem(block, covering_step, job)
                 if checkout:
                     problems.append(f"{label}: job `{job}`: {checkout}")
     return problems
@@ -523,7 +570,7 @@ class CiLaneTests(unittest.TestCase):
                 "        if: github.event_name == 'pull_request'\n"
                 "        run: |\n"
                 "          git fetch --no-tags origin main\n"
-                "          git merge --no-commit --no-ff origin/main\n"
+                "          git -c user.name=vellum-ci -c user.email=vellum-ci@users.noreply.github.com merge --no-commit --no-ff origin/main\n"
             )
             self.assertEqual(check(lambda t: t.replace(
                 "      - name: Set up Node.js\n", merge + "      - name: Set up Node.js\n", 1)), [])
@@ -593,12 +640,34 @@ class CiLaneTests(unittest.TestCase):
                 self.assertTrue(any("no unconditional step" in p for p in problems), problems)
         # A step whose name carries the command, running something else, is not a match.
         named = original.replace(
-            "      - name: Verify CLI, installer, artifact, and agent contracts\n        run: |\n"
+            "      - name: Verify CLI, installer, artifact, and agent contracts\n"
+            f"        if: {SKIP_WHEN_REUSED}\n        run: |\n"
             f"          {command}\n",
-            f"      - name: {command}\n        run: |\n          echo skipped\n")
+            f"      - name: {command}\n        if: {SKIP_WHEN_REUSED}\n        run: |\n          echo skipped\n")
         self.assertNotEqual(named, original)
         problems = self.claim_problems_after(quality, lambda text: named)
         self.assertTrue(any("no unconditional step" in p for p in problems), problems)
+
+    def test_only_the_exact_push_only_reuse_step_may_skip_the_covering_step(self) -> None:
+        quality = LANE_WORKFLOWS["product-quality"]
+        self.assertEqual(self.claim_problems_after(quality, lambda text: text), [])
+        reuse_if = f"        if: {REUSE_STEP_IF}\n"
+        for label, transform in (
+                ("reuse step on every event", lambda t: t.replace(reuse_if, "", 1)),
+                ("reuse step on pull requests",
+                 lambda t: t.replace(reuse_if, "        if: github.event_name == 'pull_request'\n", 1)),
+                ("reuse step writes GITHUB_ENV",
+                 lambda t: t.replace('>> "$GITHUB_OUTPUT"', '>> "$GITHUB_ENV"', 1)),
+                ("reuse step renamed", lambda t: t.replace(
+                    "      - name: Reuse the merge-queue run of this exact commit\n",
+                    "      - name: Reuse a run\n", 1)),
+                ("another skip condition", lambda t: t.replace(
+                    f"        if: {SKIP_WHEN_REUSED}\n        run: |\n          python3 -I scripts/run_ci_lane.py",
+                    "        if: github.event_name != 'merge_group'\n        run: |\n"
+                    "          python3 -I scripts/run_ci_lane.py", 1))):
+            with self.subTest(label):
+                problems = self.claim_problems_after(quality, transform)
+                self.assertTrue(problems, label)
 
     def test_a_covering_step_or_job_may_not_ignore_failure(self) -> None:
         quality = LANE_WORKFLOWS["product-quality"]

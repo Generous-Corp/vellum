@@ -369,6 +369,8 @@ float constrain_stored_value(const ParamInfo& param, float value) {
 
 } // namespace
 
+const std::uint32_t StateStore::kNoDenseIndex;
+
 StateStore::StateStore()
     : registry_(std::make_shared<detail::ListenerRegistry>()) {
     // Let the registry read live parameter values when draining queued

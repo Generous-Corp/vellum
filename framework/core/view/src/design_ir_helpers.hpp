@@ -505,7 +505,7 @@ inline DesignPathRead read_design_named_path(std::string_view raw,
         return DesignPathRead::missing;
     const std::filesystem::path named{std::string(raw)};
     if (asset_base_directory.empty()) {
-        auto read = read_contained_asset(named, {}, max_bytes);
+        auto read = read_contained_asset(named, std::filesystem::path{}, max_bytes);
         if (read.status == ContainedAssetStatus::too_large)
             return DesignPathRead::too_large;
         if (read.status != ContainedAssetStatus::ok)
