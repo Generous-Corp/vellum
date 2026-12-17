@@ -3858,6 +3858,88 @@ class VerifyExtractionTests(unittest.TestCase):
             self.assertEqual(len(unreadable), 1, unreadable)
             self.assertIn(f"cannot read Pulp {commit[:12]}:{pulp_path}", unreadable[0])
 
+    LEGACY_WIN_HEADER = "integrations/legacy-platform-hosts/win/include/pulp/view/platform/win_router.hpp"
+    LEGACY_WIN_PORTED = "framework/core/view/include/vellum/view/platform/win_router.hpp"
+
+    def legacy_proof(self, pulp_path: str, framework_path: str) -> list[str]:
+        """The ports proof of one added row for `pulp_path`, ledgered at `framework_path`."""
+        data = b"#include <pulp/view/view.hpp>\nnamespace pulp::view { int routed(); }\n"
+        renamed = verify_extraction.git_blob_sha(
+            b"#include <vellum/view/view.hpp>\nnamespace vellum::view { int routed(); }\n")
+        with tempfile.TemporaryDirectory() as temporary:
+            pulp = Path(temporary) / "pulp"
+            commit, _ = self.pulp_with_file(pulp, pulp_path, data)
+            row = self.ports_row(framework_path, commits=[commit], pulp_path=pulp_path, blob=renamed)
+            rename = dict(self.RENAME, include_units=[*self.RENAME["include_units"], "view"])
+            return verify_extraction.framework_ports_pulp_errors(pulp, "origin/main", [row], rename)
+
+    def test_a_ports_row_for_a_pulp_legacy_platform_host_is_proved_where_framework_keeps_it(self) -> None:
+        # Pulp moved its Windows host headers into integrations/legacy-platform-hosts after
+        # the transfer; framework/ keeps them under core/view, as the mirror build maps them.
+        self.assertEqual(self.legacy_proof(self.LEGACY_WIN_HEADER, self.LEGACY_WIN_PORTED), [])
+        for pulp_path, ported in (
+                ("integrations/legacy-platform-hosts/linux/include/pulp/view/platform/x.hpp",
+                 "framework/core/view/include/vellum/view/platform/x.hpp"),
+                ("integrations/legacy-platform-hosts/web/include/pulp/view/platform/x.hpp",
+                 "framework/core/view/include/vellum/view/platform/x.hpp"),
+                ("integrations/legacy-platform-hosts/linux/src/x.cpp", "framework/core/view/platform/linux/x.cpp"),
+                ("integrations/legacy-platform-hosts/win/src/x.cpp", "framework/core/view/platform/win/x.cpp")):
+            with self.subTest(pulp_path=pulp_path):
+                self.assertEqual(self.legacy_proof(pulp_path, ported), [])
+
+    def test_a_legacy_platform_host_row_at_any_other_framework_path_is_refused(self) -> None:
+        wrong_paths = (
+            # Pulp's new spelling, which framework/ does not keep.
+            "framework/integrations/legacy-platform-hosts/win/include/vellum/view/platform/win_router.hpp",
+            "framework/integrations/legacy-platform-hosts/win/include/pulp/view/platform/win_router.hpp",
+            # core/view, but not where the move maps it.
+            "framework/core/view/include/vellum/view/win_router.hpp",
+            "framework/core/view/platform/win/win_router.hpp",
+        )
+        for wrong in wrong_paths:
+            with self.subTest(framework_path=wrong):
+                errors = self.legacy_proof(self.LEGACY_WIN_HEADER, wrong)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(f"renames to {self.LEGACY_WIN_PORTED}, not {wrong}", errors[0])
+
+    def test_only_the_whole_directories_pulp_moved_map_to_core_view(self) -> None:
+        # No wildcard: a sibling host, a lookalike directory, or a path above a
+        # moved directory keeps its own spelling and cannot be ledgered at core/view.
+        for pulp_path in ("integrations/legacy-platform-hosts/android/include/pulp/view/platform/x.hpp",
+                          "integrations/legacy-platform-hosts/ios/include/pulp/view/platform/x.hpp",
+                          "integrations/legacy-platform-hosts/winx/include/pulp/view/platform/x.hpp",
+                          "integrations/legacy-platform-hosts/win/includes/pulp/view/platform/x.hpp",
+                          "integrations/legacy-platform-hosts/win/tests/include/pulp/view/platform/x.hpp",
+                          "other/integrations/legacy-platform-hosts/win/include/pulp/view/platform/x.hpp"):
+            with self.subTest(pulp_path=pulp_path):
+                errors = self.legacy_proof(pulp_path, "framework/core/view/include/vellum/view/platform/x.hpp")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("renames to framework/" + pulp_path.replace("/include/pulp/", "/include/vellum/"),
+                              errors[0])
+
+    def test_an_ordinary_ports_row_s_path_is_unchanged_by_the_relocation_map(self) -> None:
+        ordinary = "core/view/include/pulp/view/platform/win_router.hpp"
+        self.assertEqual(self.legacy_proof(ordinary, self.LEGACY_WIN_PORTED), [])
+        errors = self.legacy_proof(ordinary, "framework/core/view/platform/win/win_router.hpp")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(f"renames to {self.LEGACY_WIN_PORTED}, not ", errors[0])
+
+    def test_the_ports_proof_and_the_mirror_build_share_one_relocation_map(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "mirror_package_for_relocation_test", MODULE_PATH.parents[1] / "mirror" / "mirror_package.py")
+        assert spec and spec.loader
+        mirror_package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mirror_package)
+        ports = verify_extraction.load_framework_ports()
+        self.assertEqual(mirror_package.PULP_RELOCATIONS, ports.PULP_RELOCATIONS)
+        self.assertEqual(len(ports.PULP_RELOCATIONS), 5)
+        for moved, _ in ports.PULP_RELOCATIONS:
+            pulp_path = f"{moved}/pulp/view/platform/x.hpp" if moved.endswith("/include") else f"{moved}/x.cpp"
+            mirror_spelling = "framework/" + mirror_package.renamed_path(mirror_package.relocated(pulp_path))
+            with self.subTest(pulp_path=pulp_path):
+                self.assertEqual(self.legacy_proof(pulp_path, mirror_spelling), [])
+                self.assertTrue(mirror_spelling.startswith("framework/core/view/"), mirror_spelling)
+
     def test_the_ports_proof_of_a_native_row_needs_a_pulp_checkout_that_can_answer(self) -> None:
         self.hide_ci_git_base()
         with tempfile.TemporaryDirectory() as temporary:

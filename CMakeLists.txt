@@ -9,6 +9,17 @@ if(APPLE)
     enable_language(OBJCXX)
 endif()
 
+# The locked Skia and Dawn archives are built against the static MSVC runtime
+# (/MT), as Pulp builds everything that links them. A target on /MD fails to
+# link them (LNK2038), so the Windows build takes the static runtime unless the
+# caller names one. The default is a normal variable, so it covers only this
+# directory and its subdirectories and never the targets of a parent project
+# that adds Vellum with add_subdirectory().
+include(cmake/VellumMsvcRuntime.cmake)
+
+# Executables and DLLs share one directory on Windows (no rpath there).
+include(cmake/VellumWindowsRuntimeLayout.cmake)
+
 include(CTest)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -1054,6 +1065,14 @@ else()
     set(VELLUM_PACKAGE_TRACING OFF)
     set(VELLUM_PACKAGE_PERFETTO_VERSION "")
     set(VELLUM_PACKAGE_PERFETTO_SHA256 "")
+endif()
+# The installed libraries are built against this runtime; a consumer that
+# picks a different one fails to link them (LNK2038), so the package config
+# hands it on. Empty off MSVC.
+if(MSVC)
+    set(VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY "${CMAKE_MSVC_RUNTIME_LIBRARY}")
+else()
+    set(VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY "")
 endif()
 configure_package_config_file(
     cmake/VellumConfig.cmake.in

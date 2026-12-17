@@ -1000,8 +1000,59 @@ def _computed_gradient(layer: str) -> dict[str, Any] | None:
         previous = index
     for stop, position in zip(stops, positions):
         stop["position"] = position / 100
+    # CSS interpolates alpha-premultiplied colors. For a single-color fade,
+    # keep the RGB constant across transparent stops so a straight-alpha
+    # shader produces the same ramp instead of darkening toward black.
+    visible_rgb = {stop["color"][:7] for stop in stops
+                   if len(stop["color"]) == 7 or not stop["color"].endswith("00")}
+    if len(visible_rgb) == 1:
+        rgb = visible_rgb.pop()
+        for stop in stops:
+            if len(stop["color"]) == 9 and stop["color"].endswith("00"):
+                stop["color"] = rgb + "00"
     gradient["stops"] = stops
     return gradient
+
+
+def _computed_repeating_linear_gradient(layer: str) -> dict[str, Any] | None:
+    """Preserve an explicit pixel-length band using the native repeat shader."""
+    match = re.fullmatch(r"repeating-linear-gradient\((.*)\)", layer)
+    if not match:
+        return None
+    parts = _css_components(match[1])
+    if not parts:
+        return None
+    directions = {"to top": 0, "to right": 90, "to bottom": 180, "to left": 270}
+    angle = directions.get(parts[0], _computed_length(parts[0], "deg"))
+    if angle is not None:
+        parts.pop(0)
+    if not 2 <= len(parts) <= 64:
+        return None
+    positions = []
+    colors = []
+    for part in parts:
+        color_match = _CSS_RGB.match(part)
+        if not color_match:
+            return None
+        color = _computed_color(color_match[0])
+        position = _computed_length(part[color_match.end():].strip())
+        if color is None or position is None or position < 0:
+            return None
+        if positions and position < positions[-1]:
+            return None
+        positions.append(position)
+        colors.append(color)
+    period = positions[-1]
+    if positions[0] != 0 or period <= 0:
+        return None
+    return {
+        "kind": "linear",
+        "angle": 180 if angle is None else angle % 360,
+        "repeating": True,
+        "repeatLength": period,
+        "stops": [{"position": position / period, "color": color}
+                  for position, color in zip(positions, colors)],
+    }
 
 
 def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
@@ -1030,7 +1081,7 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         layers = _css_components(computed.get("background-image", "none"))
         gradients = []
         for layer in reversed(layers):
-            gradient = _computed_gradient(layer)
+            gradient = _computed_gradient(layer) or _computed_repeating_linear_gradient(layer)
             if gradient is None:
                 if re.match(r"(?:repeating-)?(?:linear|radial|conic)-gradient\(", layer):
                     raise BackendFailure(
@@ -1328,6 +1379,7 @@ def run_chrome_interaction_capture(
     if not entry_path.is_file() or entry_path.is_symlink():
         raise BackendFailure("Capture entry is missing or not a regular file", status="invalid_project")
     entry_name = entry_path.relative_to(build.resolve()).as_posix()
+    requested_viewport = plan.get("viewport")
     if source_metadata is not None:
         if not isinstance(source_metadata, dict):
             raise BackendFailure("Capture source metadata must be an object", status="invalid_project")
@@ -1343,6 +1395,7 @@ def run_chrome_interaction_capture(
                                      *args, directory=str(build), **kwargs))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    entry_url = f"http://127.0.0.1:{server.server_port}/{quote(entry_name, safe='/')}"
     try:
         with profile_factory(prefix="vellum-web-capture-") as profile:
             if Path(profile).is_dir():
@@ -1354,7 +1407,7 @@ def run_chrome_interaction_capture(
                 *CdpAdmission.chrome_launch_arguments(),
                 "--window-size=1280,720",
                 f"--user-data-dir={profile}",
-                f"http://127.0.0.1:{server.server_port}/{quote(entry_name, safe='/')}",
+                "about:blank" if requested_viewport is not None else entry_url,
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
                 start_new_session=os.name == "posix")
             process_group = (
@@ -1389,6 +1442,11 @@ def run_chrome_interaction_capture(
                     # VM can take longer than that with the browser healthy.
                     client.set_timeout(CAPTURE_COMMAND_TIMEOUT)
                     try:
+                        if requested_viewport is not None:
+                            client.command("Emulation.setDeviceMetricsOverride", {
+                                **requested_viewport, "deviceScaleFactor": 1, "mobile": False,
+                            })
+                            client.navigate(entry_url)
                         client.wait_for_dom()
                         evidence = client.execute_interaction_plan(plan)
                         settled_snapshot = client.settle_idle()

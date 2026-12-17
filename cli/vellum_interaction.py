@@ -64,10 +64,17 @@ def validate_interaction_plan(plan: object) -> dict[str, Any]:
     """Validate and return a plan without accepting unknown fields."""
     if not isinstance(plan, dict) or plan.get("schema") != SCHEMA:
         raise InteractionPlanError(f"Unsupported interaction plan schema; expected {SCHEMA}")
-    if set(plan) != {"schema", "name", "steps"}:
+    fields = {"schema", "name", "steps"}
+    if set(plan) not in (fields, fields | {"viewport"}):
         raise InteractionPlanError("Interaction plan contains unknown fields")
     if not _bounded_text(plan.get("name"), 256):
         raise InteractionPlanError("Interaction plan name is invalid")
+    if "viewport" in plan:
+        viewport = plan["viewport"]
+        if (not isinstance(viewport, dict) or set(viewport) != {"width", "height"}
+                or any(type(value) is not int or not 1 <= value <= 4096
+                       for value in viewport.values())):
+            raise InteractionPlanError("Interaction viewport must have integer dimensions from 1 to 4096")
     steps = plan.get("steps")
     if not isinstance(steps, list) or not steps or len(steps) > MAX_STEPS:
         raise InteractionPlanError(f"Interaction plan must contain 1-{MAX_STEPS} steps")
@@ -102,4 +109,4 @@ def validate_interaction_plan(plan: object) -> dict[str, Any]:
         if action == "key" and step["key"] not in INTERACTION_KEYS:
             raise InteractionPlanError(f"Interaction step {index} key is not allowed")
         normalized.append(dict(step))
-    return {"schema": SCHEMA, "name": plan["name"], "steps": normalized}
+    return {**plan, "steps": normalized}
