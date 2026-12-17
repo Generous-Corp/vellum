@@ -1141,6 +1141,20 @@ vellum_add_framework_test(singleton-across-images
     SOURCES singleton_across_images_test.cpp
     UNITS Vellum::MirrorView_core Vellum::MirrorState_core Vellum::Value)
 
+# The preset library is a Linux and Windows port: the macOS unit library is
+# built from Pulp and does not carry it. Where the state unit is built from
+# the framework sources, this test links the ported preset_library.cpp (with
+# the metadata store, program map and preset manager it sits on), so the port
+# must compile, link and behave.
+if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32) AND TARGET Vellum::MirrorState_core)
+    vellum_add_framework_test(preset-library
+        SOURCES preset_library_test.cpp
+        UNITS Vellum::MirrorState_core)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        preset_library_test.cpp)
+endif()
+
 vellum_add_framework_test(host-param-surface-model
     SOURCES host_param_surface_model_test.cpp
     UNITS Vellum::MirrorView_core Vellum::Value)
