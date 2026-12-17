@@ -159,7 +159,7 @@ void BridgeRegistrars::register_widget_style_filter_clip_api(WidgetBridge& self)
     register_bridge_function(api, "setFilter", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto filter_str = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
 
         if (filter_str == "none" || filter_str.empty()) {
@@ -282,7 +282,7 @@ void BridgeRegistrars::register_widget_style_filter_clip_api(WidgetBridge& self)
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto blur_px = args.get<double>(1, 0.0);
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (v) v->set_backdrop_blur(static_cast<float>(blur_px));
             return choc::value::Value();
         });
@@ -306,7 +306,7 @@ void BridgeRegistrars::register_widget_style_filter_clip_api(WidgetBridge& self)
             };
             auto id = args.get<std::string>(0, "");
             auto value = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (!v) return clip_result(false, "No widget with id '" + id + "'");
             auto trim = [](std::string s) {
                 auto a = s.find_first_not_of(" \t\n\r");
@@ -369,7 +369,7 @@ void BridgeRegistrars::register_widget_style_filter_clip_api(WidgetBridge& self)
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto spec_json = args.get<std::string>(1, "");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (!v) return effect_result(false, "No widget with id '" + id + "'");
 
             if (spec_json.empty() || spec_json == "none" || spec_json == "null") {
@@ -428,7 +428,7 @@ void BridgeRegistrars::register_widget_style_blend_api(WidgetBridge& self) {
         [&self](choc::javascript::ArgumentList args) {
             auto id = args.get<std::string>(0, "");
             auto kw = args.get<std::string>(1, "normal");
-            auto* v = id.empty() ? &self.root_ : self.widget(id);
+            auto* v = id.empty() ? &self.root_view() : self.widget(id);
             if (!v) return choc::value::Value();
             using BM = vellum::canvas::Canvas::BlendMode;
             BM mode = BM::normal;

@@ -51,7 +51,7 @@ void BridgeRegistrars::register_widget_border_side_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderTopColor", [&self, applyBorderSide](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto hex = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v && !hex.empty()) applyBorderSide(v, "top", parse_bridge_css_color(hex), std::nullopt);
         return choc::value::Value();
     });
@@ -59,7 +59,7 @@ void BridgeRegistrars::register_widget_border_side_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderRightColor", [&self, applyBorderSide](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto hex = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v && !hex.empty()) applyBorderSide(v, "right", parse_bridge_css_color(hex), std::nullopt);
         return choc::value::Value();
     });
@@ -67,7 +67,7 @@ void BridgeRegistrars::register_widget_border_side_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderBottomColor", [&self, applyBorderSide](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto hex = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v && !hex.empty()) applyBorderSide(v, "bottom", parse_bridge_css_color(hex), std::nullopt);
         return choc::value::Value();
     });
@@ -75,7 +75,7 @@ void BridgeRegistrars::register_widget_border_side_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderLeftColor", [&self, applyBorderSide](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto hex = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v && !hex.empty()) applyBorderSide(v, "left", parse_bridge_css_color(hex), std::nullopt);
         return choc::value::Value();
     });
@@ -83,7 +83,7 @@ void BridgeRegistrars::register_widget_border_side_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderTopWidth", [&self, applyBorderSide](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto w = static_cast<float>(args.get<double>(1, 1.0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) applyBorderSide(v, "top", std::nullopt, w);
         return choc::value::Value();
     });
@@ -91,7 +91,7 @@ void BridgeRegistrars::register_widget_border_side_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderRightWidth", [&self, applyBorderSide](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto w = static_cast<float>(args.get<double>(1, 1.0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) applyBorderSide(v, "right", std::nullopt, w);
         return choc::value::Value();
     });
@@ -99,7 +99,7 @@ void BridgeRegistrars::register_widget_border_side_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderBottomWidth", [&self, applyBorderSide](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto w = static_cast<float>(args.get<double>(1, 1.0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) applyBorderSide(v, "bottom", std::nullopt, w);
         return choc::value::Value();
     });
@@ -107,7 +107,7 @@ void BridgeRegistrars::register_widget_border_side_api(WidgetBridge& self) {
     register_bridge_function(api, "setBorderLeftWidth", [&self, applyBorderSide](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto w = static_cast<float>(args.get<double>(1, 1.0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) applyBorderSide(v, "left", std::nullopt, w);
         return choc::value::Value();
     });
