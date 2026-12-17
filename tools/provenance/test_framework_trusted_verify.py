@@ -855,6 +855,9 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
                                             encoding="utf-8")
         if not shutil.which("timeout"):
             (self.bin / "timeout").write_text("#!/bin/bash\nshift\nexec \"$@\"\n", encoding="utf-8")
+        # The run-list retry pauses are recorded, not waited out.
+        self.sleeps = self.top / "sleeps.log"
+        (self.bin / "sleep").write_text(f"#!/bin/bash\nprintf '%s\\n' \"$*\" >> {self.sleeps}\n", encoding="utf-8")
         for shim in self.bin.iterdir():
             shim.chmod(0o755)
         body = re.search(r"run: \|\n((?:          .*\n|\n)+)", WORKFLOW.read_text(encoding="utf-8")).group(1)
@@ -920,6 +923,71 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         # Ownership is unconfirmed: an older rerun must not replace the newest run's status.
         self.assertEqual(self.states(), [])
+
+    def serve_run_lists(self, answers: list) -> Path:
+        """Answers the run-list requests in turn from `answers` (None is a failed request), the last one thereafter."""
+        for number, answer in enumerate(answers):
+            if answer is not None:
+                (self.top / f"runs-answer-{number}.json").write_text(answer, encoding="utf-8")
+        count = self.top / "run-list-reads"
+        last = len(answers) - 1
+        (self.bin / "curl").write_text(
+            "#!/bin/bash\nfor a in \"$@\"; do case \"$prev\" in --data) printf '%s\\n' \"$a\" >> "
+            f"{self.posts}; esac; case \"$a\" in */actions/workflows/*) n=$(cat {count} 2>/dev/null || echo 0); "
+            f"echo $((n + 1)) > {count}; [ \"$n\" -gt {last} ] && n={last}; "
+            f"[ -f {self.top}/runs-answer-$n.json ] || exit 22; cat {self.top}/runs-answer-$n.json;; "
+            f"*/commits/*/status*) echo '{{\"total_count\": 0, \"statuses\": []}}';; esac; prev=\"$a\"; done\n"
+            "cat > /dev/null\n", encoding="utf-8")
+        (self.bin / "curl").chmod(0o755)
+        return count
+
+    OWN_RUN_LIST = json.dumps({"total_count": 1, "workflow_runs": [{"id": 1, "created_at": "2026-11-13T05:00:00Z"}]})
+    EMPTY_RUN_LIST = '{"total_count": 0, "workflow_runs": []}'
+    # A list that has another run for the head but not yet this one.
+    OTHERS_RUN_LIST = json.dumps({"total_count": 1, "workflow_runs": [{"id": 9, "created_at": "2026-11-13T04:00:00Z"}]})
+
+    def pauses(self) -> list:
+        return self.sleeps.read_text(encoding="utf-8").split() if self.sleeps.exists() else []
+
+    def fresh_run(self, answers: list) -> tuple:
+        for log in (self.posts, self.sleeps, self.top / "run-list-reads"):
+            log.unlink(missing_ok=True)
+        reads = self.serve_run_lists(answers)
+        done = subprocess.run(["bash", str(self.step)], cwd=Path(tempfile.mkdtemp(dir=self.top)),
+                              env=self.environment(self.new_main), capture_output=True, text=True, timeout=300)
+        return done, reads
+
+    def test_a_run_list_that_lags_the_run_is_read_again_before_anything_is_posted(self):
+        # Just after a run starts the API can list no runs for the head, list others but not this one,
+        # or fail the request outright.
+        for first in (self.EMPTY_RUN_LIST, self.OTHERS_RUN_LIST, None):
+            with self.subTest(first=first):
+                done, reads = self.fresh_run([first, self.OWN_RUN_LIST])
+                self.assertEqual(done.returncode, 0, done.stdout[-500:] + done.stderr[-500:])
+                self.assertEqual(self.states(), [("pending", "Judging with the base rules"),
+                                                 ("success", "Passed the base rules")])
+                self.assertEqual(self.pauses(), ["5"])  # one pause, then the second read confirms ownership
+
+    def test_a_run_list_that_never_confirms_ownership_posts_nothing_after_three_tries(self):
+        for answer in (self.EMPTY_RUN_LIST, self.OTHERS_RUN_LIST, None):
+            with self.subTest(answer=answer):
+                done, reads = self.fresh_run([answer])
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(self.states(), [])
+                # Each ownership check reads three times, pausing 5 s then 15 s, and then fails closed.
+                pauses = self.pauses()
+                self.assertGreaterEqual(len(pauses), 2)
+                self.assertEqual(pauses, ["5", "15"] * (len(pauses) // 2))
+                self.assertEqual(int(reads.read_text(encoding="utf-8")), 3 * len(pauses) // 2)
+
+    def test_a_newer_run_is_believed_at_once_without_a_retry(self):
+        newer = json.dumps({"total_count": 2, "workflow_runs": [
+            {"id": 1, "created_at": "2026-11-13T05:00:00Z"}, {"id": 2, "created_at": "2026-11-13T05:05:00Z"}]})
+        done, reads = self.fresh_run([newer])
+        self.assertEqual(done.returncode, 0, done.stdout[-500:] + done.stderr[-500:])
+        self.assertEqual(self.states(), [])
+        self.assertEqual(self.pauses(), [])
+        self.assertEqual(reads.read_text(encoding="utf-8").strip(), "1")
 
     def test_a_probe_error_is_unconfirmed_ownership_not_a_legacy_base(self):
         (self.bin / "grep").write_text("#!/bin/bash\nexit 2\n", encoding="utf-8")
@@ -1047,7 +1115,8 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
                               env=self.merge_group_environment(unpaged), capture_output=True, text=True, timeout=300)
         # Page one is incomplete and this judge cannot ask for page two, so ownership is unconfirmed.
         self.assertNotEqual(done.returncode, 0, done.stdout[-500:] + done.stderr[-500:])
-        self.assertEqual(asked.read_text(encoding="utf-8").split(), ["1"])
+        # Each of the three tries reads page one only: an incomplete list is never taken as the whole.
+        self.assertEqual(asked.read_text(encoding="utf-8").split(), ["1", "1", "1"])
         self.assertEqual(self.states(), [])
 
     def test_the_actual_legacy_parser_ranks_only_strictly_valid_rows(self):
@@ -1222,7 +1291,7 @@ class WorkflowStepBehaviourTests(unittest.TestCase):
     def test_a_cancelled_run_posts_nothing_more(self):
         started = self.top / "judge-started"
         (self.bin / "python3").write_text(
-            f"#!/bin/bash\ncase \"$*\" in *newest-run*) exec {sys.executable} \"$@\";; esac\ntouch {started}\nsleep 15\n",
+            f"#!/bin/bash\ncase \"$*\" in *newest-run*) exec {sys.executable} \"$@\";; esac\ntouch {started}\n/bin/sleep 15\n",
             encoding="utf-8")
         (self.bin / "python3").chmod(0o755)
         work = Path(tempfile.mkdtemp(dir=self.top))
@@ -1350,6 +1419,9 @@ def verify_framework(root, *args, **kwargs):
                                             encoding="utf-8")
         if not shutil.which("timeout"):
             (self.bin / "timeout").write_text("#!/bin/bash\nshift\nexec \"$@\"\n", encoding="utf-8")
+        # The run-list retry pauses are recorded, not waited out.
+        self.sleeps = self.top / "sleeps.log"
+        (self.bin / "sleep").write_text(f"#!/bin/bash\nprintf '%s\\n' \"$*\" >> {self.sleeps}\n", encoding="utf-8")
         for shim in self.bin.iterdir():
             shim.chmod(0o755)
         body = re.search(r"run: \|\n((?:          .*\n|\n)+)", WORKFLOW.read_text(encoding="utf-8")).group(1)

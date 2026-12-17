@@ -108,3 +108,171 @@ test('browser capture lowering retains localized asset metadata and evidence', (
         'iVBORw0KGgo=',
     );
 });
+
+test('browser DesignIR lowers shared SVG paint and reports unsupported SVGs', () => {
+    const node = (domNodeIndex, name, attributes, children = []) => ({
+        kind: 'view', name, sourceId: `dom-${domNodeIndex}`,
+        properties: {domNodeIndex, attributes}, children,
+    });
+    const gradient = node(2, 'lineargradient', {id: 'shared'}, [
+        node(3, 'stop', {offset: '0', 'stop-color': '#ff0000'}),
+        node(4, 'stop', {offset: '1', 'stop-color': '#0000ff'}),
+    ]);
+    const size = {width: '40', height: '20', viewBox: '0 0 40 20'};
+    const root = node(0, 'document', {}, [
+        node(1, 'svg', size, [gradient]),
+        node(5, 'svg', {...size, style: 'touch-action: none'}, [node(6, 'rect',
+            {width: '40', height: '20', fill: 'url(#shared)'})]),
+        node(7, 'svg', size, [node(8, 'rect',
+            {width: '40', height: '20', fill: 'url(#missing)'})]),
+        node(9, 'svg', size, [node(10, 'rect',
+            {width: '40', height: '20', fill: 'red', style: 'filter: drop-shadow(0 0 4px red)'})]),
+        node(11, 'svg', size, [node(12, 'rect',
+            {width: '40', height: '20', fill: 'red', style: 'filter: brightness(0.5)'})]),
+    ]);
+    root.properties.captureEvidence = {settledSnapshot: {
+        strings: ['#document', 'svg', 'linearGradient', 'stop', 'rect'],
+        documents: [{nodes: {nodeName: [0, 1, 2, 3, 3, 1, 4, 1, 4, 1, 4, 1, 4]}}],
+    }};
+    const document = lowerBrowserCaptureToDesignIR(envelope({root, diagnostics: [{
+        code: 'browser-svg-paint-unmaterialized', disposition: 'unsupported',
+        severity: 'warning', message: 'SVG paint is missing.',
+    }]}));
+    const lowered = document.root.children[1];
+    assert.match(JSON.stringify(lowered.children), /"kind":"path"/);
+    assert.match(JSON.stringify(lowered.children), /#ff0000/i);
+    assert.equal(document.root.children[2].children[0].kind, 'view');
+    assert.match(JSON.stringify(document.root.children[3].children), /"kind":"path"/);
+    assert.doesNotMatch(JSON.stringify(document.root.children[3].children), /"dropShadow"/);
+    assert.equal(document.lossReport.lossCount, 2);
+    const partial = document.diagnostics.find(({ code }) => code === 'browser-svg-filter-unmaterialized');
+    assert.deepEqual(partial.detail.map(({ domNodeIndex }) => domNodeIndex), [9, 11]);
+    const unresolved = document.diagnostics.find(({ code }) => code === 'browser-svg-paint-unmaterialized');
+    assert.match(unresolved.message, /inline SVG roots could not be lowered/);
+    const failure = unresolved.detail.find(({domNodeIndex}) => domNodeIndex === 7);
+    assert.match(failure.reasons.join(' '), /missing/);
+});
+
+test('browser SVG lowering retains authored gesture owners without copying handler code', () => {
+    const pad = {
+        kind: 'view', name: 'rect', sourceId: 'dom-2', children: [],
+        properties: {domNodeIndex: 2, authoredEvents: ['pointerdown', 'pointerup'],
+            attributes: {width: '40', height: '20', onpointerdown: 'clickHandler()'}},
+    };
+    const svg = {
+        kind: 'view', name: 'svg', semanticId: 'board',
+        properties: {domNodeIndex: 1, attributes: {width: '40', height: '20'}},
+        children: [pad],
+    };
+    const root = {
+        kind: 'view', name: 'document', sourceId: 'dom-0', children: [svg],
+        properties: {captureEvidence: {settledSnapshot: {
+            strings: ['#document', 'svg', 'rect'],
+            documents: [{nodes: {nodeName: [0, 1, 2]}}],
+        }}},
+    };
+    const document = lowerBrowserCaptureToDesignIR(envelope({root}));
+    const viewport = document.root.children[0].children[0];
+    const target = viewport.children[0];
+    assert.equal(target.kind, 'path');
+    assert.equal(target.properties.domNodeIndex, 2);
+    assert.deepEqual(target.properties.authoredEvents, ['pointerdown', 'pointerup']);
+    assert.doesNotMatch(JSON.stringify(target), /clickHandler/);
+
+});
+
+test('a topmost transparent SVG pointer rectangle retains its captured hit box', () => {
+    const hit = {kind: 'view', name: 'rect', sourceId: 'dom-3', children: [], properties: {
+        domNodeIndex: 3, authoredEvents: ['pointerdown', 'pointerup'],
+        attributes: {width: '40', height: '20', fill: 'transparent', style: 'cursor: pointer'},
+        layout: {x: 0, y: 0, width: 80, height: 40},
+    }};
+    const ink = {kind: 'view', name: 'rect', sourceId: 'dom-2', children: [], properties: {
+        domNodeIndex: 2, attributes: {width: '30', height: '10', fill: '#ff0000'},
+    }};
+    const svg = {kind: 'view', name: 'svg', semanticId: 'stage', properties: {
+        domNodeIndex: 1, attributes: {width: '40', height: '20'},
+    }, children: [ink, hit, {kind: 'text', text: '\n  ', sourceId: 'dom-4', children: []}]};
+    const root = {kind: 'view', name: 'document', sourceId: 'dom-0', children: [svg],
+        properties: {captureEvidence: {settledSnapshot: {
+            strings: ['#document', 'svg', 'rect', '#text'],
+            documents: [{nodes: {nodeName: [0, 1, 2, 2, 3]}}],
+        }}}};
+    const doc = lowerBrowserCaptureToDesignIR(envelope({root}));
+    const target = doc.root.children[0].children.at(-1);
+    assert.equal(target.properties.browserHitRegion, true);
+    assert.equal(target.properties.domNodeIndex, 3);
+    assert.deepEqual(target.properties.layout, hit.properties.layout);
+    assert.deepEqual(target.properties.authoredEvents, hit.properties.authoredEvents);
+});
+
+test('browser SVG fits the CSS viewport and retains simple labels as native text', () => {
+    const node = (index, name, attributes, layout, children = []) => ({
+        kind: 'view', name, sourceId: `dom-${index}`,
+        properties: { domNodeIndex: index, attributes, layout }, children,
+    });
+    const label = node(3, 'text', { fill: '#8e8e93', style: 'pointer-events:none' },
+        { x: 5, y: 40, width: 16, height: 10 }, [
+            node(4, 'tspan', { class: 'sc-interp' }, {}, [{
+                kind: 'text', name: '#text', text: 'C2', sourceId: 'dom-5',
+                properties: { domNodeIndex: 5, text: { fontSize: 10 } },
+            }]),
+        ]);
+    const root = node(0, 'document', {}, {}, [
+        node(1, 'svg', { width: '200', height: '100', viewBox: '0 0 200 100' },
+            { width: 100, height: 100 }, [
+                node(2, 'rect', { width: '200', height: '100', fill: '#eeeeee' }, {}),
+                label,
+            ]),
+    ]);
+    root.properties.captureEvidence = { settledSnapshot: {
+        strings: ['#document', 'svg', 'rect', 'text', 'tspan', '#text'],
+        documents: [{ nodes: { nodeName: [0, 1, 2, 3, 4, 5] } }],
+    } };
+    const document = lowerBrowserCaptureToDesignIR(envelope({ root }));
+    const [geometry, text] = document.root.children[0].children;
+    assert.equal(geometry.properties.paint.transform, 'matrix(0.5, 0, 0, 0.5, 0, 25)');
+    assert.equal(text.text, 'C2');
+    assert.deepEqual(text.properties.layout, { x: 5, y: 40, width: 16, height: 10 });
+    assert.equal(text.properties.text.color, '#8e8e93');
+    assert.ok(document.diagnostics.some(diagnostic =>
+        diagnostic.code === 'browser-svg-label-paint-order-approximated'));
+
+    label.properties.attributes.fill = 'url(#pattern)';
+    const unsupported = lowerBrowserCaptureToDesignIR(envelope({ root }));
+    assert.ok(unsupported.diagnostics.some(diagnostic =>
+        diagnostic.code === 'browser-svg-paint-unmaterialized'));
+});
+
+test('a named SVG path under an annotated root keeps its identity after DOM insertion', () => {
+    function captured(index) {
+        const nodeNames = Array(index + 2).fill(0);
+        nodeNames[index] = 1;
+        nodeNames[index + 1] = 2;
+        const root = {
+            kind: 'view', name: 'document',
+            properties: { captureEvidence: { settledSnapshot: {
+                strings: ['#document', 'svg', 'rect'],
+                documents: [{ nodes: { nodeName: nodeNames } }],
+            } } },
+            children: [{
+                kind: 'view', name: 'svg', semanticId: 'keyboard',
+                properties: { domNodeIndex: index, attributes: { width: '80', height: '30' } },
+                children: [{
+                    kind: 'view', name: 'rect',
+                    properties: {
+                        domNodeIndex: index + 1,
+                        attributes: { id: 'note-48', width: '10', height: '30', fill: '#ffffff' },
+                    },
+                    children: [],
+                }],
+            }],
+        };
+        const keyboard = lowerBrowserCaptureToDesignIR(envelope({ root })).root.children[0];
+        return keyboard.children[0].children[0];
+    }
+    const key = captured(1);
+    assert.equal(key.kind, 'path');
+    assert.match(key.id, /keyboard.*note-48/);
+    assert.equal(captured(19).id, key.id);
+});
