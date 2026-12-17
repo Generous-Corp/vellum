@@ -335,6 +335,7 @@ BUILD_INFO_INPUTS = {
 PLATFORM_BUILD_INFO_VERSIONS = {
     "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
     "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
+    "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6": "1.294.6",
 }
 
 # Pulp's CHOC standards patch, re-expressed: the JSON number parser accepts a
@@ -1783,6 +1784,92 @@ def confined_relative(path: str, relative: str) -> str:
     return relative
 
 
+# A Linux closure names a header directory the build host's package manager
+# installed as @system/<package>/<version>/<path under /usr/include>, the
+# spelling Pulp's exporter writes from the dpkg database.
+SYSTEM_INCLUDE = re.compile(
+    r"@system/(?P<package>[a-z0-9][a-z0-9._-]*)/(?P<version>[A-Za-z0-9.+~_-]+)(?:/(?P<rel>.*))?\Z")
+SYSTEM_INCLUDE_ROOTS = ("/usr/include", "/usr/local/include")
+
+
+def run_dpkg_query(*args: str) -> str:
+    try:
+        done = subprocess.run(["dpkg-query", *args], capture_output=True, text=True, check=False, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def dpkg_owner(path: str, query=run_dpkg_query) -> tuple[str, str] | None:
+    """The one dpkg package that owns path, and its installed version, or None."""
+    lines = [line for line in query("-S", path).splitlines()
+             if line.endswith(": " + path) and not line.startswith("diversion by ")]
+    if len(lines) != 1:
+        return None
+    packages = [name.strip() for name in lines[0].rsplit(": ", 1)[0].split(",")]
+    if len(packages) != 1 or not packages[0]:
+        return None
+    version = query("-W", "-f", "${Version}", packages[0])
+    return (packages[0].split(":", 1)[0], version) if version else None
+
+
+def system_include(path: str, *, system: str | None = None, query=run_dpkg_query,
+                   is_dir=os.path.isdir, resolve=os.path.realpath) -> str:
+    """The host directory a @system include names, after proving the host installed it.
+
+    The directory must exist under /usr/include (or /usr/local/include), and
+    the dpkg database must name the recorded package as its one owner at the
+    recorded version, compared whole (epoch, upstream version and Debian
+    revision, as dpkg reports it). Native packages may contain hyphens in
+    their upstream version, so no part of the version is stripped. Any
+    other version, another owner, or a host with no dpkg database is refused.
+    Every approved root is searched before a mismatch is reported. A
+    candidate is resolved through its symlinks first: the resolved directory
+    must stay inside one of the fixed approved roots (never a resolved
+    spelling of them), and dpkg must name the recorded package
+    as the owner of the resolved path, so a package-owned symlink cannot
+    redirect the compiler outside the approved roots.
+    """
+    match = SYSTEM_INCLUDE.match(path)
+    if not match:
+        raise PlanError(f"include directory {path} is not a @system/<package>/<version>/<path> spelling")
+    if (system or ("Linux" if sys.platform.startswith("linux") else sys.platform)) != "Linux":
+        raise PlanError(f"include directory {path} names a Linux system package, but this host is not Linux")
+    relative = match.group("rel") or ""
+    if relative and not platform_closures.safe_relative_path(relative):
+        raise PlanError(f"include directory {path} is not confined to the system include directory")
+    package, version = match.group("package"), match.group("version")
+    mismatch: str | None = None
+    for base in SYSTEM_INCLUDE_ROOTS:
+        candidate = f"{base}/{relative}" if relative else base
+        if not is_dir(candidate):
+            continue
+        real = resolve(candidate)
+        # Compare with the fixed roots, not their resolved spelling: a root (or
+        # an ancestor of one) that is itself a symlink would otherwise move
+        # the boundary with it.
+        if not any(real == root or real.startswith(root + "/") for root in SYSTEM_INCLUDE_ROOTS):
+            mismatch = mismatch or (f"include directory {path}: {candidate} resolves to {real}, "
+                                    f"outside {' and '.join(SYSTEM_INCLUDE_ROOTS)}")
+            continue
+        owner = dpkg_owner(real, query)
+        if owner is None:
+            continue
+        installed = re.sub(r"[^A-Za-z0-9.+~_-]", "_", owner[1])
+        if owner[0] != package:
+            mismatch = mismatch or f"include directory {path}: {candidate} belongs to {owner[0]}, not {package}"
+            continue
+        if installed != version:
+            mismatch = mismatch or (f"include directory {path}: the host has {package} {owner[1]}, not {version}; "
+                                    "install that version or re-export the platform record")
+            continue
+        return real
+    if mismatch:
+        raise PlanError(mismatch)
+    raise PlanError(f"include directory {path} is not installed: no package owns "
+                    f"{relative or '.'} under {' or '.join(SYSTEM_INCLUDE_ROOTS)}")
+
+
 def map_include(path: str, repo: Path, roots: dict[str, Path], generated: dict[str, Any],
                 generated_binary_dir: str, deps: dict[str, dict[str, Any]] | None = None) -> str:
     deps = deps or {}
@@ -1813,6 +1900,8 @@ def map_include(path: str, repo: Path, roots: dict[str, Path], generated: dict[s
         return str(joined)
     if path.startswith("@build/"):
         raise PlanError(f"closure names an unmapped build-tree include directory: {path}")
+    if path.startswith("@system/"):
+        return system_include(path)
     match = re.match(r"@external/(?P<name>[A-Za-z0-9_.-]+)/(?P<root>[^/]+)(?:/(?P<rel>.*))?\Z", path)
     if match:
         root = roots.get(match.group("name"))

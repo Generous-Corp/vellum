@@ -17,6 +17,8 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.append(str(HERE))
 
+from scratch_dir import scratch_dir
+
 SCRIPT = HERE / "collect_release_evidence.py"
 SPEC = importlib.util.spec_from_file_location("collect_release_evidence", SCRIPT)
 assert SPEC and SPEC.loader
@@ -136,7 +138,7 @@ class RepositorySetTests(unittest.TestCase):
 
 class CheckRunTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = scratch_dir()
         self.root = Path(self.temporary.name)
 
     def tearDown(self) -> None:
@@ -241,7 +243,7 @@ class CheckRunTests(unittest.TestCase):
 
 class OpenPullRequestTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = scratch_dir()
         self.root = Path(self.temporary.name)
         self.fixture = SnapshotFixture(self.root / "snapshot")
 
@@ -463,7 +465,7 @@ class LandabilityTests(unittest.TestCase):
     HEAD = sha("b")
 
     def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = scratch_dir()
         self.root = Path(self.temporary.name)
         self.fixture = SnapshotFixture(self.root / "snapshot")
         matrix = json.loads((ROOT / verifier.MATRIX_PATH).read_text(encoding="utf-8"))
