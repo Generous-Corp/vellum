@@ -614,10 +614,10 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), expected)
 
-    def test_shared_linux_sources_keep_macos_scope(self) -> None:
+    def test_shared_linux_sources_keep_macos_and_gain_windows_scope(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64"})
+        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"})
         for directory, sources in (
             ("platform", ("dialog_session", "open_url", "platform_dialogs_stub")),
             ("render", ("gpu_capabilities", "wgsl_compile", "wgsl_diagnostics")),
@@ -627,13 +627,21 @@ class PlatformScopeTest(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(scopes.get(path), expected)
 
-    def test_linux_run_loop_sources_keep_macos_only_scope(self) -> None:
+    def test_dialog_sources_are_scoped_to_every_platform(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        for source in ("alert", "file_dialog_async", "popup_menu_async", "main_thread"):
+        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"})
+        for source in ("alert", "file_dialog_async", "popup_menu_async"):
             path = f"framework/core/platform/src/{source}.cpp"
             with self.subTest(path=path):
-                self.assertEqual(scopes.get(path), frozenset({"macos-arm64"}))
+                self.assertEqual(scopes.get(path), expected)
+
+    def test_main_thread_keeps_macos_only_scope(self) -> None:
+        # The Windows main thread needs a newer main_thread.hpp than
+        # framework/ has, so the source stays out of the other platforms.
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"), frozenset({"macos-arm64"}))
 
     def test_scopes_reads_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -677,6 +685,49 @@ class PlatformScopeTest(unittest.TestCase):
                                                                                     [target, lib_b], added)))
         v1 = json.dumps({"schema": fp.UNITS_SCHEMA_V1, "targets": [target]})
         self.assertTrue(any("needs schema" in e for e in fp.parse_units(v1)[1]))
+
+
+class CheckedInLedgerIsAppendOnlyTest(unittest.TestCase):
+    """The judge's append-only rule, run before CI: the ledger parses and keeps the merge base's rows first."""
+
+    @staticmethod
+    def ledger_text(root: Path) -> str:
+        """The ledger text through the helper's guarded reader: a symlink on the path is an error, not followed."""
+        plm_spec = importlib.util.spec_from_file_location("ports_ledger_merge", HERE / "ports_ledger_merge.py")
+        assert plm_spec and plm_spec.loader
+        plm = importlib.util.module_from_spec(plm_spec)
+        plm_spec.loader.exec_module(plm)
+        return plm.read_working(root)
+
+    def test_a_symlinked_ledger_is_refused_even_with_no_comparison_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            outside = Path(directory) / "outside.json"
+            outside.write_text('{"schema": "x", "rows": []}', encoding="utf-8")
+            (root / fp.LEDGER).parent.mkdir(parents=True)
+            (root / fp.LEDGER).symlink_to(outside)  # no git repo, so no origin/main: the helper never runs
+            with self.assertRaises(Exception) as caught:
+                self.ledger_text(root)
+            self.assertIn("symlink", str(caught.exception))
+
+    def test_the_checked_in_ledger_parses_and_is_append_only_against_origin_main(self) -> None:
+        import subprocess
+        import sys
+        root = HERE.parents[1]
+        text = self.ledger_text(root)
+        self.assertEqual(fp.parse(text)[1], [], "the ledger must parse; if a merge broke it, run "
+                         "tools/mirror/ports_ledger_merge.py --merge --write")
+        ref = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "origin/main"],
+                             capture_output=True, text=True, check=False)
+        if ref.returncode == 1:  # rev-parse --verify --quiet: 1 means the ref is absent
+            self.skipTest("no origin/main to compare against")
+        self.assertEqual(ref.returncode, 0, f"git rev-parse origin/main failed: {ref.stderr.strip()}")
+        probe = subprocess.run(["git", "-C", str(root), "merge-base", "HEAD", "origin/main"],
+                               capture_output=True, text=True, check=False)
+        self.assertEqual(probe.returncode, 0, f"origin/main exists but git merge-base failed: {probe.stderr.strip()}")
+        done = subprocess.run([sys.executable, str(HERE / "ports_ledger_merge.py"), "--root", str(root), "--check"],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 class ShippedLedgerScopeTest(unittest.TestCase):

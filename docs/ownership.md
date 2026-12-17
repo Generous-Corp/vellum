@@ -80,6 +80,13 @@ every event; only an owner decision with a ruleset bypass overrides it. The prov
 proves the rows append-only and the Pulp commits and bytes against a Pulp checkout,
 and the mirror build compiles each added source into the target its row names,
 on the platforms the row's scope lists (`macos-arm64` when it names none).
+Two branches that each append rows collide at the tail of the file, so after
+any merge that touches the ledger run
+`python3 tools/mirror/ports_ledger_merge.py --merge --write`. It rewrites the
+file as the rows of `origin/main` unchanged and in order, then the rows only
+your branch added, and refuses if your branch edited or removed a base row.
+`--check` runs the judge's append-only comparison locally, and
+`test_framework_ports.py` runs it too.
 A platform other than macOS builds only from its closure record in
 [`provenance/framework/platforms/`](../provenance/framework/platforms), Pulp's
 build graph for that platform, with no file content. The provenance lane

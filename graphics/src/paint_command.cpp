@@ -746,6 +746,7 @@ PaintExtent paint_extent(const PaintCommand& command) {
     if (!draws_content(command.kind)) return {box};
     Rect extent = box;
     for (const auto& shadow : command.box_shadows) {
+        if (shadow.inset) continue;
         const float outset = std::max(0.0F, shadow.spread_radius) +
                              1.5F * std::max(0.0F, shadow.blur_radius);
         extent = union_of(extent, {box.x + shadow.offset_x - outset,

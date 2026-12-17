@@ -6,6 +6,8 @@ reads back the target properties the module generated. Nothing is compiled.
 """
 from __future__ import annotations
 
+import concurrent.futures
+import itertools
 import json
 import os
 import re
@@ -215,6 +217,265 @@ class MirrorPlatformTargetTests(unittest.TestCase):
         props = self.run_platform("Darwin", "x86_64", v8=False)
         for unit in ("view-core", "view-script", "canvas"):
             self.assertEqual(props[(f"vellum-mirror-{unit}-image", "OSX_ARCHITECTURES")], "x86_64")
+
+
+FRAMEWORK_TESTS = HERE.parent / "framework-tests"
+PROBE_SYSTEMS = ("Windows", "Linux", "Darwin")
+# The configuration switches the framework-tests file branches on. Every
+# combination is configured: tracing (VELLUM_ENABLE_TRACING and its targets),
+# V8, the GPU targets, the design importer target and Draco.
+PROBE_SWITCHES = ("tracing", "v8", "gpu", "design", "draco")
+PROBE_CONFIGURATIONS = list(itertools.product((False, True), repeat=len(PROBE_SWITCHES)))
+PROBE_COMMANDS = ("add_executable add_test set_tests_properties set_target_properties "
+                  "target_link_libraries target_include_directories target_compile_definitions "
+                  "target_compile_options target_sources find_package find_program")
+PROBE_TOP = """cmake_minimum_required(VERSION 3.24)
+set(CMAKE_SYSTEM_NAME @SYSTEM@)
+project(framework_tests_probe NONE)
+# The file under test only declares targets, so its target commands do nothing
+# here. Everything else, including set_property(), foreach(), if() and the
+# registration check at its end, is CMake's own.
+foreach(_command @COMMANDS@)
+    cmake_language(EVAL CODE "function(${_command})\\nendfunction()")
+endforeach()
+set(CMAKE_NM nm)
+foreach(_target Vellum::MirrorFoundation Vellum::MirrorView_core Vellum::MirrorView_script
+        Vellum::MirrorCanvas Vellum::MirrorRender_2d Vellum::MirrorGpu_device_api Vellum::Value
+        Vellum::DawnHeaders Vellum::Gpu vellum-skia-dawn-provider)
+    add_library(${_target} INTERFACE IMPORTED)
+endforeach()
+if(PROBE_TRACING)
+    add_library(vellum-tracing INTERFACE)
+    add_library(vellum-scene-capture-harness INTERFACE)
+endif()
+if(PROBE_GPU)
+    add_library(vellum-dawn-headers INTERFACE)
+    add_library(vellum-gpu INTERFACE)
+endif()
+if(PROBE_DESIGN)
+    add_library(pulp-design-import INTERFACE)
+endif()
+add_subdirectory(tests)
+"""
+UNREGISTERED = re.compile(r"no vellum_add_framework_test\(\) registers\s+(.*?)(?:\n\s*\n|\Z)", re.S)
+
+
+def configure_framework_tests(text: str, present: list[str], system: str, configuration: tuple[bool, ...]) -> list[str]:
+    """Configure `text` as tools/framework-tests/CMakeLists.txt would be on one platform and configuration.
+
+    Returns the test sources CMake itself reports as unregistered, [] when its
+    registration check passes. Any other configure failure is an error here.
+    """
+    tracing, v8, gpu, design, draco = (int(flag) for flag in configuration)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "tests").mkdir()
+        (root / "CMakeLists.txt").write_text(
+            PROBE_TOP.replace("@SYSTEM@", system).replace("@COMMANDS@", PROBE_COMMANDS), encoding="utf-8")
+        (root / "tests/CMakeLists.txt").write_text(text, encoding="utf-8")
+        for name in present:
+            (root / "tests" / name).write_text("", encoding="utf-8")
+        result = subprocess.run(
+            ["cmake", "-S", str(root), "-B", str(root / "build"),
+             f"-DPROBE_TRACING={tracing}", f"-DVELLUM_ENABLE_TRACING={tracing}",
+             f"-DVELLUM_ENABLE_V8={v8}", f"-DPROBE_GPU={gpu}", f"-DPROBE_DESIGN={design}",
+             f"-DVELLUM_ENABLE_DRACO={draco}"],
+            capture_output=True, text=True)
+    if result.returncode == 0:
+        return []
+    found = UNREGISTERED.search(result.stderr)
+    if not found:
+        raise AssertionError(f"{system} {configuration}: configure failed for another reason\n{result.stderr}")
+    return re.split(r"[\s;]+", found.group(1).strip())
+
+
+@unittest.skipUnless(shutil.which("cmake"), "no cmake")
+class FrameworkTestsRegisterOnEveryPlatformTest(unittest.TestCase):
+    """CMake's own registration check passes on every platform and configuration.
+
+    tools/framework-tests/CMakeLists.txt ends by refusing a configure when a
+    *_test.cpp / *_test.mm is named by no vellum_add_framework_test() or
+    VELLUM_FRAMEWORK_TEST_SOURCES write that the configure ran. A source
+    registered only on some platforms or configurations must be recorded on the
+    rest. This test configures the real file under each system and each
+    combination of the switches it branches on, so the answer is CMake's.
+    """
+
+    def setUp(self) -> None:
+        self.text = (FRAMEWORK_TESTS / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.present = sorted(path.name for pattern in ("*_test.cpp", "*_test.mm")
+                              for path in FRAMEWORK_TESTS.glob(pattern))
+
+    def unregistered(self, text: str, system: str, **switches: bool) -> list[str]:
+        configuration = tuple(switches.get(name, False) for name in PROBE_SWITCHES)
+        return configure_framework_tests(text, self.present, system, configuration)
+
+    def mutate(self, old: str, new: str) -> str:
+        self.assertEqual(self.text.count(old), 1, f"the control's anchor changed: {old!r}")
+        return self.text.replace(old, new)
+
+    def test_every_test_source_is_registered_on_every_platform_and_configuration(self) -> None:
+        jobs = [(system, configuration) for system in PROBE_SYSTEMS for configuration in PROBE_CONFIGURATIONS]
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            results = list(pool.map(
+                lambda job: configure_framework_tests(self.text, self.present, *job), jobs))
+        for (system, configuration), missing in zip(jobs, results):
+            with self.subTest(system=system, **dict(zip(PROBE_SWITCHES, configuration))):
+                self.assertEqual(missing, [])
+
+    def test_the_containment_seam_source_is_recorded_on_windows(self) -> None:
+        text = self.mutate("    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
+                           "        design_asset_containment_seam_test.cpp)\n", "")
+        self.assertEqual(self.unregistered(text, "Windows", design=True),
+                         ["design_asset_containment_seam_test.cpp"])
+        self.assertEqual(self.unregistered(self.text, "Windows", design=True), [])
+
+    def test_controls_a_tracing_disabled_fallback_is_checked_apart_from_the_enabled_branch(self) -> None:
+        text = self.mutate('    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n'
+                           '        "native_trace_test.cpp")\n', "")
+        self.assertEqual(self.unregistered(text, "Linux", tracing=True), [])
+        self.assertEqual(self.unregistered(text, "Linux", tracing=False), ["native_trace_test.cpp"])
+
+    def test_controls_an_executable_alone_is_not_a_registration(self) -> None:
+        text = self.mutate("set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
+                           "    web_view_header_consumer_test.cpp)\n", "")
+        self.assertIn("add_executable(vellum-framework-web-view-header-consumer-test", text)
+        for system in PROBE_SYSTEMS:
+            self.assertEqual(self.unregistered(text, system), ["web_view_header_consumer_test.cpp"], system)
+
+    def test_controls_each_foreach_item_registers_its_own_source(self) -> None:
+        text = self.mutate("foreach(_vellum_threejs_name IN ITEMS scene render)",
+                           "foreach(_vellum_threejs_name IN ITEMS scene)")
+        self.assertEqual(self.unregistered(text, "Linux", v8=True, gpu=True), ["threejs_render_test.cpp"])
+        self.assertEqual(self.unregistered(text, "Linux", v8=True, gpu=False), [])
+
+    def test_controls_a_bracket_comment_registers_nothing(self) -> None:
+        seam = ("    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
+                "        design_asset_containment_seam_test.cpp)\n")
+        for opener, closer in (("#[[", "]]"), ("#[==[", "]==]")):
+            text = self.mutate(seam, f"    {opener}\n{seam}    {closer}\n")
+            self.assertEqual(self.unregistered(text, "Windows"), ["design_asset_containment_seam_test.cpp"], opener)
+        line_comment = self.mutate(seam, "    # set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
+                                         "    #     design_asset_containment_seam_test.cpp)\n")
+        self.assertEqual(self.unregistered(line_comment, "Windows"), ["design_asset_containment_seam_test.cpp"])
+
+    def test_controls_a_fallback_removed_from_the_other_platforms_is_caught(self) -> None:
+        text = self.mutate("else()\n    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
+                           "        windows_accessibility_test.cpp)\nendif()\n", "endif()\n")
+        self.assertEqual(self.unregistered(text, "Windows"), [])
+        self.assertEqual(self.unregistered(text, "Linux"), ["windows_accessibility_test.cpp"])
+        self.assertEqual(self.unregistered(text, "Darwin"), ["windows_accessibility_test.cpp"])
+
+def evaluate_guard(condition: str, system: str) -> bool:
+    """A CMake `if()` made only of AND terms: STREQUAL on CMAKE_SYSTEM_NAME, NOT, and TARGET (taken as present).
+
+    Anything else (an OR, parentheses, another variable) is refused, so a guard
+    that also enables another platform cannot slip past the check.
+    """
+    result = True
+    for term in condition.split(" AND "):
+        words = term.split()
+        negate = words[:1] == ["NOT"]
+        if negate:
+            words = words[1:]
+        if len(words) == 3 and words[:2] == ["CMAKE_SYSTEM_NAME", "STREQUAL"] and words[2].startswith('"'):
+            value = system == words[2].strip('"')
+        elif len(words) == 2 and words[0] == "TARGET":
+            value = True
+        else:
+            raise AssertionError(f"guard term {term!r} is not a plain platform or TARGET test: {condition!r}")
+        result = result and (value != negate)
+    return result
+
+
+def display_missing_cases(source: str) -> list[str]:
+    """Cases that open an X display without skipping when none opens."""
+    bad = []
+    for match in re.finditer(r"FRAMEWORK_TEST\((\w+)\) \{(.*?)\n\}\n", source, re.S):
+        body = match.group(2)
+        if "XOpenDisplay" in body and not re.search(
+                r"if \(!display\) \{\s*framework_test::skip_case\(", body):
+            bad.append(match.group(1))
+    return bad
+
+
+class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
+    """Tests that use a gpu_runtime type need PULP_GPU_RUNTIME, which only macOS has."""
+
+    def test_every_test_naming_a_gpu_runtime_type_is_registered_on_apple_only(self) -> None:
+        tests = HERE.parent / "framework-tests"
+        text = (tests / "CMakeLists.txt").read_text(encoding="utf-8")
+        # wgsl_validate_test.cpp is a build tool that links the device layer itself.
+        names = [path.name for path in sorted(tests.glob("*_test.cpp"))
+                 if "gpu_runtime::" in path.read_text(encoding="utf-8") and path.name != "wgsl_validate_test.cpp"]
+        self.assertGreaterEqual(len(names), 8)
+        unguarded = []
+        for name in names:
+            at = text.index(f"SOURCES {name}")
+            guard = text.rindex("\nif(", 0, at)
+            open_guard = text[guard:at]
+            condition = re.match(r"\nif\((.*)\)\n", open_guard)
+            if (not condition or "\nendif()" in open_guard
+                    or not evaluate_guard(condition.group(1), "Darwin")
+                    or any(evaluate_guard(condition.group(1), system)
+                           for system in ("Linux", "Windows", "iOS", "Android"))):
+                unguarded.append(name)
+        self.assertEqual(unguarded, [])
+
+    def test_the_x11_host_test_skips_when_no_display_opens(self) -> None:
+        tests = HERE.parent / "framework-tests"
+        source = (tests / "linux_plugin_view_host_x11_test.cpp").read_text(encoding="utf-8")
+        self.assertEqual(display_missing_cases(source), [])
+        self.assertIn("FRAMEWORK_TEST(x11_stale_resize_echo_is_not_reported)", source)
+        # ctest reports exit 77 as a skip only for a test that says so.
+        cmake = (tests / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertRegex(cmake, r"ITEMS linux-atspi-tree[\s\S]*?linux-plugin-view-host-x11\)\s*"
+                                r"set_tests_properties\(vellum\.framework\.\$\{_linux_host_test\} PROPERTIES\s*"
+                                r"SKIP_RETURN_CODE 77")
+
+    def test_the_skip_check_refuses_a_case_that_fails_without_a_display(self) -> None:
+        # Control: the form the hold named, CHECK on a null display, is flagged.
+        old = ("FRAMEWORK_TEST(a) {\n    Display* display = XOpenDisplay(nullptr);\n"
+               "    CHECK(display != nullptr);\n    if (!display) return;\n}\n")
+        self.assertEqual(display_missing_cases(old), ["a"])
+
+    def test_the_guard_check_refuses_a_guard_that_also_enables_linux(self) -> None:
+        # Control: an OR branch, or a bare APPLE, is not a Darwin-only guard.
+        with self.assertRaises(AssertionError):
+            evaluate_guard('CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR UNIX', "Linux")
+        with self.assertRaises(AssertionError):
+            evaluate_guard("APPLE AND TARGET vellum-gpu", "Linux")
+        self.assertTrue(evaluate_guard('CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Darwin"))
+        self.assertFalse(evaluate_guard('CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Linux"))
+        self.assertTrue(evaluate_guard('NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Linux"))
+        self.assertFalse(evaluate_guard('NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Darwin"))
+
+    def test_no_gpu_runtime_guard_names_bare_apple(self) -> None:
+        # APPLE is also true on iOS, where the macOS-only device layer is not built.
+        text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
+        guards = [line.strip() for line in text.splitlines()
+                  if re.match(r"\s*if\(.*(vellum-dawn-headers|MirrorGpu_device_api)", line)]
+        guards.append(text[text.rindex("\nif(", 0, text.index("SOURCES gpu_environment_variables_test.cpp")):].splitlines()[1])
+        self.assertGreaterEqual(len(guards), 3)
+        conditions = [re.match(r"if\((.*)\)$", g).group(1) for g in guards
+                      if "Darwin" in g or "TARGET Vellum::MirrorGpu_device_api" in g]
+        # The device-layer link is the exact inverse of the Darwin-only tests.
+        link = [c for c in conditions if "MirrorGpu_device_api" in c]
+        self.assertEqual(len(link), 1)
+        for system in ("Darwin", "Linux", "Windows", "iOS"):
+            self.assertEqual(evaluate_guard(link[0], system), system != "Darwin", system)
+        self.assertEqual([g for g in guards if re.search(r"\bAPPLE\b", g)], [])
+
+    def test_every_framework_test_that_registers_cases_has_a_main(self) -> None:
+        missing = [path.name for path in sorted((HERE.parent / "framework-tests").glob("*_test.cpp"))
+                   if "FRAMEWORK_TEST(" in path.read_text(encoding="utf-8")
+                   and not re.search(r"\bint main\(", path.read_text(encoding="utf-8"))]
+        self.assertEqual(missing, [])
+
+    def test_only_the_wgsl_validate_tool_links_the_gpu_runtime_device_layer(self) -> None:
+        text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
+        linkers = re.findall(r"target_link_libraries\(([\w-]+)[^)]*VellumGpuRuntime::", text)
+        self.assertEqual(sorted(set(linkers)), ["vellum-wgsl-validate"])
 
 
 if __name__ == "__main__":

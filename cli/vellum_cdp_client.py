@@ -38,6 +38,7 @@ ALLOWED_COMMANDS = {
     "DOM.getBoxModel",
     "DOM.getDocument",
     "DOM.querySelector",
+    "Emulation.setDeviceMetricsOverride",
     "Input.dispatchKeyEvent",
     "Input.dispatchMouseEvent",
     "Input.insertText",
