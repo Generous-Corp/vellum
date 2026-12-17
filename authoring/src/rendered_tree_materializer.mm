@@ -93,7 +93,7 @@ bool style_key_consumed(std::string_view type, std::string_view key, const Style
     const bool text = type == "text" || type == "text-run";
     if (key == "width" || key == "height") return true;
     if (key == "x" || key == "y") return !use.root;
-    if (key == "opacity" || key == "transform") return true;
+    if (key == "opacity" || key == "transform" || key == "dropShadow") return true;
     if (key == "overflow" || key == "clipPath" || key == "isolation") return true;
     if (key == "mixBlendMode") return true;
     // The root has no siblings to mask.
@@ -499,6 +499,42 @@ bool parse_box_shadow(
     }
       output.push_back(shadow);
     }
+    return true;
+}
+
+bool parse_drop_shadow(NSDictionary* style, std::vector<vellum::graphics::NodeEffect>& output,
+                       std::string* error) {
+    id raw = style[@"dropShadow"];
+    if (raw == nil) return true;
+    if (![raw isKindOfClass:NSDictionary.class]) {
+        set_error(error, "dropShadow must be an object");
+        return false;
+    }
+    NSDictionary* source = raw;
+    for (NSString* key in source) {
+        if (![key isEqualToString:@"color"] && ![key isEqualToString:@"sigma"] &&
+            ![key isEqualToString:@"offsetX"] && ![key isEqualToString:@"offsetY"]) {
+            set_error(error, "dropShadow has an unsupported field");
+            return false;
+        }
+    }
+    const auto color = parse_color(source[@"color"]);
+    if (!color) {
+        set_error(error, "dropShadow requires a color");
+        return false;
+    }
+    vellum::graphics::NodeEffect effect{.kind = vellum::graphics::EffectKind::drop_shadow};
+    effect.color = *color;
+    if (!number_field(source, @"offsetX", 0.0F, effect.offset_x, "dropShadow.offsetX", error) ||
+        !number_field(source, @"offsetY", 0.0F, effect.offset_y, "dropShadow.offsetY", error) ||
+        !number_field(source, @"sigma", 0.0F, effect.sigma, "dropShadow.sigma", error)) return false;
+    if (effect.sigma < 0.0F || effect.sigma > vellum::graphics::kMaxEffectSigma ||
+        std::abs(effect.offset_x) > vellum::graphics::kMaxEffectOffset ||
+        std::abs(effect.offset_y) > vellum::graphics::kMaxEffectOffset) {
+        set_error(error, "dropShadow exceeds the retained effect limits");
+        return false;
+    }
+    output.push_back(std::move(effect));
     return true;
 }
 
@@ -2264,6 +2300,11 @@ bool validate_attributed_run(
         return reject_text_run(context, identity, "style",
             "text-run " + identity + " style must be an object", error);
     }
+    NSDictionary* style = dictionary_or_empty(run[@"style"]);
+    if (style[@"dropShadow"] != nil) {
+        return reject_text_run(context, identity, "style.dropShadow",
+            "text-run " + identity + " does not support dropShadow", error);
+    }
     return true;
 }
 
@@ -2636,6 +2677,7 @@ bool materialize_node(
         .value_or(vellum::graphics::Color::rgba(0.0F, 0.0F, 0.0F, 0.0F));
     if (!parse_linear_gradient(style, output.fill_gradients, error) ||
         !parse_box_shadow(style, output.box_shadows, error) ||
+        !parse_drop_shadow(style, output.effects, error) ||
         !parse_border(style, output.border_width, output.border_color, error) ||
         !parse_corner_radii(style, output.corner_radius, output.corner_radii, error) ||
         !parse_opacity(style, output.opacity, error)) {
