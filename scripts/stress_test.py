@@ -160,7 +160,20 @@ def main(argv: list[str] | None = None) -> int:
                         run.kill()
                     except ProcessLookupError:
                         pass
-                stdout, stderr = run.communicate()
+                    except OSError:
+                        pass
+                try:
+                    stdout, stderr = run.communicate()
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    # A pipe can close or time out while the process is being
+                    # reaped. Preserve any output already collected and wait
+                    # for the child so every timed-out run is accounted for.
+                    stdout = getattr(error, "stdout", None) or ""
+                    stderr = getattr(error, "stderr", None) or ""
+                    try:
+                        run.wait()
+                    except OSError:
+                        pass
                 run_took = time.monotonic() - run_started
                 # A run the budget cut short is discarded only if it had not yet
                 # run implausibly long; one that outlasted HANG_FACTOR times the

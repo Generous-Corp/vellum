@@ -166,6 +166,32 @@ class StressTestTest(unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("stress budget exceeded", result.stdout)
 
+    def test_budget_timeout_survives_a_reap_error(self) -> None:
+        now = 0.0
+        child = mock.Mock(pid=123, returncode=None)
+        child.communicate.side_effect = [
+            subprocess.TimeoutExpired("ctest", 1), OSError("pipe closed")
+        ]
+        ctest = SimpleNamespace(run=subprocess.run, Popen=mock.Mock(return_value=child),
+                                PIPE=subprocess.PIPE, TimeoutExpired=subprocess.TimeoutExpired)
+        stdout = io.StringIO()
+        with (mock.patch.dict(os.environ, FAKE_SELECTED="1"),
+              mock.patch.object(stress_test, "time",
+                                SimpleNamespace(monotonic=lambda: now + 2)),
+              mock.patch.object(stress_test.os, "killpg", side_effect=PermissionError),
+              mock.patch.object(stress_test, "subprocess", ctest),
+              redirect_stdout(stdout)):
+            status = stress_test.main([
+                "--build-dir", str(self.dir), "--regex", "foo", "--ctest", str(self.ctest),
+                "--load", "0", "--iterations", "2", "--budget-seconds", "1",
+            ])
+
+        output = stdout.getvalue()
+        self.assertEqual(status, 3, output)
+        self.assertIn("stress budget exceeded", output)
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with()
+
     def test_a_failure_within_the_budget_still_reads_as_a_failure(self) -> None:
         result = self.run_script(50, fail="1", extra=("--budget-seconds", "1"), sleep=0.3)
         self.assertEqual(result.returncode, 1, result.stdout)
