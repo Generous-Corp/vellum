@@ -43,6 +43,8 @@ PLATFORMS = {
     "android-x86_64": ("android", ["x86_64"], ""),
     "ios-device-arm64": ("ios", ["arm64"], "/device-arm64"),
     "ios-simulator-arm64": ("ios", ["arm64", "x86_64"], "/simulator-arm64"),
+    "wasm32": ("wasm", ["wasm32"], ""),
+    "wasm32-simd": ("wasm", ["wasm32"], ""),
 }
 require = proof.require
 
@@ -108,8 +110,16 @@ def verified_manifest(release: Release, asset: str, archive: Path, digest: str,
     invocation = statement["predicate"]["runDetails"]["metadata"]["invocationId"]
     require(proof.RUN_INVOCATION.fullmatch(invocation), f"{asset}: invalid builder run")
     subjects = {"archive": (asset, digest), "legal manifest": (legal.name, legal_sha)}
+    toolchain_path = None
+    if asset.startswith("skia-build-wasm-"):
+        toolchain_path, toolchain_sha = release.download(
+            release.record(stem, "emsdk-toolchain", "json"))
+        subjects["emsdk toolchain manifest"] = (toolchain_path.name, toolchain_sha)
     proof.verify_statement(statement, subjects, commit, invocation)
-    for label, path in (("archive", archive), ("legal manifest", legal)):
+    paths = [("archive", archive), ("legal manifest", legal)]
+    if toolchain_path is not None:
+        paths.append(("emsdk toolchain manifest", toolchain_path))
+    for label, path in paths:
         proof.verify_subject_with_sigstore(label, path, bundle, statement, commit, invocation,
                                              proof.run_gh)
     manifest = decode(legal.read_bytes())
@@ -122,7 +132,12 @@ def archive_digests(key: str, archive: Path, manifest: dict) -> tuple[str, dict]
     platform, architectures, suffix = PLATFORMS[key]
     cell = {"platform": platform, "architectures": architectures, "configuration": "Release",
             "variant": "gpu"}
-    archive_dir = f"{platform}-gpu" + ("-x86_64" if key == "android-x86_64" else "")
+    if key == "wasm32-simd":
+        cell["variant"] = "gpu-simd"
+    if key.startswith("wasm32"):
+        archive_dir = "wasm-wasm32-gpu" + ("-simd" if key == "wasm32-simd" else "")
+    else:
+        archive_dir = f"{platform}-gpu" + ("-x86_64" if key == "android-x86_64" else "")
     if platform == "ios":
         cell["target"] = suffix.split("-")[0][1:]
     require(manifest["cell"] == cell, f"{key}: unexpected build cell")

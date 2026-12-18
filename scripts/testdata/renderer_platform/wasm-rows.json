@@ -1,0 +1,49 @@
+{
+  "schema": "gpu-runtime.renderer-platform-evidence.v1",
+  "release": "chrome/m158-attested.2",
+  "builder": {
+    "repository": "https://github.com/example/skia-builder",
+    "commit": "cccccccccccccccccccccccccccccccccccccccc"
+  },
+  "attestation": {
+    "sha256": "eb04bd8ab172053bca3581cb12a747697f1a427f23d01d98b56e572b2afb47b3"
+  },
+  "platforms": {
+    "wasm32": {
+      "asset": "skia-build-wasm-wasm32-gpu-release.zip",
+      "sha256": "fe44a00e087852ade4137cce5fea43d41909a2b8d62a30e9aaeabb62c9cc0dd7",
+      "legal_manifest": {
+        "name": "skia-build-wasm-wasm32-gpu-release.legal-manifest.sha256-928bb52dd1f203c1aabefe4e887407b5a3480e1f6abc41e648d2f303c84960dd.json",
+        "sha256": "928bb52dd1f203c1aabefe4e887407b5a3480e1f6abc41e648d2f303c84960dd"
+      },
+      "toolchain_manifest": {
+        "name": "skia-build-wasm-wasm32-gpu-release.emsdk-toolchain.sha256-01d06f0a141119e8e5ee4008cb0dc24cb3939c8264bcaa7dc257d72b47ebf612.json",
+        "sha256": "01d06f0a141119e8e5ee4008cb0dc24cb3939c8264bcaa7dc257d72b47ebf612"
+      },
+      "configuration": "Release",
+      "archive_root": "build/wasm32/lib/Release",
+      "archives": {
+        "libdawn_combined.a": "fcf486d7b56ce23d527052ee9d6a4f76fc5c943b52ddd87c62e23a1de98ba0d2",
+        "libskia.a": "fda89970c262aa7af20bc85beede22511f5249b7d5b2fe5df89448b01cf02d26"
+      }
+    },
+    "wasm32-simd": {
+      "asset": "skia-build-wasm-wasm32-gpu-simd-release.zip",
+      "sha256": "ab4181b34d819e6a112db4085f796c22706a1687fed39cbe46c3f43f87f4f9ef",
+      "legal_manifest": {
+        "name": "skia-build-wasm-wasm32-gpu-simd-release.legal-manifest.sha256-c9df31a35c75fd7c645087f212d9d66f15eb755582bce96f70a3759fd25ab2b0.json",
+        "sha256": "c9df31a35c75fd7c645087f212d9d66f15eb755582bce96f70a3759fd25ab2b0"
+      },
+      "toolchain_manifest": {
+        "name": "skia-build-wasm-wasm32-gpu-simd-release.emsdk-toolchain.sha256-01d06f0a141119e8e5ee4008cb0dc24cb3939c8264bcaa7dc257d72b47ebf612.json",
+        "sha256": "01d06f0a141119e8e5ee4008cb0dc24cb3939c8264bcaa7dc257d72b47ebf612"
+      },
+      "configuration": "Release",
+      "archive_root": "build/wasm32-simd/lib/Release",
+      "archives": {
+        "libdawn_combined.a": "10b594104ad9be978f8f1ed47e3a7cf7d81a19677c1e161eef516d0cfd780e08",
+        "libskia.a": "e62470d2383f2f7639bec46c8c1870520bef57ec78dc59af92a2d33113a9a303"
+      }
+    }
+  }
+}

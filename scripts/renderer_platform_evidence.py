@@ -78,7 +78,11 @@ PLATFORM_ASSETS = {
     "windows-arm64": "skia-build-win-arm64-gpu-release.zip",
     "android-arm64-v8a": "skia-build-android-arm64-v8a-gpu-release.zip",
     "android-x86_64": "skia-build-android-x86_64-gpu-release.zip",
+    "wasm32": "skia-build-wasm-wasm32-gpu-release.zip",
+    "wasm32-simd": "skia-build-wasm-wasm32-gpu-simd-release.zip",
 }
+
+TOOLCHAIN_PLATFORMS = frozenset({"wasm32", "wasm32-simd"})
 
 # A release may carry a separate iOS statement. All other platforms share one.
 SEPARATE_ATTESTATION_PLATFORMS = frozenset({"ios-device-arm64", "ios-simulator-arm64"})
@@ -139,6 +143,13 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
     if not isinstance(manifest, dict) or not is_digest(manifest.get("sha256")) \
             or manifest.get("name") != f"{stem}.legal-manifest.sha256-{manifest.get('sha256')}.json":
         problems.append(f"{label} legal manifest name does not carry its own digest")
+    toolchain = record.get("toolchain_manifest")
+    if key in TOOLCHAIN_PLATFORMS:
+        if not isinstance(toolchain, dict) or not is_digest(toolchain.get("sha256")) \
+                or toolchain.get("name") != f"{stem}.emsdk-toolchain.sha256-{toolchain.get('sha256')}.json":
+            problems.append(f"{label} emsdk toolchain manifest name does not carry its own digest")
+    elif "toolchain_manifest" in record:
+        problems.append(f"{label} must not declare an emsdk toolchain manifest")
     if record.get("configuration") != "Release":
         problems.append(f"{label} configuration is {record.get('configuration')!r}, not Release")
     root = record.get("archive_root")
@@ -284,9 +295,12 @@ def derive(repository: str, release: str, fetcher: Fetcher,
         attestation_names = [n for n in published
                              if n.startswith(f"{stem}.provenance-attestation.sha256-")]
         manifest_names = [n for n in published if n.startswith(f"{stem}.legal-manifest.sha256-")]
-        if len(attestation_names) != 1 or len(manifest_names) != 1:
+        toolchain_names = [n for n in published if n.startswith(f"{stem}.emsdk-toolchain.sha256-")]
+        expected_toolchains = 1 if key in TOOLCHAIN_PLATFORMS else 0
+        if len(attestation_names) != 1 or len(manifest_names) != 1 or len(toolchain_names) != expected_toolchains:
             raise DeriveError(f"{asset}: expected one attestation and one legal manifest, found "
-                              f"{len(attestation_names)} and {len(manifest_names)}")
+                              f"{len(attestation_names)} and {len(manifest_names)} plus "
+                              f"{len(toolchain_names)} emsdk toolchain manifests")
         attestation_name, manifest_name = attestation_names[0], manifest_names[0]
         attestation = fetcher.get(repository, release, attestation_name)
         attestation_digest = sha256_hex(attestation)
@@ -308,13 +322,24 @@ def derive(repository: str, release: str, fetcher: Fetcher,
         builder_commits |= commits
         attestations[key] = attestation_digest
         manifest_digest = manifest_name.rsplit(".sha256-", 1)[1].removesuffix(".json")
+        toolchain_name = toolchain_names[0] if toolchain_names else None
+        toolchain_digest = (toolchain_name.rsplit(".sha256-", 1)[1].removesuffix(".json")
+                            if toolchain_name else None)
         if subjects.get(asset) != zip_digest or subjects.get(manifest_name) != manifest_digest \
-                or published.get(manifest_name) != manifest_digest:
+                or published.get(manifest_name) != manifest_digest \
+                or (toolchain_name and (subjects.get(toolchain_name) != toolchain_digest
+                                         or published.get(toolchain_name) != toolchain_digest)):
             raise DeriveError(f"{asset}: the build statement, the release and the legal "
                               "manifest name disagree about the digests")
         manifest_bytes = fetcher.get(repository, release, manifest_name)
         if sha256_hex(manifest_bytes) != manifest_digest:
             raise DeriveError(f"{manifest_name}: bytes do not match its digest")
+        toolchain_record = None
+        if toolchain_name:
+            toolchain_bytes = fetcher.get(repository, release, toolchain_name)
+            if sha256_hex(toolchain_bytes) != toolchain_digest:
+                raise DeriveError(f"{toolchain_name}: bytes do not match its digest")
+            toolchain_record = {"name": toolchain_name, "sha256": toolchain_digest}
         manifest = json.loads(manifest_bytes)
         if manifest.get("archive", {}).get("name") != asset or \
                 manifest["archive"].get("sha256") != zip_digest:
@@ -341,6 +366,7 @@ def derive(repository: str, release: str, fetcher: Fetcher,
         platforms[key] = {
             "asset": asset, "sha256": zip_digest,
             "legal_manifest": {"name": manifest_name, "sha256": manifest_digest},
+            **({"toolchain_manifest": toolchain_record} if toolchain_record else {}),
             "configuration": configuration, "archive_root": next(iter(roots)),
             "archives": {m["name"].rsplit("/", 1)[1]: m["sha256"] for m in
                          sorted(members, key=lambda m: m["name"])},
