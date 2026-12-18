@@ -14,6 +14,7 @@
 #include <vellum/view/design_ir_io.hpp>
 #include <vellum/view/design_source_types.hpp>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
@@ -81,6 +82,10 @@ DesignIR parse_claude_html(const std::string& html);
 /// populated on parse error so callers can still surface what was readable.
 DesignMdParseResult parse_designmd(const std::string& markdown);
 
+/// Parse DESIGN.md from disk and validate fenced prose @-references beneath
+/// its containing directory. References that escape the directory are errors.
+DesignMdParseResult parse_designmd_file(const std::filesystem::path& path);
+
 /// Thin wrapper that returns just the IR. The CLI uses parse_designmd()
 /// directly so it can emit structured diagnostics; this overload exists
 /// for parity with the other source adapters' signatures.
@@ -91,7 +96,7 @@ DesignIR parse_designmd_yaml(const std::string& markdown);
 // These surfaces let DESIGN.md slot into CI gates the same way
 // @google/design.md's TypeScript CLI does, without taking on its JS
 // dependency surface. The lint rule set tracks the format rules Pulp consumes,
-// including DESIGN.md 0.4 omitted-section and token-schema validation.
+// including DESIGN.md 0.5 omitted-section and token-schema validation.
 
 /// Run Pulp's Google design.md compatibility lint against a parsed DESIGN.md.
 /// Findings carry severity (info/warning/error).
