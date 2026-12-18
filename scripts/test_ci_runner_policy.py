@@ -1742,7 +1742,7 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         self.records = self.verifier.load_platform_closures()
 
     def test_new_platform_record_is_counted_and_its_manifests_are_declared(self) -> None:
-        paths = [entry for entry in self.declared if "path" in entry]
+        paths = [entry for entry in self.declared if "path" in entry and entry["path"].startswith("provenance/framework/platforms/")]
         dirs = {entry["dir"]: entry for entry in self.declared if "dir" in entry}
         legacy = {f"{self.records.ROOT}/{key}" for key in ("linux-x64", "windows-x64")}
         platform_dirs = {f"{self.records.ROOT}/{key}" for key in self.records.IDENTITIES
@@ -1751,7 +1751,8 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         self.assertEqual({str(Path(entry["path"]).parent) for entry in paths}, legacy)
         self.assertEqual(self.review["generated_index_inputs"], [self.records.INDEX])
         reference = {name: paths[0][name] for name in ("proof_check", "proof_step", "proof_inputs")}
-        for entry in self.declared:
+        platform_entries = [entry for entry in self.declared if entry.get("dir", "").startswith("provenance/framework/platforms/") or entry.get("path", "").startswith("provenance/framework/platforms/")]
+        for entry in platform_entries:
             with self.subTest(entry=entry.get("dir", entry.get("path"))):
                 self.assertEqual({name: entry[name] for name in reference}, reference)
                 if "dir" in entry:
@@ -1759,6 +1760,18 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 else:
                     record, _ = self.records.load_record(ROOT, Path(entry["path"]).parent.name)
                     self.assertIn(entry["path"], {unit["closure_manifest"] for unit in record["units"]})
+
+    def test_exact_origin_framework_paths_are_the_only_import_exemptions(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "review_generated_paths", ROOT / "tools/provenance/review_generated_paths.py")
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        expected, errors = helper.exact_origin_paths(ROOT)
+        self.assertEqual(errors, [])
+        declared = {entry["path"] for entry in self.declared if "path" in entry
+                    and entry["path"].startswith("framework/")}
+        self.assertEqual(declared, expected)
+        self.assertNotIn("framework/external/miniz/miniz_zip.h", declared)
 
     def fixture(self) -> Path:
         temporary = tempfile.TemporaryDirectory()

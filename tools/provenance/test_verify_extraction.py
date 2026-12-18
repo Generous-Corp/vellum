@@ -43,6 +43,12 @@ assert ARTIFACT_SPEC and ARTIFACT_SPEC.loader
 verify_sdk_artifact = importlib.util.module_from_spec(ARTIFACT_SPEC)
 ARTIFACT_SPEC.loader.exec_module(verify_sdk_artifact)
 
+REVIEW_PATH = MODULE_PATH.with_name("review_generated_paths.py")
+REVIEW_SPEC = importlib.util.spec_from_file_location("review_generated_paths", REVIEW_PATH)
+assert REVIEW_SPEC and REVIEW_SPEC.loader
+review_generated_paths = importlib.util.module_from_spec(REVIEW_SPEC)
+REVIEW_SPEC.loader.exec_module(review_generated_paths)
+
 
 class FrameworkGitBatchTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -4662,6 +4668,57 @@ class RendererPinTests(unittest.TestCase):
                                       "mirror_tree": new_tree}), encoding="utf-8")
         errors, _ = verify_extraction.mirror_renderer_pin_check(self.root, self.pulp, [older, newest])
         self.assertIn("which is not a landed receipt", errors[0])
+
+class ReviewGeneratedPathTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        (self.root / "provenance/framework").mkdir(parents=True)
+        (self.root / "framework").mkdir()
+
+    def write_row(self, path: str, data: bytes, *, origin: str = "pulp", blob: str | None = None) -> None:
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        row = {
+            "framework_path": path,
+            "change": "added",
+            "target": "pulp-target" if path.endswith(".cpp") else None,
+            "origin": origin,
+            "pulp_path": "core/example.cpp" if origin == "pulp" else None,
+            "pulp_commits": ["a" * 40] if origin == "pulp" else [],
+            "framework_blob": blob or (review_generated_paths.git_blob_sha(data) if origin == "pulp" else None),
+            "reason": "test import",
+        }
+        (self.root / "provenance/framework/ports.json").write_text(
+            json.dumps({"schema": "vellum.framework-ports.v2", "rows": [row]}), encoding="utf-8")
+
+    def test_an_exact_origin_import_is_excluded(self) -> None:
+        self.write_row("framework/exact.cpp", b"exact\n")
+        paths, errors = review_generated_paths.exact_origin_paths(self.root)
+        self.assertEqual(errors, [])
+        self.assertEqual(paths, {"framework/exact.cpp"})
+
+    def test_a_modified_byte_counts(self) -> None:
+        self.write_row("framework/exact.cpp", b"exact\n")
+        (self.root / "framework/exact.cpp").write_bytes(b"changed\n")
+        self.assertEqual(review_generated_paths.exact_origin_paths(self.root), (set(), []))
+
+    def test_a_missing_ledger_row_counts(self) -> None:
+        path = self.root / "framework/exact.cpp"
+        path.write_bytes(b"exact\n")
+        (self.root / "provenance/framework/ports.json").write_text(
+            json.dumps({"schema": "vellum.framework-ports.v2", "rows": []}), encoding="utf-8")
+        self.assertEqual(review_generated_paths.exact_origin_paths(self.root), (set(), []))
+
+    def test_a_digest_mismatch_counts(self) -> None:
+        self.write_row("framework/exact.cpp", b"exact\n", blob="0" * 40)
+        self.assertEqual(review_generated_paths.exact_origin_paths(self.root), (set(), []))
+
+    def test_a_native_file_counts(self) -> None:
+        self.write_row("framework/native.cpp", b"native\n", origin="native")
+        self.assertEqual(review_generated_paths.exact_origin_paths(self.root), (set(), []))
 
 
 if __name__ == "__main__":
