@@ -1727,120 +1727,106 @@ def python_reach(entries: list[str]) -> set[str]:
     return found
 
 
-def generated_path_problems(root: Path, declared: list[dict]) -> list[str]:
-    """Declared generated paths that are not manifests of an indexed record.
-
-    Every declared path must exist: the fleet reviewer reads the declarations
-    from the base branch and, when any declared path is missing at the pull
-    request's head, drops the exemption for all of them.
-    """
-    index = json.loads((root / "provenance/framework/platforms/index.json").read_text(encoding="utf-8"))
-    problems: list[str] = []
-    for entry in declared:
-        path = entry["path"]
-        match = re.fullmatch(r"provenance/framework/platforms/([a-z0-9-]+)/([a-z0-9-]+)\.json", path)
-        if match is None or match.group(2) == "record":
-            problems.append(f"{path}: not a unit manifest path")
-            continue
-        key, unit = match.groups()
-        if not (root / path).is_file():
-            problems.append(f"{path}: declared but no file exists at it")
-            continue
-        if key not in index["platforms"]:
-            problems.append(f"{path}: manifest exists but platform {key} is not indexed")
-            continue
-        record = json.loads((root / index["platforms"][key]).read_text(encoding="utf-8"))
-        if unit not in [row["name"] for row in record["units"]]:
-            problems.append(f"{path}: {unit} is not a unit of {key}")
-    return problems
-
-
 class ReviewGeneratedPathsTests(unittest.TestCase):
     """The base config's generated paths must stay provable by the step they name."""
 
     def setUp(self) -> None:
         import tomllib
         with open(ROOT / ".shipyard/config.toml", "rb") as handle:
-            self.declared = tomllib.load(handle).get("review", {}).get("generated_paths", [])
-        self.assertTrue(self.declared)
+            self.review = tomllib.load(handle)["review"]
+        self.declared = self.review["generated_paths"]
+        spec = importlib.util.spec_from_file_location(
+            "verify_extraction", ROOT / "tools/provenance/verify_extraction.py")
+        self.verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.verifier)
+        self.records = self.verifier.load_platform_closures()
 
-    def test_each_path_is_a_manifest_of_an_indexed_record(self) -> None:
-        self.assertEqual(generated_path_problems(ROOT, self.declared), [])
+    def test_new_platform_record_is_counted_and_its_manifests_are_declared(self) -> None:
+        paths = [entry for entry in self.declared if "path" in entry]
+        dirs = {entry["dir"]: entry for entry in self.declared if "dir" in entry}
+        legacy = {f"{self.records.ROOT}/{key}" for key in ("linux-x64", "windows-x64")}
+        platform_dirs = {f"{self.records.ROOT}/{key}" for key in self.records.IDENTITIES
+                         if key != self.records.RECEIPT_PLATFORM}
+        self.assertEqual(set(dirs), platform_dirs - legacy)
+        self.assertEqual({str(Path(entry["path"]).parent) for entry in paths}, legacy)
+        self.assertEqual(self.review["generated_index_inputs"], [self.records.INDEX])
+        reference = {name: paths[0][name] for name in ("proof_check", "proof_step", "proof_inputs")}
+        for entry in self.declared:
+            with self.subTest(entry=entry.get("dir", entry.get("path"))):
+                self.assertEqual({name: entry[name] for name in reference}, reference)
+                if "dir" in entry:
+                    self.assertEqual(entry["exclude"], ["record.json"])
+                else:
+                    record, _ = self.records.load_record(ROOT, Path(entry["path"]).parent.name)
+                    self.assertIn(entry["path"], {unit["closure_manifest"] for unit in record["units"]})
 
-    # The config is read from the base branch, and the reviewer refuses every
-    # declaration when one declared path is missing at the head. A platform's
-    # paths are declared only after the record that adds its manifests lands.
-
-    def tree(self, platforms: dict[str, str], files: list[str], units_in_record: bool = True) -> Path:
-        root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, root, True)
-        base = root / "provenance/framework/platforms"
-        base.mkdir(parents=True)
-        (base / "index.json").write_text(json.dumps({"platforms": platforms}), encoding="utf-8")
-        for name in files:
-            target = root / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            units = [] if name.endswith("/record.json") and not units_in_record else [{"name": "canvas"}]
-            target.write_text(json.dumps({"units": units}), encoding="utf-8")
+    def fixture(self) -> Path:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        shutil.copytree(ROOT / self.records.ROOT, root / self.records.ROOT)
+        git = ["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "Platform records"], check=True)
         return root
 
-    def test_every_declared_platform_matches_linux_x64(self) -> None:
-        def proofs(platform: str) -> dict[str, dict]:
-            prefix = f"provenance/framework/platforms/{platform}/"
-            return {
-                entry["path"].removeprefix(prefix): {key: value for key, value in entry.items() if key != "path"}
-                for entry in self.declared if entry["path"].startswith(prefix)
-            }
+    def proof_errors(self, root: Path) -> list[str]:
+        base = subprocess.check_output(["git", "-C", str(root), "rev-parse", "main"], text=True).strip()
+        with mock.patch.dict(os.environ, {"VELLUM_GIT_BASE": base}):
+            return self.verifier.framework_platform_errors(root, None, "origin/main", True)[0]
 
-        x64 = proofs("linux-x64")
-        self.assertEqual(len(x64), 9)
-        platforms = {entry["path"].split("/")[3] for entry in self.declared}
-        for platform in sorted(platforms):
-            with self.subTest(platform=platform):
-                self.assertEqual(proofs(platform), x64)
+    def test_hand_edited_manifest_outside_the_indexed_export_is_refused(self) -> None:
+        for key in ("linux-x64", "linux-arm64"):
+            with self.subTest(platform=key):
+                root = self.fixture()
+                path = root / self.records.ROOT / key / "canvas.json"
+                path.parent.mkdir(exist_ok=True)
+                if key == "linux-x64":
+                    path = path.with_name("extra.json")
+                template = json.loads((ROOT / self.records.ROOT / "linux-x64/canvas.json").read_text())
+                template["unit"] = path.stem
+                if key == "linux-arm64":
+                    template["configure"]["identity"]["processor"] = "aarch64"
+                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "aarch64"
+                path.write_text(json.dumps(template))
+                self.assertIn(f"{path.relative_to(root)}: no indexed Pulp export covers this manifest",
+                              self.proof_errors(root))
 
-    def test_a_declared_path_with_no_file_fails(self) -> None:
-        path = "provenance/framework/platforms/linux-arm64/canvas.json"
-        self.assertEqual(len(generated_path_problems(self.tree({}, []), [{"path": path}])), 1)
-        record = "provenance/framework/platforms/linux-arm64/record.json"
-        root = self.tree({"linux-arm64": record}, [record])
-        self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1)
+    def test_executable_manifest_is_refused(self) -> None:
+        root = self.fixture()
+        path = root / self.records.ROOT / "linux-x64/canvas.json"
+        path.chmod(0o755)
+        self.assertIn(f"{path.relative_to(root)}: platform files must be non-executable regular files",
+                      self.proof_errors(root))
 
-    def test_an_unindexed_platform_with_a_manifest_present_fails(self) -> None:
-        path = "provenance/framework/platforms/linux-arm64/canvas.json"
-        root = self.tree({}, [path])
-        self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1)
-
-    def test_an_indexed_platform_is_checked_as_before(self) -> None:
-        record = "provenance/framework/platforms/linux-arm64/record.json"
-        path = "provenance/framework/platforms/linux-arm64/canvas.json"
-        root = self.tree({"linux-arm64": record}, [record, path], units_in_record=False)
-        self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1)  # not a unit
-        root = self.tree({"linux-arm64": record}, [record, path])
-        self.assertEqual(generated_path_problems(root, [{"path": path}]), [])
-
-    def test_a_path_outside_the_record_layout_fails_even_when_unindexed(self) -> None:
-        root = self.tree({}, [])
-        for path in ("provenance/framework/platforms/linux-arm64/sub/canvas.json",
-                     "provenance/framework/platforms/linux-arm64/record.json"):
-            self.assertEqual(len(generated_path_problems(root, [{"path": path}])), 1, path)
+    def test_index_must_preserve_existing_entries(self) -> None:
+        root = self.fixture()
+        index = root / self.records.INDEX
+        doc = json.loads(index.read_text())
+        doc["platforms"].pop("linux-x64")
+        index.write_text(json.dumps(doc))
+        shutil.rmtree(root / self.records.ROOT / "linux-x64")
+        self.assertEqual(self.proof_errors(root), [f"{self.records.INDEX}: existing platform entries must be preserved"])
 
     def test_the_proof_step_downloads_and_compares_the_pulp_export(self) -> None:
         doc = load_workflow_strict((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))
         job = next(body for body in doc["jobs"].values() if body.get("name") == "forbidden-deps")
         for entry in self.declared:
-            with self.subTest(path=entry["path"]):
+            with self.subTest(path=entry.get("dir", entry.get("path"))):
                 self.assertEqual(entry["proof_check"], "forbidden-deps")
                 steps = [step for step in job["steps"] if step.get("name") == entry["proof_step"]]
                 self.assertEqual(len(steps), 1)
                 self.assertIn("tools/provenance/verify_extraction.py", steps[0]["run"])
                 self.assertEqual(steps[0]["env"]["VELLUM_REQUIRE_PLATFORM_EXPORT_ARTIFACT"], "1")
+                self.assertEqual(steps[0]["env"]["VELLUM_GIT_BASE"],
+                                 "${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}")
 
     def test_proof_inputs_name_everything_the_job_runs_to_reach_the_step(self) -> None:
         doc = load_workflow_strict((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))
         job = next(body for body in doc["jobs"].values() if body.get("name") == "forbidden-deps")
         for entry in self.declared:
-            with self.subTest(path=entry["path"]):
+            with self.subTest(path=entry.get("dir", entry.get("path"))):
                 steps = job["steps"]
                 last = next(i for i, step in enumerate(steps) if step.get("name") == entry["proof_step"])
                 runs = "\n".join(str(step.get("run", "")) for step in steps[:last + 1])

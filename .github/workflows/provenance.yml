@@ -170,6 +170,7 @@ jobs:
           MIRROR_PULP_ROOT: ${{ steps.mirror-receipts.outputs.present == 'true' && '.mirror-pulp' || '' }}
           VELLUM_REQUIRE_PULP_IDENTITY: '1'
           VELLUM_REQUIRE_PLATFORM_EXPORT_ARTIFACT: '1'
+          VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 -I tools/provenance/verify_extraction.py \
