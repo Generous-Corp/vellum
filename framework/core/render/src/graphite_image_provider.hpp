@@ -28,6 +28,31 @@
 /// The owner must call `clear()` before the Recorder is destroyed so the cached
 /// GPU images are released while their Recorder is still alive.
 
+#include <cstddef>
+#include <cstdint>
+
+namespace vellum::render::detail {
+
+struct GraphiteImageKey {
+    std::uint64_t image_id = 0;
+    bool mipmapped = false;
+    bool operator==(const GraphiteImageKey& other) const {
+        return image_id == other.image_id && mipmapped == other.mipmapped;
+    }
+};
+struct GraphiteImageKeyHash {
+    std::size_t operator()(const GraphiteImageKey& k) const {
+        // Fold in the top bit before reserving the low bit for mipmaps.
+        std::uint64_t hash = ((k.image_id ^ (k.image_id >> 63)) << 1) | k.mipmapped;
+        if constexpr (sizeof(std::size_t) < sizeof(hash)) {
+            hash ^= hash >> 32;
+        }
+        return static_cast<std::size_t>(hash);
+    }
+};
+
+}  // namespace vellum::render::detail
+
 #ifdef PULP_HAS_SKIA
 
 #include "include/core/SkImage.h"
@@ -37,8 +62,6 @@
 #include "include/gpu/graphite/ImageProvider.h"
 #include "include/gpu/graphite/Recorder.h"
 
-#include <cstddef>
-#include <cstdint>
 #include <list>
 #include <unordered_map>
 #include <utility>
@@ -105,19 +128,9 @@ public:
     std::size_t bytes() const { return bytes_; }
 
 private:
-    struct Key {
-        std::uint32_t image_id = 0;
-        bool mipmapped = false;
-        bool operator==(const Key& other) const {
-            return image_id == other.image_id && mipmapped == other.mipmapped;
-        }
-    };
-    struct KeyHash {
-        std::size_t operator()(const Key& k) const {
-            return (static_cast<std::size_t>(k.image_id) << 1) |
-                   (k.mipmapped ? 1u : 0u);
-        }
-    };
+    using Key = detail::GraphiteImageKey;
+    using KeyHash = detail::GraphiteImageKeyHash;
+
     struct Entry {
         Key key;
         sk_sp<SkImage> image;
