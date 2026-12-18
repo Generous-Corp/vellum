@@ -83,7 +83,7 @@ class CaptureTimeoutTests(unittest.TestCase):
                  mock.patch.object(backend, "stop_browser"):
                 with self.assertRaises(backend.BackendFailure) as raised:
                     backend.run_chrome_interaction_capture(
-                        build, {"name": "plan"}, chrome="/bin/true",
+                        build, {"name": "plan", "steps": []}, chrome="/bin/true",
                         process_factory=lambda *a, **k: _Process(),
                     )
         return raised.exception, _SlowScreenshotClient.created[-1]
