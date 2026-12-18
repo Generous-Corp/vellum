@@ -31,8 +31,8 @@ SHIPYARD_CONFIG = Path(".shipyard/config.toml")
 FLEET_APP = "shipyard-local[bot]"
 # Same patterns as Shipyard's ghapp_queue_arm_guard.py.
 MARKER = re.compile(
-    r"^[ \t]*(?:reviewed:[ \t]*([0-9a-f]{40})"
-    r"|verdict:[ \t]*(APPROVE|HOLD)[ \t]+head:[ \t]*([0-9a-f]{40}))[ \t]*$"
+    r"^[ \t]*(?:reviewed:[ \t]*([0-9a-f]{64}|[0-9a-f]{40})"
+    r"|verdict:[ \t]*(APPROVE|HOLD)[ \t]+head:[ \t]*([0-9a-f]{64}|[0-9a-f]{40}))[ \t]*$"
 )
 SESSION_STAMP = re.compile(r"<!-- session: ([!-.0-~]+)/([!-~]+?)(?: agent: ([!-~]+?))? -->")
 STAMP_VARIANT = re.compile(r"<!--\s*session\s*:", re.IGNORECASE)

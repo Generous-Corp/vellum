@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA_RE = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 ISSUE_RE = re.compile(r"^https://github\.com/[^/]+/[^/]+/issues/[1-9][0-9]*$")
 OWNER_RE = re.compile(
