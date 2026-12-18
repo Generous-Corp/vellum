@@ -111,7 +111,7 @@ NODE24_ACTION_PINS = {
     "actions/upload-artifact": "043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",  # v7.0.1
     "browser-actions/setup-chrome": "2e1d749697dd1612b833dba4a722266286fbefcd",  # v2.1.2
 }
-ACTION_USE = re.compile(r"^\s*-?\s*uses:\s+([^./\s][^@\s]+)@((?:[0-9a-f]{64}|[0-9a-f]{40}))\s*$")
+ACTION_USE = re.compile(r"^\s*-?\s*uses:\s+([^./\s][^@\s]+)@([0-9a-f]{40})\s*$")
 
 CHROME_ACTION = "browser-actions/setup-chrome"
 
@@ -417,7 +417,7 @@ VERIFIED_POST_CHECKOUT_PINS = {
 CHECKOUT_STEP = re.compile(
     r"^(?P<indent> +)- name: (?P<name>.+)\n"
     r"(?:(?P=indent)  .*\n)*?"
-    r"(?P=indent)  uses: actions/checkout@(?:[0-9a-f]{64}|[0-9a-f]{40})\n"
+    r"(?P=indent)  uses: actions/checkout@[0-9a-f]{40}\n"
     r"(?P<with>(?:(?P=indent)  .*\n)+)",
     re.M,
 )
