@@ -97,7 +97,7 @@ class InteractionPlanTests(unittest.TestCase):
             with self.assertRaises(InteractionPlanError):
                 validate_interaction_plan(plan({**step, "dy": offset}))
 
-        for value in (-0.1, True, 1.1, float("nan")):
+        for value in (-0.1, True, 1.0, 1.1, float("nan")):
             with self.assertRaises(InteractionPlanError):
                 validate_interaction_plan(plan({**step, "startX": value, "startY": 0.5}))
 

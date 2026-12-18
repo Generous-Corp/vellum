@@ -110,7 +110,7 @@ def validate_interaction_plan(plan: object) -> dict[str, Any]:
                 raise InteractionPlanError(f"Interaction step {index} target is invalid")
         if action == "drag":
             if positioned_drag and not all(
-                type(step[key]) in {int, float} and 0 <= step[key] <= 1 for key in ("startX", "startY")
+                type(step[key]) in {int, float} and 0 <= step[key] < 1 for key in ("startX", "startY")
             ):
                 raise InteractionPlanError(f"Interaction step {index} drag start must lie within the target")
             offsets = (step["dx"], step["dy"])
