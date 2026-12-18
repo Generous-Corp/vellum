@@ -3895,6 +3895,26 @@ class IndexedRecordGeneratedInputsTest(unittest.TestCase):
             self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
 
 
+class IndexedGpuDeviceHeadersTest(unittest.TestCase):
+    def test_private_headers_listed_by_the_closures_are_ported(self) -> None:
+        repo = HERE.parents[1]
+        _, added, _ = mp.framework_file_set(repo)
+        for platform in ("linux-x64", "windows-x64"):
+            _, units = mp.platform_closures.load_record(repo, platform)
+            files = dict(units)["gpu-device-api"]["files"]
+            for name in ("gpu_proc_installer_registry.hpp", "wavenet_layer_wgsl.hpp"):
+                source = f"core/render/src/{name}"
+                if source not in files:
+                    continue
+                with self.subTest(platform=platform, source=source):
+                    path = mp.mirrored(repo, source, confined=True)
+                    relative = path.relative_to(repo).as_posix()
+                    self.assertIn(relative, added)
+                    self.assertEqual(added[relative]["origin"], "pulp")
+                    self.assertEqual(added[relative]["pulp_path"], source)
+                    self.assertTrue(path.is_file())
+
+
 class ConfigureDependsTest(unittest.TestCase):
     """Whatever mirror_package.py reads must retrigger configure when edited."""
 

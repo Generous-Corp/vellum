@@ -6,7 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
-    createApp, Design, jsx, materializeDesign, mount, Path, Text, TextRun, View,
+    createApp, Design, jsx, materializeDesign, mount, Path, Text, TextRun, useState, View,
 } from '../src/index.js';
 import {
     BLEND_MODES,
@@ -77,6 +77,29 @@ test('materializes imported design with stable ids, tokens, viewport, and behavi
     }))).tree;
     assert.equal(tree.children[0].id, 'main/create');
     assert.equal(JSON.parse(bridge.snapshotStateJSON()).state.model.presses, 1);
+});
+
+test('Design dispatches imported pointer and keyboard lifecycle bindings', () => {
+    const document = fixture();
+    document.source = { key: 'main', revision: 'revision-a' };
+    const events = ['drag', 'release', 'cancel', 'keyUp'];
+    const bindings = {
+        schema: 'vellum.generated-bindings.v1',
+        sourceKey: 'main',
+        revision: 'revision-a',
+        bindings: events.map(event => ({ event, action: event, resolvedNodeId: 'main/create' })),
+    };
+    const bridge = mount(createApp({
+        initialState: { seen: [] },
+        actions: Object.fromEntries(events.map(event => [event, ({ seen }) => ({ seen: [...seen, event] })])),
+        render: () => Design({
+            document, bindings, actions: Object.fromEntries(events.map(event => [event, event])),
+        }),
+    }));
+    const { tree } = JSON.parse(bridge.renderJSON());
+    for (const event of events)
+        bridge.dispatchJSON(JSON.stringify({ protocol, action: tree.children[0].events[event] }));
+    assert.deepEqual(JSON.parse(bridge.snapshotStateJSON()).state.model.seen, events);
 });
 
 test('Design preserves imported root, text, and nested flex dimensions', () => {
@@ -1074,4 +1097,86 @@ test('retains root and symbol shadows across CSS spellings and clips their reach
     );
     assert.equal(compiled.mode, 'compiled');
     assert.match(compiled.document.lossReport.losses[0].message, /cannot carry CSS drop shadows/);
+});
+
+test('retained imported leaves respect source, actions, mutation and duplicate ids', () => {
+    const path = Object.freeze({
+        id: 'stroke', kind: 'path', children: Object.freeze([]),
+        identity: Object.freeze({ strategy: 'provider', sourceId: 'line' }),
+        properties: Object.freeze({ path: Object.freeze({ d: 'M0 0L1 1' }) }),
+    });
+    const doc = { source: { adapter: 'svg' },
+        root: { id: 'panel', kind: 'view', properties: {}, children: [path] } };
+    const element = () => materializeDesign(doc).props.children[0];
+    const first = element();
+    assert.equal(first, element());
+    assert.equal(renderTree(doc).children[0].anchor, 'svg:line');
+    doc.source.adapter = 'other';
+    assert.equal(renderTree(doc).children[0].anchor, 'other:line');
+    assert.ok(renderTree(doc, { actions: { stroke: () => {} } }).children[0].events.press);
+    assert.equal(renderTree(doc).children[0].events, undefined);
+    doc.root.children.push(path);
+    assert.throws(() => renderTree(doc), /duplicate/);
+    doc.root.children.pop();
+    const geometry = { d: 'M0 0L5 5' };
+    doc.root.children[0] = Object.freeze({ ...path, properties: Object.freeze({ path: geometry }) });
+    assert.equal(renderTree(doc).children[0].d, geometry.d);
+    geometry.d = 'M0 0L9 9';
+    assert.equal(renderTree(doc).children[0].d, geometry.d);
+    doc.root.children[0] = Object.freeze({ ...path,
+        properties: Object.freeze({ path: Object.freeze({ d: 7 }) }) });
+    for (let i = 0; i < 2; i++) assert.throws(() => renderTree(doc), /SVG path data/);
+});
+
+test('a retained text element can become a root without leaking root dimensions', () => {
+    const child = Object.freeze({ id: 'title', kind: 'text', text: 'Studio',
+        properties: Object.freeze({}), children: Object.freeze([]) });
+    const doc = { root: { id: 'panel', kind: 'view', properties: {}, children: [child] } };
+    const retained = materializeDesign(doc).props.children[0];
+    const app = mount(() => retained);
+    assert.equal(JSON.parse(app.renderJSON()).tree.style.width, 800);
+    assert.equal(JSON.parse(app.renderJSON()).tree.style.height, 600);
+    assert.equal(renderTree(doc).children[0].style.width, undefined);
+    assert.throws(() => mount(() => View({ children: [retained, retained] })).renderJSON(), /duplicate/);
+});
+
+test('restores a legacy imported layout with stateless primitive frames', () => {
+    let legacy = true;
+    let unrelated = false;
+    function Unrelated() {
+        return jsx('view', { id: 'unrelated' });
+    }
+    function Application() {
+        const [label, setLabel] = useState('Initial');
+        const root = {
+            kind: 'view', id: 'main/root', children: [
+                { kind: 'text', id: 'main/label', text: label, children: [] },
+            ],
+        };
+        const onPress = () => setLabel('Edited');
+        return jsx(Imported, { root, label, onPress });
+    }
+    function Imported({ root, label, onPress }) {
+        if (!legacy) return Design({ document: { root }, actions: { 'main/root': onPress } });
+        const children = [jsx(Text, { id: 'main/label', text: label }, 'main/label')];
+        if (unrelated) children.push(jsx(Unrelated, {}, 'unrelated'));
+        return jsx(View, { id: 'main/root', onPress, children });
+    }
+    const old = mount(createApp(Application));
+    const action = JSON.parse(old.renderJSON()).tree.events.press;
+    old.dispatchJSON(JSON.stringify({ protocol, action }));
+    const legacySnapshot = old.snapshotStateJSON();
+    unrelated = true;
+    old.renderJSON();
+    const unrelatedSnapshot = old.snapshotStateJSON();
+
+    legacy = false;
+    const current = mount(createApp(Application));
+    assert.equal(JSON.parse(current.renderJSON()).tree.children[0].text, 'Initial');
+    assert.throws(() => current.restoreStateJSON(unrelatedSnapshot), /incompatible/);
+    // The historical Design wrapper existed in both releases.
+    const migrated = JSON.parse(current.restoreStateJSON(legacySnapshot));
+    assert.equal(migrated.tree.children[0].text, 'Edited');
+    const restored = JSON.parse(current.snapshotStateJSON());
+    assert.ok(restored.state.frames.every((frame) => !frame.id.includes('/key:')));
 });

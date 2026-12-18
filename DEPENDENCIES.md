@@ -42,7 +42,9 @@ The macOS arm64 GPU proof uses one byte-locked prebuilt renderer artifact:
 
 The pin itself is written once, in `gpu-runtime/renderer-lock.json`; this
 table, `provenance/third-party-lock.json` and the attestation must agree with
-it (`scripts/check_renderer_lock.py`). The published
+it (`scripts/check_renderer_lock.py`). See the
+[renderer lock update procedure](docs/provenance/renderer-release-attestation.md#updating-the-record).
+The published
 `vellum-gpu-runtime-<version>-darwin-arm64.tar.gz` redistributes the
 artifact's `libdawn_combined.a` unchanged, with the Dawn and Tint, Abseil and
 PartitionAlloc notices the legal inventory places in it.

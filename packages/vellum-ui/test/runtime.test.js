@@ -1286,6 +1286,33 @@ test('restores snapshots on fresh mounts and across conditional navigation', () 
     assert.equal(tree.children[1].children[0].text, 'A 1');
 });
 
+test('seeds an application model across conditional layouts without restoring hook state', () => {
+    const bridge = mount(createApp({
+        id: 'seed-app',
+        initialState: { pinned: false },
+        render: ({ pinned }) => jsx(Stack, {
+            children: pinned ? jsx(Text, { id: 'pin', children: 'Pinned' }) : [],
+        }),
+    }));
+    bridge.renderJSON();
+    const snapshot = JSON.parse(bridge.snapshotStateJSON());
+    snapshot.state.model.pinned = true;
+    assert.throws(() => bridge.restoreStateJSON(JSON.stringify(snapshot)), /incompatible.*layout/);
+    const seed = {
+        protocol, kind: 'model-seed',
+        state: {
+            application_id: 'seed-app',
+            application_state_version: '1',
+            model: { pinned: true },
+        },
+    };
+    assert.throws(() => bridge.restoreStateJSON(JSON.stringify({
+        ...seed, state: { ...seed.state, application_state_version: '2' },
+    })), /does not match/);
+    const tree = JSON.parse(bridge.restoreStateJSON(JSON.stringify(seed))).tree;
+    assert.equal(tree.children[0].id, 'pin');
+});
+
 test('validates every snapshot state slot exactly once', () => {
     function Application() {
         const [first] = useState('A');

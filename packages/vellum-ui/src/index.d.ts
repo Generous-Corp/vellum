@@ -473,7 +473,7 @@ export interface DesignDocument {
 }
 export interface DesignBinding {
     action: string;
-    event: 'press' | 'change' | 'submit' | 'keyDown';
+    event: 'press' | 'drag' | 'release' | 'cancel' | 'change' | 'submit' | 'keyDown' | 'keyUp';
     resolvedNodeId: string;
 }
 export interface DesignBindingsDocument {

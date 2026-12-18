@@ -1,0 +1,22 @@
+{
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "created_at": "2026-12-18T07:47:54Z",
+  "disposition": "port-required",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-3ba9d2634e4925b1a7cc7d1c44fa9d271331797a",
+  "kind": "resolution",
+  "linked_commits": [
+    "3ba9d2634e4925b1a7cc7d1c44fa9d271331797a"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1085"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Owner-delegated ruling recorded by the drain lead (owner quote: 'can you let yourself handle both of those and not require me', 2026-12-18); disposition per ruling sheet: Pulp has its own bounded frame recovery and should carry the equivalent failure handling. In Pulp's core/view/src/plugin_frame_renderer.cpp and its canvas post-effect path, keep failed frames queued for bounded retry, guard the memory-pressure layer fallback when the canvas is absent, and complete capture requests when no drawable is available.",
+  "resolves": "vellum-3ba9d2634e4925b1a7cc7d1c44fa9d271331797a",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

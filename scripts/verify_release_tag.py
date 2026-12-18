@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import retired_release_tags as retired_record  # noqa: E402
 
 
-FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+FULL_SHA = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 RETIRED_RELEASE_TAGS = retired_record.PATH
 RETIRED_SCHEMA = retired_record.SCHEMA
 
