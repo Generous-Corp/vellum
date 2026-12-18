@@ -2021,7 +2021,8 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.temporary.cleanup()
 
     def write_record(self, extra_sources: list[str] | None = None, edit_options=None,
-                     record_platform: str = "linux-x64", link_audio: bool = False, **overrides) -> dict:
+                     record_platform: str = "linux-x64", link_audio: bool = False,
+                     target_name: str | None = None, **overrides) -> dict:
         system, processor = mp.platform_closures.IDENTITIES[record_platform]
         closure = json.loads(json.dumps(self.fixture.closure))
         options = {"CMAKE_SYSTEM_NAME": system, "CMAKE_SYSTEM_PROCESSOR": processor, "CMAKE_BUILD_TYPE": "Release",
@@ -2032,6 +2033,8 @@ class PlatformRecordPlanTest(unittest.TestCase):
             edit_options(options)
         closure["configure"] = {"options": options, "identity": identity}
         closure["targets"][0]["sources"] += extra_sources or []
+        if target_name is not None:
+            closure["targets"][0]["name"] = target_name
         closure["targets"][0]["link_targets"] += ["pulp-view-audio"] if link_audio else []
         root = self.fixture.repo / f"provenance/framework/platforms/{record_platform}"
         root.mkdir(parents=True, exist_ok=True)
@@ -2082,6 +2085,16 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertEqual(plan["closures"], ["provenance/framework/platforms/linux-x64/foundation.json"])
         sources = self.sources(plan)
         self.assertEqual(sources.count(self.planned(self.LINUX_HOST)), 1)  # once, though closure and row both name it
+
+    def test_a_port_can_name_a_target_in_its_platform_record_only(self) -> None:
+        self.port_linux_host(["windows-x64"])
+        target = "pulp-skia-chromium-raw-ptr-compat"
+        row = self.fixture.row(self.LINUX_HOST, target=target)
+        row["platforms"] = ["windows-x64"]
+        self.fixture.write_ledger([row])
+        self.write_record(["core/runtime/src/linux_host.cpp"], record_platform="windows-x64", target_name=target)
+        self.assertNotIn(self.planned(self.LINUX_HOST), self.sources(self.plan("macos-arm64")))
+        self.assertEqual(self.sources(self.plan("windows-x64")).count(self.planned(self.LINUX_HOST)), 1)
 
     def test_a_nonmac_closure_carrying_the_view_audio_target_is_refused(self) -> None:
         # A view-core source whose name looks like audio is still view-core's.
@@ -3893,6 +3906,27 @@ class IndexedRecordGeneratedInputsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as generated:
             result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
             self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+
+
+class IndexedPlatformSourcesTest(unittest.TestCase):
+    def test_closure_sources_are_in_the_landed_mirror(self) -> None:
+        repo = HERE.parents[1]
+        files, added, removed, scopes = mp.framework_file_set_scoped(repo)
+        for platform in ("linux-x64", "windows-x64"):
+            _, units = mp.platform_closures.load_record(repo, platform)
+            for unit, closure in units:
+                for target in closure["targets"]:
+                    for source in target["sources"]:
+                        if source.startswith("@build/") or mp.ledger_removed(repo, source, removed):
+                            continue
+                        with self.subTest(platform=platform, unit=unit, target=target["name"], source=source):
+                            path = mp.mirrored(repo, source, confined=True)
+                            relative = path.relative_to(repo).as_posix()
+                            self.assertTrue(path.is_file(), f"{source} is missing from the landed mirror")
+                            self.assertIn(relative, files)
+                            if relative in added:
+                                self.assertEqual(added[relative]["target"], target["name"])
+                                self.assertIn(platform, scopes[relative])
 
 
 class IndexedGpuDeviceHeadersTest(unittest.TestCase):

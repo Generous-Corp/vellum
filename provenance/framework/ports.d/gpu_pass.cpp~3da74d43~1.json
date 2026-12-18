@@ -1,0 +1,17 @@
+{
+  "change": "added",
+  "framework_blob": "c33f33f1aa006015180db28b2f0404ebfe91a615",
+  "framework_path": "framework/core/render/src/gpu_pass.cpp",
+  "origin": "pulp",
+  "platforms": [
+    "linux-x64",
+    "windows-x64"
+  ],
+  "pulp_commits": [
+    "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8",
+    "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"
+  ],
+  "pulp_path": "core/render/src/gpu_pass.cpp",
+  "reason": "Input listed in the render-2d platform closures.",
+  "target": "pulp-render"
+}

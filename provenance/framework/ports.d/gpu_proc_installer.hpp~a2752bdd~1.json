@@ -1,0 +1,13 @@
+{
+  "change": "added",
+  "framework_blob": "25af7ca681bc0fd8ab7926b666fe3547c900823b",
+  "framework_path": "framework/core/render/include/vellum/render/gpu_proc_installer.hpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8",
+    "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"
+  ],
+  "pulp_path": "core/render/include/pulp/render/gpu_proc_installer.hpp",
+  "reason": "Input listed in the gpu-device-api platform closures.",
+  "target": null
+}
