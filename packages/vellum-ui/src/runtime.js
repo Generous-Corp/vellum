@@ -1382,6 +1382,19 @@ class Runtime {
         };
     }
 
+    seedModel(seed) {
+        if (this.mutationFrames !== null || this.renderState !== null) {
+            throw new Error('reentrant Vellum host operations are not supported');
+        }
+        assertPlainJson(seed, 'seed');
+        if (!seed || seed.application_id !== this.applicationId ||
+            seed.application_state_version !== this.applicationStateVersion ||
+            !Object.hasOwn(seed, 'model')) {
+            throw new Error('Vellum model seed does not match this application');
+        }
+        return this.commitRender(this.frames, durableValue(seed.model, 'model'));
+    }
+
     restore(snapshot) {
         if (this.mutationFrames !== null || this.renderState !== null) {
             throw new Error('reentrant Vellum host operations are not supported');
@@ -1525,7 +1538,10 @@ export function mount(application) {
             if (!envelope || envelope.protocol !== PROTOCOL) {
                 throw new Error(`invalid ${PROTOCOL} state snapshot`);
             }
-            return stableStringify({ protocol: PROTOCOL, tree: runtime.restore(envelope.state) });
+            const tree = envelope.kind === 'model-seed'
+                ? runtime.seedModel(envelope.state)
+                : runtime.restore(envelope.state);
+            return stableStringify({ protocol: PROTOCOL, tree });
         },
         pumpJSON() {
             return stableStringify({
