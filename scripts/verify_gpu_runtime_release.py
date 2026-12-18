@@ -281,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
                               platform=args.platform)
             text = json.dumps(record, indent=2, sort_keys=True) + "\n"
             args.output.write_text(text, encoding="utf-8")
-            sys.stdout.write(text)
+            print("verify-gpu-runtime-release: validation passed")
         else:
             digest = finalize(args.gpu_dir, args.record, args.version,
                               args.source_commit, args.output,
