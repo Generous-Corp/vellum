@@ -366,6 +366,16 @@ sk_sp<SkFontMgr> platform_font_manager() {
     return mgr;
 }
 
+sk_sp<SkTypeface> wrap_android_system_typeface(sk_sp<SkTypeface> typeface,
+                                               std::string_view family) {
+#if defined(__ANDROID__) && SK_MILESTONE >= 161
+    return SkTypeface_Make_AndroidSystem(std::move(typeface), family);
+#else
+    (void)family;
+    return typeface;
+#endif
+}
+
 bool face_wght_axis(const SkTypeface* face,
                     float& out_min, float& out_max, float& out_default) {
     if (!face) return false;

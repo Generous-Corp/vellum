@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <future>
 #include <string>
+#include <string_view>
 #include <optional>
 #include <vector>
 
@@ -41,6 +42,15 @@ class SkTypeface;
 #endif
 
 namespace vellum::canvas {
+
+#ifdef PULP_HAS_SKIA
+
+/// Preserve a known Android `fonts.xml` family name on a matched typeface.
+/// Older Skia builds return the input face unchanged.
+sk_sp<SkTypeface> wrap_android_system_typeface(sk_sp<SkTypeface> typeface,
+                                               std::string_view family);
+
+#endif
 
 // ── Public font-registration API ─────────────────────────────────────────
 // Plugin authors bundle their own .ttf/.otf files (e.g. via the CMake
