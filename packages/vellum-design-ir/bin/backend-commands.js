@@ -324,6 +324,24 @@ async function importDesign(project, args) {
         if (args['fail-on-unbound-interactions']) requireBrowserInteractionBindings(applied);
         if (args['fail-on-unbound-buttons']) requireBrowserButtonBindings(applied);
     }
+    if (args['fail-on-unresolved-svg']) {
+        if (!['html', 'claude-design'].includes(sourceType) || !loaded.captureBytes) {
+            fail('invalid_arguments', 'Strict SVG checks require a browser capture import');
+        }
+        const losses = loaded.document.lossReport.losses.filter(({ code }) =>
+            code === 'browser-svg-paint-unmaterialized' ||
+            code === 'browser-svg-filter-unmaterialized' ||
+            code === 'browser-svg-label-paint-order-approximated');
+        if (losses.length) {
+            fail('unresolved_browser_svg', 'Browser SVG paint could not be materialized faithfully', {
+                diagnostics: losses.flatMap(({ code, message, detail }) =>
+                    detail.map(({ domNodeIndex, semanticId, reasons }) => ({
+                        code, level: 'error',
+                        message: `${semanticId ?? `DOM node ${domNodeIndex}`}: ${reasons?.join('; ') ?? message}`,
+                    }))),
+            });
+        }
+    }
     const assets = await planAssets(sourcePath, loaded, paths);
     const files = generatedFiles({
         applied,
