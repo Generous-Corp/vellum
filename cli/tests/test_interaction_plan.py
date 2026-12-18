@@ -45,6 +45,40 @@ class InteractionPlanTests(unittest.TestCase):
             with self.assertRaises(InteractionPlanError):
                 validate_interaction_plan(plan(step))
 
+    def test_assert_text_validates_and_checks_visible_rendered_text(self) -> None:
+        visible_snapshot = {
+            "strings": ["Visible", "visible"],
+            "documents": [{
+                "nodes": {"parentIndex": [-1, 0]},
+                "layout": {"nodeIndex": [0, 1], "text": [-1, 0], "styles": [[1], []]},
+            }],
+        }
+        hidden_snapshot = {
+            "strings": ["Hidden", "hidden"],
+            "documents": [{
+                "nodes": {"parentIndex": [-1, 0]},
+                "layout": {"nodeIndex": [0, 1], "text": [-1, 0], "styles": [[1], []]},
+            }],
+        }
+        client = object.__new__(CdpClient)
+        client.capture_dom_snapshot = lambda _styles: visible_snapshot
+        self.assertEqual(
+            validate_interaction_plan(plan({"action": "assert-text", "text": "Visible"}))["steps"],
+            [{"action": "assert-text", "text": "Visible"}],
+        )
+        client.assert_rendered_text("Visible")
+        evidence = client.execute_interaction_plan(plan({"action": "assert-text", "text": "Visible"}))
+        self.assertEqual(evidence["steps"][0]["result"], {"text": "Visible"})
+        with self.assertRaisesRegex(CdpClientError, "expected rendered text"):
+            client.assert_rendered_text("Missing")
+
+        client.capture_dom_snapshot = lambda _styles: hidden_snapshot
+        with self.assertRaisesRegex(CdpClientError, "expected rendered text"):
+            client.assert_rendered_text("Hidden")
+        for value in ("", "x" * 513, "bad\x00text", None):
+            with self.assertRaises(InteractionPlanError):
+                validate_interaction_plan(plan({"action": "assert-text", "text": value}))
+
     def test_drag_dispatches_pressed_moves_and_release(self) -> None:
         client = object.__new__(CdpClient)
         client._target_point = lambda _target, u, v: (200 * u, 200 * v)
