@@ -1542,7 +1542,7 @@ def gh_download(path: str) -> bytes:
                           capture_output=True, check=True).stdout
 
 
-def verify_platform_export_artifact(records, key: str, record: dict) -> None:
+def verify_platform_export_artifact(root: Path, records, key: str, record: dict) -> None:
     """Download and verify the exact successful Pulp closure artifact for a record."""
     match = re.fullmatch(records.EXPORT_RUN, record["export"]["run_url"])
     if match is None:
@@ -1584,8 +1584,7 @@ def verify_platform_export_artifact(records, key: str, record: dict) -> None:
     if len(artifacts) != 1:
         raise records.RecordError(f"{records.ROOT}/{key}/record.json: Pulp run has {len(artifacts)} "
                                   f"unexpired {expected_name} artifacts")
-    verify = getattr(records, "verify_export_artifact")
-    verify(key, record, gh_download(f"repos/{records.PULP_REPOSITORY}/actions/artifacts/{artifacts[0]['id']}/zip"))
+    records.verify_export_artifact(root, key, record, gh_download(f"repos/{records.PULP_REPOSITORY}/actions/artifacts/{artifacts[0]['id']}/zip"))
 
 
 def load_port_respell():
@@ -1597,28 +1596,14 @@ def load_port_respell():
     return module
 
 
-def platform_record_unchanged(root: Path, records, key: str, base: str | None) -> bool:
-    """Whether a platform's record directory is byte for byte the base's, and the base indexed it.
-
-    Compared by git blob ids over the working files, so an untracked or edited
-    file counts as a change. A record unchanged since the base was proved when
-    it landed; only a new or changed record must prove its export again, since
-    the artifact Pulp uploads expires after its retention period.
-    """
+def platform_directory_unchanged(root: Path, directory: str, base: str | None) -> bool:
+    """Compare working files, including untracked files, to the base's blobs."""
     if base is None:
         return False
 
     def git(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=False)
 
-    shown = git("show", f"{base}:{records.INDEX}")
-    try:
-        listed = json.loads(shown.stdout.decode("utf-8")).get("platforms", {}) if shown.returncode == 0 else {}
-    except (UnicodeDecodeError, ValueError, AttributeError):
-        return False
-    if not isinstance(listed, dict) or listed.get(key) != f"{records.ROOT}/{key}/record.json":
-        return False
-    directory = f"{records.ROOT}/{key}"
     tree = git("ls-tree", "-r", "-z", base, "--", f"{directory}/")
     if tree.returncode != 0:
         return False
@@ -1636,6 +1621,42 @@ def platform_record_unchanged(root: Path, records, key: str, base: str | None) -
                 return False
             here[relative] = hashed.stdout.decode().strip()
     return bool(at_base) and here == at_base
+
+
+def platform_index_at_base(root: Path, records, base: str | None) -> dict[str, str]:
+    if base is None:
+        return {}
+    data, error = read_at_history_base(root, base, records.INDEX)
+    if error:
+        raise records.RecordError(error)
+    try:
+        return records.parse_index(json.loads(data)) if data is not None else {}
+    except (UnicodeError, ValueError) as exc:
+        raise records.RecordError(f"{records.INDEX}: invalid index at {base}: {exc}") from exc
+
+
+def platform_manifest_coverage_errors(root: Path, records, indexed: dict[str, dict],
+                                      base: str | None) -> list[str]:
+    errors = []
+    for key in sorted(records.IDENTITIES.keys() - {records.RECEIPT_PLATFORM}):
+        directory = f"{records.ROOT}/{key}"
+        if not (root / directory).is_dir():
+            continue
+        record = indexed.get(key)
+        allowed = {f"{directory}/record.json"}
+        if key == "windows-x64":
+            allowed.add(f"{directory}/export.json")
+        if record:
+            allowed.update(unit["closure_manifest"] for unit in record["units"])
+        elif platform_directory_unchanged(root, directory, base):
+            allowed.update(path.relative_to(root).as_posix() for path in (root / directory).iterdir())
+        for path in sorted((root / directory).iterdir()):
+            relative = path.relative_to(root).as_posix()
+            if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o111:
+                errors.append(f"{relative}: platform files must be non-executable regular files")
+            elif relative not in allowed:
+                errors.append(f"{relative}: no indexed Pulp export covers this manifest")
+    return errors
 
 
 def framework_platform_errors(root: Path, pulp_root: Path | None, pulp_main_ref: str,
@@ -1661,6 +1682,18 @@ def framework_platform_errors(root: Path, pulp_root: Path | None, pulp_main_ref:
     except records.RecordError:
         listed = {}
     checks: dict[str, object] = {"framework_platform_records": sorted(listed)}
+    if not errors:
+        base, base_error = load_mirror_export_verifier().history_base(root)
+        try:
+            if base_error:
+                raise records.RecordError(base_error)
+            landed = platform_index_at_base(root, records, base)
+            if landed.items() - listed.items():
+                raise records.RecordError(f"{records.INDEX}: existing platform entries must be preserved")
+            indexed = {key: records.load_record(root, key)[0] for key in listed}
+            errors.extend(platform_manifest_coverage_errors(root, records, indexed, base))
+        except (OSError, records.RecordError) as exc:
+            errors.append(str(exc))
     if errors or not listed:
         checks["framework_platform_records_proved"] = not errors
         return errors, checks
@@ -1676,12 +1709,11 @@ def framework_platform_errors(root: Path, pulp_root: Path | None, pulp_main_ref:
     main = pulp("rev-parse", "--verify", "--quiet", f"{pulp_main_ref}^{{commit}}")
     if main.returncode != 0:
         return [f"{records.INDEX}: Pulp checkout {pulp_root} has no {pulp_main_ref}"], checks
-    base, base_error = load_mirror_export_verifier().history_base(root)
     can_fetch = bool(os.environ.get("GH_TOKEN") or os.environ.get("VELLUM_REQUIRE_PLATFORM_EXPORT_ARTIFACT"))
     exports: dict[str, str] = {}
     deferred = False
     for key in listed:
-        record, _ = records.load_record(root, key)
+        record = indexed[key]
         sha, blob = record["pulp_sha"], record["tool"]["pulp_blob"]
         if pulp("merge-base", "--is-ancestor", sha, main.stdout.decode().strip()).returncode != 0:
             errors.append(f"{listed[key]}: Pulp commit {sha} is not a commit on Pulp {pulp_main_ref}")
@@ -1690,7 +1722,7 @@ def framework_platform_errors(root: Path, pulp_root: Path | None, pulp_main_ref:
         if tool.returncode != 0 or tool.stdout.decode().strip() != blob:
             errors.append(f"{listed[key]}: tool.pulp_blob {blob[:12]} is not Pulp {sha[:12]}:{records.EXPORTER}")
             continue
-        if base_error is None and platform_record_unchanged(root, records, key, base):
+        if key in landed and platform_directory_unchanged(root, f"{records.ROOT}/{key}", base):
             exports[key] = f"unchanged since {base}"
             continue
         if not can_fetch:
@@ -1701,7 +1733,7 @@ def framework_platform_errors(root: Path, pulp_root: Path | None, pulp_main_ref:
                               "set GH_TOKEN or VELLUM_REQUIRE_PLATFORM_EXPORT_ARTIFACT")
             continue
         try:
-            verify_platform_export_artifact(records, key, record)
+            verify_platform_export_artifact(root, records, key, record)
             exports[key] = "proved"
         except (OSError, ValueError, json.JSONDecodeError, subprocess.SubprocessError) as exc:
             exports[key] = "refused"

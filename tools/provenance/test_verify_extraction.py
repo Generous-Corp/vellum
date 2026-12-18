@@ -1835,7 +1835,7 @@ class VerifyExtractionTests(unittest.TestCase):
                         return {"total_count": 101, "artifacts": [expected]}
                     return original(path)
                 verify_extraction.gh_api.side_effect = api
-                verify_extraction.verify_platform_export_artifact(records, "linux-x64", record)
+                verify_extraction.verify_platform_export_artifact(root, records, "linux-x64", record)
                 self.assertIn("page=2", " ".join(c.args[0] for c in verify_extraction.gh_api.call_args_list))
 
     def test_without_github_a_platform_record_is_never_proved(self) -> None:
@@ -1978,7 +1978,7 @@ class VerifyExtractionTests(unittest.TestCase):
             self.write_platform_manifest(root, "wasm32")
             staged = platforms / "wasm32"
             errors, checks = verdict(on_main, blob)
-            self.assertEqual(errors, [])
+            self.assertTrue(any("no indexed Pulp export covers this manifest" in e for e in errors), errors)
             self.assertEqual(checks["framework_platform_records"], ["linux-x64"])
 
             (staged / "record.json").write_text("{}", encoding="utf-8")
@@ -2027,7 +2027,7 @@ class VerifyExtractionTests(unittest.TestCase):
                                 "workflow_run": {"id": 123456789}}]})
             with mock.patch.object(verify_extraction, "gh_api", side_effect=api), \
                     mock.patch.object(verify_extraction, "gh_download", return_value=artifact):
-                verify_extraction.verify_platform_export_artifact(records, "linux-x64", record)
+                verify_extraction.verify_platform_export_artifact(root, records, "linux-x64", record)
                 run("update-ref", "refs/remotes/origin/main", pulp_sha)
                 with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}, clear=False):
                     errors, checks = verify_extraction.framework_platform_errors(
@@ -2035,9 +2035,13 @@ class VerifyExtractionTests(unittest.TestCase):
                 self.assertEqual(errors, [])
                 self.assertIs(checks["framework_platform_artifact_proved"], True)
                 with self.assertRaisesRegex(records.RecordError, "downloaded foundation.json differs"):
-                    verify_extraction.verify_platform_export_artifact(records, "linux-x64",
+                    verify_extraction.verify_platform_export_artifact(root, records, "linux-x64",
                                                                        {**record, "units": [{**units[0],
                                                                                               "closure_sha256": "0" * 64}]})
+
+                manifest.write_bytes(manifest.read_bytes() + b" ")
+                with self.assertRaisesRegex(records.RecordError, "differs from the downloaded Pulp manifest"):
+                    verify_extraction.verify_platform_export_artifact(root, records, "linux-x64", record)
 
     def write_respell(self, root: Path, entries: list[dict]) -> None:
         path = root / verify_extraction.FRAMEWORK_RESPELL
