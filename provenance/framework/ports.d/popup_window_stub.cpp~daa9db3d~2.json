@@ -1,0 +1,17 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/platform/src/popup_window_stub.cpp",
+  "origin": "pulp",
+  "platforms": [
+    "macos-arm64",
+    "linux-x64",
+    "windows-x64"
+  ],
+  "pulp_commits": [
+    "21980d8ef04fb47384cd2b284f08c5cb52a83f83"
+  ],
+  "pulp_path": "core/platform/src/popup_window_stub.cpp",
+  "reason": "The Linux x64 and Windows x64 platform closures compile this source.",
+  "target": "pulp-platform"
+}

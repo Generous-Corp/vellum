@@ -654,6 +654,24 @@ class PlatformScopeTest(unittest.TestCase):
                 self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"),
                                  frozenset({"macos-arm64", "linux-x64", "windows-x64"}))
 
+    def test_platform_extensions_preserve_prior_scope_rows(self) -> None:
+        rows, errors = fp.load(HERE.parents[1])
+        self.assertEqual(errors, [])
+        prior_scopes = {
+            "file_drag.cpp": {"macos-arm64"},
+            "file_drag_stub.cpp": {"macos-arm64"},
+            "main_thread.cpp": {"macos-arm64", "linux-x64"},
+            "popup_window_stub.cpp": {"macos-arm64"},
+        }
+        for name, prior_scope in prior_scopes.items():
+            with self.subTest(name=name):
+                path = f"framework/core/platform/src/{name}"
+                history = [row for row in rows if row["framework_path"] == path]
+                _, _, prior_scopes_by_path, errors = fp.replay_scoped(history[:-1], set())
+                self.assertEqual(errors, [])
+                self.assertEqual(prior_scopes_by_path.get(path), prior_scope)
+                self.assertEqual(history[-1]["change"], "scoped")
+
     def test_plugin_instance_hooks_are_compiled_where_pulp_compiles_them(self) -> None:
         # Pulp's core/runtime/CMakeLists.txt adds plugin_instance_hooks.cpp to
         # pulp-runtime on every platform, so the ledger scope names macOS too.
