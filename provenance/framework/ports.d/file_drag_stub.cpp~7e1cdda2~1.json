@@ -4,7 +4,9 @@
   "framework_path": "framework/core/platform/src/file_drag_stub.cpp",
   "origin": "pulp",
   "platforms": [
-    "macos-arm64"
+    "macos-arm64",
+    "linux-x64",
+    "windows-x64"
   ],
   "pulp_commits": [
     "d565c09e0444b9c97398792ce0e16ad8420c8834"

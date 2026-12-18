@@ -11,7 +11,8 @@
   "framework_blob": null,
   "platforms": [
     "macos-arm64",
-    "linux-x64"
+    "linux-x64",
+    "windows-x64"
   ],
   "reason": "Pulp compiles this translation unit on every platform: its body is the Apple run-loop source, empty elsewhere, where the host run loop supplies the main thread. Windows joins once its message-window backend is ported."
 }
