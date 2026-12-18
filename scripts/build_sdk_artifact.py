@@ -747,6 +747,24 @@ def write_archive(payload: Path, output: Path) -> None:
     os.replace(temporary, output)
 
 
+def verify_staged_node(binary: Path, expected_version: str) -> None:
+    """Probe the same Node executable layout a relocated SDK consumer gets."""
+    environment = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith(("DYLD_", "LD_")) and key not in {"NODE_OPTIONS", "NODE_PATH"}
+    }
+    try:
+        probe = subprocess.run(
+            [str(binary), "--version"], cwd=binary.parent, env=environment,
+            text=True, capture_output=True, check=False, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ArtifactError(f"staged Node runtime could not run: {error}") from error
+    if probe.returncode or probe.stdout.strip().removeprefix("v") != expected_version:
+        detail = probe.stderr.strip() or probe.stdout.strip() or f"exit status {probe.returncode}"
+        raise ArtifactError(f"staged Node runtime could not run as {expected_version}: {detail}")
+
+
 def copy_payload(
     repo: Path,
     install_tree: Path,
@@ -797,10 +815,11 @@ def copy_payload(
         native_backend = repo / "cli/vellum_native_backend.py"
         if native_backend.is_file():
             shutil.copy2(native_backend, payload / "vellum_native_backend.py")
-    if web_payload is not None:
-        copy_web_payload(web_payload, payload / "web", commit)
+        # Native authoring imports HTML through Chromium even without a WASM target.
         shutil.copy2(repo / "cli/vellum_web_backend.py", payload / "vellum_web_backend.py")
         shutil.copy2(repo / "cli/vellum_html_source.py", payload / "vellum_html_source.py")
+    if web_payload is not None:
+        copy_web_payload(web_payload, payload / "web", commit)
     if node_binary is not None:
         if node_license is None or node_provenance is None:
             raise ArtifactError("Node payload is missing validated license or provenance")
@@ -810,6 +829,7 @@ def copy_payload(
         node_destination.parent.mkdir(parents=True)
         shutil.copy2(node_binary, node_destination)
         node_destination.chmod(0o755)
+        verify_staged_node(node_destination, node_provenance["version"])
         shutil.copy2(node_license, payload / "node/LICENSE")
         (payload / "node/provenance.json").write_text(
             json.dumps(node_provenance, indent=2, sort_keys=True) + "\n", encoding="utf-8"
