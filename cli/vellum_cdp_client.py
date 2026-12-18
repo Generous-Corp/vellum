@@ -25,7 +25,7 @@ MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024
 MAX_COMPUTED_STYLES = 128
 CAPTURE_STYLE_NAMES = (
     "display", "visibility", "color", "font-size", "background-image",
-    "list-style-image", "content", "background-color", "font-family", "font-weight",
+    "list-style-image", "content", "background-color", "font-family", "font-weight", "box-shadow",
     *(f"border-{side}-{field}" for side in ("top", "right", "bottom", "left")
       for field in ("width", "style", "color")),
     *(f"border-{corner}-radius" for corner in
@@ -34,6 +34,7 @@ CAPTURE_STYLE_NAMES = (
 DEFAULT_TIMEOUT = 15.0
 ALLOWED_COMMANDS = {
     "DOM.enable",
+    "Emulation.setDeviceMetricsOverride",
     "DOM.focus",
     "DOM.getBoxModel",
     "DOM.getDocument",
@@ -99,6 +100,72 @@ IMAGE_DATA_URLS_EXPRESSION = (
     "canvas.getContext('2d').drawImage(image, 0, 0, width, height); "
     "return canvas.toDataURL('image/png'); } catch (error) { return null; } }); })()"
 )
+# Only explicitly static artwork can be captured as a single PNG. SVG in
+# image mode does not execute scripts or load external resources.
+STATIC_SVG_EXPRESSION = r"""(async () => {
+    const layers = Array.from(document.querySelectorAll('svg[data-vellum-static-art]'));
+    if (layers.length > 16) return [];
+    return Promise.all(layers.map(async layer => {
+        const box = layer.getBoundingClientRect();
+        const width = Math.round(box.width), height = Math.round(box.height);
+        if (width < 1 || height < 1 || width > 2048 || height > 2048) return null;
+        const copy = layer.cloneNode(true);
+        // Standalone SVG images cannot see paint servers in sibling SVGs.
+        // Copy only referenced local definitions, including gradient inheritance.
+        const ns = 'http://www.w3.org/2000/svg';
+        const defs = document.createElementNS(ns, 'defs');
+        const known = new Set(Array.from(copy.querySelectorAll('[id]'), el => el.id));
+        if (copy.id) known.add(copy.id);
+        const pending = [copy];
+        const allowed = new Set(['linearGradient', 'radialGradient', 'pattern', 'filter',
+                                 'clipPath', 'mask', 'marker', 'symbol']);
+        const include = id => {
+            if (known.has(id)) return;
+            known.add(id);
+            const target = document.getElementById(id);
+            if (!target || target.namespaceURI !== ns || !allowed.has(target.localName)) return;
+            const clone = target.cloneNode(true);
+            for (const child of clone.querySelectorAll('[id]')) known.add(child.id);
+            defs.appendChild(clone);
+            pending.push(clone);
+        };
+        let budget = 512 * 1024;
+        while (pending.length) {
+            const tree = pending.pop();
+            budget -= tree.outerHTML.length;
+            if (budget < 0) return null;
+            for (const el of [tree, ...tree.querySelectorAll('*')]) {
+                for (const attr of el.attributes) {
+                    if (attr.localName === 'href' && attr.value.startsWith('#'))
+                        include(attr.value.slice(1));
+                    for (const match of attr.value.matchAll(/url\(\s*['"]?#([^\s'")]+)['"]?\s*\)/g))
+                        include(match[1]);
+                    if (defs.childElementCount > 128) return null;
+                }
+            }
+        }
+        if (defs.childElementCount) copy.prepend(defs);
+        copy.setAttribute('width', String(width));
+        copy.setAttribute('height', String(height));
+        const source = new XMLSerializer().serializeToString(copy);
+        if (source.length > 512 * 1024) return null;
+        const url = URL.createObjectURL(new Blob([source], {type: 'image/svg+xml'}));
+        try {
+            const image = new Image();
+            image.src = url;
+            await image.decode();
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            canvas.getContext('2d').drawImage(image, 0, 0);
+            return canvas.toDataURL('image/png');
+        } catch {
+            return null;
+        } finally {
+            URL.revokeObjectURL(url);
+        }
+    }));
+})()"""
 AUTHORED_EVENT_NAMES = (
     "Click", "PointerDown", "PointerMove", "PointerUp", "PointerCancel",
     "LostPointerCapture", "MouseDown", "MouseMove", "MouseUp", "Wheel", "KeyDown", "KeyUp",
@@ -420,6 +487,9 @@ class CdpClient:
             raise CdpClientError("CDP image capture exceeds the bounded total size")
         return captures
 
+    def capture_static_svg_data_urls(self) -> list[dict[str, Any] | None]:
+        return self._capture_data_urls(STATIC_SVG_EXPRESSION)
+
     def capture_authored_events(self) -> list[list[Any]] | None:
         """Return one [tag, events] row per element, or None when the page is over the probe bound.
 
@@ -443,9 +513,10 @@ class CdpClient:
         return values
 
     def _capture_data_urls(self, expression: str) -> list[dict[str, Any] | None]:
-        result = self.command("Runtime.evaluate", {
-            "expression": expression, "returnByValue": True,
-        }).get("result")
+        parameters = {"expression": expression, "returnByValue": True}
+        if expression == STATIC_SVG_EXPRESSION:
+            parameters["awaitPromise"] = True
+        result = self.command("Runtime.evaluate", parameters).get("result")
         values = result.get("value") if isinstance(result, dict) else None
         if not isinstance(values, list) or len(values) > 128:
             raise CdpClientError("CDP canvas capture response is malformed or unbounded")
@@ -607,12 +678,19 @@ class CdpClient:
     def command(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if method not in ALLOWED_COMMANDS:
             raise CdpClientError(f"CDP command is not allowed: {method}")
-        if method == "Runtime.evaluate" and (
-            set(params or {}) != {"expression", "returnByValue"}
-            or (params or {}).get("expression") not in FIXED_EXPRESSIONS
-            or (params or {}).get("returnByValue") is not True
-        ):
-            raise CdpClientError("Runtime.evaluate is limited to the fixed readiness check")
+        if method == "Runtime.evaluate":
+            parameters = params or {}
+            expression = parameters.get("expression")
+            allowed = (
+                isinstance(expression, str) and expression in FIXED_EXPRESSIONS
+                and set(parameters) == {"expression", "returnByValue"}
+            ) or (
+                expression == STATIC_SVG_EXPRESSION
+                and set(parameters) == {"expression", "returnByValue", "awaitPromise"}
+                and parameters.get("awaitPromise") is True
+            )
+            if not allowed or parameters.get("returnByValue") is not True:
+                raise CdpClientError("Runtime.evaluate is limited to the fixed capture expressions")
         sock = self._socket
         if sock is None:
             raise CdpClientError("CDP client is not connected")
