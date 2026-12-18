@@ -160,6 +160,12 @@ class StressTestTest(unittest.TestCase):
         self.assertIn("stress budget exceeded", result.stdout)
         self.assertNotIn("50 passed", result.stdout)
 
+    def test_budget_timeout_falls_back_when_killing_the_process_group_is_denied(self) -> None:
+        with mock.patch.object(stress_test.os, "killpg", side_effect=PermissionError):
+            result = self.run_script(50, extra=("--budget-seconds", "1"), sleep=0.3)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("stress budget exceeded", result.stdout)
+
     def test_a_failure_within_the_budget_still_reads_as_a_failure(self) -> None:
         result = self.run_script(50, fail="1", extra=("--budget-seconds", "1"), sleep=0.3)
         self.assertEqual(result.returncode, 1, result.stdout)

@@ -153,6 +153,13 @@ def main(argv: list[str] | None = None) -> int:
                     os.killpg(run.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                except OSError:
+                    # A restricted host can reject killing the process group.
+                    # Kill the ctest process directly before reaping it.
+                    try:
+                        run.kill()
+                    except ProcessLookupError:
+                        pass
                 stdout, stderr = run.communicate()
                 run_took = time.monotonic() - run_started
                 # A run the budget cut short is discarded only if it had not yet
