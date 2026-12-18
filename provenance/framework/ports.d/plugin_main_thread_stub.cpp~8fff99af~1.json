@@ -1,0 +1,19 @@
+{
+  "change": "added",
+  "framework_blob": "e8b3973e1f0e91608d6336e544c940b2ca12c81b",
+  "framework_path": "framework/core/events/src/plugin_main_thread_stub.cpp",
+  "origin": "pulp",
+  "platforms": [
+    "linux-x64",
+    "linux-arm64",
+    "windows-x64",
+    "windows-arm64"
+  ],
+  "pulp_commits": [
+    "e79acff1c4c1f2428ceaabc5428cd3ac521a55e2",
+    "ff925f05f654f65798bf3d95642b692ce0a84e7c"
+  ],
+  "pulp_path": "core/events/src/plugin_main_thread_stub.cpp",
+  "reason": "Main-thread posting stub the events unit compiles on Linux and Windows.",
+  "target": "pulp-events"
+}

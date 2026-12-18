@@ -31,10 +31,13 @@ class ScriptInspectorPort {
     /// capability. The default keeps a port that does not evaluate unchanged.
     virtual void set_realm_capabilities(const CapabilitySet& /*granted*/) {}
 
-    /// Point the port at `engine`, or at none with nullptr.
+    /// Point the port at `engine`, or at none with nullptr. Failure may leave
+    /// a partial attachment; the session calls detach before retiring engine.
     virtual void attach(ScriptEngine* engine) = 0;
 
     /// Release the engine; a blocked off-thread request wakes as detached.
+    /// Must clear every borrowed engine pointer, including after failed attach.
+    /// Must not throw. The signature retains compatibility with existing hosts.
     virtual void detach() = 0;
 
     /// Run at most one queued request. True when it changed realm state.

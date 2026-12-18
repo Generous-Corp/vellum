@@ -135,9 +135,11 @@ private:
 /// `value::ParamMetadata` it reports each parameter's `ParamRange` and value
 /// labels, and its plain value is the store's own `get_value()`/`set_value()`.
 /// UI thread only.
-class StateStoreParamModel final : public value::ParamModel, public value::ParamMetadata {
+class StateStoreParamModel final : public value::ParamModel, public value::ParamMetadata,
+                                   public value::ParamWritePreview {
 public:
-    explicit StateStoreParamModel(state::StateStore& store) : store_(store) {}
+    explicit StateStoreParamModel(state::StateStore& store, bool lease_gestures = false)
+        : store_(store), lease_gestures_(lease_gestures) {}
     StateStoreParamModel(const StateStoreParamModel&) = delete;
     StateStoreParamModel& operator=(const StateStoreParamModel&) = delete;
 
@@ -167,10 +169,21 @@ public:
         store_.set_normalized(info->id, static_cast<float>(std::clamp(normalized, 0.0, 1.0)));
     }
 
+    double preview_normalized(value::ParamHandle param, double n) override {
+        const auto* info = find(param);
+        if (!info || std::isnan(n)) return normalized(param);
+        auto plain = info->range.denormalize(clamped(n));
+        if (info->kind != state::ParamKind::Continuous)
+            plain = state::constrain_param_value(*info, plain);
+        return info->range.normalize(plain);
+    }
+
     void begin(value::ParamHandle param) override {
         const auto* info = find(param);
-        if (info && gesture_depth_[info->id]++ == 0)
-            store_.begin_gesture(info->id);
+        if (!info) return;
+        const auto depth = gesture_depth_[info->id]++;
+        if (lease_gestures_) store_.acquire_gesture(info->id);
+        else if (depth == 0) store_.begin_gesture(info->id);
     }
 
     void end(value::ParamHandle param) override {
@@ -180,8 +193,9 @@ public:
         auto open = gesture_depth_.find(info->id);
         if (open == gesture_depth_.end() || open->second == 0)
             return;
-        if (--open->second == 0)
-            store_.end_gesture(info->id);
+        --open->second;
+        if (lease_gestures_) store_.release_gesture(info->id);
+        else if (open->second == 0) store_.end_gesture(info->id);
     }
 
     [[nodiscard]] std::string display_text(value::ParamHandle param, double normalized) override {
@@ -291,6 +305,8 @@ private:
     }
 
     state::StateStore& store_;
+    // Bridge routes each own a lease, including overlapping candidate routes.
+    bool lease_gestures_ = false;
     std::unordered_map<state::ParamID, int> gesture_depth_;
 };
 

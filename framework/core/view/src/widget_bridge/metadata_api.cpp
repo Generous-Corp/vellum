@@ -555,6 +555,26 @@ bool bind_canvas_program(View& root, std::string anchor, CanvasWidget* source,
 
 } // namespace
 
+void WidgetBridge::rebind_canvas_relays(View& from, View& to) {
+    const auto rebind = [&](auto* relay) {
+        if (!relay || relay->root != &from) return;
+        if (relay->target_capture.live_in(from) == &from) relay->target_capture.set(&to);
+        if (relay->owner_capture.live_in(from) == &from) relay->owner_capture.set(&to);
+        relay->root = &to;
+        relay->root_lifetime = to.import_binding_lifetime_token();
+    };
+    const auto visit = [&](auto&& recurse, View& node) -> void {
+        rebind(node.on_dom_pointer_event.target<DomPointerRelay>());
+        rebind(node.on_dom_pointer_move_event.target<DomPointerRelay>());
+        rebind(node.on_dom_wheel_event.target<DomWheelRelay>());
+        rebind(node.on_click.target<ClickRelay>());
+        rebind(node.on_context_menu.target<ContextMenuRelay>());
+        for (std::size_t i = 0; i < node.child_count(); ++i)
+            recurse(recurse, *node.child_at(i));
+    };
+    visit(visit, from);
+}
+
 void BridgeRegistrars::register_metadata_removal_api(WidgetBridge& self) {
     BridgeApiContext api{self.engine_};
 

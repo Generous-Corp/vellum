@@ -1,4 +1,5 @@
 #include <vellum/view/widget_bridge.hpp>
+#include <vellum/view/gesture.hpp>
 #include <vellum/view/native_view_host.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/canvas/bundled_fonts.hpp>
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <utility>
 
 namespace vellum::view {
 
@@ -210,7 +212,8 @@ void WidgetBridge::commit_realm_retirement(
     assert(destination.children.empty());
     assert(destination.drag == nullptr);
     assert(destination.interaction == nullptr);
-    destination.root_click_callback = std::move(root_view().on_global_click);
+    // Root callbacks may contain host handlers. Their script closures become
+    // inert with callback_alive_; publication replaces only the script half.
     ComboBox::abandon_active_popup(root_view());
     root_view().retire_interaction_state_for_realm_reset(
         destination.drag, destination.interaction);
@@ -239,7 +242,7 @@ void WidgetBridge::clear_realm(const DeadlineCheck& deadline_check) {
     registrations_.clear();
 }
 
-void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check) {
+void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check, bool defer_detach) {
     if (realm_retired_)
         return;
     std::vector<View*> roots_to_retire;
@@ -256,7 +259,10 @@ void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check) {
         if (!denial.empty())
             throw std::runtime_error("Runtime.evaluate " + std::string(denial));
     }
-    const auto removed_recognizers = root_view().collect_realm_reset_gestures();
+    auto removed_recognizers = root_view().collect_realm_reset_gestures();
+    removed_recognizers.insert(removed_recognizers.end(), owned_root_gestures_.begin(),
+                              owned_root_gestures_.end());
+    retired_root_gestures_.reserve(owned_root_gestures_.size());
     defer_all_param_gesture_routes();
     if (!roots_to_retire.empty())
         invalidate_cached_subtrees_everywhere(
@@ -267,12 +273,24 @@ void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check) {
     // permitted after the bridge leaves the global registry and before the
     // child-vector swap. Retirement is one non-throwing ownership transition.
     root_view().prepare_children_for_realm_reset(removed_recognizers);
+    auto& root_gestures = root_view().gesture_recognizers_;
+    for (auto& recognizer : root_gestures)
+        if (std::find(owned_root_gestures_.begin(), owned_root_gestures_.end(), recognizer.get()) !=
+            owned_root_gestures_.end())
+            retired_root_gestures_.push_back(std::move(recognizer));
+    std::erase_if(root_gestures, [](const auto& recognizer) { return !recognizer; });
+    owned_root_gestures_.clear();
     if (callback_alive_)
         callback_alive_->store(false, std::memory_order_release);
     // This is the single commit point for every realm replacement. The old
     // bridge owns all maps and the detached tree until its deferred teardown;
     // no recursive widget cleanup or user callback runs after this swap.
     commit_realm_retirement(retired_realm_);
+
+    if (defer_detach) {
+        reload_detach_pending_ = true;
+        return;
+    }
 
     // Ordinary reload preserves synchronous native detach notification, but
     // only after the bridge owns a stable retired vector. Deadline replacement
@@ -287,6 +305,16 @@ void WidgetBridge::retire_realm(const DeadlineCheck& deadline_check) {
     // make the old graph inert before a replacement can become live.
     for (auto& child : retired_realm_.children)
         child->disconnect_frame_clock_for_realm_reset();
+}
+
+void WidgetBridge::finish_reload_retirement() noexcept {
+    if (!std::exchange(reload_detach_pending_, false)) return;
+    for (auto& child : retired_realm_.children) {
+        child->finish_realm_reset_detach();
+        child->disconnect_frame_clock_for_realm_reset();
+    }
+    try { vellum::canvas::clear_declared_font_face_weight_ranges(font_weight_scope()); }
+    catch (...) {}
 }
 
 void WidgetBridge::quarantine_realm() noexcept {

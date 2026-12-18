@@ -77,6 +77,22 @@ std::string canonical_sealed_family(std::string family) {
     return family;
 }
 
+bool can_queue_sealed_font(WidgetBridge& self, const WidgetBridge::EmbeddedAsset& asset,
+                           const std::string& family) {
+    if (asset.size > kMaxShippedFontBytes || !has_font_container_signature(asset.data, asset.size))
+        return false;
+    auto& owners = sealed_family_owners();
+    const auto key = canonical_sealed_family(family);
+    std::lock_guard lock(owners.mutex);
+    const auto found = owners.owner_by_family.find(key);
+    const bool ours = found != owners.owner_by_family.end() && found->second == self.sealed_font_owner();
+    if (!ours && (found != owners.owner_by_family.end() ||
+        vellum::canvas::is_font_registered(key) || vellum::canvas::is_font_registered(family)))
+        return false;
+    return owners.registration_count < kMaxSealedFontRegistrations &&
+           asset.size <= kMaxSealedFontBytes - std::min(owners.registered_bytes, kMaxSealedFontBytes);
+}
+
 // Registers a font sealed into the panel straight from its bytes. The bytes
 // are size- and signature-checked before the font parser sees them, and no
 // path is ever consulted, so a face that fails to parse cannot fall through
@@ -646,6 +662,19 @@ void BridgeRegistrars::register_embedded_font_api(WidgetBridge& self) {
                                               "not registered",
                                               family, name);
                 return choc::value::createBool(false);
+            }
+            if (self.parameters_staged()) {
+                // A candidate reports whether registration was queued. Native
+                // parsing and process-global ownership start after acceptance.
+                if (!can_queue_sealed_font(self, *embedded, family))
+                    return choc::value::createBool(false);
+                auto asset = *embedded;
+                auto weights = declared_font_weights(args);
+                self.accepted_effects_.push_back([&self, asset, family, weights] {
+                    if (!register_sealed_font(self, asset, family, weights))
+                        vellum::runtime::log_warn("Accepted UI font registration failed: {}", family);
+                });
+                return choc::value::createBool(true);
             }
             return choc::value::createBool(
                 register_sealed_font(self, *embedded, family, declared_font_weights(args)));

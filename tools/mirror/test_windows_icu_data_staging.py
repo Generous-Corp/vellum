@@ -62,7 +62,7 @@ class IcuDataStagingTest(unittest.TestCase):
             shutil.rmtree(work, ignore_errors=True)
 
     def test_the_windows_skia_build_calls_the_staging(self) -> None:
-        start = SKIA.index("if(WIN32)\n    include(\"${CMAKE_CURRENT_LIST_DIR}/VellumWindowsIcuData.cmake\")")
+        start = SKIA.index("if(CMAKE_SYSTEM_NAME STREQUAL \"Windows\")\n    include(\"${CMAKE_CURRENT_LIST_DIR}/VellumWindowsIcuData.cmake\")")
         self.assertIn("vellum_windows_icu_data_stage(", SKIA[start:start + 400])
         self.assertIn("vellum-skia-dawn-provider", SKIA[start:start + 400])
 

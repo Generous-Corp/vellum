@@ -216,4 +216,14 @@ public:
     return static_cast<int>(clamped * static_cast<double>(value_count - 1) + 0.5);
 }
 
+/// Optional pure preview for models that quantize outside the normalized
+/// index convention. It must return exactly what set_normalized would store,
+/// without writes, gestures, or listener delivery. Existing ParamModel hosts
+/// keep their interface; range-aware hosts opt in through this side interface.
+class ParamWritePreview {
+public:
+    virtual ~ParamWritePreview() = default;
+    [[nodiscard]] virtual double preview_normalized(ParamHandle param, double normalized) = 0;
+};
+
 }  // namespace vellum::value
