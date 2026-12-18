@@ -606,6 +606,66 @@ FRAMEWORK_TEST(editor_frame_recreates_graphite_after_dawn_device_loss) {
     REQUIRE(width == 32 && height == 32);
     REQUIRE(pixel_is(pixels, width, 16, 16, 255, 0, 0));
 }
+#if SK_MILESTONE >= 160
+FRAMEWORK_TEST(two_installed_editors_recover_without_cross_device_stale_frames) {
+    auto first_gpu = GpuSurface::create_dawn();
+    auto second_gpu = GpuSurface::create_dawn();
+    REQUIRE(first_gpu && second_gpu);
+    REQUIRE(first_gpu->initialize({.width = 32, .height = 24}));
+    REQUIRE(second_gpu->initialize({.width = 40, .height = 20}));
+    REQUIRE(first_gpu->adapter_info().backend_type != "Null");
+    REQUIRE(second_gpu->adapter_info().backend_type != "Null");
+    auto first = SkiaSurface::create(*first_gpu, {.width = 32, .height = 24});
+    auto second = SkiaSurface::create(*second_gpu, {.width = 40, .height = 20});
+    REQUIRE(first && second);
+    const auto draw = [](GpuSurface& gpu, SkiaSurface& surface,
+                         vellum::canvas::Color color) {
+        REQUIRE(gpu.begin_frame());
+        auto* canvas = surface.begin_frame();
+        REQUIRE(canvas);
+        canvas->set_fill_color(color);
+        canvas->fill_rect(0, 0, static_cast<float>(gpu.width()),
+                          static_cast<float>(gpu.height()));
+        REQUIRE(surface.end_frame() == vellum::render::FrameOutcome::offscreen);
+        gpu.end_frame();
+    };
+    draw(*first_gpu, *first, vellum::canvas::Color::rgba8(255, 0, 0));
+    draw(*second_gpu, *second, vellum::canvas::Color::rgba8(0, 0, 255));
+    REQUIRE(first_gpu->begin_frame());
+    auto* canvas = first->begin_frame();
+    REQUIRE(canvas);
+    canvas->set_fill_color(vellum::canvas::Color::rgba8(0, 255, 0));
+    canvas->fill_rect(0, 0, 32, 24);
+    std::vector<uint8_t> in_flight;
+    uint32_t read_width = 0;
+    uint32_t read_height = 0;
+    REQUIRE(first->read_current_rgba(in_flight, read_width, read_height));
+    REQUIRE(read_width == 32 && read_height == 24);
+    auto* first_device = static_cast<wgpu::Device*>(first_gpu->dawn_device_handle());
+    auto* first_instance = static_cast<wgpu::Instance*>(first_gpu->dawn_instance_handle());
+    REQUIRE(first_device && first_instance);
+    first_device->InjectError(wgpu::ErrorType::OutOfMemory, "duplicate editor pressure one");
+    first_device->InjectError(wgpu::ErrorType::OutOfMemory, "duplicate editor pressure two");
+    first_instance->ProcessEvents();
+    const auto failed = first->end_frame();
+    first_gpu->end_frame();
+    CHECK(failed == vellum::render::FrameOutcome::recreate ||
+          failed == vellum::render::FrameOutcome::failed);
+    first_device->ForceLoss(wgpu::DeviceLostReason::Unknown, "editor recovery test");
+    first_instance->ProcessEvents();
+    draw(*second_gpu, *second, vellum::canvas::Color::rgba8(0, 0, 255));
+    draw(*first_gpu, *first, vellum::canvas::Color::rgba8(255, 255, 0));
+    std::vector<uint8_t> first_pixels;
+    REQUIRE(first->read_current_rgba(first_pixels, read_width, read_height));
+    CHECK(read_width == 32 && read_height == 24);
+    CHECK(pixel_is(first_pixels, read_width, 16, 12, 255, 255, 0));
+    std::vector<uint8_t> second_pixels;
+    uint32_t second_width = 0;
+    uint32_t second_height = 0;
+    REQUIRE(second->read_current_rgba(second_pixels, second_width, second_height));
+    CHECK(second_width == 40 && second_height == 20);
+    CHECK(pixel_is(second_pixels, second_width, 20, 10, 0, 0, 255));
+}
 #endif
 
 } // namespace

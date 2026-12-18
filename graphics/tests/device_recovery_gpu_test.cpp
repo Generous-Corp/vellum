@@ -690,6 +690,39 @@ void effect_allocation_failure_retries_through_dawn_pressure() {
                image.result.rgba[offset] == 0 && image.result.rgba[offset + 3] == 255,
            "the degraded retry draws the effect members on the GPU", image.error);
 }
+
+void two_editors_keep_distinct_devices_and_drop_stale_readback() {
+    auto first_device = make_device();
+    auto second_device = make_device();
+    auto first = first_device ? make_surface(first_device) : nullptr;
+    auto second = second_device ? make_surface(second_device) : nullptr;
+    const Scene first_scene = base_scene();
+    Scene second_scene = base_scene();
+    second_scene.background = Color::hex(0x1D4ED8);
+    if (!first || !second || !render(*first, first_scene, "the first editor renders") ||
+        !render(*second, second_scene, "the second editor renders")) return;
+
+    const auto before = capture(*first);
+    hooks::oom_during_submits(2);
+    std::string error;
+    expect(!first->render_incremental(first_scene, &error),
+           "duplicate OOM signals reject the in-flight frame", error);
+    const auto stale = capture(*first);
+    expect(stale.ok && before.ok && stale.result.rgba == before.result.rgba,
+           "a rejected frame does not publish stale readback output", stale.error);
+
+    first->simulate_device_loss();
+    if (!render(*second, second_scene, "the distinct editor stays live during loss")) return;
+    if (!render(*first, first_scene, "the first editor redraws after loss")) return;
+    expect_matches_fresh(*first, first_scene, "the first editor drops stale output on recovery");
+    expect_matches_fresh(*second, second_scene, "the second editor keeps its own device output");
+    expect(first_device->recovery_stats().generation == 2U &&
+               second_device->recovery_stats().generation == 1U &&
+               first_device->recovery_stats().recreations == 1U &&
+               second_device->recovery_stats().recreations == 0U,
+           "device loss is isolated to the first editor",
+           describe(first_device->recovery_stats()) + " / " + describe(second_device->recovery_stats()));
+}
 #endif
 
 // The loss callback only records the loss, so a loss raised on another thread
@@ -738,6 +771,7 @@ int main() {
 #if SK_MILESTONE >= 160
         oom_retries_once_and_preserves_output_size();
         effect_allocation_failure_retries_through_dawn_pressure();
+        two_editors_keep_distinct_devices_and_drop_stale_readback();
 #endif
         only_the_render_thread_recreates();
     } catch (const std::exception& exception) {
