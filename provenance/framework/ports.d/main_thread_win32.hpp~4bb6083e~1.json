@@ -1,0 +1,10 @@
+{
+  "framework_path": "framework/core/platform/src/main_thread_win32.hpp",
+  "change": "added",
+  "target": null,
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "Internal declaration for Vellum's Windows main-thread fallback."
+}

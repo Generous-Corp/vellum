@@ -1,0 +1,13 @@
+{
+  "framework_path": "framework/core/platform/src/main_thread_win32.cpp",
+  "change": "added",
+  "target": "pulp-platform",
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "platforms": [
+    "windows-x64"
+  ],
+  "reason": "Vellum's Windows message-only-window fallback for MainThreadScope and MainThreadTimer when a host exposes no run loop."
+}
