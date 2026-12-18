@@ -1996,7 +1996,7 @@ class WindowsAccessibilityPortTest(unittest.TestCase):
                          if target["name"] == "pulp-view-core")
         _, added, _, scopes = mp.framework_file_set_scoped(repo)
         for name in ("accessibility_win.cpp", "text_accessibility_windows.cpp"):
-            source = f"core/view/platform/win/{name}"
+            source = f"integrations/legacy-platform-hosts/win/src/{name}"
             with self.subTest(source=source):
                 self.assertIn(source, view_core["sources"])
                 path = mp.mirrored(repo, source, confined=True)
@@ -3893,6 +3893,26 @@ class IndexedRecordGeneratedInputsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as generated:
             result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
             self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+
+
+class IndexedGpuDeviceHeadersTest(unittest.TestCase):
+    def test_private_headers_listed_by_the_closures_are_ported(self) -> None:
+        repo = HERE.parents[1]
+        _, added, _ = mp.framework_file_set(repo)
+        for platform in ("linux-x64", "windows-x64"):
+            _, units = mp.platform_closures.load_record(repo, platform)
+            files = dict(units)["gpu-device-api"]["files"]
+            for name in ("gpu_proc_installer_registry.hpp", "wavenet_layer_wgsl.hpp"):
+                source = f"core/render/src/{name}"
+                if source not in files:
+                    continue
+                with self.subTest(platform=platform, source=source):
+                    path = mp.mirrored(repo, source, confined=True)
+                    relative = path.relative_to(repo).as_posix()
+                    self.assertIn(relative, added)
+                    self.assertEqual(added[relative]["origin"], "pulp")
+                    self.assertEqual(added[relative]["pulp_path"], source)
+                    self.assertTrue(path.is_file())
 
 
 class ConfigureDependsTest(unittest.TestCase):

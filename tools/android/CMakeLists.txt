@@ -44,7 +44,10 @@ set(_excluded
     runtime/src/crypto.cpp
     runtime/src/http.cpp
     runtime/src/license.cpp
-    runtime/src/model_download.cpp)
+    runtime/src/model_download.cpp
+    # Windows-only main-thread fallback (needs <windows.h>); main_thread_host.cpp
+    # includes it only under _WIN32.
+    platform/src/main_thread_win32.cpp)
 
 set(_sources)
 foreach(_unit IN ITEMS runtime state events dataplane)

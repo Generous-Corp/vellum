@@ -115,3 +115,41 @@ function(vellum_apply_test_classes manifest)
             "scripts/ctest_classes.json:\n${_report}")
     endif()
 endfunction()
+
+# ctest runs every registered test with VELLUM_TEST_OFFSCREEN=1, so window hosts
+# and test fixtures that follow platform/test_visibility.hpp never put a window
+# on the screen. A person watching a run sets VELLUM_TEST_SHOW_WINDOWS=1, which
+# the helpers honour over it.
+#
+# CMake 3.28 and newer set it as a property of each registered test, appended to
+# any ENVIRONMENT the test already has. The project still supports CMake 3.24,
+# where set_property(TEST ... DIRECTORY) does not exist, so older versions
+# generate an include file that the top directory's CTestTestfile runs when ctest
+# loads its tests: it exports the variable into ctest's own environment, which
+# every test process inherits, without replacing a test's ENVIRONMENT property.
+# VELLUM_TEST_OFFSCREEN_CMAKE_VERSION overrides the version for the regression test.
+function(vellum_apply_test_offscreen)
+    if(DEFINED VELLUM_BUILD_TESTS AND NOT VELLUM_BUILD_TESTS)
+        return()
+    endif()
+    if(NOT DEFINED VELLUM_TEST_OFFSCREEN_CMAKE_VERSION)
+        set(VELLUM_TEST_OFFSCREEN_CMAKE_VERSION "${CMAKE_VERSION}")
+    endif()
+    if(VELLUM_TEST_OFFSCREEN_CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+        _vellum_collect_directories("${CMAKE_CURRENT_SOURCE_DIR}" _directories)
+        foreach(_directory IN LISTS _directories)
+            get_property(_tests DIRECTORY "${_directory}" PROPERTY TESTS)
+            foreach(_test IN LISTS _tests)
+                set_property(TEST "${_test}" DIRECTORY "${_directory}"
+                    APPEND PROPERTY ENVIRONMENT "VELLUM_TEST_OFFSCREEN=1")
+            endforeach()
+        endforeach()
+    else()
+        set(_include "${CMAKE_CURRENT_BINARY_DIR}/vellum_test_offscreen.cmake")
+        file(WRITE "${_include}"
+            "if(NOT DEFINED ENV{VELLUM_TEST_OFFSCREEN})\n"
+            "    set(ENV{VELLUM_TEST_OFFSCREEN} 1)\n"
+            "endif()\n")
+        set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${_include}")
+    endif()
+endfunction()

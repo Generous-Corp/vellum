@@ -1,0 +1,15 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/platform/src/file_drag.cpp",
+  "origin": "native",
+  "platforms": [
+    "macos-arm64",
+    "linux-x64",
+    "windows-x64"
+  ],
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "The Linux x64 and Windows x64 platform closures compile this source.",
+  "target": "pulp-platform"
+}

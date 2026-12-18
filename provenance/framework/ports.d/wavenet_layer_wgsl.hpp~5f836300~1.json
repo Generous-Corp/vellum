@@ -1,0 +1,13 @@
+{
+  "change": "added",
+  "framework_blob": "8a54e14c3d2e900fcb2fcd94745d8df29272b7ba",
+  "framework_path": "framework/core/render/src/wavenet_layer_wgsl.hpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8",
+    "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"
+  ],
+  "pulp_path": "core/render/src/wavenet_layer_wgsl.hpp",
+  "reason": "Source listed in the Linux and Windows GPU device closures.",
+  "target": null
+}

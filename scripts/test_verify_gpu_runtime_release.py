@@ -10,6 +10,8 @@ import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,6 +77,19 @@ class Fixture(unittest.TestCase):
 
 
 class Validate(Fixture):
+    def test_cli_writes_the_record_without_logging_it(self):
+        record = self.run_validate()
+        output = self.root / "trusted-verification.json"
+        stdout = io.StringIO()
+        with patch.object(release, "validate", return_value=record), redirect_stdout(stdout):
+            status = release.main([
+                "validate", "--gpu-dir", str(self.gpu), "--source-root", str(self.source),
+                "--version", VERSION, "--source-commit", COMMIT, "--output", str(output),
+            ])
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads(output.read_text()), record)
+        self.assertEqual(stdout.getvalue(), "verify-gpu-runtime-release: validation passed\n")
+
     def test_a_release_archive_held_to_its_source_validates(self):
         record = self.run_validate()
         self.assertEqual((record["schema"], record["ok"], record["sha256"], record["archive"]),

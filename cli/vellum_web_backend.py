@@ -1469,6 +1469,9 @@ def run_chrome_interaction_capture(
                             })
                             client.navigate(entry_url)
                         client.wait_for_dom()
+                        if any(step["action"] in {"assert-text", "click", "drag", "focus", "input", "key"}
+                               for step in plan["steps"]):
+                            client.settle_idle()
                         evidence = client.execute_interaction_plan(plan)
                         settled_snapshot = client.settle_idle()
                         authored_events = client.capture_authored_events()

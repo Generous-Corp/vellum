@@ -50,7 +50,8 @@
 #include <vellum/canvas/skia_canvas.hpp>
 #ifdef PULP_HAS_SKIA
 #include "skia_canvas_internal.hpp"  // to_sk_color4f, webgpu-format helpers
-#include "runtime_effect_cache.hpp"  // RuntimeEffectCache (sibling header)
+#include "runtime_effect_cache.hpp"
+#include <limits>
 #if PULP_CANVAS_GRAPHITE
 // WebGPU/Graphite native-texture wrapping needs these Graphite/Dawn includes.
 // They do not exist in a Ganesh-only Skia (the Emscripten slice), which is why
@@ -90,11 +91,12 @@ std::uint16_t shader_float_to_half(float value) {
 
 sk_sp<SkShader> make_shader_data_texture(
     const std::shared_ptr<const Canvas::ShaderDataTexture>& data) {
-    if (!data) return nullptr;
-    const int width = std::max<int>(1, static_cast<int>(data->samples.size()));
+    if (!data || data->samples.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+        return nullptr;
+    const int width = std::max(1, static_cast<int>(data->samples.size()));
     std::vector<std::uint16_t> texels(static_cast<std::size_t>(width) * 4u, 0);
     for (int i = 0; i < width; ++i) {
-        const float sample = data->samples[static_cast<std::size_t>(i)];
+        const float sample = data->samples.empty() ? data->neutral : data->samples[i];
         texels[static_cast<std::size_t>(i) * 4u + 0] = shader_float_to_half(sample);
         texels[static_cast<std::size_t>(i) * 4u + 3] = shader_float_to_half(1.0f);
     }
@@ -105,6 +107,39 @@ sk_sp<SkShader> make_shader_data_texture(
     if (!image) return nullptr;
     return image->makeShader(SkTileMode::kClamp, SkTileMode::kClamp,
                              SkSamplingOptions(SkFilterMode::kLinear));
+}
+
+void bind_widget_colors(CheckedRuntimeShader& builder, const Canvas::ShaderUniforms& uniforms) {
+    const auto color = [](Color c) -> SkV4 { return {c.r, c.g, c.b, c.a}; };
+    builder.uniform("accentColor", color(uniforms.accent_color));
+    builder.uniform("bgColor", color(uniforms.bg_color));
+    builder.uniform("trackColor", color(uniforms.track_color));
+    builder.uniform("fillColor", color(uniforms.fill_color));
+    builder.uniform("thumbColor", color(uniforms.thumb_color));
+}
+
+void bind_named_uniforms(CheckedRuntimeShader& builder,
+                         const std::vector<Canvas::NamedUniform>& uniforms) {
+    for (const auto& u : uniforms)
+        builder.float_uniform(u.name, u.v, u.count);
+}
+
+void bind_scope(CheckedRuntimeShader& builder,
+                const std::shared_ptr<const Canvas::ShaderDataTexture>& data) {
+    if (!data) return;
+    const auto shader = make_shader_data_texture(data);
+    builder.shader_child(data->name, shader);
+    builder.shader_child("scopeData", shader);
+    builder.shader_child("scope", shader);
+    builder.shader_child("valueChannel", shader);
+    builder.uniform("_count", static_cast<float>(data->count));
+    builder.uniform("_live", data->live ? 1.0f : 0.0f);
+    builder.uniform("_neutral", data->neutral);
+    if (!data->name.empty()) {
+        builder.uniform(data->name + "_count", static_cast<float>(data->count));
+        builder.uniform(data->name + "_live", data->live ? 1.0f : 0.0f);
+        builder.uniform(data->name + "_neutral", data->neutral);
+    }
 }
 } // namespace
 
@@ -399,33 +434,32 @@ void SkiaCanvas::draw_sdf_shape(SDFShape shape, float x, float y, float w, float
                                  const SDFStyle& style) {
     if (!canvas_) { Canvas::draw_sdf_shape(shape, x, y, w, h, style); return; }
 
-    static auto effectResult = SkRuntimeEffect::MakeForShader(SkString(kSDFShapeSkSL));
-    if (!effectResult.effect) {
+    static const auto effect = RuntimeEffectCache::instance().get_or_compile(kSDFShapeSkSL);
+    if (!effect) {
         Canvas::draw_sdf_shape(shape, x, y, w, h, style);
         return;
     }
 
-    auto effect = effectResult.effect;
-    SkRuntimeShaderBuilder builder(effect);
-    builder.uniform("resolution") = SkV2{w, h};
-    builder.uniform("shapeType") = static_cast<float>(shape);
-    builder.uniform("cornerRadius") = style.corner_radius;
-    builder.uniform("strokeWidth") = style.stroke_width;
-    builder.uniform("arcStart") = style.arc_start;
-    builder.uniform("arcSweep") = style.arc_sweep;
-    builder.uniform("squirclePower") = style.squircle_power;
-    builder.uniform("innerRadius") = style.inner_radius;
-    builder.uniform("armWidth") = style.arm_width;
-    builder.uniform("bezierCX") = style.bezier_cx;
-    builder.uniform("bezierCY") = style.bezier_cy;
-    builder.uniform("fillColor") = SkV4{
+    CheckedRuntimeShader builder(effect);
+    builder.uniform("resolution", SkV2{w, h});
+    builder.uniform("shapeType", static_cast<float>(shape));
+    builder.uniform("cornerRadius", style.corner_radius);
+    builder.uniform("strokeWidth", style.stroke_width);
+    builder.uniform("arcStart", style.arc_start);
+    builder.uniform("arcSweep", style.arc_sweep);
+    builder.uniform("squirclePower", style.squircle_power);
+    builder.uniform("innerRadius", style.inner_radius);
+    builder.uniform("armWidth", style.arm_width);
+    builder.uniform("bezierCX", style.bezier_cx);
+    builder.uniform("bezierCY", style.bezier_cy);
+    builder.uniform("fillColor", SkV4{
         style.fill_color.r, style.fill_color.g,
-        style.fill_color.b, style.fill_color.a};
-    builder.uniform("strokeColor") = SkV4{
+        style.fill_color.b, style.fill_color.a});
+    builder.uniform("strokeColor", SkV4{
         style.stroke_color.r, style.stroke_color.g,
-        style.stroke_color.b, style.stroke_color.a};
+        style.stroke_color.b, style.stroke_color.a});
 
-    auto shader = builder.makeShader();
+    auto shader = builder.make_shader();
     if (!shader) { Canvas::draw_sdf_shape(shape, x, y, w, h, style); return; }
 
     SkPaint paint;
@@ -674,18 +708,25 @@ std::string Canvas::compile_sdf_chart_sksl(SDFShape shape, const std::string& sk
     return effect ? std::string() : remap_sksl_author_lines(error, source, sksl);
 }
 
-bool SkiaCanvas::draw_sdf_shape_with_shader(SDFShape shape, float x, float y,
-                                              float w, float h,
-                                              const SDFStyle& style,
-                                              const std::string& author_sksl,
-                                              const ShaderDrawOptions& options) {
-    if (!canvas_ || author_sksl.empty()) return false;
-    if (!sdf_chart::shape_has_chart(shape) &&
-        (author_sksl.find("PulpChart") != std::string::npos ||
-         author_sksl.find("pulp_chart") != std::string::npos))
-        return false;
-    if (options.reach < sdf_feather_min_reach(style))
-        return false;
+namespace {
+
+sk_sp<SkShader> build_chart_shader(Canvas::SDFShape shape, float w, float h,
+                                  const Canvas::SDFStyle& style,
+                                  const std::string& author_sksl,
+                                  const Canvas::ShaderDrawOptions& options,
+                                  float scale, SkV4 screen_frame, std::string& error) {
+    if (author_sksl.empty()) {
+        error = "Empty shader code";
+        return nullptr;
+    }
+    if (!sdf_chart::shape_has_chart(shape) && sdf_chart::source_uses_chart(author_sksl)) {
+        error = sdf_chart::refusal_for(shape);
+        return nullptr;
+    }
+    if (options.reach < Canvas::sdf_feather_min_reach(style)) {
+        error = "Shader reach is too small for chart feather";
+        return nullptr;
+    }
     // Keep the chart prelude deliberately small and explicit. It is emitted
     // before the author function so the same source can be compiled at draw
     // time and by the bridge's normal SkSL compiler.
@@ -693,56 +734,45 @@ bool SkiaCanvas::draw_sdf_shape_with_shader(SDFShape shape, float x, float y,
     const std::string source = structured
                                    ? compose_sdf_geometry_shader(shape, author_sksl)
                                    : compose_sdf_chart_shader(author_sksl);
-    std::string error;
     auto effect = RuntimeEffectCache::instance().get_or_compile(source, error);
-    if (!effect) return false;
-    SkRuntimeShaderBuilder builder(effect);
-    builder.uniform("resolution") = SkV2{w, h};
-    builder.uniform("shapeType") = static_cast<float>(shape);
-    builder.uniform("arcStart") = style.arc_start;
-    builder.uniform("arcSweep") = style.arc_sweep;
-    builder.uniform("innerRadius") = style.inner_radius;
-    builder.uniform("strokeWidth") = style.stroke_width;
-    builder.uniform("reach") = options.reach;
-    builder.uniform("featherSigma") = style.feather_sigma;
-    builder.uniform("featherCurve") = static_cast<float>(style.feather_curve);
-    builder.uniform("featherMode") = static_cast<float>(style.feather_mode);
-    // Ignored by the geometry composer, which declares neither.
-    builder.uniform("pixelScale") = backing_scale();
-    {
-        const SkMatrix m = canvas_->getTotalMatrix();
-        builder.uniform("pulpScreenFrame") =
-            SkV4{m.getScaleX(), m.getSkewY(), m.getSkewX(), m.getScaleY()};
+    if (!effect) {
+        error = remap_sksl_author_lines(error, source, author_sksl);
+        return nullptr;
     }
-    for (const auto& named : options.named_uniforms) {
-        if (!effect->findUniform(named.name.c_str()) || named.count < 1 || named.count > 4) continue;
-        auto slot = builder.uniform(named.name.c_str());
-        if (named.count == 1) slot = named.v[0];
-        else if (named.count == 2) slot = SkV2{named.v[0], named.v[1]};
-        else if (named.count == 3) slot = SkV3{named.v[0], named.v[1], named.v[2]};
-        else slot = SkV4{named.v[0], named.v[1], named.v[2], named.v[3]};
-    }
-    if (options.data_texture) {
-        if (auto data_shader = make_shader_data_texture(options.data_texture)) {
-            // The bridge's scope binding names the child after the channel;
-            // retain the generic aliases for hand-authored shaders.
-            std::vector<std::string> candidates = {options.data_texture->name,
-                                                   "scopeData", "scope", "valueChannel"};
-            for (const auto& candidate : candidates)
-                if (effect->findChild(candidate.c_str())) builder.child(candidate.c_str()) = data_shader;
-        }
-        const std::string suffixes[] = {"_count", "_live", "_neutral"};
-        const std::string prefix = options.data_texture->name;
-        if (effect->findUniform("_count")) builder.uniform("_count") = static_cast<float>(options.data_texture->count);
-        if (effect->findUniform("_live")) builder.uniform("_live") = options.data_texture->live ? 1.0f : 0.0f;
-        if (effect->findUniform("_neutral")) builder.uniform("_neutral") = options.data_texture->neutral;
-        if (!prefix.empty()) {
-            if (effect->findUniform((prefix + suffixes[0]).c_str())) builder.uniform((prefix + suffixes[0]).c_str()) = static_cast<float>(options.data_texture->count);
-            if (effect->findUniform((prefix + suffixes[1]).c_str())) builder.uniform((prefix + suffixes[1]).c_str()) = options.data_texture->live ? 1.0f : 0.0f;
-            if (effect->findUniform((prefix + suffixes[2]).c_str())) builder.uniform((prefix + suffixes[2]).c_str()) = options.data_texture->neutral;
-        }
-    }
-    auto shader = builder.makeShader();
+    CheckedRuntimeShader builder(effect);
+    builder.uniform("resolution", SkV2{w, h});
+    builder.uniform("shapeType", static_cast<float>(shape));
+    builder.uniform("arcStart", style.arc_start);
+    builder.uniform("arcSweep", style.arc_sweep);
+    builder.uniform("innerRadius", style.inner_radius);
+    builder.uniform("strokeWidth", style.stroke_width);
+    builder.uniform("reach", options.reach);
+    builder.uniform("featherSigma", style.feather_sigma);
+    builder.uniform("featherCurve", static_cast<float>(style.feather_curve));
+    builder.uniform("featherMode", static_cast<float>(style.feather_mode));
+    builder.uniform("pixelScale", scale);
+    builder.uniform("pulpScreenFrame", screen_frame);
+    bind_named_uniforms(builder, options.named_uniforms);
+    bind_scope(builder, options.data_texture);
+    auto shader = builder.make_shader();
+    error = builder.error();
+    return shader;
+}
+
+} // namespace
+
+bool SkiaCanvas::draw_sdf_shape_with_shader(SDFShape shape, float x, float y,
+                                              float w, float h,
+                                              const SDFStyle& style,
+                                              const std::string& author_sksl,
+                                              const ShaderDrawOptions& options) {
+    if (!canvas_) return false;
+    const SkMatrix m = canvas_->getTotalMatrix();
+    std::string error;
+    auto shader = build_chart_shader(shape, w, h, style, author_sksl, options,
+                                     backing_scale(),
+                                     {m.getScaleX(), m.getSkewY(), m.getSkewX(), m.getScaleY()},
+                                     error);
     if (!shader) return false;
     SkPaint paint; paint.setShader(std::move(shader));
     // `coord` is in the translated space, so growing the rect by reach adds
@@ -762,38 +792,21 @@ bool SkiaCanvas::draw_with_sksl(const std::string& sksl,
                                  const ShaderUniforms& uniforms) {
     if (!canvas_ || sksl.empty()) return false;
 
-    // Compile and cache the shader effect (process-lifetime cache)
     auto& cache = RuntimeEffectCache::instance();
     auto effect = cache.get_or_compile(sksl);
     if (!effect) return false;
 
     // Build shader with standard uniforms
-    SkRuntimeShaderBuilder builder(effect);
+    CheckedRuntimeShader builder(effect);
 
     // Set all uniforms that exist in the shader (skip gracefully if not present)
-    if (effect->findUniform("resolution"))
-        builder.uniform("resolution") = SkV2{w, h};
-    if (effect->findUniform("value"))
-        builder.uniform("value") = uniforms.value;
-    if (effect->findUniform("time"))
-        builder.uniform("time") = uniforms.time;
+    builder.uniform("resolution", SkV2{w, h});
+    builder.uniform("value", uniforms.value);
+    builder.uniform("time", uniforms.time);
 
-    auto toSkV4 = [](Color c) -> SkV4 {
-        return {c.r, c.g, c.b, c.a};
-    };
+    bind_widget_colors(builder, uniforms);
 
-    if (effect->findUniform("accentColor"))
-        builder.uniform("accentColor") = toSkV4(uniforms.accent_color);
-    if (effect->findUniform("bgColor"))
-        builder.uniform("bgColor") = toSkV4(uniforms.bg_color);
-    if (effect->findUniform("trackColor"))
-        builder.uniform("trackColor") = toSkV4(uniforms.track_color);
-    if (effect->findUniform("fillColor"))
-        builder.uniform("fillColor") = toSkV4(uniforms.fill_color);
-    if (effect->findUniform("thumbColor"))
-        builder.uniform("thumbColor") = toSkV4(uniforms.thumb_color);
-
-    auto shader = builder.makeShader();
+    auto shader = builder.make_shader();
     if (!shader) return false;
 
     SkPaint paint;
@@ -805,83 +818,100 @@ bool SkiaCanvas::draw_with_sksl(const std::string& sksl,
     return true;
 }
 
-bool SkiaCanvas::draw_with_sksl(const std::string& sksl,
-                                 float x, float y, float w, float h,
-                                 const ShaderDrawOptions& options) {
-    if (!canvas_ || sksl.empty()) return false;
+namespace {
+
+sk_sp<SkShader> build_body_shader(const std::string& sksl, float w, float h,
+                                 const Canvas::ShaderDrawOptions& options,
+                                 std::string& error) {
+    if (sksl.empty()) {
+        error = "Empty shader code";
+        return nullptr;
+    }
     std::string composed = sksl;
     if (options.geometry && sksl.find("PulpFragment shade") != std::string::npos)
         composed = compose_sdf_geometry_shader(options.geometry->shape, sksl,
                                                options.geometry->sdf_expression,
                                                options.geometry->leaf_count);
     auto& cache = RuntimeEffectCache::instance();
-    auto effect = cache.get_or_compile(composed);
-    if (!effect) return false;
-    SkRuntimeShaderBuilder builder(effect);
-    if (effect->findUniform("resolution")) builder.uniform("resolution") = SkV2{w, h};
-    if (effect->findUniform("reach")) builder.uniform("reach") = options.reach;
+    auto effect = cache.get_or_compile(composed, error);
+    if (!effect) {
+        if (options.geometry && composed != sksl)
+            error = remap_sksl_author_lines(error, composed, sksl);
+        return nullptr;
+    }
+    CheckedRuntimeShader builder(effect);
+    builder.uniform("resolution", SkV2{w, h});
+    builder.uniform("reach", options.reach);
     const auto& u = options.uniforms;
-    if (effect->findUniform("value")) builder.uniform("value") = u.value;
-    if (effect->findUniform("time")) builder.uniform("time") = u.time;
-    auto color = [](Color c) -> SkV4 { return {c.r, c.g, c.b, c.a}; };
-    if (effect->findUniform("accentColor")) builder.uniform("accentColor") = color(u.accent_color);
-    if (effect->findUniform("bgColor")) builder.uniform("bgColor") = color(u.bg_color);
-    if (effect->findUniform("trackColor")) builder.uniform("trackColor") = color(u.track_color);
-    if (effect->findUniform("fillColor")) builder.uniform("fillColor") = color(u.fill_color);
-    if (effect->findUniform("thumbColor")) builder.uniform("thumbColor") = color(u.thumb_color);
+    builder.uniform("value", u.value);
+    builder.uniform("time", u.time);
+    bind_widget_colors(builder, u);
     if (options.geometry) {
         const auto& style = options.geometry->style;
-        if (effect->findUniform("shapeType")) builder.uniform("shapeType") = static_cast<float>(options.geometry->shape);
-        if (effect->findUniform("cornerRadius")) builder.uniform("cornerRadius") = style.corner_radius;
-        if (effect->findUniform("strokeWidth")) builder.uniform("strokeWidth") = style.stroke_width;
-        if (effect->findUniform("arcStart")) builder.uniform("arcStart") = style.arc_start;
-        if (effect->findUniform("arcSweep")) builder.uniform("arcSweep") = style.arc_sweep;
-        if (effect->findUniform("squirclePower")) builder.uniform("squirclePower") = style.squircle_power;
-        if (effect->findUniform("innerRadius")) builder.uniform("innerRadius") = style.inner_radius;
-        if (effect->findUniform("armWidth")) builder.uniform("armWidth") = style.arm_width;
-        if (effect->findUniform("bezierCX")) builder.uniform("bezierCX") = style.bezier_cx;
-        if (effect->findUniform("bezierCY")) builder.uniform("bezierCY") = style.bezier_cy;
-        for (const auto& uniform : options.geometry->leaf_uniforms) {
-            if (!effect->findUniform(uniform.name.c_str())) continue;
-            switch (uniform.count) {
-                case 1: builder.uniform(uniform.name.c_str()) = uniform.v[0]; break;
-                case 2: builder.uniform(uniform.name.c_str()) = SkV2{uniform.v[0], uniform.v[1]}; break;
-                case 3: builder.uniform(uniform.name.c_str()) = SkV3{uniform.v[0], uniform.v[1], uniform.v[2]}; break;
-                case 4: builder.uniform(uniform.name.c_str()) = SkV4{uniform.v[0], uniform.v[1], uniform.v[2], uniform.v[3]}; break;
-                default: break;
-            }
-        }
+        builder.uniform("shapeType", static_cast<float>(options.geometry->shape));
+        builder.uniform("cornerRadius", style.corner_radius);
+        builder.uniform("strokeWidth", style.stroke_width);
+        builder.uniform("arcStart", style.arc_start);
+        builder.uniform("arcSweep", style.arc_sweep);
+        builder.uniform("squirclePower", style.squircle_power);
+        builder.uniform("innerRadius", style.inner_radius);
+        builder.uniform("armWidth", style.arm_width);
+        builder.uniform("bezierCX", style.bezier_cx);
+        builder.uniform("bezierCY", style.bezier_cy);
+        bind_named_uniforms(builder, options.geometry->leaf_uniforms);
     }
-    if (options.data_texture) {
-        if (auto data_shader = make_shader_data_texture(options.data_texture)) {
-            std::vector<std::string> candidates = {options.data_texture->name,
-                                                   "scopeData", "scope", "valueChannel"};
-            for (const auto& candidate : candidates)
-                if (effect->findChild(candidate.c_str())) builder.child(candidate.c_str()) = data_shader;
-        }
-        if (effect->findUniform("_count"))
-            builder.uniform("_count") = static_cast<float>(options.data_texture->count);
-        if (effect->findUniform("_live"))
-            builder.uniform("_live") = options.data_texture->live ? 1.0f : 0.0f;
-        if (effect->findUniform("_neutral"))
-            builder.uniform("_neutral") = options.data_texture->neutral;
-        const std::string prefix = options.data_texture->name;
-        if (!prefix.empty()) {
-            if (effect->findUniform((prefix + "_count").c_str())) builder.uniform((prefix + "_count").c_str()) = static_cast<float>(options.data_texture->count);
-            if (effect->findUniform((prefix + "_live").c_str())) builder.uniform((prefix + "_live").c_str()) = options.data_texture->live ? 1.0f : 0.0f;
-            if (effect->findUniform((prefix + "_neutral").c_str())) builder.uniform((prefix + "_neutral").c_str()) = options.data_texture->neutral;
-        }
-    }
-    for (const auto& named : options.named_uniforms) {
-        auto* info = effect->findUniform(named.name.c_str());
-        if (!info || named.count < 1 || named.count > 4) continue;
-        auto slot = builder.uniform(named.name.c_str());
-        if (named.count == 1) slot = named.v[0];
-        else if (named.count == 2) slot = SkV2{named.v[0], named.v[1]};
-        else if (named.count == 3) slot = SkV3{named.v[0], named.v[1], named.v[2]};
-        else slot = SkV4{named.v[0], named.v[1], named.v[2], named.v[3]};
-    }
-    auto shader = builder.makeShader();
+    bind_scope(builder, options.data_texture);
+    bind_named_uniforms(builder, options.named_uniforms);
+    auto shader = builder.make_shader();
+    error = builder.error();
+    return shader;
+}
+
+sk_sp<SkImageFilter> build_post_filter(const std::string& sksl, float w, float h,
+                                      const Canvas::ShaderUniforms& uniforms, float radius,
+                                      const std::vector<Canvas::NamedUniform>& extra_uniforms,
+                                      std::string& error) {
+    auto effect = RuntimeEffectCache::instance().get_or_compile(sksl, error);
+    if (!effect) return nullptr;
+    CheckedRuntimeShader builder(effect);
+    builder.uniform("resolution", SkV2{w, h});
+    builder.uniform("value", uniforms.value);
+    builder.uniform("time", uniforms.time);
+    bind_widget_colors(builder, uniforms);
+    bind_named_uniforms(builder, extra_uniforms);
+    auto filter = builder.make_content_filter(std::max(radius, 0.0f));
+    error = builder.error();
+    return filter;
+}
+
+} // namespace
+
+std::string Canvas::validate_sksl_body(const std::string& sksl, const ShaderDrawOptions& options) {
+    std::string error;
+    build_body_shader(sksl, 1.0f, 1.0f, options, error);
+    return error;
+}
+
+std::string Canvas::validate_sksl_chart(SDFShape shape, const std::string& sksl,
+                                        const SDFStyle& style, const ShaderDrawOptions& options) {
+    std::string error;
+    build_chart_shader(shape, 1.0f, 1.0f, style, sksl, options, 1.0f, {1, 0, 0, 1}, error);
+    return error;
+}
+
+std::string Canvas::validate_sksl_post_effect(const std::string& sksl, float sample_radius,
+                                              const std::vector<NamedUniform>& uniforms) {
+    std::string error;
+    build_post_filter(sksl, 1.0f, 1.0f, {}, sample_radius, uniforms, error);
+    return error;
+}
+
+bool SkiaCanvas::draw_with_sksl(const std::string& sksl,
+                                 float x, float y, float w, float h,
+                                 const ShaderDrawOptions& options) {
+    if (!canvas_ || sksl.empty()) return false;
+    std::string error;
+    auto shader = build_body_shader(sksl, w, h, options, error);
     if (!shader) return false;
     SkPaint paint; paint.setShader(std::move(shader));
     canvas_->save(); canvas_->translate(x, y);
@@ -913,53 +943,8 @@ bool SkiaCanvas::save_layer_with_sksl_post_effect(
 #endif
     if (sksl.empty()) return plain_fallback();
 
-    auto& cache = RuntimeEffectCache::instance();
-    auto effect = cache.get_or_compile(sksl);
-    if (!effect) return plain_fallback();
-    // The compositor binds the layer content to a child shader named "content".
-    // A generative shader without that child cannot post-process anything.
-    if (!effect->findChild("content")) return plain_fallback();
-
-    SkRuntimeShaderBuilder builder(effect);
-    // Fixed widget vocabulary (bound when declared).
-    if (effect->findUniform("resolution"))
-        builder.uniform("resolution") = SkV2{w, h};
-    if (effect->findUniform("value"))
-        builder.uniform("value") = uniforms.value;
-    if (effect->findUniform("time"))
-        builder.uniform("time") = uniforms.time;
-    auto toSkV4 = [](Color c) -> SkV4 { return {c.r, c.g, c.b, c.a}; };
-    if (effect->findUniform("accentColor"))
-        builder.uniform("accentColor") = toSkV4(uniforms.accent_color);
-    if (effect->findUniform("bgColor"))
-        builder.uniform("bgColor") = toSkV4(uniforms.bg_color);
-    if (effect->findUniform("trackColor"))
-        builder.uniform("trackColor") = toSkV4(uniforms.track_color);
-    if (effect->findUniform("fillColor"))
-        builder.uniform("fillColor") = toSkV4(uniforms.fill_color);
-    if (effect->findUniform("thumbColor"))
-        builder.uniform("thumbColor") = toSkV4(uniforms.thumb_color);
-
-    // Arbitrary caller-named uniforms — the real user-facing surface. Each is
-    // bound only if the shader actually declares it (findUniform guard), so an
-    // unused name is silently ignored rather than a compile/bind error.
-    for (const auto& nu : extra_uniforms) {
-        if (!effect->findUniform(nu.name.c_str())) continue;
-        switch (nu.count) {
-            case 1: builder.uniform(nu.name.c_str()) = nu.v[0]; break;
-            case 2: builder.uniform(nu.name.c_str()) = SkV2{nu.v[0], nu.v[1]}; break;
-            case 3: builder.uniform(nu.name.c_str()) = SkV3{nu.v[0], nu.v[1], nu.v[2]}; break;
-            case 4: builder.uniform(nu.name.c_str()) = SkV4{nu.v[0], nu.v[1], nu.v[2], nu.v[3]}; break;
-            default: break;
-        }
-    }
-
-    // Bind the layer's rendered content as the "content" child (input=nullptr =
-    // implicit source image) and hang the runtime shader off the layer paint via
-    // push_layer, which also applies the composite blend mode (e.g.
-    // BlendMode::lighter for an additive glow) when the layer restores.
-    sk_sp<SkImageFilter> filter = SkImageFilters::RuntimeShader(
-        builder, std::max(sample_radius, 0.0f), "content", nullptr);
+    std::string error;
+    auto filter = build_post_filter(sksl, w, h, uniforms, sample_radius, extra_uniforms, error);
     if (!filter) return plain_fallback();
 
     push_layer(x, y, w, h, /*opacity=*/1.0f, /*blur=*/0.0f, blend_mode,
@@ -1137,14 +1122,13 @@ void SkiaCanvas::draw_waveform(const float* samples, size_t count,
     if (!canvas_ || count < 2) return;
 
     // Try SkRuntimeEffect shader path
-    static auto effectResult = SkRuntimeEffect::MakeForShader(SkString(kWaveformSkSL));
-    if (!effectResult.effect) {
+    static const auto effect = RuntimeEffectCache::instance().get_or_compile(kWaveformSkSL);
+    if (!effect) {
         // Fallback to base class CPU implementation
         Canvas::draw_waveform(samples, count, x, y, width, height, style);
         return;
     }
 
-    auto effect = effectResult.effect;
 
     // Pack sample data into an RGBA8 texture (store normalized 0..1 in R channel)
     // Each sample maps from [-1,1] to [0,1] for storage
@@ -1172,19 +1156,19 @@ void SkiaCanvas::draw_waveform(const float* samples, size_t count,
                                           SkSamplingOptions(SkFilterMode::kLinear));
 
     // Set uniforms
-    SkRuntimeShaderBuilder builder(effect);
-    builder.child("waveformData") = texShader;
-    builder.uniform("resolution") = SkV2{width, height};
-    builder.uniform("thickness") = style.line_thickness;
-    builder.uniform("fillCenter") = style.fill_center;
-    builder.uniform("lineColor") = SkV4{
+    CheckedRuntimeShader builder(effect);
+    builder.shader_child("waveformData", texShader);
+    builder.uniform("resolution", SkV2{width, height});
+    builder.uniform("thickness", style.line_thickness);
+    builder.uniform("fillCenter", style.fill_center);
+    builder.uniform("lineColor", SkV4{
         style.line_color.r, style.line_color.g,
-        style.line_color.b, style.line_color.a};
-    builder.uniform("fillColor") = SkV4{
+        style.line_color.b, style.line_color.a});
+    builder.uniform("fillColor", SkV4{
         style.fill_color.r, style.fill_color.g,
-        style.fill_color.b, style.fill_color.a};
+        style.fill_color.b, style.fill_color.a});
 
-    auto shader = builder.makeShader();
+    auto shader = builder.make_shader();
     if (!shader) {
         Canvas::draw_waveform(samples, count, x, y, width, height, style);
         return;

@@ -245,18 +245,13 @@ sk_sp<SkImageFilter> make_named_shader_effect(const std::string& name,
     auto effect = RuntimeEffectCache::instance().get_or_compile(def.src);
     if (!effect) return nullptr;   // SkSL compile failure -> skip
 
-    SkRuntimeShaderBuilder builder(effect);
-    if (effect->findUniform("resolution"))
-        builder.uniform("resolution") = SkV2{w, h};
-    if (effect->findUniform("intensity"))
-        builder.uniform("intensity") = intensity;
-    if (effect->findUniform("time"))
-        builder.uniform("time") = time;
-
-    // input == nullptr -> the single child "content" auto-binds to the
-    // implicit source image (the layer's rendered content).
-    return SkImageFilters::RuntimeShader(builder, def.sample_radius,
-                                         "content", /*input=*/nullptr);
+    CheckedRuntimeShader builder(effect);
+    builder.uniform("resolution", SkV2{w, h});
+    builder.uniform("intensity", intensity);
+    builder.uniform("time", time);
+    auto filter = builder.make_content_filter(def.sample_radius);
+    if (!filter) std::fprintf(stderr, "[SkSL] %s: %s\n", name.c_str(), builder.error().c_str());
+    return filter;
 }
 
 } // namespace vellum::canvas

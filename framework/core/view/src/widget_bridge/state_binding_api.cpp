@@ -285,7 +285,9 @@ void WidgetBridge::defer_all_param_gesture_routes() {
         // The drag stays open across the replacement and ends later, outside
         // the replacement's deadline fence: the store queues its release, and
         // a model's end is recorded here without calling the model.
-        if (has_store_)
+        if (parameters_staged())
+            params_.end(route->active_param);
+        else if (has_store_)
             store_.defer_gesture_release(route->active_param_id);
         else
             deferred_model_gesture_ends_.push_back(route->active_param);
@@ -379,11 +381,11 @@ bool WidgetBridge::resolve_param(const std::string& name, state::ParamID& id,
 }
 
 float WidgetBridge::param_normalized(state::ParamID id, value::ParamHandle handle) const {
-    return has_store_ ? store_.get_normalized(id) : static_cast<float>(params_.normalized(handle));
+    return has_store_ && !parameters_staged() ? store_.get_normalized(id) : static_cast<float>(params_.normalized(handle));
 }
 
 float WidgetBridge::param_plain(state::ParamID id, value::ParamHandle handle) const {
-    if (has_store_)
+    if (has_store_ && !parameters_staged())
         return store_.get_value(id);
     // A widget's value is a float; this is the one narrowing, at that boundary.
     return static_cast<float>(model_plain(handle));
@@ -422,14 +424,14 @@ void WidgetBridge::deliver_deferred_model_gesture_ends() noexcept {
 }
 
 void WidgetBridge::param_gesture_open(state::ParamID id, value::ParamHandle handle) {
-    if (has_store_)
+    if (has_store_ && !staged_params_)
         store_.acquire_gesture(id);
     else
         params_.begin(handle);
 }
 
 void WidgetBridge::param_gesture_close(state::ParamID id, value::ParamHandle handle) {
-    if (has_store_)
+    if (has_store_ && !staged_params_)
         store_.release_gesture(id);
     else
         params_.end(handle);

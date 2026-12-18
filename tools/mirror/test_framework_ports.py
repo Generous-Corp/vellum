@@ -636,12 +636,131 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), expected)
 
-    def test_main_thread_keeps_macos_only_scope(self) -> None:
-        # The Windows main thread needs a newer main_thread.hpp than
-        # framework/ has, so the source stays out of the other platforms.
+    def test_windows_main_thread_fallback_is_pinned_and_scoped(self) -> None:
+        rows, errors = fp.load(HERE.parents[1])
+        self.assertEqual(errors, [])
+        by_path = {row["framework_path"]: row for row in rows}
+        source = by_path["framework/core/platform/src/main_thread_win32.cpp"]
+        header = by_path["framework/core/platform/src/main_thread_win32.hpp"]
+        self.assertEqual(source["platforms"], ["windows-x64"])
+        self.assertEqual(source["origin"], "native")
+        self.assertEqual(source["pulp_commits"], [])
+        self.assertIsNone(source["pulp_path"])
+        self.assertIsNone(source["framework_blob"])
+        self.assertEqual(header["origin"], "native")
+        self.assertEqual(header["pulp_commits"], [])
+        self.assertIsNone(header["pulp_path"])
+        self.assertIsNone(header["framework_blob"])
+        self.assertEqual(source["target"], "pulp-platform")
+        self.assertIsNone(header["target"])
+        source_text = (HERE.parents[1] / source["framework_path"]).read_text(encoding="utf-8")
+        self.assertIn("PostMessageW", source_text)
+        self.assertIn("SetTimer", source_text)
+        self.assertNotIn("namespace pulp::", source_text)
+
+    # The Windows fallback cannot run on the hosts that run these tests, so its
+    # thread-safety rules are pinned on the source: each check reads one member
+    # function and fails when the rule is not written there. Each rule has a
+    # control that removes it from a copy of the source and must be reported.
+    WIN32_SOURCE = "framework/core/platform/src/main_thread_win32.cpp"
+
+    @staticmethod
+    def win32_body(text: str, signature: str) -> str:
+        start = text.index(signature)
+        depth, i = 0, text.index("{", start)
+        begin = i
+        while True:
+            depth += {"{": 1, "}": -1}.get(text[i], 0)
+            i += 1
+            if depth == 0:
+                body = text[begin:i]
+                return "\n".join(line for line in body.splitlines()
+                                 if not line.lstrip().startswith("//"))
+
+    def win32_rule_failures(self, text: str) -> list[str]:
+        failures = []
+        remove = self.win32_body(text, "void remove_timer(")
+        touches = remove.find("timers_")
+        guard = remove.find("on_ui_thread()")
+        if guard < 0 or touches < 0 or guard > touches or "request_drain(" not in remove[:touches]:
+            failures.append("1305-r1-f1: remove_timer touches timers_ before handing off a non-owner call")
+        for name in ("acquire", "release"):
+            body = self.win32_body(text, f"bool acquire(" if name == "acquire" else "void release(")
+            if "lock_guard<std::mutex> own(ownership_mutex_)" not in body:
+                failures.append(f"1305-r1-f2: {name} does not hold the ownership mutex")
+        post = self.win32_body(text, "bool request_drain(")
+        if "if (!PostMessageW(" not in post or "return false" not in post[post.index("PostMessageW"):]:
+            failures.append("request_drain reports success when PostMessageW fails")
+        return failures
+
+    def test_windows_main_thread_fallback_thread_rules_are_written(self) -> None:
+        text = (HERE.parents[1] / self.WIN32_SOURCE).read_text(encoding="utf-8")
+        self.assertEqual(self.win32_rule_failures(text), [])
+        header = (HERE.parents[1] / "framework/core/platform/src/main_thread_win32.hpp").read_text(
+            encoding="utf-8")
+        for declared in ("bool win32_fallback_live() noexcept;",
+                         "const wchar_t* win32_fallback_class_name() noexcept;"):
+            self.assertIn(declared, header)
+
+    def test_windows_main_thread_fallback_rules_catch_each_defect(self) -> None:
+        text = (HERE.parents[1] / self.WIN32_SOURCE).read_text(encoding="utf-8")
+        # The original defects, written back into a copy of the source.
+        no_handoff = text.replace("if (!on_ui_thread()) {\n            // timers_ and KillTimer",
+                                  "if (false) {\n            // timers_ and KillTimer", 1)
+        self.assertNotEqual(no_handoff, text)
+        self.assertTrue(any("f1" in f for f in self.win32_rule_failures(no_handoff.replace(
+            "request_drain([this, id] { remove_timer(id); });", ""))))
+        no_lock = text.replace("std::lock_guard<std::mutex> own(ownership_mutex_);", "")
+        self.assertNotEqual(no_lock, text)
+        self.assertEqual(sum("f2" in f for f in self.win32_rule_failures(no_lock)), 2)
+        ignores_post = text.replace("if (!PostMessageW(", "if (PostMessageW(")
+        self.assertNotEqual(ignores_post, text)
+        self.assertTrue(any("PostMessageW" in f for f in self.win32_rule_failures(ignores_post)))
+
+    def test_main_thread_scope_includes_windows_x64(self) -> None:
+        # Pulp compiles main_thread.cpp on every platform. The platform
+        # records currently use it on macOS, Linux x64, and Windows x64.
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"), frozenset({"macos-arm64"}))
+        self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
+                         frozenset({"macos-arm64", "linux-x64", "windows-x64"}))
+
+    def test_main_thread_dependent_sources_include_linux_and_windows_x64(self) -> None:
+        # These sources are compiled by the platform records for all three
+        # platforms that provide the current main-thread backend.
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        for name in ("file_drag.cpp", "file_drag_stub.cpp", "popup_window_stub.cpp"):
+            with self.subTest(name=name):
+                self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"),
+                                 frozenset({"macos-arm64", "linux-x64", "windows-x64"}))
+
+    def test_platform_extensions_preserve_prior_scope_rows(self) -> None:
+        rows, errors = fp.load(HERE.parents[1])
+        self.assertEqual(errors, [])
+        prior_scopes = {
+            "file_drag.cpp": {"macos-arm64"},
+            "file_drag_stub.cpp": {"macos-arm64"},
+            "main_thread.cpp": {"macos-arm64", "linux-x64"},
+            "popup_window_stub.cpp": {"macos-arm64"},
+        }
+        for name, prior_scope in prior_scopes.items():
+            with self.subTest(name=name):
+                path = f"framework/core/platform/src/{name}"
+                history = [row for row in rows if row["framework_path"] == path]
+                _, _, prior_scopes_by_path, errors = fp.replay_scoped(history[:-1], set())
+                self.assertEqual(errors, [])
+                self.assertEqual(prior_scopes_by_path.get(path), prior_scope)
+                self.assertEqual(history[-1]["change"], "scoped")
+
+    def test_plugin_instance_hooks_are_compiled_where_pulp_compiles_them(self) -> None:
+        # Pulp's core/runtime/CMakeLists.txt adds plugin_instance_hooks.cpp to
+        # pulp-runtime on every platform, so the ledger scope names macOS too.
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        scope = scopes.get("framework/core/runtime/src/plugin_instance_hooks.cpp")
+        self.assertIn("macos-arm64", scope)
+        self.assertTrue({"linux-x64", "windows-x64"} <= scope)
 
     def test_scopes_reads_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -655,6 +774,21 @@ class PlatformScopeTest(unittest.TestCase):
             # A broken ledger scopes nothing.
             (repo / fp.LEDGER).write_text(ledger([row(platforms=["nope"])]), encoding="utf-8")
             self.assertEqual(fp.scopes(repo, set())[0], {})
+
+    def test_every_non_apple_slice_compiling_main_thread_also_defines_the_scope(self) -> None:
+        # main_thread.cpp defines MainThreadScope only for Apple; elsewhere the
+        # definitions come from the host run-loop source. A slice that compiles
+        # the first without the second ships the header with nothing behind it.
+        main, host = ("framework/core/platform/src/main_thread.cpp",
+                      "framework/core/platform/src/main_thread_host.cpp")
+        self.assertIn("MainThreadScope::MainThreadScope()",
+                      (HERE.parents[1] / host).read_text(encoding="utf-8"))
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        for platform in sorted(scopes.get(main, frozenset()) - {"macos-arm64"}):
+            with self.subTest(platform=platform):
+                self.assertTrue(fp.compiled_on(scopes, host, platform),
+                                f"{main} is compiled on {platform}, {host} is not")
 
     def test_declared_targets_carry_a_covered_scope(self) -> None:
         target = {"name": "vellum-a", "type": "STATIC_LIBRARY", "unit": "a", "sources": [self.SRC],

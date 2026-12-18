@@ -1,0 +1,12 @@
+{
+  "change": "added",
+  "framework_blob": "5feb885fb484fb28c883726a91c7274d1f24f4e8",
+  "framework_path": "framework/core/runtime/src/plugin_instance_hook_table.hpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "236f6b2bc7ef341092b68fa76da8026f047c9e62"
+  ],
+  "pulp_path": "core/runtime/src/plugin_instance_hook_table.hpp",
+  "reason": "Hook table plugin_instance_hooks.cpp includes.",
+  "target": null
+}

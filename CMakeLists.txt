@@ -265,6 +265,8 @@ if(VELLUM_BUILD_TESTS)
 
     add_executable(vellum-runtime-test
         runtime/tests/kernel_test.cpp)
+    target_include_directories(vellum-runtime-test PRIVATE
+        framework/core/runtime/include)
     target_link_libraries(vellum-runtime-test PRIVATE Vellum::Runtime)
     add_test(NAME vellum.runtime COMMAND vellum-runtime-test)
 
@@ -1013,6 +1015,10 @@ if(TARGET vellum-authoring)
     list(APPEND _vellum_install_targets vellum-authoring)
 endif()
 
+if(TARGET vellum-application-host)
+    list(APPEND _vellum_install_targets vellum-application-host)
+endif()
+
 install(TARGETS ${_vellum_install_targets}
     EXPORT VellumTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
@@ -1064,6 +1070,7 @@ endif()
 # Every test carries one of the pr-fast, gpu or slow class labels.
 include(cmake/VellumTestClasses.cmake)
 vellum_apply_test_classes("${CMAKE_CURRENT_SOURCE_DIR}/scripts/ctest_classes.json")
+vellum_apply_test_offscreen()
 
 # The system and architectures the installed binaries are built for. The
 # package config reports "not found" to a consumer that targets others.
@@ -1097,7 +1104,8 @@ endif()
 configure_package_config_file(
     cmake/VellumConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfig.cmake"
-    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum")
+    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum"
+    PATH_VARS CMAKE_INSTALL_DATADIR)
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfigVersion.cmake"
     VERSION "${PROJECT_VERSION}"

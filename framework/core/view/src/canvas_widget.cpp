@@ -1,4 +1,5 @@
 #include <vellum/view/canvas_widget.hpp>
+#include <vellum/runtime/log.hpp>
 
 #include "canvas_replay_state.hpp"
 
@@ -398,8 +399,26 @@ void CanvasWidget::paint(canvas::Canvas& canvas) {
     const std::size_t sequence_length =
         expand_groups ? expanded.size() : commands->commands.size();
 
+    // The wrapper layer opened above is part of the effective replay depth.
+    // Keep sixteen levels of headroom below the practical limit for temporary
+    // image-filter layers that a backend may open while drawing.
+    const int replay_base_depth = canvas.save_count() - saved_depth;
+    int replay_depth = replay_base_depth;
+    int rejected_scope_depth = 0;
+    bool reported_depth_error = false;
+
     for (std::size_t index = 0; index < sequence_length; ++index) {
         const auto& cmd = expand_groups ? *expanded[index] : commands->commands[index];
+
+        if (rejected_scope_depth > 0) {
+            if (cmd.type == CanvasDrawCmd::Type::save) {
+                ++rejected_scope_depth;
+            } else if (cmd.type == CanvasDrawCmd::Type::restore) {
+                --rejected_scope_depth;
+            }
+            continue;
+        }
+
         if (const auto slot = detail::CanvasReplayState::slot_for(cmd.type)) {
             detail::apply_canvas_state_setter(canvas, cmd);
             replay_state.note_setter(*slot, cmd);
@@ -595,17 +614,33 @@ void CanvasWidget::paint(canvas::Canvas& canvas) {
 
         // State
         case CanvasDrawCmd::Type::save:
+            if (replay_depth >= CanvasWidget::kMaxReplaySaveDepth) {
+                if (!reported_depth_error) {
+                    runtime::log_error(
+                        "CanvasWidget script error: save depth limit {} exceeded",
+                        CanvasWidget::kMaxReplaySaveDepth);
+                    reported_depth_error = true;
+                }
+                // Suppress this save's complete scope. This keeps transforms,
+                // clips, opacity and replay-only state unchanged until its
+                // matching restore is reached.
+                rejected_scope_depth = 1;
+                break;
+            }
             canvas.save();
             replay_state.save();
             text_baseline_stack.push_back(text_baseline);
+            ++replay_depth;
             break;
         case CanvasDrawCmd::Type::restore:
+            if (replay_depth <= replay_base_depth) break;
             canvas.restore();
             replay_state.restore(canvas);
             if (!text_baseline_stack.empty()) {
                 text_baseline = text_baseline_stack.back();
                 text_baseline_stack.pop_back();
             }
+            --replay_depth;
             break;
 
         // Transform

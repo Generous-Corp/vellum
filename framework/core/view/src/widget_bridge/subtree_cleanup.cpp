@@ -99,6 +99,7 @@ bool WidgetBridge::claim_gesture_registration(const std::string& id,
 
 void WidgetBridge::forget_widget_registrations(const std::string& id) {
     registrations_.erase(id);
+    pending_scope_shaders_.erase(id);
 }
 
 void WidgetBridge::forget_widget_subtree(

@@ -388,6 +388,32 @@ def report(name: str, result: dict) -> None:
     print(json.dumps(result))
 
 
+def check_strict_svg_paint(work: Path) -> None:
+    source = work / "unresolved-svg.html"
+    source.write_text(
+        '<!doctype html><title>Unresolved SVG</title>'
+        '<svg width="100" height="100" viewBox="0 0 100 100">'
+        '<rect width="90" height="90" fill="url(#missing-paint)"/></svg>',
+        encoding="utf-8",
+    )
+    env = {**os.environ, "VELLUM_BACKEND": str(BACKEND)}
+    cli = [sys.executable, str(REPO / "cli/vellum_cli.py")]
+    project = work / "strict-svg-project"
+    run([*cli, "create", "Strict SVG", "--no-verify", "--directory", str(project), "--json"],
+        env=env)
+    rejected = subprocess.run(
+        [*cli, "import", str(source), "--project", str(project), "--source-type", "html",
+         "--fail-on-unresolved-svg", "--json"],
+        env=env, text=True, capture_output=True, check=False, timeout=60,
+    )
+    receipt = json.loads(rejected.stdout)
+    assert rejected.returncode != 0 and receipt["status"] == "unresolved_browser_svg", receipt
+    assert any(diagnostic["code"] == "browser-svg-paint-unmaterialized"
+               for diagnostic in receipt["diagnostics"]), receipt
+    assert not (project / "ui/generated/main.materialized.json").exists()
+    assert not (project / "design/import.lock.json").exists()
+
+
 def main() -> int:
     host = sys.argv[1]
     material_only = host == "--material-only"
@@ -412,6 +438,7 @@ def main() -> int:
 
         envelope, design = import_case("fixture", node, work)
         check_material(node, design, work)
+        check_strict_svg_paint(work)
         if material_only:
             return 0
         clean = compare(build_and_dump(host, node, design, work / "fixture"), envelope)

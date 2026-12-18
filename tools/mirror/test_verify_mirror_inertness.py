@@ -49,6 +49,8 @@ class FindingTest(unittest.TestCase):
         for header in ("/p/mirror/include/pulp/view/audio_widgets.hpp",
                        "/p/mirror/include/pulp/view/meter.hpp",
                        "/p/mirror/include/pulp/view/audio/level.hpp",
+                       "/p/mirror/include/vellum/view/midi_keyboard.hpp",
+                       "/p/mirror/include/vellum/view/widgets/midi_learn_menu.hpp",
                        "/p/mirror/include/pulp/view/widgets/graph_editor_view.hpp"):
             with self.subTest(header=header):
                 self.assertTrue(vi.header_findings({"main.o": [header]}, []))
@@ -124,7 +126,7 @@ class VendoredNmSymbolsTest(unittest.TestCase):
         self.assertEqual(blob, self.pin["git_blob"])
         self.assertEqual(self.pin["vendored_path"], "tools/mirror/nm_symbols.py")
         self.assertEqual(self.pin["pulp_path"], "tools/scripts/nm_symbols.py")
-        self.assertRegex(self.pin["pulp_commit"], r"^[0-9a-f]{40}$")
+        self.assertRegex(self.pin["pulp_commit"], r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 
     def test_the_vendored_file_matches_pulp_when_a_checkout_is_given(self) -> None:
         root = os.environ.get("VELLUM_PULP_ROOT")
@@ -306,7 +308,7 @@ class VendoredRttiOwnershipTest(unittest.TestCase):
         self.assertEqual(blob, self.pin["git_blob"])
         self.assertEqual(self.pin["vendored_path"], "tools/mirror/rtti_ownership.py")
         self.assertEqual(self.pin["pulp_path"], "tools/scripts/rtti_ownership.py")
-        self.assertRegex(self.pin["pulp_commit"], r"^[0-9a-f]{40}$")
+        self.assertRegex(self.pin["pulp_commit"], r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 
     def test_the_vendored_file_matches_pulp_when_a_checkout_is_given(self) -> None:
         root = os.environ.get("VELLUM_PULP_ROOT")
@@ -540,6 +542,15 @@ class VerifyTest(unittest.TestCase):
         depfile = self.build / "main.cpp.o.d"
         depfile.write_text(depfile.read_text().rstrip() + " /x/pulp/view/audio_widgets.hpp\n")
         self.assertFalse(self.run_verify()["checks"]["no-audio-headers"])
+
+    def test_view_core_midi_learn_menu_is_inert(self) -> None:
+        header = self.prefix / "mirror/include/vellum/view/midi_learn_menu.hpp"
+        header.parent.mkdir(parents=True)
+        header.write_text("#pragma once\n")
+        depfile = self.build / "main.cpp.o.d"
+        depfile.write_text(f"main.cpp.o: main.cpp {header}\n")
+        proof = self.run_verify(floor=self.FLOOR)
+        self.assertTrue(proof["checks"]["no-audio-headers"], proof["findings"])
 
     def test_planted_audio_symbol_is_not_inert(self) -> None:
         self.symbols[self.image] = self.symbols[self.image] + ["pulp::view::WaveformView::paint()"]

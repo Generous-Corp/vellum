@@ -20,7 +20,13 @@
 #include <vellum/state/store.hpp>
 #include <vellum/value/param_model.hpp>
 
-namespace vellum::view { struct ClaudeBundle; }
+// Test-only access to the reload seams, defined by the widget-bridge test.
+struct WidgetBridgeReloadTestAccess;
+
+namespace vellum::view {
+class StagedParamModel;
+struct ClaudeBundle;
+}
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -89,7 +95,7 @@ public:
 
     // The model the parameter functions reach: the one this bridge was built
     // over, or the bridge's own model over its store.
-    value::ParamModel& params() noexcept { return params_; }
+    value::ParamModel& params() noexcept;
 
     // Model gesture ends a realm replacement deferred instead of delivering
     // (see the ParamModel constructor). take_ hands them to an owner that
@@ -550,16 +556,27 @@ private:
     // Exactly one of `store` and `params` is non-null.
     WidgetBridge(ScriptEngine& engine, View& root, state::StateStore* store,
                  value::ParamModel* params, render::GpuSurface* gpu_surface,
-                 CapabilitySet granted_capabilities);
+                 CapabilitySet granted_capabilities, bool stage_parameters = false);
 
     ScriptEngine& engine_;
     View* root_view_;
     View& root_view() const { return *root_view_; }
+    static void transfer_reload_root_style(View& to, View& from, bool swap);
+    void seed_reload_root(View& candidate, const Theme& theme);
+    void prepare_reload_root(View& destination);
+    void publish_reload_root(View& destination);
+    void rebind_canvas_relays(View& from, View& to);
+    bool parameters_staged() const;
+    bool accept_parameters() noexcept;
+    std::string reload_side_effect_failure() const;
     // A model-built bridge owns an empty store, so the store-only features see
     // no parameters; a store-built bridge owns the model over its store.
     std::unique_ptr<state::StateStore> owned_store_;
     state::StateStore& store_;
     std::unique_ptr<value::ParamModel> owned_params_;
+    std::unique_ptr<StagedParamModel> staged_params_;
+    std::string staged_effect_error_;
+    std::vector<std::function<void()>> accepted_effects_;
     value::ParamModel& params_;
     bool has_store_ = true;
     // Effectful-API-group gate. See the constructor doc + reload_capabilities.hpp.
@@ -789,6 +806,8 @@ private:
         std::unique_ptr<View::RootInteractionState> interaction;
         std::function<void(const std::string&, uint16_t)> root_click_callback;
     };
+    std::vector<GestureRecognizer*> owned_root_gestures_;
+    std::vector<std::unique_ptr<GestureRecognizer>> retired_root_gestures_;
     RetiredRealmState retired_realm_;
     RetiredRealmState emergency_retired_realm_;
 
@@ -945,7 +964,9 @@ private:
                                bool notify_js = true);
     void retire_removed_widget(std::unique_ptr<View> widget);
     void clear_realm(const DeadlineCheck& deadline_check);
-    void retire_realm(const DeadlineCheck& deadline_check);
+    void retire_realm(const DeadlineCheck& deadline_check, bool defer_detach = false);
+    void finish_reload_retirement() noexcept;
+    bool reload_detach_pending_ = false;
     void commit_realm_retirement(RetiredRealmState& destination) noexcept;
     void unregister_global_dispatch() noexcept;
     void unregister_global_dispatch(const DeadlineCheck& deadline_check);
@@ -1087,6 +1108,29 @@ private:
     NavigationOffer last_navigation_offer_{};
 
     friend struct BridgeRegistrars;
+    friend class ScriptedUiSession;
+    friend struct ::WidgetBridgeReloadTestAccess;
+    // Every live bridge, for reload tests that locate a staged candidate.
+    static std::unordered_set<WidgetBridge*>& registered_bridges();
+    struct PendingScopeShaders {
+        std::uint64_t instance_id;
+        std::string body;
+        std::string chart;
+        std::optional<canvas::Canvas::ShaderGeometry> geometry;
+        float reach = 0.0f;
+    };
+    std::unordered_map<std::string, PendingScopeShaders> pending_scope_shaders_;
+    std::string shader_reload_error_;
+
+    std::string shader_reload_failure();
+
+    void record_shader_reload_error(const std::string& error) {
+        if (checking_reload_shaders_ && shader_reload_error_.empty() &&
+            error.rfind("Skia not available", 0) != 0)
+            shader_reload_error_ = error;
+    }
+
+    bool checking_reload_shaders_ = false;
     void register_api();
 
     // Lazily creates the off-UI-thread query service (spawns its worker thread

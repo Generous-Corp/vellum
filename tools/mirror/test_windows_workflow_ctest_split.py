@@ -66,6 +66,15 @@ class CtestSplitTest(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(AssertionError):
                 split_timeouts(text)
 
+    def test_an_empty_slow_selection_is_only_tolerated_without_the_gpu_build(self) -> None:
+        # The ARM64 lane builds without GPU/mirror, so it registers no slow tests.
+        calls = ctest_calls(WORKFLOW)
+        fast = [c for c in calls if "--label-exclude" in c][0]
+        slow = [c for c in calls if "--label-regex" in c][0]
+        self.assertIn("--no-tests=error", fast)
+        self.assertIn('--no-tests="$slow_no_tests"', slow)
+        self.assertIn('slow_no_tests=error\n          if [ "$WINDOWS_MIRROR_GPU" != ON ]; then slow_no_tests=ignore; fi', WORKFLOW)
+
     def test_the_job_budget_covers_the_slow_run(self) -> None:
         minutes = int(re.search(r"timeout-minutes: (\d+)", WORKFLOW).group(1))
         self.assertGreaterEqual(minutes, 90)
