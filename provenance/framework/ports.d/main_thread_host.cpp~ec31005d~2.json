@@ -1,0 +1,14 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/platform/src/main_thread_host.cpp",
+  "origin": "native",
+  "platforms": [
+    "linux-x64",
+    "windows-x64"
+  ],
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "The Windows x64 platform closure compiles this source beside main_thread.cpp, which defines MainThreadScope only for Apple.",
+  "target": "pulp-platform"
+}
