@@ -170,6 +170,10 @@ def main(argv: list[str] | None = None) -> int:
                     # for the child so every timed-out run is accounted for.
                     stdout = getattr(error, "stdout", None) or ""
                     stderr = getattr(error, "stderr", None) or ""
+                    if isinstance(stdout, bytes):
+                        stdout = stdout.decode(errors="replace")
+                    if isinstance(stderr, bytes):
+                        stderr = stderr.decode(errors="replace")
                     try:
                         run.wait()
                     except OSError:

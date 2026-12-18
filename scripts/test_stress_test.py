@@ -166,11 +166,12 @@ class StressTestTest(unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("stress budget exceeded", result.stdout)
 
-    def test_budget_timeout_survives_a_reap_error(self) -> None:
+    def test_budget_timeout_survives_a_reap_timeout(self) -> None:
         now = 0.0
         child = mock.Mock(pid=123, returncode=None)
         child.communicate.side_effect = [
-            subprocess.TimeoutExpired("ctest", 1), OSError("pipe closed")
+            subprocess.TimeoutExpired("ctest", 1),
+            subprocess.TimeoutExpired("ctest", 1, output=b"partial", stderr=b"err")
         ]
         ctest = SimpleNamespace(run=subprocess.run, Popen=mock.Mock(return_value=child),
                                 PIPE=subprocess.PIPE, TimeoutExpired=subprocess.TimeoutExpired)
