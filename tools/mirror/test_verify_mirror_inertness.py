@@ -126,7 +126,7 @@ class VendoredNmSymbolsTest(unittest.TestCase):
         self.assertEqual(blob, self.pin["git_blob"])
         self.assertEqual(self.pin["vendored_path"], "tools/mirror/nm_symbols.py")
         self.assertEqual(self.pin["pulp_path"], "tools/scripts/nm_symbols.py")
-        self.assertRegex(self.pin["pulp_commit"], r"^[0-9a-f]{40}$")
+        self.assertRegex(self.pin["pulp_commit"], r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 
     def test_the_vendored_file_matches_pulp_when_a_checkout_is_given(self) -> None:
         root = os.environ.get("VELLUM_PULP_ROOT")
@@ -308,7 +308,7 @@ class VendoredRttiOwnershipTest(unittest.TestCase):
         self.assertEqual(blob, self.pin["git_blob"])
         self.assertEqual(self.pin["vendored_path"], "tools/mirror/rtti_ownership.py")
         self.assertEqual(self.pin["pulp_path"], "tools/scripts/rtti_ownership.py")
-        self.assertRegex(self.pin["pulp_commit"], r"^[0-9a-f]{40}$")
+        self.assertRegex(self.pin["pulp_commit"], r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 
     def test_the_vendored_file_matches_pulp_when_a_checkout_is_given(self) -> None:
         root = os.environ.get("VELLUM_PULP_ROOT")

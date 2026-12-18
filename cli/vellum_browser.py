@@ -19,6 +19,7 @@ HEADLESS_SHELL_NAMES = ("chrome-headless-shell", "chrome-headless-shell.exe")
 SHELL_PATH_ENV = "VELLUM_CHROME_HEADLESS_SHELL_PATH"
 SHELL_PROVENANCE_ENV = "VELLUM_CHROME_HEADLESS_SHELL_PROVENANCE"
 VERSION_RE = re.compile(r"(?<!\d)(\d+\.\d+\.\d+\.\d+)(?!\d)")
+# GitHub action repositories use SHA-1, so a 64-hex ref is a movable branch or tag name: 40-hex only.
 ACTION_REF_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
 
 
