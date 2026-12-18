@@ -1986,6 +1986,7 @@ class VerifyExtractionTests(unittest.TestCase):
             self.assertEqual(errors, [f"{records.ROOT}/wasm32/ is not listed in {records.INDEX}"])
 
     def test_platform_record_must_match_the_downloaded_pulp_artifact(self) -> None:
+        self.hide_ci_git_base()
         records = verify_extraction.load_platform_closures()
         with tempfile.TemporaryDirectory() as temporary:
             root, pulp = Path(temporary) / "vellum", Path(temporary) / "pulp"
