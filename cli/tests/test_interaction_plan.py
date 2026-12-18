@@ -54,7 +54,7 @@ class InteractionPlanTests(unittest.TestCase):
             }],
         }
         hidden_snapshot = {
-            "strings": ["Hidden", "hidden"],
+            "strings": ["Hidden", "display:none"],
             "documents": [{
                 "nodes": {"parentIndex": [-1, 0]},
                 "layout": {"nodeIndex": [0, 1], "text": [-1, 0], "styles": [[1], []]},
