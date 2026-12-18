@@ -1,0 +1,22 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "created_at": "2026-12-18T07:47:54Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-afc8dfb5082542373b5259efcf392dff850a6e6e",
+  "kind": "resolution",
+  "linked_commits": [
+    "afc8dfb5082542373b5259efcf392dff850a6e6e"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1264"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Owner-delegated ruling recorded by the drain lead (owner quote: 'can you let yourself handle both of those and not require me', 2026-12-18); disposition per ruling sheet: the change adjusts Vellum test probes.",
+  "resolves": "vellum-afc8dfb5082542373b5259efcf392dff850a6e6e",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}
