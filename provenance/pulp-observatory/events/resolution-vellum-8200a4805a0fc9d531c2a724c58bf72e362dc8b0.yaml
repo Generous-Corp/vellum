@@ -1,0 +1,24 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "created_at": "2026-12-18T07:47:54Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-8200a4805a0fc9d531c2a724c58bf72e362dc8b0",
+  "kind": "resolution",
+  "linked_commits": [
+    "8200a4805a0fc9d531c2a724c58bf72e362dc8b0"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1253"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Owner-delegated ruling recorded by the drain lead (owner quote: 'can you let yourself handle both of those and not require me', 2026-12-18); disposition per ruling sheet: the new fields and their renderer ship together in Vellum.",
+  "resolves": "vellum-8200a4805a0fc9d531c2a724c58bf72e362dc8b0",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

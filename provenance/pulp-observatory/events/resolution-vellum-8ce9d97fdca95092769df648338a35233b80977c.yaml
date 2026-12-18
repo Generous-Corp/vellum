@@ -1,0 +1,24 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "created_at": "2026-12-18T07:47:54Z",
+  "disposition": "superseded",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-8ce9d97fdca95092769df648338a35233b80977c",
+  "kind": "resolution",
+  "linked_commits": [
+    "8ce9d97fdca95092769df648338a35233b80977c"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1273"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Owner-delegated ruling recorded by the drain lead (owner quote: 'can you let yourself handle both of those and not require me', 2026-12-18); disposition per ruling sheet: the conflict resolution preserves both existing test sets without a separate product change.",
+  "resolves": "vellum-8ce9d97fdca95092769df648338a35233b80977c",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}
