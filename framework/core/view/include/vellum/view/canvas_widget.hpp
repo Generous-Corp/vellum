@@ -218,6 +218,10 @@ private:
     };
 
 public:
+    // Keep scripted replay well below Skia's INT_MAX save limit and leave
+    // room for temporary image-filter layers opened by a backend draw.
+    static constexpr int kMaxReplaySaveDepth = 240;
+
     enum class ContentMode { recorded_commands, native_painter };
     struct NativeGpuTextureFrame {
         void* texture_handle = nullptr;
