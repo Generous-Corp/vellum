@@ -62,6 +62,9 @@ double prophoto_from_linear(double c) {
 constexpr double kRec2020Alpha = 1.09929682680944;
 constexpr double kRec2020Beta = 0.018053968510807;
 
+// CSS Rec.2020 uses the published 0.45 exponent. Skia's optional gamma-2.4
+// mode is deliberately not part of this path.
+
 double rec2020_to_linear(double c) {
     const double a = std::fabs(c);
     const double v = a < kRec2020Beta * 4.5
