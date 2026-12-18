@@ -636,12 +636,92 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(scopes.get(path), expected)
 
+    def test_windows_main_thread_fallback_is_pinned_and_scoped(self) -> None:
+        rows, errors = fp.load(HERE.parents[1])
+        self.assertEqual(errors, [])
+        by_path = {row["framework_path"]: row for row in rows}
+        source = by_path["framework/core/platform/src/main_thread_win32.cpp"]
+        header = by_path["framework/core/platform/src/main_thread_win32.hpp"]
+        self.assertEqual(source["platforms"], ["windows-x64"])
+        self.assertEqual(source["origin"], "native")
+        self.assertEqual(source["pulp_commits"], [])
+        self.assertIsNone(source["pulp_path"])
+        self.assertIsNone(source["framework_blob"])
+        self.assertEqual(header["origin"], "native")
+        self.assertEqual(header["pulp_commits"], [])
+        self.assertIsNone(header["pulp_path"])
+        self.assertIsNone(header["framework_blob"])
+        self.assertEqual(source["target"], "pulp-platform")
+        self.assertIsNone(header["target"])
+        source_text = (HERE.parents[1] / source["framework_path"]).read_text(encoding="utf-8")
+        self.assertIn("PostMessageW", source_text)
+        self.assertIn("SetTimer", source_text)
+        self.assertNotIn("namespace pulp::", source_text)
+
+    # The Windows fallback cannot run on the hosts that run these tests, so its
+    # thread-safety rules are pinned on the source: each check reads one member
+    # function and fails when the rule is not written there. Each rule has a
+    # control that removes it from a copy of the source and must be reported.
+    WIN32_SOURCE = "framework/core/platform/src/main_thread_win32.cpp"
+
+    @staticmethod
+    def win32_body(text: str, signature: str) -> str:
+        start = text.index(signature)
+        depth, i = 0, text.index("{", start)
+        begin = i
+        while True:
+            depth += {"{": 1, "}": -1}.get(text[i], 0)
+            i += 1
+            if depth == 0:
+                body = text[begin:i]
+                return "\n".join(line for line in body.splitlines()
+                                 if not line.lstrip().startswith("//"))
+
+    def win32_rule_failures(self, text: str) -> list[str]:
+        failures = []
+        remove = self.win32_body(text, "void remove_timer(")
+        touches = remove.find("timers_")
+        guard = remove.find("on_ui_thread()")
+        if guard < 0 or touches < 0 or guard > touches or "request_drain(" not in remove[:touches]:
+            failures.append("1305-r1-f1: remove_timer touches timers_ before handing off a non-owner call")
+        for name in ("acquire", "release"):
+            body = self.win32_body(text, f"bool acquire(" if name == "acquire" else "void release(")
+            if "lock_guard<std::mutex> own(ownership_mutex_)" not in body:
+                failures.append(f"1305-r1-f2: {name} does not hold the ownership mutex")
+        post = self.win32_body(text, "bool request_drain(")
+        if "if (!PostMessageW(" not in post or "return false" not in post[post.index("PostMessageW"):]:
+            failures.append("request_drain reports success when PostMessageW fails")
+        return failures
+
+    def test_windows_main_thread_fallback_thread_rules_are_written(self) -> None:
+        text = (HERE.parents[1] / self.WIN32_SOURCE).read_text(encoding="utf-8")
+        self.assertEqual(self.win32_rule_failures(text), [])
+        header = (HERE.parents[1] / "framework/core/platform/src/main_thread_win32.hpp").read_text(
+            encoding="utf-8")
+        for declared in ("bool win32_fallback_live() noexcept;",
+                         "const wchar_t* win32_fallback_class_name() noexcept;"):
+            self.assertIn(declared, header)
+
+    def test_windows_main_thread_fallback_rules_catch_each_defect(self) -> None:
+        text = (HERE.parents[1] / self.WIN32_SOURCE).read_text(encoding="utf-8")
+        # The original defects, written back into a copy of the source.
+        no_handoff = text.replace("if (!on_ui_thread()) {\n            // timers_ and KillTimer",
+                                  "if (false) {\n            // timers_ and KillTimer", 1)
+        self.assertNotEqual(no_handoff, text)
+        self.assertTrue(any("f1" in f for f in self.win32_rule_failures(no_handoff.replace(
+            "request_drain([this, id] { remove_timer(id); });", ""))))
+        no_lock = text.replace("std::lock_guard<std::mutex> own(ownership_mutex_);", "")
+        self.assertNotEqual(no_lock, text)
+        self.assertEqual(sum("f2" in f for f in self.win32_rule_failures(no_lock)), 2)
+        ignores_post = text.replace("if (!PostMessageW(", "if (PostMessageW(")
+        self.assertNotEqual(ignores_post, text)
+        self.assertTrue(any("PostMessageW" in f for f in self.win32_rule_failures(ignores_post)))
+
     def test_main_thread_scope_is_macos_and_linux_x64(self) -> None:
         # Pulp compiles main_thread.cpp on every platform: its body is the
         # Apple run-loop source and is empty on Linux, where the host run loop
-        # supplies the main thread, so Linux x64 compiles it. Windows has no
-        # MainThreadScope definitions without main_thread_win32, so it stays
-        # out until that backend is ported.
+        # supplies the main thread, so Linux x64 compiles it. Windows uses the
+        # separate message-window fallback source added for that platform.
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
         self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
