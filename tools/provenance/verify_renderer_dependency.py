@@ -49,7 +49,7 @@ from typing import Callable
 ROOT = Path(__file__).resolve().parents[2]
 LOCK_PATH = ROOT / "provenance/third-party-lock.json"
 ATTESTATION_PATH = ROOT / "provenance/renderer-attestation.json"
-HEX_40 = re.compile(r"[0-9a-f]{40}")
+HEX_40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 HEX_64 = re.compile(r"[0-9a-f]{64}")
 PLATFORMS = {1: "macos", 2: "ios", 3: "tvos", 4: "watchos", 6: "maccatalyst"}
 
