@@ -47,17 +47,23 @@ class InteractionPlanTests(unittest.TestCase):
 
     def test_assert_text_validates_and_checks_visible_rendered_text(self) -> None:
         visible_snapshot = {
-            "strings": ["Visible", "visible"],
+            "strings": ["Visible", "visible", "1"],
             "documents": [{
-                "nodes": {"parentIndex": [-1, 0]},
-                "layout": {"nodeIndex": [0, 1], "text": [-1, 0], "styles": [[1], []]},
+                "nodes": {"parentIndex": [-1, 0, 1]},
+                "layout": {
+                    "nodeIndex": [0, 1, 2], "text": [-1, -1, 0],
+                    "styles": [[1, 2], [1, 2], []],
+                },
             }],
         }
         hidden_snapshot = {
-            "strings": ["Hidden", "display:none"],
+            "strings": ["Hidden", "visible", "1", "0"],
             "documents": [{
-                "nodes": {"parentIndex": [-1, 0]},
-                "layout": {"nodeIndex": [0, 1], "text": [-1, 0], "styles": [[1], []]},
+                "nodes": {"parentIndex": [-1, 0, 1]},
+                "layout": {
+                    "nodeIndex": [0, 1, 2], "text": [-1, -1, 0],
+                    "styles": [[1, 2], [1, 3], []],
+                },
             }],
         }
         client = object.__new__(CdpClient)

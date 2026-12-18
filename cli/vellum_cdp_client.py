@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import secrets
 import socket
@@ -556,7 +557,7 @@ class CdpClient:
         self.command("Input.dispatchKeyEvent", {"type": "keyUp", "key": key})
 
     def assert_rendered_text(self, expected: str) -> None:
-        snapshot = self.capture_dom_snapshot(["visibility"])
+        snapshot = self.capture_dom_snapshot(["visibility", "opacity"])
         strings = snapshot["strings"]
         for document in snapshot["documents"]:
             layout = document["layout"]
@@ -565,9 +566,39 @@ class CdpClient:
             for node, text in zip(layout["nodeIndex"], layout["text"]):
                 if text < 0 or strings[text] != expected:
                     continue
-                # Text rows have no style array. Their element owns visibility.
-                styles = styles_by_node[node] or styles_by_node.get(parents[node], [])
-                if styles and styles[0] >= 0 and strings[styles[0]] == "visible":
+                # Text rows have no style array. Check their element and every ancestor.
+                owner = node if styles_by_node.get(node) else parents[node]
+                visible = True
+                seen: set[int] = set()
+                while owner >= 0:
+                    if owner in seen:
+                        visible = False
+                        break
+                    seen.add(owner)
+                    styles = styles_by_node.get(owner)
+                    if not isinstance(styles, list) or len(styles) < 2:
+                        visible = False
+                        break
+                    visibility_index, opacity_index = styles[:2]
+                    if (not isinstance(visibility_index, int) or visibility_index < 0
+                            or visibility_index >= len(strings)
+                            or strings[visibility_index] != "visible"):
+                        visible = False
+                        break
+                    if (not isinstance(opacity_index, int) or opacity_index < 0
+                            or opacity_index >= len(strings)):
+                        visible = False
+                        break
+                    try:
+                        opacity = float(strings[opacity_index])
+                    except (TypeError, ValueError):
+                        visible = False
+                        break
+                    if not math.isfinite(opacity) or opacity <= 0:
+                        visible = False
+                        break
+                    owner = parents[owner]
+                if visible:
                     return
         raise CdpClientError(f"Browser interaction expected rendered text {expected!r}")
 
