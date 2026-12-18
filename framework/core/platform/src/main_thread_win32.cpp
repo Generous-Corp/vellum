@@ -82,18 +82,26 @@ class Win32FallbackLoop final : public HostRunLoop {
     }
 
     void remove_timer(std::uint64_t id) override {
+        if (!on_ui_thread()) {
+            // timers_ and KillTimer belong to the owner thread, so another
+            // thread never touches them: the removal is queued to the owner's
+            // message loop. When no window exists the timers are already gone.
+            request_drain([this, id] { remove_timer(id); });
+            return;
+        }
         auto it = timers_.find(static_cast<UINT_PTR>(id));
         if (it == timers_.end())
             return;
         timers_.erase(it);
         HWND window = hwnd_.load(std::memory_order_acquire);
-        // KillTimer only works from the owner thread. From any other the entry
-        // above is gone, so a stray WM_TIMER finds nothing to run.
-        if (window != nullptr && on_ui_thread())
+        if (window != nullptr)
             KillTimer(window, static_cast<UINT_PTR>(id));
     }
 
     bool acquire() {
+        // One thread at a time decides who owns the window, so two threads
+        // cannot both create one.
+        std::lock_guard<std::mutex> own(ownership_mutex_);
         const DWORD me = GetCurrentThreadId();
         HWND window = hwnd_.load(std::memory_order_acquire);
         if (window != nullptr) {
@@ -108,6 +116,7 @@ class Win32FallbackLoop final : public HostRunLoop {
     }
 
     void release() {
+        std::lock_guard<std::mutex> own(ownership_mutex_);
         HWND window = hwnd_.load(std::memory_order_acquire);
         if (window == nullptr || !on_ui_thread())
             return; // off the owner thread nothing can be destroyed here
@@ -143,8 +152,11 @@ class Win32FallbackLoop final : public HostRunLoop {
             return false;
         pending_.push_back(std::move(drain));
         if (!wake_posted_) {
-            if (PostMessageW(window, kDrainMessage, 0, 0))
-                wake_posted_ = true;
+            if (!PostMessageW(window, kDrainMessage, 0, 0)) {
+                pending_.pop_back(); // nothing will run it: refuse, do not queue
+                return false;
+            }
+            wake_posted_ = true;
         }
         return true;
     }
@@ -185,6 +197,7 @@ class Win32FallbackLoop final : public HostRunLoop {
                       L"VellumMainThread_%p", static_cast<void*>(this_module()));
     }
 
+    // Called with ownership_mutex_ held.
     bool create() {
         name_class();
         HMODULE module = this_module();
@@ -208,7 +221,8 @@ class Win32FallbackLoop final : public HostRunLoop {
         return true;
     }
 
-    // Drop state left by a thread that ended without releasing.
+    // Drop state left by a thread that ended without releasing. Called with
+    // ownership_mutex_ held.
     void forget() {
         timers_.clear();
         {
@@ -226,10 +240,13 @@ class Win32FallbackLoop final : public HostRunLoop {
 
     std::atomic<HWND> hwnd_{nullptr};
     std::atomic<DWORD> owner_{0};
+    // Serialises acquire and release (create and forget run under it). Taken
+    // before mutex_, never while holding it.
+    std::mutex ownership_mutex_;
     std::mutex mutex_; // guards pending_, wake_posted_ and the hwnd_ hand-off
     std::vector<std::function<void()>> pending_;
     bool wake_posted_ = false;
-    // Owner thread only.
+    // Owner thread only; other threads reach it through request_drain.
     std::map<UINT_PTR, std::shared_ptr<std::function<void()>>> timers_;
     UINT_PTR next_timer_ = 1;
     bool class_registered_ = false;

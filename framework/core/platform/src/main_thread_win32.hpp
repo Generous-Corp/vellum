@@ -31,9 +31,16 @@ void win32_fallback_release();
 /// Whether the calling thread owns the live window.
 bool win32_fallback_on_ui_thread() noexcept;
 
+/// Whether a window currently exists. Any thread.
+bool win32_fallback_live() noexcept;
+
+/// The window class name this binary registers, for diagnostics and tests.
+/// Valid for the life of the process.
+const wchar_t* win32_fallback_class_name() noexcept;
+
 /// Ask the owner thread to run `drain` from its message loop. Any thread. Posts
 /// from one burst share one window message. Returns false when no window
-/// exists.
+/// exists or the message cannot be posted; the drain is then not queued.
 bool win32_fallback_request_drain(std::function<void()> drain);
 
 } // namespace vellum::platform::detail
