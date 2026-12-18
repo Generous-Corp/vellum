@@ -1819,6 +1819,8 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 self.assertEqual(len(steps), 1)
                 self.assertIn("tools/provenance/verify_extraction.py", steps[0]["run"])
                 self.assertEqual(steps[0]["env"]["VELLUM_REQUIRE_PLATFORM_EXPORT_ARTIFACT"], "1")
+                self.assertEqual(steps[0]["env"]["VELLUM_GIT_BASE"],
+                                 "${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}")
 
     def test_proof_inputs_name_everything_the_job_runs_to_reach_the_step(self) -> None:
         doc = load_workflow_strict((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))
