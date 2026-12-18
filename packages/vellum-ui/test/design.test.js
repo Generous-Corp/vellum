@@ -79,6 +79,14 @@ test('materializes imported design with stable ids, tokens, viewport, and behavi
     assert.equal(JSON.parse(bridge.snapshotStateJSON()).state.model.presses, 1);
 });
 
+test('Design passes its explicit viewport to the materialized root', () => {
+    const document = fixture();
+    const viewport = { width: 1280, height: 800 };
+    const bridge = mount(createApp({ render: () => Design({ document, viewport }) }));
+    assert.equal(JSON.parse(bridge.renderJSON()).tree.style.width, viewport.width);
+    assert.equal(JSON.parse(bridge.renderJSON()).tree.style.height, viewport.height);
+});
+
 test('Design preserves imported root, text, and nested flex dimensions', () => {
     const document = fixture();
     document.source = { key: 'main', namespace: 'main', revision: 'revision-a' };

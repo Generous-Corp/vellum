@@ -486,6 +486,7 @@ export interface DesignProps {
     document: DesignDocument;
     actions?: Record<string, EventHandler>;
     bindings?: DesignBindingsDocument | null;
+    viewport?: MaterializeDesignOptions['viewport'];
     tokenLayers?: TokenLayers | undefined;
 }
 export declare function Design(properties: DesignProps): VellumElement;
@@ -572,7 +573,7 @@ export interface MaterializeDesignOptions {
     tokenLayers?: TokenLayers | undefined;
     viewport?: { width?: number; height?: number; padding?: number };
     actions?: Record<string, Partial<Record<
-        'press' | 'change' | 'submit' | 'keyDown',
+        DesignBinding['event'],
         EventHandler
     >>>;
 }
