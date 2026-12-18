@@ -79,6 +79,29 @@ test('materializes imported design with stable ids, tokens, viewport, and behavi
     assert.equal(JSON.parse(bridge.snapshotStateJSON()).state.model.presses, 1);
 });
 
+test('Design dispatches imported pointer and keyboard lifecycle bindings', () => {
+    const document = fixture();
+    document.source = { key: 'main', revision: 'revision-a' };
+    const events = ['drag', 'release', 'cancel', 'keyUp'];
+    const bindings = {
+        schema: 'vellum.generated-bindings.v1',
+        sourceKey: 'main',
+        revision: 'revision-a',
+        bindings: events.map(event => ({ event, action: event, resolvedNodeId: 'main/create' })),
+    };
+    const bridge = mount(createApp({
+        initialState: { seen: [] },
+        actions: Object.fromEntries(events.map(event => [event, ({ seen }) => ({ seen: [...seen, event] })])),
+        render: () => Design({
+            document, bindings, actions: Object.fromEntries(events.map(event => [event, event])),
+        }),
+    }));
+    const { tree } = JSON.parse(bridge.renderJSON());
+    for (const event of events)
+        bridge.dispatchJSON(JSON.stringify({ protocol, action: tree.children[0].events[event] }));
+    assert.deepEqual(JSON.parse(bridge.snapshotStateJSON()).state.model.seen, events);
+});
+
 test('Design preserves imported root, text, and nested flex dimensions', () => {
     const document = fixture();
     document.source = { key: 'main', namespace: 'main', revision: 'revision-a' };
