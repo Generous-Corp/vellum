@@ -7,9 +7,13 @@ import { Button, Canvas, Image, Path, Plot, Stack, Text, TextRun, Vector, View, 
 
 const EVENT_PROPERTIES = Object.freeze({
     press: 'onPress',
+    drag: 'onDrag',
+    release: 'onRelease',
+    cancel: 'onCancel',
     change: 'onChange',
     submit: 'onSubmit',
     keyDown: 'onKeyDown',
+    keyUp: 'onKeyUp',
 });
 // DesignIR schema versions this materializer reads. Version 2 adds the node
 // `compositing` object, 3 adds material references, 4 adds tracks, and 5
