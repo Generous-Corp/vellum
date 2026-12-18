@@ -45,6 +45,28 @@ class InteractionPlanTests(unittest.TestCase):
             with self.assertRaises(InteractionPlanError):
                 validate_interaction_plan(plan(step))
 
+    def test_drag_dispatches_pressed_moves_and_release(self) -> None:
+        client = object.__new__(CdpClient)
+        client._target_point = lambda _target, u, v: (200 * u, 200 * v)
+        events = []
+        client.command = lambda method, params: events.append((method, params))
+        step = {"action": "drag", "target": "#knob", "dx": 0, "dy": -40}
+        client.execute_interaction_plan(plan(step))
+        self.assertEqual([event[1]["type"] for event in events],
+                         ["mousePressed"] + ["mouseMoved"] * 4 + ["mouseReleased"])
+        self.assertEqual([event[1]["y"] for event in events], [100, 90, 80, 70, 60, 60])
+        events.clear()
+        client.execute_interaction_plan(plan({**step, "startX": 0.75, "startY": 0.4}))
+        self.assertEqual(events[0][1]["x"], 150)
+        self.assertEqual(events[0][1]["y"], 80)
+        for offset in (0, True, -1025, 3.5):
+            with self.assertRaises(InteractionPlanError):
+                validate_interaction_plan(plan({**step, "dy": offset}))
+
+        for value in (-0.1, True, 1.1, float("nan")):
+            with self.assertRaises(InteractionPlanError):
+                validate_interaction_plan(plan({**step, "startX": value, "startY": 0.5}))
+
     def test_execution_is_limited_to_fixed_cdp_operations(self) -> None:
         client = object.__new__(CdpClient)
         calls: list[tuple[str, dict[str, object]]] = []

@@ -38,6 +38,7 @@ ALLOWED_COMMANDS = {
     "DOM.getBoxModel",
     "DOM.getDocument",
     "DOM.querySelector",
+    "DOM.scrollIntoViewIfNeeded",
     "Emulation.setDeviceMetricsOverride",
     "Input.dispatchKeyEvent",
     "Input.dispatchMouseEvent",
@@ -508,18 +509,42 @@ class CdpClient:
     def focus_target(self, target: str) -> None:
         self.command("DOM.focus", {"nodeId": self._query_node(target)})
 
-    def click_target(self, target: str) -> None:
+    def _target_point(self, target: str, u: float = 0.5, v: float = 0.5) -> tuple[float, float]:
         node = self._query_node(target)
+        self.command("DOM.scrollIntoViewIfNeeded", {"nodeId": node})
         box = self.command("DOM.getBoxModel", {"nodeId": node}).get("model", {})
         content = box.get("content")
         if not isinstance(content, list) or len(content) != 8 or not all(isinstance(value, (int, float)) for value in content):
             raise CdpClientError("CDP response did not provide a bounded element box")
-        x = (content[0] + content[2] + content[4] + content[6]) / 4
-        y = (content[1] + content[3] + content[5] + content[7]) / 4
+        weights = ((1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v)
+        x = sum(point * weight for point, weight in zip(content[::2], weights))
+        y = sum(point * weight for point, weight in zip(content[1::2], weights))
         if not (0 <= x <= 16384 and 0 <= y <= 16384):
             raise CdpClientError("CDP element box is outside the bounded viewport")
+        return x, y
+
+    def click_target(self, target: str) -> None:
+        x, y = self._target_point(target)
         self.command("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
         self.command("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
+
+    def drag_target(
+        self, target: str, dx: int, dy: int, u: float = 0.5, v: float = 0.5,
+    ) -> None:
+        x, y = self._target_point(target, u, v)
+        end_x, end_y = x + dx, y + dy
+        if not (0 <= end_x <= 16384 and 0 <= end_y <= 16384):
+            raise CdpClientError("CDP drag endpoint is outside the bounded viewport")
+        self.command("Input.dispatchMouseEvent", {
+            "type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1})
+        try:
+            for fraction in (0.25, 0.5, 0.75, 1.0):
+                self.command("Input.dispatchMouseEvent", {
+                    "type": "mouseMoved", "x": x + dx * fraction, "y": y + dy * fraction,
+                    "button": "none", "buttons": 1})
+        finally:
+            self.command("Input.dispatchMouseEvent", {
+                "type": "mouseReleased", "x": end_x, "y": end_y, "button": "left", "clickCount": 1})
 
     def input_target(self, target: str, value: str) -> None:
         self.focus_target(target)
@@ -529,6 +554,22 @@ class CdpClient:
         self.focus_target(target)
         self.command("Input.dispatchKeyEvent", {"type": "keyDown", "key": key})
         self.command("Input.dispatchKeyEvent", {"type": "keyUp", "key": key})
+
+    def assert_rendered_text(self, expected: str) -> None:
+        snapshot = self.capture_dom_snapshot(["visibility"])
+        strings = snapshot["strings"]
+        for document in snapshot["documents"]:
+            layout = document["layout"]
+            styles_by_node = dict(zip(layout["nodeIndex"], layout["styles"]))
+            parents = document["nodes"]["parentIndex"]
+            for node, text in zip(layout["nodeIndex"], layout["text"]):
+                if text < 0 or strings[text] != expected:
+                    continue
+                # Text rows have no style array. Their element owns visibility.
+                styles = styles_by_node[node] or styles_by_node.get(parents[node], [])
+                if styles and styles[0] >= 0 and strings[styles[0]] == "visible":
+                    return
+        raise CdpClientError(f"Browser interaction expected rendered text {expected!r}")
 
     def execute_interaction_plan(self, plan: object) -> dict[str, Any]:
         try:
@@ -541,8 +582,17 @@ class CdpClient:
             if action == "navigate":
                 value = self.navigate(step["url"])
                 self.wait_for_dom()
+            elif action == "assert-text":
+                self.assert_rendered_text(step["text"])
+                value = {"text": step["text"]}
             elif action == "click":
                 value = self.click_target(step["target"]); value = {"target": step["target"]}
+            elif action == "drag":
+                self.drag_target(
+                    step["target"], step["dx"], step["dy"],
+                    step.get("startX", 0.5), step.get("startY", 0.5),
+                )
+                value = {key: value for key, value in step.items() if key != "action"}
             elif action == "focus":
                 value = self.focus_target(step["target"]); value = {"target": step["target"]}
             elif action == "input":
