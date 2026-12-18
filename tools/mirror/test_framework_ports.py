@@ -694,6 +694,21 @@ class PlatformScopeTest(unittest.TestCase):
             (repo / fp.LEDGER).write_text(ledger([row(platforms=["nope"])]), encoding="utf-8")
             self.assertEqual(fp.scopes(repo, set())[0], {})
 
+    def test_every_non_apple_slice_compiling_main_thread_also_defines_the_scope(self) -> None:
+        # main_thread.cpp defines MainThreadScope only for Apple; elsewhere the
+        # definitions come from the host run-loop source. A slice that compiles
+        # the first without the second ships the header with nothing behind it.
+        main, host = ("framework/core/platform/src/main_thread.cpp",
+                      "framework/core/platform/src/main_thread_host.cpp")
+        self.assertIn("MainThreadScope::MainThreadScope()",
+                      (HERE.parents[1] / host).read_text(encoding="utf-8"))
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        for platform in sorted(scopes.get(main, frozenset()) - {"macos-arm64"}):
+            with self.subTest(platform=platform):
+                self.assertTrue(fp.compiled_on(scopes, host, platform),
+                                f"{main} is compiled on {platform}, {host} is not")
+
     def test_declared_targets_carry_a_covered_scope(self) -> None:
         target = {"name": "vellum-a", "type": "STATIC_LIBRARY", "unit": "a", "sources": [self.SRC],
                   "include_dirs": [], "compile_definitions": [], "link_targets": [], "reason": "r",
