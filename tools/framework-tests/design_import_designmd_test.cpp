@@ -7,6 +7,8 @@
 #include <vellum/view/design_sources.hpp>
 
 #include <string>
+#include <fstream>
+#include <filesystem>
 
 using namespace vellum::view;
 
@@ -178,6 +180,41 @@ FRAMEWORK_TEST(tailwind_v4_escapes_line_breaks_in_font_family_names) {
     const std::string css = export_tailwind_v4_css(parsed);
     CHECK(contains(css, "  --font-body: Inter\\a Sans;\n"));
     CHECK(!contains(css, "Inter\nSans"));
+}
+
+FRAMEWORK_TEST(designmd_050_merges_interleaved_blocks_and_motion) {
+    const auto parsed = parse_designmd(
+        "## Shapes\nprose\n## Voice & Content Strategy\nUse sentence case.\n## Components\n"
+        "```yaml\ncolors:\n  light:\n    surface: '#ffffff'\nmotion:\n  enter:\n    duration: 250ms\n    delay: 0ms\n    timingFunction: ease-out\n```\n"
+        "```yaml\nspacing:\n  sm: 4px\n```\n");
+    CHECK(parsed.ir.tokens.colors.count("light.surface") == 1);
+    CHECK(parsed.ir.tokens.dimensions.count("spacing-sm") == 1);
+    CHECK(parsed.ir.tokens.dimensions.count("motion.duration.enter") == 1);
+    CHECK(parsed.ir.tokens.strings.at("motion.easing.enter") == "ease-out");
+    CHECK(parsed.prose_sections.at("Voice & Content Strategy").find("sentence case") != std::string::npos);
+}
+
+FRAMEWORK_TEST(designmd_050_rejects_duplicate_block_keys) {
+    const auto parsed = parse_designmd("```yaml\ncolors: {}\n```\n```yaml\ncolors: {}\n```\n");
+    bool rejected = false;
+    for (const auto& d : parsed.diagnostics) rejected |= d.code == "duplicate-top-level-key";
+    CHECK(rejected);
+}
+
+FRAMEWORK_TEST(css_vars_rejects_unsafe_names) {
+    const auto parsed = parse_designmd("---\nname: Test\ncolors:\n  'bad;name': '#000000'\n---\n");
+    CHECK(export_css_vars(parsed).find("bad-name") == std::string::npos);
+}
+
+FRAMEWORK_TEST(designmd_050_external_reference_escape_is_rejected) {
+    const auto dir = std::filesystem::temp_directory_path() / "vellum-designmd-050-test";
+    std::filesystem::create_directories(dir);
+    { std::ofstream(dir / "DESIGN.md") << "See `@../outside.html#x`\n"; }
+    const auto parsed = parse_designmd_file(dir / "DESIGN.md");
+    bool rejected = false;
+    for (const auto& d : parsed.diagnostics) rejected |= d.code == "external-ref-escape";
+    CHECK(rejected);
+    std::filesystem::remove_all(dir);
 }
 
 int main() { return framework_test::run_all(); }
