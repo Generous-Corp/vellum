@@ -330,10 +330,15 @@ jobs:
           persist-credentials: false
 
       - name: Download validated release coordinates
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          pattern: vellum-trusted-sdk-validation-*
-          path: ${{ runner.temp }}/trusted
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! command -v gh >/dev/null; then
+            echo "::error::gh is required to download SDK validation bundles" >&2
+            exit 1
+          fi
+          python3 -I scripts/sdk_release_matrix.py download-validation
 
       - name: Select the validation bundle for each leg
         env:

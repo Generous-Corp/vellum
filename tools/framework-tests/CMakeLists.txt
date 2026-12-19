@@ -350,6 +350,11 @@ add_executable(vellum-framework-font-container-route-test font_container_route_t
 target_include_directories(vellum-framework-font-container-route-test PRIVATE
     "${PROJECT_SOURCE_DIR}/framework/core/view/include"
     "${PROJECT_SOURCE_DIR}/framework/core/canvas/include")
+if(ANDROID)
+    target_link_libraries(vellum-framework-font-container-route-test PRIVATE Vellum::MirrorCanvas)
+    set_target_properties(vellum-framework-font-container-route-test PROPERTIES
+        CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+endif()
 add_test(NAME vellum.framework.font-container-route
     COMMAND vellum-framework-font-container-route-test)
 set_tests_properties(vellum.framework.font-container-route PROPERTIES LABELS framework)

@@ -697,26 +697,57 @@ jobs:
                   --pulls "$repository_root/pulls.json" \
                   > "$repository_root/numbers.txt"
                 while read -r pull_number; do
-                  gh api "repos/$repository/pulls/$pull_number" \
-                    > "$repository_root/details/$pull_number.json"
-                  python3 -I tools/provenance/collect_release_evidence.py pull-coordinates \
-                    --detail "$repository_root/details/$pull_number.json" \
-                    > "$repository_root/trees/$pull_number-coordinates.txt"
-                  read -r base_commit head_commit \
-                    < "$repository_root/trees/$pull_number-coordinates.txt"
-                  gh api "repos/$repository/compare/$base_commit...$head_commit" \
-                    > "$repository_root/trees/$pull_number-compare.json"
-                  merge_base_commit="$(python3 -I tools/provenance/collect_release_evidence.py merge-base-commit --compare "$repository_root/trees/$pull_number-compare.json")"
-                  gh api "repos/$repository/git/commits/$merge_base_commit" \
-                    > "$repository_root/trees/$pull_number-merge-base-commit.json"
-                  gh api "repos/$repository/git/commits/$head_commit" \
-                    > "$repository_root/trees/$pull_number-head-commit.json"
-                  merge_base_tree="$(python3 -I tools/provenance/collect_release_evidence.py commit-tree --commit "$repository_root/trees/$pull_number-merge-base-commit.json")"
-                  head_tree="$(python3 -I tools/provenance/collect_release_evidence.py commit-tree --commit "$repository_root/trees/$pull_number-head-commit.json")"
-                  gh api "repos/$repository/git/trees/$merge_base_tree?recursive=1" \
-                    > "$repository_root/trees/$pull_number-merge-base-tree.json"
-                  gh api "repos/$repository/git/trees/$head_tree?recursive=1" \
-                    > "$repository_root/trees/$pull_number-head-tree.json"
+                  listed="$repository_root/details/$pull_number-listed.json"
+                  python3 -I tools/provenance/collect_release_evidence.py open-pr-pull \
+                    --pulls "$repository_root/pulls.json" --number "$pull_number" \
+                    --output "$listed"
+                  settled=0
+                  for pull_attempt in 1 2 3; do
+                    gh api "repos/$repository/pulls/$pull_number" \
+                      > "$repository_root/details/$pull_number.partial"
+                    mv "$repository_root/details/$pull_number.partial" \
+                      "$repository_root/details/$pull_number.json"
+                    python3 -I tools/provenance/collect_release_evidence.py pull-coordinates \
+                      --detail "$listed" > "$repository_root/trees/$pull_number-listed-coordinates.txt"
+                    python3 -I tools/provenance/collect_release_evidence.py pull-coordinates \
+                      --detail "$repository_root/details/$pull_number.json" \
+                      > "$repository_root/trees/$pull_number-coordinates.txt"
+                    read -r base_commit head_commit \
+                      < "$repository_root/trees/$pull_number-coordinates.txt"
+                    gh api "repos/$repository/compare/$base_commit...$head_commit" \
+                      > "$repository_root/trees/$pull_number-compare.json"
+                    merge_base_commit="$(python3 -I tools/provenance/collect_release_evidence.py merge-base-commit --compare "$repository_root/trees/$pull_number-compare.json")"
+                    gh api "repos/$repository/git/commits/$merge_base_commit" \
+                      > "$repository_root/trees/$pull_number-merge-base-commit.json"
+                    gh api "repos/$repository/git/commits/$head_commit" \
+                      > "$repository_root/trees/$pull_number-head-commit.json"
+                    merge_base_tree="$(python3 -I tools/provenance/collect_release_evidence.py commit-tree --commit "$repository_root/trees/$pull_number-merge-base-commit.json")"
+                    head_tree="$(python3 -I tools/provenance/collect_release_evidence.py commit-tree --commit "$repository_root/trees/$pull_number-head-commit.json")"
+                    gh api "repos/$repository/git/trees/$merge_base_tree?recursive=1" \
+                      > "$repository_root/trees/$pull_number-merge-base-tree.json"
+                    gh api "repos/$repository/git/trees/$head_tree?recursive=1" \
+                      > "$repository_root/trees/$pull_number-head-tree.json"
+                    if cmp -s "$repository_root/trees/$pull_number-listed-coordinates.txt" \
+                      "$repository_root/trees/$pull_number-coordinates.txt"; then
+                      settled=1
+                      break
+                    fi
+                    if [[ "$pull_attempt" == 3 ]]; then
+                      echo "::error::$repository#$pull_number: list/detail head changed after 3 fresh reads"
+                      exit 1
+                    fi
+                    refreshed="$repository_root/pulls-$pull_number-refresh-$pull_attempt.json"
+                    gh api --method GET --paginate --slurp \
+                      "repos/$repository/pulls?state=open&per_page=100" > "$refreshed"
+                    python3 -I tools/provenance/collect_release_evidence.py open-pr-pull \
+                      --pulls "$refreshed" --number "$pull_number" --output "$listed"
+                    sleep "$pull_attempt"
+                  done
+                  test "$settled" = 1
+                  python3 -I tools/provenance/collect_release_evidence.py replace-open-pr \
+                    --pulls "$repository_root/pulls.json" --number "$pull_number" \
+                    --replacement "$listed" --output "$repository_root/pulls.next.json"
+                  mv "$repository_root/pulls.next.json" "$repository_root/pulls.json"
                   # Whether the pull request can land before the tag: its
                   # merge-queue entry (GraphQL only; REST auto_merge reads
                   # null for a queued pull request) and its comments, where a
@@ -1144,6 +1175,14 @@ jobs:
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write(f"pulp-sha={commit}\n")
           PY
+
+      - name: Check receiver evidence tail before release tagging
+        if: github.event_name == 'pull_request' && github.head_ref == 'automation/pulp-observatory-coalesced'
+        env:
+          RECEIVER_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/provenance/observatory.py check-receiver-tail --target "$RECEIVER_PR_HEAD"
 
       - name: Check out exact observed Pulp cursor
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

@@ -1,0 +1,81 @@
+{
+  "schema": "vellum.framework-platform-closure.v1",
+  "platform": "linux-arm64",
+  "pulp_repository": "Generous-Corp/pulp",
+  "pulp_sha": "988e9e695747c9f73643becae6269f01e02af212",
+  "tool": {
+    "path": "tools/scripts/vellum_closure.py",
+    "pulp_blob": "ec4c600093bbc449689c30663902d6536f4afbb9"
+  },
+  "configure": {
+    "identity": {
+      "build_type": "Release",
+      "gpu": true,
+      "processor": "aarch64",
+      "skia": true,
+      "system": "Linux",
+      "text_shaping": true
+    },
+    "options_sha256": "1b3c1485027cd0ee358573b658137d5479b2cc8c73c846fcb1bbb3639c2c9485"
+  },
+  "runner_image": {
+    "name": "ubuntu-24.04",
+    "version": "20261207.207.1"
+  },
+  "renderer_asset": {
+    "name": "skia-build-linux-arm64-gpu-release.zip",
+    "sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349"
+  },
+  "units": [
+    {
+      "name": "canvas",
+      "closure_manifest": "provenance/framework/platforms/linux-arm64/canvas.json",
+      "closure_sha256": "d1800ee17cd0ca8532315c6bf06ee00ddb404419dc96e3730d5cf9f7cb712037"
+    },
+    {
+      "name": "dataplane",
+      "closure_manifest": "provenance/framework/platforms/linux-arm64/dataplane.json",
+      "closure_sha256": "a29007367b60af7565e4a26cef7c50dfbeed774b2851c1885463b092179962e3"
+    },
+    {
+      "name": "design-import",
+      "closure_manifest": "provenance/framework/platforms/linux-arm64/design-import.json",
+      "closure_sha256": "965ad7b9817a1941d8e5801ec1a95cc723298940bc15981b79c48ba5d47badbe"
+    },
+    {
+      "name": "foundation",
+      "closure_manifest": "provenance/framework/platforms/linux-arm64/foundation.json",
+      "closure_sha256": "999ceb088c4762b3607801d7a60145b11119ab6934b7c5d0581d4f0276bb2123"
+    },
+    {
+      "name": "gpu-device-api",
+      "closure_manifest": "provenance/framework/platforms/linux-arm64/gpu-device-api.json",
+      "closure_sha256": "3abdf64aa95c56229332effac2f12e284aa1ec9bf958a14e7019a53e16f08fa9"
+    },
+    {
+      "name": "render-2d",
+      "closure_manifest": "provenance/framework/platforms/linux-arm64/render-2d.json",
+      "closure_sha256": "97165ebb66088e4a7bad1c7ffb26ad30c320065ce0dd361a5cd35fe0bcdcb4e9"
+    },
+    {
+      "name": "state-core",
+      "closure_manifest": "provenance/framework/platforms/linux-arm64/state-core.json",
+      "closure_sha256": "1b67518e3ac44a5c820fa588c1fc35ed57a62d4830b0c8805ab1722ca2d44346"
+    },
+    {
+      "name": "view-core",
+      "closure_manifest": "provenance/framework/platforms/linux-arm64/view-core.json",
+      "closure_sha256": "78b31d8cde1a71b05de173ad96d2d7de8a9c24ea12c5559d7754c546068825ce"
+    },
+    {
+      "name": "view-script",
+      "closure_manifest": "provenance/framework/platforms/linux-arm64/view-script.json",
+      "closure_sha256": "c44ee81fa41d1049b38256f5d19b924b0d42a962c89e29d352ec6125e2f74d9e"
+    }
+  ],
+  "export": {
+    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/50002210283",
+    "artifact_sha256": "47c4a78136002c56f7cebd9bbba7c2a9a293c4f4a6841b045417e8d23fec19ef",
+    "manifest_sha256": "aa22a75211ab76213bd0c7e807df1b41aa571b980b4bfcb7c57f25e85d5ec97a"
+  }
+}
