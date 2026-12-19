@@ -2112,8 +2112,8 @@ fi
                     'workflow_dispatch': '',
                 },
                 'permissions': {
+                    'actions': 'read',
                     'contents': 'read',
-                    'checks': 'read',
                     'pull-requests': 'read',
                 },
                 'concurrency': {
@@ -2224,12 +2224,12 @@ if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRAN
     && [ "$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot" ] \
     && git log -1 --format=%B FETCH_HEAD \
       | grep -qxF 'Version-Bump: skip reason="the version-at-land bump itself"'; then
-    failed_checks="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$(git rev-parse FETCH_HEAD)/check-runs?per_page=100" \
-      --jq '.check_runs[] | select(.name != ("review" + "-verdict")) | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
+    failed_runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100" \
+      --jq '.workflow_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
       | paste -sd ', ' -)"
     behind="$(git rev-list --count FETCH_HEAD..$main_tip)"
-    if [ -n "$failed_checks" ] && [ "$behind" -gt 0 ]; then
-      echo "::notice::#$number has failed checks ($failed_checks) and is behind main; rebuilding the bump"
+    if [ -n "$failed_runs" ] && [ "$behind" -gt 0 ]; then
+      echo "::notice::#$number has failed workflow runs ($failed_runs) and is behind main; rebuilding the bump"
     else
       current=true
       echo "::notice::#$number already proposes this bump"
@@ -2266,8 +2266,8 @@ printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
                     'workflow_dispatch': '',
                 },
                 'permissions': {
+                    'actions': 'read',
                     'contents': 'read',
-                    'checks': 'read',
                     'pull-requests': 'read',
                 },
                 'concurrency': {
