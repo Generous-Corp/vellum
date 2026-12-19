@@ -3,6 +3,7 @@
   "platforms": {
     "ios-device-arm64": "provenance/framework/platforms/ios-device-arm64/record.json",
     "ios-simulator-arm64": "provenance/framework/platforms/ios-simulator-arm64/record.json",
+    "linux-arm64": "provenance/framework/platforms/linux-arm64/record.json",
     "linux-x64": "provenance/framework/platforms/linux-x64/record.json",
     "windows-x64": "provenance/framework/platforms/windows-x64/record.json"
   }

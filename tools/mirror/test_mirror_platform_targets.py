@@ -17,6 +17,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from . import platform_closures
+else:
+    import platform_closures
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 PROBE = HERE / "platform_targets"
@@ -26,10 +31,10 @@ CXX = shutil.which("clang++") or shutil.which("c++")
 
 # The platforms the tests below probe. A declared platform missing from this
 # set fails test_every_declared_platform_is_probed instead of going unprobed.
-# The SDK is part of an iOS probe's identity: device and simulator closures
+# The SDK is part of an iOS probe identity: device and simulator closures
 # share a system and processor but have different packaging rules.
-PROBED_PLATFORMS = {
-    ("Linux", "x86_64", ""),
+LINUX_PROCESSORS = ("aarch64", "x86_64")
+PROBED_PLATFORMS = {("Linux", processor, "") for processor in LINUX_PROCESSORS} | {
     ("Windows", "AMD64", ""),
     ("iOS", "arm64", "iphoneos"),
     ("iOS", "arm64", "iphonesimulator"),
@@ -159,38 +164,60 @@ class MirrorPlatformTargetTests(unittest.TestCase):
             root = Path(tmp) / "platforms"
             for key in ("linux-x64", "windows-x64"):
                 shutil.copytree(REPO / "provenance/framework/platforms" / key, root / key)
-            extra = root / "linux-arm64"
+            extra = root / "windows-arm64"
             extra.mkdir()
-            text = (root / "linux-x64/record.json").read_text(encoding="utf-8")
-            text = text.replace('"platform": "linux-x64"', '"platform": "linux-arm64"')
-            text = text.replace('"processor": "x86_64"', '"processor": "aarch64"')
-            (extra / "record.json").write_text(text, encoding="utf-8")
+            record = json.loads((root / "windows-x64/record.json").read_text(encoding="utf-8"))
+            record["platform"] = "windows-arm64"
+            record["configure"]["identity"]["processor"] = "ARM64"
+            (extra / "record.json").write_text(json.dumps(record), encoding="utf-8")
             index = {"schema": "vellum.framework-platform-index.v1", "platforms": {
                 key: f"provenance/framework/platforms/{key}/record.json"
-                for key in ("linux-x64", "windows-x64", "linux-arm64")}}
+                for key in ("linux-x64", "windows-x64", "windows-arm64")}}
             (root / "index.json").write_text(json.dumps(index), encoding="utf-8")
             declared = declared_non_darwin(root)
-        self.assertIn(("Linux", "aarch64", ""), declared)
-        self.assertNotEqual(declared, PROBED_PLATFORMS)
+        self.assertIn(("Windows", "ARM64", ""), declared)
+        self.assertNotIn(("Windows", "ARM64", ""), PROBED_PLATFORMS)
+
+    def test_linux_arm64_refuses_tampered_and_missing_manifest(self) -> None:
+        root = REPO / platform_closures.ROOT
+        record, units = platform_closures.load_record(REPO, "linux-arm64")
+        self.assertEqual(len(units), 9)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            staged = repo / platform_closures.ROOT
+            staged.mkdir(parents=True)
+            shutil.copyfile(root / "index.json", staged / "index.json")
+            shutil.copytree(root / "linux-arm64", staged / "linux-arm64")
+            manifest = repo / record["units"][0]["closure_manifest"]
+
+            manifest.write_bytes(manifest.read_bytes() + b"\n")
+            with self.assertRaisesRegex(platform_closures.RecordError, "does not match the record's digest"):
+                platform_closures.load_record(repo, "linux-arm64")
+
+            manifest.unlink()
+            with self.assertRaisesRegex(platform_closures.RecordError, "is missing"):
+                platform_closures.load_record(repo, "linux-arm64")
 
     def test_linux_generates_origin_rpath_x11_host_and_so_provider(self) -> None:
-        props = self.run_platform("Linux", "x86_64")
-        for unit in ("view-core", "view-script", "canvas"):
-            rpath = props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")]
-            self.assertIn("$ORIGIN", rpath)
-            self.assertNotIn("@loader_path", rpath)
-            self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
-            self.assertNotIn("exported_symbols_list",
-                             props[(f"vellum-mirror-{unit}", "LINK_OPTIONS")])
-        self.assertEqual(v8_provider_path(props), "libv8.so")
-        sources = props[("pulp-view-core", "SOURCES")]
-        self.assertIn("gpu_plugin_editor_host_x11.cpp", sources)
-        self.assertIn("plugin_view_host.cpp", sources)
-        self.assertNotIn("gpu_plugin_editor_host_win.cpp", sources)
-        self.assertIn("X11::X11", props[("pulp-view-core", "LINK_LIBRARIES")])
-        self.assertIn("Vellum::SkiaDawnProvider",
-                      props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
-        self.assertIn("vellum-v8", props[("vellum-skia-dawn-provider", "LINK_LIBRARIES")])
+        for processor in LINUX_PROCESSORS:
+            with self.subTest(processor=processor):
+                props = self.run_platform("Linux", processor)
+                for unit in ("view-core", "view-script", "canvas"):
+                    rpath = props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")]
+                    self.assertIn("$ORIGIN", rpath)
+                    self.assertNotIn("@loader_path", rpath)
+                    self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
+                    self.assertNotIn("exported_symbols_list",
+                                     props[(f"vellum-mirror-{unit}", "LINK_OPTIONS")])
+                self.assertEqual(v8_provider_path(props), "libv8.so")
+                sources = props[("pulp-view-core", "SOURCES")]
+                self.assertIn("gpu_plugin_editor_host_x11.cpp", sources)
+                self.assertIn("plugin_view_host.cpp", sources)
+                self.assertNotIn("gpu_plugin_editor_host_win.cpp", sources)
+                self.assertIn("X11::X11", props[("pulp-view-core", "LINK_LIBRARIES")])
+                self.assertIn("Vellum::SkiaDawnProvider",
+                              props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
+                self.assertIn("vellum-v8", props[("vellum-skia-dawn-provider", "LINK_LIBRARIES")])
 
     def test_windows_generates_win32_host_and_dll_provider(self) -> None:
         props = self.run_platform("Windows", "AMD64")
