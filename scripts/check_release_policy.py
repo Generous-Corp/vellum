@@ -70,7 +70,6 @@ release job to verify the tag it just signed.
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import re
 import shlex
@@ -2113,6 +2112,7 @@ fi
                     'workflow_dispatch': '',
                 },
                 'permissions': {
+                    'actions': 'read',
                     'contents': 'read',
                     'pull-requests': 'read',
                 },
@@ -2215,6 +2215,7 @@ number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
 [[ -z "$number" || "$number" =~ ^[0-9]+$ ]]
 current=false
 if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRANCH"; then
+  main_tip="$(git rev-parse origin/main)"
   ours="$(git -c core.hooksPath=/dev/null patch-id --stable < "$RUNNER_TEMP/bump/bump.patch" | cut -d' ' -f1)"
   theirs="$(git -c core.hooksPath=/dev/null show FETCH_HEAD | git patch-id --stable | cut -d' ' -f1)"
   bot="$(printf '%s\n%s\n%s\n%s' vellum-version-at-land vellum-version-at-land@users.noreply.github.com \
@@ -2223,8 +2224,16 @@ if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRAN
     && [ "$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot" ] \
     && git log -1 --format=%B FETCH_HEAD \
       | grep -qxF 'Version-Bump: skip reason="the version-at-land bump itself"'; then
-    current=true
-    echo "::notice::#$number already proposes this bump"
+    failed_runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100" \
+      --jq '.workflow_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
+      | paste -sd ', ' -)"
+    behind="$(git rev-list --count FETCH_HEAD..$main_tip)"
+    if [ -n "$failed_runs" ] && [ "$behind" -gt 0 ]; then
+      echo "::notice::#$number has failed workflow runs ($failed_runs) and is behind main; rebuilding the bump"
+    else
+      current=true
+      echo "::notice::#$number already proposes this bump"
+    fi
   fi
 fi
 printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
@@ -2257,6 +2266,7 @@ printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
                     'workflow_dispatch': '',
                 },
                 'permissions': {
+                    'actions': 'read',
                     'contents': 'read',
                     'pull-requests': 'read',
                 },
@@ -2375,55 +2385,6 @@ fi'''),
     ]],
 }
 
-
-# The next version-at-land workflow needs Actions-run read access while it
-# checks whether a failed, behind standing bump should be rebuilt. Keep that
-# sequence alongside the current one until the workflow change lands.
-_VERSION_AT_LAND_REBUILD_STANDING = _body(r'''
-set -euo pipefail
-number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
-  -f head="$GITHUB_REPOSITORY_OWNER:$BUMP_BRANCH" -f per_page=100 --jq '.[0].number // ""')"
-[[ -z "$number" || "$number" =~ ^[0-9]+$ ]]
-current=false
-if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRANCH"; then
-  main_tip="$(git rev-parse origin/main)"
-  ours="$(git -c core.hooksPath=/dev/null patch-id --stable < "$RUNNER_TEMP/bump/bump.patch" | cut -d' ' -f1)"
-  theirs="$(git -c core.hooksPath=/dev/null show FETCH_HEAD | git patch-id --stable | cut -d' ' -f1)"
-  bot="$(printf '%s\n%s\n%s\n%s' vellum-version-at-land vellum-version-at-land@users.noreply.github.com \
-    vellum-version-at-land vellum-version-at-land@users.noreply.github.com)"
-  if [ "$(git rev-list --count origin/main..FETCH_HEAD)" = 1 ] && [ -n "$ours" ] && [ "$ours" = "$theirs" ] \
-    && [ "$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot" ] \
-    && git log -1 --format=%B FETCH_HEAD \
-      | grep -qxF 'Version-Bump: skip reason="the version-at-land bump itself"'; then
-    failed_runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100" \
-      --jq '.workflow_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
-      | paste -sd ', ' -)"
-    behind="$(git rev-list --count FETCH_HEAD..$main_tip)"
-    if [ -n "$failed_runs" ] && [ "$behind" -gt 0 ]; then
-      echo "::notice::#$number has failed workflow runs ($failed_runs) and is behind main; rebuilding the bump"
-    else
-      current=true
-      echo "::notice::#$number already proposes this bump"
-    fi
-  fi
-fi
-printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"''')
-
-
-def _version_at_land_rebuild_variant(key: tuple[str, str]) -> list[dict]:
-    """Copy a current version-at-land variant with PR-B's reviewed changes."""
-    variant = copy.deepcopy(RUN_ALLOWLIST[key][0])
-    permissions = variant[0]['workflow']['permissions']
-    variant[0]['workflow']['permissions'] = {'actions': 'read', **permissions}
-    if key == ('version-at-land.yml', 'plan'):
-        variant[4]['run'] = _VERSION_AT_LAND_REBUILD_STANDING
-    return variant
-
-
-RUN_ALLOWLIST[('version-at-land.yml', 'plan')].append(
-    _version_at_land_rebuild_variant(('version-at-land.yml', 'plan')))
-RUN_ALLOWLIST[('version-at-land.yml', 'push')].append(
-    _version_at_land_rebuild_variant(('version-at-land.yml', 'push')))
 
 def run_body_problems(name: str, workflow: str, allowlist: dict | None = None) -> list[str]:
     """Credential-holding jobs of release workflows run only allowlisted steps,

@@ -1453,36 +1453,14 @@ class RunAllowlist(unittest.TestCase):
         self.assertNotIn("${{", "".join(step.get("run", "") for variants in policy.RUN_ALLOWLIST.values()
                                         for steps in variants for step in steps))
 
-    def test_version_at_land_rebuild_variant_is_allowlisted(self) -> None:
+    def test_only_the_committed_version_at_land_variants_are_allowlisted(self) -> None:
         name = policy.VERSION_WORKFLOW
         text = self.workflows[name]
-        changed = text.replace("permissions:\n  contents: read\n",
-                               "permissions:\n  actions: read\n  contents: read\n", 1)
-        old = '''              current=true
-              echo "::notice::#$number already proposes this bump"
-'''
-        new = '''              failed_runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100" \\
-                --jq '.workflow_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \\
-                | paste -sd ', ' -)"
-              behind="$(git rev-list --count FETCH_HEAD..$main_tip)"
-              if [ -n "$failed_runs" ] && [ "$behind" -gt 0 ]; then
-                echo "::notice::#$number has failed workflow runs ($failed_runs) and is behind main; rebuilding the bump"
-              else
-                current=true
-                echo "::notice::#$number already proposes this bump"
-              fi
-'''
-        self.assertEqual(changed.count(old), 1)
-        changed = changed.replace(old, new)
-        marker = ('            ours="$(git -c core.hooksPath=/dev/null patch-id --stable < '
-                  '"$RUNNER_TEMP/bump/bump.patch" | cut -d\' \' -f1)"\n')
-        self.assertEqual(changed.count(marker), 1)
-        changed = changed.replace(marker, '            main_tip="$(git rev-parse origin/main)"\n' + marker)
-        self.assertEqual(policy.run_body_problems(name, changed), [])
         self.assertEqual(policy.run_body_problems(name, text), [])
-        # The workflow change is rejected when the second pair of variants is removed.
-        without_new = {key: variants[:1] for key, variants in policy.RUN_ALLOWLIST.items()}
-        self.assertTrue(policy.run_body_problems(name, changed, without_new))
+        entries = policy.allowlist_entries(name, text)
+        for job in ("plan", "push"):
+            with self.subTest(job=job):
+                self.assertEqual(policy.RUN_ALLOWLIST[(name, job)], [entries[job]])
 
     def test_a_job_runs_one_of_its_listed_variants(self) -> None:
         # A step changes in two pull requests: the first lists the new sequence
