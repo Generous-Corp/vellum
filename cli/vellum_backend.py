@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -88,7 +89,7 @@ def load_metadata(root: Path) -> dict[str, Any]:
     return metadata
 
 
-def backend_path(root: Path, command: str, arguments: list[str]) -> Path:
+def backend_invocation(root: Path, command: str, arguments: list[str]) -> list[str]:
     bin_dir = root / "bin"
     if command in IMPORT_COMMANDS | DESIGN_COMMANDS:
         names = ("vellum-import-backend.cmd",) if os.name == "nt" else ("vellum-import-backend",)
@@ -103,7 +104,15 @@ def backend_path(root: Path, command: str, arguments: list[str]) -> Path:
     for name in names:
         candidate = bin_dir / name
         if candidate.is_file():
-            return candidate
+            return [str(candidate)]
+    if command in IMPORT_COMMANDS | DESIGN_COMMANDS and not os.environ.get("VELLUM_SDK_ROOT"):
+        design_ir = root / "design-ir/bin/vellum-backend.js"
+        if design_ir.is_file():
+            local_node = root / "node/bin" / ("node.exe" if os.name == "nt" else "node")
+            node = str(local_node) if local_node.is_file() else shutil.which("node")
+            if not node:
+                raise FileNotFoundError("DesignIR import requires Node.js on PATH or in the SDK")
+            return [node, str(design_ir)]
     raise FileNotFoundError(f"installed backend executable is missing for '{command}'")
 
 
@@ -385,13 +394,13 @@ def stage_pulp_archive(path: Path):
 
 
 def invoke_backend_with_archive_staging(
-    backend: Path, command: str, forwarded: list[str]
+    backend: list[str], command: str, forwarded: list[str]
 ) -> subprocess.CompletedProcess[Any]:
     if command not in IMPORT_COMMANDS:
-        return subprocess.run([str(backend), command, *forwarded], check=False)
+        return subprocess.run([*backend, command, *forwarded], check=False)
     source = source_argument(forwarded, command)
     if source is None or not is_pulp_zip_candidate(source[1]):
-        return subprocess.run([str(backend), command, *forwarded], check=False)
+        return subprocess.run([*backend, command, *forwarded], check=False)
     if "--file" in forwarded:
         raise ArchiveFailure("Repeated Figma sources require JSON envelopes")
     if command == "import" and (option_value(forwarded, "--source-type") or "figma") not in {
@@ -407,7 +416,7 @@ def invoke_backend_with_archive_staging(
             "--source-archive-name", str(staged["archive_name"]),
             "--source-archive-member", str(staged["scene_member"]),
         ])
-        return subprocess.run([str(backend), command, *staged_arguments], check=False)
+        return subprocess.run([*backend, command, *staged_arguments], check=False)
 
 
 def main() -> int:
@@ -444,7 +453,7 @@ def main() -> int:
                 f"The installed SDK does not yet provide the '{command}' capability",
                 exit_code=4,
             )
-        backend = backend_path(root, command, forwarded)
+        backend = backend_invocation(root, command, forwarded)
         completed = invoke_backend_with_archive_staging(backend, command, forwarded)
         return completed.returncode
     except ArchiveFailure as error:

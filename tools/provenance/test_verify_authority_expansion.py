@@ -2701,6 +2701,14 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
         self.assertIn('git/trees/$merge_base_tree?recursive=1', workflow)
         self.assertIn('git/trees/$head_tree?recursive=1', workflow)
         self.assertIn('get("truncated") is not False', collector_source)
+        # A moving pull request gets a fresh list/detail pair and a complete
+        # dependent read set before it is accepted into the snapshot.
+        self.assertIn('for pull_attempt in 1 2 3; do', workflow)
+        self.assertIn('pulls?state=open&per_page=100" > "$refreshed"', workflow)
+        self.assertIn('open-pr-pull', workflow)
+        self.assertIn('replace-open-pr', workflow)
+        self.assertIn('list/detail head changed after 3 fresh reads', workflow)
+        self.assertIn('sleep "$pull_attempt"', workflow)
         # Landability: the merge-queue entry from GraphQL and the comments a
         # counted APPROVE would be in, with each reviewer policy read from its
         # repository's checkout. A failed read writes no file (fail closed).

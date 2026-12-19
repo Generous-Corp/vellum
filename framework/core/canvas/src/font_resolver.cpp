@@ -199,6 +199,21 @@ bool platform_face_is_family(std::string_view platform_family, std::string_view 
     return want.front() == '.' && got.front() == '.';
 }
 
+#if defined(__ANDROID__)
+bool is_known_android_fonts_xml_family(std::string_view family) {
+    static constexpr std::string_view kFamilies[] = {
+        "sans-serif", "serif", "monospace", "sans-serif-light",
+        "sans-serif-medium", "sans-serif-condensed", "sans-serif-smallcaps",
+        "sans-serif-black", "sans-serif-thin", "serif-monospace",
+    };
+    const std::string lower = lower_ascii(family);
+    for (const auto known : kFamilies)
+        if (lower == known)
+            return true;
+    return false;
+}
+#endif
+
 const char* to_string(FallbackOrigin o) noexcept {
     switch (o) {
         case FallbackOrigin::ScopeView:    return "scope-view";
@@ -447,6 +462,13 @@ ResolvedFont resolve_one_family(const std::string& entry, const FontOptions& opt
         if (!tf)
             tf = css_match_family_style(*mgr, platform_family.c_str(), sk_style);
         if (tf) {
+#if defined(__ANDROID__) && SK_MILESTONE >= 161
+            // Android aliases such as sans-serif can resolve to a face whose
+            // name is the concrete family. Keep the fonts.xml identity only
+            // for names Vellum already knows from that contract.
+            if (is_known_android_fonts_xml_family(platform_family))
+                tf = wrap_android_system_typeface(std::move(tf), platform_family);
+#endif
             SkString actual;
             tf->getFamilyName(&actual);
 
