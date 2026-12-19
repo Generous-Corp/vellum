@@ -1607,15 +1607,12 @@ public:
                                          std::memory_order_relaxed);
                 return;
             }
-            // A refresh that ran late (main-thread work held it past its
-            // time) has just presented, and this one comes less than half a
-            // refresh after it: a frame that close is replaced before the
-            // window server shows it. Keep the request; the next refresh
-            // paints it.
-            if (presented_within_half_refresh()) {
-                needs_repaint_.store(true, std::memory_order_relaxed);
-                return;
-            }
+            // The display link already gates this path to one paint attempt
+            // per refresh. Applying the run-loop half-refresh suppression
+            // here can reject a valid display-link tick when the main loop
+            // wakes a few milliseconds early, producing a whole missed
+            // refresh and visible flashing. The suppression remains in the
+            // non-display-link queue path below.
             const bool from_settle = !queued_paint_starts_chain_;
             queued_paint_starts_chain_ = false;
             in_hover_settle_frame_ = from_settle;
