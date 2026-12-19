@@ -675,11 +675,19 @@ class Workflow(unittest.TestCase):
         self.assertIn('select(.name != "review-verdict")', standing)
         self.assertIn('select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")', standing)
         self.assertIn('behind="$(git rev-list --count FETCH_HEAD..$main_tip)"', standing)
-        self.assertIn('if [ -n "$failed_checks" ] && [ "$behind" -gt 0 ]; then', standing)
-        self.assertIn('rebuilding the bump', standing)
-        for failed, behind, rebuild in ((True, 2, True), (False, 2, False), (True, 0, False)):
-            with self.subTest(failed=failed, behind=behind):
-                self.assertEqual(bool(failed and behind > 0), rebuild)
+        decision = re.search(r'^([ ]+)if [^\n]*"\$failed_checks"[^\n]*; then\n[\s\S]*?^\1fi$',
+                             standing, re.MULTILINE)
+        self.assertIsNotNone(decision, "standing bump decision block is missing")
+        keep = "::notice::#42 already proposes this bump"
+        rebuild = "::notice::#42 has failed checks (test) and is behind main; rebuilding the bump"
+        for failed_checks, behind, notice in (("test", "2", rebuild), ("", "2", keep), ("test", "0", keep)):
+            with self.subTest(failed_checks=failed_checks, behind=behind):
+                result = subprocess.run(
+                    ["/bin/bash", "--noprofile", "--norc", "-c", decision.group()],
+                    env={"PATH": "", "failed_checks": failed_checks, "behind": behind, "number": "42"},
+                    check=True, capture_output=True, text=True,
+                )
+                self.assertEqual(result.stdout.splitlines(), [notice])
 
     def test_a_moved_main_ends_the_push_cleanly(self) -> None:
         push = self.step(self.push_job, "Push the bump branch and open its pull request")
