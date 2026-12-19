@@ -64,7 +64,7 @@ HEX_64 = re.compile(r"[0-9a-f]{64}")
 def is_digest(value: object) -> bool:
     """A SHA-256 string; a JSON number of 64 digits is not one."""
     return isinstance(value, str) and HEX_64.fullmatch(value) is not None
-HEX_40 = re.compile(r"[0-9a-f]{40}")
+HEX_40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 ATTESTED = re.compile(r"chrome/m[0-9]+-attested\.[0-9]+")
 BUILD_WORKFLOW = ".github/workflows/build-skia.yml"
 # The skia-builder asset each lock key is published as. A row naming another

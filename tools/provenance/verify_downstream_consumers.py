@@ -13,7 +13,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REGISTRY = ROOT / "provenance" / "downstream-consumers.v1.json"
 SCHEMA = "vellum.downstream-consumer-validation.v1"
-FULL_SHA = re.compile(r"[0-9a-f]{40}\Z")
+FULL_SHA = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 VERSION = re.compile(r"v\d+\.\d+\.\d+\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")

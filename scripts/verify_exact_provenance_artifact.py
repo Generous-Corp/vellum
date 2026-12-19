@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 
-SHA40 = re.compile(r"^[0-9a-f]{40}$")
+SHA40 = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 
 
 class VerificationError(ValueError):

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
+import shutil
 import struct
 from pathlib import Path
 import sys
@@ -25,6 +27,27 @@ def touch(root: Path, relative: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(relative, encoding="utf-8")
     return path
+
+
+@unittest.skipUnless(os.name == "posix", "shell fixture requires POSIX")
+class StagedNode(unittest.TestCase):
+    def test_rejects_runtime_with_missing_neighbor_after_relocation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            installed = touch(root, "source/bin/node")
+            installed.write_text(
+                "#!/bin/sh\n"
+                'test -f "${0%/*}/runtime-dependency" || exit 1\n'
+                "printf 'v26.12.0\\n'\n",
+                encoding="utf-8",
+            )
+            installed.chmod(0o755)
+            touch(installed.parent, "runtime-dependency")
+            builder.verify_staged_node(installed, "26.12.0")
+            relocated = touch(root, "stage/node/bin/node")
+            shutil.copy2(installed, relocated)
+            with self.assertRaisesRegex(builder.ArtifactError, "staged Node runtime could not run"):
+                builder.verify_staged_node(relocated, "26.12.0")
 
 
 class NativeConfigureOptions(unittest.TestCase):
@@ -563,6 +586,32 @@ class TargetProfiles(unittest.TestCase):
         self.assertIn("(web_payload is not None or (profile and profile.application)) and node_binary is None",
                       source)
         self.assertIn("include_ui=bool((profile and profile.application) or web_payload)", source)
+
+
+    def test_authoring_sdk_packages_browser_capture_without_claiming_web_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory) / "install"
+            tree.mkdir()
+            payload = Path(directory) / "payload"
+            payload.mkdir()
+            with mock.patch.object(builder, "prepare_ui_payload"):
+                metadata = builder.copy_payload(
+                    builder.REPO, tree, payload, COMMIT, True, "darwin-arm64", include_ui=True,
+                )
+            for name in ("vellum_html_source.py", "vellum_web_backend.py"):
+                self.assertTrue((payload / name).is_file())
+            self.assertFalse((payload / "web").exists())
+            self.assertFalse(any(metadata["capabilities"]["targets"]["web"]["commands"].values()))
+            from install_core import derived_capabilities
+
+            contents = {entry["path"]: (payload / entry["path"]).read_bytes()
+                        for entry in metadata["files"]}
+            records = {entry["path"]: entry for entry in metadata["files"]}
+            self.assertEqual(derived_capabilities(contents, records, "darwin-arm64"),
+                             metadata["capabilities"])
+            contents["web/index.html"] = b"<html>"
+            with self.assertRaisesRegex(builder.InstallError, "web payload is partial"):
+                derived_capabilities(contents, records, "darwin-arm64")
 
 
 class ProfileInstallChecks(unittest.TestCase):

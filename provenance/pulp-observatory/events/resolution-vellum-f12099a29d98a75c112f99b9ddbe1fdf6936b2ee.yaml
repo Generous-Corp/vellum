@@ -1,0 +1,22 @@
+{
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "created_at": "2026-12-18T07:47:54Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-f12099a29d98a75c112f99b9ddbe1fdf6936b2ee",
+  "kind": "resolution",
+  "linked_commits": [
+    "f12099a29d98a75c112f99b9ddbe1fdf6936b2ee"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1254"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Owner-delegated ruling recorded by the drain lead (owner quote: 'can you let yourself handle both of those and not require me', 2026-12-18); disposition per ruling sheet: the commit adds a Vellum rendering regression test.",
+  "resolves": "vellum-f12099a29d98a75c112f99b9ddbe1fdf6936b2ee",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

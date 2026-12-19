@@ -138,7 +138,7 @@ def raw_from_records(pulp_repo: Path, records: list[dict], pulp_sha: str,
     at that commit, the recorded one. Never a tree a pull request supplies.
     """
     files, errors = {}, []
-    if not re.fullmatch(r"[0-9a-f]{40}", pulp_sha or ""):
+    if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", pulp_sha or ""):
         return {}, [f"export receipt pulp_sha {pulp_sha!r} is not a full commit id"]
     ancestor = subprocess.run(["git", "-C", str(pulp_repo), "merge-base", "--is-ancestor", pulp_sha, main_ref],
                               capture_output=True)

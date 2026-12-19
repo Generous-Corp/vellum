@@ -90,6 +90,21 @@ test('a font family matches its own faces, not a different family that shares it
     assert.equal(familyMatchesStem('Roboto', 'RobotoMono'), false);
 });
 
+test('font suffixes match complete tokens', () => {
+    assert.equal(familyMatchesStem('Inter', 'Inter100-Variable[opsz,wght]-Italic'), true);
+    assert.equal(familyMatchesStem('Inter', 'Inter[opsz][wght]'), true);
+    assert.equal(familyMatchesStem('Inter', 'Inter[opsz[wght]'), false);
+    assert.equal(familyMatchesStem('Inter', 'Inter300Expanded'), false);
+});
+
+test('font suffix matching completes for long stems', () => {
+    const stem = 'Inter' + 'SemiBold'.repeat(8192);
+    const start = performance.now();
+    assert.equal(familyMatchesStem('Inter', stem), true);
+    assert.equal(familyMatchesStem('Inter', stem + 'Expanded'), false);
+    assert.ok(performance.now() - start < 1000);
+});
+
 test('offline instance text overrides render as text without audio metadata', () => {
     const document = decodeFigFile(makeSyntheticFig({ instance: true }));
     const instance = document.root.children.find((node) => node.name === 'Badge instance');
