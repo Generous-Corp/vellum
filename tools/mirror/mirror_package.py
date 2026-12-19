@@ -170,6 +170,7 @@ DEFINITION_RESPELLINGS = {
     "PULP_HAS_DAWN": "VELLUM_HAS_DAWN",
     "PULP_HAS_SKIA": "VELLUM_HAS_SKIA",
     "PULP_HAS_WEBGPU": "VELLUM_HAS_WEBGPU",
+    "PULP_DAWN_PROCS_HOST_OWNED": "VELLUM_DAWN_PROCS_HOST_OWNED",
     "PULP_VIEW_HAS_GPU_CAPTURE": "VELLUM_VIEW_HAS_GPU_CAPTURE",
 }
 
@@ -2135,13 +2136,29 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                             f"but Vellum locks {skia_asset_sha256}")
         # The build-info header Pulp generated names the commit the platform was exported at.
         build_receipt = platform_build_receipt(receipt, record)
-    # Every compiled row names a target some closure builds or units.json
-    # declares, whatever its scope: a row scoped away from this platform is
-    # still checked here, since no other lane builds it yet.
     known_targets = ({target["name"] for _, closure in units for target in closure.get("targets", [])}
                      | {target["name"] for target in declared})
-    unknown = sorted(f"{path} (target {row['target']})" for path, row in ports_added.items()
-                     if row["target"] is not None and row["target"] not in known_targets)
+    unknown_rows = {path: row["target"] for path, row in ports_added.items()
+                    if row["target"] is not None and row["target"] not in known_targets}
+    other_targets: dict[str, set[str]] = {}
+    if unknown_rows:
+        try:
+            indexed = platform_closures.index(repo)
+            other_platforms = set().union(*(scopes[path] for path in unknown_rows)) - {platform}
+            for other in sorted(other_platforms):
+                if other == RECEIPT_PLATFORM:
+                    other_units = load_closures(repo, receipt)
+                elif other in indexed:
+                    _, other_units = platform_closures.load_record(repo, other)
+                else:
+                    continue
+                other_targets[other] = {target["name"] for _, closure in other_units
+                                        for target in closure.get("targets", [])}
+        except platform_closures.RecordError as error:
+            raise PlanError(str(error)) from error
+    unknown = sorted(f"{path} (target {target})" for path, target in unknown_rows.items()
+                     if platform in scopes[path]
+                     or not any(target in other_targets.get(other, ()) for other in scopes[path]))
     if unknown:
         raise PlanError("the ports ledger adds sources to targets no closure builds and "
                         f"{framework_ports.UNITS} does not declare: {unknown[:5]}")
