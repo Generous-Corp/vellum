@@ -1,10 +1,13 @@
 #include "canvas_raster_scene.hpp"
 #include "graphite_raster_options.hpp"
 
+#include <vellum/canvas/gradient_interpolation.hpp>
+
 #include <vellum/view/screenshot.hpp>
 #include <vellum/view/view.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <fstream>
@@ -30,10 +33,85 @@ int fail(const char* message) {
     return 1;
 }
 
+bool close(float actual, float expected) { return std::abs(actual - expected) <= 0.0025f; }
+bool exact_fixture(float actual, float expected) { return std::abs(actual - expected) <= 1.0e-6f; }
+
+class GradientScene final : public vellum::view::View {
+public:
+    void paint(canvas::Canvas& target) override {
+        target.set_gradient_interpolation(method_);
+        target.set_fill_gradient_linear(0.5f, 0.0f, 2.5f, 0.0f, stops_, positions_, 2);
+        target.fill_rect(0.0f, 0.0f, 3.0f, 1.0f);
+    }
+
+private:
+    const canvas::GradientInterpolation method_{canvas::GradientColorSpace::rec2020,
+                                                canvas::GradientHueMethod::shorter};
+    const canvas::Color stops_[2] = {
+        canvas::Color::rgba(0.1f, 0.2f, 0.3f),
+        canvas::Color::rgba(0.8f, 0.6f, 0.4f),
+    };
+    const float positions_[2] = {0.0f, 1.0f};
+};
+
+bool check_pixel(const std::vector<std::uint8_t>& rgba, std::size_t index,
+                 const canvas::Color& expected) {
+    const std::size_t offset = index * 4;
+    return offset + 3 < rgba.size() && close(rgba[offset] / 255.0f, expected.r) &&
+           close(rgba[offset + 1] / 255.0f, expected.g) &&
+           close(rgba[offset + 2] / 255.0f, expected.b) && rgba[offset + 3] == 255;
+}
+
+int check_rec2020_fixture() {
+    const canvas::Color stops[] = {
+        canvas::Color::rgba(0.1f, 0.2f, 0.3f),
+        canvas::Color::rgba(0.8f, 0.6f, 0.4f),
+    };
+    const auto method = canvas::GradientInterpolation{canvas::GradientColorSpace::rec2020};
+    const auto midpoint = canvas::interpolate_gradient_color(stops[0], stops[1], 0.5f, method);
+    constexpr canvas::Color expected_midpoint =
+        canvas::Color::rgba(0.47380258f, 0.40477999f, 0.35510483f);
+    if (!exact_fixture(midpoint.r, expected_midpoint.r) ||
+        !exact_fixture(midpoint.g, expected_midpoint.g) ||
+        !exact_fixture(midpoint.b, expected_midpoint.b)) {
+        return fail("sampled CSS Rec.2020 midpoint changed");
+    }
+
+    std::vector<canvas::Color> sampled;
+    std::vector<float> positions;
+    canvas::resample_gradient_stops(stops, nullptr, 2, method, 2, sampled, positions);
+    if (sampled.size() != 3 || positions.size() != 3 || sampled.front() != stops[0] ||
+        sampled.back() != stops[1] || sampled[1] != midpoint) {
+        return fail("sampled CSS Rec.2020 endpoints or midpoint changed");
+    }
+
+    constexpr canvas::Color gamma24_midpoint =
+        canvas::Color::rgba(0.46483206f, 0.40126306f, 0.35518397f);
+    if (close(midpoint.r, gamma24_midpoint.r) && close(midpoint.g, gamma24_midpoint.g) &&
+        close(midpoint.b, gamma24_midpoint.b)) {
+        return fail("Rec.2020 fixture matches the gamma-2.4 negative control");
+    }
+
+    GradientScene scene;
+    std::uint32_t pixel_width = 0;
+    std::uint32_t pixel_height = 0;
+    const auto rgba = vellum::view::render_to_rgba(scene, 3, 1, 1.0f, &pixel_width, &pixel_height);
+    if (pixel_width != 3 || pixel_height != 1 || rgba.size() != 12) {
+        return fail("native CSS Rec.2020 fixture could not be read");
+    }
+    if (!check_pixel(rgba, 0, stops[0]) || !check_pixel(rgba, 1, expected_midpoint) ||
+        !check_pixel(rgba, 2, stops[1])) {
+        return fail("native CSS Rec.2020 fixture changed");
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc != 2) return fail("expected a raster fixture path");
+
+    if (check_rec2020_fixture() != 0) return 1;
 
     if (vellum::render::detail::graphite_raster_options().fInternalMultisampleCount !=
         skgpu::graphite::SampleCount::k1) {
