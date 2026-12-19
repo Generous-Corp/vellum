@@ -36,6 +36,7 @@ CXX = shutil.which("clang++") or shutil.which("c++")
 LINUX_PROCESSORS = ("aarch64", "x86_64")
 PROBED_PLATFORMS = {("Linux", processor, "") for processor in LINUX_PROCESSORS} | {
     ("Windows", "AMD64", ""),
+    ("Android", "aarch64", ""),
     ("iOS", "arm64", "iphoneos"),
     ("iOS", "arm64", "iphonesimulator"),
 }
