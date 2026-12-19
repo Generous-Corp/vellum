@@ -42,6 +42,8 @@ The archived ZIP is 89,298 bytes with SHA-256 `1585f068da30fab79e27f2f7ea2fa3146
 - Focused Android build-info and platform-target tests passed 4 and 26 tests respectively.
 - Shipyard’s generated-data accounting matches the precedent in Vellum PR 1322. The nine manifests are generated paths covered by `forbidden-deps`, while the index, record, SDK mapping, and probe changes are the reviewer-visible proof surface.
 
+Shipyard reports 11,751 counted changed lines because it counts `record.json` and the proof inputs. The nine generated manifests remain the excluded generated-data portion, matching the merged PR 1322 layout and review procedure.
+
 The local gates still need a host run because the sandbox denies process inspection in the sterile proof VM. No browser or GUI test was launched in this lane.
 
 ## Lane lessons applied
