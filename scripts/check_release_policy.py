@@ -2113,6 +2113,7 @@ fi
                 },
                 'permissions': {
                     'contents': 'read',
+                    'checks': 'read',
                     'pull-requests': 'read',
                 },
                 'concurrency': {
@@ -2214,6 +2215,7 @@ number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
 [[ -z "$number" || "$number" =~ ^[0-9]+$ ]]
 current=false
 if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRANCH"; then
+  main_tip="$(git rev-parse origin/main)"
   ours="$(git -c core.hooksPath=/dev/null patch-id --stable < "$RUNNER_TEMP/bump/bump.patch" | cut -d' ' -f1)"
   theirs="$(git -c core.hooksPath=/dev/null show FETCH_HEAD | git patch-id --stable | cut -d' ' -f1)"
   bot="$(printf '%s\n%s\n%s\n%s' vellum-version-at-land vellum-version-at-land@users.noreply.github.com \
@@ -2222,8 +2224,16 @@ if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRAN
     && [ "$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot" ] \
     && git log -1 --format=%B FETCH_HEAD \
       | grep -qxF 'Version-Bump: skip reason="the version-at-land bump itself"'; then
-    current=true
-    echo "::notice::#$number already proposes this bump"
+    failed_checks="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$(git rev-parse FETCH_HEAD)/check-runs?per_page=100" \
+      --jq '.check_runs[] | select(.name != "review-verdict") | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
+      | paste -sd ', ' -)"
+    behind="$(git rev-list --count FETCH_HEAD..$main_tip)"
+    if [ -n "$failed_checks" ] && [ "$behind" -gt 0 ]; then
+      echo "::notice::#$number has failed checks ($failed_checks) and is behind main; rebuilding the bump"
+    else
+      current=true
+      echo "::notice::#$number already proposes this bump"
+    fi
   fi
 fi
 printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
@@ -2257,6 +2267,7 @@ printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
                 },
                 'permissions': {
                     'contents': 'read',
+                    'checks': 'read',
                     'pull-requests': 'read',
                 },
                 'concurrency': {
