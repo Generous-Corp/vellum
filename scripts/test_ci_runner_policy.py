@@ -1761,11 +1761,19 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                     record, _ = self.records.load_record(ROOT, Path(entry["path"]).parent.name)
                     self.assertIn(entry["path"], {unit["closure_manifest"] for unit in record["units"]})
 
-    def fixture(self) -> Path:
+    def fixture(self, unindexed_platform: str | None = None) -> Path:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         shutil.copytree(ROOT / self.records.ROOT, root / self.records.ROOT)
+        if unindexed_platform is not None:
+            index = root / self.records.INDEX
+            document = json.loads(index.read_text())
+            document["platforms"].pop(unindexed_platform, None)
+            index.write_text(json.dumps(document))
+            platform_dir = root / self.records.ROOT / unindexed_platform
+            if platform_dir.is_dir():
+                shutil.rmtree(platform_dir)
         git = ["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
         subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
         subprocess.run([*git, "add", "."], check=True)
@@ -1780,7 +1788,7 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
     def test_hand_edited_manifest_outside_the_indexed_export_is_refused(self) -> None:
         for key in ("linux-x64", "linux-arm64"):
             with self.subTest(platform=key):
-                root = self.fixture()
+                root = self.fixture(unindexed_platform=key if key == "linux-arm64" else None)
                 path = root / self.records.ROOT / key / "canvas.json"
                 path.parent.mkdir(exist_ok=True)
                 if key == "linux-x64":
