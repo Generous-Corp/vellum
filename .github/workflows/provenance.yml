@@ -161,7 +161,7 @@ jobs:
       - name: Test active-source quarantine and forbidden dependencies
         if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         run: |
-          python3.12 -I tools/provenance/test_verify_extraction.py
+          python3 -I tools/provenance/test_verify_extraction.py
           python3 -I tools/provenance/test_verify_mirror_export.py
 
       - name: Verify active-source quarantine and forbidden dependencies
@@ -176,7 +176,7 @@ jobs:
           python3 -I tools/provenance/verify_extraction.py \
             ${MIRROR_PULP_ROOT:+--pulp-root "$MIRROR_PULP_ROOT"} \
             --output "$RUNNER_TEMP/forbidden-deps-report.json"
-          python3.12 -I tools/provenance/review_generated_paths.py
+          python3 -I tools/provenance/review_generated_paths.py
 
       - name: Retain forbidden-dependency evidence
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
@@ -258,7 +258,7 @@ jobs:
 
       - name: Test extraction and active-source quarantine
         run: |
-          python3.12 -I tools/provenance/test_verify_extraction.py
+          python3 -I tools/provenance/test_verify_extraction.py
           python3 -I tools/provenance/test_verify_mirror_export.py
 
       - name: Resolve landed mirror export receipts
