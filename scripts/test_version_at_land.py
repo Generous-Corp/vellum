@@ -683,7 +683,7 @@ class Workflow(unittest.TestCase):
         for failed_checks, behind, notice in (("test", "2", rebuild), ("", "2", keep), ("test", "0", keep)):
             with self.subTest(failed_checks=failed_checks, behind=behind):
                 result = subprocess.run(
-                    ["/bin/bash", "--noprofile", "--norc", "-c", decision.group()],
+                    ["/bin/bash", "--noprofile", "--norc", "-c", decision.group(0)],
                     env={"PATH": "", "failed_checks": failed_checks, "behind": behind, "number": "42"},
                     check=True, capture_output=True, text=True,
                 )
