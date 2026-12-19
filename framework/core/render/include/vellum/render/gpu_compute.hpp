@@ -1,7 +1,24 @@
 #pragma once
 
 #ifndef VELLUM_GPU_RUNTIME
+#ifdef PULP_GPU_RUNTIME
+#define VELLUM_GPU_RUNTIME 1
+#else
 #define VELLUM_GPU_RUNTIME 0
+#endif
+#endif
+
+#if VELLUM_GPU_RUNTIME && !defined(PULP_GPU_RUNTIME)
+#define PULP_GPU_RUNTIME 1
+#endif
+
+#if defined(VELLUM_BENCHMARK)
+#ifndef PULP_BENCHMARK
+#define PULP_BENCHMARK 1
+#endif
+#if VELLUM_GPU_RUNTIME && !defined(GPU_RUNTIME_BENCHMARK)
+#define GPU_RUNTIME_BENCHMARK 1
+#endif
 #endif
 
 #if VELLUM_GPU_RUNTIME

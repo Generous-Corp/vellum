@@ -2139,27 +2139,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
         build_receipt = platform_build_receipt(receipt, record)
     known_targets = ({target["name"] for _, closure in units for target in closure.get("targets", [])}
                      | {target["name"] for target in declared})
-    unknown_rows = {path: row["target"] for path, row in ports_added.items()
-                    if row["target"] is not None and row["target"] not in known_targets}
-    other_targets: dict[str, set[str]] = {}
-    if unknown_rows:
-        try:
-            indexed = platform_closures.index(repo)
-            other_platforms = set().union(*(scopes[path] for path in unknown_rows)) - {platform}
-            for other in sorted(other_platforms):
-                if other == RECEIPT_PLATFORM:
-                    other_units = load_closures(repo, receipt)
-                elif other in indexed:
-                    _, other_units = platform_closures.load_record(repo, other)
-                else:
-                    continue
-                other_targets[other] = {target["name"] for _, closure in other_units
-                                        for target in closure.get("targets", [])}
-        except platform_closures.RecordError as error:
-            raise PlanError(str(error)) from error
-    unknown = sorted(f"{path} (target {target})" for path, target in unknown_rows.items()
-                     if platform in scopes[path]
-                     or not any(target in other_targets.get(other, ()) for other in scopes[path]))
+    unknown = sorted(f"{path} (target {row['target']})" for path, row in ports_added.items()
+                     if row["target"] is not None and row["target"] not in known_targets)
     if unknown:
         raise PlanError("the ports ledger adds sources to targets no closure builds and "
                         f"{framework_ports.UNITS} does not declare: {unknown[:5]}")

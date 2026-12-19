@@ -2022,7 +2022,7 @@ class PlatformRecordPlanTest(unittest.TestCase):
 
     def write_record(self, extra_sources: list[str] | None = None, edit_options=None,
                      record_platform: str = "linux-x64", link_audio: bool = False,
-                     target_name: str | None = None, **overrides) -> dict:
+                     **overrides) -> dict:
         system, processor = mp.platform_closures.IDENTITIES[record_platform]
         closure = json.loads(json.dumps(self.fixture.closure))
         options = {"CMAKE_SYSTEM_NAME": system, "CMAKE_SYSTEM_PROCESSOR": processor, "CMAKE_BUILD_TYPE": "Release",
@@ -2033,8 +2033,6 @@ class PlatformRecordPlanTest(unittest.TestCase):
             edit_options(options)
         closure["configure"] = {"options": options, "identity": identity}
         closure["targets"][0]["sources"] += extra_sources or []
-        if target_name is not None:
-            closure["targets"][0]["name"] = target_name
         closure["targets"][0]["link_targets"] += ["pulp-view-audio"] if link_audio else []
         root = self.fixture.repo / f"provenance/framework/platforms/{record_platform}"
         root.mkdir(parents=True, exist_ok=True)
@@ -2085,16 +2083,6 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertEqual(plan["closures"], ["provenance/framework/platforms/linux-x64/foundation.json"])
         sources = self.sources(plan)
         self.assertEqual(sources.count(self.planned(self.LINUX_HOST)), 1)  # once, though closure and row both name it
-
-    def test_a_port_can_name_a_target_in_its_platform_record_only(self) -> None:
-        self.port_linux_host(["windows-x64"])
-        target = "pulp-skia-chromium-raw-ptr-compat"
-        row = self.fixture.row(self.LINUX_HOST, target=target)
-        row["platforms"] = ["windows-x64"]
-        self.fixture.write_ledger([row])
-        self.write_record(["core/runtime/src/linux_host.cpp"], record_platform="windows-x64", target_name=target)
-        self.assertNotIn(self.planned(self.LINUX_HOST), self.sources(self.plan("macos-arm64")))
-        self.assertEqual(self.sources(self.plan("windows-x64")).count(self.planned(self.LINUX_HOST)), 1)
 
     def test_a_nonmac_closure_carrying_the_view_audio_target_is_refused(self) -> None:
         # A view-core source whose name looks like audio is still view-core's.
@@ -3908,36 +3896,23 @@ class IndexedRecordGeneratedInputsTest(unittest.TestCase):
             self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
 
 
-class WindowsRawPointerPortTest(unittest.TestCase):
-    def test_compatibility_source_covers_both_windows_closures(self) -> None:
-        repo = HERE.parents[1]
-        source = "core/canvas/src/skia_chromium_raw_ptr_compat.cpp"
-        target = "pulp-skia-chromium-raw-ptr-compat"
-        _, added, _, scopes = mp.framework_file_set_scoped(repo)
-        for platform in ("windows-x64", "windows-arm64"):
-            with self.subTest(platform=platform):
-                _, units = mp.platform_closures.load_record(repo, platform)
-                sources = next(row["sources"] for _, closure in units for row in closure["targets"]
-                               if row["name"] == target)
-                self.assertIn(source, sources)
-                path = mp.mirrored(repo, source, confined=True).relative_to(repo).as_posix()
-                self.assertEqual(added[path]["target"], target)
-                self.assertIn(platform, scopes[path])
-
-
 class GpuComputeHeaderTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("c++"), "requires a C++ compiler")
     def test_compute_header_builds_with_and_without_the_separate_runtime(self) -> None:
         repo = HERE.parents[1]
         include_root = repo / "framework/core/render/include"
-        header = include_root / "vellum/render/gpu_compute.hpp"
         runtime = "-I" + str(repo / "gpu-runtime/include")
-        for flags in ([], ["-DVELLUM_GPU_RUNTIME=0"], ["-DVELLUM_GPU_RUNTIME=1", "-DPULP_GPU_RUNTIME=1", runtime]):
+        source = ("#include <vellum/render/gpu_compute.hpp>\n"
+                  "int check(vellum::render::GpuCompute& compute, "
+                  "vellum::render::GpuSurface& surface) {\n"
+                  "    return compute.initialize_from_surface(surface) ? 0 : 1;\n"
+                  "}\n")
+        for flags in ([], ["-DVELLUM_GPU_RUNTIME=0"], ["-DVELLUM_BENCHMARK=1"],
+                      ["-DVELLUM_GPU_RUNTIME=1", runtime]):
             with self.subTest(flags=flags):
                 result = subprocess.run(
                     ["c++", "-std=c++20", "-fsyntax-only", "-I", str(include_root), *flags,
-                     "-x", "c++", str(header)],
-                    text=True, capture_output=True, check=False,
+                     "-x", "c++", "-"], input=source, text=True, capture_output=True, check=False,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
 
