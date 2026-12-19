@@ -69,8 +69,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           # workflow_run binds github.sha to the default branch at the event.
-          # The v0.2.8 bundle was built with the controls at its signed source.
-          ref: ${{ github.event.workflow_run.head_sha == '9b6edb5fb2fef91e6a999d674b03a6bbf9404835' && github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 

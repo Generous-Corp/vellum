@@ -1878,6 +1878,13 @@ class LinuxBuildPackagesTest(unittest.TestCase):
 
 
 class RunnerPolicyTests(unittest.TestCase):
+    def test_sdk_release_has_no_hard_coded_checkout_ref(self) -> None:
+        workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
+        refs = re.findall(r"^\s+ref: (.+)$", workflow, re.M)
+        for ref in refs:
+            self.assertNotRegex(ref, r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
+            self.assertNotRegex(ref, r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
+
     def test_only_trusted_default_branch_code_can_publish_sdk_releases(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         self.assertIn("permissions:\n  actions: read\n  attestations: read\n  contents: read", gpu)
@@ -1911,12 +1918,10 @@ class RunnerPolicyTests(unittest.TestCase):
                 step = named_step_body(body, checkout)
                 self.assertIsNotNone(step)
                 refs = re.findall(r"^\s+ref: (.+)$", step, re.M)
-                if job == "validate-sdk-artifacts":
-                    self.assertEqual(refs, [
-                        "${{ github.event.workflow_run.head_sha == '9b6edb5fb2fef91e6a999d674b03a6bbf9404835'"
-                        " && github.event.workflow_run.head_sha || github.sha }}"])
-                else:
-                    self.assertEqual(refs, ["${{ github.sha }}"])
+                self.assertEqual(refs, ["${{ github.sha }}"])
+                for ref in refs:
+                    self.assertNotRegex(ref, r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
+                    self.assertNotRegex(ref, r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
                 self.assertIn("persist-credentials: false", step)
                 retention = named_step_body(body, upload)
                 if job == "validate-sdk-artifacts":
