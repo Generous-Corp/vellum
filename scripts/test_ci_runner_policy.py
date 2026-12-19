@@ -1785,18 +1785,22 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
             return self.verifier.framework_platform_errors(root, None, "origin/main", True)[0]
 
     def test_hand_edited_manifest_outside_the_indexed_export_is_refused(self) -> None:
-        for key in ("linux-x64", "linux-arm64"):
+        for key in ("linux-x64", "windows-arm64"):
             with self.subTest(platform=key):
-                root = self.fixture(unindexed_platform=key if key == "linux-arm64" else None)
+                root = self.fixture(unindexed_platform=key if key == "windows-arm64" else None)
                 path = root / self.records.ROOT / key / "canvas.json"
                 path.parent.mkdir(exist_ok=True)
                 if key == "linux-x64":
                     path = path.with_name("extra.json")
-                template = json.loads((ROOT / self.records.ROOT / "linux-x64/canvas.json").read_text())
+                source = "linux-x64" if key == "linux-x64" else "windows-x64"
+                template = json.loads((ROOT / self.records.ROOT / f"{source}/canvas.json").read_text())
                 template["unit"] = path.stem
-                if key == "linux-arm64":
-                    template["configure"]["identity"]["processor"] = "aarch64"
-                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "aarch64"
+                if key == "windows-arm64":
+                    template["configure"]["identity"] = {
+                        **template["configure"]["identity"], "processor": "ARM64", "system": "Windows"
+                    }
+                    template["configure"]["options"]["CMAKE_SYSTEM_NAME"] = "Windows"
+                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "ARM64"
                 path.write_text(json.dumps(template))
                 self.assertIn(f"{path.relative_to(root)}: no indexed Pulp export covers this manifest",
                               self.proof_errors(root))

@@ -561,7 +561,7 @@ class TestedMacrosAreDefinedTest(unittest.TestCase):
         # Control: the real build records the reference platform and the landed platforms,
         # and every manifest it names is read.
         selected = selected_closures(REPO)
-        self.assertEqual(set(selected), {REFERENCE_PLATFORM, "linux-arm64", "linux-x64", "windows-x64",
+        self.assertEqual(set(selected), {REFERENCE_PLATFORM, "linux-arm64", "linux-x64", "windows-arm64", "windows-x64",
                                          "ios-device-arm64", "ios-simulator-arm64"})
         self.assertTrue(all(selected.values()))
         self.assertTrue(closure_definitions(REPO))
