@@ -51,7 +51,7 @@ and [what Vellum includes](docs/features.md) covers the rest of the framework.
 
 Vellum ships for macOS on Apple silicon. A project can also build a static web
 app, which draws with Canvas2D rather than the GPU. The source on `main` is
-version 0.2.8. See [platform status](docs/status/platforms.md).
+version 0.2.9. See [platform status](docs/status/platforms.md).
 
 ## Getting started
 

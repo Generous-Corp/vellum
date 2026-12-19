@@ -1878,12 +1878,21 @@ class LinuxBuildPackagesTest(unittest.TestCase):
 
 
 class RunnerPolicyTests(unittest.TestCase):
+    def assert_no_hard_coded_checkout_ref(self, ref: str) -> None:
+        self.assertNotRegex(ref, r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{40}(?![0-9A-Fa-f])")
+        self.assertNotRegex(ref, r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
+
     def test_sdk_release_has_no_hard_coded_checkout_ref(self) -> None:
         workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
         refs = re.findall(r"^\s+ref: (.+)$", workflow, re.M)
         for ref in refs:
-            self.assertNotRegex(ref, r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
-            self.assertNotRegex(ref, r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
+            self.assert_no_hard_coded_checkout_ref(ref)
+
+    def test_checkout_ref_policy_rejects_uppercase_hex_mutation(self) -> None:
+        with self.assertRaises(AssertionError):
+            self.assert_no_hard_coded_checkout_ref("A" * 40)
+        with self.assertRaises(AssertionError):
+            self.assert_no_hard_coded_checkout_ref("F" * 64)
 
     def test_only_trusted_default_branch_code_can_publish_sdk_releases(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
@@ -1920,8 +1929,7 @@ class RunnerPolicyTests(unittest.TestCase):
                 refs = re.findall(r"^\s+ref: (.+)$", step, re.M)
                 self.assertEqual(refs, ["${{ github.sha }}"])
                 for ref in refs:
-                    self.assertNotRegex(ref, r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
-                    self.assertNotRegex(ref, r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
+                    self.assert_no_hard_coded_checkout_ref(ref)
                 self.assertIn("persist-credentials: false", step)
                 retention = named_step_body(body, upload)
                 if job == "validate-sdk-artifacts":
