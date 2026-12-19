@@ -26,27 +26,52 @@ CXX = shutil.which("clang++") or shutil.which("c++")
 
 # The platforms the tests below probe. A declared platform missing from this
 # set fails test_every_declared_platform_is_probed instead of going unprobed.
-PROBED_PLATFORMS = {("Linux", "x86_64"), ("Windows", "AMD64")}
+# The SDK is part of an iOS probe's identity: device and simulator closures
+# share a system and processor but have different packaging rules.
+PROBED_PLATFORMS = {
+    ("Linux", "x86_64", ""),
+    ("Windows", "AMD64", ""),
+    ("iOS", "arm64", "iphoneos"),
+    ("iOS", "arm64", "iphonesimulator"),
+}
 
 
-def declared_non_darwin(record_root: Path | None = None) -> set[tuple[str, str]]:
-    """The non-Darwin platforms VellumMirrorPlatform.cmake declares."""
+def declared_non_darwin(record_root: Path | None = None) -> set[tuple[str, str, str]]:
+    """The non-Darwin platform and SDK identities the mirror declares."""
     override = f'set(VELLUM_MIRROR_PLATFORM_RECORD_ROOT "{record_root}")\n' if record_root else ""
     with tempfile.TemporaryDirectory() as tmp:
         script = Path(tmp) / "declared.cmake"
         script.write_text(
             'cmake_minimum_required(VERSION 3.24)\n'
             f'include("{HERE / "VellumMirrorPlatform.cmake"}")\n{override}'
-            'vellum_mirror_declared_platforms(_p)\nforeach(_x IN LISTS _p)\n'
-            '    message(STATUS "DECLARED ${_x}")\nendforeach()\n', encoding="utf-8")
+            'vellum_mirror_declared_platforms(_keys KEYS)\n'
+            'if(DEFINED VELLUM_MIRROR_PLATFORM_RECORD_ROOT)\n'
+            '    set(_records_root "${VELLUM_MIRROR_PLATFORM_RECORD_ROOT}")\n'
+            'else()\n'
+            '    set(_records_root "' + str(REPO / "provenance/framework/platforms") + '")\n'
+            'endif()\n'
+            'foreach(_key IN LISTS _keys)\n'
+            '    file(READ "${_records_root}/${_key}/record.json" _record)\n'
+            '    string(JSON _system GET "${_record}" configure identity system)\n'
+            '    string(JSON _processor GET "${_record}" configure identity processor)\n'
+            '    set(_sdk "")\n'
+            '    if(EXISTS "${_records_root}/${_key}/view-core.json")\n'
+            '        file(READ "${_records_root}/${_key}/view-core.json" _manifest)\n'
+            '        string(JSON _sdk ERROR_VARIABLE _sdk_error GET "${_manifest}" configure options CMAKE_OSX_SYSROOT)\n'
+            '        if(_sdk_error)\n'
+            '            set(_sdk "")\n'
+            '        endif()\n'
+            '    endif()\n'
+            '    message(STATUS "DECLARED ${_key}|${_system}|${_processor}|${_sdk}")\n'
+            'endforeach()\n', encoding="utf-8")
         result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     found = set()
     for line in (result.stdout + result.stderr).splitlines():
         if "DECLARED " in line:
-            system, processor = line.split("DECLARED ", 1)[1].strip().split("|")
+            _key, system, processor, sdk = line.split("DECLARED ", 1)[1].strip().split("|")
             if system != "Darwin":
-                found.add((system, processor))
+                found.add((system, processor, sdk))
     return found
 
 
@@ -155,7 +180,7 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                 for key in ("linux-x64", "windows-x64", "linux-arm64")}}
             (root / "index.json").write_text(json.dumps(index), encoding="utf-8")
             declared = declared_non_darwin(root)
-        self.assertIn(("Linux", "aarch64"), declared)
+        self.assertIn(("Linux", "aarch64", ""), declared)
         self.assertNotEqual(declared, PROBED_PLATFORMS)
 
     def test_linux_generates_origin_rpath_x11_host_and_so_provider(self) -> None:
