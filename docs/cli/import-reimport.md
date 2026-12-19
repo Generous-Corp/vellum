@@ -1,5 +1,8 @@
 # Import and reimport
 
+For an extracted SDK, add its `sdk/bin` directory to `PATH` before running
+`vellum import`.
+
 The installed DesignIR backend connects the Python `vellum` CLI to
 `@vellum/design-ir`. The [source support manifest](../../product/source-support.yaml)
 records which routes are supported, experimental or unavailable. Check

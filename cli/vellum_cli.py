@@ -944,6 +944,11 @@ def locate_backend() -> Path | None:
             candidate = Path(sdk_root).expanduser() / "bin" / name
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 return candidate.resolve()
+    else:
+        root = Path(__file__).resolve().parent
+        dispatcher = root / "vellum_backend.py"
+        if (root / "metadata.json").is_file() and dispatcher.is_file():
+            return dispatcher
     for name in BACKEND_NAMES:
         located = shutil.which(name)
         if located:
@@ -1829,7 +1834,7 @@ def invoke_backend(
             }],
         )
     invocation = [
-        str(backend), command,
+        *([sys.executable] if backend.suffix == ".py" else []), str(backend), command,
         *(["--project", str(root)] if root is not None else []),
         "--json",
         "--framework-version", lock["framework"]["version"],
