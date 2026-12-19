@@ -1453,6 +1453,15 @@ class RunAllowlist(unittest.TestCase):
         self.assertNotIn("${{", "".join(step.get("run", "") for variants in policy.RUN_ALLOWLIST.values()
                                         for steps in variants for step in steps))
 
+    def test_only_the_committed_version_at_land_variants_are_allowlisted(self) -> None:
+        name = policy.VERSION_WORKFLOW
+        text = self.workflows[name]
+        self.assertEqual(policy.run_body_problems(name, text), [])
+        entries = policy.allowlist_entries(name, text)
+        for job in ("plan", "push"):
+            with self.subTest(job=job):
+                self.assertEqual(policy.RUN_ALLOWLIST[(name, job)], [entries[job]])
+
     def test_a_job_runs_one_of_its_listed_variants(self) -> None:
         # A step changes in two pull requests: the first lists the new sequence
         # as a second variant, the second changes the workflow.
