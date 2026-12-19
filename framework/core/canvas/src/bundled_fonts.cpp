@@ -369,7 +369,8 @@ sk_sp<SkFontMgr> platform_font_manager() {
 sk_sp<SkTypeface> wrap_android_system_typeface(sk_sp<SkTypeface> typeface,
                                                std::string_view family) {
 #if defined(__ANDROID__) && SK_MILESTONE >= 161
-    return SkTypeface_Make_AndroidSystem(std::move(typeface), family);
+    const std::string family_name(family);
+    return SkTypeface_Make_AndroidSystem(std::move(typeface), family_name.c_str());
 #else
     (void)family;
     return typeface;
