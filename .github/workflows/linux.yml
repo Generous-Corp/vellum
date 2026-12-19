@@ -44,6 +44,8 @@ jobs:
     name: Linux build (x64 mirror and GPU)
     runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     timeout-minutes: 45
+    env:
+      VELLUM_CI_SDK_PLATFORM: linux-x64
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -133,3 +135,27 @@ jobs:
             echo "::error::a Linux host test was skipped; this lane requires each to pass" >&2
             exit 1
           fi
+
+      - name: Install the CI SDK
+        run: |
+          set -euo pipefail
+          cmake --install build-linux --prefix "$RUNNER_TEMP/vellum-ci-sdk"
+          python3 -I scripts/write_ci_sdk_artifact_manifest.py \
+            --install-tree "$RUNNER_TEMP/vellum-ci-sdk" \
+            --platform "$VELLUM_CI_SDK_PLATFORM" \
+            --vellum-sha "$GITHUB_SHA"
+
+      - name: Build an installed consumer against the CI SDK
+        run: |
+          set -euo pipefail
+          cmake -S scripts/ci_sdk_consumer -B "$RUNNER_TEMP/vellum-ci-sdk-consumer" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DVELLUM_SDK_PREFIX="$RUNNER_TEMP/vellum-ci-sdk"
+          cmake --build "$RUNNER_TEMP/vellum-ci-sdk-consumer"
+
+      - name: Upload the CI SDK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-ci-sdk-${{ env.VELLUM_CI_SDK_PLATFORM }}
+          path: ${{ runner.temp }}/vellum-ci-sdk
+          if-no-files-found: error
+          retention-days: 30
