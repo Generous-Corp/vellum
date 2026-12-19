@@ -2262,6 +2262,28 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertNotEqual(read_lock(drop_release).returncode, 0)
         self.assertNotEqual(read_lock(bare_milestone).returncode, 0)
 
+    def test_linux_arm64_builds_the_locked_gpu_mirror_advisory_on_hosted_arm(self) -> None:
+        linux = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
+        job = workflow_jobs(linux)["linux-arm64"]
+        self.assertIn(
+            "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
+            job,
+        )
+        self.assertIn("continue-on-error: true", job)
+        self.assertIn('test "$(uname -m)" = aarch64', job)
+        self.assertIn('lock["platforms"]["linux-arm64"]', job)
+        self.assertIn('asset != "skia-build-linux-arm64-gpu-release.zip"', job)
+        self.assertIn("-B build-linux-arm64", job)
+        self.assertIn("--test-dir build-linux-arm64", job)
+        self.assertIn("-L linux-host --no-tests=error", job)
+        index = json.loads(
+            (ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            index["platforms"]["linux-arm64"],
+            "provenance/framework/platforms/linux-arm64/record.json",
+        )
+
     def test_linux_gpu_tests_configure_registers_no_apple_only_targets(self) -> None:
         # The Linux lane turns on graphics, GPU and tests, so every target
         # graphics/tests registers is configured there. Objective-C++ sources
@@ -2522,6 +2544,12 @@ class RunnerPolicyTests(unittest.TestCase):
                 if line.strip().startswith("runs-on:") and line.strip() not in hosted_helpers
             ]
             self.assertTrue(runs_on_lines, path.name)
+            if path.name == "linux.yml":
+                self.assertEqual(set(runs_on_lines), {
+                    "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '[\"ubuntu-latest\"]') }}",
+                    "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
+                })
+                continue
             if variable == "__mixed__":
                 self.assertEqual(
                     set(runs_on_lines),
