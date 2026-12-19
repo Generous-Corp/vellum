@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -61,7 +62,7 @@ class RendererLockDriftTest(unittest.TestCase):
         files = [f"{n}.lib" if windows else f"lib{n}.a" for n in names]
         row = {"asset": drift.evidence.PLATFORM_ASSETS[key], "sha256": digest("asset"),
                "configuration": "Release", "archive_root": f"build/{key}/lib/Release",
-               "release": "chrome/m158-attested.2", "builder_commit": "a" * 40,
+               "release": "chrome/m161-attested.1", "builder_commit": "a" * 40,
                "archives": {f: digest(f) for f in files}}
         lock["platforms"][key] = row
         return row
@@ -83,7 +84,7 @@ class RendererLockDriftTest(unittest.TestCase):
         target = self.root / drift.evidence.EVIDENCE
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps({
-            "schema": drift.evidence.SCHEMA, "release": "chrome/m158-attested.2",
+            "schema": drift.evidence.SCHEMA, "release": "chrome/m161-attested.1",
             "builder": {"repository": "https://github.com/danielraffel/skia-builder",
                         "commit": "a" * 40},
             "attestation": {"sha256": "2" * 64}, "platforms": records}), encoding="utf-8")
@@ -143,7 +144,7 @@ class RendererLockDriftTest(unittest.TestCase):
     def test_a_row_release_of_another_milestone_is_drift(self) -> None:
         self.with_rows(lambda lock: lock["platforms"]["linux-x64"]
                        .update(release="chrome/m999-attested.7"))
-        self.assert_drift("linux-x64 release chrome/m999-attested.7 is not of milestone chrome/m158")
+        self.assert_drift("linux-x64 release chrome/m999-attested.7 is not of milestone chrome/m161")
 
     def test_a_mutable_release_on_a_non_macos_row_is_drift(self) -> None:
         self.with_rows(lambda lock: lock["platforms"]["linux-x64"].update(release="chrome/m158"))
@@ -188,27 +189,27 @@ class RendererLockDriftTest(unittest.TestCase):
         self.edit_json(drift.RECORDS[1], attestation)
 
     def test_a_macos_row_on_an_attested_release_with_matching_records_agrees(self) -> None:
-        self.retarget_macos("chrome/m158-attested.2", "b" * 40)
+        self.retarget_macos("chrome/m161-attested.1", "b" * 40)
         self.assertEqual(drift.check(self.root), [])
 
     def test_a_macos_row_with_a_mismatched_builder_commit_is_drift(self) -> None:
-        self.retarget_macos("chrome/m158-attested.2", "b" * 40)
+        self.retarget_macos("chrome/m161-attested.1", "b" * 40)
         self.edit_json(drift.LOCK, lambda lock: lock["platforms"][drift.PLATFORM]
                        .update(builder_commit="c" * 40))
         self.assert_drift("third-party-lock.json: renderer artifact builder_commit is")
         self.assert_drift("renderer-attestation.json: builder source commit differs")
 
     def test_a_macos_row_with_a_mismatched_release_is_drift(self) -> None:
-        self.retarget_macos("chrome/m158-attested.2", "b" * 40)
+        self.retarget_macos("chrome/m161-attested.1", "b" * 40)
         self.edit_json(drift.LOCK, lambda lock: lock["platforms"][drift.PLATFORM]
-                       .update(release="chrome/m158-attested.3"))
+                       .update(release="chrome/m161-attested.3"))
         self.assert_drift("third-party-lock.json: renderer artifact release_tag")
         self.assert_drift("renderer-attestation.json: artifact release_tag")
         self.assert_drift("is not an asset of the locked release")
 
     def test_a_macos_release_change_without_its_records_is_drift(self) -> None:
         self.edit_json(drift.LOCK, lambda lock: lock["platforms"][drift.PLATFORM]
-                       .update(release="chrome/m158-attested.9"))
+                       .update(release="chrome/m161-attested.9"))
         self.assert_drift("third-party-lock.json: renderer artifact release_tag")
         self.assert_drift("third-party-lock.json: renderer artifact url")
 
@@ -237,7 +238,7 @@ class RendererLockDriftTest(unittest.TestCase):
         self.assertNotIn("release", json.loads(
             (self.root / drift.LOCK).read_text(encoding="utf-8"))["platforms"][drift.PLATFORM])
         self.assertEqual(drift.check(self.root), [])
-        self.retarget_macos("chrome/m158", None)
+        self.retarget_macos("chrome/m161", None)
         self.assertEqual(drift.check(self.root), [])
 
 
@@ -322,7 +323,7 @@ class RendererLockDriftTest(unittest.TestCase):
         self.edit_json(drift.LOCK, bump)
         self.assert_drift("third-party-lock.json: renderer artifact release_tag")
         self.assert_drift("renderer-attestation.json: artifact release_tag")
-        self.assert_drift("docs/getting-started.md: names chrome/m158")
+        self.assert_drift("docs/getting-started.md: names chrome/m161")
 
     def test_one_changed_archive_digest_is_drift(self) -> None:
         self.edit_json(drift.LOCK, lambda lock: lock["platforms"][drift.PLATFORM]["archives"]
@@ -359,7 +360,7 @@ class RendererLockDriftTest(unittest.TestCase):
     def test_an_attestation_record_from_another_release_is_drift(self) -> None:
         self.edit_json(drift.RECORDS[1], lambda record: record["legal_inventory"]["manifest"]
                        .update(url=record["legal_inventory"]["manifest"]["url"]
-                               .replace("chrome/m158", "chrome/m157")))
+                               .replace("chrome/m161", "chrome/m157")))
         self.assert_drift("is not an asset of the locked release")
 
     def test_a_document_with_a_stale_digest_is_drift(self) -> None:
@@ -425,7 +426,7 @@ class RendererLockDriftTest(unittest.TestCase):
 
     def lock_real_archives(self) -> None:
         """Lock the copied record's row with the real archive digests its manifests link."""
-        real = json.loads((ROOT / drift.LOCK).read_text(encoding="utf-8"))["platforms"][self.KEY]
+        real = json.loads(subprocess.check_output(["git", "show", "origin/main:gpu-runtime/renderer-lock.json"], cwd=ROOT, text=True))["platforms"][self.KEY]
         self.edit_json(drift.LOCK, lambda lock: lock["platforms"][self.KEY]
                        .update(archives=dict(real["archives"])))
         self.lock = json.loads((self.root / drift.LOCK).read_text(encoding="utf-8"))
