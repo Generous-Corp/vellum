@@ -67,7 +67,7 @@ SAFE_ROOTS = {
     "web",
 }
 SHA256 = re.compile(r"[0-9a-f]{64}")
-COMMIT = re.compile(r"[0-9a-f]{40}")
+COMMIT = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 SAFE_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,63}")
 SAFE_INSTALL_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,255}")
 MANAGED_LAUNCHER_MARKER = "# managed-by: vellum-install-core-v1"
@@ -731,15 +731,20 @@ def derived_capabilities(
     node_runtime = validate_node_runtime(contents, payload_records, target)
     native_ready = (gpu_renderer and authoring_runtime and ui_runtime and native_backend
                     and native_host and node_runtime)
-    web_required = {
+    browser_capture_required = {
+        "vellum_web_backend.py", "vellum_scenario.py", "vellum_cdp.py",
+        "vellum_cdp_client.py", "vellum_browser.py", "vellum_interaction.py",
+        "vellum_html_source.py",
+    }
+    if "vellum_web_backend.py" in contents and not browser_capture_required.issubset(contents):
+        raise InstallError("browser capture payload is partial")
+    web_required = browser_capture_required | {
         "web/manifest.json", "web/vellum_web_core.js", "web/vellum_web_core.wasm", "web/index.html",
         "web/style.css", "web/vellum_host.js", "web/browser_component_adapter.cpp",
-        "web/text_semantics.js", "web/check_wasm_no_engine.py", "vellum_web_backend.py",
-        "vellum_scenario.py", "vellum_cdp.py", "vellum_cdp_client.py", "vellum_browser.py",
-        "vellum_interaction.py", "vellum_html_source.py",
+        "web/text_semantics.js", "web/check_wasm_no_engine.py",
     }
     web_runtime = web_required.issubset(contents)
-    web_present = any(name.startswith("web/") for name in contents) or "vellum_web_backend.py" in contents
+    web_present = any(name.startswith("web/") for name in contents)
     if web_present and not web_runtime:
         raise InstallError("web payload is partial")
     if web_runtime:

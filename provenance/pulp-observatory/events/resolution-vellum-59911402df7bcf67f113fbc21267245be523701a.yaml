@@ -1,0 +1,22 @@
+{
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "created_at": "2026-12-18T07:47:54Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-59911402df7bcf67f113fbc21267245be523701a",
+  "kind": "resolution",
+  "linked_commits": [
+    "59911402df7bcf67f113fbc21267245be523701a"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1241"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Owner-delegated ruling recorded by the drain lead (owner quote: 'can you let yourself handle both of those and not require me', 2026-12-18); disposition per ruling sheet: the fix belongs to Vellum's browser SVG lowering.",
+  "resolves": "vellum-59911402df7bcf67f113fbc21267245be523701a",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

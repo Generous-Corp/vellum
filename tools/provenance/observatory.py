@@ -709,7 +709,7 @@ def verify_vellum_observatory_pr_tail(
     verify_vellum_observatory_tail(repo, cursor, merge_base)
 
 
-MIRROR_IMPORT_ENTRY = re.compile(r"040000 tree [0-9a-f]{40}(?:[0-9a-f]{24})?\tmirror")
+MIRROR_IMPORT_ENTRY = re.compile(r"040000 tree (?:[0-9a-f]{64}|[0-9a-f]{40})\tmirror")
 
 
 def mirror_only_tree(root: Path, commit: str) -> tuple[bool, list[str]]:

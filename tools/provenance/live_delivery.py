@@ -33,7 +33,7 @@ def validate_enabled_barrier(switch: object, scope: object, cursor: object) -> N
         raise ValueError("live delivery cannot enable while observation scope is frozen")
     barrier = switch.get("barrier_pulp_commit")
     committed = cursor.get("pulp", {}).get("last_scanned_commit") if isinstance(cursor, dict) else None
-    if not isinstance(barrier, str) or re.fullmatch(r"[0-9a-f]{40}", barrier) is None:
+    if not isinstance(barrier, str) or re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", barrier) is None:
         raise ValueError("enabled live delivery requires a full-SHA barrier")
     if barrier != committed:
         raise ValueError("live delivery barrier must equal the committed Pulp cursor")
