@@ -1,0 +1,81 @@
+{
+  "schema": "vellum.framework-platform-closure.v1",
+  "platform": "windows-arm64",
+  "pulp_repository": "Generous-Corp/pulp",
+  "pulp_sha": "5d8ff7496e1df8cdd95ee262486cb7c9b97e1808",
+  "tool": {
+    "path": "tools/scripts/vellum_closure.py",
+    "pulp_blob": "5a3084a36e36ec07378373fefb9153809c70662f"
+  },
+  "configure": {
+    "identity": {
+      "build_type": "Release",
+      "gpu": true,
+      "processor": "ARM64",
+      "skia": true,
+      "system": "Windows",
+      "text_shaping": true
+    },
+    "options_sha256": "38832bb7da893d948e0b665ad9c040b0fa9326cc88c817c300e30535f638e5f7"
+  },
+  "runner_image": {
+    "name": "windows-11-arm",
+    "version": "20261207.238.1"
+  },
+  "renderer_asset": {
+    "name": "skia-build-win-arm64-gpu-release.zip",
+    "sha256": "b66098dddaebf1185b7b6778709b02eccfeaad6774836f63bd36c7cf46b6d248"
+  },
+  "units": [
+    {
+      "name": "canvas",
+      "closure_manifest": "provenance/framework/platforms/windows-arm64/canvas.json",
+      "closure_sha256": "f9a694cfa12757dc7105d3a47c97cca3c287cb57a4709cf1e7e2e5eeb47335c8"
+    },
+    {
+      "name": "dataplane",
+      "closure_manifest": "provenance/framework/platforms/windows-arm64/dataplane.json",
+      "closure_sha256": "07c804e321f42311e31a3eacef3a21c2bc63abe3b4eb9346b423478b13a4909e"
+    },
+    {
+      "name": "design-import",
+      "closure_manifest": "provenance/framework/platforms/windows-arm64/design-import.json",
+      "closure_sha256": "e3582f17e1002106267c664af1fa6e7b3dc4883e5f3f025d6a38c7715c05f987"
+    },
+    {
+      "name": "foundation",
+      "closure_manifest": "provenance/framework/platforms/windows-arm64/foundation.json",
+      "closure_sha256": "811d6b0d3e311146c9fa3e3d2c4063241ee6bb1da786e3f21b13071d627cbb89"
+    },
+    {
+      "name": "gpu-device-api",
+      "closure_manifest": "provenance/framework/platforms/windows-arm64/gpu-device-api.json",
+      "closure_sha256": "0e42ad6b3bd15ba98ea6bafeb31a5ed80833ec6d0969c63533757edcefad5b11"
+    },
+    {
+      "name": "render-2d",
+      "closure_manifest": "provenance/framework/platforms/windows-arm64/render-2d.json",
+      "closure_sha256": "ed3edca334923ac0ec1f6044c94f4fe865afed19b0cef238217ed3b8a1712830"
+    },
+    {
+      "name": "state-core",
+      "closure_manifest": "provenance/framework/platforms/windows-arm64/state-core.json",
+      "closure_sha256": "ef849de37f57aa728ebb39c9c2f632ece89f13a3ddf2091e9c6164d4f7227c50"
+    },
+    {
+      "name": "view-core",
+      "closure_manifest": "provenance/framework/platforms/windows-arm64/view-core.json",
+      "closure_sha256": "357007d8656331578eaa6f09da2f6190eeca705c4c776410bcb5f76e0c288d33"
+    },
+    {
+      "name": "view-script",
+      "closure_manifest": "provenance/framework/platforms/windows-arm64/view-script.json",
+      "closure_sha256": "93f77c54aa4e788189de92c191afcc5ce5c3ffda65165c6f113e30210e774244"
+    }
+  ],
+  "export": {
+    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/49503746856",
+    "artifact_sha256": "b79704189e050d544c59cf4022708acde98031ffb5cc822d8c45a36762485d63",
+    "manifest_sha256": "417f6145990e01f5440076448f984792ed5857b93e8c8ed2bd54378f0d73ac2b"
+  }
+}
