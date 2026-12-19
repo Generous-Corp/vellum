@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -31,6 +32,22 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
     def test_an_unlisted_commit_has_no_version(self) -> None:
         # Control: a commit with no row yields None, which Configure reports as a missing version.
         self.assertIsNone(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get("0" * 40))
+
+    def test_ios_records_reproduce_the_exported_build_info(self) -> None:
+        repo = HERE.parent.parent
+        _, receipt = mirror_package.newest_receipt(repo)
+        for platform in ("ios-device-arm64", "ios-simulator-arm64"):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as generated:
+                record, units = mirror_package.platform_closures.load_record(repo, platform)
+                build_receipt = mirror_package.platform_build_receipt(receipt, record)
+                headers = [
+                    (name, {**closure, "generated_inputs": [
+                        row for row in closure.get("generated_inputs", []) if "build_info.hpp" in row["path"]
+                    ]})
+                    for name, closure in units
+                ]
+                self.assertTrue(any(closure["generated_inputs"] for _, closure in headers))
+                mirror_package.prepare_generated(repo, build_receipt, headers, Path(generated))
 
     def test_every_version_is_a_dotted_triple_for_a_full_commit(self) -> None:
         for sha, version in mirror_package.PLATFORM_BUILD_INFO_VERSIONS.items():
