@@ -38,6 +38,7 @@ PROBED_PLATFORMS = {("Linux", processor, "") for processor in LINUX_PROCESSORS} 
     ("Windows", processor, "") for processor in ("AMD64", "ARM64")
 } | {
     ("Android", "aarch64", ""),
+    ("Android", "x86_64", ""),
     ("iOS", "arm64", "iphoneos"),
     ("iOS", "arm64", "iphonesimulator"),
 }
@@ -177,7 +178,7 @@ class MirrorPlatformTargetTests(unittest.TestCase):
             extra.mkdir()
             record = json.loads((root / "windows-x64/record.json").read_text(encoding="utf-8"))
             record["platform"] = "android-x86_64"
-            record["configure"]["identity"]["processor"] = "x86_64"
+            record["configure"]["identity"]["processor"] = "riscv64"
             record["configure"]["identity"]["system"] = "Android"
             (extra / "record.json").write_text(json.dumps(record), encoding="utf-8")
             index = {"schema": "vellum.framework-platform-index.v1", "platforms": {
@@ -185,8 +186,8 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                 for key in ("linux-x64", "windows-x64", "android-x86_64")}}
             (root / "index.json").write_text(json.dumps(index), encoding="utf-8")
             declared = declared_non_darwin(root)
-        self.assertIn(("Android", "x86_64", ""), declared)
-        self.assertNotIn(("Android", "x86_64", ""), PROBED_PLATFORMS)
+        self.assertIn(("Android", "riscv64", ""), declared)
+        self.assertNotIn(("Android", "riscv64", ""), PROBED_PLATFORMS)
 
     def test_windows_arm64_refuses_tampered_and_missing_manifest(self) -> None:
         root = REPO / platform_closures.ROOT
