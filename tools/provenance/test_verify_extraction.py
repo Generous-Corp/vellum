@@ -380,6 +380,18 @@ class FrameworkGitBatchTests(unittest.TestCase):
 
 
 class VerifyExtractionTests(unittest.TestCase):
+    def test_android_font_header_does_not_raise_framework_name_debt(self) -> None:
+        relative = "framework/core/canvas/include/vellum/canvas/bundled_fonts.hpp"
+        counts, undecodable = verify_extraction.framework_name_debt(ROOT)
+        self.assertNotIn(relative, undecodable)
+        baseline = json.loads(
+            (ROOT / verify_extraction.FRAMEWORK_NAME_DEBT).read_text(encoding="utf-8")
+        )["rules"]
+        self.assertLessEqual(
+            counts["pulp-package-or-target"].get(relative, 0),
+            baseline["pulp-package-or-target"].get(relative, 0),
+        )
+
     def test_authority_phase_is_cross_bound_to_active_lock(self) -> None:
         start = "a" * 40
         record = "b" * 40
