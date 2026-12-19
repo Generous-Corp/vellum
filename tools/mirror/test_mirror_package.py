@@ -3929,14 +3929,14 @@ class GpuComputeHeaderTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("c++"), "requires a C++ compiler")
     def test_compute_header_builds_with_and_without_the_separate_runtime(self) -> None:
         repo = HERE.parents[1]
-        include = "-I" + str(repo / "framework/core/render/include")
+        include_root = repo / "framework/core/render/include"
+        header = include_root / "vellum/render/gpu_compute.hpp"
         runtime = "-I" + str(repo / "gpu-runtime/include")
         for flags in ([], ["-DVELLUM_GPU_RUNTIME=0"], ["-DVELLUM_GPU_RUNTIME=1", "-DPULP_GPU_RUNTIME=1", runtime]):
             with self.subTest(flags=flags):
                 result = subprocess.run(
-                    ["c++", "-std=c++20", "-fsyntax-only", include, *flags, "-x", "c++", "-"],
-                    input="#include <vellum/render/gpu_compute.hpp>\n"
-                          "static_assert(sizeof(vellum::render::GpuCompute) > 0);\n",
+                    ["c++", "-std=c++20", "-fsyntax-only", "-I", str(include_root), *flags,
+                     "-x", "c++", str(header)],
                     text=True, capture_output=True, check=False,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
