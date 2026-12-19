@@ -87,25 +87,20 @@ function installedStems() {
   return cache;
 }
 
-/**
- * Can this machine render `family`?
- *
- * A face file is matched when its stem STARTS WITH the normalized family, so
- * "Roboto" matches Roboto-Regular / Roboto-Bold / RobotoCondensed. That last one
- * is a deliberate over-match: a family we might render slightly wrong is a far
- * better outcome than outlining every label on the machine because the weights
- * are named unusually.
- */
-// What may follow a family name in a face-file stem: weights, styles, and
-// variable or file-format markers. Anything else ("condensed", "mono",
-// "slab") names a different family whose metrics differ.
-const FACE_SUFFIX = /^(?:(?:thin|hairline|extralight|ultralight|light|regular|book|normal|medium|semibold|demibold|bold|extrabold|ultrabold|black|heavy|italic|oblique|variable|vf|var|\[.*\]|[0-9]+))*$/;
+// Each token is a weight, style, variable-font marker or numeric suffix.
+const FACE_TOKEN = /thin|hairline|extralight|ultralight|light|regular|book|normal|medium|semibold|demibold|bold|extrabold|ultrabold|black|heavy|italic|oblique|variable|vf|var|\[[^\[\]]*\]|[0-9]+/y;
 
-/** Whether an installed face-file stem is a face of this family (both normalized). */
+/** Whether an installed face-file stem is a face of this family. */
 export function familyMatchesStem(family, stem) {
   const want = normalize(family);
   const have = normalize(stem);
-  return have === want || (have.startsWith(want) && FACE_SUFFIX.test(have.slice(want.length)));
+  if (!have.startsWith(want)) return false;
+
+  FACE_TOKEN.lastIndex = want.length;
+  while (FACE_TOKEN.lastIndex < have.length) {
+    if (!FACE_TOKEN.test(have)) return false;
+  }
+  return true;
 }
 
 export function isFontAvailable(family) {

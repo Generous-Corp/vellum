@@ -48,7 +48,7 @@ RECORD_KEYS = {"schema", "platform", "pulp_repository", "pulp_sha", "tool", "con
 EXPORT_RUN = re.compile(r"https://github\.com/Generous-Corp/pulp/actions/runs/[1-9][0-9]*\Z")
 PULP_REPOSITORY = "Generous-Corp/pulp"
 EXPORTER = "tools/scripts/vellum_closure.py"
-SHA40 = re.compile(r"[0-9a-f]{40}\Z")
+SHA40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 UNIT_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 # The platform the export receipt's closures describe; it has no record.
@@ -82,7 +82,7 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def verify_export_artifact(key: str, record: dict[str, Any], archive: bytes) -> None:
+def verify_export_artifact(repo: Path, key: str, record: dict[str, Any], archive: bytes) -> None:
     """Prove a downloaded Pulp closure artifact is the one named by ``record``.
 
     The record is Vellum-controlled, so its hashes are not evidence by
@@ -122,7 +122,6 @@ def verify_export_artifact(key: str, record: dict[str, Any], archive: bytes) -> 
         if not isinstance(export_meta, dict) or any(export_meta.get(name) != value
                                                     for name, value in expected_meta.items()):
             raise RecordError(f"{ROOT}/{key}/record.json: downloaded export.json does not match the record")
-        units = []
         downloaded_units = []
         for unit in record["units"]:
             name = f"{unit['name']}.json"
@@ -134,7 +133,8 @@ def verify_export_artifact(key: str, record: dict[str, Any], archive: bytes) -> 
                 json.loads(data)
             except (UnicodeDecodeError, ValueError) as exc:
                 raise RecordError(f"{ROOT}/{key}/record.json: downloaded {name} is not JSON: {exc}") from exc
-            units.append(unit)
+            if data != (repo / unit["closure_manifest"]).read_bytes():
+                raise RecordError(f"{unit['closure_manifest']}: differs from the downloaded Pulp manifest")
             downloaded_units.append({"name": unit["name"], "closure_sha256": digest})
         downloaded_binding = manifest_binding_sha256(export["artifact_sha256"], downloaded_units)
         if export["manifest_sha256"] != downloaded_binding:
@@ -194,7 +194,10 @@ def index(repo: Path) -> dict[str, str]:
             raise RecordError(f"{ancestor.as_posix()}: platform index ancestor must not be a symlink")
     if not (repo / INDEX).exists() and not (repo / INDEX).is_symlink():
         return {}
-    document = _load_json(repo, INDEX, "the platform index")
+    return parse_index(_load_json(repo, INDEX, "the platform index"))
+
+
+def parse_index(document: Any) -> dict[str, str]:
     if not isinstance(document, dict) or set(document) != {"schema", "platforms"} \
             or document["schema"] != INDEX_SCHEMA or not isinstance(document["platforms"], dict):
         raise RecordError(f"{INDEX}: must be an object with schema {INDEX_SCHEMA} and a platforms object")

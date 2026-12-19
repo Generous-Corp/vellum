@@ -187,7 +187,7 @@ def with_respelled_definitions(definitions) -> list[str]:
         if name in DEFINITION_RESPELLINGS:
             result.add(DEFINITION_RESPELLINGS[name] + separator + value)
     return sorted(result)
-SHA40 = re.compile(r"[0-9a-f]{40}\Z")
+SHA40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 # A Visual Studio generator adds this utility target as a dependency of every
 # target it builds, so a platform record exported on Windows names it in each

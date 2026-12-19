@@ -19,6 +19,8 @@
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/widget_bridge.hpp>
+#include <vellum/view/canvas_widget.hpp>
+#include <vellum/canvas/recording_canvas.hpp>
 #include <vellum/view/widgets.hpp>
 #include <vellum/view/gesture.hpp>
 
@@ -209,6 +211,101 @@ FRAMEWORK_TEST(reload_rejects_effectful_groups_even_when_the_script_catches_the_
     CHECK(!session.reload(&error));
     CHECK(error.find("effectful capability: storage") != std::string::npos);
     CHECK(session.bridge() == old);
+}
+
+FRAMEWORK_TEST(canvas_replay_accepts_the_save_depth_limit) {
+    view::CanvasWidget widget;
+    widget.set_bounds({0, 0, 0, 0});
+    for (int i = 0; i < view::CanvasWidget::kMaxReplaySaveDepth; ++i) {
+        vellum::view::CanvasDrawCmd cmd;
+        cmd.type = vellum::view::CanvasDrawCmd::Type::save;
+        widget.add_command(cmd);
+    }
+    vellum::view::CanvasDrawCmd draw;
+    draw.type = vellum::view::CanvasDrawCmd::Type::fill_rect;
+    draw.w = 10.0f;
+    draw.h = 10.0f;
+    widget.add_command(draw);
+    for (int i = 0; i < view::CanvasWidget::kMaxReplaySaveDepth; ++i) {
+        vellum::view::CanvasDrawCmd cmd;
+        cmd.type = vellum::view::CanvasDrawCmd::Type::restore;
+        widget.add_command(cmd);
+    }
+
+    vellum::canvas::RecordingCanvas recorder;
+    widget.paint(recorder);
+    CHECK(recorder.count(vellum::canvas::DrawCommand::Type::save) ==
+          static_cast<std::size_t>(view::CanvasWidget::kMaxReplaySaveDepth));
+    CHECK(recorder.count(vellum::canvas::DrawCommand::Type::fill_rect) == 1);
+    CHECK(recorder.save_count() == 0);
+}
+
+FRAMEWORK_TEST(canvas_replay_rejects_save_overflow_with_balanced_state) {
+    view::CanvasWidget widget;
+    widget.set_bounds({0, 0, 0, 0});
+    vellum::view::CanvasDrawCmd translate;
+    translate.type = vellum::view::CanvasDrawCmd::Type::translate;
+    translate.x = 12.0f;
+    translate.y = 7.0f;
+    widget.add_command(translate);
+    for (int i = 0; i < view::CanvasWidget::kMaxReplaySaveDepth + 1; ++i) {
+        vellum::view::CanvasDrawCmd cmd;
+        cmd.type = vellum::view::CanvasDrawCmd::Type::save;
+        widget.add_command(cmd);
+    }
+    vellum::view::CanvasDrawCmd rejected_transform;
+    rejected_transform.type = vellum::view::CanvasDrawCmd::Type::translate;
+    rejected_transform.x = 100.0f;
+    rejected_transform.y = 100.0f;
+    widget.add_command(rejected_transform);
+    for (int i = 0; i < view::CanvasWidget::kMaxReplaySaveDepth + 1; ++i) {
+        vellum::view::CanvasDrawCmd cmd;
+        cmd.type = vellum::view::CanvasDrawCmd::Type::restore;
+        widget.add_command(cmd);
+    }
+    vellum::view::CanvasDrawCmd draw;
+    draw.type = vellum::view::CanvasDrawCmd::Type::fill_rect;
+    draw.w = 10.0f;
+    draw.h = 10.0f;
+    widget.add_command(draw);
+
+    vellum::canvas::RecordingCanvas recorder;
+    widget.paint(recorder);
+    const auto transform = recorder.current_transform();
+    CHECK(transform.e == 12.0f && transform.f == 7.0f);
+    CHECK(recorder.count(vellum::canvas::DrawCommand::Type::save) ==
+          static_cast<std::size_t>(view::CanvasWidget::kMaxReplaySaveDepth));
+    CHECK(recorder.count(vellum::canvas::DrawCommand::Type::fill_rect) == 1);
+    CHECK(recorder.save_count() == 0);
+}
+
+FRAMEWORK_TEST(canvas_group_replay_counts_its_wrapper_save) {
+    view::CanvasWidget widget;
+    widget.set_bounds({0, 0, 0, 0});
+    CHECK(widget.begin_group("depth"));
+    for (int i = 0; i < view::CanvasWidget::kMaxReplaySaveDepth - 1; ++i) {
+        vellum::view::CanvasDrawCmd cmd;
+        cmd.type = vellum::view::CanvasDrawCmd::Type::save;
+        widget.add_command(cmd);
+    }
+    vellum::view::CanvasDrawCmd grouped_draw;
+    grouped_draw.type = vellum::view::CanvasDrawCmd::Type::fill_rect;
+    grouped_draw.w = 10.0f;
+    grouped_draw.h = 10.0f;
+    widget.add_command(grouped_draw);
+    for (int i = 0; i < view::CanvasWidget::kMaxReplaySaveDepth - 1; ++i) {
+        vellum::view::CanvasDrawCmd cmd;
+        cmd.type = vellum::view::CanvasDrawCmd::Type::restore;
+        widget.add_command(cmd);
+    }
+    CHECK(widget.end_group());
+
+    vellum::canvas::RecordingCanvas recorder;
+    widget.paint(recorder);
+    CHECK(recorder.count(vellum::canvas::DrawCommand::Type::save) ==
+          static_cast<std::size_t>(view::CanvasWidget::kMaxReplaySaveDepth));
+    CHECK(recorder.count(vellum::canvas::DrawCommand::Type::fill_rect) == 1);
+    CHECK(recorder.save_count() == 0);
 }
 
 FRAMEWORK_TEST(reload_publishes_root_disabled_state) {

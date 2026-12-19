@@ -402,6 +402,11 @@ vellum_add_framework_test(render-surface-logic
 target_include_directories(vellum-framework-render-surface-logic-test PRIVATE
     "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 
+vellum_add_direct_framework_test(graphite-image-cache-key
+    SOURCE graphite_image_cache_key_test.cpp)
+target_include_directories(vellum-framework-graphite-image-cache-key-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/render/src")
+
 # The render unit's runtime hooks name the GPU device layer's environment
 # variables with Vellum's prefix.
 # It calls gpu_runtime::runtime_options(), which only the gpu-runtime device

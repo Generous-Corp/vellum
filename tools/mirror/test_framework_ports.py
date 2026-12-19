@@ -717,25 +717,41 @@ class PlatformScopeTest(unittest.TestCase):
         self.assertNotEqual(ignores_post, text)
         self.assertTrue(any("PostMessageW" in f for f in self.win32_rule_failures(ignores_post)))
 
-    def test_main_thread_scope_is_macos_and_linux_x64(self) -> None:
-        # Pulp compiles main_thread.cpp on every platform: its body is the
-        # Apple run-loop source and is empty on Linux, where the host run loop
-        # supplies the main thread, so Linux x64 compiles it. Windows uses the
-        # separate message-window fallback source added for that platform.
+    def test_main_thread_scope_includes_windows_x64(self) -> None:
+        # Pulp compiles main_thread.cpp on every platform. The platform
+        # records currently use it on macOS, Linux x64, and Windows x64.
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
         self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
-                         frozenset({"macos-arm64", "linux-x64"}))
+                         frozenset({"macos-arm64", "linux-x64", "windows-x64"}))
 
-    def test_main_thread_dependent_sources_stay_on_macos(self) -> None:
-        # file_drag.cpp posts through MainThreadScope and the popup stub takes
-        # one; only macOS has a backend for it, so they are not compiled on
-        # Linux or Windows until that backend lands.
+    def test_main_thread_dependent_sources_include_linux_and_windows_x64(self) -> None:
+        # These sources are compiled by the platform records for all three
+        # platforms that provide the current main-thread backend.
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
         for name in ("file_drag.cpp", "file_drag_stub.cpp", "popup_window_stub.cpp"):
             with self.subTest(name=name):
-                self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"), frozenset({"macos-arm64"}))
+                self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"),
+                                 frozenset({"macos-arm64", "linux-x64", "windows-x64"}))
+
+    def test_platform_extensions_preserve_prior_scope_rows(self) -> None:
+        rows, errors = fp.load(HERE.parents[1])
+        self.assertEqual(errors, [])
+        prior_scopes = {
+            "file_drag.cpp": {"macos-arm64"},
+            "file_drag_stub.cpp": {"macos-arm64"},
+            "main_thread.cpp": {"macos-arm64", "linux-x64"},
+            "popup_window_stub.cpp": {"macos-arm64"},
+        }
+        for name, prior_scope in prior_scopes.items():
+            with self.subTest(name=name):
+                path = f"framework/core/platform/src/{name}"
+                history = [row for row in rows if row["framework_path"] == path]
+                _, _, prior_scopes_by_path, errors = fp.replay_scoped(history[:-1], set())
+                self.assertEqual(errors, [])
+                self.assertEqual(prior_scopes_by_path.get(path), prior_scope)
+                self.assertEqual(history[-1]["change"], "scoped")
 
     def test_plugin_instance_hooks_are_compiled_where_pulp_compiles_them(self) -> None:
         # Pulp's core/runtime/CMakeLists.txt adds plugin_instance_hooks.cpp to

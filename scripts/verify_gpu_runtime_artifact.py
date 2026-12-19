@@ -462,7 +462,7 @@ def verify(archive: Path, repo: Path | None,
     require(metadata.get("version") == version, "artifact record version differs from the name")
     require(metadata.get("target") == target, "artifact record target differs from the name")
     require(isinstance(metadata.get("source_commit"), str)
-            and re.fullmatch(r"[0-9a-f]{40}", metadata["source_commit"]) is not None,
+            and re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", metadata["source_commit"]) is not None,
             "artifact record source commit is malformed")
     require(metadata.get("source_tree_clean") is True, "artifact was built from a dirty tree")
 

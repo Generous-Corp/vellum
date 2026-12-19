@@ -18,7 +18,7 @@ REPORT_PATH = OBSERVATORY / "reports/current.json"
 README_PATH = OBSERVATORY / "README.md"
 SCHEMA = "vellum.pulp-observation-scope.v1"
 DECISION = "decisions/0011-scope-pulp-observation-to-the-activation-window.md"
-FULL_SHA = re.compile(r"[0-9a-f]{40}\Z")
+FULL_SHA = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 SCOPE_KEYS = {
     "schema", "decision", "state", "pulp_repository", "frozen_pulp_commit",
     "later_history_covered_by",

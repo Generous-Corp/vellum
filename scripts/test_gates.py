@@ -204,7 +204,7 @@ class GatesTest(unittest.TestCase):
         self.assertIn("observatory.py reconcile", result.stdout)
         self.assertIn(f"--vellum-target {head}", result.stdout)
         self.assertIn("--write --events-only", result.stdout)
-        self.assertRegex(result.stdout, r"--pulp-target [0-9a-f]{40}")
+        self.assertRegex(result.stdout, r"--pulp-target (?:[0-9a-f]{64}|[0-9a-f]{40})")
         self.assertIn("LAST change before the final push", result.stdout)
         self.assertIn("merge origin/main first", result.stdout)
         # Read-only: the check wrote no event and left the tree clean.

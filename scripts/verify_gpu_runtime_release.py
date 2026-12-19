@@ -50,7 +50,7 @@ LOCK = Path("gpu-runtime/renderer-lock.json")
 HEADERS = Path("gpu-runtime/include")
 BUILDER = "https://github.com/danielraffel/skia-builder"
 SHA = re.compile(r"^[0-9a-f]{64}$")
-COMMIT = re.compile(r"^[0-9a-f]{40}$")
+COMMIT = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 ADAPTER_SUCCESS = re.compile(r"gpu-runtime artifact consumer: ok \(Dawn [^\s,()]+, compute up\)")
 HERE = Path(__file__).resolve().parent
@@ -281,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
                               platform=args.platform)
             text = json.dumps(record, indent=2, sort_keys=True) + "\n"
             args.output.write_text(text, encoding="utf-8")
-            sys.stdout.write(text)
+            print("verify-gpu-runtime-release: validation passed")
         else:
             digest = finalize(args.gpu_dir, args.record, args.version,
                               args.source_commit, args.output,

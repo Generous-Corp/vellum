@@ -146,3 +146,11 @@ The native bridge calls `globalThis.__vellum.renderJSON()`,
 `dispatchJSON(...)`, `snapshotStateJSON()`, and `restoreStateJSON(...)`. Those
 names form a versioned host protocol, not a browser global API for applications
 to call directly.
+
+For a host that owns the model, `restoreStateJSON` also accepts a
+`vellum.authoring-host.v1` envelope with `kind: "model-seed"`
+and a `state` object containing `application_id`, `application_state_version`,
+and `model`. The application ID
+and state version must match the mounted application. The runtime renders
+the supplied model with the current component state. A full snapshot still
+requires its saved hook layout to match the resulting tree.

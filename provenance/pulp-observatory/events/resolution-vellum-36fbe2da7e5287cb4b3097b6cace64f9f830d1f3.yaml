@@ -1,0 +1,22 @@
+{
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "created_at": "2026-12-18T07:47:54Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-36fbe2da7e5287cb4b3097b6cace64f9f830d1f3",
+  "kind": "resolution",
+  "linked_commits": [
+    "36fbe2da7e5287cb4b3097b6cace64f9f830d1f3"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1249"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Owner-delegated ruling recorded by the drain lead (owner quote: 'can you let yourself handle both of those and not require me', 2026-12-18); disposition per ruling sheet: the affected `SkiaDawnSurface` path is supplied by the Vellum graphics package.",
+  "resolves": "vellum-36fbe2da7e5287cb4b3097b6cace64f9f830d1f3",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}
