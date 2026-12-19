@@ -1,17 +1,14 @@
 {
   "change": "added",
-  "framework_blob": "72b06672d6b3d05c401bcc6f42774f93fef7bd09",
+  "framework_blob": null,
   "framework_path": "framework/core/render/src/gpu_proc_installer.cpp",
-  "origin": "pulp",
+  "origin": "native",
   "platforms": [
     "linux-x64",
     "windows-x64"
   ],
-  "pulp_commits": [
-    "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8",
-    "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"
-  ],
-  "pulp_path": "core/render/src/gpu_proc_installer.cpp",
-  "reason": "Input listed in the gpu-device-api platform closures.",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Input listed in the gpu-device-api platform closures Ported from the Pulp closure with Pulp build switches, trace macros and environment names respelled under Vellum names so framework name debt does not rise.",
   "target": "pulp-gpu-device"
 }

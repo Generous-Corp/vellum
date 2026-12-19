@@ -1,16 +1,23 @@
 #pragma once
 
 // Implementation state behind the handles in <vellum/render/gpu_pass.hpp>.
-// Private to pulp-render; tests that need the Dawn objects include it with
+// Private to vellum-render; tests that need the Dawn objects include it with
 // the render source directory on their include path.
 
 #include <vellum/render/gpu_pass.hpp>
 
-#if defined(PULP_HAS_SKIA) && defined(PULP_HAS_WEBGPU) && !defined(__EMSCRIPTEN__)
-#define PULP_GPU_PASS_HAS_DAWN 1
+#ifndef VELLUM_HAS_SKIA
+#define VELLUM_HAS_SKIA 0
+#endif
+#ifndef VELLUM_HAS_WEBGPU
+#define VELLUM_HAS_WEBGPU 0
+#endif
+
+#if defined(VELLUM_HAS_SKIA) && defined(VELLUM_HAS_WEBGPU) && !defined(__EMSCRIPTEN__)
+#define VELLUM_GPU_PASS_HAS_DAWN 1
 #include "webgpu/webgpu_cpp.h"
 #else
-#define PULP_GPU_PASS_HAS_DAWN 0
+#define VELLUM_GPU_PASS_HAS_DAWN 0
 #endif
 
 #include <cstdint>
@@ -22,7 +29,7 @@
 
 namespace vellum::render::detail {
 
-#if PULP_GPU_PASS_HAS_DAWN
+#if VELLUM_GPU_PASS_HAS_DAWN
 
 struct GpuDeviceState {
     wgpu::Device device;
@@ -115,7 +122,7 @@ struct GpuFrameState {
     void release_writes();
 };
 
-#else // !PULP_GPU_PASS_HAS_DAWN
+#else // !VELLUM_GPU_PASS_HAS_DAWN
 
 struct GpuDeviceState {
     GpuDeviceCapabilities capabilities;
@@ -145,7 +152,7 @@ struct GpuFrameState {
     bool submitted = false;
 };
 
-#endif // PULP_GPU_PASS_HAS_DAWN
+#endif // VELLUM_GPU_PASS_HAS_DAWN
 
 /// Reaches the private state of the public handles.
 struct GpuAccess {

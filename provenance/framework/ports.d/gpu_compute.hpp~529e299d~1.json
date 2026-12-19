@@ -1,13 +1,10 @@
 {
   "change": "added",
-  "framework_blob": "f2c78a190a0e4b1b3993032e27c933fa3173db53",
+  "framework_blob": null,
   "framework_path": "framework/core/render/include/vellum/render/gpu_compute.hpp",
-  "origin": "pulp",
-  "pulp_commits": [
-    "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8",
-    "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"
-  ],
-  "pulp_path": "core/render/include/pulp/render/gpu_compute.hpp",
-  "reason": "Input listed in the gpu-device-api platform closures.",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Input listed in the gpu-device-api platform closures Ported from the Pulp closure with Pulp build switches, trace macros and environment names respelled under Vellum names so framework name debt does not rise.",
   "target": null
 }

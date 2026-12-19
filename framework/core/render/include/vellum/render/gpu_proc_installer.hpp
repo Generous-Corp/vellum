@@ -7,7 +7,7 @@
 // once.
 //
 // By default the installer is Pulp's own: it installs Dawn's native procs once
-// per process. A build configured with PULP_DAWN_PROCS_HOST_OWNED has no
+// per process. A build configured with VELLUM_DAWN_PROCS_HOST_OWNED has no
 // default: ensure_dawn_procs() fails until a host registers an installer. An embedding host that owns the table instead (because it
 // authenticates the Dawn build, shares the table with other code, or installs
 // it itself) registers its installer with set_dawn_proc_installer() before any
@@ -19,7 +19,11 @@
 // GPU device API alone.
 #pragma once
 
-#if defined(PULP_GPU_RUNTIME)
+#ifndef VELLUM_GPU_RUNTIME
+#define VELLUM_GPU_RUNTIME 0
+#endif
+
+#if defined(VELLUM_GPU_RUNTIME)
 // This build's device layer is gpu-runtime's (tools/cmake/PulpGpuRuntime.cmake):
 // these are its types and functions under their Pulp names, so a Pulp object
 // and a gpu-runtime object are one and the same.
@@ -30,7 +34,7 @@ using gpu_runtime::DawnProcInstaller;
 using gpu_runtime::ensure_dawn_procs;
 using gpu_runtime::set_dawn_proc_installer;
 } // namespace vellum::render
-#else // !PULP_GPU_RUNTIME
+#else // !VELLUM_GPU_RUNTIME
 
 #include <string>
 
@@ -71,4 +75,4 @@ struct DawnProcInstaller {
 
 } // namespace vellum::render
 
-#endif // PULP_GPU_RUNTIME
+#endif // VELLUM_GPU_RUNTIME

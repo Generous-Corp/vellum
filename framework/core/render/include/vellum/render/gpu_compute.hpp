@@ -1,20 +1,24 @@
 #pragma once
 
-#if defined(PULP_GPU_RUNTIME)
+#ifndef VELLUM_GPU_RUNTIME
+#define VELLUM_GPU_RUNTIME 0
+#endif
+
+#if defined(VELLUM_GPU_RUNTIME)
 // This build's device layer is gpu-runtime's (tools/cmake/PulpGpuRuntime.cmake):
 // these are its types and functions under their Pulp names, so a Pulp object
 // and a gpu-runtime object are one and the same.
 #include <gpu_runtime/gpu_compute.hpp>
 // The Pulp names of the types it uses, as the header always provided.
 #include <vellum/render/gpu_surface.hpp>
-#ifdef PULP_BENCHMARK
+#ifdef VELLUM_BENCHMARK
 #include <vellum/render/bench/perf_counters.hpp>
 #endif
 
 namespace vellum::render {
 using gpu_runtime::GpuCompute;
 } // namespace vellum::render
-#else // !PULP_GPU_RUNTIME
+#else // !VELLUM_GPU_RUNTIME
 
 #include <vellum/render/gpu_surface.hpp>
 
@@ -27,7 +31,7 @@ using gpu_runtime::GpuCompute;
 #include <string>
 #include <vector>
 
-#ifdef PULP_BENCHMARK
+#ifdef VELLUM_BENCHMARK
 #include <vellum/render/bench/perf_counters.hpp>
 #endif
 
@@ -798,11 +802,11 @@ public:
 
     static std::unique_ptr<GpuCompute> create();
 
-#ifdef PULP_BENCHMARK
+#ifdef VELLUM_BENCHMARK
     /// Install (or clear) the zero-copy benchmark perf-counter sink.
     /// The implementation accumulates upload/readback/dispatch times
     /// around Dawn `WriteBuffer`, `Submit`, and `MapAsync`+memcpy calls.
-    /// Tooling-only; compiled out unless PULP_BENCHMARK is defined.
+    /// Tooling-only; compiled out unless VELLUM_BENCHMARK is defined.
     virtual void set_bench_counters(bench::PerfCounters* counters) = 0;
 #endif
 
@@ -812,4 +816,4 @@ public:
 
 } // namespace vellum::render
 
-#endif // PULP_GPU_RUNTIME
+#endif // VELLUM_GPU_RUNTIME

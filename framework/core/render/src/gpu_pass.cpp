@@ -4,7 +4,13 @@
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/runtime/log.hpp>
 
-#if PULP_GPU_PASS_HAS_DAWN
+// The Pulp closure leaves this internal option absent when Graphite canvas
+// support is unavailable. Keep the same disabled default under the Vellum name.
+#ifndef VELLUM_CANVAS_GRAPHITE
+#define VELLUM_CANVAS_GRAPHITE 0
+#endif
+
+#if VELLUM_GPU_PASS_HAS_DAWN
 #include <vellum/canvas/skia_canvas.hpp>
 
 #include "gpu_readback.hpp"
@@ -207,7 +213,7 @@ std::array<std::uint8_t, 4> GpuPixels::rgba8_at(std::uint32_t x, std::uint32_t y
     }
 }
 
-#if PULP_GPU_PASS_HAS_DAWN
+#if VELLUM_GPU_PASS_HAS_DAWN
 
 // ── Dawn-backed implementation ───────────────────────────────────────────
 
@@ -1629,7 +1635,7 @@ GpuStatus draw_gpu_texture(canvas::Canvas& canvas, const GpuTexture& texture, fl
         return Err(make_error(GpuError::Kind::invalid_argument,
                               "an unsubmitted GpuFrame writes this texture; submit it first"));
 
-#if PULP_CANVAS_GRAPHITE
+#if VELLUM_CANVAS_GRAPHITE
     auto* skia = dynamic_cast<canvas::SkiaCanvas*>(&canvas);
     if (skia == nullptr)
         return Err(make_error(GpuError::Kind::unavailable,
@@ -1652,7 +1658,7 @@ GpuStatus draw_gpu_texture(canvas::Canvas& canvas, const GpuTexture& texture, fl
 #endif
 }
 
-#else // !PULP_GPU_PASS_HAS_DAWN
+#else // !VELLUM_GPU_PASS_HAS_DAWN
 
 // ── Builds without Dawn: everything reports `unavailable` ────────────────
 
@@ -1775,6 +1781,6 @@ GpuStatus draw_gpu_texture(canvas::Canvas&, const GpuTexture&, float, float, flo
     return Err(no_dawn());
 }
 
-#endif // PULP_GPU_PASS_HAS_DAWN
+#endif // VELLUM_GPU_PASS_HAS_DAWN
 
 } // namespace vellum::render
