@@ -21,7 +21,6 @@
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkSurface.h"
-#include "include/core/SkSurfaces.h"
 #include "../../framework/core/canvas/src/skia_gradient_compat.hpp"
 #endif
 
@@ -80,7 +79,7 @@ int check_rec2020_fixture() {
 #ifdef VELLUM_HAS_SKIA
     const SkColor4f native_stops[] = {{stops[0].r, stops[0].g, stops[0].b, 1.0f},
                                       {stops[1].r, stops[1].g, stops[1].b, 1.0f}};
-    const SkPoint points[] = {{-0.5f, 0.0f}, {2.5f, 0.0f}};
+    const SkPoint points[] = {{0.5f, 0.0f}, {2.5f, 0.0f}};
     auto shader = vellum::canvas::skia_gradient::make_linear(
         points, native_stops, nullptr, 2, SkTileMode::kClamp, method);
     auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(3, 1));

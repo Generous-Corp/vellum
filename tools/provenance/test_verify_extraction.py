@@ -812,7 +812,7 @@ class VerifyExtractionTests(unittest.TestCase):
 
     def test_canvas_raster_parity_uses_m161_raster_factory(self) -> None:
         source = (ROOT / "tools/framework-tests/canvas_raster_parity_test.cpp").read_text(encoding="utf-8")
-        self.assertIn("#include \"include/core/SkSurfaces.h\"", source)
+        self.assertIn("#include \"include/core/SkSurface.h\"", source)
         self.assertIn("SkSurfaces::Raster(SkImageInfo::MakeN32Premul(3, 1))", source)
 
     def test_framework_tests_refuse_pulp_origin_blobs(self) -> None:
