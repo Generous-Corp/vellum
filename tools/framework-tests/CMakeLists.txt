@@ -442,8 +442,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         ARGS "${PROJECT_SOURCE_DIR}/fixtures/canvas/pulp-raster-parity.pam")
     target_include_directories(vellum-framework-canvas-raster-parity-test PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/render/src")
-    target_compile_definitions(vellum-framework-canvas-raster-parity-test PRIVATE
-        VELLUM_HAS_SKIA=1)
+    # Keep this parity fixture on the public Canvas/screenshot seam; provider
+    # archives do not export private Skia raster symbols to test executables.
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES canvas_raster_parity_test.cpp)
 endif()

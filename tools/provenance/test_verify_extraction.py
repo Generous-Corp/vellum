@@ -805,15 +805,17 @@ class VerifyExtractionTests(unittest.TestCase):
                              {"tools/framework-tests-extra/widget_bridge_test.cpp",
                               "graphics/widget_bridge_test.cpp"})
 
-    def test_canvas_raster_parity_uses_the_vellum_skia_macro(self) -> None:
+    def test_canvas_raster_parity_uses_public_gradient_and_screenshot_apis(self) -> None:
         source = (ROOT / "tools/framework-tests/canvas_raster_parity_test.cpp").read_text(encoding="utf-8")
         self.assertNotIn("PULP_HAS_SKIA", source)
-        self.assertEqual(source.count("VELLUM_HAS_SKIA"), 2)
+        self.assertNotIn("VELLUM_HAS_SKIA", source)
+        self.assertIn("set_fill_gradient_linear", source)
+        self.assertIn("render_to_rgba", source)
 
-    def test_canvas_raster_parity_uses_m161_raster_factory(self) -> None:
+    def test_canvas_raster_parity_does_not_link_private_skia_symbols(self) -> None:
         source = (ROOT / "tools/framework-tests/canvas_raster_parity_test.cpp").read_text(encoding="utf-8")
-        self.assertIn("#include \"include/core/SkSurface.h\"", source)
-        self.assertIn("SkSurfaces::Raster(SkImageInfo::MakeN32Premul(3, 1))", source)
+        self.assertNotIn("SkSurface", source)
+        self.assertNotIn("SkSurfaces::Raster", source)
 
     def test_framework_tests_refuse_pulp_origin_blobs(self) -> None:
         recorded = b"// recorded in the transfer\nint recorded_marker = 1;\n"

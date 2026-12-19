@@ -12,17 +12,7 @@
 #include <cstdint>
 #include <fstream>
 #include <string>
-#include <utility>
 #include <vector>
-
-#ifdef VELLUM_HAS_SKIA
-#include "include/core/SkCanvas.h"
-#include "include/core/SkColor.h"
-#include "include/core/SkImageInfo.h"
-#include "include/core/SkPaint.h"
-#include "include/core/SkSurface.h"
-#include "../../framework/core/canvas/src/skia_gradient_compat.hpp"
-#endif
 
 namespace {
 
@@ -45,6 +35,32 @@ int fail(const char* message) {
 
 bool close(float actual, float expected) { return std::abs(actual - expected) <= 0.0025f; }
 bool exact_fixture(float actual, float expected) { return std::abs(actual - expected) <= 1.0e-6f; }
+
+class GradientScene final : public vellum::view::View {
+public:
+    void paint(canvas::Canvas& target) override {
+        target.set_gradient_interpolation(method_);
+        target.set_fill_gradient_linear(0.5f, 0.0f, 2.5f, 0.0f, stops_, positions_, 2);
+        target.fill_rect(0.0f, 0.0f, 3.0f, 1.0f);
+    }
+
+private:
+    const canvas::GradientInterpolation method_{canvas::GradientColorSpace::rec2020,
+                                                canvas::GradientHueMethod::shorter};
+    const canvas::Color stops_[2] = {
+        canvas::Color::rgba(0.1f, 0.2f, 0.3f),
+        canvas::Color::rgba(0.8f, 0.6f, 0.4f),
+    };
+    const float positions_[2] = {0.0f, 1.0f};
+};
+
+bool check_pixel(const std::vector<std::uint8_t>& rgba, std::size_t index,
+                 const canvas::Color& expected) {
+    const std::size_t offset = index * 4;
+    return offset + 3 < rgba.size() && close(rgba[offset] / 255.0f, expected.r) &&
+           close(rgba[offset + 1] / 255.0f, expected.g) &&
+           close(rgba[offset + 2] / 255.0f, expected.b) && rgba[offset + 3] == 255;
+}
 
 int check_rec2020_fixture() {
     const canvas::Color stops[] = {
@@ -76,33 +92,17 @@ int check_rec2020_fixture() {
         return fail("Rec.2020 fixture matches the gamma-2.4 negative control");
     }
 
-#ifdef VELLUM_HAS_SKIA
-    const SkColor4f native_stops[] = {{stops[0].r, stops[0].g, stops[0].b, 1.0f},
-                                      {stops[1].r, stops[1].g, stops[1].b, 1.0f}};
-    const SkPoint points[] = {{0.5f, 0.0f}, {2.5f, 0.0f}};
-    auto shader = vellum::canvas::skia_gradient::make_linear(
-        points, native_stops, nullptr, 2, SkTileMode::kClamp, method);
-    auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(3, 1));
-    if (!shader || !surface) return fail("native Skia Rec.2020 fixture could not be created");
-    SkPaint paint;
-    paint.setShader(std::move(shader));
-    surface->getCanvas()->drawRect({0, 0, 3, 1}, paint);
-    std::uint32_t pixels[3] = {};
-    if (!surface->readPixels(SkImageInfo::MakeN32Premul(3, 1), pixels, sizeof(pixels), 0, 0))
-        return fail("native Skia Rec.2020 fixture could not be read");
-    const auto channel = [](std::uint32_t pixel, int shift) {
-        return static_cast<float>((pixel >> shift) & 0xffu) / 255.0f;
-    };
-    if (!close(channel(pixels[0], 16), stops[0].r) || !close(channel(pixels[0], 8), stops[0].g) ||
-        !close(channel(pixels[0], 0), stops[0].b) ||
-        !close(channel(pixels[1], 16), expected_midpoint.r) ||
-        !close(channel(pixels[1], 8), expected_midpoint.g) ||
-        !close(channel(pixels[1], 0), expected_midpoint.b) ||
-        !close(channel(pixels[2], 16), stops[1].r) || !close(channel(pixels[2], 8), stops[1].g) ||
-        !close(channel(pixels[2], 0), stops[1].b)) {
-        return fail("native Skia CSS Rec.2020 fixture changed");
+    GradientScene scene;
+    std::uint32_t pixel_width = 0;
+    std::uint32_t pixel_height = 0;
+    const auto rgba = vellum::view::render_to_rgba(scene, 3, 1, 1.0f, &pixel_width, &pixel_height);
+    if (pixel_width != 3 || pixel_height != 1 || rgba.size() != 12) {
+        return fail("native CSS Rec.2020 fixture could not be read");
     }
-#endif
+    if (!check_pixel(rgba, 0, stops[0]) || !check_pixel(rgba, 1, expected_midpoint) ||
+        !check_pixel(rgba, 2, stops[1])) {
+        return fail("native CSS Rec.2020 fixture changed");
+    }
     return 0;
 }
 
