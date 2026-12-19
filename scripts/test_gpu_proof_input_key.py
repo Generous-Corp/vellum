@@ -28,6 +28,22 @@ COMMIT_B = "b" * 40
 STEP = "Record the GPU test input key (shadow)"
 
 
+def current_version() -> str:
+    """Read the framework version from the CMake project declaration."""
+    text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    found = re.findall(
+        r"^project\(vellum\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)\b",
+        text,
+        re.MULTILINE | re.IGNORECASE,
+    )
+    if len(found) != 1:
+        raise RuntimeError("CMakeLists.txt must declare exactly one project(Vellum VERSION ...)")
+    return found[0]
+
+
+VERSION = current_version()
+
+
 def macho(code: bytes, uuid: bytes, signature: bytes, identity: str) -> bytes:
     """A thin arm64 Mach-O: LC_UUID, LC_CODE_SIGNATURE, a body naming the
     provider by its identity, then the signature blob."""
@@ -86,7 +102,7 @@ class Build:
         metadata = json.dumps({"source_commit": commit, "files": [
             {"path": f"sdk/lib/libvellum-skia-dawn-provider-{identity}.dylib",
              "sha256": hashlib_hex(uuid + signature)}]}).encode()
-        self.sdk = archive(root, "vellum-sdk-0.2.7-darwin-arm64.tar.gz", {
+        self.sdk = archive(root, f"vellum-sdk-{VERSION}-darwin-arm64.tar.gz", {
             "metadata.json": metadata,
             f"sdk/lib/libvellum-skia-dawn-provider-{identity}.dylib": macho(code, uuid, signature, identity),
             "web/manifest.json": json.dumps({"source_commit": commit}).encode(),

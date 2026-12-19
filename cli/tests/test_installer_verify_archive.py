@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,22 @@ from test_installer import (  # noqa: E402
     INSTALLER_CORE, _build_verified_fixture, _run_installer, _sha256,
 )
 sys.path.pop(0)
+
+
+def current_version() -> str:
+    """Read the framework version from the CMake project declaration."""
+    text = (Path(__file__).resolve().parents[2] / "CMakeLists.txt").read_text(encoding="utf-8")
+    found = re.findall(
+        r"^project\(vellum\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)\b",
+        text,
+        re.MULTILINE | re.IGNORECASE,
+    )
+    if len(found) != 1:
+        raise RuntimeError("CMakeLists.txt must declare exactly one project(Vellum VERSION ...)")
+    return found[0]
+
+
+VERSION = current_version()
 
 
 class NonDarwinInstallerTests(unittest.TestCase):
@@ -36,7 +53,7 @@ class NonDarwinInstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             archive, sums, digest = _build_verified_fixture(root, target="windows-x64")
-            verified = self.verify_archive(archive, sums, "--expected-version", "0.2.7",
+            verified = self.verify_archive(archive, sums, "--expected-version", VERSION,
                                            "--expected-target", "windows-x64", without_fcntl=True)
             self.assertEqual(verified.returncode, 0, verified.stderr)
             result = json.loads(verified.stdout)
@@ -70,18 +87,18 @@ class NonDarwinInstallerTests(unittest.TestCase):
             uname.write_text('#!/bin/sh\ncase "$1" in -s) printf "Linux\\n" ;; '
                              '-m) printf "x86_64\\n" ;; *) exit 2 ;; esac\n', encoding="utf-8")
             uname.chmod(0o755)
-            release = root / "release/v0.2.7"
+            release = root / f"release/v{VERSION}"
             release.mkdir(parents=True)
             shutil.copy2(INSTALLER_CORE, release / "install_core.py")
             (release / "SHA256SUMS").write_text(
                 f"{_sha256(INSTALLER_CORE)}  install_core.py\n", encoding="utf-8")
             completed = _run_installer(
-                root / "prefix", "--version", "0.2.7",
+                root / "prefix", "--version", VERSION,
                 "--release-base-url", (root / "release").as_uri(),
                 env={**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"},
             )
             self.assertNotEqual(completed.returncode, 0)
-            self.assertIn("Release is missing vellum-sdk-0.2.7-linux-x64.tar.gz.", completed.stderr)
+            self.assertIn(f"Release is missing vellum-sdk-{VERSION}-linux-x64.tar.gz.", completed.stderr)
 
 
 if __name__ == "__main__":
