@@ -31,28 +31,36 @@ CXX = shutil.which("clang++") or shutil.which("c++")
 
 # The platforms the tests below probe. A declared platform missing from this
 # set fails test_every_declared_platform_is_probed instead of going unprobed.
+# The SDK is part of an iOS probe identity: device and simulator closures
+# share a system and processor but have different packaging rules.
 LINUX_PROCESSORS = ("aarch64", "x86_64")
-PROBED_PLATFORMS = {("Linux", processor) for processor in LINUX_PROCESSORS} | {("Windows", "AMD64")}
+PROBED_PLATFORMS = {("Linux", processor, "") for processor in LINUX_PROCESSORS} | {
+    ("Windows", "AMD64", ""),
+    ("iOS", "arm64", "iphoneos"),
+    ("iOS", "arm64", "iphonesimulator"),
+}
 
 
-def declared_non_darwin(record_root: Path | None = None) -> set[tuple[str, str]]:
-    """The non-Darwin platforms VellumMirrorPlatform.cmake declares."""
+def declared_non_darwin(record_root: Path | None = None) -> set[tuple[str, str, str]]:
+    """The non-Darwin platform and SDK identities the mirror declares."""
     override = f'set(VELLUM_MIRROR_PLATFORM_RECORD_ROOT "{record_root}")\n' if record_root else ""
     with tempfile.TemporaryDirectory() as tmp:
         script = Path(tmp) / "declared.cmake"
         script.write_text(
             'cmake_minimum_required(VERSION 3.24)\n'
             f'include("{HERE / "VellumMirrorPlatform.cmake"}")\n{override}'
-            'vellum_mirror_declared_platforms(_p)\nforeach(_x IN LISTS _p)\n'
-            '    message(STATUS "DECLARED ${_x}")\nendforeach()\n', encoding="utf-8")
+            'vellum_mirror_declared_platforms(_identities IDENTITIES)\n'
+            'foreach(_identity IN LISTS _identities)\n'
+            '    message(STATUS "DECLARED ${_identity}")\n'
+            'endforeach()\n', encoding="utf-8")
         result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     found = set()
     for line in (result.stdout + result.stderr).splitlines():
         if "DECLARED " in line:
-            system, processor = line.split("DECLARED ", 1)[1].strip().split("|")
+            system, processor, sdk = line.split("DECLARED ", 1)[1].strip().split("|")
             if system != "Darwin":
-                found.add((system, processor))
+                found.add((system, processor, sdk))
     return found
 
 
@@ -72,7 +80,7 @@ def make_root(tmp: Path) -> Path:
     V8 resolver are the probe's stand-ins."""
     root = tmp / "root"
     root.mkdir()
-    for name in ("provenance", "gpu-runtime"):
+    for name in ("cmake", "provenance", "gpu-runtime"):
         (root / name).symlink_to(REPO / name)
     link_tree(HERE, root / "tools/mirror", {"mirror_package.py": PROBE / "stub_mirror_package.py"})
     framework = root / "framework"
@@ -89,20 +97,25 @@ def make_root(tmp: Path) -> Path:
     return root
 
 
-def toolchain(system: str, processor: str, path: Path) -> None:
+def toolchain(system: str, processor: str, path: Path, apple_sdk: str = "") -> None:
     # Windows-Clang enables RC during configure, even without resource sources.
     # This probe never compiles resources and must not need a Windows SDK.
     resource_compiler = ('set(CMAKE_RC_COMPILER "${CMAKE_COMMAND}")\n'
                          if system == "Windows" else "")
+    apple = (f'set(CMAKE_OSX_SYSROOT "{apple_sdk}")\n'
+             f'set(CMAKE_OSX_ARCHITECTURES "{processor}")\n'
+             if system == "iOS" else "")
     path.write_text(
         f'set(CMAKE_SYSTEM_NAME {system})\n'
         f'set(CMAKE_SYSTEM_PROCESSOR {processor})\n'
         f'set(CMAKE_C_COMPILER "{CC}")\nset(CMAKE_CXX_COMPILER "{CXX}")\n'
         'set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n'
+        f'{apple}'
         f'{resource_compiler}', encoding="utf-8")
 
 
-def probe(tmp: Path, system: str, processor: str, v8: bool) -> dict[tuple[str, str], str]:
+def probe(tmp: Path, system: str, processor: str, v8: bool,
+          apple_sdk: str = "") -> dict[tuple[str, str], str]:
     root = make_root(tmp)
     report = tmp / "report.txt"
     command = ["cmake", "-S", str(PROBE), "-B", str(tmp / "build"),
@@ -111,7 +124,7 @@ def probe(tmp: Path, system: str, processor: str, v8: bool) -> dict[tuple[str, s
     if system == "Darwin":
         command.append(f"-DCMAKE_OSX_ARCHITECTURES={processor}")
     else:
-        toolchain(system, processor, tmp / "toolchain.cmake")
+        toolchain(system, processor, tmp / "toolchain.cmake", apple_sdk)
         command.append(f"-DCMAKE_TOOLCHAIN_FILE={tmp / 'toolchain.cmake'}")
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != 0:
@@ -138,9 +151,10 @@ def v8_provider_path(props) -> str:
 @unittest.skipIf(os.name == "nt", "the probe root is assembled from symlinks")
 @unittest.skipUnless(CC and CXX, "the probe needs a C and C++ compiler to identify")
 class MirrorPlatformTargetTests(unittest.TestCase):
-    def run_platform(self, system: str, processor: str, v8: bool = True):
+    def run_platform(self, system: str, processor: str, v8: bool = True,
+                     apple_sdk: str = ""):
         with tempfile.TemporaryDirectory() as tmp:
-            return probe(Path(tmp), system, processor, v8)
+            return probe(Path(tmp), system, processor, v8, apple_sdk)
 
     def test_every_declared_platform_is_probed(self) -> None:
         self.assertEqual(declared_non_darwin(), PROBED_PLATFORMS)
@@ -161,8 +175,8 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                 for key in ("linux-x64", "windows-x64", "windows-arm64")}}
             (root / "index.json").write_text(json.dumps(index), encoding="utf-8")
             declared = declared_non_darwin(root)
-        self.assertIn(("Windows", "ARM64"), declared)
-        self.assertNotIn(("Windows", "ARM64"), PROBED_PLATFORMS)
+        self.assertIn(("Windows", "ARM64", ""), declared)
+        self.assertNotIn(("Windows", "ARM64", ""), PROBED_PLATFORMS)
 
     def test_linux_arm64_refuses_tampered_and_missing_manifest(self) -> None:
         root = REPO / platform_closures.ROOT
@@ -216,6 +230,18 @@ class MirrorPlatformTargetTests(unittest.TestCase):
         self.assertNotIn("gpu_plugin_editor_host_x11.cpp", sources)
         self.assertIn("Vellum::SkiaDawnProvider",
                       props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
+
+    def test_ios_device_and_simulator_probe_their_declared_sdk(self) -> None:
+        for sdk in ("iphoneos", "iphonesimulator"):
+            with self.subTest(sdk=sdk):
+                props = self.run_platform("iOS", "arm64", apple_sdk=sdk)
+                identity = props[("platform", "identity")].split("|", 2)
+                self.assertEqual(identity[:2], ["iOS", "arm64"])
+                self.assertTrue(Path(identity[2]).name.lower().startswith(sdk))
+                self.assertIn("ios_accessibility_bridge.mm",
+                              props[("pulp-view-core", "SOURCES")])
+                self.assertNotIn("gpu_plugin_editor_host_mac.mm",
+                                 props[("pulp-view-core", "SOURCES")])
 
     def test_darwin_keeps_loader_path_arm64_and_dylib_provider(self) -> None:
         if os.uname().sysname != "Darwin":
