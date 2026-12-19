@@ -214,14 +214,16 @@ RELEASE_PIPELINE_ATTESTER = "release-pipeline:Generous-Corp/vellum"
 # v0.2.6 by the owner's decision of 2026-12-06 (agreeing to the c4a lead's
 # recommendation to waive v0.2.6), and v0.2.7 by the owner's decision of
 # 2026-12-15 ("go with recommendation" on the drain lead's recommendation to
-# waive v0.2.7). The set is exact names, never a pattern, and every release
-# after v0.2.7 needs parity-completion-1.json at its release commit.
+# waive v0.2.7), and v0.2.8 by a Vellum lead ruling of 2026-12-19 under the
+# owner's delegation of release rulings to the drain lead. The set is exact
+# names, never a pattern, and every release after v0.2.8 needs
+# parity-completion-1.json at its release commit.
 AUTHORITY_PROMOTION_KIND = "vellum-authority-promotion-attestation"
 MIRROR_PROMOTION_KIND = "vellum-mirror-promotion-attestation"
 MIRROR_PROMOTION_ATTESTATION_ID = "full-design-import-render-v1-mirror-promotion-1"
 MIRROR_PROMOTION_PARITY = "not-proven-deferred-to-matrix-refreeze"
 MIRROR_PROMOTION_RELEASE_TAGS = frozenset({"v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4",
-                                           "v0.2.5", "v0.2.6", "v0.2.7"})
+                                           "v0.2.5", "v0.2.6", "v0.2.7", "v0.2.8"})
 MIRROR_RECEIPT_INDEX_PATH = "provenance/mirror/receipts/index.json"
 MIRROR_RECEIPT_INDEX_SCHEMA = "vellum.mirror-receipt-index.v1"
 MIRROR_RECEIPT_PATH = re.compile(r"^provenance/mirror/receipts/[A-Za-z0-9][A-Za-z0-9._-]*\.json$")
