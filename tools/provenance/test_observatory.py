@@ -73,6 +73,16 @@ def init_repo(path: Path, first_path: str) -> tuple[str, str]:
     return base, run(path, "git", "rev-parse", "HEAD")
 
 
+RECEIVER_TAIL_STEP = "      - name: Check receiver evidence tail before release tagging\n"
+
+
+def receiver_tail_step(workflow: str) -> str:
+    """The text of the receiver-tail step, up to the next step."""
+    start = workflow.index(RECEIVER_TAIL_STEP)
+    end = workflow.find("\n      - ", start + len(RECEIVER_TAIL_STEP))
+    return workflow[start : end + 1 if end != -1 else len(workflow)]
+
+
 def commit_all(repo: Path, message: str) -> str:
     run(repo, "git", "add", ".")
     run(repo, "git", "commit", "-m", message)
@@ -404,7 +414,13 @@ class ObservatoryTests(unittest.TestCase):
             observatory.ROOT / ".github/workflows/provenance.yml"
         ).read_text(encoding="utf-8")
         self.assertIn("VELLUM_TARGET_SHA: ${{ github.sha }}", workflow)
-        self.assertNotIn("github.event.pull_request.head.sha", workflow)
+        # The receiver-tail step is the one place that names the PR head; the
+        # rest of the workflow must keep verifying the checked-out commit.
+        step = receiver_tail_step(workflow)
+        self.assertIn("github.event.pull_request.head.sha", step)
+        self.assertNotIn(
+            "github.event.pull_request.head.sha", workflow.replace(step, "")
+        )
         # A merge-queue run verifies the queue's merge commit (github.sha) against
         # main's tip, set by a step; a push run falls back to the pre-push ref.
         self.assertIn(
@@ -750,6 +766,114 @@ class ObservatoryTests(unittest.TestCase):
             observatory.verify_vellum_observatory_pr_tail(
                 repo, cursor, cursor, target
             )
+
+    def test_receiver_pr_tail_rejects_an_empty_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "vellum"
+            _, cursor = init_repo(repo, "graphics/render.cpp")
+            event = repo / observatory.EVENTS_PATH / "receiver-event.yaml"
+            write(event, "event: receiver\n")
+            evidence = commit_all(repo, "receiver evidence")
+            run(repo, "git", "commit", "--allow-empty", "-m", "receiver re-review")
+            target = run(repo, "git", "rev-parse", "HEAD")
+
+            with self.assertRaisesRegex(
+                observatory.ObservatoryError,
+                rf"offending commit {target}: .*the receiver branch must contain only receiver-written evidence commits",
+            ):
+                observatory.verify_receiver_evidence_tail(repo, cursor, target)
+            self.assertNotEqual(evidence, target)
+
+    def test_receiver_pr_tail_accepts_a_clean_evidence_chain(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "vellum"
+            _, cursor = init_repo(repo, "graphics/render.cpp")
+            event = repo / observatory.EVENTS_PATH / "receiver-event.yaml"
+            write(event, "event: receiver\n")
+            target = commit_all(repo, "receiver evidence")
+
+            observatory.verify_receiver_evidence_tail(repo, cursor, target)
+
+    def receiver_pr_repo(self, root: Path) -> tuple[Path, str]:
+        repo = root / "vellum"
+        base, _ = init_repo(repo, "graphics/render.cpp")
+
+        def cursor_naming(commit: str) -> dict[str, object]:
+            return {
+                "state": "active",
+                "vellum": {
+                    "repository": "Generous-Corp/vellum",
+                    "last_scanned_commit": commit,
+                },
+            }
+
+        # The cursor already exists on the receiver branch; its evidence commit
+        # moves it to the scanned commit and adds an event.
+        write_json(repo / observatory.CURSOR_PATH, cursor_naming(base))
+        commit_all(repo, "cursor")
+        scanned = run(repo, "git", "rev-parse", "HEAD")
+        write_json(repo / observatory.CURSOR_PATH, cursor_naming(scanned))
+        write(repo / observatory.EVENTS_PATH / "receiver-event.yaml", "event: receiver\n")
+        return repo, commit_all(repo, "receiver evidence")
+
+    def test_check_receiver_pr_tail_accepts_a_receiver_written_head(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo, target = self.receiver_pr_repo(Path(temporary))
+            observatory.check_receiver_pr_tail(repo, target)
+            self.assertEqual(
+                observatory.main(
+                    ["--root", str(repo), "check-receiver-tail", "--target", target]
+                ),
+                0,
+            )
+
+    def test_check_receiver_pr_tail_refuses_an_empty_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo, _ = self.receiver_pr_repo(Path(temporary))
+            run(repo, "git", "commit", "--allow-empty", "-m", "receiver re-review")
+            target = run(repo, "git", "rev-parse", "HEAD")
+            with self.assertRaisesRegex(
+                observatory.ObservatoryError, f"offending commit {target}"
+            ):
+                observatory.check_receiver_pr_tail(repo, target)
+            self.assertEqual(
+                observatory.main(
+                    ["--root", str(repo), "check-receiver-tail", "--target", target]
+                ),
+                1,
+            )
+
+    def test_check_receiver_pr_tail_refuses_an_invalid_cursor(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "vellum"
+            init_repo(repo, "graphics/render.cpp")
+            target = run(repo, "git", "rev-parse", "HEAD")
+            with self.assertRaisesRegex(observatory.ObservatoryError, "cursor"):
+                observatory.check_receiver_pr_tail(repo, target)
+
+    def test_receiver_tail_step_runs_only_for_the_receiver_branch(self) -> None:
+        workflow = (
+            observatory.ROOT / ".github/workflows/provenance.yml"
+        ).read_text(encoding="utf-8")
+        step = receiver_tail_step(workflow)
+        self.assertIn(
+            "if: github.event_name == 'pull_request' && "
+            "github.head_ref == 'automation/pulp-observatory-coalesced'",
+            step,
+        )
+        self.assertIn(
+            "RECEIVER_PR_HEAD: ${{ github.event.pull_request.head.sha }}", step
+        )
+        self.assertIn(
+            'python3 -I tools/provenance/observatory.py check-receiver-tail '
+            '--target "$RECEIVER_PR_HEAD"',
+            step,
+        )
+        # the step must come before the release-tagging checkout it guards
+        self.assertLess(
+            workflow.index(RECEIVER_TAIL_STEP),
+            workflow.index("      - name: Check out exact observed Pulp cursor"),
+        )
 
     def test_queue_merge_uses_base_to_ignore_pr_code(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
