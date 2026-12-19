@@ -1742,7 +1742,7 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         self.records = self.verifier.load_platform_closures()
 
     def test_new_platform_record_is_counted_and_its_manifests_are_declared(self) -> None:
-        paths = [entry for entry in self.declared if "path" in entry and entry["path"].startswith("provenance/framework/platforms/")]
+        paths = [entry for entry in self.declared if "path" in entry]
         dirs = {entry["dir"]: entry for entry in self.declared if "dir" in entry}
         legacy = {f"{self.records.ROOT}/{key}" for key in ("linux-x64", "windows-x64")}
         platform_dirs = {f"{self.records.ROOT}/{key}" for key in self.records.IDENTITIES
@@ -1751,8 +1751,7 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         self.assertEqual({str(Path(entry["path"]).parent) for entry in paths}, legacy)
         self.assertEqual(self.review["generated_index_inputs"], [self.records.INDEX])
         reference = {name: paths[0][name] for name in ("proof_check", "proof_step", "proof_inputs")}
-        platform_entries = [entry for entry in self.declared if entry.get("dir", "").startswith("provenance/framework/platforms/") or entry.get("path", "").startswith("provenance/framework/platforms/")]
-        for entry in platform_entries:
+        for entry in self.declared:
             with self.subTest(entry=entry.get("dir", entry.get("path"))):
                 self.assertEqual({name: entry[name] for name in reference}, reference)
                 if "dir" in entry:
@@ -1848,10 +1847,6 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                     for name in re.findall(r"[\"'](provenance/[A-Za-z0-9_./-]+\.json)[\"']", text):
                         if (ROOT / name).is_file():
                             data.add(name)
-                # Platform manifests are fixtures consumed by the extraction test; they are
-                # generated outputs, not inputs to the forbidden-deps proof itself. Keep the
-                # review exemption from becoming self-referential when a manifest is regenerated.
-                data.discard("provenance/framework/platforms/linux-x64/canvas.json")
                 needed = reached | data | {".github/workflows/provenance.yml"}
                 self.assertEqual(sorted(needed - set(entry["proof_inputs"])), [])
                 for path in entry["proof_inputs"]:

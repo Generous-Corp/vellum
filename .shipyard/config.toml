@@ -111,6 +111,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -155,6 +156,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -199,6 +201,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -243,6 +246,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -287,6 +291,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -331,6 +336,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -375,6 +381,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -419,6 +426,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -463,6 +471,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -510,6 +519,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -554,6 +564,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -598,6 +609,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -642,6 +654,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -686,6 +699,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -730,6 +744,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -774,6 +789,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -818,6 +834,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -862,6 +879,7 @@ proof_inputs = [
   "provenance/active-source-boundary.json",
   "provenance/framework-name-debt.json",
   "provenance/framework/platforms/index.json",
+  "provenance/framework/platforms/linux-x64/canvas.json",
   "provenance/framework/ports.json",
   "provenance/framework/respell.json",
   "provenance/framework/transfer.json",
@@ -903,7 +921,7 @@ exclude = ["record.json"]
 proof_check = "forbidden-deps"
 proof_step = "Verify active-source quarantine and forbidden dependencies"
 proof_inputs = [
-  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/ports.json",
+  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/platforms/linux-x64/canvas.json", "provenance/framework/ports.json",
   "provenance/framework/respell.json", "provenance/framework/transfer.json", "provenance/framework/units.json", "provenance/mirror/blob-origins.json", "provenance/mirror/link-policy.json",
   "provenance/mirror/receipts/index.json", "provenance/renderer-attestation.json", "provenance/third-party-lock.json", "scripts/classify_gpu_proof.py", "scripts/install_core.py",
   "scripts/select_merge_group_run.py", "scripts/verify_sdk_artifact.py", "tools/mirror/framework_ports.py", "tools/mirror/gpu_surface_guard.py", "tools/mirror/mirror_collision_census.py",
@@ -920,7 +938,7 @@ exclude = ["record.json"]
 proof_check = "forbidden-deps"
 proof_step = "Verify active-source quarantine and forbidden dependencies"
 proof_inputs = [
-  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/ports.json",
+  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/platforms/linux-x64/canvas.json", "provenance/framework/ports.json",
   "provenance/framework/respell.json", "provenance/framework/transfer.json", "provenance/framework/units.json", "provenance/mirror/blob-origins.json", "provenance/mirror/link-policy.json",
   "provenance/mirror/receipts/index.json", "provenance/renderer-attestation.json", "provenance/third-party-lock.json", "scripts/classify_gpu_proof.py", "scripts/install_core.py",
   "scripts/select_merge_group_run.py", "scripts/verify_sdk_artifact.py", "tools/mirror/framework_ports.py", "tools/mirror/gpu_surface_guard.py", "tools/mirror/mirror_collision_census.py",
@@ -937,7 +955,7 @@ exclude = ["record.json"]
 proof_check = "forbidden-deps"
 proof_step = "Verify active-source quarantine and forbidden dependencies"
 proof_inputs = [
-  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/ports.json",
+  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/platforms/linux-x64/canvas.json", "provenance/framework/ports.json",
   "provenance/framework/respell.json", "provenance/framework/transfer.json", "provenance/framework/units.json", "provenance/mirror/blob-origins.json", "provenance/mirror/link-policy.json",
   "provenance/mirror/receipts/index.json", "provenance/renderer-attestation.json", "provenance/third-party-lock.json", "scripts/classify_gpu_proof.py", "scripts/install_core.py",
   "scripts/select_merge_group_run.py", "scripts/verify_sdk_artifact.py", "tools/mirror/framework_ports.py", "tools/mirror/gpu_surface_guard.py", "tools/mirror/mirror_collision_census.py",
@@ -954,7 +972,7 @@ exclude = ["record.json"]
 proof_check = "forbidden-deps"
 proof_step = "Verify active-source quarantine and forbidden dependencies"
 proof_inputs = [
-  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/ports.json",
+  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/platforms/linux-x64/canvas.json", "provenance/framework/ports.json",
   "provenance/framework/respell.json", "provenance/framework/transfer.json", "provenance/framework/units.json", "provenance/mirror/blob-origins.json", "provenance/mirror/link-policy.json",
   "provenance/mirror/receipts/index.json", "provenance/renderer-attestation.json", "provenance/third-party-lock.json", "scripts/classify_gpu_proof.py", "scripts/install_core.py",
   "scripts/select_merge_group_run.py", "scripts/verify_sdk_artifact.py", "tools/mirror/framework_ports.py", "tools/mirror/gpu_surface_guard.py", "tools/mirror/mirror_collision_census.py",
@@ -971,7 +989,7 @@ exclude = ["record.json"]
 proof_check = "forbidden-deps"
 proof_step = "Verify active-source quarantine and forbidden dependencies"
 proof_inputs = [
-  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/ports.json",
+  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/platforms/linux-x64/canvas.json", "provenance/framework/ports.json",
   "provenance/framework/respell.json", "provenance/framework/transfer.json", "provenance/framework/units.json", "provenance/mirror/blob-origins.json", "provenance/mirror/link-policy.json",
   "provenance/mirror/receipts/index.json", "provenance/renderer-attestation.json", "provenance/third-party-lock.json", "scripts/classify_gpu_proof.py", "scripts/install_core.py",
   "scripts/select_merge_group_run.py", "scripts/verify_sdk_artifact.py", "tools/mirror/framework_ports.py", "tools/mirror/gpu_surface_guard.py", "tools/mirror/mirror_collision_census.py",
@@ -988,7 +1006,7 @@ exclude = ["record.json"]
 proof_check = "forbidden-deps"
 proof_step = "Verify active-source quarantine and forbidden dependencies"
 proof_inputs = [
-  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/ports.json",
+  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/platforms/linux-x64/canvas.json", "provenance/framework/ports.json",
   "provenance/framework/respell.json", "provenance/framework/transfer.json", "provenance/framework/units.json", "provenance/mirror/blob-origins.json", "provenance/mirror/link-policy.json",
   "provenance/mirror/receipts/index.json", "provenance/renderer-attestation.json", "provenance/third-party-lock.json", "scripts/classify_gpu_proof.py", "scripts/install_core.py",
   "scripts/select_merge_group_run.py", "scripts/verify_sdk_artifact.py", "tools/mirror/framework_ports.py", "tools/mirror/gpu_surface_guard.py", "tools/mirror/mirror_collision_census.py",
@@ -1005,7 +1023,7 @@ exclude = ["record.json"]
 proof_check = "forbidden-deps"
 proof_step = "Verify active-source quarantine and forbidden dependencies"
 proof_inputs = [
-  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/ports.json",
+  ".github/workflows/provenance.yml", "provenance/active-source-boundary.json", "provenance/framework-name-debt.json", "provenance/framework/platforms/index.json", "provenance/framework/platforms/linux-x64/canvas.json", "provenance/framework/ports.json",
   "provenance/framework/respell.json", "provenance/framework/transfer.json", "provenance/framework/units.json", "provenance/mirror/blob-origins.json", "provenance/mirror/link-policy.json",
   "provenance/mirror/receipts/index.json", "provenance/renderer-attestation.json", "provenance/third-party-lock.json", "scripts/classify_gpu_proof.py", "scripts/install_core.py",
   "scripts/select_merge_group_run.py", "scripts/verify_sdk_artifact.py", "tools/mirror/framework_ports.py", "tools/mirror/gpu_surface_guard.py", "tools/mirror/mirror_collision_census.py",

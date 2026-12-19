@@ -18,8 +18,6 @@ from pathlib import Path, PurePosixPath
 try:
     from tools.mirror import framework_ports
 except ModuleNotFoundError:  # Direct execution from tools/provenance.
-    import sys
-
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mirror"))
     import framework_ports
 
