@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
+from zipfile import BadZipFile, ZipFile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SUPPORT_ROOT = SCRIPT_DIR / "sterile-support"
@@ -63,6 +65,58 @@ def legs(matrix: str) -> list[tuple[str, str]]:
 
 def trusted_leg(root: Path, platform: str) -> Path:
     return root / "trusted" / f"vellum-trusted-sdk-validation-{platform}"
+
+
+def download_validation(root: Path, platforms: list[str], repository: str, run_id: str) -> None:
+    endpoint = f"repos/{repository}/actions"
+    listing = subprocess.check_output([
+        "gh", "api", "--paginate", "--slurp", f"{endpoint}/runs/{run_id}/artifacts",
+    ])
+    pages = json.loads(listing, object_pairs_hook=reject_duplicates)
+    trusted = root / "trusted"
+    if trusted.exists() or trusted.is_symlink():
+        raise ValueError("the validation download directory already exists")
+    if not isinstance(pages, list):
+        raise ValueError("invalid validation artifact listing")
+    pattern = re.compile(r"vellum-trusted-sdk-validation-([a-z0-9]+-[a-z0-9_]+)-attempt-[1-9][0-9]*")
+    downloads = {}
+    for page in pages:
+        artifacts = page["artifacts"]
+        if not isinstance(artifacts, list):
+            raise ValueError("invalid validation artifact listing")
+        for artifact in artifacts:
+            name = artifact["name"]
+            match = pattern.fullmatch(name)
+            if not match or match[1] not in platforms or artifact["expired"] is True:
+                continue
+            artifact_id, digest = artifact["id"], artifact["digest"]
+            if (artifact["expired"] is not False or type(artifact_id) is not int or artifact_id < 1
+                    or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)):
+                raise ValueError(f"invalid metadata for {name}")
+            if name in downloads:
+                raise ValueError(f"duplicate artifact name {name}")
+            downloads[name] = (artifact_id, digest)
+
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        staging = Path(directory) / "trusted"
+        staging.mkdir()
+        for name, (artifact_id, digest) in downloads.items():
+            with tempfile.TemporaryFile(dir=directory) as stream:
+                subprocess.run(["gh", "api", f"{endpoint}/artifacts/{artifact_id}/zip"],
+                               stdout=stream, check=True)
+                stream.seek(0)
+                actual = hashlib.file_digest(stream, "sha256").hexdigest()
+                if f"sha256:{actual}" != digest:
+                    raise ValueError(f"digest mismatch for {name}")
+                stream.seek(0)
+                with ZipFile(stream) as archive:
+                    members = archive.namelist()
+                    if (not members or len(set(members)) != len(members)
+                            or any(not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.json", member)
+                                   for member in members)):
+                        raise ValueError(f"invalid receipt paths in {name}")
+                    archive.extractall(staging / name)
+        staging.rename(trusted)
 
 
 def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dict[str, int]:
@@ -434,9 +488,15 @@ def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Pa
     images = {PurePosixPath("sdk") / name for name in runtime_images(manifest, platform).values()}
     libraries = {path for path in installed_paths if path.parent == mirror / "lib"
                  and any(path.match(pattern) for pattern in LIBRARY_GLOBS)}
+    windows = platform == "windows-x64"
+    if windows:
+        libraries.update(path for path in installed_paths if path.parent == mirror / "bin"
+                         and path.suffix.lower() == ".dll")
     image_paths = libraries | images
-    expected_images = {path.name for path in image_paths} | {"vellum-mirror-consumer"}
-    if len(expected_images) != len(image_paths) + 1:
+    consumer = "vellum-mirror-consumer.exe" if windows else "vellum-mirror-consumer"
+    expected_images = {path.name for path in image_paths} | {consumer}
+    distinct = {name.lower() for name in expected_images} if windows else expected_images
+    if len(distinct) != len(image_paths) + 1:
         raise ValueError("SDK mirror inspection has duplicate image basenames")
     if not images.issubset(installed_paths) or set(proof["evidence"]["images"]) != expected_images:
         raise ValueError("SDK mirror inspection images differ from the installed package and consumer")
@@ -601,7 +661,7 @@ def bind_trust(root: Path, platforms: list[str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("legs", "assets", "checksums", "verify-sdk", "bind-trust",
-                                            "materialize-pin", "select-validation"))
+                                            "materialize-pin", "download-validation", "select-validation"))
     parser.add_argument("--platform")
     args = parser.parse_args()
     try:
@@ -623,6 +683,9 @@ def main() -> int:
         if args.command == "bind-trust":
             bind_trust(root, platforms)
             return 0
+        if args.command == "download-validation":
+            download_validation(root, platforms, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"])
+            return 0
         if args.command == "select-validation":
             for platform, attempt in select_validation(root, platforms, int(os.environ["RUN_ATTEMPT"])).items():
                 print(f"{platform} validation bundle: attempt {attempt}")
@@ -637,7 +700,8 @@ def main() -> int:
             if args.platform not in platforms:
                 raise ValueError("SDK verification platform is outside the release matrix")
             verify_sdk(root, version, args.platform, os.environ["SOURCE_COMMIT"])
-    except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
+    except (KeyError, OSError, TypeError, ValueError,
+            subprocess.CalledProcessError, tarfile.TarError, BadZipFile) as error:
         print(f"sdk-release-matrix: {error}", file=sys.stderr)
         return 1
     return 0

@@ -3,13 +3,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from zipfile import ZipFile
 
 import yaml
 
@@ -47,6 +51,35 @@ if args[:1] == ["api"]:
         print(json.dumps(state["releases"][0])); sys.exit(0)
     if "PATCH" in args:
         state["verification"] = Path(os.environ["RUNNER_TEMP"], "release-assets-verification.json").read_text()
+'''
+
+
+
+VALIDATION_GH = '''
+from zipfile import ZipFile
+
+if args[:2] == ["run", "download"]:
+    name = option("--name")
+    artifact = next(a for page in state["artifact_pages"] for a in page["artifacts"] if a["name"] == name)
+    with ZipFile(Path(os.environ["RUNNER_TEMP"], str(artifact["id"]) + ".zip")) as archive:
+        archive.extractall(option("--dir"))
+    sys.exit(0)
+if f"repos/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}/artifacts" in args:
+    assert "--paginate" in args
+    if "--jq" in args:
+        for page in state["artifact_pages"]:
+            for artifact in page["artifacts"]:
+                if not artifact["expired"]:
+                    print(artifact["name"])
+    else:
+        assert "--slurp" in args
+        print(json.dumps(state["artifact_pages"]))
+    sys.exit(0)
+if args[:1] == ["api"] and len(args) == 2 and args[1].startswith(f"repos/{repo}/actions/artifacts/"):
+    artifact_id, suffix = args[1].split("/")[-2:]
+    assert suffix == "zip"
+    sys.stdout.buffer.write(Path(os.environ["RUNNER_TEMP"], artifact_id + ".zip").read_bytes())
+    sys.exit(0)
 '''
 
 
@@ -224,6 +257,24 @@ class ValidationRetentionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "run attempt"):
                 matrix.select_validation(root, [self.PLATFORM], 0)
 
+    def test_a_single_named_artifact_retains_its_attempt(self) -> None:
+        import sdk_release_matrix as matrix
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trusted = root / "trusted"
+            trusted.mkdir()
+            (trusted / "trusted-sdk-verification.json").write_text("flat")
+            with self.assertRaisesRegex(ValueError, "no validation bundle"):
+                matrix.select_validation(root, [self.PLATFORM], 1)
+            bundle = trusted / f"vellum-trusted-sdk-validation-{self.PLATFORM}-attempt-1"
+            bundle.mkdir()
+            (bundle / "trusted-sdk-verification.json").write_text("attempt-1")
+            self.assertEqual(matrix.select_validation(root, [self.PLATFORM], 1),
+                             {self.PLATFORM: 1})
+            self.assertEqual((matrix.trusted_leg(root, self.PLATFORM) /
+                              "trusted-sdk-verification.json").read_text(), "attempt-1")
+
     def test_the_finalizer_selects_before_it_reads_any_bundle(self) -> None:
         steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["finalize-sdk-release"]["steps"]
         names = [step.get("name") for step in steps]
@@ -233,6 +284,101 @@ class ValidationRetentionTest(unittest.TestCase):
         self.assertEqual(steps[select]["env"]["RUN_ATTEMPT"], "${{ github.run_attempt }}")
         self.assertIn("sdk_release_matrix.py select-validation", steps[select]["run"])
         self.assertNotIn("overwrite", validation_inputs(WORKFLOW.read_text()))
+
+    def download_step(self) -> dict:
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["finalize-sdk-release"]["steps"]
+        return next(step for step in steps if step.get("name") == "Download validated release coordinates")
+
+    def run_download(self, *, digest_override: str | None = None, multiple: bool = False):
+        github = fixture.FakeGitHub(self, {})
+        marker = 'if args[:2] == ["release", "create"]:'
+        (github.root / "bin/gh").write_text(fixture.FAKE_GH.replace(marker, VALIDATION_GH + marker))
+        root = github.root / "runner-temp"
+        root.mkdir()
+        # Use the listing shape and first artifact ID from the single-leg run.
+        artifact_id = 17295436665
+        store = {}
+        pages = []
+        for index in range(3 if multiple else 1):
+            attempt = index + 1
+            name = self.upload_attempt(store, attempt, root, f"attempt-{attempt}")
+            archive_id = artifact_id + index
+            archive_path = root / f"{archive_id}.zip"
+            with ZipFile(archive_path, "w") as archive:
+                for member, data in store[name].items():
+                    archive.writestr(member, data)
+            digest = digest_override if digest_override is not None else (
+                f"sha256:{hashlib.sha256(archive_path.read_bytes()).hexdigest()}"
+            )
+            pages.append({"total_count": 3 if multiple else 1, "artifacts": [{
+                "id": archive_id, "name": name, "expired": False, "digest": digest,
+                "archive_download_url": f"https://api.github.com/repos/Generous-Corp/vellum/actions/artifacts/{archive_id}/zip",
+            }]})
+        github.state.write_text(json.dumps({**github.current(), "artifact_pages": pages}))
+        env = github.env(RUNNER_TEMP=str(root), GITHUB_RUN_ID="50452530702",
+                         RELEASE_MATRIX=fixture.release_matrix(self.PLATFORM),
+                         RUN_ATTEMPT="2" if multiple else "1")
+        # Use the interpreter running the test, including in the release-policy venv.
+        (github.root / "bin/python3").symlink_to(sys.executable)
+        step = self.download_step()
+        if "run" in step:
+            done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]],
+                                  cwd=ROOT, env=env, capture_output=True, text=True)
+        else:
+            self.assertEqual(step["with"]["path"], "${{ runner.temp }}/trusted")
+            # The pinned action flattens the only match into the destination.
+            with ZipFile(root / f"{artifact_id}.zip") as archive:
+                archive.extractall(root / "trusted")
+            done = subprocess.CompletedProcess([], 0, "", "")
+        return done, root, env
+
+    def test_single_artifact_download_can_be_selected(self) -> None:
+        done, root, env = self.run_download()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        select = fixture.step_script("sdk-release.yml", "Select the validation bundle for each leg")
+        selected = subprocess.run(["bash", "-eo", "pipefail", "-c", select],
+                                  cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(selected.returncode, 0, selected.stderr)
+        leg = root / "trusted/vellum-trusted-sdk-validation-darwin-arm64"
+        self.assertEqual((leg / "trusted-sdk-verification.json").read_text(), "attempt-1")
+        self.assertEqual((leg.with_name(leg.name + "-attempt-1") /
+                          "trusted-sdk-verification.json").read_text(), "attempt-1")
+        self.assertFalse((leg.parent / "trusted-sdk-verification.json").exists())
+
+    def test_download_preserves_attempts_across_pages(self) -> None:
+        import sdk_release_matrix as matrix
+
+        done, root, _ = self.run_download(multiple=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(matrix.select_validation(root, [self.PLATFORM], 2), {self.PLATFORM: 2})
+        leg = matrix.trusted_leg(root, self.PLATFORM)
+        self.assertEqual((leg / "trusted-sdk-verification.json").read_text(), "attempt-2")
+        self.assertTrue(leg.with_name(leg.name + "-attempt-3").is_dir())
+
+    def test_download_rejects_a_digest_mismatch_before_extracting(self) -> None:
+        done, root, _ = self.run_download(digest_override="sha256:" + "0" * 64)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("digest mismatch", done.stderr)
+        self.assertFalse((root / "trusted").exists())
+
+    def test_download_requires_a_sha256_digest(self) -> None:
+        done, root, _ = self.run_download(digest_override="")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("invalid metadata", done.stderr)
+        self.assertFalse((root / "trusted").exists())
+
+    def test_download_requires_gh_on_the_runner(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            done = subprocess.run([shutil.which("bash"), "-eo", "pipefail", "-c", self.download_step()["run"]],
+                                  cwd=ROOT, env={**os.environ, "PATH": directory}, capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("gh is required", done.stderr)
+
+    def test_download_uses_the_workflow_token_and_verified_downloader(self) -> None:
+        step = self.download_step()
+        self.assertEqual(step["env"]["GH_TOKEN"], "${{ github.token }}")
+        self.assertNotIn("uses", step)
+        self.assertIn("sdk_release_matrix.py download-validation", step["run"])
 
 
 if __name__ == "__main__":

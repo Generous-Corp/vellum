@@ -37,6 +37,13 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
             self.assertRegex(sha, r"^[0-9a-f]{40}$")
             self.assertRegex(version, r"^\d+\.\d+\.\d+$")
 
+    def test_android_export_version_overrides_the_default_in_build_receipts(self) -> None:
+        export_sha = "5f4faf4d03d91e7c6f99989c49330a5f411eb877"
+        receipt = mirror_package.platform_build_receipt(
+            {"build_info_version": "0.0.0"}, {"pulp_sha": export_sha}
+        )
+        self.assertEqual(receipt, {"pulp_sha": export_sha, "build_info_version": "1.299.0"})
+
 
 if __name__ == "__main__":
     unittest.main()

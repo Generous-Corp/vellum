@@ -1785,18 +1785,22 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
             return self.verifier.framework_platform_errors(root, None, "origin/main", True)[0]
 
     def test_hand_edited_manifest_outside_the_indexed_export_is_refused(self) -> None:
-        for key in ("linux-x64", "linux-arm64"):
+        for key in ("linux-x64", "windows-arm64"):
             with self.subTest(platform=key):
-                root = self.fixture(unindexed_platform=key if key == "linux-arm64" else None)
+                root = self.fixture(unindexed_platform=key if key == "windows-arm64" else None)
                 path = root / self.records.ROOT / key / "canvas.json"
                 path.parent.mkdir(exist_ok=True)
                 if key == "linux-x64":
                     path = path.with_name("extra.json")
-                template = json.loads((ROOT / self.records.ROOT / "linux-x64/canvas.json").read_text())
+                source = "linux-x64" if key == "linux-x64" else "windows-x64"
+                template = json.loads((ROOT / self.records.ROOT / f"{source}/canvas.json").read_text())
                 template["unit"] = path.stem
-                if key == "linux-arm64":
-                    template["configure"]["identity"]["processor"] = "aarch64"
-                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "aarch64"
+                if key == "windows-arm64":
+                    template["configure"]["identity"] = {
+                        **template["configure"]["identity"], "processor": "ARM64", "system": "Windows"
+                    }
+                    template["configure"]["options"]["CMAKE_SYSTEM_NAME"] = "Windows"
+                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "ARM64"
                 path.write_text(json.dumps(template))
                 self.assertIn(f"{path.relative_to(root)}: no indexed Pulp export covers this manifest",
                               self.proof_errors(root))
@@ -2262,6 +2266,28 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertNotEqual(read_lock(drop_release).returncode, 0)
         self.assertNotEqual(read_lock(bare_milestone).returncode, 0)
 
+    def test_linux_arm64_builds_the_locked_gpu_mirror_advisory_on_hosted_arm(self) -> None:
+        linux = (WORKFLOWS / "linux.yml").read_text(encoding="utf-8")
+        job = workflow_jobs(linux)["linux-arm64"]
+        self.assertIn(
+            "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
+            job,
+        )
+        self.assertIn("continue-on-error: true", job)
+        self.assertIn('test "$(uname -m)" = aarch64', job)
+        self.assertIn('lock["platforms"]["linux-arm64"]', job)
+        self.assertIn('asset != "skia-build-linux-arm64-gpu-release.zip"', job)
+        self.assertIn("-B build-linux-arm64", job)
+        self.assertIn("--test-dir build-linux-arm64", job)
+        self.assertIn("-L linux-host --no-tests=error", job)
+        index = json.loads(
+            (ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            index["platforms"]["linux-arm64"],
+            "provenance/framework/platforms/linux-arm64/record.json",
+        )
+
     def test_linux_gpu_tests_configure_registers_no_apple_only_targets(self) -> None:
         # The Linux lane turns on graphics, GPU and tests, so every target
         # graphics/tests registers is configured there. Objective-C++ sources
@@ -2522,6 +2548,12 @@ class RunnerPolicyTests(unittest.TestCase):
                 if line.strip().startswith("runs-on:") and line.strip() not in hosted_helpers
             ]
             self.assertTrue(runs_on_lines, path.name)
+            if path.name == "linux.yml":
+                self.assertEqual(set(runs_on_lines), {
+                    "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '[\"ubuntu-latest\"]') }}",
+                    "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
+                })
+                continue
             if variable == "__mixed__":
                 self.assertEqual(
                     set(runs_on_lines),
@@ -4742,7 +4774,7 @@ class ReleaseShapeTests(unittest.TestCase):
         shutil.copyfile(ROOT / "scripts/sdk_release_matrix.py", self.repo / "scripts/sdk_release_matrix.py")
         mirror_dir = self.repo / "tools/mirror"
         mirror_dir.mkdir(parents=True, exist_ok=True)
-        for name in ("verify_mirror_inertness.py", "nm_symbols.py", "rtti_ownership.py",
+        for name in ("verify_mirror_inertness.py", "nm_symbols.py", "pe_symbols.py", "rtti_ownership.py",
                      "fetch_view_audio_archive.py", "retrying_download.py"):
             shutil.copyfile(ROOT / "tools/mirror" / name, mirror_dir / name)
         bin_dir = self.root / "bin"

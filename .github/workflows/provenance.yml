@@ -176,6 +176,7 @@ jobs:
           python3 -I tools/provenance/verify_extraction.py \
             ${MIRROR_PULP_ROOT:+--pulp-root "$MIRROR_PULP_ROOT"} \
             --output "$RUNNER_TEMP/forbidden-deps-report.json"
+          python3 -I tools/provenance/review_generated_paths.py
 
       - name: Retain forbidden-dependency evidence
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
@@ -1175,6 +1176,14 @@ jobs:
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write(f"pulp-sha={commit}\n")
           PY
+
+      - name: Check receiver evidence tail before release tagging
+        if: github.event_name == 'pull_request' && github.head_ref == 'automation/pulp-observatory-coalesced'
+        env:
+          RECEIVER_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/provenance/observatory.py check-receiver-tail --target "$RECEIVER_PR_HEAD"
 
       - name: Check out exact observed Pulp cursor
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
