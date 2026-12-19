@@ -865,7 +865,7 @@ class ObservatoryTests(unittest.TestCase):
             "RECEIVER_PR_HEAD: ${{ github.event.pull_request.head.sha }}", step
         )
         self.assertIn(
-            'python3 tools/provenance/observatory.py check-receiver-tail '
+            'python3 -I tools/provenance/observatory.py check-receiver-tail '
             '--target "$RECEIVER_PR_HEAD"',
             step,
         )
