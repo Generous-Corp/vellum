@@ -172,7 +172,10 @@ def validate_installed_mirror(
         "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
         "-DCMAKE_BUILD_TYPE=Release",
     ]
-    if shutil.which("ninja"):
+    ninja = shutil.which("ninja")
+    if target == "windows-x64" and not ninja:
+        raise ValidationError("Ninja is required for Windows installed-consumer dependency evidence")
+    if ninja:
         cmake_common.extend(["-G", "Ninja"])
     inertness_tool = SUPPORT_ROOT / "tools/mirror/verify_mirror_inertness.py"
     source = root / "mirror-consumer-source"
@@ -207,7 +210,7 @@ def validate_installed_mirror(
     inertness_path = root / "mirror-inertness.json"
     completed = subprocess.run([
         sys.executable, str(inertness_tool),
-        "--prefix", str(sdk_prefix), "--consumer-build", str(build),
+        "--prefix", str(sdk_prefix), "--target", target, "--consumer-build", str(build),
         "--image", str(consumer), "--output", str(inertness_path),
         *(('--view-audio-archive', str(view_audio_archive))
           if view_audio_archive is not None else ()),

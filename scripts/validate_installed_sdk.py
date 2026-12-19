@@ -1466,7 +1466,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--checksums", type=Path, required=True)
     parser.add_argument(
         "--view-audio-archive", type=Path,
-        help="provenance-pinned Pulp libpulp-view-audio.a for mirror inertness proof",
+        help="provenance-pinned Pulp view-audio archive for mirror inertness (Windows x64: MSVC .lib)",
     )
     parser.add_argument(
         "--require-gpu-claims", action="store_true",
