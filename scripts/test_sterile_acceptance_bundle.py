@@ -7,6 +7,7 @@ import importlib.util
 import gzip
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -32,6 +33,29 @@ validator = load("validate_installed_sdk", SCRIPT_DIR / "validate_installed_sdk.
 
 
 class SterileAcceptanceBundleTest(unittest.TestCase):
+    def _git_source_repo(self, root: Path, script: str | None = None) -> tuple[Path, str]:
+        repo = root / "source"
+        repo.mkdir()
+        for relative in bundle.bundle_input_paths():
+            path = repo / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(relative.encode("utf-8"))
+        declaration = repo / "scripts/build_sterile_acceptance_bundle.py"
+        declaration.parent.mkdir(parents=True, exist_ok=True)
+        declaration.write_text(
+            script or Path(bundle.__file__).read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "source"], cwd=repo, check=True)
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=repo, check=True,
+            capture_output=True, text=True,
+        ).stdout.strip()
+        return repo, commit
+
     def test_bundled_python_support_carries_its_sibling_imports(self) -> None:
         import ast
         root = SCRIPT_DIR.parent
@@ -214,6 +238,41 @@ class SterileAcceptanceBundleTest(unittest.TestCase):
                 bundle.bundle_input_hashes(current),
                 "v0.2.7",
             )
+
+    def test_main_rejects_changed_source_commit_before_building(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo, commit = self._git_source_repo(root)
+            changed = repo / bundle.bundle_input_paths()[0]
+            changed.write_bytes(b"tag-version-of-input")
+            output = root / "bundle.tar.gz"
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(bundle, "ROOT", repo),
+                mock.patch.dict(
+                    os.environ,
+                    {"SOURCE_COMMIT": commit, "RELEASE_TAG": "v0.2.7"},
+                    clear=False,
+                ),
+                mock.patch.object(
+                    sys, "argv", [str(Path(bundle.__file__)), "--output", str(output)]
+                ),
+                mock.patch("sys.stderr", stderr),
+            ):
+                self.assertEqual(bundle.main(), 1)
+            self.assertIn("::error::Bundle inputs changed after v0.2.7", stderr.getvalue())
+            self.assertFalse(output.exists())
+
+    def test_git_hashes_report_missing_source_inputs_and_reject_bad_declarations(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo, commit = self._git_source_repo(
+                root,
+                "SCRIPT_FILES = ()\nSUPPORT_FILES = ('missing.txt',)\n",
+            )
+            self.assertEqual(bundle.git_bundle_input_hashes(commit, repo), {"missing.txt": "<missing>"})
+        with self.assertRaises(ValueError):
+            bundle.bundle_input_paths_from_source("SCRIPT_FILES = []\nSUPPORT_FILES = ()\n")
 
     def test_checkout_negative_control_is_observed_red(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

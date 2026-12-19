@@ -110,7 +110,9 @@ def bundle_input_hashes(root: Path) -> dict[str, str]:
     }
 
 
-def git_bundle_input_hashes(commit: str, repo: Path = ROOT) -> dict[str, str]:
+def git_bundle_input_hashes(commit: str, repo: Path | None = None) -> dict[str, str]:
+    if repo is None:
+        repo = ROOT
     declaration = subprocess.run(
         ["git", "show", f"{commit}:scripts/build_sterile_acceptance_bundle.py"],
         cwd=repo,
