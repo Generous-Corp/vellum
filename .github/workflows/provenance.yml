@@ -1145,6 +1145,28 @@ jobs:
               output.write(f"pulp-sha={commit}\n")
           PY
 
+      - name: Check receiver evidence tail before release tagging
+        if: github.event_name == 'pull_request' && github.head_ref == 'automation/pulp-observatory-coalesced'
+        env:
+          RECEIVER_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import sys
+
+          sys.path.insert(0, "tools/provenance")
+          sys.path.insert(0, "scripts")
+          import observatory
+          import release_request
+
+          root = Path.cwd()
+          target = os.environ["RECEIVER_PR_HEAD"]
+          cursor = release_request.observatory_cursor(root, target)
+          observatory.verify_receiver_evidence_tail(root, cursor, target)
+          PY
+
       - name: Check out exact observed Pulp cursor
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

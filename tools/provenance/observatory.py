@@ -709,6 +709,27 @@ def verify_vellum_observatory_pr_tail(
     verify_vellum_observatory_tail(repo, cursor, merge_base)
 
 
+def verify_receiver_evidence_tail(repo: Path, cursor: str, target: str) -> None:
+    """Apply the release tag's evidence-tail rule to a receiver pull request."""
+    scripts = str(Path(__file__).resolve().parents[2] / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import release_request  # noqa: PLC0415
+
+    try:
+        release_request.require_evidence_tail(repo, cursor, target)
+    except release_request.ReleaseRequestError as error:
+        detail = str(error)
+        match = re.search(r"\b(?:[0-9a-f]{40}|[0-9a-f]{64})\b", detail)
+        offending = f"offending commit {match.group(0)}: " if match else ""
+        raise ObservatoryError(
+            f"receiver evidence tail failed at {offending}{detail}; "
+            "the receiver branch must contain only receiver-written evidence commits; "
+            "an empty or hand-written commit stops release-tag from tagging. "
+            "Ask the receiver to refresh the PR instead."
+        ) from error
+
+
 MIRROR_IMPORT_ENTRY = re.compile(r"040000 tree (?:[0-9a-f]{64}|[0-9a-f]{40})\tmirror")
 
 

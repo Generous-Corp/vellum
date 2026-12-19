@@ -404,7 +404,7 @@ class ObservatoryTests(unittest.TestCase):
             observatory.ROOT / ".github/workflows/provenance.yml"
         ).read_text(encoding="utf-8")
         self.assertIn("VELLUM_TARGET_SHA: ${{ github.sha }}", workflow)
-        self.assertNotIn("github.event.pull_request.head.sha", workflow)
+        self.assertIn("github.event.pull_request.head.sha", workflow)
         # A merge-queue run verifies the queue's merge commit (github.sha) against
         # main's tip, set by a step; a push run falls back to the pre-push ref.
         self.assertIn(
@@ -750,6 +750,33 @@ class ObservatoryTests(unittest.TestCase):
             observatory.verify_vellum_observatory_pr_tail(
                 repo, cursor, cursor, target
             )
+
+    def test_receiver_pr_tail_rejects_an_empty_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "vellum"
+            _, cursor = init_repo(repo, "graphics/render.cpp")
+            event = repo / observatory.EVENTS_PATH / "receiver-event.yaml"
+            write(event, "event: receiver\n")
+            evidence = commit_all(repo, "receiver evidence")
+            run(repo, "git", "commit", "--allow-empty", "-m", "receiver re-review")
+            target = run(repo, "git", "rev-parse", "HEAD")
+
+            with self.assertRaisesRegex(
+                observatory.ObservatoryError,
+                rf"offending commit {target}: .*the receiver branch must contain only receiver-written evidence commits",
+            ):
+                observatory.verify_receiver_evidence_tail(repo, cursor, target)
+            self.assertNotEqual(evidence, target)
+
+    def test_receiver_pr_tail_accepts_a_clean_evidence_chain(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "vellum"
+            _, cursor = init_repo(repo, "graphics/render.cpp")
+            event = repo / observatory.EVENTS_PATH / "receiver-event.yaml"
+            write(event, "event: receiver\n")
+            target = commit_all(repo, "receiver evidence")
+
+            observatory.verify_receiver_evidence_tail(repo, cursor, target)
 
     def test_queue_merge_uses_base_to_ignore_pr_code(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
