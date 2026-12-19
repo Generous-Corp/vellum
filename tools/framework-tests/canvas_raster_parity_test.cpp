@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef PULP_HAS_SKIA
+#ifdef VELLUM_HAS_SKIA
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
 #include "include/core/SkImageInfo.h"
@@ -76,7 +76,7 @@ int check_rec2020_fixture() {
         return fail("Rec.2020 fixture matches the gamma-2.4 negative control");
     }
 
-#ifdef PULP_HAS_SKIA
+#ifdef VELLUM_HAS_SKIA
     const SkColor4f native_stops[] = {{stops[0].r, stops[0].g, stops[0].b, 1.0f},
                                       {stops[1].r, stops[1].g, stops[1].b, 1.0f}};
     const SkPoint points[] = {{-0.5f, 0.0f}, {2.5f, 0.0f}};

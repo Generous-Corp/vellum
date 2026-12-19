@@ -770,6 +770,7 @@ class VerifyExtractionTests(unittest.TestCase):
             "tools/framework-tests/prelude.js": b"function on() {}\n",
             # A Pulp file that kept its names.
             "tools/framework-tests/copied_test.cpp": b"#include <pulp/view/view.hpp>\npulp::view::View v;\n",
+            "tools/framework-tests/pulp_skia_macro_test.cpp": b"#ifdef PULP_HAS_SKIA\nint skia;\n#endif\n",
             # The same legitimate test anywhere else is held to the renamed-mirror rule.
             "tools/framework-tests-extra/widget_bridge_test.cpp": b"#include <vellum/view/widget_bridge.hpp>\n",
             "graphics/widget_bridge_test.cpp": b"namespace view = vellum::view;\n",
@@ -787,10 +788,15 @@ class VerifyExtractionTests(unittest.TestCase):
             self.assertEqual({f["rule"] for f in findings},
                              {"framework-test-defines-vellum", "framework-test-file-shape",
                               "pulp-public-namespace", "renamed-mirror-namespace", "framework-test-library",
-                              "framework-test-qualified-definition"})
+                              "framework-test-qualified-definition", "pulp-package-or-target"})
             self.assertEqual({f["path"] for f in findings if f["rule"] == "renamed-mirror-namespace"},
                              {"tools/framework-tests-extra/widget_bridge_test.cpp",
                               "graphics/widget_bridge_test.cpp"})
+
+    def test_canvas_raster_parity_uses_the_vellum_skia_macro(self) -> None:
+        source = (ROOT / "tools/framework-tests/canvas_raster_parity_test.cpp").read_text(encoding="utf-8")
+        self.assertNotIn("PULP_HAS_SKIA", source)
+        self.assertEqual(source.count("VELLUM_HAS_SKIA"), 2)
 
     def test_framework_tests_refuse_pulp_origin_blobs(self) -> None:
         recorded = b"// recorded in the transfer\nint recorded_marker = 1;\n"
