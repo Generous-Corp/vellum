@@ -3,13 +3,17 @@ import {
     MAX_DESIGN_DEPTH as MAXIMUM_DEPTH,
     MAX_DESIGN_NODES as MAXIMUM_NODES,
 } from './limits.generated.js';
-import { Button, Canvas, Image, Path, Plot, Stack, Text, TextRun, Vector, View, jsx } from './runtime.js';
+import { jsx, retainDesignLeaf } from './runtime.js';
 
 const EVENT_PROPERTIES = Object.freeze({
     press: 'onPress',
+    drag: 'onDrag',
+    release: 'onRelease',
+    cancel: 'onCancel',
     change: 'onChange',
     submit: 'onSubmit',
     keyDown: 'onKeyDown',
+    keyUp: 'onKeyUp',
 });
 // DesignIR schema versions this materializer reads. Version 2 adds the node
 // `compositing` object, 3 adds material references, 4 adds tracks, and 5
@@ -459,18 +463,18 @@ function resolveMaskReferences(node, version) {
     }
 }
 
-function componentFor(node) {
-    if (node.plot !== undefined) return Plot;
-    if (node.kind === 'button') return Button;
-    if (node.kind === 'text') return Text;
-    if (node.kind === 'image') return Image;
-    if (node.kind === 'canvas') return Canvas;
-    if (node.kind === 'text-run') return TextRun;
-    if (node.kind === 'path') return Path;
-    if (node.kind === 'vector') return Vector;
+function intrinsicFor(node) {
+    if (node.plot !== undefined) return 'plot';
+    if (node.kind === 'button') return 'button';
+    if (node.kind === 'text') return 'text';
+    if (node.kind === 'image') return 'image';
+    if (node.kind === 'canvas') return 'canvas';
+    if (node.kind === 'text-run') return 'text-run';
+    if (node.kind === 'path') return 'path';
+    if (node.kind === 'vector') return 'vector';
     if (node.kind === 'view') {
         const display = node.properties?.layout?.display;
-        return display === 'flex' || display === 'grid' ? Stack : View;
+        return display === 'flex' || display === 'grid' ? 'stack' : 'view';
     }
     throw new Error(`unsupported materialized design node kind: ${node.kind}`);
 }
@@ -504,6 +508,22 @@ function plotBindingOf(node, version) {
     return node.plot;
 }
 
+const immutableLeaves = new WeakMap();
+
+function isFrozenData(value, depth = 0) {
+    if (value === null || typeof value !== 'object') return typeof value !== 'function';
+    if (depth > 32 || !Object.isFrozen(value)) return false;
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== null && prototype !== Object.prototype && prototype !== Array.prototype) {
+        return false;
+    }
+    return Reflect.ownKeys(value).every(key => {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        return typeof key === 'string' && Object.hasOwn(descriptor, 'value') &&
+            isFrozenData(descriptor.value, depth + 1);
+    });
+}
+
 function materializeNode(node, context, depth, root = false) {
     if (depth > MAXIMUM_DEPTH || ++context.nodes > MAXIMUM_NODES) {
         throw new Error('materialized design exceeds the node or depth limit');
@@ -515,6 +535,14 @@ function materializeNode(node, context, depth, root = false) {
     if (context.ids.has(node.id)) throw new Error(`duplicate materialized design id: ${node.id}`);
     context.ids.add(node.id);
     if (!Array.isArray(node.children)) throw new Error(`design node ${node.id} requires children`);
+    const reusable = !root && context.tokenFree && node.children.length === 0 &&
+        (node.kind === 'text' || node.kind === 'path') && node.plot === undefined &&
+        context.actions[node.id] === undefined && Object.isFrozen(node);
+    if (reusable) {
+        const cached = immutableLeaves.get(node);
+        if (cached?.version === context.version &&
+            cached.element.props.anchor === anchorFor(node, context.document)) return cached.element;
+    }
     const { style, refs } = retainedStyle(context, node, context.viewport, root);
     if (node.kind === 'text-run' && style.dropShadow !== undefined) {
         throw new TypeError(`design text-run ${node.id} does not support dropShadow`);
@@ -536,7 +564,7 @@ function materializeNode(node, context, depth, root = false) {
         }
         const run = { style, text: typeof node.text === 'string' ? node.text : '' };
         if (Object.keys(refs).length > 0) run.tokenRefs = { ...refs };
-        return jsx(TextRun, run, node.id);
+        return jsx('text-run', run, node.id);
     }
     const properties = {
         id: node.id,
@@ -580,7 +608,12 @@ function materializeNode(node, context, depth, root = false) {
             properties[property] = handler;
         }
     }
-    return jsx(componentFor(node), properties, node.id);
+    const element = jsx(intrinsicFor(node), properties, node.id);
+    if (reusable && !properties.tokenRefs && isFrozenData(node)) {
+        retainDesignLeaf(element);
+        immutableLeaves.set(node, { version: context.version, element });
+    }
+    return element;
 }
 
 // Check even hidden descendants before lowering; an unsupported field must
@@ -641,6 +674,7 @@ function materialize(document, options, missingActionTarget) {
         nodes: 0,
         version,
         tokenLayers: options.tokenLayers,
+        tokenFree: options.tokenLayers === undefined && !Object.keys(document.tokens ?? {}).length,
         visitedActions: new Set(),
         viewport,
     };

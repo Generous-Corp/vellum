@@ -20,7 +20,7 @@ export function parseArguments(values) {
             continue;
         }
         const key = argument.slice(2);
-        if (['json', 'outline', 'fail-on-unbound-buttons', 'fail-on-unbound-interactions'].includes(key)) {
+        if (['json', 'outline', 'fail-on-unbound-buttons', 'fail-on-unbound-interactions', 'fail-on-unresolved-svg'].includes(key)) {
             output[key] = true;
             continue;
         }

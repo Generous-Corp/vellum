@@ -229,7 +229,7 @@ copy_payload() {
     } > "$library/bin/vellum-native-backend"
     chmod 755 "$library/bin/vellum-native-backend"
   fi
-  if [ -f "$payload/vellum_web_backend.py" ]; then
+  if [ -f "$payload/vellum_web_backend.py" ] && [ -f "$payload/web/manifest.json" ]; then
     {
       printf '%s\n' '#!/bin/sh' 'set -eu'
       printf '%s\n' 'bindir=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)'

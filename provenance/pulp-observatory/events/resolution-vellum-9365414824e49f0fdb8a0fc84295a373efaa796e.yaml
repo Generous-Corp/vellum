@@ -1,0 +1,23 @@
+{
+  "contract_tests": [
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "created_at": "2026-12-18T07:47:54Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-9365414824e49f0fdb8a0fc84295a373efaa796e",
+  "kind": "resolution",
+  "linked_commits": [
+    "9365414824e49f0fdb8a0fc84295a373efaa796e"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1226"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Owner-delegated ruling recorded by the drain lead (owner quote: 'can you let yourself handle both of those and not require me', 2026-12-18); disposition per ruling sheet: the compatibility fix lives in the Vellum package.",
+  "resolves": "vellum-9365414824e49f0fdb8a0fc84295a373efaa796e",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

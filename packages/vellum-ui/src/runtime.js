@@ -127,11 +127,14 @@ function flattenChildren(value, output = []) {
     return output;
 }
 
+const escapedAscii = Array.from({ length: 128 }, (_, code) => code.toString(16).padStart(4, '0'));
+
 function escapedIdentity(value) {
     const text = String(value);
     let encoded = `${text.length}:`;
     for (let index = 0; index < text.length; index += 1) {
-        encoded += text.charCodeAt(index).toString(16).padStart(4, '0');
+        const code = text.charCodeAt(index);
+        encoded += escapedAscii[code] ?? code.toString(16).padStart(4, '0');
     }
     return encoded;
 }
@@ -898,6 +901,13 @@ function textNode(value, runtime, path) {
     return { type: 'text-run', id, text: String(value), children: [] };
 }
 
+const retainedDesignLeaves = new WeakMap();
+
+export function retainDesignLeaf(element) {
+    freezeJson(element.props);
+    retainedDesignLeaves.set(element, null);
+}
+
 function materialize(value, runtime, path) {
     if (typeof value === 'string' || typeof value === 'number') {
         return [textNode(value, runtime, path)];
@@ -927,6 +937,13 @@ function materialize(value, runtime, path) {
         throw new TypeError(`${path}.type is not a supported Vellum intrinsic`);
     }
 
+    const leaf = retainedDesignLeaves.get(value);
+    if (leaf) {
+        const ids = runtime.renderState.nodeIds;
+        if (ids.has(leaf.id)) throw new Error(`duplicate Vellum node id: ${leaf.id}`);
+        ids.add(leaf.id);
+        return [leaf];
+    }
     const childValues = flattenChildren(value.props.children);
     if (value.type === 'text') {
         if (value.props.text !== undefined && typeof value.props.text !== 'string') {
@@ -1135,6 +1152,7 @@ function materialize(value, runtime, path) {
         }
     }
     if (Object.keys(events).length > 0) node.events = events;
+    if (leaf === null) retainedDesignLeaves.set(value, freezeJson(node));
     return [node];
 }
 
@@ -1168,6 +1186,24 @@ function frameFingerprint(frames) {
         .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
         .map(([id, frame]) => ({ id, hooks: frame.hooks.map((hook) => hook.kind) }));
     return fnv1a32(stableStringify(shape));
+}
+
+function matchesLegacyImportedFrames(frames, candidateFrames, fingerprint) {
+    if (frameFingerprint(frames) !== fingerprint) return false;
+    const wrapperIds = new Set([View, Stack, Text, TextRun, Button, Image, Canvas, Path, Vector, Plot]
+        .map((component) => escapedIdentity(
+            `${component.displayName}@${fnv1a32(Function.prototype.toString.call(component))}`,
+        )));
+    const retained = new Map(frames);
+    for (const [id, frame] of frames) {
+        const marker = id.lastIndexOf('/component:');
+        if (marker >= 0 && frame.hooks.length === 0 && !candidateFrames.has(id) &&
+            wrapperIds.has(id.slice(marker + '/component:'.length))) {
+            retained.delete(id);
+        }
+    }
+    return retained.size !== frames.size &&
+        frameFingerprint(retained) === frameFingerprint(candidateFrames);
 }
 
 class Runtime {
@@ -1265,7 +1301,9 @@ class Runtime {
             for (const id of [...state.frames.keys()]) {
                 if (!state.visitedFrames.has(id)) state.frames.delete(id);
             }
-            const rootStyle = materialized[0].style ?? Object.create(null);
+            if (Object.isFrozen(materialized[0])) materialized[0] = { ...materialized[0] };
+            const sourceStyle = materialized[0].style ?? Object.create(null);
+            const rootStyle = Object.isFrozen(sourceStyle) ? { ...sourceStyle } : sourceStyle;
             if (typeof rootStyle.width !== 'number') rootStyle.width = 800;
             if (typeof rootStyle.height !== 'number') rootStyle.height = 600;
             materialized[0].style = rootStyle;
@@ -1382,6 +1420,19 @@ class Runtime {
         };
     }
 
+    seedModel(seed) {
+        if (this.mutationFrames !== null || this.renderState !== null) {
+            throw new Error('reentrant Vellum host operations are not supported');
+        }
+        assertPlainJson(seed, 'seed');
+        if (!seed || seed.application_id !== this.applicationId ||
+            seed.application_state_version !== this.applicationStateVersion ||
+            !Object.hasOwn(seed, 'model')) {
+            throw new Error('Vellum model seed does not match this application');
+        }
+        return this.commitRender(this.frames, durableValue(seed.model, 'model'));
+    }
+
     restore(snapshot) {
         if (this.mutationFrames !== null || this.renderState !== null) {
             throw new Error('reentrant Vellum host operations are not supported');
@@ -1456,7 +1507,8 @@ class Runtime {
         adoptLiveEffects(this.frames, frames);
         const model = durableValue(snapshot.model ?? null, 'model');
         const candidate = this.renderCandidate(frames, model);
-        if (frameFingerprint(candidate.frames) !== snapshot.layout_fingerprint) {
+        if (frameFingerprint(candidate.frames) !== snapshot.layout_fingerprint &&
+            !matchesLegacyImportedFrames(frames, candidate.frames, snapshot.layout_fingerprint)) {
             throw new Error('Vellum state snapshot is incompatible with this application layout');
         }
         const previousFrames = this.frames;
@@ -1525,7 +1577,10 @@ export function mount(application) {
             if (!envelope || envelope.protocol !== PROTOCOL) {
                 throw new Error(`invalid ${PROTOCOL} state snapshot`);
             }
-            return stableStringify({ protocol: PROTOCOL, tree: runtime.restore(envelope.state) });
+            const tree = envelope.kind === 'model-seed'
+                ? runtime.seedModel(envelope.state)
+                : runtime.restore(envelope.state);
+            return stableStringify({ protocol: PROTOCOL, tree });
         },
         pumpJSON() {
             return stableStringify({

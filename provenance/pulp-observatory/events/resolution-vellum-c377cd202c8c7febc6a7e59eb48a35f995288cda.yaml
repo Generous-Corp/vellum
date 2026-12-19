@@ -1,0 +1,22 @@
+{
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "created_at": "2026-12-18T07:47:54Z",
+  "disposition": "port-required",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-c377cd202c8c7febc6a7e59eb48a35f995288cda",
+  "kind": "resolution",
+  "linked_commits": [
+    "c377cd202c8c7febc6a7e59eb48a35f995288cda"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1085"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Owner-delegated ruling recorded by the drain lead (owner quote: 'can you let yourself handle both of those and not require me', 2026-12-18); disposition per ruling sheet: Pulp's independent renderer still calls the GPU end-frame path when Skia returns no canvas. In Pulp's core/view/src/plugin_frame_renderer.cpp, route the no-Skia-canvas outcome through surface cleanup so macOS, Windows, and X11 discard the acquired drawable and retry without presenting it.",
+  "resolves": "vellum-c377cd202c8c7febc6a7e59eb48a35f995288cda",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

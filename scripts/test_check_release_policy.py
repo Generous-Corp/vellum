@@ -794,6 +794,8 @@ class Isolation(unittest.TestCase):
                               + "a" * 40 + "\n",
             "an unpinned action": "      - name: mint\n        id: app-token\n"
                                   "        uses: actions/create-github-app-token@v2\n",
+            "a 64-hex ref (a branch or tag name, not a SHA-1 pin)": "      - name: mint\n        id: app-token\n"
+                                  "        uses: actions/create-github-app-token@" + "1b" * 32 + "\n",
             "no minting step": "",
         }
         for label, mint in cases.items():
@@ -1751,6 +1753,21 @@ class RunAllowlist(unittest.TestCase):
             "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "uses: ./.github/actions/local", 1)
         problems = policy.run_body_problems(policy.SIGNING_WORKFLOW, local, allowlist_for({policy.SIGNING_WORKFLOW: local}))
         self.assertTrue(any("not an action pinned" in p for p in problems), problems)
+
+    def test_a_64_hex_action_ref_is_not_a_pin(self) -> None:
+        # GitHub action repositories use SHA-1 object ids, so a 64-hex `uses:` ref
+        # names a branch or tag, which can be moved. HOLD 1310-r1-f1.
+        pin = "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+        text = self.workflows[policy.SIGNING_WORKFLOW]
+        self.assertIn(pin, text)
+        clean = policy.run_body_problems(policy.SIGNING_WORKFLOW, text, allowlist_for({policy.SIGNING_WORKFLOW: text}))
+        self.assertFalse(any("not an action pinned" in p for p in clean), clean)
+        moved = text.replace(pin, "uses: actions/checkout@" + "3d" * 32, 1)
+        problems = policy.run_body_problems(policy.SIGNING_WORKFLOW, moved,
+                                            allowlist_for({policy.SIGNING_WORKFLOW: moved}))
+        self.assertTrue(any("not an action pinned" in p for p in problems), problems)
+        self.assertIsNone(policy.PINNED_ACTION.fullmatch("actions/checkout@" + "3d" * 32))
+        self.assertIsNone(policy.APP_TOKEN_ACTION.fullmatch("actions/create-github-app-token@" + "1b" * 32))
 
     def test_gh_token_is_the_actions_token_or_a_minted_one(self) -> None:
         # Outside the Administration reads, GH_TOKEN is still one of the two
