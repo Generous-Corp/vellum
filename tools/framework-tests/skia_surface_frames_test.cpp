@@ -606,7 +606,6 @@ FRAMEWORK_TEST(editor_frame_recreates_graphite_after_dawn_device_loss) {
     REQUIRE(width == 32 && height == 32);
     REQUIRE(pixel_is(pixels, width, 16, 16, 255, 0, 0));
 }
-#if SK_MILESTONE >= 160
 FRAMEWORK_TEST(two_installed_editors_recover_without_cross_device_stale_frames) {
     auto first_gpu = GpuSurface::create_dawn();
     auto second_gpu = GpuSurface::create_dawn();
