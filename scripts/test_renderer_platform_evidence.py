@@ -64,8 +64,8 @@ class RowsAgainstEvidenceTest(unittest.TestCase):
         ios = {"ios-device-arm64", "ios-simulator-arm64"}
         expected = {"linux-x64", "linux-arm64", "windows-x64", "windows-arm64",
                     "android-arm64-v8a", "android-x86_64"} | ios
-        self.assertEqual(set(evidence.PLATFORM_ASSETS), expected)
-        self.assertEqual(evidence.platform_keys(ROOT), expected | {"macos-arm64"})
+        self.assertEqual(set(evidence.PLATFORM_ASSETS), expected | {"wasm32", "wasm32-simd"})
+        self.assertEqual(evidence.platform_keys(ROOT), expected | {"wasm32", "wasm32-simd", "macos-arm64"})
         pinned = json.loads((ROOT / evidence.EVIDENCE).read_text())
         self.assertEqual(set(pinned["platforms"]), expected)
         for key, record in pinned["platforms"].items():
@@ -418,6 +418,82 @@ class FakeRelease:
         return evidence.statement_of(self.files[name])
 
 
+class WasmRelease(FakeRelease):
+    """A release carrying scalar and SIMD wasm rows plus emsdk manifests."""
+    def __init__(self):
+        super().__init__({k: v for k, v in evidence.PLATFORM_ASSETS.items()
+                          if k in evidence.TOOLCHAIN_PLATFORMS})
+        for asset in list(self.keys.values()):
+            stem = asset.removesuffix(".zip")
+            data = json.dumps({"schema": 1, "toolchain": "emsdk-6.0.2"}).encode()
+            digest = hashlib.sha256(data).hexdigest()
+            name = f"{stem}.emsdk-toolchain.sha256-{digest}.json"
+            self.files[name], self.digests[name] = data, digest
+        statement = self.statement()
+        statement["subject"] = [{"name": n, "digest": {"sha256": d}}
+                                 for n, d in self.digests.items()
+                                 if ".provenance-attestation." not in n]
+        self.set_statement(statement)
+
+
+class WasmRowsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fake = WasmRelease()
+
+    def derive(self) -> dict:
+        return evidence.derive(self.fake.repository, self.fake.release, self.fake, self.fake.keys)
+
+    def test_wasm_fixture_has_both_rows(self) -> None:
+        fixture = json.loads((DATA / "wasm-rows.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(fixture["platforms"]), set(evidence.TOOLCHAIN_PLATFORMS))
+        for key, record in fixture["platforms"].items():
+            problems = []
+            evidence.check_evidence_record(key, record, problems)
+            self.assertEqual(problems, [])
+
+    def test_scalar_and_simd_rows_require_and_record_emsdk_manifests(self) -> None:
+        result = self.derive()
+        self.assertEqual(set(result["platforms"]), set(evidence.TOOLCHAIN_PLATFORMS))
+        for key in evidence.TOOLCHAIN_PLATFORMS:
+            record = result["platforms"][key]
+            self.assertIn("toolchain_manifest", record)
+            self.assertIn(".emsdk-toolchain.sha256-", record["toolchain_manifest"]["name"])
+
+    def test_missing_toolchain_manifest_is_refused(self) -> None:
+        name = next(n for n in self.fake.digests if ".emsdk-toolchain." in n)
+        del self.fake.digests[name]
+        with self.assertRaisesRegex(evidence.DeriveError, "emsdk toolchain manifests"):
+            self.derive()
+
+    def test_wrong_toolchain_digest_is_refused(self) -> None:
+        name = next(n for n in self.fake.digests if ".emsdk-toolchain." in n)
+        self.fake.digests[name] = "f" * 64
+        with self.assertRaisesRegex(evidence.DeriveError, "disagree about the digests"):
+            self.derive()
+
+    def test_missing_legal_manifest_is_refused(self) -> None:
+        name = next(n for n in self.fake.digests if ".legal-manifest." in n)
+        del self.fake.digests[name]
+        with self.assertRaisesRegex(evidence.DeriveError, "one attestation and one legal manifest"):
+            self.derive()
+
+    def test_fixture_negative_controls_fail_closed(self) -> None:
+        fixture = json.loads((DATA / "wasm-rows.json").read_text(encoding="utf-8"))
+        for key in evidence.TOOLCHAIN_PLATFORMS:
+            for field in ("legal_manifest", "toolchain_manifest"):
+                with self.subTest(key=key, field=field):
+                    record = dict(fixture["platforms"][key])
+                    record.pop(field)
+                    problems = []
+                    evidence.check_evidence_record(key, record, problems)
+                    self.assertTrue(problems)
+            record = dict(fixture["platforms"][key])
+            record["toolchain_manifest"] = dict(record["toolchain_manifest"], sha256="0" * 64)
+            problems = []
+            evidence.check_evidence_record(key, record, problems)
+            self.assertTrue(problems)
+
+
 class DeriveTest(unittest.TestCase):
     def derive(self, fake: FakeRelease) -> dict:
         return evidence.derive(fake.repository, fake.release, fake, fake.keys)
@@ -529,7 +605,7 @@ class DeriveTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "evidence.json"
             fake = FakeRelease({k: v for k, v in evidence.PLATFORM_ASSETS.items()
-                                if not k.startswith("ios-")})
+                                if not k.startswith("ios-") and k not in evidence.TOOLCHAIN_PLATFORMS})
             selection = [arg for key in fake.keys for arg in ("--platform", key)]
             args = ["verify", "--release", fake.release, "--repository", fake.repository,
                     "--evidence", str(path), *selection]
@@ -548,7 +624,8 @@ class DeriveTest(unittest.TestCase):
 
     def test_the_committed_fixture_is_a_release_derivation_shape(self) -> None:
         pinned = json.loads((ROOT / evidence.EVIDENCE).read_text(encoding="utf-8"))
-        self.assertEqual(sorted(pinned["platforms"]), sorted(evidence.PLATFORM_ASSETS))
+        self.assertEqual(sorted(pinned["platforms"]), sorted(
+            set(evidence.PLATFORM_ASSETS) - evidence.TOOLCHAIN_PLATFORMS))
         for key, record in pinned["platforms"].items():
             self.assertEqual(record["asset"], evidence.PLATFORM_ASSETS[key])
 

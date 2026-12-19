@@ -800,6 +800,12 @@ def copy_payload(
     )
     shutil.copytree(repo / "templates", payload / "templates")
     shutil.copytree(install_tree, payload / "sdk")
+    bin_dir = payload / "sdk/bin"
+    bin_dir.mkdir(exist_ok=True)
+    launcher = "vellum.cmd" if target.startswith("windows-") else "vellum"
+    shutil.copy2(repo / "cli" / launcher, bin_dir / launcher)
+    if launcher == "vellum":
+        (bin_dir / launcher).chmod(0o755)
     design_ir_source = repo / "packages/vellum-design-ir"
     design_ir_payload = payload / "design-ir"
     design_ir_payload.mkdir()
