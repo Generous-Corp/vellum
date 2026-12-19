@@ -63,6 +63,11 @@ import gpu_surface_guard  # noqa: E402
 import platform_closures  # noqa: E402
 
 
+def write_utf8_lf(path: Path, text: str) -> None:
+    """Write UTF-8 text with explicit LF endings on Python 3.9."""
+    path.write_bytes(text.encode("utf-8"))
+
+
 RECEIPT_SCHEMA = "pulp.vellum.export-receipt.v2"
 CLOSURE_SCHEMA = "pulp.vellum.closure.v1"
 INDEX_SCHEMA = "vellum.mirror-receipt-index.v1"
@@ -822,7 +827,7 @@ def apply_choc_v8_patch(root: Path) -> None:
     text = text.replace(CHOC_V8_ITERATE_BEFORE, CHOC_V8_ITERATE_AFTER, 1)
     if text == original or "Utf8LengthV2 (isolate)" not in text or CHOC_V8_ITERATE_AFTER not in text:
         raise PlanError("choc V8 compatibility patch did not match reviewed source")
-    header.write_text(text, encoding="utf-8", newline="\n")
+    write_utf8_lf(header, text)
 
 
 # Pulp's CHOC file watcher lifetime patch (pulp_patch_choc_file_watcher):
@@ -866,7 +871,7 @@ def apply_choc_file_watcher_patch(root: Path) -> None:
             raise PlanError("choc file watcher lifetime patch no longer matches the expected source")
         text = text.replace(before, after)
     if text != original:
-        header.write_text(text, encoding="utf-8", newline="\n")
+        write_utf8_lf(header, text)
 
 
 # An unresolvable import makes choc's loadStaticModule return an empty
@@ -962,7 +967,7 @@ def apply_choc_v8_module_patch(root: Path) -> None:
             raise PlanError("choc V8 module resolution patch no longer matches the expected source")
         text = text.replace(before, after)
     if text != original:
-        header.write_text(text, encoding="utf-8", newline="\n")
+        write_utf8_lf(header, text)
 
 
 # These configure-time edits are replayed when the closure pins the edited
@@ -1070,7 +1075,7 @@ def apply_patch(name: str, patch: str, root: Path) -> None:
         return
     if text.count(CHOC_JSON_BEFORE) != 1:
         raise PlanError("choc JSON exponent parser no longer matches the expected source")
-    header.write_text(text.replace(CHOC_JSON_BEFORE, CHOC_JSON_AFTER), encoding="utf-8", newline="\n")
+    write_utf8_lf(header, text.replace(CHOC_JSON_BEFORE, CHOC_JSON_AFTER))
 
 
 def dependency_source_dir(name: str, root: Path) -> Path:
@@ -1702,7 +1707,7 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
                 target = build_info_dir / ("vellum" if transferred(repo) else "pulp") / "runtime/build_info.hpp"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if not target.is_file() or target.read_text(encoding="utf-8") != rendered:
-                    target.write_text(rendered, encoding="utf-8", newline="\n")
+                    write_utf8_lf(target, rendered)
             elif prelude:
                 producer = mirrored(repo, "core/view/cmake/PulpViewJsPreludes.cmake")
                 cmake = read_producer(repo, "core/view/cmake/PulpViewJsPreludes.cmake")
@@ -1725,7 +1730,7 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
 
                 def generate(destination: Path) -> bytes:
                     if suffix == "hpp":
-                        destination.write_text(render_prelude_header(cmake, js_paths), encoding="utf-8", newline="\n")
+                        write_utf8_lf(destination, render_prelude_header(cmake, js_paths))
                     else:
                         completed = subprocess.run([sys.executable, str(embedder), str(destination),
                                                     *(str(js) for js in js_files)],
@@ -2503,7 +2508,7 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     text = "\n".join(lines) + "\n"
     if not output.is_file() or output.read_text(encoding="utf-8") != text:
-        output.write_text(text, encoding="utf-8", newline="\n")
+        write_utf8_lf(output, text)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -20,6 +21,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import build_sdk_artifact as builder  # noqa: E402
 import sdk_target_profile as builder_profile  # noqa: E402
+from install_core import extract_archive  # noqa: E402
+from sdk_installed_consumer import ValidationError, validate_sdk_launcher  # noqa: E402
 
 
 def touch(root: Path, relative: str) -> Path:
@@ -612,6 +615,72 @@ class TargetProfiles(unittest.TestCase):
             contents["web/index.html"] = b"<html>"
             with self.assertRaisesRegex(builder.InstallError, "web payload is partial"):
                 derived_capabilities(contents, records, "darwin-arm64")
+
+
+class InstalledSdkLauncher(unittest.TestCase):
+    def extract_sdk(self, root: Path, target: str) -> Path:
+        tree = root / "install"
+        (tree / "lib/cmake/Vellum").mkdir(parents=True)
+        touch(tree, "lib/cmake/Vellum/VellumConfig.cmake")
+        payload = root / "payload"
+        payload.mkdir()
+        builder.copy_payload(builder.REPO, tree, payload, COMMIT, True, target, include_ui=False)
+        archive = root / "vellum-sdk.tar.gz"
+        builder.write_archive(payload, archive)
+        extracted = root / "extracted sdk"
+        extracted.mkdir()
+        extract_archive(archive, extracted, builder.sha256(archive))
+        return extracted
+
+    def test_extracted_sdk_launcher_and_missing_launcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = "windows-x64" if os.name == "nt" else "test-host"
+            prefix = self.extract_sdk(root, target) / "sdk"
+            validate_sdk_launcher(prefix)
+            launcher = "vellum.cmd" if os.name == "nt" else "vellum"
+            (prefix / "bin" / launcher).unlink()
+            with self.assertRaisesRegex(ValidationError, "SDK CLI launcher is missing"):
+                validate_sdk_launcher(prefix)
+
+    def test_windows_sdk_contains_the_batch_launcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            extracted = self.extract_sdk(Path(directory), "windows-x64")
+            self.assertTrue((extracted / "sdk/bin/vellum.cmd").is_file())
+
+    @unittest.skipUnless(os.name == "posix", "requires the shell launcher")
+    def test_shell_launcher_falls_back_to_python_and_reports_missing_python(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            launcher = self.extract_sdk(root, "test-host") / "sdk/bin/vellum"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            python = bin_dir / "python"
+            python.symlink_to(sys.executable)
+            invocation = [str(launcher), "--version"]
+            env = {"PATH": str(bin_dir)}
+            result = subprocess.run(invocation, cwd=root, env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.strip(), f"vellum {builder.CLI_VERSION}")
+
+            python.unlink()
+            result = subprocess.run(invocation, cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 127)
+            self.assertIn("vellum requires Python 3.9 or newer", result.stderr)
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires the shell launcher and Node.js")
+    def test_import_from_an_extracted_sdk(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            launcher = self.extract_sdk(root, "test-host") / "sdk/bin/vellum"
+            project = root / "imported project"
+            env = {"PATH": os.environ["PATH"]}
+            subprocess.run([str(launcher), "create", "Imported Project", "--directory", str(project)],
+                           cwd=root, env=env, capture_output=True, text=True, check=True)
+            source = builder.REPO / "fixtures/design-ir/revision-a.source.json"
+            result = subprocess.run([str(launcher), "--json", "import", str(source), "--source-type", "figma"],
+                                    cwd=project, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "imported")
 
 
 class ProfileInstallChecks(unittest.TestCase):

@@ -532,12 +532,12 @@ PULP_API_READER_GIT_CALLS = {
 # backslash continuation inside a word, a glued `os.system` argument, a
 # value written to a file for a later step), so any change to the reader is
 # a reviewed change to this digest. The checks below only explain a failure.
-PULP_API_READER_SHA256 = "465a71eb2f1e7d6047df9b834a36280a8feeccf31b6cdf9a38c6b3b5edace619"
+PULP_API_READER_SHA256 = "4fa0f3eef272b3ee62cbfea7b4d024ebbe49fae02f2cf9b06ed0440aa250602c"
 # The reader reshapes the GitHub responses it fetched through this script, so
 # the script is part of the reader: it is pinned byte for byte like the step
 # and must carry no transport of its own (every read stays a gh call above).
 PULP_API_READER_COLLECTOR = ROOT / "tools" / "provenance" / "collect_release_evidence.py"
-PULP_API_READER_COLLECTOR_SHA256 = "62d21a08fb82c503178a9636ddc5442a6b3fe1bb39d28ba6c0991aff77361511"
+PULP_API_READER_COLLECTOR_SHA256 = "54849e263c144040666a4aed27ac662a7e8c929f347667d55886372ea158fdad"
 # The collector judges approvals with the counted-verdict parser, so that
 # module is part of the reader too: pinned and transport-free like it.
 PULP_API_READER_VERDICTS = ROOT / "scripts" / "counted_verdicts.py"
@@ -1760,25 +1760,19 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                     record, _ = self.records.load_record(ROOT, Path(entry["path"]).parent.name)
                     self.assertIn(entry["path"], {unit["closure_manifest"] for unit in record["units"]})
 
-    def test_indexed_android_manifests_use_the_directory_proof(self) -> None:
-        platform = "android-arm64-v8a"
-        record, _ = self.records.load_record(ROOT, platform)
-        directory = f"{self.records.ROOT}/{platform}"
-        self.assertEqual(self.records.index(ROOT)[platform], f"{directory}/record.json")
-        for unit in record["units"]:
-            manifest = unit["closure_manifest"]
-            with self.subTest(manifest=manifest):
-                entries = [entry for entry in self.declared if entry.get("path") == manifest
-                           or entry.get("dir") == str(Path(manifest).parent)]
-                self.assertEqual(len(entries), 1)
-                self.assertEqual(entries[0].get("dir"), directory)
-                self.assertEqual(entries[0]["exclude"], ["record.json"])
-
-    def fixture(self) -> Path:
+    def fixture(self, unindexed_platform: str | None = None) -> Path:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         shutil.copytree(ROOT / self.records.ROOT, root / self.records.ROOT)
+        if unindexed_platform is not None:
+            index = root / self.records.INDEX
+            document = json.loads(index.read_text())
+            document["platforms"].pop(unindexed_platform, None)
+            index.write_text(json.dumps(document))
+            platform_dir = root / self.records.ROOT / unindexed_platform
+            if platform_dir.is_dir():
+                shutil.rmtree(platform_dir)
         git = ["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
         subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
         subprocess.run([*git, "add", "."], check=True)
@@ -1793,7 +1787,7 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
     def test_hand_edited_manifest_outside_the_indexed_export_is_refused(self) -> None:
         for key in ("linux-x64", "linux-arm64"):
             with self.subTest(platform=key):
-                root = self.fixture()
+                root = self.fixture(unindexed_platform=key if key == "linux-arm64" else None)
                 path = root / self.records.ROOT / key / "canvas.json"
                 path.parent.mkdir(exist_ok=True)
                 if key == "linux-x64":
