@@ -4774,7 +4774,7 @@ class ReleaseShapeTests(unittest.TestCase):
         shutil.copyfile(ROOT / "scripts/sdk_release_matrix.py", self.repo / "scripts/sdk_release_matrix.py")
         mirror_dir = self.repo / "tools/mirror"
         mirror_dir.mkdir(parents=True, exist_ok=True)
-        for name in ("verify_mirror_inertness.py", "nm_symbols.py", "rtti_ownership.py",
+        for name in ("verify_mirror_inertness.py", "nm_symbols.py", "pe_symbols.py", "rtti_ownership.py",
                      "fetch_view_audio_archive.py", "retrying_download.py"):
             shutil.copyfile(ROOT / "tools/mirror" / name, mirror_dir / name)
         bin_dir = self.root / "bin"

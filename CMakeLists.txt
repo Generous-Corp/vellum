@@ -919,6 +919,7 @@ if(VELLUM_BUILD_TESTS)
                 ${_vellum_gpu_runtime_prefix_arg}
                 ${_vellum_view_audio_archive_arg}
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/mirror/RunMirrorConsumer.cmake")
+        set_property(TEST vellum.mirror-install-consumer APPEND PROPERTY LABELS gui)
         # An installed consumer reaches Vellum's value model through the view
         # unit alone.
         add_test(NAME vellum.mirror-value-consumer

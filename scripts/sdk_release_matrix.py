@@ -488,9 +488,15 @@ def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Pa
     images = {PurePosixPath("sdk") / name for name in runtime_images(manifest, platform).values()}
     libraries = {path for path in installed_paths if path.parent == mirror / "lib"
                  and any(path.match(pattern) for pattern in LIBRARY_GLOBS)}
+    windows = platform == "windows-x64"
+    if windows:
+        libraries.update(path for path in installed_paths if path.parent == mirror / "bin"
+                         and path.suffix.lower() == ".dll")
     image_paths = libraries | images
-    expected_images = {path.name for path in image_paths} | {"vellum-mirror-consumer"}
-    if len(expected_images) != len(image_paths) + 1:
+    consumer = "vellum-mirror-consumer.exe" if windows else "vellum-mirror-consumer"
+    expected_images = {path.name for path in image_paths} | {consumer}
+    distinct = {name.lower() for name in expected_images} if windows else expected_images
+    if len(distinct) != len(image_paths) + 1:
         raise ValueError("SDK mirror inspection has duplicate image basenames")
     if not images.issubset(installed_paths) or set(proof["evidence"]["images"]) != expected_images:
         raise ValueError("SDK mirror inspection images differ from the installed package and consumer")

@@ -215,6 +215,7 @@ PACKAGE_SYMBOL = re.compile(rf"{_NS}::")
 # unique (u) and indirect (i) definitions stay in the floor.
 sys.path.append(str(Path(__file__).resolve().parent))
 import nm_symbols  # noqa: E402
+import pe_symbols  # noqa: E402
 import rtti_ownership  # noqa: E402
 
 
@@ -260,7 +261,8 @@ def package_definition_findings(package_files: Iterable[tuple[str, str]]) -> lis
 def depfile_includes(text: str) -> list[str]:
     """Paths a make-style depfile lists, with continuations joined."""
     joined = text.replace("\\\n", " ")
-    _, _, deps = joined.partition(":")
+    _, *fields = re.split(r":(?=\s|$)", joined, maxsplit=1)
+    deps = fields[0] if fields else ""
     return [token.replace("\\ ", " ") for token in re.split(r"(?<!\\)\s+", deps.strip()) if token]
 
 
@@ -283,13 +285,14 @@ def ninja_deps(text: str) -> dict[str, list[str]]:
     return deps
 
 
-def consumer_dependencies(build: Path) -> dict[str, list[str]]:
+def consumer_dependencies(build: Path, *, windows: bool = False) -> dict[str, list[str]]:
     """Every header each consumer translation unit read, per object file.
 
     Ninja folds compiler depfiles into its deps log and deletes them, so a
     Ninja build is read through `ninja -t deps`; other generators leave the
     depfiles next to the objects.
     """
+    suffix = ".obj" if windows else ".o"
     if (build / ".ninja_deps").is_file():
         ninja = shutil.which("ninja")
         if not ninja:
@@ -299,10 +302,10 @@ def consumer_dependencies(build: Path) -> dict[str, list[str]]:
         if listed.returncode:
             raise EvidenceError(f"ninja -t deps failed: {listed.stderr.strip()}")
         return {name: inputs for name, inputs in ninja_deps(listed.stdout).items()
-                if name.endswith(".o")}
+                if name.lower().endswith(suffix)}
     return {
         path.relative_to(build).as_posix(): depfile_includes(path.read_text(encoding="utf-8"))
-        for path in sorted(build.rglob("*.o.d"))
+        for path in sorted(build.rglob(f"*{suffix}.d"))
     }
 
 
@@ -521,9 +524,68 @@ def resolved(path: str, base: Path) -> Path:
         return candidate
 
 
+def windows_images(images: list[Path], consumer_build: Path, depfiles: dict[str, list[str]],
+                   archive: Path | None) -> tuple[dict[str, list[str]], dict[str, list[str]], ViewAudioFloor | None]:
+    dumpbin = shutil.which("dumpbin")
+    if not dumpbin:
+        raise EvidenceError("dumpbin from the MSVC toolchain is required")
+    try:
+        parsed = {}
+        for path in images:
+            try:
+                parsed[path] = pe_symbols.PEImage(path.read_bytes())
+            except pe_symbols.WindowsSymbolError as error:
+                raise EvidenceError(f"{path}: {error}") from error
+        consumer, *libraries = images
+        if parsed[consumer].dll or any(not parsed[path].dll for path in libraries):
+            raise EvidenceError("expected a PE executable consumer and PE DLL libraries")
+        by_name = {path.name.lower().encode("ascii"): parsed[path] for path in libraries}
+        installed_imports = set()
+        for library, target in parsed[consumer].imports:
+            if library in by_name:
+                exports = by_name[library].exports
+                if isinstance(target, int):
+                    installed_imports.update(exports.get(target, ()))
+                elif any(target in names for names in exports.values()):
+                    installed_imports.add(target)
+        floor = None
+        if archive is not None:
+            _, strong = pe_symbols.coff_symbols(archive, dumpbin)
+            names = pe_symbols.demangle(strong, MIRROR_ROOTS["namespace"])
+            floor = ViewAudioFloor(canonical(name) for name in names.values()
+                                   if ARCHIVE_VIEW_AUDIO_OWNED.search(canonical(name)))
+            floor.owned_classes = frozenset(
+                canonical(owner) for name in names.values()
+                if (owner := rtti_ownership.member_owner(name)))
+            if not floor:
+                raise EvidenceError(f"{archive} defines no view-audio-owned COFF symbol")
+
+        objects = set()
+        for output in depfiles:
+            obj = resolved(output.replace("\\", "/").removesuffix(".d"), consumer_build)
+            defined, _ = pe_symbols.coff_symbols(obj, dumpbin)
+            objects.update(defined)
+        raw_symbols = {}
+        for path, pe in parsed.items():
+            raw_symbols[path] = (set().union(*pe.exports.values()) | pe.references(by_name)
+                                 | pe.type_descriptors)
+        raw_symbols[consumer].update(objects)
+        decoded = pe_symbols.demangle(set().union(installed_imports, *raw_symbols.values()),
+                                      MIRROR_ROOTS["namespace"])
+        if not any(PACKAGE_SYMBOL.search(decoded[name]) for name in installed_imports):
+            raise EvidenceError("the consumer image imports no symbol from the installed mirror DLLs")
+        return (
+            {path.name: sorted({decoded[name] for name in names}) for path, names in raw_symbols.items()},
+            {path.name: sorted({decoded[name] for name in parsed[path].definitions}) for path in libraries},
+            floor,
+        )
+    except pe_symbols.WindowsSymbolError as error:
+        raise EvidenceError(str(error)) from error
+
+
 def verify(prefix: Path, consumer_build: Path, image: Path,
            view_audio_archive: Path | None = None,
-           install_libdir: str = "lib") -> dict[str, Any]:
+           install_libdir: str = "lib", *, target: str | None = None) -> dict[str, Any]:
     mirror = prefix / "mirror"
     if not (mirror / "lib/cmake/VellumMirror").is_dir():
         raise EvidenceError(f"{prefix} has no packaged mirror units")
@@ -534,6 +596,21 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     units = sorted(unit["name"] for unit in receipt.get("units", []))
     view_unit_packaged = packages_view_source(receipt)
 
+    manifest = prefix / "share/vellum/runtime-images.json"
+    try:
+        runtime = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else None
+        provider_path = runtime["provider"] if runtime is not None else None
+        if manifest.exists() and (not isinstance(provider_path, str) or not provider_path):
+            raise ValueError("missing provider path")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise EvidenceError(f"invalid SDK runtime image manifest: {error}") from error
+    windows_manifest = provider_path is not None and Path(provider_path).suffix.lower() == ".dll"
+    windows = target == "windows-x64" if target is not None else windows_manifest
+    if target is not None and not (windows or target.partition("-")[0] in {"darwin", "linux"}):
+        raise EvidenceError(f"unknown SDK target {target!r}")
+    if windows != windows_manifest:
+        raise EvidenceError("SDK target and runtime image manifest disagree on the Windows x64 layout")
+
     commands_path = consumer_build / "compile_commands.json"
     try:
         commands = json.loads(commands_path.read_text(encoding="utf-8"))
@@ -541,7 +618,9 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
         raise EvidenceError(f"consumer compile commands are unreadable: {error}") from error
     if not commands:
         raise EvidenceError("consumer has no compile commands")
-    depfiles = consumer_dependencies(consumer_build)
+    depfiles = consumer_dependencies(consumer_build, windows=windows)
+    if windows:
+        depfiles = {name: [path.replace("\\", "/") for path in paths] for name, paths in depfiles.items()}
     if len(depfiles) < len(commands) or not all(depfiles.values()):
         raise EvidenceError("not every consumer translation unit left a depfile")
     if not any(PACKAGE_INCLUDE.search(include) for includes in depfiles.values() for include in includes):
@@ -555,39 +634,43 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
             package_files.append((relative, path.read_text(encoding="utf-8", errors="replace")))
         if path.suffix in {".h", ".hh", ".hpp", ".hxx"}:
             package_headers.append(relative)
-    libraries = sorted({path for pattern in LIBRARY_GLOBS for path in (mirror / "lib").glob(pattern)})
+    libraries = {path for pattern in LIBRARY_GLOBS for path in (mirror / "lib").glob(pattern)}
+    if windows:
+        dll_dir = mirror / "bin"
+        if not dll_dir.is_dir():
+            raise EvidenceError("the Windows SDK has no mirror/bin directory")
+        libraries.update(path for path in dll_dir.iterdir() if path.is_file() and path.suffix.lower() == ".dll")
+        for unit in ("canvas", "foundation", "state-core"):
+            path = runtime.get(unit)
+            if (not isinstance(path, str) or (prefix / path).parent != mirror / "bin"
+                    or prefix / path not in libraries):
+                raise EvidenceError(f"the Windows runtime image manifest names no installed {unit} DLL")
     if not libraries:
         raise EvidenceError("the package carries no mirror libraries")
-    # MirrorCanvas and Vellum::Gpu forward through this installed provider.
-    # Include the provider image in the closure so provider-owned symbols are
-    # covered by the same inertness and negative-control rules.
-    manifest = prefix / "share/vellum/runtime-images.json"
-    if manifest.exists():
-        try:
-            provider_path = json.loads(manifest.read_text(encoding="utf-8"))["provider"]
-            provider = prefix / provider_path
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            raise EvidenceError(f"invalid SDK runtime image manifest: {error}") from error
-        if provider.parent != prefix / install_libdir or not provider.is_file():
+    if provider_path is not None:
+        provider = prefix / provider_path
+        provider_dir = "bin" if windows else install_libdir
+        if provider.parent != prefix / provider_dir or not provider.is_file():
             raise EvidenceError(f"the package carries no provider at {provider}")
-        libraries.append(provider)
+        libraries.add(provider)
     else:
-        libraries += sorted(
+        libraries.update(
             path for suffix in (".dylib", ".so")
             if (path := prefix / install_libdir / f"libvellum-skia-dawn-provider{suffix}").is_file()
         )
-    images = [image, *libraries]
-    if len({path.name for path in images}) != len(images):
+    images = [image, *sorted(libraries)]
+    basenames = [path.name.lower() if windows else path.name for path in images]
+    if len(set(basenames)) != len(images):
         raise EvidenceError("SDK mirror inspection has duplicate image basenames")
-    symbols = {}
-    defined_symbols = {}
+    if windows:
+        symbols, defined_symbols, floor = windows_images(images, consumer_build, depfiles, view_audio_archive)
+    else:
+        symbols = {path.name: image_symbols(path) for path in images}
+        defined_symbols = {path.name: image_defined_symbols(path) for path in libraries}
+        floor = view_audio_floor(view_audio_archive) if view_audio_archive else None
     for path in images:
-        names = image_symbols(path)
-        if not names:
+        if not symbols[path.name]:
             raise EvidenceError(f"{path} lists no symbols")
-        symbols[path.name] = names
-        if path != image:
-            defined_symbols[path.name] = image_defined_symbols(path)
     if not any(PACKAGE_SYMBOL.search(name) for name in symbols[image.name]):
         raise EvidenceError("the consumer image references no packaged symbol")
 
@@ -612,7 +695,6 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
             "compiled_by": sorted(set(compiled_by)),
         }
 
-    floor = view_audio_floor(view_audio_archive) if view_audio_archive else None
     definition = compile_command_findings(commands) + package_definition_findings(package_files)
     headers = header_findings(depfiles, package_headers)
     report = symbol_report(symbols, view_unit_packaged=view_unit_packaged, floor=floor,
@@ -682,10 +764,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prefix", type=Path, required=True, help="installed SDK CMake prefix")
     parser.add_argument("--write-debt-probe", type=Path, metavar="CPP",
                         help="write the translation unit that compiles every shipped debt header, then exit")
+    parser.add_argument("--target", help="verified SDK target")
     parser.add_argument("--consumer-build", type=Path)
     parser.add_argument("--image", type=Path, help="the linked consumer executable")
     parser.add_argument("--view-audio-archive", type=Path,
-                        help="Pulp's pulp-view-audio archive; required once view source is packaged")
+                        help="Pulp's view-audio archive (MSVC x64 .lib on Windows); required with view source")
     parser.add_argument("--install-libdir", default="lib",
                         help="library directory relative to the installed prefix (default: lib)")
     parser.add_argument("--output", type=Path)
@@ -699,7 +782,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         proof = verify(args.prefix.resolve(), args.consumer_build.resolve(), args.image.resolve(),
                        args.view_audio_archive.resolve() if args.view_audio_archive else None,
-                       args.install_libdir)
+                       args.install_libdir, target=args.target)
     except (OSError, EvidenceError) as error:
         print(f"vellum-mirror-inertness: unusable evidence: {error}", file=sys.stderr)
         return 2

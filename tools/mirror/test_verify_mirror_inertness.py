@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -798,6 +799,232 @@ class MirrorRootTest(unittest.TestCase):
                     probe = prefix / "probe.cpp"
                     self.assertEqual(module.write_debt_probe(prefix, probe), [f"{name}/view/widgets.hpp"])
 
+
+def pe_fixture(*, dll=True, exports=(), imports=(), delay=(), type_descriptor=None):
+    """One PE32+ section containing the loader's tables and their strings."""
+    data = bytearray(0x1200)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 60, 0x80)
+    data[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", data, 0x84, 0x8664, 1, 0, 0, 0, 240, 0x2000 if dll else 0)
+    optional = 0x98
+    struct.pack_into("<H", data, optional, 0x20B)
+    struct.pack_into("<I", data, optional + 108, 16)
+    struct.pack_into("<4I", data, optional + 240 + 8, 0x1000, 0x1000, 0x1000, 0x200)
+    cursor = 0x200
+
+    def reserve(size):
+        nonlocal cursor
+        offset = cursor
+        cursor += size
+        return offset, offset + 0xe00
+
+    def string(value):
+        offset, address = reserve(len(value) + 1)
+        data[offset:offset + len(value)] = value
+        return address
+
+    if exports:
+        start, start_rva = reserve(40)
+        count = len(exports)
+        addresses, address_rva = reserve(4 * count)
+        names, names_rva = reserve(4 * count)
+        ordinals, ordinals_rva = reserve(2 * count)
+        for index, name in enumerate(exports):
+            name, forwarder = name if isinstance(name, tuple) else (name, None)
+            struct.pack_into("<I", data, addresses + 4 * index, string(forwarder) if forwarder else 0x1ff0)
+            struct.pack_into("<I", data, names + 4 * index, string(name))
+            struct.pack_into("<H", data, ordinals + 2 * index, index)
+        struct.pack_into("<6I", data, start + 16, 1, count, count, address_rva, names_rva, ordinals_rva)
+        struct.pack_into("<II", data, optional + 112, start_rva, cursor - start)
+
+    for index, entries in ((1, imports), (13, delay)):
+        if not entries:
+            continue
+        step = 20 if index == 1 else 32
+        size = step * (len(entries) + 1)
+        start, start_rva = reserve(size)
+        for slot, (dll_name, symbols) in enumerate(entries):
+            name_rva = string(dll_name)
+            thunks, thunk_rva = reserve(8 * (len(symbols) + 1))
+            for i, name in enumerate(symbols):
+                value = (1 << 63) | name if isinstance(name, int) else string(b"\0\0" + name)
+                struct.pack_into("<Q", data, thunks + 8 * i, value)
+            fields = (thunk_rva, 0, 0, name_rva, thunk_rva) if index == 1 else (
+                1, name_rva, 0, thunk_rva, thunk_rva, 0, 0, 0)
+            struct.pack_into("<" + "I" * len(fields), data, start + slot * step, *fields)
+        struct.pack_into("<II", data, optional + 112 + 8 * index, start_rva, size)
+    if type_descriptor is not None:
+        string(type_descriptor)
+    return bytes(data)
+
+
+WINDOWS_SYMBOLS = {
+    b"?probe@MirrorProof@@YAXXZ": "MirrorProof::probe(void)",
+    b"?create@PluginViewHost@view@vellum@@SA?AVResult@@AEAVView@23@USize@123@@Z":
+        "vellum::view::PluginViewHost::create(class vellum::view::View &, struct vellum::view::PluginViewHost::Size)",
+    b"?create@PluginViewHost@view@vellum@@SA?AVResult@@AEAVView@23@AEBUOptions@123@@Z":
+        "vellum::view::PluginViewHost::create(class vellum::view::View &, "
+        "struct vellum::view::PluginViewHost::Options const &)",
+    b"?set_factory@PluginViewHost@view@vellum@@SAXXZ": "vellum::view::PluginViewHost::set_factory(void)",
+    b"?clear_factory@PluginViewHost@view@vellum@@SAXXZ": "vellum::view::PluginViewHost::clear_factory(void)",
+    b"?has_factory@PluginViewHost@view@vellum@@SA_NXZ": "vellum::view::PluginViewHost::has_factory(void)",
+    b"?register_platform_plugin_view_host@view@vellum@@YAXXZ": "vellum::view::register_platform_plugin_view_host(void)",
+    b"?analyze@canvas@vellum@@YAXXZ": "vellum::canvas::analyze(void)",
+    b"?start@Engine@audio@pulp@@QEAAXXZ": "pulp::audio::Engine::start(void)",
+    b"?start@Engine@audio@vellum@@QEAAXXZ": "vellum::audio::Engine::start(void)",
+    b"?stop@Engine@audio@pulp@@QEAAXXZ": "pulp::audio::Engine::stop(void)",
+    b"??_R0?AVEngine@audio@vellum@@@8": "class vellum::audio::Engine `RTTI Type Descriptor'",
+    b"?paint@Meter@view@vellum@@QEAAXXZ": "vellum::view::Meter::paint(void)",
+    b"?create@PluginViewHost@view@vellum@@SAXH@Z": "vellum::view::PluginViewHost::create(int)",
+}
+
+
+class WindowsInertnessTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.prefix = root / "sdk"
+        self.build = root / "build"
+        self.build.mkdir()
+        self.commands = self.build / "compile_commands.json"
+        self.commands.write_text(json.dumps([{"file": "a.cpp", "command": "cl /c a.cpp"}]))
+        (self.build / ".ninja_deps").touch()
+        self.dep = self.prefix / "mirror/include/vellum/view/widgets.hpp"
+        self.dep.parent.mkdir(parents=True)
+        self.dep.write_text("#pragma once\n")
+        self.inputs = [str(self.dep).replace("/", "\\")]
+        self.obj = "CMakeFiles\\consumer.dir\\a.cpp.obj"
+        provenance = self.prefix / "mirror/share/provenance"
+        provenance.mkdir(parents=True)
+        (provenance / "export.json").write_text(json.dumps({
+            "units": [{"name": "view-core"}], "files": [{"pulp_path": "core/view/src/widgets.cpp"}],
+        }))
+        (self.prefix / "mirror/lib/cmake/VellumMirror").mkdir(parents=True)
+        self.manifest = self.prefix / "share/vellum/runtime-images.json"
+        self.manifest.parent.mkdir(parents=True)
+        paths = {name: f"mirror/bin/vellum-mirror-{name}.dll" for name in ("canvas", "foundation", "state-core")}
+        paths["provider"] = "bin/vellum-skia-dawn-provider.dll"
+        self.manifest.write_text(json.dumps(paths))
+        self.provider = self.prefix / paths["provider"]
+        self.canvas = self.prefix / paths["canvas"]
+        for path in paths.values():
+            image = self.prefix / path
+            image.parent.mkdir(parents=True, exist_ok=True)
+            image.write_bytes(pe_fixture(exports=(b"anchor",)))
+        self.host_exports = tuple(WINDOWS_SYMBOLS)[1:7]
+        self.provider.write_bytes(pe_fixture(exports=self.host_exports))
+        self.canvas_export = b"?analyze@canvas@vellum@@YAXXZ"
+        self.canvas.write_bytes(pe_fixture(exports=(self.canvas_export,)))
+        self.consumer = self.build / "vellum-mirror-consumer.exe"
+        self.consumer.write_bytes(pe_fixture(dll=False, imports=((self.canvas.name.encode(), (self.canvas_export,)),)))
+        self.floor = root / "pulp-view-audio.lib"
+        self.coff_output = (
+            "COFF SYMBOL TABLE\n"
+            "000 00000000 SECT1 notype Static | .text\n"
+            "    Section length 8, #relocs 0, #linenums 0, checksum 0, selection 0\n"
+            "001 00000000 SECT1 notype () External | ?start@Engine@audio@pulp@@QEAAXXZ\n"
+            "002 00000000 SECT2 notype Static | .text$mn\n"
+            "    Section length 4, #relocs 0, #linenums 0, checksum 0, selection 2 (pick any)\n"
+            "003 00000000 SECT2 notype () External | ?stop@Engine@audio@pulp@@QEAAXXZ\n"
+            "004 00000000 UNDEF notype () External | ?other@Engine@audio@pulp@@QEAAXXZ\n"
+        )
+
+    def run_verify(self, target="windows-x64", archive=True):
+        def run(args, **kwargs):
+            if args[0] == "ninja":
+                inputs = "".join(f"    {path}\n" for path in self.inputs)
+                stdout = f"{self.obj}: #deps {len(self.inputs)}, deps mtime 1 (VALID)\n{inputs}"
+            elif args[0] == "dumpbin":
+                stdout = self.coff_output if Path(args[-1]) == self.floor else "COFF SYMBOL TABLE\n"
+            else:
+                self.fail(f"unexpected inspection command {args}")
+            return subprocess.CompletedProcess(args, 0, stdout, "")
+
+        with mock.patch.object(vi.pe_symbols, "undecorate", side_effect=WINDOWS_SYMBOLS.__getitem__), \
+                mock.patch.object(vi.shutil, "which", side_effect=lambda name: name), \
+                mock.patch.object(vi.subprocess, "run", side_effect=run):
+            return vi.verify(self.prefix, self.build, self.consumer, self.floor if archive else None, target=target)
+
+    def test_installed_dll_exports_and_obj_dependencies_complete_the_proof(self):
+        proof = self.run_verify()
+        self.assertTrue(proof["inert"], proof["findings"])
+        self.assertEqual(proof["evidence"]["depfiles"], 1)
+        self.assertEqual(proof["evidence"]["view_audio_floor_symbols"], 1)
+        self.assertEqual(proof["debts"]["vellum-header-audio-widgets-include"]["compiled_by"], [self.obj])
+        self.assertEqual(len(proof["findings"]["plugin-view-host-exports"]), 6)
+        self.assertIn(self.provider.name, proof["evidence"]["images"])
+        self.assertTrue(self.run_verify(target=None)["inert"])
+
+    def test_wrong_target_and_missing_archive_are_refused(self):
+        with self.assertRaisesRegex(vi.EvidenceError, "target and runtime image manifest disagree"):
+            self.run_verify(target="linux-x64")
+        with self.assertRaisesRegex(vi.EvidenceError, "needs the pulp-view-audio archive"):
+            self.run_verify(archive=False)
+
+    def test_missing_dll_or_obj_evidence_is_refused(self):
+        clean = self.canvas.read_bytes()
+        self.canvas.unlink()
+        with self.assertRaisesRegex(vi.EvidenceError, "no installed canvas DLL"):
+            self.run_verify()
+        self.canvas.write_bytes(clean)
+        self.obj = self.obj.replace(".obj", ".o")
+        with self.assertRaisesRegex(vi.EvidenceError, "not every consumer translation unit"):
+            self.run_verify()
+
+    def test_shipped_debt_header_must_be_compiled(self):
+        self.inputs = ["C:\\sdk\\mirror\\include\\vellum\\canvas\\canvas.hpp"]
+        with self.assertRaisesRegex(vi.EvidenceError, "no consumer translation unit compiled"):
+            self.run_verify()
+
+    def test_sdk_guard_definition_and_native_path_audio_include_are_found(self):
+        self.commands.write_text(json.dumps([{"file": "a.cpp", "command": f"cl /D{GUARD}=1 /c a.cpp"}]))
+        self.inputs.append(r"C:\sdk\mirror\include\vellum\view\meter.hpp")
+        proof = self.run_verify()
+        self.assertFalse(proof["checks"]["no-widgets-gate-definition"])
+        self.assertFalse(proof["checks"]["no-audio-headers"])
+
+    def test_forbidden_definition_and_owned_rtti_are_found(self):
+        for kwargs, expected in (
+                ({"exports": (b"?start@Engine@audio@vellum@@QEAAXXZ",)}, "Engine::start()"),
+                ({"exports": (b"anchor",), "type_descriptor": b".?AVEngine@audio@vellum@@"}, "Engine")):
+            with self.subTest(expected=expected):
+                self.canvas.with_name("extra.dll").write_bytes(pe_fixture(**kwargs))
+                proof = self.run_verify()
+                self.assertFalse(proof["checks"]["no-audio-symbols"])
+                self.assertIn(expected, " ".join(proof["findings"]["no-audio-symbols"]))
+
+    def test_delayed_forbidden_consumer_import_and_forward_declaration_are_found(self):
+        self.consumer.write_bytes(pe_fixture(
+            dll=False, imports=((self.canvas.name.encode(), (1,)),),
+            delay=((b"unrelated.dll", (b"?paint@Meter@view@vellum@@QEAAXXZ",)),)))
+        proof = self.run_verify()
+        self.assertFalse(proof["checks"]["no-audio-symbols"])
+        self.assertFalse(proof["checks"]["name-only-forward-declarations"])
+
+    def test_non_exported_host_overload_is_a_pulp_kept_reference(self):
+        self.canvas.write_bytes(pe_fixture(exports=(self.canvas_export,), imports=(
+            (b"pulp.dll", (b"?create@PluginViewHost@view@vellum@@SAXH@Z",)),)))
+        self.assertFalse(self.run_verify()["checks"]["no-pulp-kept-references"])
+
+    def test_imports_and_forwarders_do_not_prove_host_ownership(self):
+        provider = self.provider.name.encode()
+        for export in ((), ((self.host_exports[0], b"other.unowned"),)):
+            self.provider.write_bytes(pe_fixture(exports=self.host_exports[1:] + export))
+            self.canvas.write_bytes(pe_fixture(exports=(self.canvas_export,), imports=(
+                (provider, (self.host_exports[0],)),)))
+            self.assertFalse(self.run_verify()["checks"]["plugin-view-host-exports"])
+
+    def test_an_imported_ordinal_requires_a_known_export_name(self):
+        self.consumer.write_bytes(pe_fixture(dll=False, imports=((self.canvas.name.encode(), (2,)),)))
+        with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinal 2"):
+            self.run_verify()
+
+    def test_malformed_pe_is_unusable(self):
+        self.canvas.write_bytes(self.canvas.read_bytes()[:0x220])
+        with self.assertRaisesRegex(vi.EvidenceError, "truncated PE section"):
+            self.run_verify()
 
 if __name__ == "__main__":
     unittest.main()
