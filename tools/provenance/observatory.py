@@ -730,6 +730,20 @@ def verify_receiver_evidence_tail(repo: Path, cursor: str, target: str) -> None:
         ) from error
 
 
+def check_receiver_pr_tail(repo: Path, target: str) -> None:
+    """Verify a receiver pull request head: its cursor, then the evidence tail after it."""
+    scripts = str(Path(__file__).resolve().parents[2] / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import release_request  # noqa: PLC0415
+
+    try:
+        cursor = release_request.observatory_cursor(repo, target)
+    except release_request.ReleaseRequestError as error:
+        raise ObservatoryError(f"receiver evidence tail: {error}") from error
+    verify_receiver_evidence_tail(repo, cursor, target)
+
+
 MIRROR_IMPORT_ENTRY = re.compile(r"040000 tree (?:[0-9a-f]{64}|[0-9a-f]{40})\tmirror")
 
 
@@ -2001,6 +2015,11 @@ def main(argv: list[str] | None = None) -> int:
         "--no-git-base", action="store_true",
         help="local check only: verify without a git base, so the own-commit event rule cannot run",
     )
+    receiver_tail_parser = subparsers.add_parser(
+        "check-receiver-tail",
+        help="fail unless a receiver pull request head carries only evidence commits after its cursor",
+    )
+    receiver_tail_parser.add_argument("--target", required=True)
     needs_parser = subparsers.add_parser(
         "needs-verify",
         help="read-only: print yes or no for whether a change touches mapped paths (a local pre-filter)",
@@ -2035,6 +2054,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         root = args.root.resolve()
+        if args.command == "check-receiver-tail":
+            check_receiver_pr_tail(root, args.target)
+            print("receiver evidence tail ok")
+            return 0
         if args.command == "needs-verify":
             needed, reason = needs_verification(
                 root=root, vellum_repo=args.vellum_repo.resolve(),

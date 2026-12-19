@@ -1151,21 +1151,7 @@ jobs:
           RECEIVER_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          import sys
-
-          sys.path.insert(0, "tools/provenance")
-          sys.path.insert(0, "scripts")
-          import observatory
-          import release_request
-
-          root = Path.cwd()
-          target = os.environ["RECEIVER_PR_HEAD"]
-          cursor = release_request.observatory_cursor(root, target)
-          observatory.verify_receiver_evidence_tail(root, cursor, target)
-          PY
+          python3 tools/provenance/observatory.py check-receiver-tail --target "$RECEIVER_PR_HEAD"
 
       - name: Check out exact observed Pulp cursor
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
