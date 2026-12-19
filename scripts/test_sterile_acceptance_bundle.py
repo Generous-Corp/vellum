@@ -163,6 +163,16 @@ class SterileAcceptanceBundleTest(unittest.TestCase):
         self.assertIn("python3 -I scripts/build_sterile_acceptance_bundle.py --compare", workflow)
         self.assertNotIn('cmp "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz"', workflow)
 
+    def test_release_workflow_exports_source_commit_for_sterile_rebuild(self) -> None:
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/sdk-release.yml").read_text()
+        job = workflow[workflow.index("  validate-sdk-artifacts:"):]
+        steps = job[job.index("    steps:"):]
+        self.assertIn("      RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}", job[:job.index("    steps:")])
+        self.assertIn("      SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}", job[:job.index("    steps:")])
+        rebuild = steps[steps.index("      - name: Rebuild trusted controls") :]
+        self.assertIn("python3 scripts/build_sterile_acceptance_bundle.py", rebuild)
+        self.assertIn('--output "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz"', rebuild)
+
     def test_compare_command_accepts_different_gzip_headers(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
