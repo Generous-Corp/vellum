@@ -4697,7 +4697,10 @@ class ReviewGeneratedPathTests(unittest.TestCase):
     def declare_path(self, path: str) -> None:
         (self.root / ".shipyard").mkdir()
         (self.root / ".shipyard/config.toml").write_text(
-            "[review]\n[[review.generated_paths]]\npath = \"%s\"\n" % path,
+            "[review]\n[[review.generated_paths]]\npath = \"%s\"\n"
+            "proof_check = \"forbidden-deps\"\n"
+            "proof_step = \"Verify active-source quarantine and forbidden dependencies\"\n"
+            "proof_inputs = [\"tools/provenance/review_generated_paths.py\"]\n" % path,
             encoding="utf-8")
 
     def declare_dir(self, directory: str) -> None:
@@ -4740,6 +4743,17 @@ class ReviewGeneratedPathTests(unittest.TestCase):
         self.assertEqual(
             review_generated_paths.verify_declared_paths(self.root),
             ["framework/exact.cpp: declared review exemption is not an exact Pulp-origin import"],
+        )
+
+    def test_framework_exemption_rejects_an_unrelated_proof(self) -> None:
+        self.write_row("framework/exact.cpp", b"exact\n")
+        self.declare_path("framework/exact.cpp")
+        config = self.root / ".shipyard/config.toml"
+        config.write_text(config.read_text(encoding="utf-8").replace(
+            'proof_check = "forbidden-deps"', 'proof_check = "unrelated"'), encoding="utf-8")
+        self.assertEqual(
+            review_generated_paths.verify_declared_paths(self.root),
+            ["framework/exact.cpp: framework exemption must use proof_check=forbidden-deps"],
         )
 
     def test_existing_platform_declarations_use_the_platform_verifier(self) -> None:

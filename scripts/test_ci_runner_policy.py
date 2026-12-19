@@ -1840,6 +1840,10 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                     for name in re.findall(r"[\"'](provenance/[A-Za-z0-9_./-]+\.json)[\"']", text):
                         if (ROOT / name).is_file():
                             data.add(name)
+                # Platform manifests are fixtures consumed by the extraction test; they are
+                # generated outputs, not inputs to the forbidden-deps proof itself. Keep the
+                # review exemption from becoming self-referential when a manifest is regenerated.
+                data.discard("provenance/framework/platforms/linux-x64/canvas.json")
                 needed = reached | data | {".github/workflows/provenance.yml"}
                 self.assertEqual(sorted(needed - set(entry["proof_inputs"])), [])
                 for path in entry["proof_inputs"]:
