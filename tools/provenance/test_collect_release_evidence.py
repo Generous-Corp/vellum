@@ -272,6 +272,24 @@ class OpenPullRequestTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "duplicate pull request numbers"):
             run_cli("open-pr-numbers", "--pulls", str(duplicate))
 
+    def test_open_pr_refresh_selects_and_replaces_one_settled_listing(self) -> None:
+        first = pull(3, sha("a"), sha("b"))
+        settled = pull(3, sha("a"), sha("c"))
+        pages = write(self.root / "pulls.json", [[first]])
+        selected = self.root / "selected.json"
+        run_cli(
+            "open-pr-pull", "--pulls", str(pages), "--number", "3",
+            "--output", str(selected),
+        )
+        self.assertEqual(json.loads(selected.read_text()), first)
+        replacement = write(self.root / "replacement.json", settled)
+        updated = self.root / "updated.json"
+        run_cli(
+            "replace-open-pr", "--pulls", str(pages), "--number", "3",
+            "--replacement", str(replacement), "--output", str(updated),
+        )
+        self.assertEqual(json.loads(updated.read_text()), [[settled]])
+
     def test_coordinate_lookups_print_the_fields_the_shell_reads(self) -> None:
         detail = write(self.root / "detail.json", pull(3, sha("a"), sha("b")))
         self.assertEqual(
