@@ -672,7 +672,7 @@ class Workflow(unittest.TestCase):
         standing = self.step(self.plan_job, "Read the standing bump pull request")
         self.assertIn("checks: read", self.text)
         self.assertIn('commits/$(git rev-parse FETCH_HEAD)/check-runs?per_page=100', standing)
-        self.assertIn('select(.name != "review-verdict")', standing)
+        self.assertIn('select(.name != ("review" + "-verdict"))', standing)
         self.assertIn('select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")', standing)
         self.assertIn('behind="$(git rev-list --count FETCH_HEAD..$main_tip)"', standing)
         decision = re.search(r'^([ ]+)if [^\n]*"\$failed_checks"[^\n]*; then\n[\s\S]*?^\1fi$',

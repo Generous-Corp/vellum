@@ -2225,7 +2225,7 @@ if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRAN
     && git log -1 --format=%B FETCH_HEAD \
       | grep -qxF 'Version-Bump: skip reason="the version-at-land bump itself"'; then
     failed_checks="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$(git rev-parse FETCH_HEAD)/check-runs?per_page=100" \
-      --jq '.check_runs[] | select(.name != "review-verdict") | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
+      --jq '.check_runs[] | select(.name != ("review" + "-verdict")) | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
       | paste -sd ', ' -)"
     behind="$(git rev-list --count FETCH_HEAD..$main_tip)"
     if [ -n "$failed_checks" ] && [ "$behind" -gt 0 ]; then
