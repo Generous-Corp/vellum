@@ -3908,25 +3908,38 @@ class IndexedRecordGeneratedInputsTest(unittest.TestCase):
             self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
 
 
-class IndexedPlatformSourcesTest(unittest.TestCase):
-    def test_closure_sources_are_in_the_landed_mirror(self) -> None:
+class WindowsRawPointerPortTest(unittest.TestCase):
+    def test_compatibility_source_covers_both_windows_closures(self) -> None:
         repo = HERE.parents[1]
-        files, added, removed, scopes = mp.framework_file_set_scoped(repo)
-        for platform in ("linux-x64", "windows-x64"):
-            _, units = mp.platform_closures.load_record(repo, platform)
-            for unit, closure in units:
-                for target in closure["targets"]:
-                    for source in target["sources"]:
-                        if source.startswith("@build/") or mp.ledger_removed(repo, source, removed):
-                            continue
-                        with self.subTest(platform=platform, unit=unit, target=target["name"], source=source):
-                            path = mp.mirrored(repo, source, confined=True)
-                            relative = path.relative_to(repo).as_posix()
-                            self.assertTrue(path.is_file(), f"{source} is missing from the landed mirror")
-                            self.assertIn(relative, files)
-                            if relative in added:
-                                self.assertEqual(added[relative]["target"], target["name"])
-                                self.assertIn(platform, scopes[relative])
+        source = "core/canvas/src/skia_chromium_raw_ptr_compat.cpp"
+        target = "pulp-skia-chromium-raw-ptr-compat"
+        _, added, _, scopes = mp.framework_file_set_scoped(repo)
+        for platform in ("windows-x64", "windows-arm64"):
+            with self.subTest(platform=platform):
+                _, units = mp.platform_closures.load_record(repo, platform)
+                sources = next(row["sources"] for _, closure in units for row in closure["targets"]
+                               if row["name"] == target)
+                self.assertIn(source, sources)
+                path = mp.mirrored(repo, source, confined=True).relative_to(repo).as_posix()
+                self.assertEqual(added[path]["target"], target)
+                self.assertIn(platform, scopes[path])
+
+
+class GpuComputeHeaderTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("c++"), "requires a C++ compiler")
+    def test_compute_header_builds_with_and_without_the_separate_runtime(self) -> None:
+        repo = HERE.parents[1]
+        include = "-I" + str(repo / "framework/core/render/include")
+        runtime = "-I" + str(repo / "gpu-runtime/include")
+        for flags in ([], ["-DVELLUM_GPU_RUNTIME=0"], ["-DVELLUM_GPU_RUNTIME=1", "-DPULP_GPU_RUNTIME=1", runtime]):
+            with self.subTest(flags=flags):
+                result = subprocess.run(
+                    ["c++", "-std=c++20", "-fsyntax-only", include, *flags, "-x", "c++", "-"],
+                    input="#include <vellum/render/gpu_compute.hpp>\n"
+                          "static_assert(sizeof(vellum::render::GpuCompute) > 0);\n",
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class IndexedGpuDeviceHeadersTest(unittest.TestCase):

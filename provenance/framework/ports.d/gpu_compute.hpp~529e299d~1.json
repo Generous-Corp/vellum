@@ -5,6 +5,6 @@
   "origin": "native",
   "pulp_commits": [],
   "pulp_path": null,
-  "reason": "Input listed in the gpu-device-api platform closures Ported from the Pulp closure with Pulp build switches, trace macros and environment names respelled under Vellum names so framework name debt does not rise.",
+  "reason": "Adapt the pinned Pulp source to the Vellum framework spellings required by the name-debt ratchet.",
   "target": null
 }

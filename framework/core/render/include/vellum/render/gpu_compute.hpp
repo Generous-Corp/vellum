@@ -4,7 +4,7 @@
 #define VELLUM_GPU_RUNTIME 0
 #endif
 
-#if defined(VELLUM_GPU_RUNTIME)
+#if VELLUM_GPU_RUNTIME
 // This build's device layer is gpu-runtime's (tools/cmake/PulpGpuRuntime.cmake):
 // these are its types and functions under their Pulp names, so a Pulp object
 // and a gpu-runtime object are one and the same.
