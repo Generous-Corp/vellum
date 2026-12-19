@@ -174,7 +174,8 @@ def check_platform_row(key: str, platform: dict, milestone: object, seen: dict[s
                 not HEX_40.fullmatch(platform["builder_commit"]):
             problems.append(f"{LOCK}: {key} builder_commit is not a 40-character commit")
     asset = platform.get("asset")
-    if not isinstance(asset, str) or not re.fullmatch(r"skia-build-[a-z0-9_.-]+-gpu-release\.zip", asset):
+    if not isinstance(asset, str) or not re.fullmatch(
+            r"skia-build-[a-z0-9_.-]+-gpu(?:-simd)?-release\.zip", asset):
         problems.append(f"{LOCK}: {key} asset name is not a skia-builder GPU release zip")
     elif asset in seen_assets:
         problems.append(f"{LOCK}: {key} asset {asset} repeats {seen_assets[asset]}")
@@ -184,7 +185,9 @@ def check_platform_row(key: str, platform: dict, milestone: object, seen: dict[s
     if not isinstance(root, str) or not re.fullmatch(r"build/[A-Za-z0-9_./-]+", root) or ".." in root:
         problems.append(f"{LOCK}: {key} archive_root is not a build/ relative path")
     suffix = ".lib" if key.startswith("windows-") else ".a"
-    for library in REQUIRED_LIBRARIES:
+    libraries = tuple(name for name in REQUIRED_LIBRARIES
+                      if not (key.startswith("wasm") and name == "dawn_combined"))
+    for library in libraries:
         name = f"{library}.lib" if suffix == ".lib" else f"lib{library}.a"
         if archives and name not in archives:
             problems.append(f"{LOCK}: {key} does not lock {name}")

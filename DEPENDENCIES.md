@@ -38,7 +38,7 @@ The macOS arm64 GPU proof uses one byte-locked prebuilt renderer artifact:
 
 | Artifact | Locked identity | Use |
 |---|---|---|
-| `skia-build-mac-universal-gpu-release.zip` | `danielraffel/skia-builder` release `chrome/m158-attested.2`; SHA-256 `598c45fe77d926925c7bc37c1e5e2e3dddfe08fad26f89fb0c3e3be6788f8cba` | Build-time Skia Graphite and Dawn/Metal static libraries and headers |
+| `skia-build-mac-universal-gpu-release.zip` | `danielraffel/skia-builder` release `chrome/m161-attested.1`; SHA-256 `69bcb3d326d7bbeacb9d342ef842dced3c1ed99e4b944a605a6ddd25663631cd` | Build-time Skia Graphite and Dawn/Metal static libraries and headers |
 
 The pin itself is written once, in `gpu-runtime/renderer-lock.json`; this
 table, `provenance/third-party-lock.json` and the attestation must agree with
@@ -50,10 +50,10 @@ artifact's `libdawn_combined.a` unchanged, with the Dawn and Tint, Abseil and
 PartitionAlloc notices the legal inventory places in it.
 
 The artifact was built by skia-builder's `build-skia.yml` on `refs/heads/main`
-at builder commit `a9c9f37255121d4b3d0fe8931fdd81c9eca97da2` (run
-44466524149, attempt 1, GitHub-hosted). Its source tuple is Skia commit
-`be7d7c3e996e567eda7dc9774274f7a0103cdb8c` and Dawn commit
-`1716e88cc9e58398fab5d4473f7f2e858667b677`, as recorded by the release's legal
+at builder commit `db517d590d9bbdc26aa74d86518186030a58b19f` (run
+50226375436, attempt 1, GitHub-hosted). Its source tuple is Skia commit
+`140960a2cd66c39054175e602f777a818bc24432` and Dawn commit
+`34b40be8613254ef6e726db2c1f856707f9fbfb5`, as recorded by the release's legal
 manifest. The Dawn commit is also embedded in
 `build/include/dawn/dawn_version.h`; the exact Skia and builder commits are not
 embedded in the artifact. The builder's Sigstore build-provenance attestation
@@ -80,7 +80,7 @@ full DEPS file; each row has matching object members in the locked archive.
 
 | Name | Exact source identity | License | Binary evidence |
 |---|---|---|---|
-| Skia, including skcms | `be7d7c3e996e567eda7dc9774274f7a0103cdb8c` | BSD-3-Clause | Skia/core/Graphite/skcms object members |
+| Skia, including skcms | `140960a2cd66c39054175e602f777a818bc24432` | BSD-3-Clause | Skia/core/Graphite/skcms object members |
 | Expat | `6154446fccefbf3ca644894f598969113b0c7bcd` | MIT | `libexpat.*` members |
 | libjpeg-turbo | `e14cbfaa85529d47f9f55b0f104a579c1061f9ad` (Chromium's 3.1.0 snapshot) | IJG and zlib for the packaged libjpeg API/SIMD code | `libjpeg.*`, `libjpeg12.*`, and `libjpeg16.*` members; no TurboJPEG API member was identified |
 | libpng | `d5515b5b8be3901aac04e5bd8bd5c89f287bcd33` (1.6.56) | Libpng-2.0 | `libpng.*` members |
@@ -92,7 +92,7 @@ full DEPS file; each row has matching object members in the locked archive.
 
 | Name | Exact source identity | License | Binary evidence |
 |---|---|---|---|
-| Dawn and Tint | `1716e88cc9e58398fab5d4473f7f2e858667b677` | BSD-3-Clause | Dawn/Tint objects and symbol namespaces; exact revision embedded in `dawn_version.h` |
+| Dawn and Tint | `34b40be8613254ef6e726db2c1f856707f9fbfb5` | BSD-3-Clause | Dawn/Tint objects and symbol namespaces; exact revision embedded in `dawn_version.h` |
 | Abseil | `af5aede14a0b4013be6890148d34e0fd7b1fac69` | Apache-2.0 | `absl::` symbols and implementation members including `raw_hash_set.cc.o` and `crc32c.cc.o` |
 | PartitionAlloc | `03cc513177b4340bee3dbfd46f6dd5fdded43b79` | BSD-3-Clause | `partition_alloc::` symbols and allocator implementation members including `low_level_alloc.cc.o` |
 
@@ -210,7 +210,7 @@ V8's ABI.
 
 | Dependency | Pinned identity | License | Used by | Notes |
 |---|---|---|---|---|
-| V8 | `v8-m158-15.8.62.6-38351a002e2c` (V8 `15.8.62.6`, revision `38351a002e2c2890eca99d3abb6622728bfd7798`), `danielraffel/v8-builder` asset `v8-mac-arm64-m158-15.8.62.6-38351a002e2c.zip` SHA-256 `828ec374aad252afd284da044743c2099ce3c9401d5e914df79aec4713517eff`; `release-metadata.json` SHA-256 `5393fe41d2b16e39bed2e5e526dab8e08bc1d4b865eb13ea5b3056c05b67e6b1` | BSD-3-Clause; bundles ICU (Unicode-3.0), zlib and Abseil (Apache-2.0) | `Vellum::SkiaDawnProvider` links `libv8.dylib`; the SDK installs it in `lib/` beside the provider and its manifest in `share/vellum/v8/` | Milestone-matched to `chrome/m158`: built against Skia `be7d7c3e996e567eda7dc9774274f7a0103cdb8c` and Dawn `1716e88cc9e58398fab5d4473f7f2e858667b677`. The library exports only the `v8::` and `cppgc::` API; its ICU, zlib and Abseil stay internal, so they cannot bind to the provider's copies (`tools/mirror/v8_symbol_census.py`). The archive ships no ICU locale data file, so `Intl` formatting and collation fail (and `Date.prototype.toLocaleString` aborts the process); Unicode property escapes, case mapping and normalization work. Notice in `NOTICE.md` |
+| V8 | `v8-m161-16.1.169.3-5d1ba66e5a59` (V8 `16.1.169.3`, revision `5d1ba66e5a59`), `danielraffel/v8-builder` asset `v8-mac-arm64-m161-16.1.169.3-5d1ba66e5a59.zip` SHA-256 `189aa077e7f760b162c8b2916a245e71cb737a9645e011f0a9e212aa71eea4b1`; `release-metadata.json` SHA-256 `65ae330937ccf22cb9e03b9f4efc1c592939367c8c04a5ab19faea63c71ddc24` | BSD-3-Clause; bundles ICU (Unicode-3.0), zlib and Abseil (Apache-2.0) | `Vellum::SkiaDawnProvider` links `libv8.dylib`; the SDK installs it in `lib/` beside the provider and its manifest in `share/vellum/v8/` | Milestone-matched to `chrome/m161`: built against Skia `140960a2cd66c39054175e602f777a818bc24432` and Dawn `34b40be8613254ef6e726db2c1f856707f9fbfb5`. The library exports only the `v8::` and `cppgc::` API; its ICU, zlib and Abseil stay internal, so they cannot bind to the provider's copies (`tools/mirror/v8_symbol_census.py`). The archive ships no ICU locale data file, so `Intl` formatting and collation fail (and `Date.prototype.toLocaleString` aborts the process); Unicode property escapes, case mapping and normalization work. Notice in `NOTICE.md` |
 
 ## Optional native tracing
 
@@ -298,7 +298,7 @@ Vellum dependencies. Versions and licenses were cross-checked against Pulp's
 | Brotli | `v1.2.1` (`db24a98a`) | MIT | `canvas` unit external input (`framework/core/canvas/`, WOFF2 decoder); bytes not mirrored | MIT-compatible |
 | CHOC | `pulp-webview-dnd-poc2` (`b586f33d`) | ISC | `foundation`, `state-core`, `view-core`, `design-import` and `view-script` unit external input, patched (JSON exponent, V8 compatibility); bytes not mirrored | MIT-compatible; retain fork attribution |
 | cpp-httplib | vendored snapshot | MIT | `framework/external/cpp-httplib/` (`foundation` unit) | MIT-compatible |
-| Dawn and Tint | `1716e88cc9e58398fab5d4473f7f2e858667b677` | BSD-3-Clause | `canvas` unit external input: headers inside the Skia build tree; bytes not mirrored | MIT-compatible; renderer notice exists |
+| Dawn and Tint | `34b40be8613254ef6e726db2c1f856707f9fbfb5` | BSD-3-Clause | `canvas` unit external input: headers inside the Skia build tree; bytes not mirrored | MIT-compatible; renderer notice exists |
 | Expat | `6154446fccefbf3ca644894f598969113b0c7bcd` | MIT | not mirrored; no landed unit consumes it yet (planned renderer units) | MIT-compatible; renderer notice exists |
 | HarfBuzz | `9cb1fee51069b206effb4736e443b038d230789d` | Old MIT | `canvas` unit external input through the Skia build (text shaping); bytes not mirrored | MIT-compatible; notice exists |
 | Highway | `1.4.0` (`2607d3b5`) | Apache-2.0 | `foundation` unit external input (`framework/core/simd/`); bytes not mirrored | MIT-compatible |
@@ -319,8 +319,8 @@ Vellum dependencies. Versions and licenses were cross-checked against Pulp's
 | QuickJS | `2021-03-27`, bundled in CHOC (`choc_javascript_QuickJS.h`) | MIT | `view-script` unit external input through that CHOC header; bytes not mirrored. Its MIT notice is in the header, and CHOC's license ships under `sdk/mirror/share/licenses/choc/` | MIT-compatible |
 | SDL3 | `release-3.4.18` (`829a65d7`) | zlib | `render-2d` and `view-core` unit external input, built from source as the `SDL3-static` link target the link policy allows; bytes not mirrored; license ships under `sdk/mirror/share/licenses/sdl3/` | MIT-compatible |
 | SheenBidi | `v3.0.0` | Apache-2.0 | `canvas` unit external input (`framework/core/canvas/`); bytes not mirrored | MIT-compatible |
-| Skia and skcms | `be7d7c3e996e567eda7dc9774274f7a0103cdb8c` | BSD-3-Clause | `canvas` unit external input (`framework/core/canvas/`); bytes not mirrored | MIT-compatible; renderer notice exists |
-| V8 | `v8-m158-15.8.62.6-38351a002e2c` | BSD-3-Clause | `view-script` unit external input with `VELLUM_ENABLE_V8=ON` (see "Optional V8 provider"); bytes not mirrored | MIT-compatible; sealed provider |
+| Skia and skcms | `140960a2cd66c39054175e602f777a818bc24432` | BSD-3-Clause | `canvas` unit external input (`framework/core/canvas/`); bytes not mirrored | MIT-compatible; renderer notice exists |
+| V8 | `v8-m161-16.1.169.3-5d1ba66e5a59` | BSD-3-Clause | `view-script` unit external input with `VELLUM_ENABLE_V8=ON` (see "Optional V8 provider"); bytes not mirrored | MIT-compatible; sealed provider |
 | yaml-cpp | `0.9.0` (`56e3bb55`) | MIT | `design-import` unit external input, built from source as the `yaml-cpp` link target the link policy allows; bytes not mirrored; license ships under `sdk/mirror/share/licenses/yaml-cpp/` | MIT-compatible |
 | Yoga | `v3.2.1` (`042f5013`) | MIT | `view-core` unit external input, built from source as the `yogacore` link target the link policy allows; bytes not mirrored; license ships under `sdk/mirror/share/licenses/yoga/` | MIT-compatible |
 
