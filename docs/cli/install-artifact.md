@@ -144,6 +144,7 @@ metadata.json
 sdk/include/...
 sdk/lib/cmake/Vellum/...
 sdk/lib/libvellum-*.a
+sdk/bin/vellum                     # vellum.cmd on Windows
 sdk/bin/vellum-app-host             # pinned-Skia mode
 sdk/lib/libvellum-authoring.dylib   # pinned-Skia mode
 sdk/lib/libvellum-gpu.dylib         # pinned-Skia mode
@@ -166,6 +167,9 @@ node/LICENSE                        # complete Node distribution license
 node/provenance.json                # exact version/source/hash tuple
 vellum_native_backend.py            # pinned-Skia mode
 ```
+
+For an extracted SDK, put its `sdk/bin` directory on `PATH` and run
+`vellum import --help`. Python 3.9 or newer must be on `PATH`.
 
 Raw-path consumers must apply every `compile_definitions` entry from
 `runtime-images.json` and link the listed foundation image alongside the
