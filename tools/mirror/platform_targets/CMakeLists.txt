@@ -2,6 +2,13 @@
 # the properties it produced to ${PROBE_REPORT}. Run by test_mirror_platform_targets.py.
 cmake_minimum_required(VERSION 3.24)
 project(MirrorPlatformProbe LANGUAGES C CXX)
+# Android's CMake platform module needs an NDK, which the configure-only probe
+# deliberately does not require. Restore the target identity after the Linux
+# bootstrap toolchain has selected the host compiler.
+if(PROBE_TARGET_SYSTEM)
+    set(CMAKE_SYSTEM_NAME "${PROBE_TARGET_SYSTEM}")
+    set(CMAKE_SYSTEM_PROCESSOR "${PROBE_TARGET_PROCESSOR}")
+endif()
 set(CMAKE_INSTALL_LIBDIR lib)
 set(CMAKE_INSTALL_BINDIR bin)
 set(CMAKE_INSTALL_DATADIR share)

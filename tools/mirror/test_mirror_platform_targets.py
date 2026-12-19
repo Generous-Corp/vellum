@@ -37,6 +37,7 @@ LINUX_PROCESSORS = ("aarch64", "x86_64")
 PROBED_PLATFORMS = {("Linux", processor, "") for processor in LINUX_PROCESSORS} | {
     ("Windows", processor, "") for processor in ("AMD64", "ARM64")
 } | {
+    ("Android", "aarch64", ""),
     ("iOS", "arm64", "iphoneos"),
     ("iOS", "arm64", "iphonesimulator"),
 }
@@ -106,8 +107,13 @@ def toolchain(system: str, processor: str, path: Path, apple_sdk: str = "") -> N
     apple = (f'set(CMAKE_OSX_SYSROOT "{apple_sdk}")\n'
              f'set(CMAKE_OSX_ARCHITECTURES "{processor}")\n'
              if system == "iOS" else "")
+    # CMake's Android platform module insists on an NDK before project() runs.
+    # The probe only needs the target identity and generated properties, so
+    # bootstrap that configure as Linux (which supports shared libraries and
+    # the link features used by the mirror) and restore Android after project().
+    cmake_system = "Linux" if system == "Android" else system
     path.write_text(
-        f'set(CMAKE_SYSTEM_NAME {system})\n'
+        f'set(CMAKE_SYSTEM_NAME {cmake_system})\n'
         f'set(CMAKE_SYSTEM_PROCESSOR {processor})\n'
         f'set(CMAKE_C_COMPILER "{CC}")\nset(CMAKE_CXX_COMPILER "{CXX}")\n'
         'set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n'
@@ -121,6 +127,8 @@ def probe(tmp: Path, system: str, processor: str, v8: bool,
     report = tmp / "report.txt"
     command = ["cmake", "-S", str(PROBE), "-B", str(tmp / "build"),
                f"-DPROBE_ROOT={root}", f"-DPROBE_REPORT={report}",
+               f"-DPROBE_TARGET_SYSTEM={system}",
+               f"-DPROBE_TARGET_PROCESSOR={processor}",
                f"-DPROBE_V8={'ON' if v8 else 'OFF'}", "-DCMAKE_BUILD_TYPE=Release"]
     if system == "Darwin":
         command.append(f"-DCMAKE_OSX_ARCHITECTURES={processor}")
@@ -165,20 +173,20 @@ class MirrorPlatformTargetTests(unittest.TestCase):
             root = Path(tmp) / "platforms"
             for key in ("linux-x64", "windows-x64"):
                 shutil.copytree(REPO / "provenance/framework/platforms" / key, root / key)
-            extra = root / "android-arm64-v8a"
+            extra = root / "android-x86_64"
             extra.mkdir()
             record = json.loads((root / "windows-x64/record.json").read_text(encoding="utf-8"))
-            record["platform"] = "android-arm64-v8a"
-            record["configure"]["identity"]["processor"] = "aarch64"
+            record["platform"] = "android-x86_64"
+            record["configure"]["identity"]["processor"] = "x86_64"
             record["configure"]["identity"]["system"] = "Android"
             (extra / "record.json").write_text(json.dumps(record), encoding="utf-8")
             index = {"schema": "vellum.framework-platform-index.v1", "platforms": {
                 key: f"provenance/framework/platforms/{key}/record.json"
-                for key in ("linux-x64", "windows-x64", "android-arm64-v8a")}}
+                for key in ("linux-x64", "windows-x64", "android-x86_64")}}
             (root / "index.json").write_text(json.dumps(index), encoding="utf-8")
             declared = declared_non_darwin(root)
-        self.assertIn(("Android", "aarch64", ""), declared)
-        self.assertNotIn(("Android", "aarch64", ""), PROBED_PLATFORMS)
+        self.assertIn(("Android", "x86_64", ""), declared)
+        self.assertNotIn(("Android", "x86_64", ""), PROBED_PLATFORMS)
 
     def test_windows_arm64_refuses_tampered_and_missing_manifest(self) -> None:
         root = REPO / platform_closures.ROOT
@@ -266,6 +274,18 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                       props[("vellum-mirror-canvas-image", "LINK_OPTIONS")])
         self.assertIn("reexport_library",
                       props[("vellum-mirror-canvas-image", "LINK_OPTIONS")])
+
+    def test_android_generates_hostless_runtime_and_so_provider(self) -> None:
+        props = self.run_platform("Android", "aarch64")
+        for unit in ("view-core", "view-script", "canvas"):
+            self.assertEqual(props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")], "")
+            self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
+        self.assertEqual(v8_provider_path(props), "libv8.so")
+        sources = props[("pulp-view-core", "SOURCES")]
+        self.assertNotIn("gpu_plugin_editor_host_x11.cpp", sources)
+        self.assertNotIn("gpu_plugin_editor_host_win.cpp", sources)
+        self.assertIn("Vellum::SkiaDawnProvider",
+                      props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
 
     def runtime_images_as_installed(self, props, target: str) -> dict[str, str]:
         """The manifest the module generated, read by the installer that ships with it."""

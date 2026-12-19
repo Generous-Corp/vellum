@@ -108,13 +108,17 @@ foreach(_platform IN LISTS _declared_platforms)
     file(WRITE "${_work}/refuse-${_platform_name}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.24)
 project(VellumMirrorPlatformRefusal LANGUAGES NONE)
+# Set the target after project() so the package guard can run without a target SDK.
+set(CMAKE_SYSTEM_NAME "${VELLUM_REFUSAL_SYSTEM}")
+set(CMAKE_SYSTEM_PROCESSOR "${VELLUM_REFUSAL_PROCESSOR}")
 find_package(Vellum CONFIG REQUIRED)
 ]=])
     execute_process(
         COMMAND "${CMAKE_COMMAND}" -S "${_work}/refuse-${_platform_name}"
             -B "${_work}/refuse-${_platform_name}-build"
             "-DVellum_DIR=${_package_dir}"
-            "-DCMAKE_SYSTEM_NAME=${_system}" "-DCMAKE_SYSTEM_PROCESSOR=${_processor}"
+            -DCMAKE_SYSTEM_NAME=Generic
+            "-DVELLUM_REFUSAL_SYSTEM=${_system}" "-DVELLUM_REFUSAL_PROCESSOR=${_processor}"
             -DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE
         RESULT_VARIABLE _refuse_result OUTPUT_VARIABLE _refuse_stdout ERROR_VARIABLE _refuse_stderr)
     string(REGEX REPLACE "[ \t\r\n]+" " " _refuse_text "${_refuse_stdout} ${_refuse_stderr}")
