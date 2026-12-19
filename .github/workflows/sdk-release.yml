@@ -30,10 +30,27 @@ jobs:
     outputs:
       matrix: ${{ steps.platforms.outputs.matrix }}
     steps:
+      - name: Check out the release matrix controls
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Select release platforms
         id: platforms
+        env:
+          SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |
-          echo 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}]}' >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || exit 1
+          source_workflow="$(git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml")"
+          intel=''
+          if grep -qx '  sdk-intel-release:' <<< "$source_workflow"; then
+            intel=',{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
+          fi
+          printf 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}%s]}\n' \
+            "$intel" >> "$GITHUB_OUTPUT"
 
   validate-sdk-artifacts:
     name: validate-sdk-artifacts (${{ matrix.platform }})
@@ -41,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}
-    runs-on: ${{ fromJSON(vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
       SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
@@ -52,8 +69,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           # workflow_run binds github.sha to the default branch at the event.
-          # GitHub keeps that SHA when this run is retried.
-          ref: ${{ github.sha }}
+          # The v0.2.8 bundle was built with the controls at its signed source.
+          ref: ${{ github.event.workflow_run.head_sha == '9b6edb5fb2fef91e6a999d674b03a6bbf9404835' && github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -74,12 +91,14 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Install the pinned Chrome browser
+        if: matrix.platform != 'darwin-x64'
         id: setup-chrome
         uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
         with:
           chrome-version: 151.0.7922.47
 
       - name: Export the pinned Chrome browser path
+        if: matrix.platform != 'darwin-x64'
         env:
           CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: |
@@ -188,7 +207,11 @@ jobs:
           [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::SOURCE_RUN_ID has an unexpected form"; exit 1; }
           [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; }
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
-          test -x "$VELLUM_CHROME_PATH"
+          if [ "$RELEASE_PLATFORM" = darwin-x64 ]; then
+            test "$(uname -m)" = x86_64
+          else
+            test -x "$VELLUM_CHROME_PATH"
+          fi
           input="$RUNNER_TEMP/gpu"
           python3 scripts/verify_sdk_artifact.py \
             --archive "$input/$RELEASE_ARCHIVE" \
@@ -218,21 +241,23 @@ jobs:
           mkdir "$RUNNER_TEMP/trusted-sterile"
           tar -xzf "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" \
             -C "$RUNNER_TEMP/trusted-sterile"
-          # The source run validated against the archive its proof job fetched;
-          # the release must have independently fetched the same bytes.
           view_audio="$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a"
           test "$VELLUM_VIEW_AUDIO_ARCHIVE" = "$view_audio"
-          view_audio_expected="$(
-            python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
-              "$RUNNER_TEMP/pulp-view-audio-archive.json"
-          )"
-          view_audio_source="$(
-            python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
-              "$input/pulp-view-audio-archive.json"
-          )"
-          test "$(shasum -a 256 "$view_audio" | awk '{print $1}')" = "$view_audio_expected"
-          test "$view_audio_source" = "$view_audio_expected"
-          cmp "$view_audio" "$input/pulp-view-audio/libpulp-view-audio.a"
+          if [ "$RELEASE_PLATFORM" != darwin-x64 ]; then
+            # The source run validated against the archive its proof job fetched;
+            # the release must have independently fetched the same bytes.
+            view_audio_expected="$(
+              python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
+                "$RUNNER_TEMP/pulp-view-audio-archive.json"
+            )"
+            view_audio_source="$(
+              python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
+                "$input/pulp-view-audio-archive.json"
+            )"
+            test "$(shasum -a 256 "$view_audio" | awk '{print $1}')" = "$view_audio_expected"
+            test "$view_audio_source" = "$view_audio_expected"
+            cmp "$view_audio" "$input/pulp-view-audio/libpulp-view-audio.a"
+          fi
           validator="$RUNNER_TEMP/trusted-sterile/vellum-sterile-acceptance/validate_installed_sdk.py"
           python3 "$validator" \
             --archive "$input/$RELEASE_ARCHIVE" \
@@ -259,6 +284,7 @@ jobs:
           PY
 
       - name: Hold the gpu-runtime archive to the release source
+        if: matrix.platform != 'darwin-x64'
         run: |
           set -euo pipefail
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
@@ -276,6 +302,7 @@ jobs:
           git worktree remove --force "$source_root"
 
       - name: Hold the RmlUi SDK archive to the release source
+        if: matrix.platform != 'darwin-x64'
         run: |
           set -euo pipefail
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
@@ -570,6 +597,7 @@ jobs:
           done
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
+            if [ "$platform" = darwin-x64 ]; then continue; fi
             trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-$platform"
             python3 -I scripts/verify_gpu_runtime_release.py finalize \
               --gpu-dir "$RUNNER_TEMP/gpu/$platform" \
@@ -585,6 +613,7 @@ jobs:
           # Write the checksum from the archive held to the validation record.
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
+            if [ "$platform" = darwin-x64 ]; then continue; fi
             trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-$platform"
             archive="vellum-rmlui-sdk-$RELEASE_VERSION-$platform.tar.gz"
             python3 -I scripts/verify_rmlui_sdk_artifact.py \

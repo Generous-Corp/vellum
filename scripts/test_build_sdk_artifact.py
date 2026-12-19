@@ -567,8 +567,8 @@ class TargetProfiles(unittest.TestCase):
             "-DVELLUM_ENABLE_RMLUI=ON", "-DVELLUM_RMLUI_VELLUM_RENDERER=ON",
         ])
 
-    def test_linux_and_windows_build_the_gpu_and_mirror_without_authoring(self):
-        for target in ("linux-x64", "windows-x64"):
+    def test_gpu_mirror_profiles_build_without_authoring(self):
+        for target in ("darwin-x64", "linux-x64", "windows-x64"):
             with self.subTest(target=target):
                 profile = builder.sdk_profile(target)
                 self.assertFalse(profile.application)
@@ -579,7 +579,7 @@ class TargetProfiles(unittest.TestCase):
                 ])
 
     def test_a_target_without_a_profile_is_refused(self):
-        for target in ("darwin-x64", "windows-arm64", "linux-arm64", "test"):
+        for target in ("windows-arm64", "linux-arm64", "test"):
             with self.subTest(target=target), \
                     self.assertRaisesRegex(builder.ArtifactError, "no pinned-Skia SDK profile"):
                 builder.sdk_profile(target)

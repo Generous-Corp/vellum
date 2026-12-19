@@ -50,10 +50,11 @@ def trust_record(tag: str = DRY_TAG, commit: str = "a" * 40, tag_object: str = T
 
 
 def release_matrix(*platforms: str) -> str:
+    mac_artifacts = {"darwin-arm64": "vellum-gpu-macos-arm64-evidence",
+                     "darwin-x64": "vellum-gpu-macos-intel-evidence"}
     return json.dumps({"include": [
         {"platform": platform,
-         "source_artifact": ("vellum-gpu-macos-arm64-evidence" if platform == "darwin-arm64"
-                             else f"vellum-gpu-{platform}-evidence")}
+         "source_artifact": mac_artifacts.get(platform, f"vellum-gpu-{platform}-evidence")}
         for platform in platforms
     ]})
 
@@ -355,7 +356,13 @@ class PublishStep(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr[-2000:])
         release = github.current()["releases"][0]
         self.assertEqual(release["body"], "Publish rehearsal: synthetic assets, not an SDK. Deleted when the run ends.\n")
-        self.assertEqual(len(release["assets"]), 67)
+        assets = {asset["name"] for asset in release["assets"]}
+        self.assertEqual(len(assets), 60)
+        self.assertEqual({name for name in assets if "darwin-x64" in name}, {
+            "vellum-sdk-0.1.10-darwin-x64.tar.gz",
+            "sdk-verification-darwin-x64.json",
+            "sdk-installed-validation-darwin-x64.json",
+        })
         before = len(github.calls())
         second, _ = self.run_publish("publish-rehearsal", tag=tag, github=github, platforms=platforms)
         self.assertIn(f"must never reach: release verify {tag}", second.stderr)
@@ -1144,21 +1151,24 @@ class ObservatoryHealth(unittest.TestCase):
 
 
 class Wiring(unittest.TestCase):
-    def test_production_and_rehearsal_share_the_darwin_only_matrix(self) -> None:
+    def test_production_and_rehearsal_share_the_release_matrix(self) -> None:
         script = step_script("sdk-release.yml", "Select release platforms")
+        source = dry.rr.git(ROOT, "rev-parse", "HEAD")
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "output"
-            subprocess.run(["bash", "-eo", "pipefail", "-c", script],
-                           env={**os.environ, "GITHUB_OUTPUT": str(output)}, check=True)
+            subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
+                           env={**os.environ, "GITHUB_OUTPUT": str(output), "SOURCE_COMMIT": source},
+                           check=True)
             name, value = output.read_text().strip().split("=", 1)
             self.assertEqual(name, "matrix")
-            self.assertEqual(json.loads(value), json.loads(release_matrix("darwin-arm64")))
+            self.assertEqual(json.loads(value), json.loads(release_matrix("darwin-arm64", "darwin-x64")))
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
         self.assertIn("RELEASE_PLATFORM: ${{ matrix.platform }}", validation)
         self.assertIn("name: ${{ matrix.source_artifact }}", validation)
         rehearsal = (WORKFLOWS / "release-publish-rehearsal.yml").read_text()
         self.assertIn('--job release-platforms --step "Select release platforms"', rehearsal)
+        self.assertIn("SOURCE_COMMIT: ${{ github.sha }}", rehearsal)
         self.assertEqual(rehearsal.count("RELEASE_MATRIX: ${{ steps.platforms.outputs.matrix }}"), 3)
 
     def test_the_dry_run_tag_is_signed_only_by_hand_on_main_and_never_frozen(self) -> None:

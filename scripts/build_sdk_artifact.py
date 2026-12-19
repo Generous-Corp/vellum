@@ -947,10 +947,11 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             normalize_static_archive(archive)
         if target.startswith(("linux-", "windows-")):
             normalize_native_binaries(install_tree, commit, target, signed_vendor_binaries(target))
-        if profile and target == "darwin-arm64":
+        if profile and target.startswith("darwin-"):
             normalize_macho_dylibs(install_tree, commit, target)
-            for path in executables_to_normalize(install_tree / "bin"):
-                normalize_macho_executable(path, commit, target)
+            if profile.application:
+                for path in executables_to_normalize(install_tree / "bin"):
+                    normalize_macho_executable(path, commit, target)
         if profile:
             check_profile_install(install_tree, profile, target)
         metadata = copy_payload(
@@ -1015,7 +1016,7 @@ def parser() -> argparse.ArgumentParser:
         "--skia-archive",
         type=Path,
         help="compose the target's pinned-Skia profile: on darwin-arm64 the native GPU host, Authoring, "
-             "@vellum/ui and CLI payload (needs --node-binary); on linux-x64 and windows-x64 the GPU "
+             "@vellum/ui and CLI payload (needs --node-binary); on darwin-x64, linux-x64 and windows-x64 the GPU "
              "renderer and mirror units only, without Node",
     )
     value.add_argument(

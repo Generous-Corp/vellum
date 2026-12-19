@@ -21,6 +21,7 @@ sys.path.pop(0)
 
 SHARED_LOG = "VELLUM_RUNTIME_LOG_SHARED_STATE=1"
 LAYOUTS = {
+    "darwin-x64": ("lib/libvellum-skia-dawn-provider-a1b2.dylib", "mirror/lib/libvellum-mirror-{}-a1b2.dylib"),
     "linux-x64": ("lib/libvellum-skia-dawn-provider-a1b2.so", "mirror/lib/libvellum-mirror-{}-a1b2.so"),
     "windows-x64": ("bin/vellum-skia-dawn-provider-a1b2.dll", "mirror/bin/vellum-mirror-{}-a1b2.dll"),
 }

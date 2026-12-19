@@ -172,6 +172,7 @@ STERILE_RUNS_ON = (
 # Helper jobs in gpu-macos.yml, by name, with their exact runner. They never
 # run a proof, so they are not held to the GPU selector.
 GPU_HOSTED_JOBS = {
+    "sdk-intel-release": "runs-on: macos-15-intel",
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
     "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
@@ -1909,8 +1910,13 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertEqual(body.count("uses: actions/checkout@"), 1)
                 step = named_step_body(body, checkout)
                 self.assertIsNotNone(step)
-                self.assertEqual(re.findall(r"^\s+ref: (.+)$", step, re.M),
-                                 ["${{ github.sha }}"])
+                refs = re.findall(r"^\s+ref: (.+)$", step, re.M)
+                if job == "validate-sdk-artifacts":
+                    self.assertEqual(refs, [
+                        "${{ github.event.workflow_run.head_sha == '9b6edb5fb2fef91e6a999d674b03a6bbf9404835'"
+                        " && github.event.workflow_run.head_sha || github.sha }}"])
+                else:
+                    self.assertEqual(refs, ["${{ github.sha }}"])
                 self.assertIn("persist-credentials: false", step)
                 retention = named_step_body(body, upload)
                 if job == "validate-sdk-artifacts":
@@ -2558,8 +2564,8 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertEqual(
                     set(runs_on_lines),
                     {
-                        "runs-on: ${{ fromJSON(vars.VELLUM_MACOS_RUNS_ON_JSON || "
-                        "'[\"macos-15\"]') }}",
+                        "runs-on: ${{ fromJSON(matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
+                        "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
                         "runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || "
                         "'[\"ubuntu-latest\"]') }}",
                     },
@@ -3200,7 +3206,6 @@ class RunnerPolicyTests(unittest.TestCase):
         for context in ("gpu-macos-arm64", "sterile-consumer"):
             self.assertNotIn(context, qualification)
             self.assertIn(context, workflow_jobs(gpu))
-        self.assertNotIn("darwin-x64", gpu)
         self.assertNotIn("intel_build", gpu)
         steps = job_step_blocks(intel)
         self.assertIn("fetch-depth: 0", steps["Check out Vellum"])
@@ -3214,6 +3219,54 @@ class RunnerPolicyTests(unittest.TestCase):
         checks = steps["Run Intel GPU and framework checks"]
         self.assertIn("vellum.provider-exports-in-tree", checks)
         self.assertIn("vellum.framework.modifier-keys", checks)
+
+    def test_release_selects_intel_from_the_tagged_source(self) -> None:
+        finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
+        selector = run_block(finalizer, "Select release platforms")
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
+        producer = workflow_jobs(gpu)["sdk-intel-release"]
+        self.assertIn("github.event_name == 'push'", producer)
+        for ref in ("refs/tags/v", "refs/tags/dry-run/v"):
+            self.assertIn(f"startsWith(github.ref, '{ref}')", producer)
+        self.assertIn("runs-on: macos-15-intel", producer)
+        self.assertIn("name: vellum-gpu-macos-intel-evidence", producer)
+        self.assertIn("compare_sdk_archives.py", producer)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Vellum", "-c", "user.email=fixture@example.test",
+                     "-C", str(root), *args], text=True).strip()
+
+            workflow = root / ".github/workflows/gpu-macos.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(gpu.replace("  sdk-intel-release:\n" + producer, ""))
+            git("add", ".github")
+            git("commit", "-q", "-m", "Legacy release")
+            legacy = git("rev-parse", "HEAD")
+            workflow.write_text(gpu)
+            git("add", ".github")
+            git("commit", "-q", "-m", "Intel release")
+            new = git("rev-parse", "HEAD")
+
+            output = root / "output"
+            for source, platforms in ((legacy, ["darwin-arm64"]), (new, ["darwin-arm64", "darwin-x64"])):
+                with self.subTest(platforms=platforms):
+                    output.write_text("")
+                    subprocess.run(["bash", "-c", selector], cwd=root, check=True,
+                                   env={**os.environ, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output)})
+                    matrix = json.loads(output.read_text().removeprefix("matrix="))
+                    self.assertEqual([leg["platform"] for leg in matrix["include"]], platforms)
+                    if source == new:
+                        self.assertEqual(matrix["include"][1]["source_artifact"], "vellum-gpu-macos-intel-evidence")
+            output.write_text("")
+            result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True,
+                                    env={**os.environ, "SOURCE_COMMIT": "0" * 40, "GITHUB_OUTPUT": str(output)})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(output.read_text(), "")
 
     def test_intel_gpu_build_checks_both_default_link_consumers(self) -> None:
         qualification = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
@@ -3303,7 +3356,7 @@ class RunnerPolicyTests(unittest.TestCase):
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
         self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
-                                        "gpu-macos-arm64", "gpu-package-offslot", "sterile-consumer"])
+                                        "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
         # needs only decide, and runs whatever it concluded.
@@ -3351,6 +3404,7 @@ class RunnerPolicyTests(unittest.TestCase):
             "Prove the installed SDK artifact is reproducible",
             "Prove and install the gpu-runtime package for mirror consumers",
             "Prove the RmlUi SDK archive is reproducible and consumable",
+            "Build the Intel SDK twice and compare the archives",
         ])
         disable = '          CCACHE_DISABLE: "1"\n'
         launcher = '            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \\\n'

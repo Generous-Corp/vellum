@@ -646,7 +646,7 @@ def runtime_image_layout(target: str) -> tuple[dict[str, str], str, bool]:
         **{unit: f"mirror/{directory}/{prefix}vellum-mirror-{unit}"
            for unit in RUNTIME_IMAGE_UNITS},
     }
-    return stems, suffix, legacy
+    return stems, suffix, legacy and target != "darwin-x64"
 
 
 def runtime_images(manifest: bytes | None, target: str) -> dict[str, str]:
@@ -699,7 +699,7 @@ def declared_runtime_images(manifest: bytes | None, target: str, *, gpu_renderer
         if manifest is not None:
             raise InstallError(f"target {target} has no runtime image layout but carries a runtime image manifest")
         return None
-    legacy = layout[3]
+    _, _, legacy = runtime_image_layout(target)
     if manifest is None and not legacy and not gpu_renderer:
         return None
     images = runtime_images(manifest, target)
@@ -1189,11 +1189,12 @@ def inspect_open_archive(
 
 
 # What an archive may claim on each target. The native application (the app
-# host, the authoring runtime and the commands built on them) is macOS only;
-# Linux and Windows archives carry the GPU renderer and the mirror for CMake
-# consumers. A target outside the table may claim neither.
+# host, the authoring runtime and the commands built on them) is Apple silicon
+# only. Intel Mac, Linux and Windows archives carry the GPU renderer and the
+# mirror for CMake consumers. A target outside the table may claim neither.
 TARGET_CAPABILITIES = {
     "darwin-arm64": frozenset({"gpu_renderer", "native_application"}),
+    "darwin-x64": frozenset({"gpu_renderer"}),
     "linux-x64": frozenset({"gpu_renderer"}),
     "windows-x64": frozenset({"gpu_renderer"}),
 }

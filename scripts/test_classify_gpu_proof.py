@@ -808,7 +808,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
     def test_the_required_contexts_keep_their_names(self) -> None:
         self.assertEqual(sorted(self.workflow["jobs"]),
                          ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
-                          "gpu-macos-arm64", "gpu-package-offslot", "sterile-consumer"])
+                          "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release", "sterile-consumer"])
         for job in ("gpu-macos-arm64", "sterile-consumer"):
             self.assertEqual(self.workflow["jobs"][job]["name"], job)
 

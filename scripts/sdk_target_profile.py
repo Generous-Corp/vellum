@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """What a pinned-Skia SDK archive carries on each target.
 
-A macOS archive is the native application SDK: the GPU renderer, the mirror,
+An Apple silicon archive is the native application SDK: the GPU renderer, the mirror,
 the authoring runtime, the app host, @vellum/ui and the RmlUi editor package.
-A Linux or Windows archive is the GPU + mirror SDK: the GPU renderer and the
+An Intel Mac, Linux or Windows archive is the GPU + mirror SDK: the GPU renderer and the
 mirror's units for CMake consumers such as a plug-in editor, without the
 authoring runtime or the native application, so it needs no packaged Node or
 @vellum/ui. A target outside PROFILES has no pinned-Skia archive.
@@ -67,6 +67,7 @@ NATIVE_APPLICATION = SdkProfile("native-application", application=True)
 GPU_MIRROR = SdkProfile("gpu-mirror", application=False)
 PROFILES = {
     "darwin-arm64": NATIVE_APPLICATION,
+    "darwin-x64": GPU_MIRROR,
     "linux-x64": GPU_MIRROR,
     "windows-x64": GPU_MIRROR,
 }

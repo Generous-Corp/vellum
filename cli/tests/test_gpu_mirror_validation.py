@@ -90,7 +90,7 @@ def verification_of(archive: Path) -> dict:
 
 class GpuMirrorValidation(unittest.TestCase):
     def test_a_gpu_mirror_sdk_is_judged_by_its_runtime_layout_alone(self):
-        for target in LAYOUTS:
+        for target in ("linux-x64", "windows-x64"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 (root / "archive").mkdir()
@@ -229,7 +229,10 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
         archive = gpu_archive(root / "archive", target, files=MIRROR_FILES)
         verification = verification_of(archive)
         consumer = runpy.run_path(str(CONSUMER))
-        FakeToolchain().install(consumer["validate_installed_mirror"].__globals__)
+        toolchain = FakeToolchain()
+        namespace = consumer["validate_installed_mirror"].__globals__
+        toolchain.install(namespace)
+        namespace["validate_sdk_launcher"] = lambda prefix: toolchain.run([str(prefix / "bin/vellum"), "--help"])
         matrix = consumer["assess_sdk"].__globals__
         mirrors = []
         # The fixture archive keeps its own name and the fake toolchain proves no
@@ -253,12 +256,12 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                 matrix["assess_sdk"](record, matrix["installed_receipt_schema"](platform), verification["sha256"],
                                      verification["framework_version"], platform, verification["source_commit"],
                                      verified)
-            yield receipt, verify, mirrors
+            yield receipt, verify, mirrors, toolchain
 
     def test_the_release_verifier_accepts_the_gpu_mirror_receipt(self):
         for target in ("linux-x64", "windows-x64"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
-                for receipt, verify, mirrors in self.produce(Path(temporary), target):
+                for receipt, verify, mirrors, _ in self.produce(Path(temporary), target):
                     verify(receipt)
                     self.assertEqual(mirrors, [receipt["mirror"]])
                     # The real mirror check passes the receipt's consumer evidence and
@@ -266,6 +269,19 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                     check_mirror = runpy.run_path(str(MATRIX))["check_mirror"]
                     with self.assertRaisesRegex(ValueError, "SDK mirror inertness proof fields differ"):
                         check_mirror(receipt["mirror"])
+
+    def test_intel_release_needs_x64_libraries_and_the_packaged_cli(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for receipt, verify, _, toolchain in self.produce(Path(temporary), "darwin-x64"):
+                verify(receipt)
+                lipo = [command for command in toolchain.commands if command[0] == "lipo"]
+                self.assertEqual(len(lipo), 4)
+                self.assertTrue(all(command[1:3] == ["-verify_arch", "x86_64"] for command in lipo))
+                self.assertTrue(toolchain.mentions("/extracted/sdk/bin/vellum"))
+                for check in ("installed_cli_identity", "installed_x64_binaries"):
+                    with self.subTest(check=check), self.assertRaisesRegex(ValueError, "incomplete installed checks"):
+                        checks = {**receipt["checks"], check: False}
+                        verify({**receipt, "checks": checks})
 
     def test_windows_release_receipt_covers_extra_mirror_dlls_and_exe(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -304,7 +320,7 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
 
     def test_the_release_verifier_refuses_a_receipt_outside_the_gpu_mirror_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
-            for receipt, verify, _ in self.produce(Path(temporary), "linux-x64"):
+            for receipt, verify, _, _ in self.produce(Path(temporary), "linux-x64"):
                 checks = dict(receipt["checks"])
                 checks.pop("installed_mirror_consumer")
                 for record, platform, message in (
@@ -319,7 +335,7 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
 
     def test_the_release_verifier_refuses_malformed_command_claims(self):
         with tempfile.TemporaryDirectory() as temporary:
-            for receipt, verify, _ in self.produce(Path(temporary), "linux-x64"):
+            for receipt, verify, _, _ in self.produce(Path(temporary), "linux-x64"):
                 commands = receipt["claims"]["targets"]["web"]["commands"]
                 for name, targets in (
                         ("empty commands", {"macos": {"commands": {}}, "web": {"commands": commands}}),
@@ -360,7 +376,7 @@ class ValidatorDispatch(unittest.TestCase):
         return commands, result
 
     def test_a_gpu_mirror_sdk_never_reaches_the_shell_installer(self):
-        for target in ("linux-x64", "windows-x64"):
+        for target in ("darwin-x64", "linux-x64", "windows-x64"):
             with self.subTest(target=target):
                 commands, result = self.run_validator(target, claims_gpu=True)
                 self.assertEqual(result, "gpu-mirror evidence")

@@ -2603,6 +2603,67 @@ jobs:
             fi
           } >> "$GITHUB_OUTPUT"
           echo "::notice::In-VM sterile-consumer journey: $result (mode $MODE; seal $SEAL, journey $JOURNEY, evidence $EVIDENCE, restore $RESTORE)"
+  sdk-intel-release:
+    if: >-
+      github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      CMAKE_OSX_ARCHITECTURES: x86_64
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the locked renderer archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py \
+            --workflow .github/workflows/gpu-macos-intel.yml --job darwin-x64 \
+            --step "Verify the locked renderer archive" --output "$RUNNER_TEMP/intel-renderer.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/intel-renderer.sh"
+
+      - name: Build the Intel SDK twice and compare the archives
+        env:
+          CCACHE_DISABLE: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          input="$RUNNER_TEMP/sdk-intel"
+          second="$RUNNER_TEMP/sdk-intel-second"
+          for output in "$input" "$second"; do
+            python3 scripts/build_sdk_artifact.py --skia-archive "$VELLUM_SKIA_ARCHIVE" \
+              --output-dir "$output"
+          done
+          archives=("$input"/vellum-sdk-*-darwin-x64.tar.gz)
+          test "${#archives[@]}" = 1
+          archive="${archives[0]##*/}"
+          python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive"
+          cmp "$input/SHA256SUMS" "$second/SHA256SUMS"
+          (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
+          cp scripts/install.sh scripts/install_core.py "$input/"
+          (
+            cd "$input"
+            shasum -a 256 "$archive" install.sh install_core.py | LC_ALL=C sort > SHA256SUMS
+          )
+          python3 -I scripts/scan_sdk_builder_paths.py --archive "$input/$archive" \
+            --builder-roots-from-env --output "$input/sdk-builder-paths.json"
+          python3 -I scripts/build_sterile_acceptance_bundle.py \
+            --output "$input/vellum-sterile-acceptance.tar.gz"
+
+      - name: Retain the Intel SDK and sterile controls
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-macos-intel-evidence
+          path: ${{ runner.temp }}/sdk-intel/
+          if-no-files-found: error
+          retention-days: 90
+
   sterile-consumer:
     name: sterile-consumer
     needs: gpu-macos-arm64
