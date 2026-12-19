@@ -280,7 +280,7 @@ class MirrorPlatformTargetTests(unittest.TestCase):
         for unit in ("view-core", "view-script", "canvas"):
             self.assertEqual(props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")], "")
             self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
-        self.assertEqual(v8_provider_path(props), "v8.dll")
+        self.assertEqual(v8_provider_path(props), "libv8.so")
         sources = props[("pulp-view-core", "SOURCES")]
         self.assertNotIn("gpu_plugin_editor_host_x11.cpp", sources)
         self.assertNotIn("gpu_plugin_editor_host_win.cpp", sources)
