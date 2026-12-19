@@ -330,10 +330,22 @@ jobs:
           persist-credentials: false
 
       - name: Download validated release coordinates
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          pattern: vellum-trusted-sdk-validation-*
-          path: ${{ runner.temp }}/trusted
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/trusted"
+          mapfile -t platforms < <(python3 -I scripts/sdk_release_matrix.py legs | cut -f1)
+          while IFS= read -r artifact; do
+            [[ "$artifact" =~ ^vellum-trusted-sdk-validation-([a-z0-9]+-[a-z0-9_]+)-attempt-([1-9][0-9]*)$ ]] || continue
+            platform="${BASH_REMATCH[1]}"
+            if printf '%s\n' "${platforms[@]}" | grep -Fxq "$platform"; then
+              gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+                --name "$artifact" --dir "$RUNNER_TEMP/trusted/$artifact"
+            fi
+          done < <(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.expired == false) | .name')
 
       - name: Select the validation bundle for each leg
         env:

@@ -224,6 +224,24 @@ class ValidationRetentionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "run attempt"):
                 matrix.select_validation(root, [self.PLATFORM], 0)
 
+    def test_a_single_named_artifact_retains_its_attempt(self) -> None:
+        import sdk_release_matrix as matrix
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trusted = root / "trusted"
+            trusted.mkdir()
+            (trusted / "trusted-sdk-verification.json").write_text("flat")
+            with self.assertRaisesRegex(ValueError, "no validation bundle"):
+                matrix.select_validation(root, [self.PLATFORM], 1)
+            bundle = trusted / f"vellum-trusted-sdk-validation-{self.PLATFORM}-attempt-1"
+            bundle.mkdir()
+            (bundle / "trusted-sdk-verification.json").write_text("attempt-1")
+            self.assertEqual(matrix.select_validation(root, [self.PLATFORM], 1),
+                             {self.PLATFORM: 1})
+            self.assertEqual((matrix.trusted_leg(root, self.PLATFORM) /
+                              "trusted-sdk-verification.json").read_text(), "attempt-1")
+
     def test_the_finalizer_selects_before_it_reads_any_bundle(self) -> None:
         steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["finalize-sdk-release"]["steps"]
         names = [step.get("name") for step in steps]
@@ -233,6 +251,18 @@ class ValidationRetentionTest(unittest.TestCase):
         self.assertEqual(steps[select]["env"]["RUN_ATTEMPT"], "${{ github.run_attempt }}")
         self.assertIn("sdk_release_matrix.py select-validation", steps[select]["run"])
         self.assertNotIn("overwrite", validation_inputs(WORKFLOW.read_text()))
+
+    def test_finalizer_downloads_each_artifact_into_its_named_directory(self) -> None:
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["finalize-sdk-release"]["steps"]
+        download = next(step for step in steps
+                        if step.get("name") == "Download validated release coordinates")
+        self.assertNotIn("uses", download)
+        run = download["run"]
+        self.assertIn("gh api --paginate", run)
+        self.assertIn("gh run download", run)
+        self.assertIn('--dir "$RUNNER_TEMP/trusted/$artifact"', run)
+        self.assertIn("GITHUB_RUN_ID/artifacts", run)
+        self.assertIn("vellum-trusted-sdk-validation-([a-z0-9]+-[a-z0-9_]+)-attempt-", run)
 
 
 if __name__ == "__main__":
