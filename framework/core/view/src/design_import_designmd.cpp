@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <fstream>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -103,6 +104,19 @@ std::optional<float> parse_dimension(const std::string& raw) {
     if (unit == "em" || unit == "rem") value *= 16.0f; // canonical 1rem == 16px
     if (!std::isfinite(value)) return std::nullopt;
     return value;
+}
+
+std::optional<float> parse_duration_seconds(const std::string& raw) {
+    static const std::regex re(R"(^\s*(\d+(?:\.\d+)?)\s*ms\s*$)");
+    std::smatch m;
+    if (!std::regex_match(raw, m, re)) return std::nullopt;
+    try {
+        const float ms = c_stof(m[1].str());
+        return std::isfinite(ms) && ms >= 0.0f ? std::optional<float>(ms / 1000.0f)
+                                               : std::nullopt;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
 }
 
 bool looks_like_hex_color(const std::string& s) {
@@ -527,6 +541,79 @@ void walk_components_map(const YAML::Node& node,
     }
 }
 
+void walk_motion_map(const YAML::Node& node, DesignMdParseResult& result) {
+    if (!node || !node.IsMap()) return;
+    for (auto it = node.begin(); it != node.end(); ++it) {
+        const std::string name = it->first.as<std::string>("");
+        if (name.empty() || !it->second.IsMap()) continue;
+        for (auto field = it->second.begin(); field != it->second.end(); ++field) {
+            const std::string key = field->first.as<std::string>("");
+            const std::string raw = field->second.as<std::string>("");
+            if (key == "duration" || key == "delay") {
+                if (auto seconds = parse_duration_seconds(raw))
+                    result.ir.tokens.dimensions.emplace("motion." + key + "." + name, *seconds);
+                else
+                    result.diagnostics.push_back(make_diag(
+                        DesignMdSeverity::warning, "motion-duration", "motion." + name + "." + key,
+                        yaml_line(field->second, 0), 0,
+                        "motion " + key + " must use a non-negative millisecond value"));
+            } else if (key == "timingFunction") {
+                result.ir.tokens.strings.emplace("motion.easing." + name, raw);
+            } else {
+                result.ir.tokens.strings.emplace("motion." + name + "." + key, raw);
+            }
+        }
+    }
+}
+
+bool duplicate_top_level_keys(const std::string& yaml, std::string& duplicate) {
+    std::set<std::string> keys;
+    std::istringstream in(yaml);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || std::isspace(static_cast<unsigned char>(line.front()))) continue;
+        auto hash = line.find('#');
+        if (hash != std::string::npos) line.resize(hash);
+        auto colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        auto key = choc::text::trim(line.substr(0, colon));
+        if (key.empty() || key.front() == '-') continue;
+        if (!keys.insert(key).second) { duplicate = key; return true; }
+    }
+    return false;
+}
+
+std::vector<YAML::Node> fenced_yaml_blocks(const std::string& body,
+                                           std::vector<DesignMdDiagnostic>& diagnostics) {
+    std::vector<YAML::Node> blocks;
+    std::istringstream in(body);
+    std::string line, yaml;
+    bool fenced = false;
+    int line_no = 0;
+    while (std::getline(in, line)) {
+        ++line_no;
+        const auto marker = choc::text::trim(line);
+        if (!fenced && (marker == "```yaml" || marker == "```yml")) { fenced = true; yaml.clear(); continue; }
+        if (fenced && marker == "```") {
+            std::string duplicate;
+            if (duplicate_top_level_keys(yaml, duplicate)) {
+                diagnostics.push_back(make_diag(DesignMdSeverity::error, "duplicate-top-level-key",
+                    duplicate, line_no, 0, "duplicate top-level YAML key `" + duplicate + "`"));
+            } else {
+                try { blocks.push_back(YAML::Load(yaml)); }
+                catch (const YAML::Exception& e) {
+                    diagnostics.push_back(make_diag(DesignMdSeverity::error, "yaml-parse", "<yaml-block>",
+                        line_no, 0, e.what()));
+                }
+            }
+            fenced = false;
+            continue;
+        }
+        if (fenced) { yaml += line; yaml.push_back('\n'); }
+    }
+    return blocks;
+}
+
 // ── Reference resolution ────────────────────────────────────────────────
 
 std::optional<std::string> lookup_color(const IRTokens& t, const std::string& path) {
@@ -810,12 +897,30 @@ DesignMdParseResult parse_designmd(const std::string& markdown) {
     result.ir.source = DesignSource::designmd;
     result.ir.capture_method = "adapter_parse";
     result.ir.source_adapter = "designmd";
-    result.ir.source_version = "1";
+    result.ir.source_version = "0.5.0";
     result.ir.root.type = "frame";  // empty container; DESIGN.md has no screen.
 
     auto slice = split_frontmatter(markdown);
     result.had_frontmatter = slice.present;
     result.sections = walk_sections(slice.body);
+    // Keep prose available to round-tripping consumers. Unknown sections are
+    // accepted by the 0.5 spec, and Voice & Content Strategy is prose-only.
+    {
+        std::istringstream prose(slice.body);
+        std::string line, heading, content;
+        while (std::getline(prose, line)) {
+            const auto t = choc::text::trim(line);
+            if (t.size() >= 3 && t[0] == '#' && t[1] == '#' && t[2] != '#') {
+                if (!heading.empty()) result.prose_sections[heading] = content;
+                heading = choc::text::trim(t.substr(2));
+                content.clear();
+            } else if (!heading.empty()) {
+                content += line;
+                content.push_back('\n');
+            }
+        }
+        if (!heading.empty()) result.prose_sections[heading] = content;
+    }
 
     // Reject duplicate section headings per spec.
     {
@@ -831,7 +936,8 @@ DesignMdParseResult parse_designmd(const std::string& markdown) {
         }
     }
 
-    if (!slice.present) {
+    auto blocks = fenced_yaml_blocks(slice.body, result.diagnostics);
+    if (!slice.present && blocks.empty()) {
         int recovered = parse_body_tokens(slice.body, result);
         if (recovered > 0) {
             result.diagnostics.push_back(make_diag(
@@ -849,7 +955,30 @@ DesignMdParseResult parse_designmd(const std::string& markdown) {
 
     YAML::Node root;
     try {
-        root = YAML::Load(slice.yaml_text);
+        if (slice.present) {
+            std::string duplicate;
+            if (duplicate_top_level_keys(slice.yaml_text, duplicate)) {
+                result.diagnostics.push_back(make_diag(DesignMdSeverity::error, "duplicate-top-level-key",
+                    duplicate, slice.yaml_start_line, 0,
+                    "duplicate top-level YAML key `" + duplicate + "`"));
+            }
+            root = YAML::Load(slice.yaml_text);
+        } else {
+            root = YAML::Node(YAML::NodeType::Map);
+        }
+        for (const auto& block : blocks) {
+            if (!block || !block.IsMap()) continue;
+            for (auto it = block.begin(); it != block.end(); ++it) {
+                const auto key = it->first.as<std::string>("");
+                if (key.empty() || root[key]) {
+                    if (!key.empty() && root[key]) result.diagnostics.push_back(make_diag(
+                        DesignMdSeverity::error, "duplicate-top-level-key", key, 0, 0,
+                        "duplicate top-level YAML key `" + key + "` across DESIGN.md YAML blocks"));
+                    continue;
+                }
+                root[key] = it->second;
+            }
+        }
     } catch (const YAML::ParserException& e) {
         result.diagnostics.push_back(make_diag(
             DesignMdSeverity::error, "yaml-parse",
@@ -883,6 +1012,7 @@ DesignMdParseResult parse_designmd(const std::string& markdown) {
     walk_dimension_map(root["spacing"],   "spacing", result);
     walk_shadow_map(root["shadows"],      result);
     walk_components_map(root["components"], result);
+    walk_motion_map(root["motion"], result);
 
     // Frontmatter is authoritative, but it is not the ONLY token source: scan
     // the Markdown body too and let it fill gaps the frontmatter left.
@@ -968,8 +1098,8 @@ DesignMdParseResult parse_designmd(const std::string& markdown) {
     // that a key was silently ignored. (DESIGN.md 0.3.0 added this lint.)
     static const std::unordered_set<std::string> known_keys = {
         "version", "name", "description",
-        "omitted", "colors", "typography", "rounded", "spacing", "components",
-        // `shadows` is a Pulp extension, not an upstream 0.4.0 key. The
+        "omitted", "colors", "typography", "rounded", "spacing", "components", "motion",
+        // `shadows` is a Pulp extension, not an upstream 0.5.0 key. The
         // `shadow-*` token namespace already exists (the `## Shadows` body
         // scanner emits into it) but upstream frontmatter has no door to it,
         // so a structured DESIGN.md had no way to declare a shadow at all.
@@ -993,6 +1123,54 @@ DesignMdParseResult parse_designmd(const std::string& markdown) {
 
 DesignIR parse_designmd_yaml(const std::string& markdown) {
     return parse_designmd(markdown).ir;
+}
+
+DesignMdParseResult parse_designmd_file(const std::filesystem::path& path) {
+    std::ifstream input(path);
+    if (!input) {
+        auto result = parse_designmd("");
+        result.diagnostics.push_back(make_diag(DesignMdSeverity::error, "file-read", path.string(), 0, 0,
+            "could not read DESIGN.md"));
+        return finalize_result(std::move(result));
+    }
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    const std::string markdown = buffer.str();
+    auto result = parse_designmd(markdown);
+    const auto base = std::filesystem::weakly_canonical(path).parent_path();
+    static const std::regex ref(R"(`(@[^`\s]+\.[A-Za-z0-9]+(?:#[^`\s]+)?)`)");
+    for (std::sregex_iterator it(markdown.begin(), markdown.end(), ref), end; it != end; ++it) {
+        const std::string spec = (*it)[1].str().substr(1);
+        const auto hash = spec.find('#');
+        const auto target = std::filesystem::weakly_canonical(base / spec.substr(0, hash));
+        std::error_code ec;
+        const auto rel = std::filesystem::relative(target, base, ec);
+        if (ec || rel.empty() || rel == ".." || rel.native().rfind(".." + std::string(1, std::filesystem::path::preferred_separator), 0) == 0) {
+            result.diagnostics.push_back(make_diag(DesignMdSeverity::error, "external-ref-escape", spec, 0, 0,
+                "external reference escapes the DESIGN.md directory"));
+            continue;
+        }
+        if (!std::filesystem::is_regular_file(target, ec)) {
+            result.diagnostics.push_back(make_diag(DesignMdSeverity::warning, "external-ref-missing", spec, 0, 0,
+                "external reference file does not exist"));
+            continue;
+        }
+        if (hash != std::string::npos) {
+            std::ifstream referenced(target);
+            std::ostringstream text;
+            text << referenced.rdbuf();
+            const std::string fragment = spec.substr(hash + 1);
+            if ((target.extension() == ".md" || target.extension() == ".markdown") &&
+                text.str().find("#" + fragment) == std::string::npos)
+                result.diagnostics.push_back(make_diag(DesignMdSeverity::warning, "external-ref-anchor-missing", spec, 0, 0,
+                    "external Markdown anchor does not exist"));
+            if ((target.extension() == ".html" || target.extension() == ".htm") &&
+                text.str().find("id=\"" + fragment + "\"") == std::string::npos)
+                result.diagnostics.push_back(make_diag(DesignMdSeverity::warning, "external-ref-anchor-missing", spec, 0, 0,
+                    "external HTML anchor does not exist"));
+        }
+    }
+    return finalize_result(std::move(result));
 }
 
 // ── Lint, diff, Tailwind export ──────────────────────────────────────────
@@ -1022,6 +1200,7 @@ const std::vector<std::string>& canonical_section_order() {
         "Layout",
         "Elevation & Depth",
         "Shapes",
+        "Voice & Content Strategy",
         "Components",
         "Do's and Don'ts"
     };
@@ -1040,6 +1219,7 @@ std::string canonical_section_name(const std::string& heading) {
     if (h == "layout" || h == "layout & spacing")         return "Layout";
     if (h == "elevation" || h == "elevation & depth")     return "Elevation & Depth";
     if (h == "shapes")                                     return "Shapes";
+    if (h == "voice & content strategy")                  return "Voice & Content Strategy";
     if (h == "components")                                 return "Components";
     if (h == "do's and don'ts" || h == "dos and don'ts") return "Do's and Don'ts";
     return {};
@@ -1453,6 +1633,13 @@ std::string css_ident(const std::string& s) {
     return out;
 }
 
+bool css_name_safe(const std::string& s) {
+    return s.find(';') == std::string::npos && s.find('{') == std::string::npos &&
+           s.find('}') == std::string::npos && s.find("/*") == std::string::npos &&
+           s.find("*/") == std::string::npos && s.find('\n') == std::string::npos &&
+           s.find('\r') == std::string::npos;
+}
+
 // A custom-property value must stay inside its own declaration: line breaks
 // become spaces, and a value with an unquoted `;`, `{` or `}`, a comment
 // delimiter, or an unbalanced quote or parenthesis is refused so it cannot
@@ -1495,27 +1682,40 @@ std::string export_css_vars(const DesignMdParseResult& parsed, const std::string
 
     std::vector<std::pair<std::string, std::string>> vars;
     auto add = [&](std::string name, const std::string& raw) {
+        if (!css_name_safe(name)) return;
         std::string value;
         if (css_value(raw, value)) vars.emplace_back(std::move(name), std::move(value));
     };
     for (const auto& [name, value] : t.colors)
-        add("--" + lead + "color-" + css_ident(name), value);
+        if (css_name_safe(name)) add("--" + lead + "color-" + css_ident(name), value);
     for (const auto& [name, value] : t.dimensions) {
         const std::string group = split_prefix_suffix(name).first;
+        if (name.rfind("motion.", 0) == 0) {
+            const auto dot = name.find('.', 7);
+            const auto field = name.substr(7, dot == std::string::npos ? 0 : dot - 7);
+            const auto token = dot == std::string::npos ? std::string{} : name.substr(dot + 1);
+            if (field == "duration" || field == "delay") {
+                std::ostringstream v;
+                v << value * 1000.0f << "ms";
+                if (css_name_safe(name))
+                    vars.emplace_back("--" + lead + "motion-" + field + "-" + css_ident(token), v.str());
+            }
+            continue;
+        }
         if (group != "rounded" && group != "spacing") continue;
         std::ostringstream v;
         v << value << "px";
-        vars.emplace_back("--" + lead + css_ident(name), v.str());
+        if (css_name_safe(name)) vars.emplace_back("--" + lead + css_ident(name), v.str());
     }
     constexpr std::string_view typo{"typography."};
     for (const auto& [key, value] : t.strings) {
         if (key.compare(0, typo.size(), typo) == 0) {
-            add("--" + lead + "typography-" + css_ident(key.substr(typo.size())), value);
+            if (css_name_safe(key)) add("--" + lead + "typography-" + css_ident(key.substr(typo.size())), value);
             continue;
         }
         // A spacing or rounded alias such as `{spacing.base}` resolves to a
         // dimension string but stays in the string table.
-        if (key.compare(0, 8, "spacing-") == 0 || key.compare(0, 8, "rounded-") == 0)
+        if ((key.compare(0, 8, "spacing-") == 0 || key.compare(0, 8, "rounded-") == 0) && css_name_safe(key))
             add("--" + lead + css_ident(key), value);
     }
     std::sort(vars.begin(), vars.end());
