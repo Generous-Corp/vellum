@@ -4694,6 +4694,18 @@ class ReviewGeneratedPathTests(unittest.TestCase):
         (self.root / "provenance/framework/ports.json").write_text(
             json.dumps({"schema": "vellum.framework-ports.v2", "rows": [row]}), encoding="utf-8")
 
+    def declare_path(self, path: str) -> None:
+        (self.root / ".shipyard").mkdir()
+        (self.root / ".shipyard/config.toml").write_text(
+            "[review]\n[[review.generated_paths]]\npath = \"%s\"\n" % path,
+            encoding="utf-8")
+
+    def declare_dir(self, directory: str) -> None:
+        (self.root / ".shipyard").mkdir()
+        (self.root / ".shipyard/config.toml").write_text(
+            "[review]\n[[review.generated_paths]]\ndir = \"%s\"\n" % directory,
+            encoding="utf-8")
+
     def test_an_exact_origin_import_is_excluded(self) -> None:
         self.write_row("framework/exact.cpp", b"exact\n")
         paths, errors = review_generated_paths.exact_origin_paths(self.root)
@@ -4719,6 +4731,34 @@ class ReviewGeneratedPathTests(unittest.TestCase):
     def test_a_native_file_counts(self) -> None:
         self.write_row("framework/native.cpp", b"native\n", origin="native")
         self.assertEqual(review_generated_paths.exact_origin_paths(self.root), (set(), []))
+
+    def test_declared_exemption_must_match_the_checked_out_blob(self) -> None:
+        self.write_row("framework/exact.cpp", b"exact\n")
+        self.declare_path("framework/exact.cpp")
+        self.assertEqual(review_generated_paths.verify_declared_paths(self.root), [])
+        (self.root / "framework/exact.cpp").write_bytes(b"changed\n")
+        self.assertEqual(
+            review_generated_paths.verify_declared_paths(self.root),
+            ["framework/exact.cpp: declared review exemption is not an exact Pulp-origin import"],
+        )
+
+    def test_existing_platform_declarations_use_the_platform_verifier(self) -> None:
+        self.declare_path("provenance/framework/platforms/linux-x64/canvas.json")
+        self.assertEqual(review_generated_paths.verify_declared_paths(self.root), [])
+
+    def test_declared_paths_reject_traversal(self) -> None:
+        self.declare_path("provenance/framework/platforms/../../secrets.json")
+        self.assertEqual(
+            review_generated_paths.verify_declared_paths(self.root),
+            [".shipyard/config.toml: unsafe generated review path: provenance/framework/platforms/../../secrets.json"],
+        )
+
+    def test_framework_directories_cannot_bypass_exact_origin_checks(self) -> None:
+        self.declare_dir("framework/core")
+        self.assertEqual(
+            review_generated_paths.verify_declared_paths(self.root),
+            [".shipyard/config.toml: generated review directory has no verifier: framework/core"],
+        )
 
 
 if __name__ == "__main__":

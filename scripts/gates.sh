@@ -449,6 +449,7 @@ check_forbidden_deps() {
   python3 -I tools/provenance/verify_extraction.py \
     ${upstream_root:+--pulp-root "$upstream_root"} \
     --output "$WORK/forbidden-deps-report.json"
+  python3 -I tools/provenance/review_generated_paths.py
 }
 
 check_provenance_verify() {

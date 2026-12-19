@@ -1761,18 +1761,6 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                     record, _ = self.records.load_record(ROOT, Path(entry["path"]).parent.name)
                     self.assertIn(entry["path"], {unit["closure_manifest"] for unit in record["units"]})
 
-    def test_exact_origin_framework_paths_are_the_only_import_exemptions(self) -> None:
-        spec = importlib.util.spec_from_file_location(
-            "review_generated_paths", ROOT / "tools/provenance/review_generated_paths.py")
-        helper = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(helper)
-        expected, errors = helper.exact_origin_paths(ROOT)
-        self.assertEqual(errors, [])
-        declared = {entry["path"] for entry in self.declared if "path" in entry
-                    and entry["path"].startswith("framework/")}
-        self.assertEqual(declared, expected)
-        self.assertNotIn("framework/external/miniz/miniz_zip.h", declared)
-
     def fixture(self) -> Path:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
