@@ -186,6 +186,35 @@ class SterileAcceptanceBundleTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("hold different tar streams", result.stderr)
 
+    def test_changed_release_bundle_inputs_fail_with_retry_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            current = root / "main"
+            source = root / "tag"
+            for relative in bundle.bundle_input_paths():
+                for checkout in (current, source):
+                    path = checkout / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(relative.encode("utf-8"))
+            changed = source / bundle.bundle_input_paths()[0]
+            changed.write_bytes(b"tag-version-of-input")
+
+            with self.assertRaisesRegex(
+                bundle.BundleInputMismatch,
+                r"Bundle inputs changed after v0\.2\.7: scripts/.*Cut the next version",
+            ):
+                bundle.ensure_bundle_inputs_match(
+                    bundle.bundle_input_hashes(current),
+                    bundle.bundle_input_hashes(source),
+                    "v0.2.7",
+                )
+
+            bundle.ensure_bundle_inputs_match(
+                bundle.bundle_input_hashes(current),
+                bundle.bundle_input_hashes(current),
+                "v0.2.7",
+            )
+
     def test_checkout_negative_control_is_observed_red(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

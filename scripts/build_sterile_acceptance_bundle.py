@@ -14,13 +14,16 @@ their decompressed tar streams (`--compare`), not by their gzip bytes.
 from __future__ import annotations
 
 import argparse
+import ast
 import gzip
 import hashlib
 import io
 import json
+import os
 import struct
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -78,6 +81,78 @@ SUPPORT_FILES = (
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def bundle_input_paths() -> tuple[str, ...]:
+    return tuple(f"scripts/{path}" for path in SCRIPT_FILES) + SUPPORT_FILES
+
+
+def bundle_input_paths_from_source(source: str) -> tuple[str, ...]:
+    values: dict[str, tuple[str, ...]] = {}
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if isinstance(target, ast.Name) and target.id in {"SCRIPT_FILES", "SUPPORT_FILES"}:
+            value = ast.literal_eval(node.value)
+            if not isinstance(value, tuple) or not all(isinstance(item, str) for item in value):
+                raise ValueError(f"{target.id} is not a tuple of paths")
+            values[target.id] = value
+    if set(values) != {"SCRIPT_FILES", "SUPPORT_FILES"}:
+        raise ValueError("bundle input declarations are incomplete")
+    return tuple(f"scripts/{path}" for path in values["SCRIPT_FILES"]) + values["SUPPORT_FILES"]
+
+
+def bundle_input_hashes(root: Path) -> dict[str, str]:
+    return {
+        relative: hashlib.sha256((root / relative).read_bytes()).hexdigest()
+        for relative in bundle_input_paths()
+    }
+
+
+def git_bundle_input_hashes(commit: str, repo: Path = ROOT) -> dict[str, str]:
+    declaration = subprocess.run(
+        ["git", "show", f"{commit}:scripts/build_sterile_acceptance_bundle.py"],
+        cwd=repo,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if declaration.returncode != 0:
+        raise BundleInputMismatch(f"could not read bundle input declarations at {commit}")
+    paths = bundle_input_paths_from_source(declaration.stdout.decode("utf-8"))
+    hashes: dict[str, str] = {}
+    for relative in paths:
+        result = subprocess.run(
+            ["git", "show", f"{commit}:{relative}"],
+            cwd=repo,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        hashes[relative] = (
+            hashlib.sha256(result.stdout).hexdigest() if result.returncode == 0 else "<missing>"
+        )
+    return hashes
+
+
+def changed_bundle_inputs(current: dict[str, str], source: dict[str, str]) -> list[str]:
+    return sorted(relative for relative in set(current) | set(source)
+                  if current.get(relative) != source.get(relative))
+
+
+class BundleInputMismatch(ValueError):
+    pass
+
+
+def ensure_bundle_inputs_match(current: dict[str, str], source: dict[str, str], source_label: str) -> None:
+    changed = changed_bundle_inputs(current, source)
+    if changed:
+        files = ", ".join(changed)
+        raise BundleInputMismatch(
+            f"Bundle inputs changed after {source_label}: {files}. "
+            "Cut the next version before retrying this release."
+        )
 
 
 # RFC 1952 header: magic, CM=deflate, no flags, MTIME=0, XFL=2 (level 9),
@@ -183,6 +258,17 @@ def main() -> int:
         return 1 if problems else 0
     if args.output is None:
         parser.error("--output is required unless --compare is given")
+    source_commit = os.environ.get("SOURCE_COMMIT")
+    if source_commit:
+        try:
+            ensure_bundle_inputs_match(
+                bundle_input_hashes(ROOT),
+                git_bundle_input_hashes(source_commit),
+                os.environ.get("RELEASE_TAG", source_commit),
+            )
+        except (BundleInputMismatch, ValueError) as error:
+            print(f"::error::{error}", file=sys.stderr)
+            return 1
     result = build(args.output)
     if args.json:
         print(json.dumps(result, sort_keys=True, separators=(",", ":")))
