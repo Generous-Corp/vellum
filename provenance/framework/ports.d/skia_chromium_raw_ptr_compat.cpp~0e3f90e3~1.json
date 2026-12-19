@@ -1,0 +1,15 @@
+{
+  "change": "added",
+  "framework_blob": "11fd93f2c1a176314736f89f9ec07af2b416d396",
+  "framework_path": "framework/core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
+  "origin": "pulp",
+  "platforms": [
+    "windows-x64"
+  ],
+  "pulp_commits": [
+    "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"
+  ],
+  "pulp_path": "core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
+  "reason": "Input listed in the gpu-device-api platform closures.",
+  "target": "pulp-skia-chromium-raw-ptr-compat"
+}
