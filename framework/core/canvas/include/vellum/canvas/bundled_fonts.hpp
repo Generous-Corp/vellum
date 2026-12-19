@@ -34,16 +34,13 @@
 #include <optional>
 #include <vector>
 
+namespace vellum::canvas {
+
 #ifdef PULP_HAS_SKIA
 #include "include/core/SkFontStyle.h"
 #include "include/core/SkRefCnt.h"
 class SkFontMgr;
 class SkTypeface;
-#endif
-
-namespace vellum::canvas {
-
-#ifdef PULP_HAS_SKIA
 
 /// Preserve a known Android `fonts.xml` family name on a matched typeface.
 /// Older Skia builds return the input face unchanged.
