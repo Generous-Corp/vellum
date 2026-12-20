@@ -518,6 +518,24 @@ class PublishStep(unittest.TestCase):
         self.assertIn("latest promotion latest read failed", text)
         self.assertIn("latest promotion readback failed", text)
 
+    def test_overlapping_rerun_cleanup_and_finalization_share_exclusion(self) -> None:
+        groups = {}
+        for job in ("finalize-sdk-release", "clean-dry-run"):
+            text = job_text("sdk-release.yml", job)
+            concurrency = re.search(
+                r"^    concurrency:\n      group: (.+)\n      cancel-in-progress: (.+)$",
+                text, re.MULTILINE)
+            self.assertIsNotNone(concurrency, job)
+            groups[job] = concurrency.group(1)
+            self.assertEqual(concurrency.group(2), "false", job)
+            # A literal group excludes run IDs, attempts, and tag-dependent locks.
+            self.assertNotIn("${{", groups[job], job)
+        # GitHub excludes equal groups across runs in either arrival order.
+        for running, arriving in (("finalize-sdk-release", "clean-dry-run"),
+                                  ("clean-dry-run", "finalize-sdk-release")):
+            with self.subTest(running=running, arriving=arriving):
+                self.assertEqual(groups[running].casefold(), groups[arriving].casefold())
+
     def test_promotion_must_change_latest_state(self) -> None:
         tag = "v0.1.10"
         ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
