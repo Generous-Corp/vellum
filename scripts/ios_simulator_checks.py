@@ -171,12 +171,12 @@ def main(argv: list[str] | None = None) -> int:
                 bad = True
                 continue
             expected_members = [name for name in _run(["xcrun", "ar", "-t", str(library)]).splitlines()
-                                if name and not name.startswith("__.SYMDEF")]
-            if not expected_members or any(
+                                if name and name not in {"__.SYMDEF", "__.SYMDEF SORTED"}]
+            if (not expected_members or len(set(expected_members)) != len(expected_members) or any(
                     not archive_member_match(
                         _run(["xcrun", "otool", "-l", f"{library}({member})"]),
                         platform, member)
-                    for member in expected_members):
+                    for member in expected_members)):
                 print(f"::error::{library}: expected LC_BUILD_VERSION platform {platform} "
                       f"({args.sdk}) in every archive member")
                 bad = True

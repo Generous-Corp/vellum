@@ -152,6 +152,12 @@ class PlatformTests(Fixture):
     def test_a_missing_library_fails(self):
         self.assertEqual(run("platform", self.dir / "absent.a")[0], 1)
 
+    def test_duplicate_archive_member_names_fail_closed(self):
+        library = self.write("libx.a", "")
+        with patch.object(checks, "_run", side_effect=["arm64\n", "member.o\nmember.o\n"]) as tool:
+            self.assertEqual(run("platform", library)[0], 1)
+            self.assertEqual(len(tool.call_args_list), 2)
+
 
 class ResultsTests(Fixture):
     def test_every_test_passing_passes(self):
@@ -219,9 +225,28 @@ class WorkflowConfigureTest(unittest.TestCase):
             unfiltered = subprocess.run(
                 ["ctest", "--test-dir", str(fixture_build), "-N"],
                 check=True, capture_output=True, text=True).stdout
+            names = {match.group(1) for match in re.finditer(r"^\s*Test #[0-9]+: (\S+)$",
+                                                               unfiltered, re.MULTILINE)}
             for name in (RUNTIME, CONTROL):
-                self.assertNotIn(name, excluded)
-                self.assertIn(name, unfiltered)
+                self.assertNotIn(name, {match.group(1) for match in re.finditer(
+                    r"^\s*Test #[0-9]+: (\S+)$", excluded, re.MULTILINE)})
+                self.assertIn(name, names)
+
+            only_control = Path(tmp) / "only-control"
+            only_control.mkdir()
+            (only_control / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.24)\nproject(only-control NONE)\n"
+                "enable_testing()\nadd_test(NAME " + CONTROL + " COMMAND false)\n")
+            only_build = only_control / "build"
+            subprocess.run(["cmake", "-S", str(only_control), "-B", str(only_build)],
+                           check=True, capture_output=True, text=True, timeout=30)
+            only_output = subprocess.run(
+                ["ctest", "--test-dir", str(only_build), "-N"],
+                check=True, capture_output=True, text=True).stdout
+            only_names = {match.group(1) for match in re.finditer(
+                r"^\s*Test #[0-9]+: (\S+)$", only_output, re.MULTILINE)}
+            self.assertNotIn(RUNTIME, only_names)
+            self.assertIn(CONTROL, only_names)
 
             if shutil.which("xcrun") is None:
                 return
