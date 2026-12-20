@@ -562,7 +562,8 @@ class TestedMacrosAreDefinedTest(unittest.TestCase):
         # and every manifest it names is read.
         selected = selected_closures(REPO)
         self.assertEqual(set(selected), {REFERENCE_PLATFORM, "linux-arm64", "linux-x64", "windows-arm64", "windows-x64",
-                                         "ios-device-arm64", "ios-simulator-arm64", "android-arm64-v8a"})
+                                         "ios-device-arm64", "ios-simulator-arm64", "android-arm64-v8a",
+                                         "android-x86_64"})
         self.assertTrue(all(selected.values()))
         self.assertTrue(closure_definitions(REPO))
 
