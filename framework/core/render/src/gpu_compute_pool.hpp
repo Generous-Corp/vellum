@@ -5,9 +5,9 @@
 // creation in DawnGpuCompute to eliminate allocator churn on Dawn backends
 // (Metal / D3D12 / Vulkan).
 //
-// Threading: acquire() / release() are mutex-guarded. The mutex is only
-// held for pool bookkeeping , no GPU calls are made under the lock, so
-// contention is minimal in the audio/compute hot path.
+// Threading: acquire() / release() are mutex-guarded. GPU handle creation and
+// teardown occur under the lock so ownership transitions stay atomic. Callers
+// must keep GPU completion callbacks out of code that waits on this mutex.
 //
 // Lifetime: buffers returned from acquire() are expected to be returned
 // via release() once the GPU has confirmed the submission completed
@@ -24,7 +24,7 @@
 // Gated on Dawn (webgpu_cpp.h), not on Skia , this header has no Skia in it.
 // Native gets Dawn from the Skia prebuilt slice, the browser from Emscripten's
 // emdawnwebgpu port; both define VELLUM_HAS_DAWN.
-#ifdef VELLUM_HAS_DAWN
+#if VELLUM_HAS_DAWN
 
 #include "webgpu/webgpu_cpp.h"
 
@@ -43,6 +43,8 @@ namespace vellum::render::detail {
 // this matches wgpu::Buffer::GetSize()'s return type.
 inline uint64_t next_pow2(uint64_t n) {
     if (n <= 16) return 16;
+    // 2^63 is the largest power of two representable in uint64_t.
+    if (n > (UINT64_MAX / 2) + 1) return 0;
     // Subtract 1 so that an already-power-of-two input stays the same.
     --n;
     n |= n >> 1;
@@ -93,6 +95,7 @@ public:
     wgpu::Buffer acquire(std::size_t min_bytes, wgpu::BufferUsage usage) {
         const std::uint64_t key = usage_key(usage);
         const std::uint64_t want = next_pow2(static_cast<std::uint64_t>(min_bytes));
+        if (want == 0) return {};
 
         std::lock_guard<std::mutex> lock(mu_);
 
@@ -117,8 +120,11 @@ public:
             return buf;
         }
 
-        // No suitable free buffer , create a new one. If the in-flight
-        // + free-list total is already at cap_, evict the oldest free
+        // No suitable free buffer , create a new one. Allocation is lazy, and
+        // cap_ is a cache target. If all existing buffers are in flight, an
+        // acquire may temporarily exceed cap_ because there is nothing safe
+        // to evict. If the in-flight + free-list total is already at cap_,
+        // evict the oldest free
         // buffer (FIFO) to bound resource use.
         if (free_list.size() + in_flight_[key].size() >= cap_ && !free_list.empty()) {
             free_list.pop_front();
@@ -128,6 +134,7 @@ public:
         desc.size = want;
         desc.usage = usage;
         wgpu::Buffer buf = device_.CreateBuffer(&desc);
+        if (!buf) return {};
         if (hooks_.created_count) {
             ++(*hooks_.created_count);
         }
