@@ -75,16 +75,21 @@ class ProviderDsym(unittest.TestCase):
                         if path.is_file():
                             path.chmod(mode)
 
+                def fake_tool_output(arguments):
+                    if "--uuid" in arguments:
+                        return "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
+                    return "0x00000000: DW_TAG_compile_unit\n"
+
                 with mock.patch.object(builder.shutil, "which", return_value="dsymutil"):
                     with mock.patch.object(builder, "run", fake_dsymutil):
-                        archive = builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
-                return archive.read_bytes()
+                        with mock.patch.object(builder, "run_output", fake_tool_output):
+                            return builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
 
-            self.assertTrue(
-                archive_for(1_700_000_000, 0o644) == archive_for(1_700_000_600, 0o600),
-                "dSYM ZIP bytes changed with filesystem metadata",
-            )
-            with zipfile.ZipFile(root / "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM.zip") as archive:
+            first = archive_for(1_700_000_000, 0o644)
+            second = archive_for(1_700_000_600, 0o600)
+            self.assertEqual(first.read_bytes(), second.read_bytes(),
+                             "dSYM ZIP bytes changed with filesystem metadata")
+            with zipfile.ZipFile(second) as archive:
                 entries = archive.infolist()
                 self.assertEqual(archive.namelist(), sorted(archive.namelist()))
                 prefix = "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM/"
@@ -96,8 +101,72 @@ class ProviderDsym(unittest.TestCase):
                     self.assertEqual(entry.external_attr >> 16 & 0o777,
                                      0o755 if entry.is_dir() else 0o644)
 
+    def test_rejects_dsym_without_compile_units(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+
+            def fake_dsymutil(arguments):
+                touch(Path(arguments[-1]), "Contents/Resources/DWARF/" + provider.name)
+
+            def fake_tool_output(arguments):
+                if "--uuid" in arguments:
+                    return "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
+                return "warning: no debug information\n"
+
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"):
+                with mock.patch.object(builder, "run", fake_dsymutil):
+                    with mock.patch.object(builder, "run_output", fake_tool_output):
+                        with self.assertRaisesRegex(builder.ArtifactError, "no usable DWARF"):
+                            builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+
+    def test_failed_sidecar_stage_preserves_existing_release_set(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            existing = {
+                "vellum-sdk-0.2.9-darwin-arm64.tar.gz": b"old-sdk",
+                "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM.zip": b"old-dsym",
+                "SHA256SUMS": b"old-checksum",
+                "vellum-sdk-0.2.9-darwin-arm64.tar.gz.evidence.json": b"old-evidence",
+            }
+            for name, contents in existing.items():
+                (root / name).write_bytes(contents)
+            install = root / "install"
+            provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+
+            def fake_dsymutil(arguments):
+                touch(Path(arguments[-1]), "Contents/Resources/DWARF/" + provider.name)
+
+            def fake_tool_output(arguments):
+                if "--uuid" in arguments:
+                    return "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
+                return "DW_TAG_compile_unit\n"
+
+            staging = Path(tempfile.mkdtemp(prefix=".vellum-sdk-publish-", dir=root))
+            try:
+                with mock.patch.object(builder.shutil, "which", return_value="dsymutil"):
+                    with mock.patch.object(builder, "run", fake_dsymutil):
+                        with mock.patch.object(builder, "run_output", fake_tool_output):
+                            builder.emit_provider_dsym(install, staging, "0.2.9", "darwin-arm64")
+                raise builder.ArtifactError("payload validation failed after symbol generation")
+            except builder.ArtifactError:
+                shutil.rmtree(staging, ignore_errors=True)
+            self.assertEqual(
+                {name: (root / name).read_bytes() for name in existing},
+                existing,
+            )
+
 
 class NativeConfigureOptions(unittest.TestCase):
+    def test_provider_release_symbols_test_is_release_only(self):
+        cmake = (SCRIPT_DIR.parent / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn(
+            "set_tests_properties(vellum.provider-release-symbols PROPERTIES\n"
+            "                CONFIGURATIONS Release)",
+            cmake,
+        )
+
     def test_installed_baked_emitter_enters_executable_normalization(self):
         with tempfile.TemporaryDirectory() as temporary:
             bin_dir = Path(temporary) / "bin"
@@ -526,7 +595,7 @@ class NormalizeNativeBinaries(unittest.TestCase):
     def test_the_build_normalizes_linux_and_windows_install_trees(self):
         source = inspect.getsource(builder.build)
         self.assertIn('if target.startswith(("linux-", "windows-")):\n'
-                      "            normalize_native_binaries(install_tree, commit, target, "
+                      "                normalize_native_binaries(install_tree, commit, target, "
                       "signed_vendor_binaries(target))", source)
         self.assertIn("static_archives(install_tree, target)", source)
 

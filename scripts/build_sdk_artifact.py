@@ -102,6 +102,25 @@ def run(arguments: list[str], *, cwd: Path | None = None) -> None:
         )
 
 
+def run_output(arguments: list[str], *, cwd: Path | None = None) -> str:
+    """Run a tool whose output is part of artifact validation."""
+
+    completed = subprocess.run(
+        arguments,
+        cwd=cwd,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    if completed.returncode:
+        raise ArtifactError(
+            f"command failed ({completed.returncode}): {' '.join(arguments)}\n"
+            f"{completed.stdout}"
+        )
+    return completed.stdout
+
+
 def verify_cli_identity(repo: Path) -> None:
     cli = repo / "cli/vellum_cli.py"
     completed = subprocess.run(
@@ -603,40 +622,71 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
     dsymutil = shutil.which("dsymutil")
     if dsymutil is None:
         raise ArtifactError("Darwin SDK artifacts require dsymutil for provider debug symbols")
+    dwarfdump = shutil.which("dwarfdump") or shutil.which("llvm-dwarfdump")
+    if dwarfdump is None:
+        raise ArtifactError("Darwin SDK artifacts require dwarfdump for provider debug symbols")
     providers = sorted(
         path for path in install_tree.rglob("libvellum-skia-dawn-provider*.dylib")
         if path.is_file() and not path.is_symlink()
     )
     if len(providers) != 1:
         raise ArtifactError(f"expected one installed provider for dSYM, found {len(providers)}")
-    temporary = output_dir / f"vellum-sdk-{version}-{target}-provider.dSYM"
-    if temporary.exists():
-        shutil.rmtree(temporary)
-    run([dsymutil, str(providers[0]), "-o", str(temporary)])
-    archive = output_dir / f"{temporary.name}.zip"
-    partial = archive.with_suffix(".zip.tmp")
-    with zipfile.ZipFile(partial, "w") as bundle:
-        for path in sorted((temporary, *temporary.rglob("*")), key=lambda item: item.as_posix()):
-            name = path.relative_to(output_dir).as_posix()
-            if path.is_symlink():
-                raise ArtifactError(f"provider dSYM contains a symlink: {path}")
-            is_directory = path.is_dir()
-            info = zipfile.ZipInfo(
-                name + "/" if is_directory else name, date_time=(1980, 1, 1, 0, 0, 0)
+    archive_name = f"vellum-sdk-{version}-{target}-provider.dSYM.zip"
+    staging = Path(tempfile.mkdtemp(prefix=f".{archive_name}.", dir=output_dir))
+    temporary = staging / archive_name.removesuffix(".zip")
+    archive = staging / archive_name
+    partial = staging / f"{archive_name}.tmp"
+    try:
+        run([dsymutil, str(providers[0]), "-o", str(temporary)])
+        dwarf = temporary / "Contents" / "Resources" / "DWARF" / providers[0].name
+        if not dwarf.is_file() or dwarf.stat().st_size == 0:
+            raise ArtifactError("dsymutil produced no usable DWARF for the provider")
+
+        uuid_pattern = re.compile(
+            r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+        )
+
+        def uuids(path: Path) -> set[str]:
+            found = set(uuid_pattern.findall(run_output([dwarfdump, "--uuid", str(path)])))
+            if not found:
+                raise ArtifactError(f"dwarfdump found no UUID for {path.name}")
+            return found
+
+        provider_uuids = uuids(providers[0])
+        dwarf_uuids = uuids(dwarf)
+        if provider_uuids != dwarf_uuids:
+            raise ArtifactError(
+                "provider and dSYM UUIDs differ: "
+                f"provider={sorted(provider_uuids)} dsym={sorted(dwarf_uuids)}"
             )
-            info.create_system = 3
-            if is_directory:
-                info.external_attr = ((stat.S_IFDIR | 0o755) << 16) | 0x10
-                contents = b""
-            elif path.is_file():
-                info.external_attr = (stat.S_IFREG | 0o644) << 16
-                contents = path.read_bytes()
-            else:
-                raise ArtifactError(f"provider dSYM contains unsupported entry: {path}")
-            bundle.writestr(info, contents, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
-    os.replace(partial, archive)
-    shutil.rmtree(temporary)
-    return archive
+        debug_info = run_output([dwarfdump, "--debug-info", str(dwarf)])
+        if not any(marker in debug_info for marker in ("DW_TAG_compile_unit", "Compile Unit")):
+            raise ArtifactError("dSYM contains no usable DWARF compile-unit information")
+
+        with zipfile.ZipFile(partial, "w") as bundle:
+            for path in sorted((temporary, *temporary.rglob("*")), key=lambda item: item.as_posix()):
+                name = path.relative_to(staging).as_posix()
+                if path.is_symlink():
+                    raise ArtifactError(f"provider dSYM contains a symlink: {path}")
+                is_directory = path.is_dir()
+                info = zipfile.ZipInfo(
+                    name + "/" if is_directory else name, date_time=(1980, 1, 1, 0, 0, 0)
+                )
+                info.create_system = 3
+                if is_directory:
+                    info.external_attr = ((stat.S_IFDIR | 0o755) << 16) | 0x10
+                    contents = b""
+                elif path.is_file():
+                    info.external_attr = (stat.S_IFREG | 0o644) << 16
+                    contents = path.read_bytes()
+                else:
+                    raise ArtifactError(f"provider dSYM contains unsupported entry: {path}")
+                bundle.writestr(info, contents, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+        os.replace(partial, archive)
+        return archive
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
 
 def static_archives(install_tree: Path, target: str) -> list[Path]:
@@ -947,103 +997,122 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         args.graphics == "auto" and platform.system() == "Darwin"
     )
     output_dir.mkdir(parents=True, exist_ok=True)
+    publication_dir = Path(tempfile.mkdtemp(prefix=".vellum-sdk-publish-", dir=output_dir))
+    sidecar_archive: Path | None = None
 
-    with tempfile.TemporaryDirectory(prefix="vellum-sdk-artifact-") as temporary_text:
-        temporary = Path(temporary_text)
-        build_dir = temporary / "build"
-        install_tree = temporary / "install"
-        payload = temporary / "payload"
-        payload.mkdir()
-        # The artifact is built twice in the reproducibility gate. Remap the
-        # per-build temporary root in source, macro, and DWARF paths so the
-        # installed binaries do not retain a random TemporaryDirectory name.
-        canonical_root = "/vellum-sdk-artifact"
-        configure = [
-            "cmake", "-S", str(repo), "-B", str(build_dir),
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DVELLUM_BUILD_TESTS=OFF",
-            "-DVELLUM_BUILD_SMOKE_NATIVE=OFF",
-            f"-DVELLUM_ENABLE_GRAPHICS={'ON' if graphics else 'OFF'}",
-        ]
-        for name, value in deterministic_build_flags(target, temporary, canonical_root).items():
-            configure.append(f"-D{name}={value}")
-        if profile:
-            configure.extend(profile.configure_options(skia_archive))
-            mirror_deps = os.environ.get("VELLUM_MIRROR_DEPS_DIR")
-            if mirror_deps:
-                configure.append(f"-DVELLUM_MIRROR_DEPS_DIR={Path(mirror_deps).resolve()}")
-        configure.extend(generator_options(target))
-        run(configure)
-        cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
-        if f"CMAKE_PROJECT_VERSION:STATIC={FRAMEWORK_VERSION}" not in cache:
-            raise ArtifactError(
-                "artifact framework version does not match the configured CMake project version"
+    try:
+        with tempfile.TemporaryDirectory(prefix="vellum-sdk-artifact-") as temporary_text:
+            temporary = Path(temporary_text)
+            build_dir = temporary / "build"
+            install_tree = temporary / "install"
+            payload = temporary / "payload"
+            payload.mkdir()
+            # The artifact is built twice in the reproducibility gate. Remap the
+            # per-build temporary root in source, macro, and DWARF paths so the
+            # installed binaries do not retain a random TemporaryDirectory name.
+            canonical_root = "/vellum-sdk-artifact"
+            configure = [
+                "cmake", "-S", str(repo), "-B", str(build_dir),
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DVELLUM_BUILD_TESTS=OFF",
+                "-DVELLUM_BUILD_SMOKE_NATIVE=OFF",
+                f"-DVELLUM_ENABLE_GRAPHICS={'ON' if graphics else 'OFF'}",
+            ]
+            for name, value in deterministic_build_flags(target, temporary, canonical_root).items():
+                configure.append(f"-D{name}={value}")
+            if profile:
+                configure.extend(profile.configure_options(skia_archive))
+                mirror_deps = os.environ.get("VELLUM_MIRROR_DEPS_DIR")
+                if mirror_deps:
+                    configure.append(f"-DVELLUM_MIRROR_DEPS_DIR={Path(mirror_deps).resolve()}")
+            configure.extend(generator_options(target))
+            run(configure)
+            cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
+            if f"CMAKE_PROJECT_VERSION:STATIC={FRAMEWORK_VERSION}" not in cache:
+                raise ArtifactError(
+                    "artifact framework version does not match the configured CMake project version"
+                )
+            # A bare --parallel is unbounded with the Makefiles generator; take the
+            # caller's level, else three jobs (the hosted macOS runner's cores).
+            jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "").strip() or "3"
+            run(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", jobs])
+            run(["cmake", "--install", str(build_dir), "--config", "Release", "--prefix", str(install_tree)])
+            if profile and profile.application:
+                remove_install_component(
+                    build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install"
+                )
+            for archive in static_archives(install_tree, target):
+                normalize_static_archive(archive)
+            if target.startswith(("linux-", "windows-")):
+                normalize_native_binaries(install_tree, commit, target, signed_vendor_binaries(target))
+            if profile and target == "darwin-arm64":
+                normalize_macho_dylibs(install_tree, commit, target)
+                for path in executables_to_normalize(install_tree / "bin"):
+                    normalize_macho_executable(path, commit, target)
+            if profile:
+                check_profile_install(install_tree, profile, target)
+            metadata = copy_payload(
+                repo, install_tree, payload, commit, source_tree_clean, target,
+                include_ui=bool((profile and profile.application) or web_payload),
+                web_payload=web_payload,
+                node_binary=node_binary,
+                node_license=node_license,
+                node_provenance=node_provenance,
             )
-        # A bare --parallel is unbounded with the Makefiles generator; take the
-        # caller's level, else three jobs (the hosted macOS runner's cores).
-        jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "").strip() or "3"
-        run(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", jobs])
-        run(["cmake", "--install", str(build_dir), "--config", "Release", "--prefix", str(install_tree)])
-        if profile and profile.application:
-            remove_install_component(
-                build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install"
-            )
-        for archive in static_archives(install_tree, target):
-            normalize_static_archive(archive)
-        if target.startswith(("linux-", "windows-")):
-            normalize_native_binaries(install_tree, commit, target, signed_vendor_binaries(target))
-        if profile and target == "darwin-arm64":
-            normalize_macho_dylibs(install_tree, commit, target)
-            # dsymutil's relocation YAML records the per-build provider path.
-            emit_provider_dsym(install_tree, output_dir, FRAMEWORK_VERSION, target)
-            for path in executables_to_normalize(install_tree / "bin"):
-                normalize_macho_executable(path, commit, target)
-        if profile:
-            check_profile_install(install_tree, profile, target)
-        metadata = copy_payload(
-            repo, install_tree, payload, commit, source_tree_clean, target,
-            include_ui=bool((profile and profile.application) or web_payload),
-            web_payload=web_payload,
-            node_binary=node_binary,
-            node_license=node_license,
-            node_provenance=node_provenance,
-        )
-        if profile and not (
-            metadata["capabilities"]["gpu_renderer"] and all(
-                native == profile.application
-                for native in metadata["capabilities"]["targets"]["macos"]["commands"].values()
-            )
-        ):
-            raise ArtifactError(
-                f"--skia-archive payload did not derive the {profile.name} capabilities"
-            )
-        if web_payload and not all(
-            metadata["capabilities"]["targets"]["web"]["commands"][name]
-            for name in WEB_COMMANDS
-        ):
-            raise ArtifactError("web payload did not derive every web consumer capability")
+            if profile and not (
+                metadata["capabilities"]["gpu_renderer"] and all(
+                    native == profile.application
+                    for native in metadata["capabilities"]["targets"]["macos"]["commands"].values()
+                )
+            ):
+                raise ArtifactError(
+                    f"--skia-archive payload did not derive the {profile.name} capabilities"
+                )
+            if web_payload and not all(
+                metadata["capabilities"]["targets"]["web"]["commands"][name]
+                for name in WEB_COMMANDS
+            ):
+                raise ArtifactError("web payload did not derive every web consumer capability")
 
-        asset_name = f"vellum-sdk-{FRAMEWORK_VERSION}-{target}.tar.gz"
-        archive = output_dir / asset_name
-        write_archive(payload, archive)
+            # Generate the sidecar in the private publication directory. Nothing
+            # reaches the destination until the SDK, sidecar, checksums and
+            # evidence have all been produced and validated.
+            if profile and target == "darwin-arm64":
+                sidecar_archive = emit_provider_dsym(
+                    install_tree, publication_dir, FRAMEWORK_VERSION, target
+                )
+            asset_name = f"vellum-sdk-{FRAMEWORK_VERSION}-{target}.tar.gz"
+            archive = publication_dir / asset_name
+            write_archive(payload, archive)
 
-    digest = sha256(archive)
-    checksums = output_dir / "SHA256SUMS"
-    checksums.write_text(f"{digest}  {asset_name}\n", encoding="utf-8")
-    evidence: dict[str, object] = {
-        "schema": EVIDENCE_SCHEMA,
-        "artifact": asset_name,
-        "artifact_sha256": digest,
-        "checksums": checksums.name,
-        "framework_version": FRAMEWORK_VERSION,
-        "source_commit": commit,
-        "source_tree_clean": source_tree_clean,
-        "target": target,
-        "claims": metadata["capabilities"],
-    }
-    evidence_path = output_dir / f"{asset_name}.evidence.json"
-    evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return {**evidence, "artifact_path": str(archive), "evidence_path": str(evidence_path)}
+        digest = sha256(archive)
+        checksums = publication_dir / "SHA256SUMS"
+        checksums.write_text(f"{digest}  {asset_name}\n", encoding="utf-8")
+        evidence: dict[str, object] = {
+            "schema": EVIDENCE_SCHEMA,
+            "artifact": asset_name,
+            "artifact_sha256": digest,
+            "checksums": checksums.name,
+            "framework_version": FRAMEWORK_VERSION,
+            "source_commit": commit,
+            "source_tree_clean": source_tree_clean,
+            "target": target,
+            "claims": metadata["capabilities"],
+        }
+        evidence_path = publication_dir / f"{asset_name}.evidence.json"
+        evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+        final_archive = output_dir / asset_name
+        final_checksums = output_dir / checksums.name
+        final_evidence = output_dir / evidence_path.name
+        os.replace(archive, final_archive)
+        if sidecar_archive is not None:
+            os.replace(sidecar_archive, output_dir / sidecar_archive.name)
+        os.replace(checksums, final_checksums)
+        os.replace(evidence_path, final_evidence)
+        return {**evidence, "artifact_path": str(final_archive), "evidence_path": str(final_evidence)}
+    finally:
+        shutil.rmtree(publication_dir, ignore_errors=True)
 
 
 def parser() -> argparse.ArgumentParser:
