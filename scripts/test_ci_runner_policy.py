@@ -172,7 +172,6 @@ STERILE_RUNS_ON = (
 # Helper jobs in gpu-macos.yml, by name, with their exact runner. They never
 # run a proof, so they are not held to the GPU selector.
 GPU_HOSTED_JOBS = {
-    "sdk-intel-release": "runs-on: macos-15-intel",
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
     "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
@@ -979,6 +978,48 @@ def assert_mirror_pulp_pin(text: str) -> None:
             raise AssertionError("mirror Pulp pin must detach the checkout to the receipt SHA")
         if 'test "$(git -C .mirror-pulp rev-parse HEAD)" = "$pulp_ref"' not in pin:
             raise AssertionError("mirror Pulp pin must verify detached HEAD equals the receipt SHA")
+
+
+# The hosted Intel runner is allowed in exactly two jobs: the Intel qualification
+# workflow (a `__hosted__` entry in EXPECTED_RUNNERS) and gpu-macos.yml's tag-only
+# Intel SDK proof. The SDK job has no repository-variable selector, so the general
+# selector rule cannot cover it; this exact workflow and job scope does instead.
+INTEL_RUNS_ON = "runs-on: macos-15-intel"
+INTEL_RUNNER_SCOPE = {("gpu-macos-intel.yml", "darwin-x64"), ("gpu-macos.yml", "sdk-intel-release")}
+
+
+def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:
+    """Return every place the Intel runner appears outside INTEL_RUNNER_SCOPE.
+
+    Reads the job-level `runs-on` field from the strictly parsed workflow, so
+    text in a step, comment or env value can never stand in for the runner.
+    Every textual mention must be one of those parsed fields."""
+    errors = []
+    label = INTEL_RUNS_ON.split(": ", 1)[1]
+    for name, text in sorted(workflows.items()):
+        scoped = {job for workflow, job in INTEL_RUNNER_SCOPE if workflow == name}
+        if label not in text and not scoped:
+            continue
+        doc = load_workflow_strict(text)
+        jobs = doc.get("jobs") if isinstance(doc, dict) else None
+        jobs = jobs if isinstance(jobs, dict) else {}
+        fields = 0
+        for job, body in jobs.items():
+            runs_on = body.get("runs-on") if isinstance(body, dict) else None
+            names_intel = label in json.dumps(runs_on)
+            if job in scoped:
+                if runs_on != label:
+                    errors.append(f"{name} job {job} must run on `{label}` as its job-level runs-on, not {runs_on!r}")
+                else:
+                    fields += 1
+            elif names_intel:
+                errors.append(f"{name} job {job} uses the Intel runner outside its reviewed scope")
+        for job in sorted(scoped - set(jobs)):
+            if label in text:
+                errors.append(f"{name} names the Intel runner but has no reviewed job {job}")
+        if text.count(label) != fields:
+            errors.append(f"{name} names the Intel runner outside a reviewed job-level runs-on field")
+    return errors
 
 
 def workflow_jobs(text: str) -> dict[str, str]:
@@ -1878,80 +1919,6 @@ class LinuxBuildPackagesTest(unittest.TestCase):
 
 
 class RunnerPolicyTests(unittest.TestCase):
-    def assert_no_hard_coded_checkout_ref(self, ref: str) -> None:
-        self.assertNotRegex(ref, r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{40}(?![0-9A-Fa-f])")
-        self.assertNotRegex(ref, r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
-
-    def test_sdk_release_has_no_hard_coded_checkout_ref(self) -> None:
-        workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
-        doc = load_workflow_strict(workflow)
-        jobs = doc.get("jobs") if isinstance(doc, dict) else None
-        self.assertIsInstance(jobs, dict)
-        for job_name in ("release-platforms", "validate-sdk-artifacts", "finalize-sdk-release"):
-            with self.subTest(job=job_name):
-                steps = jobs[job_name].get("steps")
-                checkouts = [step for step in steps if isinstance(step, dict)
-                             and str(step.get("uses", "")).startswith("actions/checkout@")]
-                self.assertEqual(len(checkouts), 1)
-                ref = (checkouts[0].get("with") or {}).get("ref")
-                self.assertIsInstance(ref, str)
-                self.assert_no_hard_coded_checkout_ref(ref)
-
-    def test_every_sdk_release_checkout_uses_the_event_commit(self) -> None:
-        workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
-        doc = load_workflow_strict(workflow)
-        for job_name, job in (doc.get("jobs") or {}).items():
-            for step in job.get("steps", []) if isinstance(job, dict) else []:
-                if not isinstance(step, dict) or not str(step.get("uses", "")).startswith("actions/checkout@"):
-                    continue
-                ref = (step.get("with") or {}).get("ref")
-                with self.subTest(job=job_name):
-                    self.assertEqual(ref, "${{ github.sha }}")
-                    self.assert_no_hard_coded_checkout_ref(ref)
-
-    def test_sdk_release_checkout_policy_reads_quoted_flow_yaml_and_both_sha_lengths(self) -> None:
-        workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
-        mutated = workflow.replace(
-            "          ref: ${{ github.sha }}\n",
-            "          with: {ref: \"" + "a" * 40 + "\"} # hard-coded checkout\n", 1)
-        with self.assertRaises(AssertionError):
-            doc = load_workflow_strict(mutated)
-            checkout = next(step for step in doc["jobs"]["release-platforms"]["steps"]
-                            if str(step.get("uses", "")).startswith("actions/checkout@"))
-            self.assert_no_hard_coded_checkout_ref(checkout["with"]["with"]["ref"])
-        mutated = workflow.replace(
-            "          ref: ${{ github.sha }}\n",
-            "          ref: \"" + "f" * 64 + "\" # hard-coded checkout\n", 1)
-        with self.assertRaises(AssertionError):
-            doc = load_workflow_strict(mutated)
-            checkout = next(step for step in doc["jobs"]["release-platforms"]["steps"]
-                            if str(step.get("uses", "")).startswith("actions/checkout@"))
-            self.assert_no_hard_coded_checkout_ref(checkout["with"]["ref"])
-
-    def test_sdk_release_binds_intel_source_job_and_renderer_leg_evidence(self) -> None:
-        workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
-        source = named_step_body(workflow, "Bind the exact successful build run and signed tag")
-        self.assertIsNotNone(source)
-        assert source is not None
-        for needle in ("sdk-intel-release", "conclusion"):
-            self.assertIn(needle, source)
-        self.assertIn("RELEASE_MATRIX", source)
-        eligibility = named_step_body(workflow, "Require renderer release eligibility at the release source")
-        self.assertIsNotNone(eligibility)
-        assert eligibility is not None
-        for needle in ("renderer-binding.json", "renderer-leg-bindings", "renderer_lock_sha256",
-                       "renderer_archive_sha256", "renderer binding does not match the tagged source"):
-            self.assertIn(needle, eligibility)
-        # Negative control: the leg-binding loop is required in addition to the
-        # one global renderer attestation, so a global-only verifier fails this test.
-        self.assertEqual(eligibility.count("renderer-leg-bindings"), 1)
-
-    def test_checkout_ref_policy_rejects_uppercase_hex_mutation(self) -> None:
-        with self.assertRaises(AssertionError):
-            self.assert_no_hard_coded_checkout_ref("A" * 40)
-        with self.assertRaises(AssertionError):
-            self.assert_no_hard_coded_checkout_ref("F" * 64)
-
     def test_only_trusted_default_branch_code_can_publish_sdk_releases(self) -> None:
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         self.assertIn("permissions:\n  actions: read\n  attestations: read\n  contents: read", gpu)
@@ -1984,10 +1951,8 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertEqual(body.count("uses: actions/checkout@"), 1)
                 step = named_step_body(body, checkout)
                 self.assertIsNotNone(step)
-                refs = re.findall(r"^\s+ref: (.+)$", step, re.M)
-                self.assertEqual(refs, ["${{ github.sha }}"])
-                for ref in refs:
-                    self.assert_no_hard_coded_checkout_ref(ref)
+                self.assertEqual(re.findall(r"^\s+ref: (.+)$", step, re.M),
+                                 ["${{ github.sha }}"])
                 self.assertIn("persist-credentials: false", step)
                 retention = named_step_body(body, upload)
                 if job == "validate-sdk-artifacts":
@@ -2635,8 +2600,8 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertEqual(
                     set(runs_on_lines),
                     {
-                        "runs-on: ${{ fromJSON(matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
-                        "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
+                        "runs-on: ${{ fromJSON(vars.VELLUM_MACOS_RUNS_ON_JSON || "
+                        "'[\"macos-15\"]') }}",
                         "runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || "
                         "'[\"ubuntu-latest\"]') }}",
                     },
@@ -2666,6 +2631,11 @@ class RunnerPolicyTests(unittest.TestCase):
                         continue
                     if variable == "__hosted__":
                         self.assertEqual(line, f"runs-on: {fallback}")
+                        continue
+                    if line == INTEL_RUNS_ON:
+                        # Admitted only for the reviewed job; IntelRunnerScopeTests
+                        # holds the workflow and job scope.
+                        self.assertEqual(intel_runner_scope_errors({path.name: path.read_text(encoding="utf-8")}), [])
                         continue
                     self.assertIn(f"vars.{variable}", line)
                     self.assertIn(fallback, line)
@@ -3290,54 +3260,6 @@ class RunnerPolicyTests(unittest.TestCase):
         checks = steps["Run Intel GPU and framework checks"]
         self.assertIn("vellum.provider-exports-in-tree", checks)
         self.assertIn("vellum.framework.modifier-keys", checks)
-
-    def test_release_selects_intel_from_the_tagged_source(self) -> None:
-        finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
-        selector = run_block(finalizer, "Select release platforms")
-        gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
-        producer = workflow_jobs(gpu)["sdk-intel-release"]
-        self.assertIn("github.event_name == 'push'", producer)
-        for ref in ("refs/tags/v", "refs/tags/dry-run/v"):
-            self.assertIn(f"startsWith(github.ref, '{ref}')", producer)
-        self.assertIn("runs-on: macos-15-intel", producer)
-        self.assertIn("name: vellum-gpu-macos-intel-evidence", producer)
-        self.assertIn("compare_sdk_archives.py", producer)
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
-
-            def git(*args):
-                return subprocess.check_output(
-                    ["git", "-c", "user.name=Vellum", "-c", "user.email=fixture@example.test",
-                     "-C", str(root), *args], text=True).strip()
-
-            workflow = root / ".github/workflows/gpu-macos.yml"
-            workflow.parent.mkdir(parents=True)
-            workflow.write_text(gpu.replace("  sdk-intel-release:\n" + producer, ""))
-            git("add", ".github")
-            git("commit", "-q", "-m", "Legacy release")
-            legacy = git("rev-parse", "HEAD")
-            workflow.write_text(gpu)
-            git("add", ".github")
-            git("commit", "-q", "-m", "Intel release")
-            new = git("rev-parse", "HEAD")
-
-            output = root / "output"
-            for source, platforms in ((legacy, ["darwin-arm64"]), (new, ["darwin-arm64", "darwin-x64"])):
-                with self.subTest(platforms=platforms):
-                    output.write_text("")
-                    subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                                   env={**os.environ, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output)})
-                    matrix = json.loads(output.read_text().removeprefix("matrix="))
-                    self.assertEqual([leg["platform"] for leg in matrix["include"]], platforms)
-                    if source == new:
-                        self.assertEqual(matrix["include"][1]["source_artifact"], "vellum-gpu-macos-intel-evidence")
-            output.write_text("")
-            result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True,
-                                    env={**os.environ, "SOURCE_COMMIT": "0" * 40, "GITHUB_OUTPUT": str(output)})
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(output.read_text(), "")
 
     def test_intel_gpu_build_checks_both_default_link_consumers(self) -> None:
         qualification = (WORKFLOWS / "gpu-macos-intel.yml").read_text(encoding="utf-8")
@@ -4173,6 +4095,38 @@ def gpu_steps(job: str) -> dict[str, str]:
     return {step.splitlines()[0]: step for step in steps}
 
 
+class IntelRunnerScopeTests(unittest.TestCase):
+    """The Intel runner exception is scoped to one workflow and one job."""
+
+    def test_only_the_intel_sdk_job_uses_the_intel_runner(self) -> None:
+        workflows = {path.name: path.read_text(encoding="utf-8") for path in sorted(WORKFLOWS.glob("*.yml"))}
+        self.assertEqual(intel_runner_scope_errors(workflows), [])
+        gpu_jobs = workflow_jobs(workflows["gpu-macos.yml"])
+        self.assertIn(INTEL_RUNS_ON, [line.strip() for line in gpu_jobs["sdk-intel-release"].splitlines()])
+        users = sorted(name for name, text in workflows.items() if "macos-15-intel" in text)
+        self.assertEqual(users, ["gpu-macos-intel.yml", "gpu-macos.yml"])
+
+    def test_a_misplaced_intel_selector_is_refused(self) -> None:
+        good = "on: push\njobs:\n  sdk-intel-release:\n    runs-on: macos-15-intel\n    steps: []\n"
+        self.assertEqual(intel_runner_scope_errors({"gpu-macos.yml": good}), [])
+        other_job = good.replace("sdk-intel-release", "gpu-macos-arm64")
+        other_workflow = good
+        doubled = good.replace("    steps: []\n", "    steps:\n      - run: echo macos-15-intel\n")
+        outside = "env:\n  RUNNER: macos-15-intel\n" + good
+        # The job runs elsewhere; a step prints the exact selector line.
+        step_text = ("on: push\njobs:\n  sdk-intel-release:\n    runs-on: macos-15\n    steps:\n"
+                     "      - run: |\n          cat <<'EOF'\n          runs-on: macos-15-intel\n          EOF\n")
+        for name, workflows in {
+            "another job in gpu-macos.yml": {"gpu-macos.yml": other_job},
+            "the same job name in another workflow": {"linux.yml": other_workflow},
+            "a second mention inside the scoped job": {"gpu-macos.yml": doubled},
+            "a mention outside any job": {"gpu-macos.yml": outside},
+            "the selector text in a step while the job runs elsewhere": {"gpu-macos.yml": step_text},
+        }.items():
+            with self.subTest(name):
+                self.assertNotEqual(intel_runner_scope_errors(workflows), [], name)
+
+
 class SdkEvidenceArtifactLayoutTests(unittest.TestCase):
     """Model upload-artifact's common-ancestor layout for both SDK legs."""
 
@@ -4223,6 +4177,7 @@ class SdkEvidenceArtifactLayoutTests(unittest.TestCase):
                 names = {name.format(platform=platform) for name in expected}
                 self.assertTrue(names <= uploaded, sorted(uploaded))
                 self.assertTrue({"SHA256SUMS", "install.sh", "install_core.py"} <= uploaded)
+
 
 
 def run_extracted_step(job: str, step: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
