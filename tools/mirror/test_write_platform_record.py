@@ -65,7 +65,7 @@ class WriterTest(unittest.TestCase):
                 bundle.writestr("unexpected.json", "{}")
         return stream.getvalue()
 
-    def stage(self, archive=None, run_change=None, downloaded=None):
+    def stage(self, archive=None, run_change=None, downloaded=None, comparison={"status": "ahead"}):
         archive = archive or self.archive()
         run = {"id": 123456789, "head_sha": self.sha, "status": "completed", "conclusion": "success",
                "repository": {"full_name": "Generous-Corp/pulp"},
@@ -74,10 +74,15 @@ class WriterTest(unittest.TestCase):
         run.update(run_change or {})
         listing = {"total_count": 1, "artifacts": [{"id": 42, "name": f"vellum-closure-{self.key}",
                    "expired": False, "workflow_run": {"id": 123456789}}]}
-        def authenticate(root, key, record):
-            self.verifier.verify_platform_export_artifact(root, writer.records, key, record)
-        with mock.patch.object(writer, "authenticate", side_effect=authenticate), \
-             mock.patch.object(self.verifier, "gh_api", side_effect=[run, listing]), \
+        def gh_api(path):
+            responses = {
+                f"repos/Generous-Corp/pulp/compare/{self.sha}...main": comparison,
+                "repos/Generous-Corp/pulp/actions/runs/123456789": run,
+                "repos/Generous-Corp/pulp/actions/runs/123456789/artifacts?per_page=100": listing,
+            }
+            return responses[path]
+        with mock.patch.object(writer, "load_verifier", return_value=self.verifier), \
+             mock.patch.object(self.verifier, "gh_api", side_effect=gh_api), \
              mock.patch.object(self.verifier, "gh_download", return_value=downloaded or archive):
             return writer.stage(self.root, self.pulp, self.key, self.run, archive, self.output)
 
@@ -112,13 +117,18 @@ class WriterTest(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.stage()
 
-    def test_export_commit_must_be_on_pulp_main(self):
+    def test_local_main_cannot_override_authenticated_ancestry(self):
+        self.git("merge-base", "--is-ancestor", self.sha, "origin/main")
+        for comparison in ({"status": "diverged"}, {"status": "behind"},
+                           {"status": "unknown"}, {}, None, [], {"status": []}):
+            with self.subTest(comparison=comparison):
+                with self.assertRaisesRegex(writer.records.RecordError, "authenticated Generous-Corp/pulp main"):
+                    self.stage(comparison=comparison)
+                self.assertFalse(self.output.exists())
+
+    def test_authenticated_main_does_not_require_a_local_remote_ref(self):
         self.git("update-ref", "-d", "refs/remotes/origin/main")
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.stage()
-        self.assertFalse(self.output.exists())
-        self.git("update-ref", "refs/remotes/origin/main", self.sha)
-        self.stage()
+        self.stage(comparison={"status": "identical"})
 
 
 if __name__ == "__main__":

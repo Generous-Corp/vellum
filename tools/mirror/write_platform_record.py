@@ -29,12 +29,21 @@ import platform_closures as records
 UNITS = sorted("foundation gpu-device-api canvas render-2d state-core dataplane view-core design-import view-script".split())
 
 
-def authenticate(root: Path, key: str, record: dict) -> None:
+def load_verifier():
     path = Path(__file__).resolve().parents[1] / "provenance/verify_extraction.py"
     spec = importlib.util.spec_from_file_location("verify_extraction", path)
     assert spec and spec.loader
     verifier = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(verifier)
+    return verifier
+
+
+def authenticate(root: Path, key: str, record: dict) -> None:
+    verifier = load_verifier()
+    comparison = verifier.gh_api(
+        f"repos/{records.PULP_REPOSITORY}/compare/{record['pulp_sha']}...main")
+    if not isinstance(comparison, dict) or comparison.get("status") not in ("ahead", "identical"):
+        raise records.RecordError("export commit is not on authenticated Generous-Corp/pulp main")
     verifier.verify_platform_export_artifact(root, records, key, record)
 
 
@@ -67,7 +76,6 @@ def stage(root: Path, pulp: Path, key: str, run: str, archive: bytes, output: Pa
     sha = metadata.get("pulp_sha")
     if not isinstance(sha, str) or not records.SHA40.fullmatch(sha):
         raise records.RecordError("invalid Pulp commit")
-    subprocess.run(["git", "-C", str(pulp), "merge-base", "--is-ancestor", sha, "origin/main"], check=True)
     blob = subprocess.check_output(
         ["git", "-C", str(pulp), "rev-parse", f"{sha}:{records.EXPORTER}"], text=True).strip()
     entries = [{"name": name, "closure_manifest": f"{directory}/{name}.json",
