@@ -1017,6 +1017,9 @@ jobs:
                 if [ -n "$current_latest_id" ] && [ "$current_latest_id" != "$release_id" ]; then
                   expected_latest_id="$current_latest_id"
                 fi
+                # When this release was already latest the block below is skipped,
+                # and the recovery check still needs the expected tag under set -u.
+                recovery_tag="$RELEASE_TAG"
                 if [ "$expected_latest_id" != "$release_id" ]; then
                   if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
                     -f make_latest=false > /dev/null; then
