@@ -204,7 +204,8 @@ class RendererLockUpdateTest(unittest.TestCase):
         v8 = {"tag": row["version"], "asset": row["url"].rsplit("/", 1)[1],
               "archive_sha256": row["sha256"], "metadata_sha256": row["release_metadata_sha256"],
               "built_revision": row["built_revision"], "v8_version": row["v8_version"],
-              "skia_release_tag": row["skia_release_tag"]}
+              "skia_release_tag": row["skia_release_tag"],
+              "source": row["source"], "builder_ref": row["builder_ref"]}
         sources = {"skia": row["paired_skia"], "dawn": row["paired_dawn"]}
         update.check_consumed_v8(v8, sources, lock_path)
         data = update.decode(lock_path.read_bytes())
@@ -218,6 +219,13 @@ class RendererLockUpdateTest(unittest.TestCase):
             lock_path.write_text(json.dumps(data), encoding="utf-8")
             with self.subTest(field=field), self.assertRaisesRegex(
                     update.proof.VerificationError, "source identities differ"):
+                update.check_consumed_v8(v8, sources, lock_path)
+        for field in ("source", "builder_ref"):
+            data = update.decode((update.ROOT / "provenance/third-party-lock.json").read_bytes())
+            next(item for item in data["dependencies"] if item.get("name") == "V8")[field] = "wrong"
+            lock_path.write_text(json.dumps(data), encoding="utf-8")
+            with self.subTest(field=field), self.assertRaisesRegex(
+                    update.proof.VerificationError, "builder identity differs"):
                 update.check_consumed_v8(v8, sources, lock_path)
 
     def test_rejected_generation_preserves_output(self):

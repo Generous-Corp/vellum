@@ -201,6 +201,7 @@ def verify_v8(release: Release, milestone: str, sources: dict) -> dict:
     return {"tag": release.tag, "asset": asset, "archive_sha256": archive_sha,
             "metadata_sha256": metadata_sha, "built_revision": pair["built_revision"],
             "v8_version": match[2], "skia_release_tag": pair["skia_release_tag"],
+            "source": f"https://github.com/{V8}", "builder_ref": commit,
             "skia": sources["skia"], "dawn": sources["dawn"]}
 
 
@@ -225,6 +226,8 @@ def check_consumed_v8(v8: dict, sources: dict, lock_path: Path = ROOT /
             and row.get("paired_skia") == sources["skia"]
             and row.get("paired_dawn") == sources["dawn"],
             "the consumed V8 source identities differ from the verified release")
+    require(row.get("source") == v8["source"] and row.get("builder_ref") == v8["builder_ref"],
+            "the consumed V8 builder identity differs from the verified release")
 
 
 def generate(tag: str, v8_tag: str, upstream_commit: str, scratch: Path,

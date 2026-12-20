@@ -81,7 +81,7 @@ python3 -I scripts/renderer_lock_update.py \
 For a new pin, use `--out <candidate-path>` in place of `--check`. The generator
 hashes each ZIP and the selected libraries, verifies the Skia ZIP and legal
 manifest signatures, and checks that the V8 release pairs with the built
-Skia and Dawn commits. The recorded M161 V8 release carries signed provenance records. Its pinned
+Skia and Dawn commits. The recorded V8 release carries signed provenance records. Its pinned
 macOS arm64 archive and release metadata are checked against the paired Skia and
 Dawn sources.
 

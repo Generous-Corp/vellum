@@ -42,7 +42,6 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-import io
 import json
 import importlib.util
 import re
@@ -50,7 +49,6 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
-import zipfile
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -300,11 +298,9 @@ def derive(repository: str, release: str, fetcher: Fetcher,
         manifest_names = [n for n in published if n.startswith(f"{stem}.legal-manifest.sha256-")]
         toolchain_names = [n for n in published if n.startswith(f"{stem}.emsdk-toolchain.sha256-")]
         expected_toolchains = 1 if key in TOOLCHAIN_PLATFORMS else 0
-        expected_manifests = 1
-        if len(attestation_names) != 1 or len(manifest_names) != expected_manifests \
+        if len(attestation_names) != 1 or len(manifest_names) != 1 \
                 or len(toolchain_names) != expected_toolchains:
-            wanted_manifest = "one legal manifest" if expected_manifests else "0 legal manifests"
-            raise DeriveError(f"{asset}: expected one attestation and {wanted_manifest}, found "
+            raise DeriveError(f"{asset}: expected one attestation and one legal manifest, found "
                               f"{len(attestation_names)} and {len(manifest_names)} plus "
                               f"{len(toolchain_names)} emsdk toolchain manifests")
         attestation_name = attestation_names[0]
