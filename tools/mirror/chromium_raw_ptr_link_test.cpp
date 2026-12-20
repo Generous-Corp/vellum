@@ -1,5 +1,7 @@
 #include <cstdint>
 
+int main();
+
 namespace partition_alloc::internal {
 class PartitionAddressSpace {
 public:
@@ -13,16 +15,19 @@ public:
         std::uintptr_t configurable_pool_base_mask_;
         std::uintptr_t reserved_;
     };
+private:
     static PoolSetup setup_;
+    friend int ::main();
 };
 }
 
 namespace base::internal {
 template <bool AllowDangling>
 class RawPtrBackupRefImpl {
-public:
+private:
     static void AcquireInternal(std::uintptr_t);
     static void ReleaseInternal(std::uintptr_t);
+    friend int ::main();
 };
 }
 

@@ -15,7 +15,10 @@ class LandedPortTest(unittest.TestCase):
         self.assertTrue((root / self.SOURCE).is_file(), self.SOURCE)
         self.assertIn(self.SOURCE, expected)
         self.assertIn(self.SOURCE, added)
-        self.assertEqual(scopes[self.SOURCE], {"windows-arm64", "windows-x64"})
+        self.assertEqual(scopes[self.SOURCE], {
+            "android-arm64-v8a", "android-x86_64", "linux-arm64", "linux-x64",
+            "windows-arm64", "windows-x64",
+        })
 
     def test_windows_skia_target_compiles_the_compatibility_translation_unit(self):
         root = Path(__file__).resolve().parents[2]
@@ -29,7 +32,10 @@ class LandedPortTest(unittest.TestCase):
         cmake = (root / "framework/core/canvas/CMakeLists.txt").read_text(encoding="utf-8")
         probe = cmake.split("add_executable(vellum-chromium-raw-ptr-link-test", 1)[1]
         probe = probe.split("add_test(NAME vellum.chromium-raw-ptr-link", 1)[0]
-        self.assertIn("PRIVATE ${_canvas_target}", probe)
+        self.assertIn("PRIVATE vellum::canvas", probe)
+        self.assertNotIn("_canvas_target", probe)
+        self.assertIn('"${PROJECT_SOURCE_DIR}/tools/mirror/chromium_raw_ptr_link_test.cpp"', probe)
+        self.assertNotIn('"${CMAKE_SOURCE_DIR}/tools/mirror/chromium_raw_ptr_link_test.cpp"', probe)
 
 
 if __name__ == "__main__":

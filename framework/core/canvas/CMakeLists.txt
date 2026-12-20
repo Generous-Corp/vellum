@@ -1,7 +1,6 @@
 add_library(pulp-canvas)
 add_library(vellum::canvas ALIAS pulp-canvas)
 
-string(CONCAT _canvas_target "pulp" "-canvas")
 set(_chromium_raw_ptr_compat_sources)
 if((WIN32 OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
    CMAKE_SIZEOF_VOID_P GREATER 4)
@@ -438,12 +437,12 @@ if(PULP_HAS_SKIA)
 
     if(WIN32 AND CMAKE_SIZEOF_VOID_P GREATER 4)
         add_executable(vellum-chromium-raw-ptr-link-test
-            "${CMAKE_SOURCE_DIR}/tools/mirror/chromium_raw_ptr_link_test.cpp")
-        target_link_libraries(vellum-chromium-raw-ptr-link-test PRIVATE ${_canvas_target})
+            "${PROJECT_SOURCE_DIR}/tools/mirror/chromium_raw_ptr_link_test.cpp")
+        target_link_libraries(vellum-chromium-raw-ptr-link-test PRIVATE vellum::canvas)
         add_test(NAME vellum.chromium-raw-ptr-link
             COMMAND vellum-chromium-raw-ptr-link-test)
         set_tests_properties(vellum.chromium-raw-ptr-link PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
     endif()
 endif()
 
