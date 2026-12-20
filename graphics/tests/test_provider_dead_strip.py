@@ -72,7 +72,10 @@ def map_kept_text_symbols(paths: list[Path]) -> list[str]:
                 continue
             if not in_kept or line.startswith("#"):
                 continue
-            match = re.match(r"^(?:0x[0-9A-Fa-f]+)\t0x[0-9A-Fa-f]+\t\[ *\d+\] (\S.*)$", line)
+            match = re.match(
+                r"^(?:0x[0-9A-Fa-f]+)\s+0x[0-9A-Fa-f]+\s+\[\s*\d+\]\s+(\S.*)$",
+                line,
+            )
             if match:
                 names.append(match.group(1))
     if not names:
