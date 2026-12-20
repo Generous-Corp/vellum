@@ -6,6 +6,9 @@
 
 # Set the default before creating targets so the helper and standalone tests
 # use the same slices as the configured macOS build.
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    gpu_diagnostics_test.cpp)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(CMAKE_OSX_ARCHITECTURES arm64)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_ARCHITECTURES)
@@ -810,6 +813,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
     vellum_add_framework_test(headless-surface-gpu
         SOURCES headless_surface_gpu_test.cpp
         UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES LABELS "framework;gui")
     target_include_directories(vellum-framework-headless-surface-gpu-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     # In the GPU lane (VELLUM_REQUIRE_GPU=ON) a missing or broken device is a
@@ -823,7 +827,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
                 -DEXPECTED_OUTPUT=FAIL
                 -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
         set_tests_properties(vellum.framework.headless-surface-gpu-required-failure
-            PROPERTIES LABELS framework)
+            PROPERTIES LABELS "framework;gui")
     else()
         set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES SKIP_RETURN_CODE 77)
     endif()
