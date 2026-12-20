@@ -148,7 +148,7 @@ class SdkArtifactTests(unittest.TestCase):
                 name: native for name in ("build", "run", "test", "capture", "package")}}}}
 
         self.assertEqual(refused("darwin-arm64", claims(True, True)), [])
-        for target in ("linux-x64", "windows-x64"):
+        for target in ("darwin-x64", "linux-x64", "windows-x64"):
             with self.subTest(target=target):
                 self.assertEqual(refused(target, claims(True, False)), [])
                 self.assertEqual(refused(target, claims(True, True)), ["native_application"])
