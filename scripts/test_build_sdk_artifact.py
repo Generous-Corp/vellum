@@ -585,11 +585,31 @@ class TargetProfiles(unittest.TestCase):
                 builder.sdk_profile(target)
 
     def test_every_darwin_profile_normalizes_its_mach_o_binaries(self):
-        # An Intel Mac SDK is built twice and compared, so its dylibs and
-        # executables need the same deterministic UUIDs and signatures as arm64.
+        # An Intel Mac SDK is built twice and compared, so its dylibs need the
+        # same deterministic UUIDs and signatures as arm64.
         source = inspect.getsource(builder.build)
         self.assertIn('if profile and target.startswith("darwin-"):', source)
-        self.assertNotIn('if profile and target == "darwin-arm64":', source)
+        self.assertIn("normalize_darwin_binaries(install_tree, commit, target, profile)", source)
+
+    def test_a_gpu_mirror_darwin_sdk_normalizes_dylibs_but_no_executables(self):
+        with tempfile.TemporaryDirectory() as text, \
+                mock.patch.object(builder, "normalize_macho_dylibs") as dylibs, \
+                mock.patch.object(builder, "normalize_macho_executable") as executable:
+            builder.normalize_darwin_binaries(Path(text), COMMIT, "darwin-x64", builder.sdk_profile("darwin-x64"))
+        dylibs.assert_called_once_with(Path(text), COMMIT, "darwin-x64")
+        executable.assert_not_called()
+
+    def test_the_application_darwin_sdk_normalizes_dylibs_and_executables(self):
+        with tempfile.TemporaryDirectory() as text, \
+                mock.patch.object(builder, "normalize_macho_dylibs") as dylibs, \
+                mock.patch.object(builder, "normalize_macho_executable") as executable:
+            builder.normalize_darwin_binaries(Path(text), COMMIT, "darwin-arm64", builder.sdk_profile("darwin-arm64"))
+        dylibs.assert_called_once_with(Path(text), COMMIT, "darwin-arm64")
+        self.assertEqual(
+            [call.args[0] for call in executable.call_args_list],
+            builder.executables_to_normalize(Path(text) / "bin"),
+        )
+        self.assertTrue(executable.call_args_list)
 
     def test_only_the_application_profile_needs_node_and_the_ui_payload(self):
         source = inspect.getsource(builder.build)
