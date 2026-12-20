@@ -2,7 +2,7 @@
 """The three checks .github/workflows/ios.yml makes around the simulator run.
 
   preflight                  an available iPhone simulator device exists
-  platform LIB...            every static library targets the iOS simulator
+  platform LIB...            every archive member targets arm64 for the selected iOS SDK
   results JUNIT              each required test ran, none was skipped, and the runtime
                              tests' output shows the Metal device and a loaded document
 
@@ -21,8 +21,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-# LC_BUILD_VERSION platform numbers: 2 is iOS, 7 is the iOS simulator.
-SIMULATOR_PLATFORM = "7"
+SDK_PLATFORMS = {"iphoneos": "2", "iphonesimulator": "7"}
 
 REQUIRED_TESTS = (
     "vellum.rmlui.metal-ios-compile",
@@ -39,9 +38,14 @@ def iphone_devices(inventory: str) -> list[str]:
             for d in entries if d.get("isAvailable") and d.get("name", "").startswith("iPhone")]
 
 
-def build_platforms(otool_output: str) -> set[str]:
-    """The platform numbers `otool -l` reports for an image's build-version commands."""
-    return set(re.findall(r"^\s*platform (\d+)\s*$", otool_output, re.MULTILINE))
+def archive_members_match(otool_output: str, platform: str) -> bool:
+    """Require one matching LC_BUILD_VERSION in each `otool -l` archive member."""
+    members = re.split(r"^.+\([^\n]+\):[ \t]*$", otool_output, flags=re.MULTILINE)[1:]
+    return bool(members) and all(
+        re.findall(r"^[ \t]*cmd LC_BUILD_VERSION\n[ \t]*cmdsize \d+\n"
+                   r"[ \t]*platform (\d+)[ \t]*$", member, flags=re.MULTILINE) == [platform]
+        for member in members
+    )
 
 
 def unrun_tests(junit_xml: str, required: tuple[str, ...] = REQUIRED_TESTS) -> list[str]:
@@ -87,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     pre.add_argument("--devices-json", type=Path, help="inventory file, instead of running simctl")
     plat = sub.add_parser("platform")
     plat.add_argument("libraries", nargs="+", type=Path)
-    plat.add_argument("--otool-text", type=Path, help="otool output file, instead of running otool")
+    plat.add_argument("--sdk", choices=SDK_PLATFORMS, default="iphonesimulator")
     res = sub.add_parser("results")
     res.add_argument("junit", type=Path)
     args = parser.parse_args(argv)
@@ -104,20 +108,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check == "platform":
         bad = False
+        platform = SDK_PLATFORMS[args.sdk]
         for library in args.libraries:
-            if args.otool_text:
-                text = args.otool_text.read_text(encoding="utf-8")
-            elif library.is_file():
-                text = _run(["xcrun", "otool", "-l", str(library)])
-            else:
+            if not library.is_file():
                 print(f"::error::{library}: no such library")
                 bad = True
                 continue
-            platforms = build_platforms(text)
-            print(f"{library}: platform {','.join(sorted(platforms)) or 'none'}")
-            if platforms != {SIMULATOR_PLATFORM}:
-                print(f"::error::{library}: expected only platform {SIMULATOR_PLATFORM} (iOS simulator)")
+            archs = _run(["xcrun", "lipo", "-archs", str(library)]).split()
+            if archs != ["arm64"]:
+                print(f"::error::{library}: expected only arm64, got {' '.join(archs) or 'none'}")
                 bad = True
+                continue
+            if not archive_members_match(_run(["xcrun", "otool", "-l", str(library)]), platform):
+                print(f"::error::{library}: expected LC_BUILD_VERSION platform {platform} "
+                      f"({args.sdk}) in every archive member")
+                bad = True
+                continue
+            print(f"{library}: arm64 {args.sdk} (platform {platform})")
         return 1 if bad else 0
 
     text = args.junit.read_text(encoding="utf-8")

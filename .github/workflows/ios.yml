@@ -120,6 +120,26 @@ jobs:
             --output-junit "$RUNNER_TEMP/ios-ctest.xml" | tee "$RUNNER_TEMP/ios-ctest.log"
           python3 -I scripts/ios_simulator_checks.py results "$RUNNER_TEMP/ios-ctest.xml"
 
+      - name: Build the AUv3 host and RmlUi Metal sources for iPhoneOS
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          cmake -S tools/mirror/consumer/ios-auv3 -B build-ios-device -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DVELLUM_RMLUI_IOS_METAL_RUNTIME_TEST=OFF
+          cmake --build build-ios-device --config Release --parallel 4 --target \
+            vellum-ios-auv3-integration vellum-ios-auv3-proof \
+            vellum-rmlui-metal-ios-compile
+          python3 -I scripts/ios_simulator_checks.py platform --sdk iphoneos \
+            build-ios-device/Release-iphoneos/libvellum-ios-auv3-proof.a \
+            build-ios-device/Release-iphoneos/libvellum-ios-auv3-integration.a \
+            build-ios-device/Release-iphoneos/libvellum-rmlui-metal-ios-tests.a
+
       - name: Shut the simulators down
         if: always()
         shell: bash

@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ios_simulator_checks as checks
@@ -66,20 +67,45 @@ class PreflightTests(Fixture):
 
 
 class PlatformTests(Fixture):
-    LIB = "libx.a"
-
     def otool(self, *platforms):
-        return "".join(f"Load command 3\n      cmd LC_BUILD_VERSION\n  platform {p}\n" for p in platforms)
+        members = "Archive : libx.a\n"
+        for index, platform in enumerate(platforms):
+            members += f"libx.a(member{index}.o):\n"
+            if platform is not None:
+                members += ("Load command 1\n      cmd LC_BUILD_VERSION\n"
+                            f"  cmdsize 24\n platform {platform}\n")
+        return members
+
+    def check_archive(self, *platforms, sdk=None, archs="arm64\n"):
+        library = self.write("libx.a", "")
+        args = ("--sdk", sdk) if sdk else ()
+        with patch.object(checks, "_run", side_effect=[archs, self.otool(*platforms)]) as tool:
+            result = run("platform", library, *args)[0]
+            self.assertEqual(tool.call_args_list[0].args[0], ["xcrun", "lipo", "-archs", str(library)])
+            if archs.split() == ["arm64"]:
+                self.assertEqual(tool.call_args_list[1].args[0], ["xcrun", "otool", "-l", str(library)])
+            return result
 
     def test_simulator_only_passes(self):
-        path = self.write("o.txt", self.otool(7, 7))
-        self.assertEqual(run("platform", self.LIB, "--otool-text", path)[0], 0)
+        self.assertEqual(self.check_archive(7, 7), 0)
+
+    def test_device_only_passes(self):
+        self.assertEqual(self.check_archive(2, 2, sdk="iphoneos"), 0)
 
     def test_wrong_or_missing_platform_fails(self):
-        for platforms in ((2,), (1,), (), (7, 2)):
+        for platforms in ((2,), (1,), (), (7, 2), (7, None)):
             with self.subTest(platforms=platforms):
-                path = self.write("o.txt", self.otool(*platforms))
-                self.assertEqual(run("platform", self.LIB, "--otool-text", path)[0], 1)
+                self.assertEqual(self.check_archive(*platforms), 1)
+
+    def test_device_rejects_simulator_and_missing_platform_members(self):
+        for platforms in ((7,), (2, 7), (2, None)):
+            with self.subTest(platforms=platforms):
+                self.assertEqual(self.check_archive(*platforms, sdk="iphoneos"), 1)
+
+    def test_only_arm64_is_accepted(self):
+        for archs in ("x86_64", "arm64 x86_64", ""):
+            with self.subTest(archs=archs):
+                self.assertEqual(self.check_archive(7, archs=archs), 1)
 
     def test_a_missing_library_fails(self):
         self.assertEqual(run("platform", self.dir / "absent.a")[0], 1)
@@ -122,6 +148,12 @@ class RuntimeOutputTests(Fixture):
 
 
 class WorkflowConfigureTest(unittest.TestCase):
+    def test_device_compile_checks_device_archives(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
+        self.assertIn("-DCMAKE_OSX_SYSROOT=iphoneos", workflow)
+        self.assertIn("-DVELLUM_RMLUI_IOS_METAL_RUNTIME_TEST=OFF", workflow)
+        self.assertIn("ios_simulator_checks.py platform --sdk iphoneos", workflow)
+
     def test_the_simulator_build_does_not_sign(self):
         # Xcode otherwise fails CodeSign on the unsigned runtime metallib in the bundle root.
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
