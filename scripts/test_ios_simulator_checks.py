@@ -164,11 +164,41 @@ class RuntimeOutputTests(Fixture):
 
 class WorkflowConfigureTest(unittest.TestCase):
     def test_gui_labels_exclude_both_runtime_tests_locally(self):
-        if shutil.which("xcrun") is None:
-            self.skipTest("iOS SDK tooling is unavailable")
-        consumer = Path(__file__).resolve().parents[1] / "tools/mirror/consumer/ios-auv3"
+        root = Path(__file__).resolve().parents[1]
+        consumer = root / "tools/mirror/consumer/ios-auv3"
+        cmake = (consumer / "CMakeLists.txt").read_text()
         with tempfile.TemporaryDirectory() as tmp:
-            build = Path(tmp) / "build"
+            fixture = Path(tmp) / "fixture"
+            fixture.mkdir()
+            fixture_cmake = [
+                "cmake_minimum_required(VERSION 3.24)",
+                "project(ios-label-selection NONE)",
+                "enable_testing()",
+            ]
+            for name in (RUNTIME, CONTROL):
+                self.assertRegex(
+                    cmake,
+                    rf"set_tests_properties\({re.escape(name)} PROPERTIES\s+LABELS gui\b",
+                )
+                fixture_cmake.append(f"add_test(NAME {name} COMMAND false)")
+                fixture_cmake.append(f"set_tests_properties({name} PROPERTIES LABELS gui)")
+            (fixture / "CMakeLists.txt").write_text("\n".join(fixture_cmake) + "\n")
+            fixture_build = fixture / "build"
+            subprocess.run(["cmake", "-S", str(fixture), "-B", str(fixture_build)],
+                           check=True, capture_output=True, text=True, timeout=30)
+            excluded = subprocess.run(
+                ["ctest", "--test-dir", str(fixture_build), "-N", "--label-exclude", "gui"],
+                check=True, capture_output=True, text=True).stdout
+            unfiltered = subprocess.run(
+                ["ctest", "--test-dir", str(fixture_build), "-N"],
+                check=True, capture_output=True, text=True).stdout
+            for name in (RUNTIME, CONTROL):
+                self.assertNotIn(name, excluded)
+                self.assertIn(name, unfiltered)
+
+            if shutil.which("xcrun") is None:
+                return
+            build = Path(tmp) / "configured-build"
             subprocess.run([
                 "cmake", "-S", str(consumer), "-B", str(build), "-G", "Ninja",
                 "-DCMAKE_SYSTEM_NAME=iOS", "-DCMAKE_OSX_SYSROOT=iphonesimulator",
@@ -186,7 +216,7 @@ class WorkflowConfigureTest(unittest.TestCase):
                 self.assertNotIn(name, excluded)
                 self.assertIn(name, unfiltered)
 
-        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
+        workflow = (root / ".github/workflows/ios.yml").read_text()
         simulator_run = workflow.split("- name: Run the simulator tests with none skipped", 1)[1]
         simulator_run = simulator_run.split("- name:", 1)[0]
         self.assertNotIn("--label-exclude", simulator_run)
