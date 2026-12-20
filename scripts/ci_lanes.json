@@ -858,10 +858,6 @@
       {
         "script": "scripts/test_gpu_package_receipt.py",
         "isolated": true
-      },
-      {
-        "script": "scripts/test_windows_arm64_gpu_workflow.py",
-        "isolated": true
       }
     ]
   },

@@ -4133,16 +4133,21 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         return module.step_script(text, "windows", name)
 
-    def test_x64_is_the_only_mirror_gpu_leg(self) -> None:
+    def test_both_windows_legs_build_the_mirror_with_gpu(self) -> None:
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         job = workflow_jobs(text)["windows"]
         legs = re.findall(r"(?m)^          - arch: (\w+)\n"
-                          r"            runs_on: .+\n"
+                          r"            runs_on: '([^']+)'\n"
+                          r"            renderer_platform: ([\w-]+)\n"
                           r"            mirror_gpu: '(ON|OFF)'$", job)
-        self.assertEqual(dict(legs), {"x64": "ON", "ARM64": "OFF"})
+        self.assertCountEqual(legs, [
+            ("x64", '["windows-2022"]', "windows-x64", "ON"),
+            ("ARM64", '["windows-11-arm"]', "windows-arm64", "ON"),
+        ])
         self.assertIn("        if: matrix.mirror_gpu == 'ON'\n", job)
         self.assertIn("      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}\n", job)
         self.assertIn("      WINDOWS_ARCH: ${{ matrix.arch }}\n", job)
+        self.assertIn("      WINDOWS_RENDERER_PLATFORM: ${{ matrix.renderer_platform }}\n", job)
         triggers = "\n" + text.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
         self.assertIn("\n  workflow_dispatch:", triggers)
         self.assertIn("\n  schedule:", triggers)
@@ -4152,8 +4157,8 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
     def test_configure_passes_and_checks_the_matrix_profile(self) -> None:
         configure = self.step("Configure")
         check = self.step("Check what the configure enabled")
-        for arch, enabled in (("x64", "ON"), ("ARM64", "OFF")):
-            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as directory:
+        for arch, enabled in (("x64", "ON"), ("ARM64", "ON"), ("ARM64", "OFF")):
+            with self.subTest(arch=arch, enabled=enabled), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 archive = str(root / "archive with spaces.zip") if enabled == "ON" else ""
                 cmake = root / "cmake"
@@ -4191,9 +4196,15 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                 self.assertIn(f"{features[-1]} must be {enabled}", result.stdout)
 
     def test_download_uses_and_verifies_the_windows_renderer_pin(self) -> None:
+        for platform, other_platform in (("windows-x64", "windows-arm64"),
+                                         ("windows-arm64", "windows-x64")):
+            with self.subTest(platform=platform):
+                self.check_renderer_pin(platform, other_platform)
+
+    def check_renderer_pin(self, platform: str, other_platform: str) -> None:
         step = self.step("Download and verify the locked Skia and Dawn archive")
         lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
-        row = lock["platforms"]["windows-x64"]
+        row = lock["platforms"][platform]
         url = f"{lock['builder']['repository']}/releases/download/{row['release']}/{row['asset']}"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -4221,7 +4232,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
             python.chmod(0o755)
             exports = root / "env"
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", RUNNER_TEMP=str(runner_temp),
-                       GITHUB_ENV=str(exports))
+                       GITHUB_ENV=str(exports), WINDOWS_RENDERER_PLATFORM=platform)
             for digest in ("0" * 64, hashlib.sha256(b"renderer fixture\n").hexdigest()):
                 with self.subTest(digest=digest):
                     row["sha256"] = digest
@@ -4239,7 +4250,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
             for target, field, invalid in (
                 (lock["builder"], "repository", "https://github.com/example/other"),
                 (row, "release", "chrome/m1"),
-                (row, "asset", "skia-build-win-arm64-gpu-release.zip"),
+                (row, "asset", lock["platforms"][other_platform]["asset"]),
             ):
                 with self.subTest(field=field):
                     exports.unlink(missing_ok=True)
@@ -4250,7 +4261,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                     result = subprocess.run(["bash", "-c", step], cwd=root, env=env,
                                             capture_output=True, text=True, check=False)
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("renderer lock names an unexpected Windows x64 asset",
+                    self.assertIn("renderer lock names an unexpected Windows asset",
                                   result.stderr)
                     self.assertEqual(result.stdout, "", "curl ran for a rejected lock")
                     self.assertFalse(exports.exists())
@@ -4293,9 +4304,9 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         present = self.run_ctest_step("ON", base + [uia])
         self.assertEqual(present.returncode, 0, present.stdout + present.stderr)
         self.assertTrue(present.selected)
-        arm64 = self.run_ctest_step("OFF", base)
-        self.assertEqual(arm64.returncode, 0, arm64.stdout + arm64.stderr)
-        self.assertTrue(arm64.selected)
+        without_mirror = self.run_ctest_step("OFF", base)
+        self.assertEqual(without_mirror.returncode, 0, without_mirror.stdout + without_mirror.stderr)
+        self.assertTrue(without_mirror.selected)
 
 
 

@@ -1,8 +1,7 @@
 name: Windows
 
-# Builds Vellum with MSVC on Windows x64 and ARM64. The x64 leg builds the
-# framework through the Windows x64 mirror closure and the locked Skia/Dawn
-# archive. The ARM64 leg builds with the mirror and GPU backend disabled.
+# Builds Vellum with MSVC on Windows x64 and ARM64. Each leg uses its
+# architecture's mirror closure and locked Skia/Dawn archive.
 #
 # Tests: every registered test not run by the Python interpreter (the C++
 # binaries and the CMake install-consumer scripts) must pass, and a named set
@@ -198,9 +197,7 @@ jobs:
           ctest --test-dir build-windows -C Release --output-on-failure \
             --no-tests=error --label-exclude '^slow$' --timeout 300 -R "$regex" \
             --output-junit "$RUNNER_TEMP/windows-ctest.xml" || fast_status=$?
-          # Every slow test needs the GPU and mirror build, which the ARM64 lane
-          # builds without, so an empty slow selection is expected there. It is
-          # an error on the lane that builds them.
+          # Only the GPU mirror build registers slow tests.
           slow_no_tests=error
           if [ "$WINDOWS_MIRROR_GPU" != ON ]; then slow_no_tests=ignore; fi
           slow_status=0
