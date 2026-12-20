@@ -24,8 +24,8 @@ from pathlib import Path
 SDK_PLATFORMS = {"iphoneos": "2", "iphonesimulator": "7"}
 _ARCHIVE_HEADER = re.compile(r"^Archive : .+$")
 _ARCHIVE_MEMBER_HEADER = re.compile(r"^(?P<archive>.+)\((?P<member>[^()\n]+)\):[ \t]*$")
-_MEMBER_RECORD = re.compile(
-    r"^[ \t]*(?:[^()\s]+\([^()\n]+\)|[^()\s]+\.(?:o|bc|swiftmodule)):?" r"[ \t]*$")
+_ARCHIVE_MEMBER_RECORD = re.compile(
+    r"^[ \t]*(?:.+\.a\([^()\n]+\)|[^()\s]+\.(?:o|bc|swiftmodule)):?[ \t]*$")
 
 REQUIRED_TESTS = (
     "vellum.rmlui.metal-ios-compile",
@@ -42,30 +42,39 @@ def iphone_devices(inventory: str) -> list[str]:
             for d in entries if d.get("isAvailable") and d.get("name", "").startswith("iPhone")]
 
 
-def _archive_members(otool_output: str) -> list[tuple[str, str]] | None:
-    """Split `otool -l` output at its explicit archive member headers."""
+def _archive_members(otool_output: str) -> list[tuple[str, str, str]] | None:
+    """Parse `otool -l` output into archive, member, and load-command records."""
     lines = otool_output.splitlines(keepends=True)
-    if not lines or not _ARCHIVE_HEADER.fullmatch(lines[0].rstrip("\r\n")):
+    if not lines:
         return None
 
     headers = []
-    for index, line in enumerate(lines[1:], start=1):
+    first = lines[0].rstrip("\r\n")
+    if _ARCHIVE_HEADER.fullmatch(first):
+        scan = enumerate(lines[1:], start=1)
+    elif _ARCHIVE_MEMBER_HEADER.fullmatch(first):
+        scan = enumerate(lines, start=0)
+    else:
+        return None
+    for index, line in scan:
         record = line.rstrip("\r\n")
         if not record.strip():
             continue
         match = _ARCHIVE_MEMBER_HEADER.fullmatch(record)
         if match:
-            headers.append((index, match.group("member")))
+            headers.append((index, match.group("archive"), match.group("member")))
             continue
-        if not headers:
-            # An archive header must be followed by a recognized member header.
+        if not headers or _ARCHIVE_MEMBER_RECORD.fullmatch(record):
+            # Reject an unrecognized member boundary instead of folding its load
+            # commands into the preceding member's platform record.
             return None
 
     if not headers:
         return None
     return [
-        (member, "".join(lines[start + 1:end]))
-        for (start, member), (end, _) in zip(headers, headers[1:] + [(len(lines), "")])
+        (archive, member, "".join(lines[start + 1:end]))
+        for (start, archive, member), (end, _, _) in zip(
+            headers, headers[1:] + [(len(lines), "", "")])
     ]
 
 
@@ -75,9 +84,9 @@ def archive_members_match(otool_output: str, platform: str,
     members = _archive_members(otool_output)
     if not members:
         return False
-    if expected_members is not None and [name for name, _ in members] != expected_members:
+    if expected_members is not None and [name for _, name, _ in members] != expected_members:
         return False
-    for _, member in members:
+    for _, _, member in members:
         if not _member_matches(member, platform):
             return False
     return True
@@ -93,20 +102,14 @@ def _member_matches(member: str, platform: str) -> bool:
 def archive_member_match(otool_output: str, platform: str, expected_archive: str,
                          expected_member: str) -> bool:
     """Validate one member inspected independently by `otool -l archive(member)`."""
-    lines = otool_output.splitlines()
-    if not lines:
+    members = _archive_members(otool_output)
+    if not members or len(members) != 1:
         return False
-    header = _ARCHIVE_MEMBER_HEADER.fullmatch(lines[0])
-    if (not header or Path(header.group("archive")).resolve(strict=False)
-            != Path(expected_archive).resolve(strict=False)
-            or header.group("member") != expected_member):
+    archive, member_name, member = members[0]
+    if (Path(archive).resolve(strict=False) != Path(expected_archive).resolve(strict=False)
+            or member_name != expected_member):
         return False
-    # A member-specific invocation must contain exactly that member.  Reject a later
-    # archive header, including an unqualified malformed member record, before its
-    # load commands can lend a platform stamp to the requested member.
-    if any(_ARCHIVE_HEADER.fullmatch(line) or _MEMBER_RECORD.fullmatch(line) for line in lines[1:]):
-        return False
-    return _member_matches("\n".join(lines[1:]), platform)
+    return _member_matches(member, platform)
 
 
 def unrun_tests(junit_xml: str, required: tuple[str, ...] = REQUIRED_TESTS) -> list[str]:

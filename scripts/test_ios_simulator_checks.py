@@ -145,6 +145,19 @@ class PlatformTests(Fixture):
                   "  member1.o\n")
         self.assertFalse(checks.archive_members_match(output, "7", ["member0.o", "member1.o"]))
 
+    def test_archive_parser_rejects_unrecognized_member_record(self):
+        output = ("Archive : libx.a\nlibx.a(member0.o):\nLoad command 1\n"
+                  "      cmd LC_BUILD_VERSION\n  cmdsize 24\n platform 7\n"
+                  "member1.o\n")
+        self.assertFalse(checks.archive_members_match(output, "7", ["member0.o"]))
+
+    def test_selected_member_rejects_later_member_with_spaces_in_archive_path(self):
+        archive = "/tmp/archive with spaces/libx.a"
+        valid = self.otool_member(0, None, archive)
+        later = (f"{archive}(member1.o):\nLoad command 1\n      cmd LC_BUILD_VERSION\n"
+                 "  cmdsize 24\n platform 7\n")
+        self.assertFalse(checks.archive_member_match(valid + later, "7", archive, "member0.o"))
+
     def test_selected_member_rejects_wrong_archive(self):
         output = self.otool_member(0, 7).replace("libx.a", "other.a", 1)
         self.assertFalse(checks.archive_member_match(output, "7", "libx.a", "member0.o"))
