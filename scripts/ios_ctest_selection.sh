@@ -8,7 +8,12 @@ assert_ctest_selection() {
   local scan_result
 
   if scan_result="$(awk -v name="$test_name" '
-      BEGIN { state = 0; total = -1; tests = 0; found = 0; malformed = 0 }
+      BEGIN { state = 0; total = -1; tests = 0; found = 0; malformed = 0; banner = 0 }
+      /^Internal ctest changing into directory: .+$/ {
+        if (state != 0 || banner) malformed = 1
+        banner = 1
+        next
+      }
       /^Test project( |$)/ {
         if (state != 0) malformed = 1
         state = 1

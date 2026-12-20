@@ -335,6 +335,14 @@ class WorkflowConfigureTest(unittest.TestCase):
             unfiltered = subprocess.run(
                 ["ctest", "--test-dir", str(fixture_build), "-N"],
                 check=True, capture_output=True, text=True).stdout
+            selection_check = subprocess.run(
+                ["bash", "-c", (
+                    "source \"$1\"; assert_ctest_selection present \"$2\" \"$3\""
+                ), "ctest-selection-test", str(root / "scripts/ios_ctest_selection.sh"), unfiltered,
+                 RUNTIME],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(selection_check.returncode, 0, selection_check.stdout)
             names = ctest_names(unfiltered)
             for name in (RUNTIME, CONTROL):
                 self.assertNotIn(name, ctest_names(excluded))
