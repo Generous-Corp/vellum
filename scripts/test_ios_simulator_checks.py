@@ -82,11 +82,13 @@ class PlatformTests(Fixture):
     def check_archive(self, *platforms, sdk=None, archs="arm64\n"):
         library = self.write("libx.a", "")
         args = ("--sdk", sdk) if sdk else ()
-        with patch.object(checks, "_run", side_effect=[archs, self.otool(*platforms)]) as tool:
+        members = "\n".join(f"member{index}.o" for index in range(len(platforms)))
+        with patch.object(checks, "_run", side_effect=[archs, members, self.otool(*platforms)]) as tool:
             result = run("platform", library, *args)[0]
             self.assertEqual(tool.call_args_list[0].args[0], ["xcrun", "lipo", "-archs", str(library)])
             if archs.split() == ["arm64"]:
-                self.assertEqual(tool.call_args_list[1].args[0], ["xcrun", "otool", "-l", str(library)])
+                self.assertEqual(tool.call_args_list[1].args[0], ["xcrun", "ar", "-t", str(library)])
+                self.assertEqual(tool.call_args_list[2].args[0], ["xcrun", "otool", "-l", str(library)])
             return result
 
     def test_simulator_only_passes(self):
@@ -110,7 +112,21 @@ class PlatformTests(Fixture):
                           "libx.a(member1.o):\n"
                           "Load command 1\n      cmd LC_BUILD_VERSION\n"
                           "  cmdsize 24\n platform 7\n")
-                self.assertFalse(checks.archive_members_match(output, "7"))
+                self.assertFalse(checks.archive_members_match(output, "7", ["member0.o", "member1.o"]))
+
+    def test_realistic_section_records_pass(self):
+        output = ("Archive : libx.a\nlibx.a(member0.o):\nLoad command 0\n"
+                  "      cmd LC_SEGMENT_64\n  cmdsize 232\nSection\n"
+                  "  sectname __text\n     align 2^2 (4)\n"
+                  "Load command 1\n      cmd LC_BUILD_VERSION\n"
+                  "  cmdsize 24\n platform 7\n")
+        self.assertTrue(checks.archive_members_match(output, "7", ["member0.o"]))
+
+    def test_unrecognized_member_after_valid_member_fails(self):
+        output = ("Archive : libx.a\nlibx.a(member0.o):\nLoad command 0\n"
+                  "      cmd LC_BUILD_VERSION\n  cmdsize 24\n platform 7\n"
+                  "  member1.o\n")
+        self.assertFalse(checks.archive_members_match(output, "7", ["member0.o", "member1.o"]))
 
     def test_device_rejects_simulator_and_missing_platform_members(self):
         for platforms in ((7,), (2, 7), (2, None)):

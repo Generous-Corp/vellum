@@ -23,7 +23,7 @@ from pathlib import Path
 
 SDK_PLATFORMS = {"iphoneos": "2", "iphonesimulator": "7"}
 _ARCHIVE_HEADER = re.compile(r"^Archive : .+$")
-_ARCHIVE_MEMBER_HEADER = re.compile(r"^.+\([^()\n]+\):[ \t]*$")
+_ARCHIVE_MEMBER_HEADER = re.compile(r"^(?P<archive>.+)\((?P<member>[^()\n]+)\):[ \t]*$")
 
 REQUIRED_TESTS = (
     "vellum.rmlui.metal-ios-compile",
@@ -40,8 +40,8 @@ def iphone_devices(inventory: str) -> list[str]:
             for d in entries if d.get("isAvailable") and d.get("name", "").startswith("iPhone")]
 
 
-def _archive_members(otool_output: str) -> list[str] | None:
-    """Split `otool -l` output, rejecting malformed or unrecognized members."""
+def _archive_members(otool_output: str) -> list[tuple[str, str]] | None:
+    """Split `otool -l` output at its explicit archive member headers."""
     lines = otool_output.splitlines(keepends=True)
     if not lines or not _ARCHIVE_HEADER.fullmatch(lines[0].rstrip("\r\n")):
         return None
@@ -50,39 +50,32 @@ def _archive_members(otool_output: str) -> list[str] | None:
     for index, line in enumerate(lines[1:], start=1):
         record = line.rstrip("\r\n")
         if not record.strip():
-            if not headers:
-                continue
             continue
-        if _ARCHIVE_MEMBER_HEADER.fullmatch(record):
-            headers.append(index)
+        match = _ARCHIVE_MEMBER_HEADER.fullmatch(record)
+        if match:
+            headers.append((index, match.group("member")))
             continue
         if not headers:
-            # An archive header must be followed by a recognized member header;
-            # do not treat an indented or alternate member spelling as preamble.
-            return None
-        # A parenthesized record that was not recognized as a member header must
-        # not be folded into the preceding member's load-command text.
-        # `otool -l` emits only member headers and `Load command N` at column 0;
-        # any other unindented record is an unrecognized archive member line.
-        if ("(" in record or ")" in record or record.strip().endswith(":") or
-                (not record.startswith((" ", "\t")) and
-                 not re.fullmatch(r"Load command \d+", record))):
+            # An archive header must be followed by a recognized member header.
             return None
 
     if not headers:
         return None
     return [
-        "".join(lines[start + 1:end])
-        for start, end in zip(headers, headers[1:] + [len(lines)])
+        (member, "".join(lines[start + 1:end]))
+        for (start, member), (end, _) in zip(headers, headers[1:] + [(len(lines), "")])
     ]
 
 
-def archive_members_match(otool_output: str, platform: str) -> bool:
+def archive_members_match(otool_output: str, platform: str,
+                          expected_members: list[str] | None = None) -> bool:
     """Require one matching LC_BUILD_VERSION in each `otool -l` archive member."""
     members = _archive_members(otool_output)
     if not members:
         return False
-    for member in members:
+    if expected_members is not None and [name for name, _ in members] != expected_members:
+        return False
+    for _, member in members:
         if len(re.findall(r"^[ \t]*cmd LC_BUILD_VERSION[ \t]*$", member, flags=re.MULTILINE)) != 1:
             return False
         if re.findall(r"^[ \t]*cmd LC_BUILD_VERSION\n[ \t]*cmdsize \d+\n"
@@ -162,7 +155,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"::error::{library}: expected only arm64, got {' '.join(archs) or 'none'}")
                 bad = True
                 continue
-            if not archive_members_match(_run(["xcrun", "otool", "-l", str(library)]), platform):
+            expected_members = [name for name in _run(["xcrun", "ar", "-t", str(library)]).splitlines()
+                                if name and not name.startswith("__.SYMDEF")]
+            if not archive_members_match(_run(["xcrun", "otool", "-l", str(library)]),
+                                         platform, expected_members):
                 print(f"::error::{library}: expected LC_BUILD_VERSION platform {platform} "
                       f"({args.sdk}) in every archive member")
                 bad = True
