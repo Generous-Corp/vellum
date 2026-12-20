@@ -125,6 +125,22 @@ class RendererLockUpdateTest(unittest.TestCase):
             with self.assertRaisesRegex(update.proof.VerificationError, "one published provenance-attestation"):
                 update.verify_v8(release, "chrome/m161", {"skia": "a" * 40, "dawn": "b" * 40})
 
+    def test_signed_replay_refuses_a_consumed_v8_pin_changed_in_the_lock(self):
+        lock_path = self.scratch / "third-party-lock.json"
+        lock_path.write_bytes((update.ROOT / "provenance/third-party-lock.json").read_bytes())
+        row = next(row for row in update.decode(lock_path.read_bytes())["dependencies"]
+                   if row.get("name") == "V8")
+        v8 = {"tag": row["version"], "asset": row["url"].rsplit("/", 1)[1],
+              "archive_sha256": row["sha256"], "metadata_sha256": row["release_metadata_sha256"],
+              "built_revision": row["built_revision"]}
+        sources = {"skia": row["paired_skia"], "dawn": row["paired_dawn"]}
+        update.check_consumed_v8(v8, sources, lock_path)
+        data = update.decode(lock_path.read_bytes())
+        next(item for item in data["dependencies"] if item.get("name") == "V8")["sha256"] = "0" * 64
+        lock_path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(update.proof.VerificationError, "archive pin differs"):
+            update.check_consumed_v8(v8, sources, lock_path)
+
     def test_rejected_generation_preserves_output(self):
         output = self.scratch / "candidate.json"
         output.write_bytes(b"existing lock")

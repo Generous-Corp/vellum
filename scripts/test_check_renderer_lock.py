@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -425,10 +424,11 @@ class RendererLockDriftTest(unittest.TestCase):
         self.assertEqual(self.copies(relative), [])
 
     def lock_real_archives(self) -> None:
-        """Lock the copied record's row with the real archive digests its manifests link."""
-        real = json.loads(subprocess.check_output(["git", "show", "origin/main:gpu-runtime/renderer-lock.json"], cwd=ROOT, text=True))["platforms"][self.KEY]
+        """Lock the copied record with the checked-in closure fixture bytes."""
+        fixture = ROOT / "scripts/testdata/renderer_platform/closure-linux-x64-archives.json"
+        archives = json.loads(fixture.read_text(encoding="utf-8"))
         self.edit_json(drift.LOCK, lambda lock: lock["platforms"][self.KEY]
-                       .update(archives=dict(real["archives"])))
+                       .update(archives=archives))
         self.lock = json.loads((self.root / drift.LOCK).read_text(encoding="utf-8"))
 
     def manifest_copies(self) -> list[str]:

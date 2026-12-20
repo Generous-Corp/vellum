@@ -27,8 +27,8 @@ signature is checked by `verify`: for every platform with its own attestation
 (the iOS assets) it runs `gh attestation verify`, pinned to the builder's
 repository, workflow, ref and commit by tools/provenance/verify_renderer_dependency.py,
 for the ZIP and for its legal manifest against that platform's own bundle. The
-shared attestation's statement is read as published and its signature is not
-verified here.
+WASM archive, legal manifest and emsdk receipt are verified against the shared
+attestation bundle as well.
 iOS derivation also verifies the complete ZIP and legal inventory before selecting a
 supported archive root. Derive and verify cover every platform; repeat --platform to select some.
 Derivation never changes lock rows.
@@ -409,24 +409,21 @@ def trusted_verifier():
 
 def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher: Fetcher,
                            runner: GhRunner | None = None) -> list[str]:
-    """Sigstore-verify each platform's own attestation against its ZIP and legal manifest.
+    """Sigstore-verify each platform's attestation against every committed subject.
 
-    Returns the verified subject names. The shared attestation is not verified here.
+    iOS has per-platform bundles. WASM uses the shared builder bundle, which is
+    verified against its archive, legal manifest and emsdk receipt here too.
     """
     trusted = trusted_verifier()
     runner = runner or trusted.run_gh
     published = fetcher.assets(repository, release)
     commit = derived["builder"]["commit"]
     verified: list[str] = []
-    for key in sorted(SEPARATE_ATTESTATION_PLATFORMS & set(derived["platforms"])):
-        record = derived["platforms"][key]
-        stem = record["asset"].removesuffix(".zip")
-        digest = record["attestation"]["sha256"]
-        bundle_name = next((n for n in published
-                            if n == f"{stem}.provenance-attestation.sha256-{digest}.sigstore.json"), None)
-        if bundle_name is None:
-            raise DeriveError(f"{key}: the release publishes no attestation bundle {digest}")
+    def verify_bundle(key: str, bundle_name: str, names: list[tuple[str, str]]) -> None:
         bundle = fetcher.get(repository, release, bundle_name)
+        digest = derived["platforms"][key].get("attestation", {}).get("sha256")
+        if digest is None:
+            digest = derived.get("attestation", {}).get("sha256")
         if sha256_hex(bundle) != digest:
             raise DeriveError(f"{bundle_name}: bytes do not match the digest in its name")
         statement = statement_of(bundle)
@@ -435,9 +432,7 @@ def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher
             scratch_path = Path(scratch)
             bundle_json = scratch_path / "build-provenance.sigstore.json"
             bundle_json.write_bytes(bundle)
-            for label, name, want in (("archive", record["asset"], record["sha256"]),
-                                      ("legal manifest", record["legal_manifest"]["name"],
-                                       record["legal_manifest"]["sha256"])):
+            for label, name, want in names:
                 subject = scratch_path / name
                 subject.write_bytes(fetcher.get(repository, release, name))
                 if sha256_hex(subject.read_bytes()) != want:
@@ -448,6 +443,34 @@ def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher
                 except trusted.VerificationError as error:
                     raise DeriveError(f"{key}: {error}") from error
                 verified.append(name)
+
+    for key in sorted(SEPARATE_ATTESTATION_PLATFORMS & set(derived["platforms"])):
+        record = derived["platforms"][key]
+        stem = record["asset"].removesuffix(".zip")
+        digest = record["attestation"]["sha256"]
+        bundle_name = next((n for n in published
+                            if n == f"{stem}.provenance-attestation.sha256-{digest}.sigstore.json"), None)
+        if bundle_name is None:
+            raise DeriveError(f"{key}: the release publishes no attestation bundle {digest}")
+        verify_bundle(key, bundle_name,
+                      [("archive", record["asset"], record["sha256"]),
+                       ("legal manifest", record["legal_manifest"]["name"],
+                        record["legal_manifest"]["sha256"])])
+    shared = derived.get("attestation", {}).get("sha256")
+    wasm = sorted(WASM_PLATFORMS & set(derived["platforms"]))
+    if shared and wasm:
+        bundle_name = next((n for n in published
+                            if f".provenance-attestation.sha256-{shared}.sigstore.json" in n), None)
+        if bundle_name is None:
+            raise DeriveError(f"WASM: the release publishes no shared attestation bundle {shared}")
+        for key in wasm:
+            record = derived["platforms"][key]
+            verify_bundle(key, bundle_name,
+                          [("archive", record["asset"], record["sha256"]),
+                           ("legal manifest", record["legal_manifest"]["name"],
+                            record["legal_manifest"]["sha256"]),
+                           ("emsdk toolchain manifest", record["toolchain_manifest"]["name"],
+                            record["toolchain_manifest"]["sha256"])])
     return verified
 
 

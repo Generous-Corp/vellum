@@ -390,7 +390,8 @@ class FakeRelease:
                 "ref": "refs/heads/main", "repository": self.repository,
                 "path": evidence.BUILD_WORKFLOW}},
             "resolvedDependencies": [{"uri": f"git+{self.repository}@refs/heads/main",
-                                      "digest": {"gitCommit": self.commit}}]}}}
+                                      "digest": {"gitCommit": self.commit}}]},
+            "runDetails": {"metadata": {"invocationId": "fixture"}}}}
         self.set_statement(statement)
 
     def set_statement(self, statement: dict, *, only: str | None = None) -> None:
@@ -973,6 +974,27 @@ class SignedSubjectsTest(unittest.TestCase):
         for call in self.calls:
             self.assertEqual(call[:3], ["gh", "attestation", "verify"])
             self.assertIn("--source-digest", call)
+
+    def test_wasm_subjects_are_verified_against_the_shared_bundle(self) -> None:
+        fake = WasmRelease()
+        with patch.object(ios.verifier, "verify_subject_with_sigstore"):
+            derived = evidence.derive(fake.repository, fake.release, fake, fake.keys)
+        calls = []
+        trusted = evidence.trusted_verifier()
+
+        def runner(args):
+            calls.append(args)
+            bundle = Path(args[args.index("--bundle") + 1])
+            statement = evidence.statement_of(bundle.read_bytes())
+            certificate = dict(trusted.CERTIFICATE_FIELDS,
+                               sourceRepositoryDigest=fake.commit, runInvocationURI="fixture")
+            result = {"verificationResult": {"signature": {"certificate": certificate},
+                                             "statement": statement}}
+            return subprocess.CompletedProcess(args, 0, json.dumps([result]), "")
+
+        names = evidence.verify_signed_subjects(fake.repository, fake.release, derived, fake, runner)
+        self.assertEqual(len(names), 6)
+        self.assertEqual(len(calls), 6)
 
     def test_a_refused_signature_is_an_error(self) -> None:
         with self.assertRaisesRegex(evidence.DeriveError, "does not cover"):
