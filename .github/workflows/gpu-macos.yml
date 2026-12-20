@@ -1364,6 +1364,12 @@ jobs:
             first_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$first/SHA256SUMS")"
             second_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$second/SHA256SUMS")"
             test -n "$first_sdk_sum" && test "$first_sdk_sum" = "$second_sdk_sum"
+            if [ "$sidecar_present" = true ]; then
+              test -f "$second/$sidecar"
+              first_sidecar_sum="$(shasum -a 256 "$first/$sidecar" | awk '{print $1}')"
+              second_sidecar_sum="$(shasum -a 256 "$second/$sidecar" | awk '{print $1}')"
+              test "$first_sidecar_sum" = "$second_sidecar_sum"
+            fi
           fi
           (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
           shasum -a 256 "$first/$archive" > "$RUNNER_TEMP/vellum-sdk.sha256"
