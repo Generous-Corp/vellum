@@ -27,6 +27,12 @@ _ARCHIVE_MEMBER_HEADER = re.compile(r"^(?P<archive>.+)\((?P<member>[^()\n]+)\):[
 _ARCHIVE_MEMBER_RECORD = re.compile(
     r"^[ \t]*(?:.+\.a\([^()\n]+\)|[^()\n]+\.(?:o|bc|swiftmodule)):?[ \t]*$")
 _OTOOL_TOP_LEVEL = re.compile(r"^(?:Load command \d+|Section)$")
+_OTOOL_INDENTED = re.compile(
+    r"^[ \t]+(?:cmd(?:size)?|platform|segname|vmaddr|vmsize|fileoff|filesize|"
+    r"maxprot|initprot|nsects|flags|sectname|type|attributes|address|size|offset|"
+    r"align|reloff|nreloc|reserved[0-9]*|version|minos|sdk|ntools|name|path|"
+    r"timestamp|dataoff|datasize|cryptoff|cryptsize|cryptid|entryoff|stacksize|"
+    r"uuid|tool|source_version|current version|compatibility version)(?:[ \t]+.*)?$")
 
 REQUIRED_TESTS = (
     "vellum.rmlui.metal-ios-compile",
@@ -41,6 +47,13 @@ def iphone_devices(inventory: str) -> list[str]:
     devices = json.loads(inventory).get("devices", {})
     return [d["name"] for runtime, entries in sorted(devices.items()) if "iOS" in runtime
             for d in entries if d.get("isAvailable") and d.get("name", "").startswith("iPhone")]
+
+
+def _is_otool_record(record: str) -> bool:
+    """Accept only the load-command records emitted by `otool -l`."""
+    return bool(_OTOOL_TOP_LEVEL.fullmatch(record) or (
+        _OTOOL_INDENTED.fullmatch(record)
+        and not _ARCHIVE_MEMBER_RECORD.fullmatch(record)))
 
 
 def _archive_members(otool_output: str) -> list[tuple[str, str, str]] | None:
@@ -65,8 +78,7 @@ def _archive_members(otool_output: str) -> list[tuple[str, str, str]] | None:
         if match:
             headers.append((index, match.group("archive"), match.group("member")))
             continue
-        if (not headers or _ARCHIVE_MEMBER_RECORD.fullmatch(record)
-                or (not record[0].isspace() and not _OTOOL_TOP_LEVEL.fullmatch(record))):
+        if not headers or not _is_otool_record(record):
             # Reject an unrecognized member boundary instead of folding its load
             # commands into the preceding member's platform record.
             return None
