@@ -361,7 +361,7 @@ class PublishStep(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr[-2000:])
         release = github.current()["releases"][0]
         self.assertEqual(release["body"], "Publish rehearsal: synthetic assets, not an SDK. Deleted when the run ends.\n")
-        self.assertEqual(len(release["assets"]), 67)
+        self.assertEqual(len(release["assets"]), 68)
         before = len(github.calls())
         second, _ = self.run_publish("publish-rehearsal", tag=tag, github=github, platforms=platforms)
         self.assertIn(f"must never reach: release verify {tag}", second.stderr)
@@ -386,7 +386,7 @@ class PublishStep(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-1500:])
         self.assertIn("did not verify the newest frozen tag", done.stdout + done.stderr)
         self.assertEqual(github.current()["published"], [])
-        self.assertEqual(len(github.current()["releases"][0]["assets"]), 17)
+        self.assertEqual(len(github.current()["releases"][0]["assets"]), 18)
 
     def test_an_unset_or_unexpected_flag_never_publishes(self) -> None:
         for value in (None, "", "yes", "TRUE"):
@@ -438,7 +438,7 @@ class PublishStep(unittest.TestCase):
                 calls = github.calls()
                 self.assertFalse(any(call[:2] == ["release", "create"] for call in calls))
                 if draft:
-                    self.assertEqual(len(state["releases"][0]["assets"]), 17)
+                    self.assertEqual(len(state["releases"][0]["assets"]), 18)
                 else:
                     self.assertFalse(any(call[:2] == ["release", "upload"] or
                                          "PATCH" in call or "DELETE" in call for call in calls))

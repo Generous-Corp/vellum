@@ -4813,6 +4813,8 @@ class ReleaseShapeTests(unittest.TestCase):
         script = "set -euo pipefail\n" + script + ")\n"
         first = self.root / "first"
         first.mkdir()
+        sidecar = f"vellum-sdk-{self.version}-darwin-arm64-provider.dSYM.zip"
+        (first / sidecar).write_bytes(b"provider dsym")
         self.manifest = {"schema": "vellum.web-payload.v1", "source_commit": self.commit,
                          "compiler": "emcc", "backend": "wasm",
                          "files": {"index.html": {"sha256": "0" * 64, "size": 1}}}
@@ -4821,7 +4823,8 @@ class ReleaseShapeTests(unittest.TestCase):
         subprocess.run(
             ["bash", "-c", script], cwd=self.repo, check=True, capture_output=True,
             env={**os.environ, "first": str(first), "archive": self.ARCHIVE,
-                 "RUNNER_TEMP": str(self.gpu_output)})
+                 "RUNNER_TEMP": str(self.gpu_output), "sidecar": sidecar,
+                 "sidecar_present": "true"})
         (self.gpu_output / "web-payload.json").write_text(
             json.dumps({**self.manifest, "output": "/runner/web-payload"}))
         (self.gpu_output / "pulp-view-audio-archive.json").write_text(json.dumps(self.fetch_receipt))
@@ -5276,10 +5279,12 @@ class ReleaseShapeTests(unittest.TestCase):
 
     def test_trusted_checksums_match_the_gpu_run_byte_for_byte(self) -> None:
         source = (self.gpu_output / "SHA256SUMS").read_bytes()
-        # The GPU run covers the archive and both installer files.
+        # The GPU run covers the archive, provider sidecar, and both installer files.
         self.assertEqual(
             sorted(line.split("  ", 1)[1] for line in source.decode("ascii").splitlines()),
-            sorted([self.ARCHIVE, "install.sh", "install_core.py"]))
+            sorted([self.ARCHIVE,
+                    f"vellum-sdk-{self.version}-darwin-arm64-provider.dSYM.zip",
+                    "install.sh", "install_core.py"]))
         result = self.run_finalizer()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.runner / "trusted/SHA256SUMS").read_bytes(), source)
