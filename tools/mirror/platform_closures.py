@@ -57,11 +57,6 @@ RECEIPT_PLATFORM = "macos-arm64"
 # recorded closure (the targets it carries and links), never from file names:
 # pulp-view-core itself owns sources such as midi_learn_menu.cpp.
 VIEW_AUDIO_TARGET = "pulp-view-audio"
-# Closure artifacts are generated JSON records. Keep the importer bounded even
-# when a remote artifact is malformed or unexpectedly compressed.
-MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
-MAX_MEMBER_BYTES = 16 * 1024 * 1024
-MAX_TOTAL_MEMBER_BYTES = 64 * 1024 * 1024
 # Each platform key and the configure identity its closures must carry
 # (CMake's CMAKE_SYSTEM_NAME and CMAKE_SYSTEM_PROCESSOR, as Pulp's exporter
 # records them).
@@ -95,8 +90,6 @@ def verify_export_artifact(repo: Path, key: str, record: dict[str, Any], archive
     metadata, and closure manifests must all agree with the record before the
     provenance lane accepts the platform.
     """
-    if len(archive) > MAX_ARCHIVE_BYTES:
-        raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact exceeds the size limit")
     export = record["export"]
     if hashlib.sha256(archive).hexdigest() != export["artifact_sha256"]:
         raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact digest differs from the record")
@@ -116,20 +109,8 @@ def verify_export_artifact(repo: Path, key: str, record: dict[str, Any], archive
         if any(not name or name.startswith(("/", "\\")) or ".." in Path(name).parts
                for name in names):
             raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact contains an unsafe member")
-        total_size = 0
-
-        def read_member(name: str) -> bytes:
-            nonlocal total_size
-            info = handle.getinfo(name)
-            if info.file_size < 0 or info.file_size > MAX_MEMBER_BYTES:
-                raise RecordError(f"{ROOT}/{key}/record.json: downloaded {name} exceeds the member size limit")
-            total_size += info.file_size
-            if total_size > MAX_TOTAL_MEMBER_BYTES:
-                raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact exceeds the total member size limit")
-            return handle.read(info)
-
         try:
-            export_meta = json.loads(read_member("export.json"))
+            export_meta = json.loads(handle.read("export.json"))
         except (UnicodeDecodeError, ValueError, KeyError) as exc:
             raise RecordError(f"{ROOT}/{key}/record.json: downloaded export.json is unreadable: {exc}") from exc
         expected_meta = {
@@ -144,7 +125,7 @@ def verify_export_artifact(repo: Path, key: str, record: dict[str, Any], archive
         downloaded_units = []
         for unit in record["units"]:
             name = f"{unit['name']}.json"
-            data = read_member(name)
+            data = handle.read(name)
             digest = hashlib.sha256(data).hexdigest()
             if digest != unit["closure_sha256"]:
                 raise RecordError(f"{ROOT}/{key}/record.json: downloaded {name} differs from the record")
