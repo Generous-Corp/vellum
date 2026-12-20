@@ -48,17 +48,25 @@ class RendererLockUpdateTest(unittest.TestCase):
                 update.verified_manifest(release, asset, self.scratch / asset, "b" * 64, "c" * 40)
 
     def wasm_release(self, asset="skia-build-wasm-wasm32-gpu-release.zip"):
-        """Small release double for the attested WASM archive path."""
+        """Small release double exposing all signed WASM subjects."""
         stem = asset.removesuffix(".zip")
         archive = self.scratch / asset
         with zipfile.ZipFile(archive, "w") as zipped:
             for name in update.lock.REQUIRED_LIBRARIES:
                 if name != "dawn_combined":
                     zipped.writestr(f"build/wasm-gpu/lib/Release/lib{name}.a", name.encode())
+        legal = self.scratch / f"{stem}.legal.json"
+        legal.write_text(json.dumps({"archive": {
+            "name": asset, "sha256": "b" * 64, "size": archive.stat().st_size,
+        }}))
+        toolchain = self.scratch / f"{stem}.emsdk.json"
+        toolchain.write_text('{"toolchain":"emsdk-6.0.2"}')
         bundle = self.scratch / f"{stem}.bundle.json"
         bundle.write_text("bundle")
-        names = {"provenance-attestation": bundle.name}
-        files = {bundle.name: (bundle, "d" * 64)}
+        names = {"legal-manifest": legal.name, "emsdk-toolchain": toolchain.name,
+                 "provenance-attestation": bundle.name}
+        files = {legal.name: (legal, "a" * 64), toolchain.name: (toolchain, "c" * 64),
+                 bundle.name: (bundle, "d" * 64)}
 
         class FakeRelease:
             def record(self, _stem, kind, _suffix):
@@ -71,8 +79,71 @@ class RendererLockUpdateTest(unittest.TestCase):
 
         return FakeRelease(), archive
 
+    def test_wasm_verified_manifest_vouches_for_toolchain_manifest(self):
+        release, archive = self.wasm_release()
+        statement = {"predicate": {"runDetails": {"metadata": {
+            "invocationId": f"{update.proof.BUILDER_REPOSITORY_URL}/actions/runs/1/attempts/1",
+        }}}}
+        subjects = {}
+
+        def check_statement(_statement, actual, _commit, _invocation):
+            subjects.update(actual)
+
+        with patch.object(update.proof, "bundle_statement", return_value=statement), \
+                patch.object(update.proof, "verify_statement", side_effect=check_statement), \
+                patch.object(update.proof, "verify_subject_with_sigstore") as verify:
+            manifest = update.verified_manifest(release, archive.name, archive, "b" * 64, "c" * 40)
+        self.assertEqual(set(subjects), {"archive", "legal manifest", "emsdk toolchain manifest"})
+        self.assertEqual(verify.call_args_list[-1].args[0], "emsdk toolchain manifest")
+        self.assertEqual(manifest["archive"]["name"], archive.name)
+
+    def test_wasm_verified_manifest_rejects_missing_or_wrong_toolchain_digest(self):
+        for mode in ("missing", "wrong"):
+            with self.subTest(mode=mode):
+                release, archive = self.wasm_release()
+                if mode == "missing":
+                    original = release.record
+
+                    def missing(stem, kind, suffix):
+                        if kind == "emsdk-toolchain":
+                            raise update.proof.VerificationError("missing emsdk toolchain manifest")
+                        return original(stem, kind, suffix)
+
+                    release.record = missing
+                statement = {"predicate": {"runDetails": {"metadata": {
+                    "invocationId": f"{update.proof.BUILDER_REPOSITORY_URL}/actions/runs/1/attempts/1",
+                }}}}
+
+                def check_statement(_statement, actual, _commit, _invocation):
+                    if mode == "wrong" and actual["emsdk toolchain manifest"][1] != "c" * 64:
+                        raise update.proof.VerificationError("toolchain digest differs")
+
+                if mode == "wrong":
+                    original_download = release.download
+
+                    def wrong_download(name):
+                        path, digest = original_download(name)
+                        if name.endswith(".emsdk.json"):
+                            return path, "e" * 64
+                        return path, digest
+
+                    release.download = wrong_download
+                with patch.object(update.proof, "bundle_statement", return_value=statement), \
+                        patch.object(update.proof, "verify_statement", side_effect=check_statement), \
+                        patch.object(update.proof, "verify_subject_with_sigstore"):
+                    with self.assertRaises(update.proof.VerificationError):
+                        update.verified_manifest(release, archive.name, archive, "b" * 64, "c" * 40)
+
     def test_wasm_without_legal_manifest_is_refused(self):
         release, archive = self.wasm_release()
+        original = release.record
+
+        def missing(stem, kind, suffix):
+            if kind == "legal-manifest":
+                raise update.proof.VerificationError("no published legal-manifest")
+            return original(stem, kind, suffix)
+
+        release.record = missing
         with self.assertRaisesRegex(update.proof.VerificationError, "legal-manifest"):
             update.verified_manifest(release, archive.name, archive, "b" * 64, "c" * 40)
 
@@ -132,7 +203,8 @@ class RendererLockUpdateTest(unittest.TestCase):
                    if row.get("name") == "V8")
         v8 = {"tag": row["version"], "asset": row["url"].rsplit("/", 1)[1],
               "archive_sha256": row["sha256"], "metadata_sha256": row["release_metadata_sha256"],
-              "built_revision": row["built_revision"]}
+              "built_revision": row["built_revision"], "v8_version": row["v8_version"],
+              "skia_release_tag": row["skia_release_tag"]}
         sources = {"skia": row["paired_skia"], "dawn": row["paired_dawn"]}
         update.check_consumed_v8(v8, sources, lock_path)
         data = update.decode(lock_path.read_bytes())
@@ -140,6 +212,13 @@ class RendererLockUpdateTest(unittest.TestCase):
         lock_path.write_text(json.dumps(data), encoding="utf-8")
         with self.assertRaisesRegex(update.proof.VerificationError, "archive pin differs"):
             update.check_consumed_v8(v8, sources, lock_path)
+        for field in ("v8_version", "skia_release_tag"):
+            data = update.decode((update.ROOT / "provenance/third-party-lock.json").read_bytes())
+            next(item for item in data["dependencies"] if item.get("name") == "V8")[field] = "wrong"
+            lock_path.write_text(json.dumps(data), encoding="utf-8")
+            with self.subTest(field=field), self.assertRaisesRegex(
+                    update.proof.VerificationError, "source identities differ"):
+                update.check_consumed_v8(v8, sources, lock_path)
 
     def test_rejected_generation_preserves_output(self):
         output = self.scratch / "candidate.json"

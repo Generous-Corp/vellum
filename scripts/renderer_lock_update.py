@@ -200,6 +200,7 @@ def verify_v8(release: Release, milestone: str, sources: dict) -> dict:
             "V8 metadata does not pair with the Skia/Dawn source tuple")
     return {"tag": release.tag, "asset": asset, "archive_sha256": archive_sha,
             "metadata_sha256": metadata_sha, "built_revision": pair["built_revision"],
+            "v8_version": match[2], "skia_release_tag": pair["skia_release_tag"],
             "skia": sources["skia"], "dawn": sources["dawn"]}
 
 
@@ -219,6 +220,8 @@ def check_consumed_v8(v8: dict, sources: dict, lock_path: Path = ROOT /
             and row.get("release_metadata_sha256") == v8["metadata_sha256"],
             "the consumed V8 metadata pin differs from the verified release")
     require(row.get("built_revision") == v8["built_revision"]
+            and row.get("v8_version") == v8["v8_version"]
+            and row.get("skia_release_tag") == v8["skia_release_tag"]
             and row.get("paired_skia") == sources["skia"]
             and row.get("paired_dawn") == sources["dawn"],
             "the consumed V8 source identities differ from the verified release")
