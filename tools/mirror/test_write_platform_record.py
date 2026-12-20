@@ -28,6 +28,7 @@ class WriterTest(unittest.TestCase):
         self.git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
                  "commit", "-qm", "Fixture exporter")
         self.sha = self.git("rev-parse", "HEAD")
+        self.blob = self.git("rev-parse", f"{self.sha}:{writer.records.EXPORTER}")
         self.git("update-ref", "refs/remotes/origin/main", self.sha)
         self.key = "macos-arm64"
         self.run = "https://github.com/Generous-Corp/pulp/actions/runs/123456789"
@@ -77,6 +78,8 @@ class WriterTest(unittest.TestCase):
         def gh_api(path):
             responses = {
                 f"repos/Generous-Corp/pulp/compare/{self.sha}...main": comparison,
+                f"repos/Generous-Corp/pulp/contents/{writer.records.EXPORTER}?ref={self.sha}":
+                    {"type": "file", "path": writer.records.EXPORTER, "sha": self.blob},
                 "repos/Generous-Corp/pulp/actions/runs/123456789": run,
                 "repos/Generous-Corp/pulp/actions/runs/123456789/artifacts?per_page=100": listing,
             }
@@ -116,6 +119,32 @@ class WriterTest(unittest.TestCase):
             self.stage(self.archive(extra=True))
         self.assertFalse(self.output.exists())
         self.stage()
+
+    def test_local_exporter_contents_cannot_change_the_canonical_blob_pin(self):
+        exporter = self.pulp / writer.records.EXPORTER
+        exporter.write_text("# locally replaced exporter\n")
+        output = self.stage()
+        record, _ = writer.records.load_record(output, self.key)
+        self.assertEqual(record["tool"]["pulp_blob"], self.blob)
+
+    def test_oversized_archive_is_rejected_before_authentication(self):
+        with mock.patch.object(writer, "load_verifier") as load_verifier:
+            with self.assertRaisesRegex(writer.records.RecordError, "size limit"):
+                writer.stage(self.root, self.pulp, self.key, self.run,
+                             b"x" * (writer.records.MAX_ARCHIVE_BYTES + 1), self.output)
+        load_verifier.assert_not_called()
+
+    def test_oversized_member_is_rejected_before_publication(self):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as bundle:
+            bundle.writestr("export.json", json.dumps(self.meta))
+            bundle.writestr("foundation.json", b"x" * (writer.records.MAX_MEMBER_BYTES + 1))
+            for unit in writer.UNITS:
+                if unit != "foundation":
+                    bundle.writestr(f"{unit}.json", json.dumps(self.closure))
+        with self.assertRaisesRegex(writer.records.RecordError, "member size limit"):
+            self.stage(archive=stream.getvalue())
+        self.assertFalse(self.output.exists())
 
     def test_local_main_cannot_override_authenticated_ancestry(self):
         self.git("merge-base", "--is-ancestor", self.sha, "origin/main")
