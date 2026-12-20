@@ -21,6 +21,12 @@ class ClassifyTests(unittest.TestCase):
     def test_aarch64_elf64_passes(self) -> None:
         self.assertEqual(check.classify(elf_header(check.EM_AARCH64)), "ok")
 
+    def test_x86_64_elf64_passes_for_x86_64_target(self) -> None:
+        self.assertEqual(check.classify(elf_header(check.EM_X86_64), check.EM_X86_64), "ok")
+
+    def test_x86_64_object_is_refused_for_aarch64_target(self) -> None:
+        self.assertIn("x86_64", check.classify(elf_header(check.EM_X86_64)))
+
     def test_host_architecture_object_is_refused(self) -> None:
         self.assertIn("x86_64", check.classify(elf_header(check.EM_X86_64)))
 
@@ -48,6 +54,15 @@ class BuildDirTests(unittest.TestCase):
     def test_all_aarch64_with_expected_count_passes(self) -> None:
         root = self.build([elf_header(check.EM_AARCH64)] * 3)
         self.assertEqual(check.check_objects(root, 3), [])
+
+    def test_all_x86_64_with_expected_machine_passes(self) -> None:
+        root = self.build([elf_header(check.EM_X86_64)] * 3)
+        self.assertEqual(check.check_objects(root, 3, check.EM_X86_64), [])
+
+    def test_aarch64_object_is_refused_for_x86_64_target(self) -> None:
+        root = self.build([elf_header(check.EM_AARCH64)])
+        problems = check.check_objects(root, 1, check.EM_X86_64)
+        self.assertIn("aarch64", problems[0])
 
     def test_one_host_object_fails_the_lane(self) -> None:
         root = self.build([elf_header(check.EM_AARCH64), elf_header(check.EM_X86_64)])
