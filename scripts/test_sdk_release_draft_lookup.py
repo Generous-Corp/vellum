@@ -22,7 +22,7 @@ WORKFLOW = ROOT / ".github/workflows/sdk-release.yml"
 TAG = "v9.9.9"
 NAME = "Vellum 9.9.9 SDK"
 NOTES = (
-    "Vellum is in active development. Pin the SDK to this exact version.\n\n"
+    "The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest.\n\n"
     "Check your downloads with [SHA256SUMS](https://github.com/o/r/releases/download/v9.9.9/SHA256SUMS).\n\n"
     "[Machine-readable verification](https://github.com/o/r/releases/download/v9.9.9/"
     "release-assets-verification.json) records the files checked before publication.\n"
@@ -417,15 +417,16 @@ class ReleaseNotesTest(unittest.TestCase):
         notes = release_notes.render(self.REPOSITORY, "v0.2.6", self.DARWIN_ASSETS)
         base = self.DOWNLOAD_BASE
         self.assertEqual(notes, (
-            "Vellum is in active development. Pin the SDK to this exact version.\n\n"
+            "The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest.\n\n"
             "| Platform | Vellum SDK | GPU runtime | RmlUi SDK |\n"
             "| --- | --- | --- | --- |\n"
             f"| macOS (Apple silicon) | [tar.gz]({base}/vellum-sdk-0.2.6-darwin-arm64.tar.gz)"
             f" | [tar.gz]({base}/vellum-gpu-runtime-0.2.6-darwin-arm64.tar.gz)"
             f" | [tar.gz]({base}/vellum-rmlui-sdk-0.2.6-darwin-arm64.tar.gz) |\n\n"
-            "- **Vellum SDK**. Build apps and editors with Vellum.\n"
-            "- **GPU runtime**. Add rendering and GPU device access to your app.\n"
-            "- **RmlUi SDK**. Build interfaces with RmlUi.\n\n"
+            "- **Vellum SDK**: the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work.\n"
+            "- **GPU runtime**: Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI.\n"
+            "- **RmlUi SDK**: [RmlUi](https://mikke89.github.io/RmlUiDoc/), an HTML/CSS-style UI library, with a Metal renderer of our own, so it needs neither Vellum nor Dawn. Pulp supports it as a second UI option beside Vellum.\n\n"
+            "Use the same version of all three.\n\n"
             "The Apple silicon SDK libraries target macOS 13.3 or later. "
             "The `vellum` CLI and native macOS `.app` bundles it packages require macOS 15 or later. "
             "The CLI packages static web output separately for hosting and use in a browser.\n\n"
@@ -441,6 +442,17 @@ class ReleaseNotesTest(unittest.TestCase):
             f" ([web-payload.json]({base}/web-payload.json)).\n"
         ))
 
+    def test_macos_only_body_keeps_sections_in_release_order(self) -> None:
+        body = release_notes.render(self.REPOSITORY, "v0.2.6", self.DARWIN_ASSETS)
+        sections = body.rstrip("\n").split("\n\n")
+        self.assertEqual([section.splitlines()[0] for section in sections[:5]], [
+            "The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest.",
+            "| Platform | Vellum SDK | GPU runtime | RmlUi SDK |",
+            "- **Vellum SDK**: the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work.",
+            "Use the same version of all three.",
+            "The Apple silicon SDK libraries target macOS 13.3 or later. The `vellum` CLI and native macOS `.app` bundles it packages require macOS 15 or later. The CLI packages static web output separately for hosting and use in a browser.",
+        ])
+
     def test_mixed_platforms_only_link_staged_assets(self) -> None:
         staged = {
             "vellum-sdk-0.2.6-windows-x64.zip", "vellum-gpu-runtime-0.2.6-linux-x64.tar.gz",
@@ -452,16 +464,17 @@ class ReleaseNotesTest(unittest.TestCase):
         notes = release_notes.render(self.REPOSITORY, "v0.2.6", staged)
         base = self.DOWNLOAD_BASE
         self.assertEqual(notes, (
-            "Vellum is in active development. Pin the SDK to this exact version.\n\n"
+            "The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest.\n\n"
             "| Platform | Vellum SDK | GPU runtime | RmlUi SDK |\n"
             "| --- | --- | --- | --- |\n"
             f"| macOS (Intel) | [tar.gz]({base}/vellum-sdk-0.2.6-darwin-x64.tar.gz)"
             f" |  | [tar.gz]({base}/vellum-rmlui-sdk-0.2.6-darwin-x86_64.tar.gz) |\n"
             f"| Windows (Intel or AMD) | [zip]({base}/vellum-sdk-0.2.6-windows-x64.zip) |  |  |\n"
             f"| Linux (Intel or AMD) |  | [tar.gz]({base}/vellum-gpu-runtime-0.2.6-linux-x64.tar.gz) |  |\n\n"
-            "- **Vellum SDK**. Build apps and editors with Vellum.\n"
-            "- **GPU runtime**. Add rendering and GPU device access to your app.\n"
-            "- **RmlUi SDK**. Build interfaces with RmlUi.\n\n"
+            "- **Vellum SDK**: the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work.\n"
+            "- **GPU runtime**: Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI.\n"
+            "- **RmlUi SDK**: [RmlUi](https://mikke89.github.io/RmlUiDoc/), an HTML/CSS-style UI library, with a Metal renderer of our own, so it needs neither Vellum nor Dawn. Pulp supports it as a second UI option beside Vellum.\n\n"
+            "Use the same version of all three.\n\n"
             "Check your downloads with"
             f" [vellum-gpu-runtime-linux-x64.sha256]({base}/vellum-gpu-runtime-linux-x64.sha256).\n\n"
             "Web payload metadata describes the SDK’s browser Wasm proof"
