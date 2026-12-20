@@ -1116,7 +1116,10 @@ def build(args: argparse.Namespace) -> dict[str, object]:
 
         digest = sha256(archive)
         checksums = publication_dir / "SHA256SUMS"
-        checksums.write_text(f"{digest}  {asset_name}\n", encoding="utf-8")
+        checksum_lines = [f"{digest}  {asset_name}"]
+        if sidecar_archive is not None:
+            checksum_lines.append(f"{sha256(sidecar_archive)}  {sidecar_archive.name}")
+        checksums.write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
         evidence: dict[str, object] = {
             "schema": EVIDENCE_SCHEMA,
             "artifact": asset_name,
