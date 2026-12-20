@@ -4265,7 +4265,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         return module.step_script(text, "windows", name)
 
-    def test_both_windows_legs_build_the_mirror_with_gpu(self) -> None:
+    def test_only_windows_x64_builds_the_mirror_with_gpu(self) -> None:
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         job = workflow_jobs(text)["windows"]
         legs = re.findall(r"(?m)^          - arch: (\w+)\n"
@@ -4274,7 +4274,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                           r"            mirror_gpu: '(ON|OFF)'$", job)
         self.assertCountEqual(legs, [
             ("x64", '["windows-2022"]', "windows-x64", "ON"),
-            ("ARM64", '["windows-11-arm"]', "windows-arm64", "ON"),
+            ("ARM64", '["windows-11-arm"]', "windows-arm64", "OFF"),
         ])
         self.assertIn("        if: matrix.mirror_gpu == 'ON'\n", job)
         self.assertIn("      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}\n", job)
@@ -4289,7 +4289,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
     def test_configure_passes_and_checks_the_matrix_profile(self) -> None:
         configure = self.step("Configure")
         check = self.step("Check what the configure enabled")
-        for arch, enabled in (("x64", "ON"), ("ARM64", "ON"), ("ARM64", "OFF")):
+        for arch, enabled in (("x64", "ON"), ("ARM64", "OFF")):
             with self.subTest(arch=arch, enabled=enabled), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 archive = str(root / "archive with spaces.zip") if enabled == "ON" else ""

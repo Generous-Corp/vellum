@@ -1,7 +1,8 @@
 name: Windows
 
-# Builds Vellum with MSVC on Windows x64 and ARM64. Each leg uses its
-# architecture's mirror closure and locked Skia/Dawn archive.
+# Builds Vellum with MSVC on Windows x64 and ARM64. The x64 leg uses the
+# Windows mirror closure and locked Skia/Dawn archive; ARM64 stays on the
+# non-mirror profile until its GPU compute port is available.
 #
 # Tests: every registered test not run by the Python interpreter (the C++
 # binaries and the CMake install-consumer scripts) must pass, and a named set
@@ -61,7 +62,7 @@ jobs:
           - arch: ARM64
             runs_on: '["windows-11-arm"]'
             renderer_platform: windows-arm64
-            mirror_gpu: 'ON'
+            mirror_gpu: 'OFF'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 120
     env:
