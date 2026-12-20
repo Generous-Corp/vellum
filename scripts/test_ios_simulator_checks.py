@@ -38,6 +38,11 @@ def junit(cases, output=RAN):
     return f"<testsuite>{body}</testsuite>"
 
 
+def ctest_names(output):
+    return {match.group(1) for match in re.finditer(r"^\s*Test #[0-9]+: (\S+)$",
+                                                     output, re.MULTILINE)}
+
+
 ALL = {name: "pass" for name in checks.REQUIRED_TESTS}
 RUNTIME = "vellum.rmlui.metal-ios-runtime"
 CONTROL = "vellum.rmlui.metal-ios-runtime-control"
@@ -79,8 +84,8 @@ class PlatformTests(Fixture):
                             f"  cmdsize 24\n platform {platform}\n")
         return members
 
-    def otool_member(self, index, platform):
-        text = f"libx.a(member{index}.o):\nLoad command 1\n      cmd LC_BUILD_VERSION\n"
+    def otool_member(self, index, platform, archive="libx.a"):
+        text = f"{archive}(member{index}.o):\nLoad command 1\n      cmd LC_BUILD_VERSION\n"
         if platform is not None:
             text += f"  cmdsize 24\n platform {platform}\n"
         return text
@@ -90,7 +95,7 @@ class PlatformTests(Fixture):
         args = ("--sdk", sdk) if sdk else ()
         members = "\n".join(f"member{index}.o" for index in range(len(platforms)))
         with patch.object(checks, "_run", side_effect=[
-            archs, members, *(self.otool_member(index, platform)
+            archs, members, *(self.otool_member(index, platform, str(library))
                               for index, platform in enumerate(platforms))
         ]) as tool:
             result = run("platform", library, *args)[0]
@@ -138,6 +143,29 @@ class PlatformTests(Fixture):
                   "      cmd LC_BUILD_VERSION\n  cmdsize 24\n platform 7\n"
                   "  member1.o\n")
         self.assertFalse(checks.archive_members_match(output, "7", ["member0.o", "member1.o"]))
+
+    def test_selected_member_rejects_wrong_archive(self):
+        output = self.otool_member(0, 7).replace("libx.a", "other.a", 1)
+        self.assertFalse(checks.archive_member_match(output, "7", "libx.a", "member0.o"))
+
+    def test_selected_member_rejects_same_basename_from_another_directory(self):
+        output = self.otool_member(0, 7, "/other/archive/libx.a")
+        self.assertFalse(checks.archive_member_match(output, "7", "/requested/libx.a", "member0.o"))
+
+    def test_selected_member_rejects_later_member_records(self):
+        valid = self.otool_member(0, 7)
+        for later in ("libx.a(member1.o):\n", "libx.a(member1.o)\n", "member1.o:\n", "  member1.o\n"):
+            with self.subTest(later=later):
+                output = valid + later + "Load command 1\n      cmd LC_BUILD_VERSION\n"
+                output += "  cmdsize 24\n platform 7\n"
+                self.assertFalse(checks.archive_member_match(output, "7", "libx.a", "member0.o"))
+
+    def test_cli_rejects_unstamped_member_before_later_valid_record(self):
+        library = self.write("libx.a", "")
+        selected = (f"{library}(member0.o):\nmember1.o\nLoad command 1\n"
+                    "      cmd LC_BUILD_VERSION\n  cmdsize 24\n platform 7\n")
+        with patch.object(checks, "_run", side_effect=["arm64\n", "member0.o\n", selected]):
+            self.assertEqual(run("platform", library)[0], 1)
 
     def test_device_rejects_simulator_and_missing_platform_members(self):
         for platforms in ((7,), (2, 7), (2, None)):
@@ -200,6 +228,12 @@ class WorkflowConfigureTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         consumer = root / "tools/mirror/consumer/ios-auv3"
         cmake = (consumer / "CMakeLists.txt").read_text()
+        workflow = (root / ".github/workflows/ios.yml").read_text()
+        simulator_run = workflow.split("- name: Run the simulator tests with none skipped", 1)[1]
+        simulator_run = simulator_run.split("- name:", 1)[0]
+        self.assertIn("--label-exclude gui", simulator_run)
+        self.assertIn("vellum.rmlui.metal-ios-runtime-control", simulator_run)
+        self.assertIn("--output-junit", simulator_run)
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "fixture"
             fixture.mkdir()
@@ -225,11 +259,9 @@ class WorkflowConfigureTest(unittest.TestCase):
             unfiltered = subprocess.run(
                 ["ctest", "--test-dir", str(fixture_build), "-N"],
                 check=True, capture_output=True, text=True).stdout
-            names = {match.group(1) for match in re.finditer(r"^\s*Test #[0-9]+: (\S+)$",
-                                                               unfiltered, re.MULTILINE)}
+            names = ctest_names(unfiltered)
             for name in (RUNTIME, CONTROL):
-                self.assertNotIn(name, {match.group(1) for match in re.finditer(
-                    r"^\s*Test #[0-9]+: (\S+)$", excluded, re.MULTILINE)})
+                self.assertNotIn(name, ctest_names(excluded))
                 self.assertIn(name, names)
 
             only_control = Path(tmp) / "only-control"
@@ -243,12 +275,16 @@ class WorkflowConfigureTest(unittest.TestCase):
             only_output = subprocess.run(
                 ["ctest", "--test-dir", str(only_build), "-N"],
                 check=True, capture_output=True, text=True).stdout
-            only_names = {match.group(1) for match in re.finditer(
-                r"^\s*Test #[0-9]+: (\S+)$", only_output, re.MULTILINE)}
+            only_names = ctest_names(only_output)
             self.assertNotIn(RUNTIME, only_names)
             self.assertIn(CONTROL, only_names)
 
-            if shutil.which("xcrun") is None:
+            if shutil.which("xcrun") is None or shutil.which("ninja") is None:
+                return
+            sdk = subprocess.run(
+                ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"],
+                capture_output=True, text=True, check=False, timeout=30)
+            if sdk.returncode != 0 or not Path(sdk.stdout.strip()).is_dir():
                 return
             build = Path(tmp) / "configured-build"
             subprocess.run([
@@ -264,16 +300,11 @@ class WorkflowConfigureTest(unittest.TestCase):
             unfiltered = subprocess.run(
                 ["ctest", "--test-dir", str(build), "-N"],
                 check=True, capture_output=True, text=True).stdout
+            configured_names = ctest_names(unfiltered)
+            excluded_names = ctest_names(excluded)
             for name in (RUNTIME, CONTROL):
-                self.assertNotIn(name, excluded)
-                self.assertIn(name, unfiltered)
-
-        workflow = (root / ".github/workflows/ios.yml").read_text()
-        simulator_run = workflow.split("- name: Run the simulator tests with none skipped", 1)[1]
-        simulator_run = simulator_run.split("- name:", 1)[0]
-        self.assertIn("--label-exclude gui", simulator_run)
-        self.assertIn("vellum.rmlui.metal-ios-runtime-control", simulator_run)
-        self.assertIn("--output-junit", simulator_run)
+                self.assertNotIn(name, excluded_names)
+                self.assertIn(name, configured_names)
 
     def test_device_compile_checks_device_archives(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()

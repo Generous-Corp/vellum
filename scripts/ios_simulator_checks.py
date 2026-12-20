@@ -24,6 +24,8 @@ from pathlib import Path
 SDK_PLATFORMS = {"iphoneos": "2", "iphonesimulator": "7"}
 _ARCHIVE_HEADER = re.compile(r"^Archive : .+$")
 _ARCHIVE_MEMBER_HEADER = re.compile(r"^(?P<archive>.+)\((?P<member>[^()\n]+)\):[ \t]*$")
+_MEMBER_RECORD = re.compile(
+    r"^[ \t]*(?:[^()\s]+\([^()\n]+\)|[^()\s]+\.(?:o|bc|swiftmodule)):?" r"[ \t]*$")
 
 REQUIRED_TESTS = (
     "vellum.rmlui.metal-ios-compile",
@@ -88,13 +90,21 @@ def _member_matches(member: str, platform: str) -> bool:
                       r"[ \t]*platform (\d+)[ \t]*$", member, flags=re.MULTILINE) == [platform]
 
 
-def archive_member_match(otool_output: str, platform: str, expected_member: str) -> bool:
+def archive_member_match(otool_output: str, platform: str, expected_archive: str,
+                         expected_member: str) -> bool:
     """Validate one member inspected independently by `otool -l archive(member)`."""
     lines = otool_output.splitlines()
     if not lines:
         return False
     header = _ARCHIVE_MEMBER_HEADER.fullmatch(lines[0])
-    if not header or header.group("member") != expected_member:
+    if (not header or Path(header.group("archive")).resolve(strict=False)
+            != Path(expected_archive).resolve(strict=False)
+            or header.group("member") != expected_member):
+        return False
+    # A member-specific invocation must contain exactly that member.  Reject a later
+    # archive header, including an unqualified malformed member record, before its
+    # load commands can lend a platform stamp to the requested member.
+    if any(_ARCHIVE_HEADER.fullmatch(line) or _MEMBER_RECORD.fullmatch(line) for line in lines[1:]):
         return False
     return _member_matches("\n".join(lines[1:]), platform)
 
@@ -175,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
             if (not expected_members or len(set(expected_members)) != len(expected_members) or any(
                     not archive_member_match(
                         _run(["xcrun", "otool", "-l", f"{library}({member})"]),
-                        platform, member)
+                        platform, str(library), member)
                     for member in expected_members)):
                 print(f"::error::{library}: expected LC_BUILD_VERSION platform {platform} "
                       f"({args.sdk}) in every archive member")
