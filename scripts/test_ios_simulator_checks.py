@@ -3,6 +3,7 @@ from pathlib import Path
 import contextlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -224,6 +225,31 @@ class RuntimeOutputTests(Fixture):
 
 
 class WorkflowConfigureTest(unittest.TestCase):
+    def test_ctest_scan_error_fails_closed(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ios.yml").read_text()
+        self.assertIn("source scripts/ios_ctest_selection.sh", workflow)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = Path(tmp) / "bin"
+            fake_bin.mkdir()
+            fake_awk = fake_bin / "awk"
+            for status in (1, 2):
+                with self.subTest(status=status):
+                    fake_awk.write_text(f"#!/bin/sh\nexit {status}\n")
+                    fake_awk.chmod(0o755)
+                    env = os.environ.copy()
+                    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+                    result = subprocess.run(
+                        ["bash", "-c", (
+                            "source \"$1\"; "
+                            "assert_ctest_selection absent 'Test #1: fixture' "
+                            "vellum.rmlui.metal-ios-runtime"
+                        ), "ctest-selection-test", str(root / "scripts/ios_ctest_selection.sh")],
+                        env=env, capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("failed to scan the CTest selection", result.stdout)
+
     def test_gui_labels_exclude_both_runtime_tests_locally(self):
         root = Path(__file__).resolve().parents[1]
         consumer = root / "tools/mirror/consumer/ios-auv3"
