@@ -11,15 +11,6 @@ on:
     workflows: [Locked macOS GPU proof]
     types: [completed]
 
-# GitHub's `make_latest` flag is repository-wide, while each run also mutates a
-# tag-scoped draft and its assets.  Keep the whole finalizer exclusive so a
-# second tag cannot overwrite latest (or a retry can race the same draft).
-concurrency:
-  # GitHub latest is repository-wide. Serialize draft, publication and latest
-  # mutation together so no release can roll back another tag's winner.
-  group: sdk-release-${{ github.repository }}
-  cancel-in-progress: false
-
 permissions:
   actions: read
   contents: read
@@ -322,6 +313,12 @@ jobs:
       (startsWith(github.event.workflow_run.head_branch, 'v') ||
         startsWith(github.event.workflow_run.head_branch, 'dry-run/v')) &&
       github.event.workflow_run.conclusion == 'success'
+    # Serialize mutations for one tag, while allowing different release tags to
+    # queue independently. The post-write selector and recovery path reconcile
+    # the repository-wide latest winner across those independent finalizers.
+    concurrency:
+      group: sdk-release-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
     environment: app-key
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     env:
@@ -1202,8 +1199,11 @@ jobs:
               set -e
               if [ "$post_latest_status" -ne 0 ]; then
                 if [ "$post_latest_status" -eq 2 ]; then
-                  winner_id="$(cat "$RUNNER_TEMP/latest-winner-id" 2>/dev/null || true)"
-                  restore_latest "release $RELEASE_TAG was superseded during latest promotion" "$winner_id"
+                  # Never promote the scanned winner here: it has not gone
+                  # through this finalizer's attestation and retirement checks.
+                  # restore_latest preserves a winner that is already live, or
+                  # restores the snapshot captured before this promotion.
+                  restore_latest "release $RELEASE_TAG was superseded during latest promotion"
                 fi
                 restore_latest "latest promotion re-check failed"
               fi
@@ -1263,6 +1263,9 @@ jobs:
       always() &&
       github.event.workflow_run.event == 'push' &&
       startsWith(github.event.workflow_run.head_branch, 'dry-run/v')
+    concurrency:
+      group: sdk-release-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
     environment: app-key
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     steps:

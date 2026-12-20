@@ -139,7 +139,7 @@ method = option("--method") or "GET"
 path = next(a for a in args[1:] if a.startswith("repos/"))
 jq = option("--jq")
 if path == f"repos/{repo}/immutable-releases":
-    if state.get("fail_guard_after_promotion") and state.get("latest_id") is not None:
+    if state.get("fail_guard_after_promotion") and state.get("promotion_count", 0) >= state.get("fail_guard_after_promotion_at", 1):
         print("false" if jq == ".enabled" else json.dumps({"enabled": False, "enforced_by_owner": False})); sys.exit(0)
     print("true" if jq == ".enabled" else json.dumps({"enabled": True, "enforced_by_owner": False})); sys.exit(0)
 if path == f"repos/{repo}/rulesets?includes_parents=true&per_page=100":
@@ -506,7 +506,7 @@ class PublishStep(unittest.TestCase):
 
     def test_latest_promotion_serializes_all_release_tags(self) -> None:
         text = (WORKFLOWS / "sdk-release.yml").read_text()
-        self.assertIn("group: sdk-release-${{ github.repository }}", text)
+        self.assertIn("group: sdk-release-${{ github.event.workflow_run.head_branch }}", text)
         self.assertIn("cancel-in-progress: false", text)
         self.assertIn("releases-after-latest.json", text)
         self.assertIn("was superseded during latest promotion", text)
@@ -693,13 +693,20 @@ class PublishStep(unittest.TestCase):
         ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
         ruleset["name"] = f"freeze-{tag}"
         ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
-        existing = {"id": 7, "tag_name": tag, "name": "Vellum 0.1.10 SDK", "body": "", "draft": False,
-                    "immutable": True, "prerelease": False, "published_at": "2026-11-04T00:00:00Z", "assets": []}
-        github = FakeGitHub(self, {tag: TAG_OBJECT}, [existing], rulesets=[ruleset],
-                            initial_latest_id=7, fail_guard_after_promotion=True)
+        github = FakeGitHub(self, {tag: TAG_OBJECT}, rulesets=[ruleset])
+        seeded, _ = self.run_publish("false", tag=tag, github=github)
+        self.assertEqual(seeded.returncode, 0, seeded.stderr[-2000:])
+        state = github.current()
+        self.assertEqual(state["latest_id"], state["releases"][0]["id"])
+        state["fail_guard_after_promotion"] = True
+        state["fail_guard_after_promotion_at"] = state["promotion_count"] + 1
+        github.state.write_text(json.dumps(state))
         done, _ = self.run_publish("false", tag=tag, github=github)
         self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(github.current()["latest_id"], 7)
+        self.assertEqual(github.current()["latest_id"], state["latest_id"])
+        calls = github.calls()
+        self.assertGreaterEqual(sum("make_latest=true" in call for call in calls), 2)
+        self.assertGreaterEqual(sum("releases/latest" in " ".join(call) for call in calls), 2)
 
     def test_post_promotion_guard_failure_is_reverted(self) -> None:
         tag = "v0.1.10"
