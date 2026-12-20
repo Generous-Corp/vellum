@@ -18,7 +18,6 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
-from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_dry_run as dry  # noqa: E402
@@ -171,14 +170,20 @@ if path.startswith(f"repos/{repo}/git/ref/tags/"):
 if method == "DELETE" and path.startswith(f"repos/{repo}/git/refs/tags/"):
     state["tags"].pop(path[len(f"repos/{repo}/git/refs/tags/"):]); save(); sys.exit(0)
 if path.startswith(f"repos/{repo}/releases?"):
+    if state.get("retire_during_latest_scan") and state["published"] and not state["retire_triggered"]:
+        state["retire_on_read"] = state["retirement_reads"] + 1
+        state["retire_triggered"] = True
+        save()
     print(json.dumps([state["releases"]])); sys.exit(0)
 if path.startswith(f"repos/{repo}/releases/tags/"):
     tag = path[len(f"repos/{repo}/releases/tags/"):]
     print(json.dumps(next(r for r in state["releases"] if r["tag_name"] == tag)))
     sys.exit(0)
 if path == f"repos/{repo}/releases/latest":
-    published = [r for r in state["releases"] if not r["draft"] and not r["prerelease"]]
-    print(json.dumps(max(published, key=lambda r: tuple(int(p) for p in r["tag_name"][1:].split(".")))))
+    latest_id = state.get("latest_id")
+    if latest_id is None:
+        sys.exit("latest release was never promoted")
+    print(json.dumps(release_by_id(latest_id)))
     sys.exit(0)
 if method == "DELETE" and path.startswith(f"repos/{repo}/releases/assets/"):
     aid = int(path.rsplit("/", 1)[1])
@@ -194,6 +199,13 @@ if path.startswith(f"repos/{repo}/releases/") and path.rsplit("/", 1)[1].isdigit
         if "draft=false" in args:
             state["published"].append(rid)
             release.update(draft=False, immutable=True, published_at="2026-11-04T00:00:00Z")
+        if "-f" in args and "make_latest=true" in args:
+            if state.get("retire_during_promotion"):
+                state["retire_on_read"] = state["retirement_reads"] + 1
+                state["retire_during_promotion"] = False
+            state["latest_id"] = rid
+        if "-f" in args and "make_latest=false" in args and state.get("latest_id") == rid:
+            state["latest_id"] = None
         save()
     print(json.dumps(release)); sys.exit(0)
 sys.exit("fake gh: unexpected api " + " ".join(args))
@@ -222,7 +234,9 @@ print(path)
 class FakeGitHub:
     def __init__(self, case: unittest.TestCase, tags: dict[str, str], releases: list | None = None,
                  runs: dict | None = None, tag_objects: dict | None = None,
-                 rulesets: list | None = None, *, retire_on_read: int = 0) -> None:
+                 rulesets: list | None = None, *, retire_on_read: int = 0,
+                 retire_during_latest_scan: bool = False,
+                 retire_during_promotion: bool = False) -> None:
         temporary = tempfile.TemporaryDirectory()
         case.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -242,7 +256,10 @@ class FakeGitHub:
         self.state.write_text(json.dumps({"tags": tags, "releases": releases or [], "published": [], "next": 100,
                                           "runs": runs or {}, "tag_objects": tag_objects or {},
                                           "rulesets": rulesets or [], "retire_on_read": retire_on_read,
-                                          "retirement_reads": 0}))
+                                          "retirement_reads": 0, "latest_id": None,
+                                          "retire_during_latest_scan": retire_during_latest_scan,
+                                          "retire_triggered": False,
+                                          "retire_during_promotion": retire_during_promotion}))
         self.log = self.root / "calls.log"
         self.log.write_text("")
 
@@ -425,7 +442,7 @@ class PublishStep(unittest.TestCase):
     def test_a_publish_rehearsal_publishes_its_own_draft(self) -> None:
         # release-publish-rehearsal.yml's mode: the same step creates the
         # draft, publishes it, and goes on to the post-publish checks, which
-        # this stand-in refuses at `gh release verify`.
+        # this stand-in accepts.
         done, github = self.run_publish("publish-rehearsal", tag="publish-rehearsal/41-1")
         self.assertEqual(github.current()["published"], [101])
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
@@ -458,6 +475,71 @@ class PublishStep(unittest.TestCase):
     def test_promotion_text_follows_attestation_verification(self) -> None:
         text = step_script("sdk-release.yml", "Publish only through live no-bypass controls")
         self.assertLess(text.index("scripts/verify_release_attestation.py"), text.index("make_latest=true"))
+        self.assertLess(text.index("--require-published --require-immutable"), text.index("make_latest=true"))
+
+    def test_latest_promotion_serializes_all_release_tags(self) -> None:
+        self.assertIn("group: sdk-release-${{ github.repository }}", (WORKFLOWS / "sdk-release.yml").read_text())
+
+    def test_promotion_must_change_latest_state(self) -> None:
+        tag = "v0.1.10"
+        ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
+        ruleset["name"] = f"freeze-{tag}"
+        ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
+        done, github = self.run_publish("false", tag=tag,
+                                        github=FakeGitHub(self, {tag: TAG_OBJECT}, rulesets=[ruleset]))
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        self.assertEqual(github.current()["latest_id"], github.current()["releases"][0]["id"])
+        script = step_script("sdk-release.yml", "Publish only through live no-bypass controls")
+        ineffective = script.replace("-f make_latest=true", "-f make_latest=false")
+        done, github = self.run_publish("false", tag=tag, script=ineffective,
+                                        github=FakeGitHub(self, {tag: TAG_OBJECT}, rulesets=[ruleset]))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIsNone(github.current()["latest_id"])
+
+    def test_failed_published_asset_verification_never_promotes(self) -> None:
+        script = step_script("sdk-release.yml", "Publish only through live no-bypass controls")
+        needle = ("python3 scripts/verify_release_assets.py " + "\\\n"
+                  + '  --release-json "$RUNNER_TEMP/release-published.json"')
+        mutation = "python3 - \"$RUNNER_TEMP/release-published.json\" <<'PY'\n"
+        mutation += "import json\nimport sys\nfrom pathlib import Path\n"
+        mutation += "path = Path(sys.argv[1])\nrelease = json.loads(path.read_text())\n"
+        mutation += "release[\"immutable\"] = False\npath.write_text(json.dumps(release))\nPY\n"
+        mutation += needle
+        self.assertIn(needle, script)
+        tag = "v0.1.10"
+        ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
+        ruleset["name"] = f"freeze-{tag}"
+        ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
+        done, github = self.run_publish("false", tag=tag,
+                                        script=script.replace(needle, mutation, 1),
+                                        github=FakeGitHub(self, {tag: TAG_OBJECT}, rulesets=[ruleset]))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIsNone(github.current()["latest_id"])
+
+    def test_noncanonical_higher_tag_cannot_suppress_promotion(self) -> None:
+        tag = "v0.1.10"
+        noncanonical = {"id": 7, "tag_name": "v01.1.11", "name": "newer", "body": "", "draft": False,
+                        "immutable": True, "prerelease": False, "published_at": "2026-11-05T00:00:00Z", "assets": []}
+        ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
+        ruleset["name"] = f"freeze-{tag}"
+        ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
+        github = FakeGitHub(self, {tag: TAG_OBJECT, noncanonical["tag_name"]: TAG_OBJECT}, [noncanonical], rulesets=[ruleset])
+        done, _ = self.run_publish("false", tag=tag, github=github)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        self.assertEqual(github.current()["latest_id"], github.current()["releases"][-1]["id"])
+
+    def test_incomplete_higher_release_metadata_fails_closed(self) -> None:
+        tag = "v0.1.10"
+        incomplete = {"id": 7, "tag_name": "v0.1.11", "name": "newer", "body": "", "draft": False,
+                      "immutable": True, "prerelease": False, "published_at": None, "assets": []}
+        ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
+        ruleset["name"] = f"freeze-{tag}"
+        ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
+        github = FakeGitHub(self, {tag: TAG_OBJECT, incomplete["tag_name"]: TAG_OBJECT}, [incomplete], rulesets=[ruleset])
+        done, _ = self.run_publish("false", tag=tag, github=github)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIsNone(github.current()["latest_id"])
+        self.assertFalse(any("make_latest=true" in call for call in github.calls()))
 
     def test_legacy_stable_retries_keep_metadata_through_the_publish_branch(self) -> None:
         from test_sdk_release_draft_lookup import LEGACY_NOTES
@@ -478,6 +560,7 @@ class PublishStep(unittest.TestCase):
                     self.assertEqual(done.returncode, 0, done.stderr[-2000:])
                 else:
                     self.assertNotEqual(done.returncode, 0)
+                    self.assertIn("release download", done.stderr)
                 state = github.current()
                 self.assertEqual(state["published"], [7] if draft else [])
                 self.assertEqual(state["releases"][0]["name"], name)
@@ -512,6 +595,30 @@ class PublishStep(unittest.TestCase):
                 self.assertFalse(any(call[:2] in (["release", "create"], ["release", "upload"])
                                      or {"POST", "PATCH", "DELETE", "PUT"}.intersection(call)
                                      for call in calls))
+
+    def test_retirement_during_latest_scan_prevents_promotion(self) -> None:
+        tag = "v0.1.10"
+        ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
+        ruleset["name"] = f"freeze-{tag}"
+        ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
+        github = FakeGitHub(self, {tag: TAG_OBJECT}, rulesets=[ruleset], retire_during_latest_scan=True)
+        done, _ = self.run_publish("false", tag=tag, github=github)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"release tag {tag!r} is retired", done.stderr)
+        self.assertIsNone(github.current()["latest_id"])
+        self.assertFalse(any("make_latest=true" in call for call in github.calls()))
+
+    def test_retirement_during_promotion_is_reverted(self) -> None:
+        tag = "v0.1.10"
+        ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
+        ruleset["name"] = f"freeze-{tag}"
+        ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
+        github = FakeGitHub(self, {tag: TAG_OBJECT}, rulesets=[ruleset], retire_during_promotion=True)
+        done, _ = self.run_publish("false", tag=tag, github=github)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("promotion reverted", done.stdout + done.stderr)
+        self.assertIsNone(github.current()["latest_id"])
+        self.assertTrue(any("make_latest=false" in call for call in github.calls()))
 
     def test_a_publish_rehearsal_mode_on_a_dry_run_tag_never_publishes(self) -> None:
         done, github = self.run_publish("publish-rehearsal")
