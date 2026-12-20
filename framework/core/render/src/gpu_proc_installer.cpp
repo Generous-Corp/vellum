@@ -1,5 +1,7 @@
 #include <vellum/render/gpu_proc_installer.hpp>
 
+#if !VELLUM_GPU_RUNTIME
+
 #include "gpu_proc_installer_registry.hpp"
 
 #include <vellum/runtime/log.hpp>
@@ -54,3 +56,5 @@ bool ensure_dawn_procs(std::string* error) {
 }
 
 } // namespace vellum::render
+
+#endif // !VELLUM_GPU_RUNTIME

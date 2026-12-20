@@ -1,6 +1,9 @@
 """Require the complete source port and its ledger coverage."""
 
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 import mirror_package as mirror
@@ -23,6 +26,31 @@ class LandedPortTest(unittest.TestCase):
                 if source.endswith(".cpp"):
                     self.assertIn("linux-x64", scopes[source])
                     self.assertIn("windows-x64", scopes[source])
+
+    def test_runtime_mode_source_compiles_without_alias_collisions(self):
+        """The runtime alias must not leave duplicate Vellum definitions."""
+        root = Path(__file__).resolve().parents[2]
+        compiler = shutil.which("c++") or shutil.which("clang++")
+        if compiler is None:
+            self.skipTest("no C++ compiler available")
+        with tempfile.TemporaryDirectory(prefix="vellum-gpu-proc-runtime-") as tmp:
+            result = subprocess.run(
+                [
+                    compiler,
+                    "-std=c++20",
+                    "-DVELLUM_GPU_RUNTIME=1",
+                    "-fsyntax-only",
+                    "-I",
+                    str(root / "framework/core/render/include"),
+                    "-I",
+                    str(root / "gpu-runtime/include"),
+                    str(root / "framework/core/render/src/gpu_proc_installer.cpp"),
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":
