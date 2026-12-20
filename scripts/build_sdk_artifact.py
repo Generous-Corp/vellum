@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
 from typing import Iterable
 
 
@@ -612,9 +613,28 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
     if temporary.exists():
         shutil.rmtree(temporary)
     run([dsymutil, str(providers[0]), "-o", str(temporary)])
-    archive_base = output_dir / temporary.name
-    archive = Path(shutil.make_archive(str(archive_base), "zip", root_dir=temporary.parent,
-                                       base_dir=temporary.name))
+    archive = output_dir / f"{temporary.name}.zip"
+    partial = archive.with_suffix(".zip.tmp")
+    with zipfile.ZipFile(partial, "w") as bundle:
+        for path in sorted((temporary, *temporary.rglob("*")), key=lambda item: item.as_posix()):
+            name = path.relative_to(output_dir).as_posix()
+            if path.is_symlink():
+                raise ArtifactError(f"provider dSYM contains a symlink: {path}")
+            is_directory = path.is_dir()
+            info = zipfile.ZipInfo(
+                name + "/" if is_directory else name, date_time=(1980, 1, 1, 0, 0, 0)
+            )
+            info.create_system = 3
+            if is_directory:
+                info.external_attr = ((stat.S_IFDIR | 0o755) << 16) | 0x10
+                contents = b""
+            elif path.is_file():
+                info.external_attr = (stat.S_IFREG | 0o644) << 16
+                contents = path.read_bytes()
+            else:
+                raise ArtifactError(f"provider dSYM contains unsupported entry: {path}")
+            bundle.writestr(info, contents, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    os.replace(partial, archive)
     shutil.rmtree(temporary)
     return archive
 
@@ -928,7 +948,6 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     )
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    debug_symbols_asset: Path | None = None
     with tempfile.TemporaryDirectory(prefix="vellum-sdk-artifact-") as temporary_text:
         temporary = Path(temporary_text)
         build_dir = temporary / "build"
@@ -975,8 +994,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             normalize_native_binaries(install_tree, commit, target, signed_vendor_binaries(target))
         if profile and target == "darwin-arm64":
             normalize_macho_dylibs(install_tree, commit, target)
-            debug_symbols_asset = emit_provider_dsym(
-                install_tree, output_dir, FRAMEWORK_VERSION, target)
+            # dsymutil's relocation YAML records the per-build provider path.
+            emit_provider_dsym(install_tree, output_dir, FRAMEWORK_VERSION, target)
             for path in executables_to_normalize(install_tree / "bin"):
                 normalize_macho_executable(path, commit, target)
         if profile:
@@ -1010,17 +1029,11 @@ def build(args: argparse.Namespace) -> dict[str, object]:
 
     digest = sha256(archive)
     checksums = output_dir / "SHA256SUMS"
-    checksum_lines = [f"{digest}  {asset_name}"]
-    if debug_symbols_asset is not None:
-        checksum_lines.append(f"{sha256(debug_symbols_asset)}  {debug_symbols_asset.name}")
-    checksums.write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+    checksums.write_text(f"{digest}  {asset_name}\n", encoding="utf-8")
     evidence: dict[str, object] = {
         "schema": EVIDENCE_SCHEMA,
         "artifact": asset_name,
         "artifact_sha256": digest,
-        **({"debug_symbols_asset": debug_symbols_asset.name,
-            "debug_symbols_sha256": sha256(debug_symbols_asset)}
-           if debug_symbols_asset is not None else {}),
         "checksums": checksums.name,
         "framework_version": FRAMEWORK_VERSION,
         "source_commit": commit,

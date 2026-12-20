@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -51,6 +52,49 @@ class StagedNode(unittest.TestCase):
             shutil.copy2(installed, relocated)
             with self.assertRaisesRegex(builder.ArtifactError, "staged Node runtime could not run"):
                 builder.verify_staged_node(relocated, "26.12.0")
+
+
+class ProviderDsym(unittest.TestCase):
+    def test_archive_ignores_dsym_file_mtimes_and_modes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            members = (
+                "Contents/Resources/DWARF/libvellum-skia-dawn-provider.dylib",
+                "Contents/Info.plist",
+            )
+
+            def archive_for(timestamp, mode):
+                def fake_dsymutil(arguments):
+                    bundle = Path(arguments[-1])
+                    for member in members:
+                        touch(bundle, member)
+                    for path in (bundle, *bundle.rglob("*")):
+                        os.utime(path, (timestamp, timestamp))
+                        if path.is_file():
+                            path.chmod(mode)
+
+                with mock.patch.object(builder.shutil, "which", return_value="dsymutil"):
+                    with mock.patch.object(builder, "run", fake_dsymutil):
+                        archive = builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+                return archive.read_bytes()
+
+            self.assertTrue(
+                archive_for(1_700_000_000, 0o644) == archive_for(1_700_000_600, 0o600),
+                "dSYM ZIP bytes changed with filesystem metadata",
+            )
+            with zipfile.ZipFile(root / "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM.zip") as archive:
+                entries = archive.infolist()
+                self.assertEqual(archive.namelist(), sorted(archive.namelist()))
+                prefix = "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM/"
+                for member in members:
+                    self.assertEqual(archive.read(prefix + member), member.encode())
+                for entry in entries:
+                    self.assertEqual(entry.date_time, (1980, 1, 1, 0, 0, 0))
+                    self.assertEqual(entry.compress_type, zipfile.ZIP_DEFLATED)
+                    self.assertEqual(entry.external_attr >> 16 & 0o777,
+                                     0o755 if entry.is_dir() else 0o644)
 
 
 class NativeConfigureOptions(unittest.TestCase):
