@@ -986,6 +986,13 @@ def assert_mirror_pulp_pin(text: str) -> None:
 # These exact workflow and job scopes keep the selector fail closed.
 INTEL_RUNS_ON = "runs-on: macos-15-intel"
 INTEL_RUNNER_SCOPE = {("gpu-macos-intel.yml", "darwin-x64"), ("gpu-macos.yml", "sdk-intel-release"), ("sdk-release.yml", "validate-sdk-artifacts")}
+# The SDK validator picks the Intel runner only for its darwin-x64 matrix entry,
+# so its job-level runs-on is this exact expression and nothing else.
+INTEL_CONDITIONAL_RUNS_ON = {
+    ("sdk-release.yml", "validate-sdk-artifacts"):
+        "${{ fromJSON(matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
+        "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
+}
 
 
 def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:
@@ -1008,8 +1015,8 @@ def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:
             runs_on = body.get("runs-on") if isinstance(body, dict) else None
             names_intel = label in json.dumps(runs_on)
             if job in scoped:
-                conditional_intel = (name, job) == ("sdk-release.yml", "validate-sdk-artifacts")
-                if runs_on != label and not (conditional_intel and label in json.dumps(runs_on)):
+                expected = INTEL_CONDITIONAL_RUNS_ON.get((name, job), label)
+                if runs_on != expected:
                     errors.append(f"{name} job {job} must run on `{label}` as its job-level runs-on, not {runs_on!r}")
                 else:
                     fields += 1
