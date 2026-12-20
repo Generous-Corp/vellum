@@ -382,12 +382,47 @@ class ValidationRetentionTest(unittest.TestCase):
 
 
 class RendererBindingTest(unittest.TestCase):
+    def test_missing_binding_requires_verified_legacy_arm_selection(self) -> None:
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        selector = workflow["jobs"]["release-platforms"]
+        finalizer = workflow["jobs"]["finalize-sdk-release"]
+        self.assertEqual(selector["outputs"]["legacy-only"],
+                         "${{ steps.platforms.outputs.legacy-only }}")
+        self.assertEqual(finalizer["env"]["LEGACY_ONLY"],
+                         "${{ needs.release-platforms.outputs.legacy-only }}")
+        body, = [step["run"] for step in finalizer["steps"]
+                 if "renderer-assets.tsv" in step.get("run", "")]
+        command, = re.findall(r"(python3 -I scripts/sdk_release_matrix\.py verify-renderer-binding[^\n]*)", body)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for legacy, platform, succeeds in (
+                ("false", "darwin-arm64", False),
+                ("false", "darwin-x64", False),
+                ("true", "darwin-arm64", True),
+                ("true", "darwin-x64", False),
+                ("", "darwin-arm64", False),
+                ("unknown", "darwin-arm64", False),
+            ):
+                with self.subTest(legacy=legacy, platform=platform):
+                    env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
+                           "RUNNER_TEMP": str(root), "platform": platform,
+                           "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42",
+                           "LEGACY_ONLY": legacy}
+                    done = subprocess.run(["bash", "-euo", "pipefail", "-c", command],
+                                          cwd=ROOT, env=env, capture_output=True, text=True, timeout=10)
+                    if succeeds:
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                    else:
+                        self.assertNotEqual(done.returncode, 0, done.stderr)
+                        self.assertIn("renderer binding is missing" if legacy in ("true", "false")
+                                      else "invalid choice", done.stderr)
+
     def test_each_leg_requires_the_fetched_archive_digest(self) -> None:
         workflow = yaml.safe_load(WORKFLOW.read_text())
         steps = workflow["jobs"]["finalize-sdk-release"]["steps"]
         body, = [step["run"] for step in steps
                  if "renderer-assets.tsv" in step.get("run", "")]
-        command, = re.findall(r"(python3 - \"\$leg_root\".*?\nPY)\n", body, re.S)
+        command, = re.findall(r"(python3 -I scripts/sdk_release_matrix\.py verify-renderer-binding[^\n]*)", body, re.S)
         self.assertIn('"$lock_root/renderer-archive"', command)
         self.assertIn('proof+=("--$flag" "$lock_root/renderer-$flag")', body)
         with tempfile.TemporaryDirectory() as directory:
@@ -404,7 +439,7 @@ class RendererBindingTest(unittest.TestCase):
                            "renderer_archive_sha256": digest}
                 env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
                        "RUNNER_TEMP": str(root), "platform": platform,
-                       "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42"}
+                       "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42", "LEGACY_ONLY": "false"}
                 for supplied in (digest, "0" * 64, "g" * 64, None):
                     with self.subTest(platform=platform, digest=supplied):
                         (root / "renderer-binding.json").write_text(json.dumps(
@@ -421,7 +456,7 @@ class RendererBindingTest(unittest.TestCase):
         workflow = yaml.safe_load(WORKFLOW.read_text())
         steps = workflow["jobs"]["finalize-sdk-release"]["steps"]
         body, = [step["run"] for step in steps if "renderer-assets.tsv" in step.get("run", "")]
-        command, = re.findall(r"(python3 - \"\$leg_root\".*?\nPY)\n", body, re.S)
+        command, = re.findall(r"(python3 -I scripts/sdk_release_matrix\.py verify-renderer-binding[^\n]*)", body, re.S)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             digest = hashlib.sha256(b"renderer").hexdigest()
@@ -431,7 +466,7 @@ class RendererBindingTest(unittest.TestCase):
             (root / "source-run-jobs.json").write_text(json.dumps([{"jobs":[{"name":"gpu-macos-arm64"}]}]))
             env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
                    "RUNNER_TEMP": str(root), "platform": "darwin-arm64",
-                   "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42"}
+                   "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42", "LEGACY_ONLY": "false"}
             done = subprocess.run(["bash", "-euo", "pipefail", "-c", command], env=env,
                                   capture_output=True, text=True, timeout=10)
             self.assertNotEqual(done.returncode, 0)
@@ -473,7 +508,9 @@ class PlatformSelectorTest(unittest.TestCase):
                     if count is None:
                         self.assertEqual(output.read_text(), "")
                     else:
-                        matrix = json.loads(output.read_text().removeprefix("matrix="))
+                        outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                        self.assertEqual(outputs["legacy-only"], "true" if count == 1 else "false")
+                        matrix = json.loads(outputs["matrix"])
                         self.assertEqual(len(matrix["include"]), count)
                         self.assertEqual(matrix["include"][0]["platform"], "darwin-arm64")
                         if count == 2:

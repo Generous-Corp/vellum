@@ -1988,9 +1988,13 @@ class RunnerPolicyTests(unittest.TestCase):
         eligibility = named_step_body(workflow, "Require renderer release eligibility at the release source")
         self.assertIsNotNone(eligibility)
         assert eligibility is not None
-        for needle in ("renderer-binding.json", "renderer-leg-bindings", "renderer_lock_sha256",
+        self.assertIn("renderer-leg-bindings", eligibility)
+        self.assertIn('sdk_release_matrix.py verify-renderer-binding --legacy-only "$LEGACY_ONLY"',
+                      eligibility)
+        verifier = (ROOT / "scripts/sdk_release_matrix.py").read_text()
+        for needle in ("renderer-binding.json", "renderer_lock_sha256",
                        "renderer_archive_sha256", "renderer binding does not match the tagged source"):
-            self.assertIn(needle, eligibility)
+            self.assertIn(needle, verifier)
         # Negative control: the leg-binding loop is required in addition to the
         # one global renderer attestation, so a global-only verifier fails this test.
         self.assertEqual(eligibility.count("renderer-leg-bindings"), 1)
@@ -3383,7 +3387,9 @@ class RunnerPolicyTests(unittest.TestCase):
                     output.write_text("")
                     subprocess.run(["bash", "-c", selector], cwd=root, check=True,
                                    env={**os.environ, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output)})
-                    matrix = json.loads(output.read_text().removeprefix("matrix="))
+                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(outputs["legacy-only"], "true" if source == legacy else "false")
+                    matrix = json.loads(outputs["matrix"])
                     self.assertEqual([leg["platform"] for leg in matrix["include"]], platforms)
                     if source == new:
                         self.assertEqual(matrix["include"][1]["source_artifact"], "vellum-gpu-macos-intel-evidence")

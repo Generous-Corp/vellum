@@ -658,13 +658,58 @@ def bind_trust(root: Path, platforms: list[str]) -> None:
                     encoding="utf-8")
 
 
+def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: Path,
+                            jobs_path: Path, archive_path: Path, legacy_only: str) -> None:
+    if legacy_only not in ("true", "false"):
+        raise ValueError("legacy-only must be true or false")
+    root, jobs_path = Path(root), Path(jobs_path)
+    rows = list(root.rglob("renderer-binding.json"))
+    if len(rows) != 1:
+        if legacy_only == "true" and platform == "darwin-arm64" and len(rows) == 0:
+            return  # positively identified legacy ARM release
+        raise ValueError(f"{platform}: renderer binding is missing or duplicated")
+    try:
+        value = read_json(rows[0])
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{platform}: renderer binding is not a strict receipt: {error}")
+    pages = json.loads(jobs_path.read_text())
+    jobs = [row for page in pages for row in page.get("jobs", [])]
+    expected_name = "sdk-intel-release" if platform == "darwin-x64" else "gpu-macos-arm64"
+    matches = [row for row in jobs if row.get("name") == expected_name]
+    expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()
+    expected_archive = hashlib.sha256(Path(archive_path).read_bytes()).hexdigest()
+    if (value.get("schema") != "vellum.renderer-leg-binding.v1"
+            or value.get("platform") != platform
+            or len(matches) != 1
+            or value.get("source_job") != expected_name
+            or value.get("source_run_id") != int(os.environ["SOURCE_RUN_ID"])
+            or value.get("source_commit") != str(source)
+            or value.get("renderer_lock_sha256") != expected_lock
+            or value.get("renderer_archive_sha256") != expected_archive):
+        raise ValueError(f"{platform}: renderer binding does not match the tagged source")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("legs", "assets", "checksums", "verify-sdk", "bind-trust",
-                                            "materialize-pin", "download-validation", "select-validation"))
+                                            "materialize-pin", "download-validation", "select-validation",
+                                            "verify-renderer-binding"))
     parser.add_argument("--platform")
+    parser.add_argument("--legacy-only", choices=("true", "false"))
+    parser.add_argument("--binding-root", type=Path)
+    parser.add_argument("--source")
+    parser.add_argument("--lock", type=Path)
+    parser.add_argument("--jobs", type=Path)
+    parser.add_argument("--archive", type=Path)
     args = parser.parse_args()
     try:
+        if args.command == "verify-renderer-binding":
+            if any(value is None for value in (args.binding_root, args.platform, args.source,
+                                               args.lock, args.jobs, args.archive, args.legacy_only)):
+                raise ValueError("renderer binding verification requires all binding inputs")
+            verify_renderer_binding(args.binding_root, args.platform, args.source,
+                                    args.lock, args.jobs, args.archive, args.legacy_only)
+            return 0
         if args.command == "materialize-pin":
             from fetch_view_audio_archive import Unusable
 

@@ -29,6 +29,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     outputs:
       matrix: ${{ steps.platforms.outputs.matrix }}
+      legacy-only: ${{ steps.platforms.outputs.legacy-only }}
     steps:
       - name: Check out the release matrix controls
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -49,6 +50,7 @@ jobs:
           # declaration is an error; only a structurally verified legacy file
           # may select the ARM-only matrix.
           intel=''
+          legacy_only=false
           if printf '%s\n' "$source_workflow" | ruby -ryaml -e '
             text = STDIN.read
             begin
@@ -105,9 +107,11 @@ jobs:
           else
             status=$?
             test "$status" = 3 || exit "$status"
+            legacy_only=true
           fi
           printf 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}%s]}\n' \
             "$intel" >> "$GITHUB_OUTPUT"
+          printf 'legacy-only=%s\n' "$legacy_only" >> "$GITHUB_OUTPUT"
 
   validate-sdk-artifacts:
     name: validate-sdk-artifacts (${{ matrix.platform }})
@@ -404,6 +408,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     env:
       RELEASE_MATRIX: ${{ needs.release-platforms.outputs.matrix }}
+      LEGACY_ONLY: ${{ needs.release-platforms.outputs.legacy-only }}
     steps:
       - name: Check out trusted finalizer controls
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -787,37 +792,7 @@ jobs:
             test "$artifact_run" = "$SOURCE_RUN_ID"
             gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
               --name "$artifact" --dir "$leg_root"
-            python3 - "$leg_root" "$platform" "$SOURCE_COMMIT" "$lock_root/renderer-lock.json" "$RUNNER_TEMP/source-run-jobs.json" "$lock_root/renderer-archive" <<'PY'
-          import hashlib, json, os, pathlib, sys
-          root, platform, source, lock_path, jobs_path, archive_path = sys.argv[1:]
-          root, jobs_path = pathlib.Path(root), pathlib.Path(jobs_path)
-          rows = list(root.rglob("renderer-binding.json"))
-          if len(rows) != 1:
-              if platform == "darwin-arm64" and len(rows) == 0:
-                  raise SystemExit(0)  # positively identified legacy ARM release
-              raise SystemExit(f"{platform}: renderer binding is missing or duplicated")
-          sys.path.insert(0, str(pathlib.Path.cwd()))
-          from scripts.sdk_release_matrix import read_json
-          try:
-              value = read_json(rows[0])
-          except (OSError, ValueError) as error:
-              raise SystemExit(f"{platform}: renderer binding is not a strict receipt: {error}")
-          pages = json.loads(jobs_path.read_text())
-          jobs = [row for page in pages for row in page.get("jobs", [])]
-          expected_name = "sdk-intel-release" if platform == "darwin-x64" else "gpu-macos-arm64"
-          matches = [row for row in jobs if row.get("name") == expected_name]
-          expected_lock = hashlib.sha256(pathlib.Path(lock_path).read_bytes()).hexdigest()
-          expected_archive = hashlib.sha256(pathlib.Path(archive_path).read_bytes()).hexdigest()
-          if (value.get("schema") != "vellum.renderer-leg-binding.v1"
-                  or value.get("platform") != platform
-                  or len(matches) != 1
-                  or value.get("source_job") != expected_name
-                  or value.get("source_run_id") != int(os.environ["SOURCE_RUN_ID"])
-                  or value.get("source_commit") != str(source)
-                  or value.get("renderer_lock_sha256") != expected_lock
-                  or value.get("renderer_archive_sha256") != expected_archive):
-              raise SystemExit(f"{platform}: renderer binding does not match the tagged source")
-          PY
+            python3 -I scripts/sdk_release_matrix.py verify-renderer-binding --legacy-only "$LEGACY_ONLY" --binding-root "$leg_root" --platform "$platform" --source "$SOURCE_COMMIT" --lock "$lock_root/renderer-lock.json" --jobs "$RUNNER_TEMP/source-run-jobs.json" --archive "$lock_root/renderer-archive"
           done <<< "$legs"
           python3 -I tools/provenance/verify_renderer_dependency.py \
             --lock "$lock_root/third-party-lock.json" \
