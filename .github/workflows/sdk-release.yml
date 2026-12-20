@@ -947,65 +947,14 @@ jobs:
             gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
               > "$RUNNER_TEMP/releases-for-latest.json"
             latest_status=0
-            python3 - "$RUNNER_TEMP/releases-for-latest.json" "$RELEASE_TAG" "$release_id" \
-              "$RUNNER_TEMP/release-published.json" <<'PY' || latest_status=$?
-          import json
-          import re
-          import sys
-          from pathlib import Path
-
-          payload = json.loads(Path(sys.argv[1]).read_text())
-          tag = sys.argv[2]
-          expected_id = int(sys.argv[3])
-          published = json.loads(Path(sys.argv[4]).read_text())
-          if not isinstance(payload, list):
-              raise SystemExit("GitHub releases response is not a list")
-          if all(isinstance(row, dict) for row in payload):
-              rows = payload
-          elif all(isinstance(page, list) for page in payload):
-              rows = [row for page in payload for row in page]
-          else:
-              raise SystemExit("GitHub releases response has malformed pages")
-          if not isinstance(published, dict) or published.get("id") != expected_id \
-                  or published.get("tag_name") != tag or published.get("draft") is not False:
-              raise SystemExit("published release record does not match the verified release")
-          canonical = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
-          ids = []
-          tags = []
-          versions = []
-          for release in rows:
-              if not isinstance(release, dict):
-                  raise SystemExit("GitHub releases response has a malformed row")
-              release_id = release.get("id")
-              if isinstance(release_id, bool) or not isinstance(release_id, int) or release_id <= 0:
-                  raise SystemExit("GitHub release has a malformed numeric id")
-              candidate = release.get("tag_name")
-              if not isinstance(candidate, str) or not candidate:
-                  raise SystemExit("GitHub release has a malformed tag name")
-              ids.append(release_id)
-              tags.append(candidate)
-              if not isinstance(release.get("draft"), bool) or not isinstance(release.get("prerelease"), bool):
-                  raise SystemExit("GitHub release has malformed eligibility flags")
-              published_at = release.get("published_at")
-              if published_at is not None and (not isinstance(published_at, str) or not published_at):
-                  raise SystemExit("GitHub release has malformed publication metadata")
-              if not release["draft"] and not published_at:
-                  raise SystemExit("GitHub published release has incomplete publication metadata")
-              match = canonical.fullmatch(candidate)
-              if match and not release["draft"] and not release["prerelease"]:
-                  versions.append((tuple(int(part) for part in match.groups()), candidate, release_id))
-          if len(ids) != len(set(ids)) or len(tags) != len(set(tags)):
-              raise SystemExit("GitHub releases response has non-unique IDs or tags")
-          matches = [row for row in rows if row.get("tag_name") == tag]
-          if len(matches) != 1:
-              raise SystemExit("GitHub releases response does not contain one verified release")
-          if matches[0].get("id") != expected_id:
-              raise SystemExit("GitHub releases response changed the verified release ID")
-          if not versions or max(versions)[1] != tag:
-              raise SystemExit(2)
-          if max(versions)[2] != expected_id:
-              raise SystemExit("GitHub releases response selected a different release ID")
-          PY
+            # The validator rejects malformed IDs, timestamps, duplicate members,
+            # and any published record that does not match the verified release.
+            # It reports: published release record does not match the verified release.
+            # It also reports non-unique IDs or tags.
+            python3 -I scripts/release_latest_validation.py scan \
+              --input "$RUNNER_TEMP/releases-for-latest.json" --expected-tag "$RELEASE_TAG" \
+              --expected-id "$release_id" --published "$RUNNER_TEMP/release-published.json" \
+              || latest_status=$?
             if [ "$latest_status" -eq 2 ]; then
               echo "release $RELEASE_TAG is not newest; leaving latest unchanged"
             elif [ "$latest_status" -ne 0 ]; then
@@ -1074,7 +1023,14 @@ jobs:
                     rollback_status=1
                   fi
                   if [ -n "$expected_latest_id" ]; then
-                    if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$expected_latest_id" \
+                    recovery_target="$RUNNER_TEMP/release-recovery-target.json"
+                    if ! gh api "repos/$GITHUB_REPOSITORY/releases/$expected_latest_id" > "$recovery_target" ||
+                       ! recovery_tag="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["tag_name"])' "$recovery_target")" ||
+                       ! python3 -I scripts/release_latest_validation.py recovery \
+                         --input "$recovery_target" --expected-id "$expected_latest_id" \
+                         --expected-tag "$recovery_tag" --retired "$RUNNER_TEMP/live-retired-release-tags.json"; then
+                      rollback_status=1
+                    elif ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$expected_latest_id" \
                       -f make_latest=true > /dev/null; then
                       rollback_status=1
                     fi
@@ -1084,15 +1040,10 @@ jobs:
                 if [ -n "$expected_latest_id" ]; then
                   if ! gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
                     > "$RUNNER_TEMP/release-latest-recovery.json" 2> "$recovery_error" ||
-                    ! python3 - "$RUNNER_TEMP/release-latest-recovery.json" "$expected_latest_id" <<'PY2'
-          import json
-          import sys
-          from pathlib import Path
-
-          release = json.loads(Path(sys.argv[1]).read_text())
-          if release.get("id") != int(sys.argv[2]):
-              raise SystemExit("latest recovery selected the wrong release")
-          PY2
+                    ! python3 -I scripts/release_latest_validation.py recovery \
+                      --input "$RUNNER_TEMP/release-latest-recovery.json" \
+                      --expected-id "$expected_latest_id" --expected-tag "$recovery_tag" \
+                      --retired "$RUNNER_TEMP/live-retired-release-tags.json"
                   then
                     rollback_status=1
                   fi
@@ -1137,65 +1088,10 @@ jobs:
               fi
               post_latest_status=0
               set +e
-              python3 - "$RUNNER_TEMP/releases-after-latest.json" "$RELEASE_TAG" "$release_id" \
-                "$RUNNER_TEMP/release-published.json" "$RUNNER_TEMP/latest-winner-id" <<'PY2'
-          import json
-          import re
-          import sys
-          from pathlib import Path
-
-          payload = json.loads(Path(sys.argv[1]).read_text())
-          tag = sys.argv[2]
-          expected_id = int(sys.argv[3])
-          published = json.loads(Path(sys.argv[4]).read_text())
-          if not isinstance(payload, list):
-              raise SystemExit("GitHub releases response is not a list")
-          if all(isinstance(row, dict) for row in payload):
-              rows = payload
-          elif all(isinstance(page, list) for page in payload):
-              rows = [row for page in payload for row in page]
-          else:
-              raise SystemExit("GitHub releases response has malformed pages")
-          if not isinstance(published, dict) or published.get("id") != expected_id \
-                  or published.get("tag_name") != tag or published.get("draft") is not False:
-              raise SystemExit("published release record does not match the verified release")
-          canonical = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
-          ids = []
-          tags = []
-          versions = []
-          for release in rows:
-              if not isinstance(release, dict):
-                  raise SystemExit("GitHub releases response has a malformed row")
-              release_id = release.get("id")
-              if isinstance(release_id, bool) or not isinstance(release_id, int) or release_id <= 0:
-                  raise SystemExit("GitHub release has a malformed numeric id")
-              candidate = release.get("tag_name")
-              if not isinstance(candidate, str) or not candidate:
-                  raise SystemExit("GitHub release has a malformed tag name")
-              ids.append(release_id)
-              tags.append(candidate)
-              if not isinstance(release.get("draft"), bool) or not isinstance(release.get("prerelease"), bool):
-                  raise SystemExit("GitHub release has malformed eligibility flags")
-              published_at = release.get("published_at")
-              if published_at is not None and (not isinstance(published_at, str) or not published_at):
-                  raise SystemExit("GitHub release has malformed publication metadata")
-              if not release["draft"] and not published_at:
-                  raise SystemExit("GitHub published release has incomplete publication metadata")
-              match = canonical.fullmatch(candidate)
-              if match and not release["draft"] and not release["prerelease"]:
-                  versions.append((tuple(int(part) for part in match.groups()), candidate, release_id))
-          if len(ids) != len(set(ids)) or len(tags) != len(set(tags)):
-              raise SystemExit("GitHub releases response has non-unique IDs or tags")
-          matches = [row for row in rows if row.get("tag_name") == tag]
-          if len(matches) != 1 or matches[0].get("id") != expected_id:
-              raise SystemExit("GitHub releases response changed the verified release ID")
-          if not versions:
-              raise SystemExit(2)
-          winner_id = max(versions)[2]
-          Path(sys.argv[5]).write_text(str(winner_id))
-          if winner_id != expected_id:
-              raise SystemExit(2)
-          PY2
+              python3 -I scripts/release_latest_validation.py scan \
+                --input "$RUNNER_TEMP/releases-after-latest.json" --expected-tag "$RELEASE_TAG" \
+                --expected-id "$release_id" --published "$RUNNER_TEMP/release-published.json" \
+                --output "$RUNNER_TEMP/latest-winner-id"
               post_latest_status=$?
               set -e
               if [ "$post_latest_status" -ne 0 ]; then
@@ -1212,20 +1108,12 @@ jobs:
                 > "$RUNNER_TEMP/release-latest.json"; then
                 restore_latest "latest promotion latest read failed"
               fi
-              if ! python3 - "$RUNNER_TEMP/release-latest-promoted.json" \
-                "$RUNNER_TEMP/release-latest.json" "$RELEASE_TAG" "$release_id" <<'PY2'
-          import json
-          import sys
-          from pathlib import Path
-
-          expected_tag = sys.argv[3]
-          expected_id = int(sys.argv[4])
-          for filename in sys.argv[1:3]:
-              release = json.loads(Path(filename).read_text())
-              if release.get("id") != expected_id or release.get("tag_name") != expected_tag:
-                  raise SystemExit("GitHub latest release does not match the verified release ID")
-          PY2
-              then
+              if ! python3 -I scripts/release_latest_validation.py recovery \
+                --input "$RUNNER_TEMP/release-latest-promoted.json" --expected-id "$release_id" \
+                --expected-tag "$RELEASE_TAG" --retired "$RUNNER_TEMP/live-retired-release-tags.json" ||
+                ! python3 -I scripts/release_latest_validation.py recovery \
+                --input "$RUNNER_TEMP/release-latest.json" --expected-id "$release_id" \
+                --expected-tag "$RELEASE_TAG" --retired "$RUNNER_TEMP/live-retired-release-tags.json"; then
                 restore_latest "latest promotion readback failed"
               fi
             fi
