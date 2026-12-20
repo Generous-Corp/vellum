@@ -1152,9 +1152,10 @@ class Wiring(unittest.TestCase):
             output = Path(temp) / "output"
             subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
                            env={**os.environ, "GITHUB_OUTPUT": str(output), "SOURCE_COMMIT": source}, check=True)
-            name, value = output.read_text().strip().split("=", 1)
-            self.assertEqual(name, "matrix")
-            self.assertEqual(json.loads(value), json.loads(release_matrix("darwin-arm64", "darwin-x64")))
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(json.loads(outputs["matrix"]),
+                             json.loads(release_matrix("darwin-arm64", "darwin-x64")))
+            self.assertEqual(outputs["legacy-only"], "false")
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
         self.assertIn("RELEASE_PLATFORM: ${{ matrix.platform }}", validation)

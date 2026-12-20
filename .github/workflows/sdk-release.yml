@@ -787,7 +787,7 @@ jobs:
               "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts?name=$artifact&per_page=100" \
               --jq '.artifacts[] | select(.expired | not) | [.id, .name, .workflow_run.id] | @tsv')"
             test "$(printf '%s\n' "$artifact_rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1
-            IFS=$'\t' read -r artifact_id artifact_name artifact_run <<< "$artifact_rows"
+            IFS=$'\t' read -r _artifact_id artifact_name artifact_run <<< "$artifact_rows"
             test "$artifact_name" = "$artifact"
             test "$artifact_run" = "$SOURCE_RUN_ID"
             gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
