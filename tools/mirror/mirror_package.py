@@ -364,6 +364,7 @@ PLATFORM_BUILD_INFO_VERSIONS = {
     "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6": "1.294.6",
     "988e9e695747c9f73643becae6269f01e02af212": "1.299.0",
     "5f4faf4d03d91e7c6f99989c49330a5f411eb877": "1.299.0",
+    "b6e63c404d49778cae843cee5ad4ab2adc3091a4": "1.300.0",
 }
 
 # Pulp's CHOC standards patch, re-expressed: the JSON number parser accepts a

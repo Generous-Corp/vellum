@@ -1,0 +1,81 @@
+{
+  "schema": "vellum.framework-platform-closure.v1",
+  "platform": "android-x86_64",
+  "pulp_repository": "Generous-Corp/pulp",
+  "pulp_sha": "b6e63c404d49778cae843cee5ad4ab2adc3091a4",
+  "tool": {
+    "path": "tools/scripts/vellum_closure.py",
+    "pulp_blob": "e1ecd6999c29b80958baa7eb3a21b062acf18292"
+  },
+  "configure": {
+    "identity": {
+      "build_type": "Release",
+      "gpu": true,
+      "processor": "x86_64",
+      "skia": true,
+      "system": "Android",
+      "text_shaping": true
+    },
+    "options_sha256": "17b7d29a1f3c472ae35d9e28fbff3eb8fca37d996c2a1ef7ebe5fa51e209b1a8"
+  },
+  "runner_image": {
+    "name": "ubuntu-26.04",
+    "version": "20261214.36.1"
+  },
+  "renderer_asset": {
+    "name": "skia-build-android-x86_64-gpu-release.zip",
+    "sha256": "17d5a1784ad8cb143cc7b02a6e10064f9c7bf04ddfbd9c994fd0fdb5232643b1"
+  },
+  "units": [
+    {
+      "name": "canvas",
+      "closure_manifest": "provenance/framework/platforms/android-x86_64/canvas.json",
+      "closure_sha256": "9d2083511c16e3f09aeed7cafad72acb7101ad389d40ddec295f20d529d12172"
+    },
+    {
+      "name": "dataplane",
+      "closure_manifest": "provenance/framework/platforms/android-x86_64/dataplane.json",
+      "closure_sha256": "650346e7cf795154379800266fbacf672dc778816971b72dc535188771e3af66"
+    },
+    {
+      "name": "design-import",
+      "closure_manifest": "provenance/framework/platforms/android-x86_64/design-import.json",
+      "closure_sha256": "c4b5fed3c021fa2a586f74cc7db488002deef6edaf33e4b7ff97fff0c71bb57e"
+    },
+    {
+      "name": "foundation",
+      "closure_manifest": "provenance/framework/platforms/android-x86_64/foundation.json",
+      "closure_sha256": "cbdbe2e19124d7f493ce9cd38307f942189ca9f36cc7cbfe5b1ff1e2aed509a3"
+    },
+    {
+      "name": "gpu-device-api",
+      "closure_manifest": "provenance/framework/platforms/android-x86_64/gpu-device-api.json",
+      "closure_sha256": "4b20cbae2d08af60e30a537b1664cfc2ca38ba191c156a69d766b70894968f55"
+    },
+    {
+      "name": "render-2d",
+      "closure_manifest": "provenance/framework/platforms/android-x86_64/render-2d.json",
+      "closure_sha256": "cb0628b69fc7896e22289e69974b7617ae75cc6db13b2d424eafe65608b5e3a4"
+    },
+    {
+      "name": "state-core",
+      "closure_manifest": "provenance/framework/platforms/android-x86_64/state-core.json",
+      "closure_sha256": "b416fd6058761f02edfcf299f89a2405faab6c222d7d13bfafd89d870417b2a1"
+    },
+    {
+      "name": "view-core",
+      "closure_manifest": "provenance/framework/platforms/android-x86_64/view-core.json",
+      "closure_sha256": "0c6fd59d7e5f5c684abd30ce01e30ca953db483c6d9ba742dc9fb3ed3efd1c46"
+    },
+    {
+      "name": "view-script",
+      "closure_manifest": "provenance/framework/platforms/android-x86_64/view-script.json",
+      "closure_sha256": "fbd6cdf17816d1503e345840832615e6cb8acc986cf5ecacf51e3550b728cb31"
+    }
+  ],
+  "export": {
+    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/50550960572",
+    "artifact_sha256": "52a175489ee1562ad0725a4684b676ea6f48addfc2b7ebe517287a333f3664ab",
+    "manifest_sha256": "e05c1ec0a88e454b95e87a71d52daf8ef6c32aff1052cb76e7993ddb88f91fd0"
+  }
+}
