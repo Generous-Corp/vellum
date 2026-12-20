@@ -254,29 +254,31 @@ class ProviderDsym(unittest.TestCase):
             self.assertEqual((root / staged.name).read_bytes(), b"current")
 
     @mock.patch.object(builder, "FRAMEWORK_VERSION", "9.8.7")
-    def test_build_failure_after_symbol_generation_preserves_release_set(self):
+    @mock.patch.object(builder, "sdk_profile", return_value=builder.SdkProfile("test-profile", application=False))
+    def test_build_failure_after_symbol_generation_preserves_release_set(self, _profile):
+        self.check_darwin_sdk_publication("darwin-arm64", fail_archive=True)
+
+    def test_intel_gpu_mirror_build_publishes_the_provider_dsym(self):
+        self.check_darwin_sdk_publication("darwin-x64", fail_archive=False)
+
+    def check_darwin_sdk_publication(self, target, *, fail_archive):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             output = root / "dist"
             output.mkdir()
+            basename = f"vellum-sdk-{builder.FRAMEWORK_VERSION}-{target}"
+            sdk_name = f"{basename}.tar.gz"
+            sidecar_name = f"{basename}-provider.dSYM.zip"
             old = {
-                f"vellum-sdk-{builder.FRAMEWORK_VERSION}-darwin-arm64.tar.gz": b"old-sdk",
-                f"vellum-sdk-{builder.FRAMEWORK_VERSION}-darwin-arm64-provider.dSYM.zip": b"old-dsym",
+                sdk_name: b"old-sdk",
+                sidecar_name: b"old-dsym",
                 "SHA256SUMS": b"old-checksum",
-                f"vellum-sdk-{builder.FRAMEWORK_VERSION}-darwin-arm64.tar.gz.evidence.json": b"old-evidence",
+                f"{sdk_name}.evidence.json": b"old-evidence",
             }
             for name, contents in old.items():
                 (output / name).write_bytes(contents)
             skia = root / "skia.tar.gz"
             skia.write_bytes(b"skia")
-
-            class Profile:
-                application = False
-                name = "test-profile"
-
-                @staticmethod
-                def configure_options(_archive):
-                    return []
 
             def fake_run(arguments):
                 if arguments[:2] == ["cmake", "-S"]:
@@ -291,19 +293,23 @@ class ProviderDsym(unittest.TestCase):
                     provider.parent.mkdir(parents=True, exist_ok=True)
                     provider.write_bytes(b"provider")
 
-            def fake_sidecar(_install, destination, _version, _target):
-                sidecar = destination / f"vellum-sdk-{builder.FRAMEWORK_VERSION}-darwin-arm64-provider.dSYM.zip"
+            def fake_sidecar(_install, destination, version, sidecar_target):
+                sidecar = destination / f"vellum-sdk-{version}-{sidecar_target}-provider.dSYM.zip"
                 sidecar.write_bytes(b"new-dsym")
                 return sidecar
 
+            def fake_archive(_payload, archive):
+                if fail_archive:
+                    raise builder.ArtifactError("injected")
+                archive.write_bytes(b"new-sdk")
+
             args = argparse.Namespace(
                 repo=root, output_dir=output, source_commit=None, allow_dirty=False,
-                target="darwin-arm64", skia_archive=skia, graphics="on", web_payload=None,
+                target=target, skia_archive=skia, graphics="on", web_payload=None,
                 node_binary=None, node_license=None, node_provenance=None,
             )
             with mock.patch.object(builder, "verify_cli_identity"), \
                  mock.patch.object(builder, "source_identity", return_value=("commit", True)), \
-                 mock.patch.object(builder, "sdk_profile", return_value=Profile()), \
                  mock.patch.object(builder, "deterministic_build_flags", return_value={}), \
                  mock.patch.object(builder, "generator_options", return_value=[]), \
                  mock.patch.object(builder, "run", side_effect=fake_run), \
@@ -315,11 +321,26 @@ class ProviderDsym(unittest.TestCase):
                      "capabilities": {"gpu_renderer": True, "targets": {"macos": {"commands": {}}}}
                  }), \
                  mock.patch.object(builder.shutil, "which", return_value="/usr/bin/strip"), \
-                 mock.patch.object(builder, "emit_provider_dsym", side_effect=fake_sidecar), \
-                 mock.patch.object(builder, "write_archive", side_effect=builder.ArtifactError("injected")):
-                with self.assertRaisesRegex(builder.ArtifactError, "injected"):
+                 mock.patch.object(builder, "emit_provider_dsym", side_effect=fake_sidecar) as emit_sidecar, \
+                 mock.patch.object(builder, "write_archive", side_effect=fake_archive):
+                if fail_archive:
+                    with self.assertRaisesRegex(builder.ArtifactError, "injected"):
+                        builder.build(args)
+                else:
                     builder.build(args)
-            self.assertEqual({name: (output / name).read_bytes() for name in old}, old)
+            if fail_archive:
+                emit_sidecar.assert_called_once()
+                self.assertEqual({name: (output / name).read_bytes() for name in old}, old)
+            else:
+                archive = output / sdk_name
+                sidecar = output / sidecar_name
+                self.assertEqual(archive.read_bytes(), b"new-sdk")
+                self.assertTrue(sidecar.is_file(), "Intel SDK is missing its provider dSYM")
+                self.assertEqual(sidecar.read_bytes(), b"new-dsym")
+                self.assertEqual((output / "SHA256SUMS").read_text(encoding="utf-8").splitlines(), [
+                    f"{builder.sha256(archive)}  {sdk_name}",
+                    f"{builder.sha256(sidecar)}  {sidecar_name}",
+                ])
 
 
 class ProviderRepairTests(unittest.TestCase):
@@ -1132,8 +1153,8 @@ class TargetProfiles(unittest.TestCase):
             "-DVELLUM_ENABLE_RMLUI=ON", "-DVELLUM_RMLUI_VELLUM_RENDERER=ON",
         ])
 
-    def test_linux_and_windows_build_the_gpu_and_mirror_without_authoring(self):
-        for target in ("linux-x64", "windows-x64"):
+    def test_gpu_mirror_targets_build_without_authoring(self):
+        for target in ("darwin-x64", "linux-x64", "windows-x64"):
             with self.subTest(target=target):
                 profile = builder.sdk_profile(target)
                 self.assertFalse(profile.application)
@@ -1144,10 +1165,37 @@ class TargetProfiles(unittest.TestCase):
                 ])
 
     def test_a_target_without_a_profile_is_refused(self):
-        for target in ("darwin-x64", "windows-arm64", "linux-arm64", "test"):
+        for target in ("windows-arm64", "linux-arm64", "test"):
             with self.subTest(target=target), \
                     self.assertRaisesRegex(builder.ArtifactError, "no pinned-Skia SDK profile"):
                 builder.sdk_profile(target)
+
+    def test_every_darwin_profile_normalizes_its_mach_o_binaries(self):
+        # An Intel Mac SDK is built twice and compared, so its dylibs need the
+        # same deterministic UUIDs and signatures as arm64.
+        source = inspect.getsource(builder.build)
+        self.assertIn('if profile and target.startswith("darwin-"):', source)
+        self.assertIn("normalize_darwin_binaries(install_tree, commit, target, profile)", source)
+
+    def test_a_gpu_mirror_darwin_sdk_normalizes_dylibs_but_no_executables(self):
+        with tempfile.TemporaryDirectory() as text, \
+                mock.patch.object(builder, "normalize_macho_dylibs") as dylibs, \
+                mock.patch.object(builder, "normalize_macho_executable") as executable:
+            builder.normalize_darwin_binaries(Path(text), COMMIT, "darwin-x64", builder.sdk_profile("darwin-x64"))
+        dylibs.assert_called_once_with(Path(text), COMMIT, "darwin-x64")
+        executable.assert_not_called()
+
+    def test_the_application_darwin_sdk_normalizes_dylibs_and_executables(self):
+        with tempfile.TemporaryDirectory() as text, \
+                mock.patch.object(builder, "normalize_macho_dylibs") as dylibs, \
+                mock.patch.object(builder, "normalize_macho_executable") as executable:
+            builder.normalize_darwin_binaries(Path(text), COMMIT, "darwin-arm64", builder.sdk_profile("darwin-arm64"))
+        dylibs.assert_called_once_with(Path(text), COMMIT, "darwin-arm64")
+        self.assertEqual(
+            [call.args[0] for call in executable.call_args_list],
+            builder.executables_to_normalize(Path(text) / "bin"),
+        )
+        self.assertTrue(executable.call_args_list)
 
     def test_only_the_application_profile_needs_node_and_the_ui_payload(self):
         source = inspect.getsource(builder.build)
