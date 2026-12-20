@@ -929,6 +929,56 @@ jobs:
             --input "$RUNNER_TEMP/immutable-release-attestation.json" \
             --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" \
             --tag-object-sha "$TAG_OBJECT_SHA"
+          # Keep publication conservative until the immutable-release
+          # attestation above has passed. Only a real, non-prerelease semver
+          # release that is newest among published releases may become latest.
+          if [ "$DRY_RUN" = false ] && [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              > "$RUNNER_TEMP/releases-for-latest.json"
+            latest_status=0
+            python3 - "$RUNNER_TEMP/releases-for-latest.json" "$RELEASE_TAG" <<'PY' || latest_status=$?
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          pages = json.loads(Path(sys.argv[1]).read_text())
+          tag = sys.argv[2]
+          versions = []
+          for page in pages:
+              for release in page:
+                  candidate = release.get("tag_name")
+                  if (release.get("draft") is False and release.get("prerelease") is False
+                          and release.get("published_at") and isinstance(candidate, str)):
+                      match = re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", candidate)
+                      if match:
+                          versions.append((tuple(int(part) for part in match.groups()), candidate))
+          if not versions or tag not in {candidate for _, candidate in versions}:
+              raise SystemExit(1)
+          if max(versions)[1] != tag:
+              raise SystemExit(2)
+          PY
+            if [ "$latest_status" -eq 2 ]; then
+              echo "release $RELEASE_TAG is not newest; leaving latest unchanged"
+            elif [ "$latest_status" -ne 0 ]; then
+              echo "::error::could not establish the newest published non-prerelease release"
+              exit 1
+            else
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+              -F make_latest=true > "$RUNNER_TEMP/release-latest-promoted.json"
+            gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+              > "$RUNNER_TEMP/release-latest.json"
+            python3 - "$RUNNER_TEMP/release-latest.json" "$RELEASE_TAG" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          release = json.loads(Path(sys.argv[1]).read_text())
+          if release.get("tag_name") != sys.argv[2]:
+              raise SystemExit("GitHub latest release does not match the verified release")
+          PY
+          fi
+          fi
           args=(); for asset in "${allowed[@]}"; do args+=(--asset "$asset"); done
           python3 scripts/verify_release_assets.py \
             --release-json "$RUNNER_TEMP/release-published.json" --tag "$RELEASE_TAG" \
