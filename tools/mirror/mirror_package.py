@@ -170,6 +170,7 @@ DEFINITION_RESPELLINGS = {
     "PULP_HAS_DAWN": "VELLUM_HAS_DAWN",
     "PULP_HAS_SKIA": "VELLUM_HAS_SKIA",
     "PULP_HAS_WEBGPU": "VELLUM_HAS_WEBGPU",
+    "PULP_DAWN_PROCS_HOST_OWNED": "VELLUM_DAWN_PROCS_HOST_OWNED",
     "PULP_VIEW_HAS_GPU_CAPTURE": "VELLUM_VIEW_HAS_GPU_CAPTURE",
 }
 
@@ -558,7 +559,11 @@ def load_closures(repo: Path, receipt: dict[str, Any]) -> list[tuple[str, dict[s
     units = []
     for unit in receipt.get("units", []):
         relative = unit.get("closure_manifest")
-        path = repo / str(relative)
+        if not platform_closures.safe_relative_path(relative):
+            raise PlanError(f"closure manifest path is unsafe: {relative!r}")
+        path = (repo / relative).resolve()
+        if not path.is_relative_to(repo.resolve()):
+            raise PlanError(f"closure manifest path escapes the checkout: {relative}")
         if not path.is_file():
             raise PlanError(f"closure manifest is missing: {relative}")
         if sha256_file(path) != unit.get("closure_sha256"):
@@ -2137,13 +2142,32 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                             f"but Vellum locks {skia_asset_sha256}")
         # The build-info header Pulp generated names the commit the platform was exported at.
         build_receipt = platform_build_receipt(receipt, record)
-    # Every compiled row names a target some closure builds or units.json
-    # declares, whatever its scope: a row scoped away from this platform is
-    # still checked here, since no other lane builds it yet.
     known_targets = ({target["name"] for _, closure in units for target in closure.get("targets", [])}
                      | {target["name"] for target in declared})
-    unknown = sorted(f"{path} (target {row['target']})" for path, row in ports_added.items()
-                     if row["target"] is not None and row["target"] not in known_targets)
+    unknown_rows = {path: row["target"] for path, row in ports_added.items()
+                    if row["target"] is not None and row["target"] not in known_targets}
+    other_targets: dict[str, set[str]] = {}
+    if unknown_rows:
+        try:
+            indexed = platform_closures.index(repo)
+            other_platforms = set().union(*(scopes[path] for path in unknown_rows)) - {platform}
+            for other in sorted(other_platforms):
+                if other == RECEIPT_PLATFORM:
+                    other_units = load_closures(repo, receipt)
+                elif other in indexed:
+                    _, other_units = platform_closures.load_record(repo, other)
+                else:
+                    continue
+                other_targets[other] = {target["name"] for _, closure in other_units
+                                        for target in closure.get("targets", [])
+                                        if target.get("type") == "STATIC_LIBRARY"}
+        except platform_closures.RecordError as error:
+            raise PlanError(str(error)) from error
+    unknown = sorted(f"{path} (target {target})" for path, target in unknown_rows.items()
+                     if platform in scopes[path]
+                     or not (recorded := scopes[path] - {platform})
+                     or not recorded.issubset(other_targets)
+                     or not all(target in other_targets[other] for other in recorded))
     if unknown:
         raise PlanError("the ports ledger adds sources to targets no closure builds and "
                         f"{framework_ports.UNITS} does not declare: {unknown[:5]}")

@@ -48,6 +48,19 @@ function(vellum_add_framework_test name)
     endforeach()
 endfunction()
 
+# Compile the compute interface without creating a device or running an app.
+add_executable(vellum-framework-gpu-compute-header-test
+    gpu_compute_header_test.cpp)
+target_include_directories(vellum-framework-gpu-compute-header-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/render/include")
+set_target_properties(vellum-framework-gpu-compute-header-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    gpu_compute_header_test.cpp)
+add_test(NAME vellum.framework.gpu-compute-header COMMAND vellum-framework-gpu-compute-header-test)
+set_tests_properties(vellum.framework.gpu-compute-header PROPERTIES LABELS framework)
+
 # Keep a public-header consumer independent from the mirrored implementation
 # targets so missing standard-library includes fail at the package boundary.
 add_executable(vellum-framework-web-view-header-consumer-test
