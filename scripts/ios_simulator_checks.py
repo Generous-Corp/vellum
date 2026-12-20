@@ -50,10 +50,16 @@ def _archive_members(otool_output: str) -> list[str] | None:
     for index, line in enumerate(lines[1:], start=1):
         record = line.rstrip("\r\n")
         if not record.strip():
+            if not headers:
+                continue
             continue
         if _ARCHIVE_MEMBER_HEADER.fullmatch(record):
             headers.append(index)
             continue
+        if not headers:
+            # An archive header must be followed by a recognized member header;
+            # do not treat an indented or alternate member spelling as preamble.
+            return None
         # A parenthesized record that was not recognized as a member header must
         # not be folded into the preceding member's load-command text.
         # `otool -l` emits only member headers and `Load command N` at column 0;

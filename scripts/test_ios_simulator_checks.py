@@ -101,7 +101,7 @@ class PlatformTests(Fixture):
                 self.assertEqual(self.check_archive(*platforms), 1)
 
     def test_unrecognized_member_header_fails_closed(self):
-        for malformed in ("libx.a(member0.o)", "member0.o:", "  member0.o:"):
+        for malformed in ("libx.a(member0.o)", "member0.o:", "  member0.o:", "  member0.o"):
             with self.subTest(malformed=malformed):
                 output = ("Archive : libx.a\n"
                           f"{malformed}\n"
@@ -219,7 +219,8 @@ class WorkflowConfigureTest(unittest.TestCase):
         workflow = (root / ".github/workflows/ios.yml").read_text()
         simulator_run = workflow.split("- name: Run the simulator tests with none skipped", 1)[1]
         simulator_run = simulator_run.split("- name:", 1)[0]
-        self.assertNotIn("--label-exclude", simulator_run)
+        self.assertIn("--label-exclude gui", simulator_run)
+        self.assertIn("vellum.rmlui.metal-ios-runtime-control", simulator_run)
         self.assertIn("--output-junit", simulator_run)
 
     def test_device_compile_checks_device_archives(self):

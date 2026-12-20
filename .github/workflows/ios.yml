@@ -116,6 +116,13 @@ jobs:
         run: |
           set -euo pipefail
           # This lane runs the simulator itself, on a GitHub-hosted runner.
+          non_gui_tests="$(ctest --test-dir build-ios -C Release -N --label-exclude gui)"
+          for test_name in vellum.rmlui.metal-ios-runtime vellum.rmlui.metal-ios-runtime-control; do
+            if grep -Fq "$test_name" <<<"$non_gui_tests"; then
+              echo "::error::$test_name is present in the non-GUI CTest selection"
+              exit 1
+            fi
+          done
           ctest --test-dir build-ios -C Release --output-on-failure --no-tests=error \
             --output-junit "$RUNNER_TEMP/ios-ctest.xml" | tee "$RUNNER_TEMP/ios-ctest.log"
           python3 -I scripts/ios_simulator_checks.py results "$RUNNER_TEMP/ios-ctest.xml"
