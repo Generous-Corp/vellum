@@ -2120,6 +2120,16 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.write_record(record_platform="macos-arm64")
         self.plan("macos-arm64")
 
+    def test_macos_orphaned_record_is_not_replaced_by_the_receipt(self) -> None:
+        self.write_record(record_platform="macos-arm64")
+        index = self.fixture.repo / mp.platform_closures.INDEX
+        document = json.loads(index.read_text())
+        del document["platforms"]["macos-arm64"]
+        index.write_text(json.dumps(document), encoding="utf-8")
+
+        with self.assertRaisesRegex(mp.PlanError, "record.json exists.*lists no record"):
+            self.plan("macos-arm64")
+
     def test_platform_only_macos_closure_source_gets_its_recorded_compile_options(self) -> None:
         source = "framework/core/runtime/src/macos_only.cpp"
         cmake = "framework/core/runtime/CMakeLists.txt"

@@ -197,6 +197,13 @@ def index(repo: Path) -> dict[str, str]:
     return parse_index(_load_json(repo, INDEX, "the platform index"))
 
 
+def record_present(repo: Path, key: str) -> bool:
+    """Whether a platform directory carries a record, including invalid symlinks."""
+    directory = repo / ROOT / key
+    record = directory / "record.json"
+    return directory.is_symlink() or record.is_symlink() or record.exists()
+
+
 def parse_index(document: Any) -> dict[str, str]:
     if not isinstance(document, dict) or set(document) != {"schema", "platforms"} \
             or document["schema"] != INDEX_SCHEMA or not isinstance(document["platforms"], dict):
@@ -543,8 +550,7 @@ def errors(repo: Path) -> list[str]:
                 found.append(f"{ROOT}/{child.name}: platform entry must not be a symlink")
             elif child.is_dir():
                 record = child / "record.json"
-                if child.name in IDENTITIES \
-                        and not record.is_symlink() and not record.exists():
+                if child.name in IDENTITIES and not record_present(repo, child.name):
                     found.extend(_staging_errors(repo, child))
                     continue
                 found.append(f"{ROOT}/{child.name}/ is not listed in {INDEX}")

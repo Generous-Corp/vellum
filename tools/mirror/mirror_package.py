@@ -2113,6 +2113,10 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
     if platform != RECEIPT_PLATFORM and platform not in listed:
         raise PlanError(f"no verified closure for platform {platform}: the landed closures describe "
                         f"{RECEIPT_PLATFORM}, and {platform_closures.INDEX} lists no record for it")
+    if platform == RECEIPT_PLATFORM and platform not in listed \
+            and platform_closures.record_present(repo, platform):
+        raise PlanError(f"{platform_closures.ROOT}/{platform}/record.json exists but "
+                        f"{platform_closures.INDEX} lists no record for it")
     receipt_path, receipt = newest_receipt(repo)
     file_count = (verify_framework_identity(repo, receipt_path, receipt) if transferred(repo)
                   else verify_mirror_identity(repo, receipt))
