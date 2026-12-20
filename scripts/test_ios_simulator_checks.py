@@ -422,6 +422,10 @@ class WorkflowConfigureTest(unittest.TestCase):
         self.assertIn("-DCMAKE_OSX_SYSROOT=iphoneos", workflow)
         self.assertIn("-DVELLUM_RMLUI_IOS_METAL_RUNTIME_TEST=OFF", workflow)
         self.assertIn("ios_simulator_checks.py platform --sdk iphoneos", workflow)
+        self.assertIn(
+            "build-ios-device/Release-iphoneos/libvellum-rmlui-metal.a",
+            workflow,
+        )
 
     def test_the_simulator_build_does_not_sign(self):
         # Xcode otherwise fails CodeSign on the unsigned runtime metallib in the bundle root.
