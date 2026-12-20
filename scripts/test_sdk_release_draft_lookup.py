@@ -9,6 +9,7 @@ way, so a lookup that depends on the by-tag endpoint fails here.
 from __future__ import annotations
 
 import json
+import re
 import os
 import stat
 import subprocess
@@ -452,6 +453,26 @@ class ReleaseNotesTest(unittest.TestCase):
             "Use the same version of all three.",
             "The Apple silicon SDK libraries target macOS 13.3 or later. The `vellum` CLI and native macOS `.app` bundles it packages require macOS 15 or later. The CLI packages static web output separately for hosting and use in a browser.",
         ])
+
+    def test_platform_rows_follow_release_order_and_link_their_own_assets(self) -> None:
+        platforms = {
+            "macOS (Apple silicon)": "darwin-arm64", "macOS (Intel)": "darwin-x64",
+            "Windows (Intel or AMD)": "windows-x64", "Windows (Arm)": "windows-arm64",
+            "Linux (Intel or AMD)": "linux-x64", "Linux (Arm)": "linux-arm64",
+            "iOS": "ios-device-arm64", "Android": "android-arm64-v8a",
+        }
+        assets = {f"{package}-0.2.6-{platform}.tar.gz"
+                  for platform in reversed(list(platforms.values()))
+                  for package in ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk")}
+        notes = release_notes.render(self.REPOSITORY, "v0.2.6", assets)
+        rows = [line for line in notes.splitlines()
+                if line.startswith("| ") and not line.startswith(("| Platform", "| ---"))]
+        self.assertEqual([row.split(" | ")[0][2:] for row in rows], list(platforms))
+        for row, platform in zip(rows, platforms.values()):
+            links = re.findall(r"\]\(([^)]+)\)", row)
+            self.assertEqual(len(links), 3, row)
+            for link in links:
+                self.assertTrue(link.endswith(f"-0.2.6-{platform}.tar.gz"), link)
 
     def test_mixed_platforms_only_link_staged_assets(self) -> None:
         staged = {

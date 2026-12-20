@@ -14,6 +14,8 @@ PLATFORMS = {
     "Windows (Arm)": ("windows-arm64",),
     "Linux (Intel or AMD)": ("linux-x64", "linux-x86_64"),
     "Linux (Arm)": ("linux-arm64",),
+    "iOS": ("ios-device-arm64", "ios-simulator-arm64"),
+    "Android": ("android-arm64-v8a", "android-x86_64"),
 }
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
