@@ -76,12 +76,27 @@ def archive_members_match(otool_output: str, platform: str,
     if expected_members is not None and [name for name, _ in members] != expected_members:
         return False
     for _, member in members:
-        if len(re.findall(r"^[ \t]*cmd LC_BUILD_VERSION[ \t]*$", member, flags=re.MULTILINE)) != 1:
-            return False
-        if re.findall(r"^[ \t]*cmd LC_BUILD_VERSION\n[ \t]*cmdsize \d+\n"
-                      r"[ \t]*platform (\d+)[ \t]*$", member, flags=re.MULTILINE) != [platform]:
+        if not _member_matches(member, platform):
             return False
     return True
+
+
+def _member_matches(member: str, platform: str) -> bool:
+    if len(re.findall(r"^[ \t]*cmd LC_BUILD_VERSION[ \t]*$", member, flags=re.MULTILINE)) != 1:
+        return False
+    return re.findall(r"^[ \t]*cmd LC_BUILD_VERSION\n[ \t]*cmdsize \d+\n"
+                      r"[ \t]*platform (\d+)[ \t]*$", member, flags=re.MULTILINE) == [platform]
+
+
+def archive_member_match(otool_output: str, platform: str, expected_member: str) -> bool:
+    """Validate one member inspected independently by `otool -l archive(member)`."""
+    lines = otool_output.splitlines()
+    if not lines:
+        return False
+    header = _ARCHIVE_MEMBER_HEADER.fullmatch(lines[0])
+    if not header or header.group("member") != expected_member:
+        return False
+    return _member_matches("\n".join(lines[1:]), platform)
 
 
 def unrun_tests(junit_xml: str, required: tuple[str, ...] = REQUIRED_TESTS) -> list[str]:
@@ -157,8 +172,11 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             expected_members = [name for name in _run(["xcrun", "ar", "-t", str(library)]).splitlines()
                                 if name and not name.startswith("__.SYMDEF")]
-            if not archive_members_match(_run(["xcrun", "otool", "-l", str(library)]),
-                                         platform, expected_members):
+            if not expected_members or any(
+                    not archive_member_match(
+                        _run(["xcrun", "otool", "-l", f"{library}({member})"]),
+                        platform, member)
+                    for member in expected_members):
                 print(f"::error::{library}: expected LC_BUILD_VERSION platform {platform} "
                       f"({args.sdk}) in every archive member")
                 bad = True

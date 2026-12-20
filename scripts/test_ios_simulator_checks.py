@@ -79,16 +79,27 @@ class PlatformTests(Fixture):
                             f"  cmdsize 24\n platform {platform}\n")
         return members
 
+    def otool_member(self, index, platform):
+        text = f"libx.a(member{index}.o):\nLoad command 1\n      cmd LC_BUILD_VERSION\n"
+        if platform is not None:
+            text += f"  cmdsize 24\n platform {platform}\n"
+        return text
+
     def check_archive(self, *platforms, sdk=None, archs="arm64\n"):
         library = self.write("libx.a", "")
         args = ("--sdk", sdk) if sdk else ()
         members = "\n".join(f"member{index}.o" for index in range(len(platforms)))
-        with patch.object(checks, "_run", side_effect=[archs, members, self.otool(*platforms)]) as tool:
+        with patch.object(checks, "_run", side_effect=[
+            archs, members, *(self.otool_member(index, platform)
+                              for index, platform in enumerate(platforms))
+        ]) as tool:
             result = run("platform", library, *args)[0]
             self.assertEqual(tool.call_args_list[0].args[0], ["xcrun", "lipo", "-archs", str(library)])
             if archs.split() == ["arm64"]:
                 self.assertEqual(tool.call_args_list[1].args[0], ["xcrun", "ar", "-t", str(library)])
-                self.assertEqual(tool.call_args_list[2].args[0], ["xcrun", "otool", "-l", str(library)])
+                if platforms:
+                    self.assertEqual(tool.call_args_list[2].args[0],
+                                     ["xcrun", "otool", "-l", f"{library}(member0.o)"])
             return result
 
     def test_simulator_only_passes(self):
