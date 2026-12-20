@@ -313,11 +313,11 @@ jobs:
       (startsWith(github.event.workflow_run.head_branch, 'v') ||
         startsWith(github.event.workflow_run.head_branch, 'dry-run/v')) &&
       github.event.workflow_run.conclusion == 'success'
-    # Serialize mutations for one tag, while allowing different release tags to
-    # queue independently. The post-write selector and recovery path reconcile
-    # the repository-wide latest winner across those independent finalizers.
+    # The finalizer mutates repository-wide release state (including `latest`),
+    # so every tag must share one exclusion window from draft selection through
+    # publication and recovery.
     concurrency:
-      group: sdk-release-${{ github.event.workflow_run.head_branch }}
+      group: sdk-release-finalize
       cancel-in-progress: false
     environment: app-key
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}

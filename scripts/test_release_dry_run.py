@@ -505,9 +505,11 @@ class PublishStep(unittest.TestCase):
         self.assertLess(text.index("--require-published --require-immutable"), text.index("make_latest=true"))
 
     def test_latest_promotion_serializes_all_release_tags(self) -> None:
+        job = job_text("sdk-release.yml", "finalize-sdk-release")
+        self.assertIn("group: sdk-release-finalize", job)
+        self.assertNotIn("group: sdk-release-${{ github.event.workflow_run.head_branch }}", job)
+        self.assertIn("cancel-in-progress: false", job)
         text = (WORKFLOWS / "sdk-release.yml").read_text()
-        self.assertIn("group: sdk-release-${{ github.event.workflow_run.head_branch }}", text)
-        self.assertIn("cancel-in-progress: false", text)
         self.assertIn("releases-after-latest.json", text)
         self.assertIn("was superseded during latest promotion", text)
         self.assertIn("restore_latest", text)
