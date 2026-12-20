@@ -72,11 +72,13 @@ jobs:
           - abi: arm64-v8a
             machine: aarch64
             compiler_target: aarch64
-            negative_machine: aarch64
+            negative_machine: x86_64
+            negative_compiler_target: x86_64
           - abi: x86_64
             machine: x86_64
             compiler_target: x86_64
             negative_machine: aarch64
+            negative_compiler_target: aarch64
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -179,14 +181,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          control="$RUNNER_TEMP/control/CMakeFiles/host.dir"
+          bin="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          control="$RUNNER_TEMP/control-wrong-abi/CMakeFiles/wrong-abi.dir"
+          mkdir -p "$control"
+          printf 'int wrong_abi_object() { return 1; }\n' > "$RUNNER_TEMP/wrong-abi.cpp"
+          "$bin/${{ matrix.negative_compiler_target }}-linux-android${ANDROID_API_FLOOR}-clang++" \
+            -c "$RUNNER_TEMP/wrong-abi.cpp" -o "$control/wrong-abi.o"
+          if python3 -I tools/android/check_android_objects.py \
+            --build-dir "$RUNNER_TEMP/control-wrong-abi" --expect-sources 1 \
+            --machine "${{ matrix.machine }}"; then
+            echo "the object check accepted an object for the wrong ABI" >&2
+            exit 1
+          fi
+
+      - name: Control, a host object must be refused on every ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          control="$RUNNER_TEMP/control-host/CMakeFiles/host.dir"
           mkdir -p "$control"
           printf 'int host_object() { return 1; }\n' > "$RUNNER_TEMP/host.cpp"
           c++ -c "$RUNNER_TEMP/host.cpp" -o "$control/host.o"
           if python3 -I tools/android/check_android_objects.py \
-            --build-dir "$RUNNER_TEMP/control" --expect-sources 1 \
-            --machine "${{ matrix.negative_machine }}"; then
-            echo "the object check accepted an object for the wrong ABI" >&2
+            --build-dir "$RUNNER_TEMP/control-host" --expect-sources 1 \
+            --machine "${{ matrix.machine }}"; then
+            echo "the object check accepted a host-compiled object" >&2
             exit 1
           fi
 

@@ -3,7 +3,9 @@
 
 A build that silently used the host compiler would also "succeed", so the check
 reads the ELF header of every object and archive member in the build directory
-and refuses anything that is not a 64-bit little-endian object for that ABI. It then
+and refuses anything that is not a 64-bit little-endian object for that ABI. The
+compiler's Android identity is read from each object's ``.comment`` section so
+a host x86_64 object cannot pass the x86_64 Android leg. It then
 requires one object per source the CMake file selected, and the probe symbols
 named with --require-symbol (read with llvm-nm).
 
@@ -47,6 +49,47 @@ def classify(header: bytes, expected_machine: int = EM_AARCH64) -> str:
     return "ok"
 
 
+def elf_comment(data: bytes) -> bytes | None:
+    """Return the ELF ``.comment`` section, if the object has one."""
+    if len(data) < 64 or data[:4] != ELF_MAGIC or data[4] != ELFCLASS64 \
+            or data[5] != ELFDATA2LSB:
+        return None
+    section_offset, = struct.unpack_from("<Q", data, 40)
+    section_size, section_count, string_index = struct.unpack_from("<HHH", data, 58)
+    if section_size < 64 or section_count == 0 or string_index >= section_count:
+        return None
+
+    def section(index: int) -> tuple[int, int, int] | None:
+        offset = section_offset + index * section_size
+        if offset < 0 or offset + 64 > len(data):
+            return None
+        return struct.unpack_from("<IQQ", data, offset)[0], \
+            struct.unpack_from("<Q", data, offset + 24)[0], \
+            struct.unpack_from("<Q", data, offset + 32)[0]
+
+    string_section = section(string_index)
+    if string_section is None:
+        return None
+    _, strings_offset, strings_size = string_section
+    if strings_offset + strings_size > len(data):
+        return None
+    strings = data[strings_offset:strings_offset + strings_size]
+    for index in range(section_count):
+        current = section(index)
+        if current is None:
+            return None
+        name_offset, payload_offset, payload_size = current
+        if name_offset >= len(strings):
+            continue
+        name_end = strings.find(b"\0", name_offset)
+        if name_end < 0 or strings[name_offset:name_end] != b".comment":
+            continue
+        if payload_offset + payload_size > len(data):
+            return None
+        return data[payload_offset:payload_offset + payload_size]
+    return None
+
+
 def object_files(build_dir: Path) -> list[Path]:
     """Objects of build targets (inside a <target>.dir), not CMake's compiler probes."""
     return sorted(path for path in build_dir.rglob("*.o")
@@ -54,15 +97,22 @@ def object_files(build_dir: Path) -> list[Path]:
 
 
 def check_objects(build_dir: Path, expected: int,
-                  expected_machine: int = EM_AARCH64) -> list[str]:
+                  expected_machine: int = EM_AARCH64,
+                  require_android: bool = False) -> list[str]:
     problems: list[str] = []
     objects = object_files(build_dir)
     if len(objects) != expected:
         problems.append(f"expected {expected} objects, found {len(objects)}")
     for path in objects:
-        verdict = classify(path.read_bytes()[:20], expected_machine)
+        data = path.read_bytes()
+        verdict = classify(data[:20], expected_machine)
         if verdict != "ok":
             problems.append(f"{path.relative_to(build_dir)}: {verdict}")
+        elif require_android:
+            comment = elf_comment(data)
+            if comment is None or b"Android" not in comment or b"clang version" not in comment:
+                problems.append(
+                    f"{path.relative_to(build_dir)}: missing Android compiler identity")
     return problems
 
 
@@ -90,7 +140,8 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.require_symbol and not args.nm:
         parser.error("--require-symbol needs --nm")
-    problems = check_objects(args.build_dir, args.expect_sources, MACHINES[args.machine])
+    problems = check_objects(
+        args.build_dir, args.expect_sources, MACHINES[args.machine], require_android=True)
     if args.require_symbol:
         problems += check_symbols(args.build_dir, args.nm, args.require_symbol)
     for problem in problems:
