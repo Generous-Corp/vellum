@@ -2241,6 +2241,19 @@ class PlatformRecordPlanTest(unittest.TestCase):
         with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
             self.plan("macos-arm64")
 
+    def test_foreign_target_uses_indexed_macos_record(self) -> None:
+        target = "pulp-fixture-host"
+        self.port_linux_host(["macos-arm64"], target)
+        self.write_record(["core/runtime/src/linux_host.cpp"],
+                          record_platform="macos-arm64", target_name=target)
+        self.write_record(record_platform="linux-x64")
+        index = self.fixture.repo / mp.platform_closures.INDEX
+        index.write_text(json.dumps({"schema": mp.platform_closures.INDEX_SCHEMA, "platforms": {
+            key: f"provenance/framework/platforms/{key}/record.json"
+            for key in ("linux-x64", "macos-arm64")}}))
+        plan = self.plan("linux-x64")
+        self.assertEqual(plan["platform"], "linux-x64")
+
     def test_receipt_manifest_paths_are_rejected_before_open(self) -> None:
         repo = self.fixture.repo
         outside = repo.parent / "outside.json"

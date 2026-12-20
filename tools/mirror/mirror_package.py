@@ -2096,7 +2096,11 @@ def plan_declared_targets(repo: Path, declared: list[dict[str, Any]], units: lis
 
 
 def platform_build_receipt(receipt: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
-    """The receipt a platform's build-info header is rendered from: its record's commit and SDK version."""
+    """Render from a record whose Pulp commit has a ``PLATFORM_BUILD_INFO_VERSIONS`` entry.
+
+    Publishing an indexed platform record requires that version-table entry. A
+    missing entry intentionally keeps the historical receipt SDK version.
+    """
     build_receipt = {**receipt, "pulp_sha": record["pulp_sha"]}
     version = PLATFORM_BUILD_INFO_VERSIONS.get(record["pulp_sha"])
     if version is not None:
@@ -2159,10 +2163,10 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
             indexed = platform_closures.index(repo)
             other_platforms = set().union(*(scopes[path] for path in unknown_rows)) - {platform}
             for other in sorted(other_platforms):
-                if other == RECEIPT_PLATFORM:
-                    other_units = load_closures(repo, receipt)
-                elif other in indexed:
+                if other in indexed:
                     _, other_units = platform_closures.load_record(repo, other)
+                elif other == RECEIPT_PLATFORM:
+                    other_units = load_closures(repo, receipt)
                 else:
                     continue
                 other_targets[other] = {target["name"] for _, closure in other_units
