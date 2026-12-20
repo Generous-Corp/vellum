@@ -2122,21 +2122,21 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                                  else ([], []))
     if declared_errors:
         raise PlanError(declared_errors[0])
-    record: dict[str, Any] | None = None
+    selected_record: dict[str, Any] | None = None
     if platform == RECEIPT_PLATFORM and platform not in listed:
         units = load_closures(repo, receipt)
         build_receipt = receipt
     else:
         try:
-            record, units = platform_closures.load_record(repo, platform)
+            selected_record, units = platform_closures.load_record(repo, platform)
             units = dependency_order(units)
         except platform_closures.RecordError as error:
             raise PlanError(str(error)) from error
-        if skia_asset_sha256 is not None and record["renderer_asset"]["sha256"] != skia_asset_sha256:
-            raise PlanError(f"the {platform} record links renderer asset {record['renderer_asset']['sha256']}, "
+        if skia_asset_sha256 is not None and selected_record["renderer_asset"]["sha256"] != skia_asset_sha256:
+            raise PlanError(f"the {platform} record links renderer asset {selected_record['renderer_asset']['sha256']}, "
                             f"but Vellum locks {skia_asset_sha256}")
         # The build-info header Pulp generated names the commit the platform was exported at.
-        build_receipt = platform_build_receipt(receipt, record)
+        build_receipt = platform_build_receipt(receipt, selected_record)
     # Every compiled row names a target some closure builds or units.json
     # declares, whatever its scope: a row scoped away from this platform is
     # still checked here, since no other lane builds it yet.
@@ -2154,7 +2154,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                    if not framework_ports.compiled(path) or framework_ports.compiled_on(scopes, path, platform)}
     declared = [target for target in declared if platform in framework_ports.platforms_of(target)]
     source_options = source_compile_options_for(repo, receipt, units, platform, ledger,
-                                                selected_record=record)
+                                                selected_record=selected_record)
     attached: set[str] = set()
     ported_targets: set[str] = set()
     deps = external_dependencies(units)
@@ -2196,7 +2196,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                 raise PlanError(f"{unit}/{name}: only static mirrored targets are packaged")
             sources = []
             for source in target.get("sources", []):
-                candidate = mirrored(repo, source, confined=record is not None)
+                candidate = mirrored(repo, source, confined=selected_record is not None)
                 generated_source = None
                 if source == "@build/core/view/web_compat_preludes_gen.cpp":
                     generated_source = generated["prelude_dir"] / "web_compat_preludes_gen.cpp"
@@ -2276,7 +2276,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
             for source in target.get("sources", []):
                 if source in source_options:
                     if not ledger_removed(repo, source, ports_removed):
-                        option_sources.append({"source": str(mirrored(repo, source, confined=record is not None)),
+                        option_sources.append({"source": str(mirrored(repo, source, confined=selected_record is not None)),
                                                "options": source_options[source]})
                     attached.add(source)
             for path in ported:
@@ -2360,8 +2360,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
         "framework_ports": {"added": sorted(ports_added), "removed": sorted(ports_removed)},
         "framework_units": [target["name"] for target in declared],
         "native_preludes": generated["native_preludes"],
-        "closures": ([unit["closure_manifest"] for unit in receipt["units"]] if record is None
-                     else [unit["closure_manifest"] for unit in record["units"]]),
+        "closures": ([unit["closure_manifest"] for unit in receipt["units"]] if selected_record is None
+                     else [unit["closure_manifest"] for unit in selected_record["units"]]),
         "dependencies": {name: {"pin": entry["pin"], "source": entry["source"],
                                  "files_verified": len(entry["files"])}
                           for name, entry in sorted({**deps, **declared_deps}.items())},
@@ -2381,9 +2381,9 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
         "executables": executables,
         "gpu_guard": gpu_guard,
         # Only a platform with its own record names it, so the receipt platform's plan is unchanged.
-        **({} if record is None else {"platform": platform,
+        **({} if selected_record is None else {"platform": platform,
                                       "platform_record": f"{platform_closures.ROOT}/{platform}/record.json",
-                                      "platform_pulp_sha": record["pulp_sha"]}),
+                                      "platform_pulp_sha": selected_record["pulp_sha"]}),
     }
 
 
