@@ -13,8 +13,8 @@ public:
     bool initialize_from_surface(GpuSurface&) override { return false; }
     bool initialize_standalone() override { return false; }
     bool initialize_from_device(void*) override { return false; }
-    bool device_lost() const override { return false; }
-    void notify_device_lost() override {}
+    bool device_lost() const override { return lost; }
+    void notify_device_lost() override { lost = true; }
     bool compute_magnitude(const float*, float*, uint32_t) override { return false; }
     bool complex_multiply(const float*, const float*, float*, uint32_t) override { return false; }
     bool batch_magnitude(const float*, float*, uint32_t, uint32_t) override { return false; }
@@ -43,7 +43,7 @@ public:
     bool prepare_wavenet(const WavenetLayerArraySpec*, uint32_t, const float*, uint32_t, uint32_t, float, uint32_t) override { return false; }
     bool wavenet_forward(const float*, float*, uint32_t, uint32_t instance) override {
         ++forward_calls[instance];
-        return true;
+        return !fail.contains(instance);
     }
     uint64_t compute_magnitude_async(const float*, float*, uint32_t, std::chrono::microseconds, ReadbackCallback) override { return 0; }
     uint64_t convolve_batch_async(const float*, float*, uint32_t, uint32_t, std::chrono::microseconds, ReadbackCallback) override { return 0; }
@@ -66,6 +66,8 @@ public:
 #endif
 
     std::unordered_map<uint32_t, int> forward_calls;
+    std::unordered_set<uint32_t> fail;
+    bool lost = false;
 };
 
 class MockGpuCompute final : public MockGpuComputeBase {
@@ -103,6 +105,23 @@ int main() {
     compute.prepared.insert(1);
     if (!compute.wavenet_forward_batch(inputs, outputs, instances, 2, 1)
         || compute.forward_calls[0] != 1 || compute.forward_calls[1] != 1)
+        return 1;
+
+    // An execution failure after an earlier instance ran cannot be rolled back,
+    // so the fallback reports the device lost; a failure on the first forward
+    // advanced nothing and leaves the device usable.
+    MockGpuCompute partial;
+    partial.prepared = {0, 1};
+    partial.fail.insert(1);
+    if (partial.wavenet_forward_batch(inputs, outputs, instances, 2, 1) || !partial.device_lost()
+        || partial.forward_calls[0] != 1 || partial.forward_calls[1] != 1)
+        return 1;
+
+    MockGpuCompute first;
+    first.prepared = {0, 1};
+    first.fail.insert(0);
+    if (first.wavenet_forward_batch(inputs, outputs, instances, 2, 1) || first.device_lost()
+        || first.forward_calls[0] != 1 || first.forward_calls.count(1) != 0)
         return 1;
 
     BaseDefaultMock base_default;
