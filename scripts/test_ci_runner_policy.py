@@ -1897,6 +1897,18 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertIsInstance(ref, str)
                 self.assert_no_hard_coded_checkout_ref(ref)
 
+    def test_every_sdk_release_checkout_uses_the_event_commit(self) -> None:
+        workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
+        doc = load_workflow_strict(workflow)
+        for job_name, job in (doc.get("jobs") or {}).items():
+            for step in job.get("steps", []) if isinstance(job, dict) else []:
+                if not isinstance(step, dict) or not str(step.get("uses", "")).startswith("actions/checkout@"):
+                    continue
+                ref = (step.get("with") or {}).get("ref")
+                with self.subTest(job=job_name):
+                    self.assertEqual(ref, "${{ github.sha }}")
+                    self.assert_no_hard_coded_checkout_ref(ref)
+
     def test_sdk_release_checkout_policy_reads_quoted_flow_yaml_and_both_sha_lengths(self) -> None:
         workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
         mutated = workflow.replace(

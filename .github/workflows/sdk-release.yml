@@ -57,13 +57,40 @@ jobs:
               warn "tagged gpu workflow is unreadable: #{error.message}"
               exit 2
             end
+            # Psych does not reject duplicate mapping keys by default. Walk
+            # the parsed node tree first so a duplicate cannot change which
+            # release job is selected.
+            check_duplicates = lambda do |node|
+              if node.is_a?(Psych::Nodes::Mapping)
+                keys = []
+                node.children.each_slice(2) do |key, value|
+                  name = key.respond_to?(:value) ? key.value : nil
+                  raise "duplicate YAML key: #{name}" if keys.include?(name)
+                  keys << name
+                  check_duplicates.call(value)
+                end
+              elsif node.respond_to?(:children) && node.children
+                node.children.each { |child| check_duplicates.call(child) }
+              end
+            end
+            begin
+              check_duplicates.call(Psych.parse(text).root)
+            rescue StandardError => error
+              warn "tagged gpu workflow has duplicate keys: #{error.message}"
+              exit 2
+            end
             jobs = doc.is_a?(Hash) && doc["jobs"]
-            unless jobs.is_a?(Hash)
+            unless jobs.is_a?(Hash) && !jobs.empty?
               warn "tagged gpu workflow has no readable jobs mapping"
               exit 2
             end
-            # 3, not 1: Ruby itself exits 1 on a crash or a failed require.
-            exit 3 unless jobs.key?("sdk-intel-release")
+            # 3 selects a positively identified legacy workflow; all other
+            # malformed or unknown shapes fail closed.
+            unless jobs.key?("sdk-intel-release")
+              exit 3 if jobs.key?("gpu-macos-arm64")
+              warn "tagged gpu workflow is neither Intel nor recognized legacy"
+              exit 2
+            end
             job = jobs["sdk-intel-release"]
             unless job.is_a?(Hash)
               warn "tagged gpu workflow has an unreadable sdk-intel-release declaration"
@@ -751,6 +778,13 @@ jobs:
           while read -r platform artifact; do
             leg_root="$binding_root/$platform"
             mkdir -p "$leg_root"
+            artifact_rows="$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts?name=$artifact&per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | [.id, .name, .workflow_run.id] | @tsv')"
+            test "$(printf '%s\n' "$artifact_rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1
+            IFS=$'\t' read -r artifact_id artifact_name artifact_run <<< "$artifact_rows"
+            test "$artifact_name" = "$artifact"
+            test "$artifact_run" = "$SOURCE_RUN_ID"
             gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
               --name "$artifact" --dir "$leg_root"
             python3 - "$leg_root" "$platform" "$SOURCE_COMMIT" "$lock_root/renderer-lock.json" "$RUNNER_TEMP/source-run-jobs.json" "$lock_root/renderer-archive" <<'PY'
@@ -759,8 +793,15 @@ jobs:
           root, jobs_path = pathlib.Path(root), pathlib.Path(jobs_path)
           rows = list(root.rglob("renderer-binding.json"))
           if len(rows) != 1:
+              if platform == "darwin-arm64" and len(rows) == 0:
+                  raise SystemExit(0)  # positively identified legacy ARM release
               raise SystemExit(f"{platform}: renderer binding is missing or duplicated")
-          value = json.loads(rows[0].read_text())
+          sys.path.insert(0, str(pathlib.Path.cwd()))
+          from scripts.sdk_release_matrix import read_json
+          try:
+              value = read_json(rows[0])
+          except (OSError, ValueError) as error:
+              raise SystemExit(f"{platform}: renderer binding is not a strict receipt: {error}")
           pages = json.loads(jobs_path.read_text())
           jobs = [row for page in pages for row in page.get("jobs", [])]
           expected_name = "sdk-intel-release" if platform == "darwin-x64" else "gpu-macos-arm64"

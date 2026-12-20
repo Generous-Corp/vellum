@@ -417,6 +417,26 @@ class RendererBindingTest(unittest.TestCase):
                             self.assertNotEqual(done.returncode, 0, done.stderr)
                             self.assertIn("renderer binding does not match", done.stderr)
 
+    def test_duplicate_binding_members_are_rejected(self) -> None:
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        steps = workflow["jobs"]["finalize-sdk-release"]["steps"]
+        body, = [step["run"] for step in steps if "renderer-assets.tsv" in step.get("run", "")]
+        command, = re.findall(r"(python3 - \"\$leg_root\".*?\nPY)\n", body, re.S)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            digest = hashlib.sha256(b"renderer").hexdigest()
+            (root / "renderer-binding.json").write_text('{"schema":"vellum.renderer-leg-binding.v1","schema":"bad"}')
+            (root / "renderer-lock.json").write_bytes(b"lock")
+            (root / "renderer-archive").write_bytes(b"renderer")
+            (root / "source-run-jobs.json").write_text(json.dumps([{"jobs":[{"name":"gpu-macos-arm64"}]}]))
+            env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
+                   "RUNNER_TEMP": str(root), "platform": "darwin-arm64",
+                   "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42"}
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", command], env=env,
+                                  capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("strict receipt", done.stderr)
+
 
 class PlatformSelectorTest(unittest.TestCase):
     def test_only_a_valid_legacy_mapping_omits_intel(self) -> None:
@@ -458,6 +478,23 @@ class PlatformSelectorTest(unittest.TestCase):
                         self.assertEqual(matrix["include"][0]["platform"], "darwin-arm64")
                         if count == 2:
                             self.assertEqual(matrix["include"][1]["platform"], "darwin-x64")
+
+    def test_duplicate_yaml_key_is_rejected(self) -> None:
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        steps = workflow["jobs"]["release-platforms"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "platforms"]
+        body = body.replace('git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml"', 'cat "$TAGGED_WORKFLOW"')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tagged, output = root / "workflow.yml", root / "output"
+            tagged.write_text("jobs:\n  sdk-intel-release: {}\n  sdk-intel-release: {}\n")
+            output.write_text("")
+            env = {**os.environ, "SOURCE_COMMIT": "a" * 40,
+                   "TAGGED_WORKFLOW": str(tagged), "GITHUB_OUTPUT": str(output)}
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", body],
+                                  env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(done.returncode, 2)
+            self.assertEqual(output.read_text(), "")
 
     def test_a_selector_crash_never_reads_as_legacy(self) -> None:
         # Ruby exits 1 on an uncaught error or a failed require; that must fail

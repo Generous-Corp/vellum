@@ -50,10 +50,11 @@ def trust_record(tag: str = DRY_TAG, commit: str = "a" * 40, tag_object: str = T
 
 
 def release_matrix(*platforms: str) -> str:
+    artifacts = {"darwin-arm64": "vellum-gpu-macos-arm64-evidence",
+                 "darwin-x64": "vellum-gpu-macos-intel-evidence"}
     return json.dumps({"include": [
         {"platform": platform,
-         "source_artifact": ("vellum-gpu-macos-arm64-evidence" if platform == "darwin-arm64"
-                             else f"vellum-gpu-{platform}-evidence")}
+         "source_artifact": artifacts.get(platform, f"vellum-gpu-{platform}-evidence")}
         for platform in platforms
     ]})
 
@@ -1144,15 +1145,16 @@ class ObservatoryHealth(unittest.TestCase):
 
 
 class Wiring(unittest.TestCase):
-    def test_production_and_rehearsal_share_the_darwin_only_matrix(self) -> None:
+    def test_production_and_rehearsal_share_the_release_matrix(self) -> None:
         script = step_script("sdk-release.yml", "Select release platforms")
+        source = dry.rr.git(ROOT, "rev-parse", "HEAD")
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "output"
-            subprocess.run(["bash", "-eo", "pipefail", "-c", script],
-                           env={**os.environ, "GITHUB_OUTPUT": str(output)}, check=True)
+            subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
+                           env={**os.environ, "GITHUB_OUTPUT": str(output), "SOURCE_COMMIT": source}, check=True)
             name, value = output.read_text().strip().split("=", 1)
             self.assertEqual(name, "matrix")
-            self.assertEqual(json.loads(value), json.loads(release_matrix("darwin-arm64")))
+            self.assertEqual(json.loads(value), json.loads(release_matrix("darwin-arm64", "darwin-x64")))
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
         self.assertIn("RELEASE_PLATFORM: ${{ matrix.platform }}", validation)
