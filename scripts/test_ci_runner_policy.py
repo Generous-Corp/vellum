@@ -1884,9 +1884,55 @@ class RunnerPolicyTests(unittest.TestCase):
 
     def test_sdk_release_has_no_hard_coded_checkout_ref(self) -> None:
         workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
-        refs = re.findall(r"^\s+ref: (.+)$", workflow, re.M)
-        for ref in refs:
-            self.assert_no_hard_coded_checkout_ref(ref)
+        doc = load_workflow_strict(workflow)
+        jobs = doc.get("jobs") if isinstance(doc, dict) else None
+        self.assertIsInstance(jobs, dict)
+        for job_name in ("release-platforms", "validate-sdk-artifacts", "finalize-sdk-release"):
+            with self.subTest(job=job_name):
+                steps = jobs[job_name].get("steps")
+                checkouts = [step for step in steps if isinstance(step, dict)
+                             and str(step.get("uses", "")).startswith("actions/checkout@")]
+                self.assertEqual(len(checkouts), 1)
+                ref = (checkouts[0].get("with") or {}).get("ref")
+                self.assertIsInstance(ref, str)
+                self.assert_no_hard_coded_checkout_ref(ref)
+
+    def test_sdk_release_checkout_policy_reads_quoted_flow_yaml_and_both_sha_lengths(self) -> None:
+        workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
+        mutated = workflow.replace(
+            "          ref: ${{ github.sha }}\n",
+            "          with: {ref: \"" + "a" * 40 + "\"} # hard-coded checkout\n", 1)
+        with self.assertRaises(AssertionError):
+            doc = load_workflow_strict(mutated)
+            checkout = next(step for step in doc["jobs"]["release-platforms"]["steps"]
+                            if str(step.get("uses", "")).startswith("actions/checkout@"))
+            self.assert_no_hard_coded_checkout_ref(checkout["with"]["with"]["ref"])
+        mutated = workflow.replace(
+            "          ref: ${{ github.sha }}\n",
+            "          ref: \"" + "f" * 64 + "\" # hard-coded checkout\n", 1)
+        with self.assertRaises(AssertionError):
+            doc = load_workflow_strict(mutated)
+            checkout = next(step for step in doc["jobs"]["release-platforms"]["steps"]
+                            if str(step.get("uses", "")).startswith("actions/checkout@"))
+            self.assert_no_hard_coded_checkout_ref(checkout["with"]["ref"])
+
+    def test_sdk_release_binds_intel_source_job_and_renderer_leg_evidence(self) -> None:
+        workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
+        source = named_step_body(workflow, "Bind the exact successful build run and signed tag")
+        self.assertIsNotNone(source)
+        assert source is not None
+        for needle in ("sdk-intel-release", "conclusion"):
+            self.assertIn(needle, source)
+        self.assertIn("RELEASE_MATRIX", source)
+        eligibility = named_step_body(workflow, "Require renderer release eligibility at the release source")
+        self.assertIsNotNone(eligibility)
+        assert eligibility is not None
+        for needle in ("renderer-binding.json", "renderer-leg-bindings", "renderer_lock_sha256",
+                       "renderer_archive_sha256", "renderer binding does not match the tagged source"):
+            self.assertIn(needle, eligibility)
+        # Negative control: the leg-binding loop is required in addition to the
+        # one global renderer attestation, so a global-only verifier fails this test.
+        self.assertEqual(eligibility.count("renderer-leg-bindings"), 1)
 
     def test_checkout_ref_policy_rejects_uppercase_hex_mutation(self) -> None:
         with self.assertRaises(AssertionError):
