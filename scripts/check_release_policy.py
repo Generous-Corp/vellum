@@ -2216,8 +2216,8 @@ number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
 current=false
 if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRANCH"; then
   main_tip="$(git rev-parse origin/main)"
-  ours="$(git -c core.hooksPath=/dev/null patch-id --stable < "$RUNNER_TEMP/bump/bump.patch" | cut -d' ' -f1)"
-  theirs="$(git -c core.hooksPath=/dev/null show FETCH_HEAD | git patch-id --stable | cut -d' ' -f1)"
+  ours="$(git -c core.hooksPath=/dev/null patch-id --stable --verbatim < "$RUNNER_TEMP/bump/bump.patch" | cut -d' ' -f1)"
+  theirs="$(git -c core.hooksPath=/dev/null show FETCH_HEAD | git patch-id --stable --verbatim | cut -d' ' -f1)"
   bot="$(printf '%s\n%s\n%s\n%s' vellum-version-at-land vellum-version-at-land@users.noreply.github.com \
     vellum-version-at-land vellum-version-at-land@users.noreply.github.com)"
   if [ "$(git rev-list --count origin/main..FETCH_HEAD)" = 1 ] && [ -n "$ours" ] && [ "$ours" = "$theirs" ] \
@@ -2227,7 +2227,7 @@ if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRAN
     failed_runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100" \
       --jq '.workflow_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
       | paste -sd ', ' -)"
-    behind="$(git rev-list --count FETCH_HEAD..$main_tip)"
+    behind="$(git rev-list --count "FETCH_HEAD..$main_tip")"
     if [ -n "$failed_runs" ] && [ "$behind" -gt 0 ]; then
       echo "::notice::#$number has failed workflow runs ($failed_runs) and is behind main; rebuilding the bump"
     else
@@ -2326,17 +2326,19 @@ allowed=(
   scripts/INSTALLER_SHA256SUMS
 )
 patch="$RUNNER_TEMP/bump/bump.patch"
-while IFS= read -r path; do
+git -c core.hooksPath=/dev/null -c user.name=vellum-version-at-land \
+  -c user.email=vellum-version-at-land@users.noreply.github.com am --quiet "$patch"
+test "$(git rev-parse HEAD^)" = "$MAIN"
+paths="$RUNNER_TEMP/bump/paths"
+git -c core.hooksPath=/dev/null diff --name-only -z --no-renames "$MAIN" HEAD > "$paths"
+while IFS= read -r -d '' path; do
   ok=false
   for entry in "${allowed[@]}"; do [ "$path" = "$entry" ] && ok=true; done
   if [ "$ok" != true ]; then
     echo "::error::the planned bump touches $path, which is not a version surface"
     exit 1
   fi
-done < <(git -c core.hooksPath=/dev/null apply --numstat "$patch" | cut -f3)
-git -c core.hooksPath=/dev/null -c user.name=vellum-version-at-land \
-  -c user.email=vellum-version-at-land@users.noreply.github.com am --quiet "$patch"
-test "$(git rev-parse HEAD^)" = "$MAIN"'''),
+done < "$paths"'''),
         },
         {
             'id': 'bump-token',
