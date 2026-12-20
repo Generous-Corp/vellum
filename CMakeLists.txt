@@ -208,6 +208,8 @@ if(VELLUM_BUILD_TESTS)
     enable_testing()
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 
+    add_subdirectory(tools/gpu-diagnostics)
+
     add_executable(vellum-foundation-test
         foundation/tests/foundation_test.cpp)
     target_link_libraries(vellum-foundation-test PRIVATE Vellum::Foundation)
