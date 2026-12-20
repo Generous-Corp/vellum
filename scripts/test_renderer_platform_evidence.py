@@ -36,7 +36,7 @@ import ios_renderer_evidence as ios  # noqa: E402
 DATA = ROOT / "scripts" / "testdata" / "renderer_platform"
 COPIED = (drift.LOCK, *drift.READERS, *drift.RECORDS, *drift.DOCUMENTS, evidence.PLATFORM_FILE,
           evidence.EVIDENCE)
-RELEASE = "chrome/m158-attested.2"
+RELEASE = "chrome/m161-attested.3"
 KNOWN_BAD = ("android-x86_64 archive_root build/android-gpu/lib/Release repeats android-arm64-v8a",
              "windows-arm64 skunicode_icu.lib digest is 59413d2fa4eddb314ed20529992c8d22c2a503b1d58f4199298ca5d4842d538c",
              "android-x86_64 archive_root is 'build/android-gpu/lib/Release'")
@@ -56,6 +56,7 @@ class RowsAgainstEvidenceTest(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
         self.evidence = load("evidence-chrome-m158-attested.2.json")
+        self.evidence["release"] = RELEASE
         self.rows = load("rows-bbb46e7d.json")["platforms"]
         self.commit = self.evidence["builder"]["commit"]
         self.install()
@@ -67,12 +68,12 @@ class RowsAgainstEvidenceTest(unittest.TestCase):
         self.assertEqual(set(evidence.PLATFORM_ASSETS), expected | {"wasm32", "wasm32-simd"})
         self.assertEqual(evidence.platform_keys(ROOT), expected | {"wasm32", "wasm32-simd", "macos-arm64"})
         pinned = json.loads((ROOT / evidence.EVIDENCE).read_text())
-        self.assertEqual(set(pinned["platforms"]), expected)
+        self.assertEqual(set(pinned["platforms"]), expected | {"wasm32", "wasm32-simd"})
         for key, record in pinned["platforms"].items():
             with self.subTest(key=key):
                 self.assertEqual("attestation" in record, key in ios)
         lock = json.loads((ROOT / drift.LOCK).read_text())
-        self.assertEqual(set(lock["platforms"]), expected | {"macos-arm64"})
+        self.assertEqual(set(lock["platforms"]), expected | {"wasm32", "wasm32-simd", "macos-arm64"})
         self.assertEqual(lock["platforms"]["ios-simulator-arm64"]["archive_root"],
                          "build/ios-gpu/lib/Release/simulator-arm64")
 
@@ -465,6 +466,13 @@ class WasmRowsTest(unittest.TestCase):
         with self.assertRaisesRegex(evidence.DeriveError, "emsdk toolchain manifests"):
             self.derive()
 
+    def test_release_without_suffix_three_still_requires_toolchain_manifest(self) -> None:
+        self.fake.release = "chrome/m161-attested.4"
+        name = next(n for n in self.fake.digests if ".emsdk-toolchain." in n)
+        del self.fake.digests[name]
+        with self.assertRaisesRegex(evidence.DeriveError, "emsdk toolchain manifests"):
+            self.derive()
+
     def test_wrong_toolchain_digest_is_refused(self) -> None:
         name = next(n for n in self.fake.digests if ".emsdk-toolchain." in n)
         self.fake.digests[name] = "f" * 64
@@ -625,7 +633,7 @@ class DeriveTest(unittest.TestCase):
     def test_the_committed_fixture_is_a_release_derivation_shape(self) -> None:
         pinned = json.loads((ROOT / evidence.EVIDENCE).read_text(encoding="utf-8"))
         self.assertEqual(sorted(pinned["platforms"]), sorted(
-            set(evidence.PLATFORM_ASSETS) - evidence.TOOLCHAIN_PLATFORMS))
+            set(evidence.PLATFORM_ASSETS)))
         for key, record in pinned["platforms"].items():
             self.assertEqual(record["asset"], evidence.PLATFORM_ASSETS[key])
 

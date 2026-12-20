@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 sys.path.append(str(Path(__file__).resolve().parent))
@@ -62,6 +62,8 @@ class RendererLockUpdateTest(unittest.TestCase):
 
         class FakeRelease:
             def record(self, _stem, kind, _suffix):
+                if kind not in names:
+                    raise update.proof.VerificationError(f"no published {kind}")
                 return names[kind]
 
             def download(self, name):
@@ -69,34 +71,30 @@ class RendererLockUpdateTest(unittest.TestCase):
 
         return FakeRelease(), archive
 
-    def test_wasm_verified_manifest_vouches_for_archive(self):
+    def test_wasm_without_legal_manifest_is_refused(self):
         release, archive = self.wasm_release()
-        statement = {"predicate": {"runDetails": {"metadata": {
-            "invocationId": f"{update.proof.BUILDER_REPOSITORY_URL}/actions/runs/1/attempts/1",
-        }}}}
-        subjects = {}
-
-        def check_statement(_statement, actual, _commit, _invocation):
-            subjects.update(actual)
-
-        with patch.object(update.proof, "bundle_statement", return_value=statement), \
-                patch.object(update.proof, "verify_statement", side_effect=check_statement), \
-                patch.object(update.proof, "verify_subject_with_sigstore") as verify:
+        with self.assertRaisesRegex(update.proof.VerificationError, "legal-manifest"):
             update.verified_manifest(release, archive.name, archive, "b" * 64, "c" * 40)
-        self.assertEqual(set(subjects), {"archive"})
-        self.assertEqual(verify.call_args_list[-1].args[0], "archive")
 
-    def test_wasm_verified_manifest_rejects_invalid_archive(self):
-        release, archive = self.wasm_release()
-        archive.write_bytes(b"not a zip")
-        statement = {"predicate": {"runDetails": {"metadata": {
-            "invocationId": f"{update.proof.BUILDER_REPOSITORY_URL}/actions/runs/1/attempts/1",
-        }}}}
-        with patch.object(update.proof, "bundle_statement", return_value=statement), \
-                patch.object(update.proof, "verify_statement"), \
-                patch.object(update.proof, "verify_subject_with_sigstore"):
-            with self.assertRaises(zipfile.BadZipFile):
-                update.verified_manifest(release, archive.name, archive, "b" * 64, "c" * 40)
+    def test_missing_source_revision_is_refused(self):
+        asset = update.PLATFORM_ASSETS["wasm32"]
+        archive = self.scratch / asset
+        archive.write_bytes(b"archive")
+        skia = Mock()
+        skia.download.return_value = archive, "b" * 64
+        v8 = Mock()
+        manifest = {"source_revisions": {"skia": {"commit": "a" * 40,
+                                                     "expected": "a" * 40}}}
+        with patch.dict(update.PLATFORMS, {"wasm32": update.PLATFORMS["wasm32"]}, clear=True), \
+                patch.object(update, "Release", side_effect=[skia, v8]), \
+                patch.object(update, "tag_commit", return_value="c" * 40), \
+                patch.object(update, "verified_manifest", return_value=manifest), \
+                patch.object(update, "archive_digests", return_value=("build/wasm-gpu/lib/Release", {})), \
+                patch.object(update.lock, "check_platform_row"), \
+                patch.object(update, "verify_v8"):
+            with self.assertRaisesRegex(update.proof.VerificationError, "no dawn source revision"):
+                update.generate("chrome/m161-attested.3", "v8-m161-16.1.169.3-5d1ba66e5a59",
+                                "d" * 40, self.scratch)
 
     def test_wasm_archive_digests_select_distinct_cells_and_roots(self):
         for key, variant, root in (
