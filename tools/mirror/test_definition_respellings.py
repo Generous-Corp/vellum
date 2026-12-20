@@ -535,6 +535,10 @@ class RespelledDefinitionsTest(unittest.TestCase):
         self.assertEqual(mp.with_respelled_definitions(["PULP_HAS_SKIA_EXTRA=1"]), ["PULP_HAS_SKIA_EXTRA=1"])
         self.assertEqual(mp.with_respelled_definitions([]), [])
 
+    def test_dawn_host_ownership_is_preserved(self) -> None:
+        self.assertIn("VELLUM_DAWN_PROCS_HOST_OWNED=1",
+                      mp.with_respelled_definitions(["PULP_DAWN_PROCS_HOST_OWNED=1"]))
+
     def test_every_respelling_maps_a_pulp_name_to_its_vellum_name(self) -> None:
         for pulp, vellum in mp.DEFINITION_RESPELLINGS.items():
             self.assertTrue(pulp.startswith("PULP_"), pulp)
