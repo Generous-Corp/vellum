@@ -980,6 +980,36 @@ def assert_mirror_pulp_pin(text: str) -> None:
             raise AssertionError("mirror Pulp pin must verify detached HEAD equals the receipt SHA")
 
 
+# The hosted Intel runner is allowed in exactly two jobs: the Intel qualification
+# workflow (a `__hosted__` entry in EXPECTED_RUNNERS) and gpu-macos.yml's tag-only
+# Intel SDK proof. The SDK job has no repository-variable selector, so the general
+# selector rule cannot cover it; this exact workflow and job scope does instead.
+INTEL_RUNS_ON = "runs-on: macos-15-intel"
+INTEL_RUNNER_SCOPE = {("gpu-macos-intel.yml", "darwin-x64"), ("gpu-macos.yml", "sdk-intel-release")}
+
+
+def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:
+    """Return every place the Intel runner appears outside INTEL_RUNNER_SCOPE."""
+    errors = []
+    for name, text in sorted(workflows.items()):
+        if "macos-15-intel" not in text:
+            continue
+        jobs = workflow_jobs(text) if "\njobs:" in "\n" + text else {}
+        located = 0
+        for job, body in jobs.items():
+            hits = [line.strip() for line in body.splitlines() if "macos-15-intel" in line]
+            if not hits:
+                continue
+            located += len(hits)
+            if (name, job) not in INTEL_RUNNER_SCOPE:
+                errors.append(f"{name} job {job} uses the Intel runner outside its reviewed scope")
+            elif hits != [INTEL_RUNS_ON]:
+                errors.append(f"{name} job {job} must select the Intel runner exactly once as `{INTEL_RUNS_ON}`")
+        if located != text.count("macos-15-intel"):
+            errors.append(f"{name} names the Intel runner outside a job body")
+    return errors
+
+
 def workflow_jobs(text: str) -> dict[str, str]:
     """Split the `jobs:` mapping into per-job bodies.
 
@@ -2590,7 +2620,10 @@ class RunnerPolicyTests(unittest.TestCase):
                     if variable == "__hosted__":
                         self.assertEqual(line, f"runs-on: {fallback}")
                         continue
-                    if line == "runs-on: macos-15-intel":
+                    if line == INTEL_RUNS_ON:
+                        # Admitted only for the reviewed job; IntelRunnerScopeTests
+                        # holds the workflow and job scope.
+                        self.assertEqual(intel_runner_scope_errors({path.name: path.read_text(encoding="utf-8")}), [])
                         continue
                     self.assertIn(f"vars.{variable}", line)
                     self.assertIn(fallback, line)
@@ -4048,6 +4081,34 @@ def gpu_steps(job: str) -> dict[str, str]:
     body = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8"))[job]
     steps = re.split(r"(?m)^      - name: ", body)[1:]
     return {step.splitlines()[0]: step for step in steps}
+
+
+class IntelRunnerScopeTests(unittest.TestCase):
+    """The Intel runner exception is scoped to one workflow and one job."""
+
+    def test_only_the_intel_sdk_job_uses_the_intel_runner(self) -> None:
+        workflows = {path.name: path.read_text(encoding="utf-8") for path in sorted(WORKFLOWS.glob("*.yml"))}
+        self.assertEqual(intel_runner_scope_errors(workflows), [])
+        gpu_jobs = workflow_jobs(workflows["gpu-macos.yml"])
+        self.assertIn(INTEL_RUNS_ON, [line.strip() for line in gpu_jobs["sdk-intel-release"].splitlines()])
+        users = sorted(name for name, text in workflows.items() if "macos-15-intel" in text)
+        self.assertEqual(users, ["gpu-macos-intel.yml", "gpu-macos.yml"])
+
+    def test_a_misplaced_intel_selector_is_refused(self) -> None:
+        good = "on: push\njobs:\n  sdk-intel-release:\n    runs-on: macos-15-intel\n    steps: []\n"
+        self.assertEqual(intel_runner_scope_errors({"gpu-macos.yml": good}), [])
+        other_job = good.replace("sdk-intel-release", "gpu-macos-arm64")
+        other_workflow = good
+        doubled = good.replace("    steps: []\n", "    steps:\n      - run: echo macos-15-intel\n")
+        outside = "env:\n  RUNNER: macos-15-intel\n" + good
+        for name, workflows in {
+            "another job in gpu-macos.yml": {"gpu-macos.yml": other_job},
+            "the same job name in another workflow": {"linux.yml": other_workflow},
+            "a second mention inside the scoped job": {"gpu-macos.yml": doubled},
+            "a mention outside any job": {"gpu-macos.yml": outside},
+        }.items():
+            with self.subTest(name):
+                self.assertNotEqual(intel_runner_scope_errors(workflows), [], name)
 
 
 class SdkEvidenceArtifactLayoutTests(unittest.TestCase):
