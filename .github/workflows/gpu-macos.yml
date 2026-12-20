@@ -1355,15 +1355,24 @@ jobs:
             "vellum $VELLUM_RELEASE_VERSION"
           archive="$VELLUM_RELEASE_ARCHIVE"
           sidecar="vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64-provider.dSYM.zip"
-          sidecar_present=false
+          first_sidecar_present=false
+          second_sidecar_present=false
           test "$archive" = \
             "vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz"
-          if [ -f "$first/$sidecar" ]; then sidecar_present=true; fi
+          if [ -f "$first/$sidecar" ]; then first_sidecar_present=true; fi
+          if [ "$single_build" = true ]; then
+            second_sidecar_present="$first_sidecar_present"
+          elif [ -f "$second/$sidecar" ]; then
+            second_sidecar_present=true
+          fi
+          test "$first_sidecar_present" = "$second_sidecar_present"
+          sidecar_present="$first_sidecar_present"
           if [ "$single_build" != true ]; then
             python3 scripts/compare_sdk_archives.py "$first/$archive" "$second/$archive"
             first_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$first/SHA256SUMS")"
             second_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$second/SHA256SUMS")"
-            test -n "$first_sdk_sum" && test "$first_sdk_sum" = "$second_sdk_sum"
+            test -n "$first_sdk_sum"
+            test "$first_sdk_sum" = "$second_sdk_sum"
             if [ "$sidecar_present" = true ]; then
               test -f "$second/$sidecar"
               first_sidecar_sum="$(shasum -a 256 "$first/$sidecar" | awk '{print $1}')"

@@ -313,6 +313,7 @@ class ProviderDsym(unittest.TestCase):
                  mock.patch.object(builder, "copy_payload", return_value={
                      "capabilities": {"gpu_renderer": True, "targets": {"macos": {"commands": {}}}}
                  }), \
+                 mock.patch.object(builder.shutil, "which", return_value="/usr/bin/strip"), \
                  mock.patch.object(builder, "emit_provider_dsym", side_effect=fake_sidecar), \
                  mock.patch.object(builder, "write_archive", side_effect=builder.ArtifactError("injected")):
                 with self.assertRaisesRegex(builder.ArtifactError, "injected"):
@@ -321,6 +322,35 @@ class ProviderDsym(unittest.TestCase):
 
 
 class NativeConfigureOptions(unittest.TestCase):
+    def test_release_symbol_registration_matches_single_config_build_type(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.20)\n"
+                "project(config-test NONE)\n"
+                "enable_testing()\n"
+                "string(TOUPPER \"${CMAKE_BUILD_TYPE}\" _vellum_build_type_upper)\n"
+                "if(CMAKE_CONFIGURATION_TYPES)\n"
+                "  add_test(NAME provider-release-symbols CONFIGURATIONS Release COMMAND true)\n"
+                "elseif(_vellum_build_type_upper STREQUAL \"RELEASE\")\n"
+                "  add_test(NAME provider-release-symbols COMMAND true)\n"
+                "endif()\n",
+                encoding="utf-8",
+            )
+            for configuration, expected in (("Release", True), ("release", True),
+                                            ("Debug", False), ("RelWithDebInfo", False)):
+                build = root / configuration
+                result = subprocess.run(
+                    ["cmake", "-S", str(root), "-B", str(build),
+                     f"-DCMAKE_BUILD_TYPE={configuration}"],
+                    check=True, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0)
+                registered = "provider-release-symbols" in (
+                    build / "CTestTestfile.cmake"
+                ).read_text(encoding="utf-8")
+                self.assertEqual(registered, expected, configuration)
+
     def test_provider_release_build_keeps_debug_information_for_dsym(self):
         cmake = (SCRIPT_DIR.parent / "cmake/VellumSkiaDawn.cmake").read_text(encoding="utf-8")
         self.assertIn(
