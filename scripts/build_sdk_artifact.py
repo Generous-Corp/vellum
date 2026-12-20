@@ -947,7 +947,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             normalize_static_archive(archive)
         if target.startswith(("linux-", "windows-")):
             normalize_native_binaries(install_tree, commit, target, signed_vendor_binaries(target))
-        if profile and target == "darwin-arm64":
+        if profile and target.startswith("darwin-"):
             normalize_macho_dylibs(install_tree, commit, target)
             for path in executables_to_normalize(install_tree / "bin"):
                 normalize_macho_executable(path, commit, target)
