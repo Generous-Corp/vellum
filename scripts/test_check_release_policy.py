@@ -1460,7 +1460,13 @@ class RunAllowlist(unittest.TestCase):
         entries = policy.allowlist_entries(name, text)
         for job in ("plan", "push"):
             with self.subTest(job=job):
-                self.assertEqual(policy.RUN_ALLOWLIST[(name, job)], [entries[job]])
+                variants = policy.RUN_ALLOWLIST[(name, job)]
+                # The committed workflow is the first variant. While a step
+                # change is between its two pull requests, the second lists the
+                # next sequence; the workflow change drops the old one.
+                self.assertEqual(variants[0], entries[job])
+                self.assertLessEqual(len(variants), 2)
+                self.assertEqual(len({repr(v) for v in variants}), len(variants))
 
     def test_a_job_runs_one_of_its_listed_variants(self) -> None:
         # A step changes in two pull requests: the first lists the new sequence
