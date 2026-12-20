@@ -183,6 +183,10 @@ endif()
 # Skia Graphite GPU rendering backend
 if(PULP_HAS_SKIA)
     target_sources(pulp-canvas PRIVATE
+        # Skia's Windows prebuilt references Chromium BackupRefPtr support
+        # symbols. The standalone bundle does not ship PartitionAlloc, so
+        # this compatibility TU supplies the inert pointer-storage symbols.
+        src/skia_chromium_raw_ptr_compat.cpp
         src/skia_canvas.cpp
         src/skia_canvas_fonts.cpp
         src/skia_canvas_text.cpp
