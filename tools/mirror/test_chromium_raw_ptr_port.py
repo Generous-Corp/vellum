@@ -20,15 +20,16 @@ class LandedPortTest(unittest.TestCase):
     def test_windows_skia_target_compiles_the_compatibility_translation_unit(self):
         root = Path(__file__).resolve().parents[2]
         cmake = (root / "framework/core/canvas/CMakeLists.txt").read_text(encoding="utf-8")
-        skia_block = cmake.split("if(PULP_HAS_SKIA)", 1)[1].split("endif()", 1)[0]
-        self.assertIn("src/skia_chromium_raw_ptr_compat.cpp", skia_block)
+        self.assertIn("src/skia_chromium_raw_ptr_compat.cpp", cmake)
+        self.assertIn("_chromium_raw_ptr_compat_sources", cmake)
+        self.assertIn("WIN32 OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL \"Linux\"", cmake)
 
     def test_windows_link_probe_uses_the_native_canvas_target(self):
         root = Path(__file__).resolve().parents[2]
         cmake = (root / "framework/core/canvas/CMakeLists.txt").read_text(encoding="utf-8")
         probe = cmake.split("add_executable(vellum-chromium-raw-ptr-link-test", 1)[1]
         probe = probe.split("add_test(NAME vellum.chromium-raw-ptr-link", 1)[0]
-        self.assertIn("PRIVATE pulp-canvas", probe)
+        self.assertIn("PRIVATE ${_canvas_target}", probe)
 
 
 if __name__ == "__main__":
