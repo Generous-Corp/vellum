@@ -4161,6 +4161,58 @@ def gpu_steps(job: str) -> dict[str, str]:
     return {step.splitlines()[0]: step for step in steps}
 
 
+class SdkEvidenceArtifactLayoutTests(unittest.TestCase):
+    """Model upload-artifact's common-ancestor layout for both SDK legs."""
+
+    def test_finalizer_paths_are_at_the_artifact_root_for_both_macos_legs(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        jobs = workflow_jobs(gpu)
+        uploads = {
+            "darwin-arm64": gpu_steps("gpu-macos-arm64")["Upload retained GPU evidence"],
+            "darwin-x64": job_step_blocks(jobs["sdk-intel-release"])[
+                "Retain the Intel SDK and sterile controls"
+            ],
+        }
+        expected = {
+            "vellum-sdk-0.0.0-{platform}.tar.gz",
+            "SHA256SUMS",
+            "install.sh",
+            "install_core.py",
+        }
+        for platform, step in uploads.items():
+            with self.subTest(platform=platform):
+                path_block = step.split("          path: |\n", 1)[1].split(
+                    "          if-no-files-found:", 1
+                )[0]
+                paths = [
+                    line.strip().replace("${{ runner.temp }}", "/runner/temp")
+                    .replace("${{ env.VELLUM_RELEASE_ARCHIVE }}",
+                             f"vellum-sdk-0.0.0-{platform}.tar.gz")
+                    for line in path_block.splitlines()
+                    if line.strip()
+                ]
+                fixture = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, fixture, ignore_errors=True)
+                sdk = fixture / "sdk-intel"
+                sdk.mkdir()
+                output = fixture
+                for name in expected:
+                    (output / name.format(platform=platform)).write_text("fixture")
+                (fixture / "renderer-binding.json").write_text("fixture")
+                matches = []
+                for path in paths:
+                    pattern = Path(path.replace("/runner/temp", str(fixture)))
+                    if pattern.is_dir():
+                        matches.extend(item for item in pattern.rglob("*") if item.is_file())
+                    else:
+                        matches.extend(item for item in pattern.parent.glob(pattern.name) if item.is_file())
+                common = Path(os.path.commonpath([str(path.parent) for path in matches]))
+                uploaded = {str(path.relative_to(common)) for path in matches}
+                names = {name.format(platform=platform) for name in expected}
+                self.assertTrue(names <= uploaded, sorted(uploaded))
+                self.assertTrue({"SHA256SUMS", "install.sh", "install_core.py"} <= uploaded)
+
+
 def run_extracted_step(job: str, step: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     """Run one step's `run:` script exactly as written, with a test environment."""
     with tempfile.TemporaryDirectory() as directory:

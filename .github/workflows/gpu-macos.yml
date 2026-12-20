@@ -2685,13 +2685,22 @@ jobs:
             --builder-roots-from-env --output "$input/sdk-builder-paths.json"
           python3 -I scripts/build_sterile_acceptance_bundle.py \
             --output "$input/vellum-sterile-acceptance.tar.gz"
+          # Keep the Intel evidence artifact shaped like the arm64 artifact.
+          # actions/upload-artifact computes one common ancestor for all paths,
+          # so stage the SDK contents beside renderer-binding.json first.
+          cp "$input"/* "$RUNNER_TEMP"/
 
       - name: Retain the Intel SDK and sterile controls
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-macos-intel-evidence
           path: |
-            ${{ runner.temp }}/sdk-intel/
+            ${{ runner.temp }}/vellum-sdk-*-darwin-x64.tar.gz
+            ${{ runner.temp }}/SHA256SUMS
+            ${{ runner.temp }}/install.sh
+            ${{ runner.temp }}/install_core.py
+            ${{ runner.temp }}/sdk-builder-paths.json
+            ${{ runner.temp }}/vellum-sterile-acceptance.tar.gz
             ${{ runner.temp }}/renderer-binding.json
           if-no-files-found: error
           retention-days: 90
