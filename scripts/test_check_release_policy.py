@@ -1468,6 +1468,41 @@ class RunAllowlist(unittest.TestCase):
                 self.assertLessEqual(len(variants), 2)
                 self.assertEqual(len({repr(v) for v in variants}), len(variants))
 
+    def test_version_at_land_replacement_variants_match_fixed_workflow(self) -> None:
+        fixed = (ROOT / "scripts/fixtures/version-at-land.fixed.yml").read_text(encoding="utf-8")
+        expected = policy.allowlist_entries(policy.VERSION_WORKFLOW, fixed)
+        for job in ("plan", "push"):
+            with self.subTest(job=job):
+                self.assertEqual(policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, job)][1], expected[job])
+                self.assertNotEqual(policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, job)][0], expected[job])
+
+    def test_standing_bump_requires_parent_and_tree_equality(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="standing-bump-") as directory:
+            repo = Path(directory)
+            def git(*args: str, input: str | None = None) -> str:
+                return subprocess.run(["git", *args], cwd=repo, input=input, text=True,
+                                      capture_output=True, check=True).stdout.strip()
+            git("init", "-q")
+            git("config", "user.name", "test")
+            git("config", "user.email", "test@example.com")
+            (repo / "file").write_text("base\n")
+            git("add", "file"); git("commit", "-qm", "base")
+            parent = git("rev-parse", "HEAD")
+            (repo / "file").write_text("planned\n")
+            git("commit", "-qam", "planned")
+            planned = git("rev-parse", "HEAD")
+            (repo / "file").write_text("other\n")
+            git("reset", "-q", "--hard", parent)
+            (repo / "file").write_text("other\n")
+            git("commit", "-qam", "other")
+            different_tree = git("rev-parse", "HEAD")
+            helper = ROOT / "scripts/version_at_land_standing_current.sh"
+            self.assertNotEqual(subprocess.run([str(helper), planned, different_tree], cwd=repo).returncode, 0)
+            identical_tree = git("commit-tree", f"{planned}^{{tree}}", "-p", parent, input="same metadata\n")
+            self.assertEqual(subprocess.run([str(helper), planned, identical_tree], cwd=repo).returncode, 0)
+            different_parent = git("commit-tree", f"{planned}^{{tree}}", "-p", planned, input="different parent\n")
+            self.assertNotEqual(subprocess.run([str(helper), planned, different_parent], cwd=repo).returncode, 0)
+
     def test_a_job_runs_one_of_its_listed_variants(self) -> None:
         # A step changes in two pull requests: the first lists the new sequence
         # as a second variant, the second changes the workflow.
