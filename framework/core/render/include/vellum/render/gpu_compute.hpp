@@ -550,11 +550,12 @@ public:
     /// on the audio thread. The default implementation calls wavenet_forward()
     /// per instance. It preflights every pointer and wavenet_prepared() result
     /// before making any wavenet_forward() call, so a rejected batch advances
-    /// no history. A forward that still fails after earlier instances ran (an
-    /// execution failure, not a rejection) cannot be rolled back, so the default
-    /// calls notify_device_lost() before returning false: device_lost() then
-    /// reports the failure, and every plan must be prepared again before use,
-    /// so no partially advanced history reaches a later block.
+    /// no history. A forward that still fails (an execution failure, not a
+    /// rejection) may have advanced dilation history, including its own, and
+    /// cannot be rolled back, so the default calls notify_device_lost() before
+    /// returning false on any execution failure: device_lost() then reports
+    /// the failure, and every plan must be prepared again before use, so no
+    /// partially advanced history reaches a later block.
     virtual bool wavenet_forward_batch(const float* const* in_blocks, float* const* out_blocks,
                                        const uint32_t* instances, uint32_t count,
                                        uint32_t block_size, double* gpu_busy_us = nullptr) {
@@ -571,8 +572,7 @@ public:
                 return false;
         for (uint32_t i = 0; i < count; ++i) {
             if (!wavenet_forward(in_blocks[i], out_blocks[i], block_size, instances[i])) {
-                if (i > 0)
-                    notify_device_lost();
+                notify_device_lost();
                 return false;
             }
         }

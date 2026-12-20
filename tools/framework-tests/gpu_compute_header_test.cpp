@@ -107,9 +107,9 @@ int main() {
         || compute.forward_calls[0] != 1 || compute.forward_calls[1] != 1)
         return 1;
 
-    // An execution failure after an earlier instance ran cannot be rolled back,
-    // so the fallback reports the device lost; a failure on the first forward
-    // advanced nothing and leaves the device usable.
+    // An execution failure cannot be rolled back, whether earlier instances
+    // ran or the failing forward advanced its own history, so the fallback
+    // reports the device lost on every execution failure.
     MockGpuCompute partial;
     partial.prepared = {0, 1};
     partial.fail.insert(1);
@@ -120,7 +120,7 @@ int main() {
     MockGpuCompute first;
     first.prepared = {0, 1};
     first.fail.insert(0);
-    if (first.wavenet_forward_batch(inputs, outputs, instances, 2, 1) || first.device_lost()
+    if (first.wavenet_forward_batch(inputs, outputs, instances, 2, 1) || !first.device_lost()
         || first.forward_calls[0] != 1 || first.forward_calls.count(1) != 0)
         return 1;
 
