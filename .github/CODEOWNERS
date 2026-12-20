@@ -49,6 +49,7 @@
 /scripts/verify_release_attestation.py @danielraffel
 /scripts/verify_release_tag.py @danielraffel
 /scripts/version_at_land.py @danielraffel
+/scripts/version_at_land_standing_current.sh @danielraffel
 /tools/provenance/collect_release_evidence.py @danielraffel
 /tools/provenance/content_scan_policy.py @danielraffel
 /tools/provenance/framework_trusted_verify.py @danielraffel
