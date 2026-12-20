@@ -883,16 +883,6 @@ if(VELLUM_BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}" -m unittest
             tools.mirror.test_mirror_platform_targets
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    if(WIN32 AND PULP_HAS_SKIA)
-        add_executable(vellum-chromium-raw-ptr-link-test
-            tools/mirror/chromium_raw_ptr_link_test.cpp)
-        target_link_libraries(vellum-chromium-raw-ptr-link-test
-            PRIVATE pulp-canvas)
-        add_test(NAME vellum.chromium-raw-ptr-link
-            COMMAND vellum-chromium-raw-ptr-link-test)
-        set_tests_properties(vellum.chromium-raw-ptr-link PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    endif()
     if(VELLUM_PACKAGE_HAS_MIRROR)
         add_test(NAME vellum.mirror-export-targets
             COMMAND "${CMAKE_COMMAND}"

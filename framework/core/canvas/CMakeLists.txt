@@ -432,6 +432,16 @@ if(PULP_HAS_SKIA)
     endif()
 endif()
 
+if(WIN32 AND PULP_HAS_SKIA)
+    add_executable(vellum-chromium-raw-ptr-link-test
+        "${CMAKE_SOURCE_DIR}/tools/mirror/chromium_raw_ptr_link_test.cpp")
+    target_link_libraries(vellum-chromium-raw-ptr-link-test PRIVATE pulp-canvas)
+    add_test(NAME vellum.chromium-raw-ptr-link
+        COMMAND vellum-chromium-raw-ptr-link-test)
+    set_tests_properties(vellum.chromium-raw-ptr-link PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+endif()
+
 # Public-header manifest: every header this target ships, relative to this
 # directory. The Vellum closure exports exactly these (plus what they include),
 # and the closure tool refuses a header under include/ that is not listed.
