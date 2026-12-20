@@ -64,7 +64,7 @@ env:
 
 jobs:
   android-framework:
-    name: android-framework-${{ matrix.abi }}
+    name: android-framework
     strategy:
       fail-fast: false
       matrix:
