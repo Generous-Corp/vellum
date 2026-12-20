@@ -110,7 +110,8 @@ public:
 
 FRAMEWORK_TEST(occupied) {
     const auto host = sk_make_sp<HostLogHandler>();
-    CHECK(SkLogHandler::SetInstance(host));
+    SkLogHandler::SetInstance(host);
+    CHECK(SkLogHandler::GetInstance().get() == host.get());
     CHECK(skia_log_bridge_enabled());
     CHECK(install_skia_log_bridge_if_enabled() == SkiaLogBridgeStatus::declined_handler_present);
     CHECK(skia_log_bridge_state().status == SkiaLogBridgeStatus::declined_handler_present);

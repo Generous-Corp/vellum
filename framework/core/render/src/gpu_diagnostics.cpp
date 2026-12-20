@@ -227,11 +227,13 @@ SkiaLogBridgeStatus install_skia_log_bridge() noexcept {
         return SkiaLogBridgeStatus::declined_handler_present;
     }
 
-    const bool ok = SkLogHandler::SetInstance(sk_make_sp<TraceLogHandler>());
-    // A false return means somebody won the race between the read above and
-    // this write. Their handler stands.
-    const auto result =
-        ok ? SkiaLogBridgeStatus::installed : SkiaLogBridgeStatus::declined_handler_present;
+    const auto handler = sk_make_sp<TraceLogHandler>();
+    SkLogHandler::SetInstance(handler);
+    // Re-read after the write: another handler may have won the race between
+    // the read above and this process-global setter.
+    const auto result = SkLogHandler::GetInstance().get() == handler.get()
+                            ? SkiaLogBridgeStatus::installed
+                            : SkiaLogBridgeStatus::declined_handler_present;
     g_bridge_status.store(result, std::memory_order_relaxed);
     return result;
 }
