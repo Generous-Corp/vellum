@@ -98,7 +98,6 @@ if(VELLUM_ANDROID_GPU_SURFACE)
     add_library(vellum-android-gpu-surface STATIC ${_gpu_surface_sources})
     target_compile_features(vellum-android-gpu-surface PUBLIC cxx_std_20)
     target_compile_options(vellum-android-gpu-surface PRIVATE -include "${_android_object_marker}")
-    target_compile_definitions(vellum-android-gpu-surface PRIVATE __ANDROID__)
     target_include_directories(vellum-android-gpu-surface PUBLIC
         "${_root}/framework/core/render/include"
         "${_root}/framework/core/render/platform/android"

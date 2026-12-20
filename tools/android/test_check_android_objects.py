@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Tests for check_android_objects.py, including the controls that must fail."""
 
+import argparse
+import json
+import shlex
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -116,5 +120,47 @@ class BuildDirTests(unittest.TestCase):
         self.assertTrue(check.check_objects(self.build([]), 1))
 
 
+class GpuTargetTests(unittest.TestCase):
+    compile_commands: Path | None = None
+
+    def test_gpu_flags_do_not_mark_x86_64_linux_as_android(self) -> None:
+        if self.compile_commands is None:
+            self.skipTest("pass --gpu-compile-commands to test the configured GPU target")
+
+        entries = json.loads(self.compile_commands.read_text(encoding="utf-8"))
+        entry, = [
+            entry for entry in entries
+            if Path(entry["file"]).name == "android_gpu_surface.cpp"
+            and "CMakeFiles/vellum-android-gpu-surface.dir/" in entry["output"]
+        ]
+        command = shlex.split(entry["command"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / "host.cpp"
+            source.write_text("int host_gpu_object() { return 1; }\n", encoding="utf-8")
+            obj = root / "CMakeFiles" / "host.dir" / "host.o"
+            obj.parent.mkdir(parents=True)
+
+            # Keep the target's options and defines while the last --target selects Linux.
+            command[command.index(entry["file"])] = str(source)
+            command[command.index("-o") + 1] = str(obj)
+            command.append("--target=x86_64-linux-gnu")
+            subprocess.run(command, cwd=entry["directory"], check=True)
+
+            result = subprocess.run([
+                sys.executable, "-I", str(Path(check.__file__)),
+                "--build-dir", str(root), "--expect-sources", "1", "--machine", "x86_64",
+            ], capture_output=True, encoding="utf-8", check=False)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(result.stderr.strip(),
+                             "FAIL CMakeFiles/host.dir/host.o: missing Android target x86_64")
+            self.assertEqual(check.android_target(obj.read_bytes()), "not-android")
+
+
 if __name__ == "__main__":
-    unittest.main()
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--gpu-compile-commands", type=Path)
+    options, unittest_args = parser.parse_known_args()
+    GpuTargetTests.compile_commands = options.gpu_compile_commands
+    unittest.main(argv=[sys.argv[0], *unittest_args])
