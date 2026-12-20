@@ -120,10 +120,14 @@ jobs:
               keys = step.keys & %w[run uses]
               keys.length == 1 && step[keys.first].is_a?(String) && !step[keys.first].strip.empty?
             end
-            unless (%w[name runs-on steps] - job.keys).empty? && job["name"] == "sdk-intel-release" &&
-                   job["runs-on"] == "macos-15-" + "intel" && steps.is_a?(Array) && !steps.empty? &&
-                   steps.all?(&executable) && steps.any? { |step| step.key?("uses") } &&
-                   steps.any? { |step| step.key?("run") }
+            trusted_identity = job["name"] == "sdk-intel-release" ||
+              (job["if"].is_a?(String) && job["if"].include?("startsWith(github.ref,") &&
+               job["timeout-minutes"] == 60 && job.dig("env", "CMAKE_OSX_ARCHITECTURES") == "x86_64")
+            trusted_steps = steps.is_a?(Array) && !steps.empty? && steps.all?(&executable) &&
+              steps.any? { |step| step.key?("uses") && step["uses"].to_s.start_with?("actions/checkout@") } &&
+              steps.any? { |step| step.key?("run") && step["run"].include?("compare_sdk_archives.py") } &&
+              steps.any? { |step| step.key?("uses") && step["uses"].to_s.start_with?("actions/upload-artifact@") }
+            unless job["runs-on"] == "macos-15-" + "intel" && trusted_identity && trusted_steps
               warn "sdk-intel-release declaration is missing its Intel runner"
               exit 2
             end

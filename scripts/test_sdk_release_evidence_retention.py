@@ -527,7 +527,7 @@ class PlatformSelectorTest(unittest.TestCase):
         legacy = ("jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n"
                   "    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo fixture\n")
         cases = [
-            ("intel", "jobs:\n  sdk-intel-release:\n    name: sdk-intel-release\n    runs-on: macos-15-intel\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo fixture\n", 0, 2),
+            ("intel", "jobs:\n  sdk-intel-release:\n    name: sdk-intel-release\n    runs-on: macos-15-intel\n    steps:\n      - uses: actions/checkout@v4\n      - run: compare_sdk_archives.py\n      - uses: actions/upload-artifact@v4\n", 0, 2),
             ("legacy", legacy, 0, 1),
             ("multiple documents", legacy + "---\n" + legacy, 2, None),
             ("null runner", legacy.replace("macos-15", "null"), 2, None),
