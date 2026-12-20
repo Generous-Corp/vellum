@@ -26,6 +26,7 @@ _ARCHIVE_HEADER = re.compile(r"^Archive : .+$")
 _ARCHIVE_MEMBER_HEADER = re.compile(r"^(?P<archive>.+)\((?P<member>[^()\n]+)\):[ \t]*$")
 _ARCHIVE_MEMBER_RECORD = re.compile(
     r"^[ \t]*(?:.+\.a\([^()\n]+\)|[^()\s]+\.(?:o|bc|swiftmodule)):?[ \t]*$")
+_OTOOL_TOP_LEVEL = re.compile(r"^(?:Load command \d+|Section)$")
 
 REQUIRED_TESTS = (
     "vellum.rmlui.metal-ios-compile",
@@ -64,7 +65,8 @@ def _archive_members(otool_output: str) -> list[tuple[str, str, str]] | None:
         if match:
             headers.append((index, match.group("archive"), match.group("member")))
             continue
-        if not headers or _ARCHIVE_MEMBER_RECORD.fullmatch(record):
+        if (not headers or _ARCHIVE_MEMBER_RECORD.fullmatch(record)
+                or (not record[0].isspace() and not _OTOOL_TOP_LEVEL.fullmatch(record))):
             # Reject an unrecognized member boundary instead of folding its load
             # commands into the preceding member's platform record.
             return None
