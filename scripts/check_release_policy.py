@@ -2318,10 +2318,12 @@ printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
   'env': {'GH_TOKEN': '${{ github.token }}'},
   'run': (
          'set -euo pipefail\n'
-         'standing="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$BUMP_BRANCH" --state open --json number,headRefOid)"\n'
+         'test "$GITHUB_REPOSITORY" = Generous-Corp/vellum\n'
+         'standing="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base=main \\\n'
+         '  -f head="$GITHUB_REPOSITORY_OWNER:$BUMP_BRANCH" -f per_page=100)"\n'
          '[ "$(printf \'%s\' "$standing" | jq \'length\')" -le 1 ]\n'
          'number="$(printf \'%s\' "$standing" | jq -r \'.[0].number // ""\')"\n'
-         'pr_head="$(printf \'%s\' "$standing" | jq -r \'.[0].headRefOid // ""\')"\n'
+         'pr_head="$(printf \'%s\' "$standing" | jq -r \'.[0].head.sha // ""\')"\n'
          '[[ -z "$number" || "$number" =~ ^[0-9]+$ ]]\n'
          'current=false\n'
          'if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRANCH"; then\n'

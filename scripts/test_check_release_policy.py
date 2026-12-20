@@ -1533,7 +1533,9 @@ class RunAllowlist(unittest.TestCase):
         import os
         for variant in policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "plan")][1:]:
             body = next(step["run"] for step in variant if step.get("id") == "standing")
-            for case in ("current", "stale", "other-base", "head-mismatch"):
+            self.assertIn('-f head="$GITHUB_REPOSITORY_OWNER:$BUMP_BRANCH"', body)
+            self.assertNotIn('gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$BUMP_BRANCH"', body)
+            for case in ("current", "stale", "other-base", "head-mismatch", "fork-same-sha"):
                 with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                     repo = Path(directory)
                     def git(*args: str) -> str:
@@ -1556,17 +1558,17 @@ class RunAllowlist(unittest.TestCase):
                     (repo / "bump/bump.patch").write_text(git("format-patch", "-1", "--stdout"))
                     mock_bin = repo / "bin"
                     mock_bin.mkdir()
-                    (mock_bin / "gh").write_text("#!/usr/bin/env python3\nimport json, os, sys\nargs = sys.argv[1:]\nif args[:2] == ['pr', 'list']:\n    selected = not (os.environ['CASE'] == 'other-base' and '--base' in args and args[args.index('--base') + 1] == 'main')\n    print(json.dumps([{'number': 17, 'headRefOid': os.environ['PR_HEAD']}] if selected else []))\nelif '/pulls' in ' '.join(args):\n    print('17')\n")
+                    (mock_bin / "gh").write_text("#!/usr/bin/env python3\nimport json, os, sys\nargs = sys.argv[1:]\nif args and args[0] == 'api' and '/pulls' in ' '.join(args):\n    fields = [args[i + 1] for i, value in enumerate(args[:-1]) if value == '-f']\n    selected = (os.environ['CASE'] not in ('other-base', 'fork-same-sha')\n                and 'head=Generous-Corp:bump' in fields)\n    print(json.dumps([{'number': 17, 'head': {'sha': os.environ['PR_HEAD']}}] if selected else []))\n")
                     (mock_bin / "gh").chmod(0o755)
                     output = repo / "output"
                     env = {**os.environ, "PATH": str(mock_bin) + ":" + os.environ["PATH"],
                            "CASE": case, "PR_HEAD": main if case == "head-mismatch" else planned,
-                           "GITHUB_REPOSITORY": "test/repo", "GITHUB_REPOSITORY_OWNER": "test",
+                           "GITHUB_REPOSITORY": "Generous-Corp/vellum", "GITHUB_REPOSITORY_OWNER": "Generous-Corp",
                            "BUMP_BRANCH": "bump", "RUNNER_TEMP": str(repo), "GITHUB_OUTPUT": str(output)}
                     result = subprocess.run(["bash", "-c", body], cwd=repo, env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn("current=" + ("true" if case == "current" else "false"), output.read_text())
-                    if case == "other-base":
+                    if case in ("other-base", "fork-same-sha"):
                         self.assertIn("number=\n", output.read_text())
 
     def test_metadata_update_revalidates_identity(self) -> None:
