@@ -21,10 +21,15 @@ class LinuxGpuReadbackWorkflowTest(unittest.TestCase):
         self.assertFalse(job.get("continue-on-error", False))
         self.assertLess(next(i for i, step in enumerate(steps) if step.get("name") == "Build"),
                         steps.index(probe))
-        self.assertEqual(shlex.split(probe["run"].replace("\\\n", "")), [
+        ctest_command = probe["run"].split("| tee", 1)[0].split("ctest", 1)[1]
+        self.assertEqual(shlex.split(("ctest" + ctest_command).replace("\\\n", "")), [
             "ctest", "--test-dir", "build-linux", "--output-on-failure",
             "--no-tests=error", "-R", r"^vellum\.gpu\.frame_readback_has_pixels$",
         ])
+        self.assertIn("set -euo pipefail", probe["run"])
+        self.assertIn("| tee build-linux/gpu-pixel-readback-ctest.log", probe["run"])
+        self.assertRegex(probe["run"], r"grep -Eq 'Not Run|\\\*\\\*\\\*Skipped|tests did not run'")
+        self.assertIn("the GPU pixel readback probe was skipped", probe["run"])
 
 
 if __name__ == "__main__":
