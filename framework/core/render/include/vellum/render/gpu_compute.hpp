@@ -1,32 +1,12 @@
 #pragma once
 
 #ifndef VELLUM_GPU_RUNTIME
-#ifdef PULP_GPU_RUNTIME
-#define VELLUM_GPU_RUNTIME 1
-#else
 #define VELLUM_GPU_RUNTIME 0
-#endif
-#endif
-
-#if VELLUM_GPU_RUNTIME && !defined(PULP_GPU_RUNTIME)
-#define PULP_GPU_RUNTIME 1
-#endif
-
-#if defined(VELLUM_BENCHMARK)
-#ifndef PULP_BENCHMARK
-#define PULP_BENCHMARK 1
-#endif
-#if VELLUM_GPU_RUNTIME && !defined(GPU_RUNTIME_BENCHMARK)
-#define GPU_RUNTIME_BENCHMARK 1
-#endif
 #endif
 
 #if VELLUM_GPU_RUNTIME
-// This build's device layer is gpu-runtime's (tools/cmake/PulpGpuRuntime.cmake):
-// these are its types and functions under their Pulp names, so a Pulp object
-// and a gpu-runtime object are one and the same.
+// The shared runtime owns the device and compute types.
 #include <gpu_runtime/gpu_compute.hpp>
-// The Pulp names of the types it uses, as the header always provided.
 #include <vellum/render/gpu_surface.hpp>
 #ifdef VELLUM_BENCHMARK
 #include <vellum/render/bench/perf_counters.hpp>
