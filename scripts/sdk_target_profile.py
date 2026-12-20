@@ -67,6 +67,7 @@ NATIVE_APPLICATION = SdkProfile("native-application", application=True)
 GPU_MIRROR = SdkProfile("gpu-mirror", application=False)
 PROFILES = {
     "darwin-arm64": NATIVE_APPLICATION,
+    "darwin-x64": GPU_MIRROR,
     "linux-x64": GPU_MIRROR,
     "windows-x64": GPU_MIRROR,
 }

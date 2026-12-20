@@ -370,10 +370,7 @@ def check_mirror(mirror: object) -> None:
 # Whether each target's SDK is the native application SDK (True) or the GPU +
 # mirror SDK (False): sdk_target_profile.PROFILES, which a policy file may not
 # import; cli/tests/test_gpu_mirror_validation.py holds the two equal.
-APPLICATION_PROFILES = {
-    "darwin-arm64": True, "darwin-x64": False, "linux-x64": False, "linux-arm64": False,
-    "windows-x64": False, "windows-arm64": False,
-}
+APPLICATION_PROFILES = {"darwin-arm64": True, "darwin-x64": False, "linux-x64": False, "windows-x64": False}
 
 
 def application_profile(platform: str) -> bool:
@@ -384,8 +381,11 @@ def application_profile(platform: str) -> bool:
 
 
 def publication_contract(platform: str) -> dict[str, bool]:
-    """Return the companion assets and web evidence this target publishes."""
-    application_profile(platform)
+    """Return the companion assets and web evidence this target publishes.
+
+    Only the Intel macOS GPU + mirror leg omits them; every other leg keeps the
+    full asset set, whether or not it has a pinned-Skia build profile yet.
+    """
     intel = platform == "darwin-x64"
     return {"companions": not intel, "web_payload": not intel}
 
