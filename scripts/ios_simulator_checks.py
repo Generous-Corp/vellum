@@ -33,6 +33,7 @@ _OTOOL_INDENTED = re.compile(
     r"align|reloff|nreloc|reserved[0-9]*|version|minos|sdk|ntools|name|path|"
     r"timestamp|dataoff|datasize|cryptoff|cryptsize|cryptid|entryoff|stacksize|"
     r"uuid|tool|source_version|current version|compatibility version)(?:[ \t]+.*)?$")
+_OTOOL_ALIGN = re.compile(r"^[ \t]+align[ \t]+[^()]+\([^()]+\)[ \t]*$")
 
 REQUIRED_TESTS = (
     "vellum.rmlui.metal-ios-compile",
@@ -51,9 +52,12 @@ def iphone_devices(inventory: str) -> list[str]:
 
 def _is_otool_record(record: str) -> bool:
     """Accept only the load-command records emitted by `otool -l`."""
-    return bool(_OTOOL_TOP_LEVEL.fullmatch(record) or (
-        _OTOOL_INDENTED.fullmatch(record)
-        and not _ARCHIVE_MEMBER_RECORD.fullmatch(record)))
+    if _OTOOL_TOP_LEVEL.fullmatch(record):
+        return True
+    if not _OTOOL_INDENTED.fullmatch(record) or _ARCHIVE_MEMBER_RECORD.fullmatch(record):
+        return False
+    stripped = record.rstrip()
+    return not stripped.endswith(":") and ("(" not in stripped or _OTOOL_ALIGN.fullmatch(record))
 
 
 def _archive_members(otool_output: str) -> list[tuple[str, str, str]] | None:
