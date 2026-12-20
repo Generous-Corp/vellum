@@ -689,7 +689,7 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
         raise
 
 
-def publish_artifacts(artifacts: list[tuple[Path, Path]], output_dir: Path) -> None:
+def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Path) -> None:
     """Replace a validated artifact set, restoring the old set on failure."""
 
     rollback = Path(tempfile.mkdtemp(prefix=".vellum-sdk-rollback-", dir=output_dir))
@@ -697,14 +697,18 @@ def publish_artifacts(artifacts: list[tuple[Path, Path]], output_dir: Path) -> N
     moved: list[Path] = []
     try:
         for source, destination in artifacts:
-            if not source.is_file():
+            if source is not None and not source.is_file():
                 raise ArtifactError(f"staged artifact is missing: {source.name}")
             if destination.exists():
                 backup = rollback / destination.name
                 os.replace(destination, backup)
                 backups.append((backup, destination))
         for source, destination in artifacts:
-            os.replace(source, destination)
+            if source is None:
+                if destination.exists():
+                    destination.unlink()
+            else:
+                os.replace(source, destination)
             moved.append(destination)
     except Exception:
         for destination in reversed(moved):
@@ -1144,6 +1148,11 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         ]
         if sidecar_archive is not None:
             artifacts.insert(1, (sidecar_archive, output_dir / sidecar_archive.name))
+        else:
+            stale_sidecars = sorted(output_dir.glob(
+                f"vellum-sdk-{FRAMEWORK_VERSION}-{target}-provider.dSYM.zip"
+            ))
+            artifacts.extend((None, stale) for stale in stale_sidecars)
         publish_artifacts(artifacts, output_dir)
         return {**evidence, "artifact_path": str(final_archive), "evidence_path": str(final_evidence)}
     finally:

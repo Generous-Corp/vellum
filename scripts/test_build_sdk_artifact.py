@@ -184,6 +184,19 @@ class ProviderDsym(unittest.TestCase):
                 {name: b"old-" + name.encode() for name in names},
             )
 
+    def test_publication_removes_an_obsolete_provider_sidecar(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stale = root / "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM.zip"
+            stale.write_bytes(b"stale")
+            stage_dir = root / "stage"
+            stage_dir.mkdir()
+            staged = stage_dir / "sdk.tar.gz"
+            staged.write_bytes(b"current")
+            builder.publish_artifacts([(staged, root / staged.name), (None, stale)], root)
+            self.assertFalse(stale.exists())
+            self.assertEqual((root / staged.name).read_bytes(), b"current")
+
 
 class NativeConfigureOptions(unittest.TestCase):
     def test_provider_release_symbols_test_is_release_only(self):
