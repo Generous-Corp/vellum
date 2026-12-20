@@ -381,5 +381,84 @@ class ValidationRetentionTest(unittest.TestCase):
         self.assertIn("sdk_release_matrix.py download-validation", step["run"])
 
 
+class RendererBindingTest(unittest.TestCase):
+    def test_each_leg_requires_the_fetched_archive_digest(self) -> None:
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        steps = workflow["jobs"]["finalize-sdk-release"]["steps"]
+        body, = [step["run"] for step in steps
+                 if "renderer-assets.tsv" in step.get("run", "")]
+        command, = re.findall(r"(python3 - \"\$leg_root\".*?\nPY)\n", body, re.S)
+        self.assertIn('"$lock_root/renderer-archive"', command)
+        self.assertIn('proof+=("--$flag" "$lock_root/renderer-$flag")', body)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "renderer-lock.json").write_bytes(b"locked renderer")
+            (root / "renderer-archive").write_bytes(b"fetched renderer archive")
+            digest = hashlib.sha256((root / "renderer-archive").read_bytes()).hexdigest()
+            for platform, job in (("darwin-arm64", "gpu-macos-arm64"),
+                                  ("darwin-x64", "sdk-intel-release")):
+                (root / "source-run-jobs.json").write_text(json.dumps([{"jobs": [{"name": job}]}]))
+                binding = {"schema": "vellum.renderer-leg-binding.v1", "platform": platform,
+                           "source_job": job, "source_run_id": 42, "source_commit": "a" * 40,
+                           "renderer_lock_sha256": hashlib.sha256(b"locked renderer").hexdigest(),
+                           "renderer_archive_sha256": digest}
+                env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
+                       "RUNNER_TEMP": str(root), "platform": platform,
+                       "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42"}
+                for supplied in (digest, "0" * 64, "g" * 64, None):
+                    with self.subTest(platform=platform, digest=supplied):
+                        (root / "renderer-binding.json").write_text(json.dumps(
+                            binding | {"renderer_archive_sha256": supplied}))
+                        done = subprocess.run(["bash", "-euo", "pipefail", "-c", command],
+                                              env=env, capture_output=True, text=True, timeout=10)
+                        if supplied == digest:
+                            self.assertEqual(done.returncode, 0, done.stderr)
+                        else:
+                            self.assertNotEqual(done.returncode, 0, done.stderr)
+                            self.assertIn("renderer binding does not match", done.stderr)
+
+
+class PlatformSelectorTest(unittest.TestCase):
+    def test_only_a_valid_legacy_mapping_omits_intel(self) -> None:
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        steps = workflow["jobs"]["release-platforms"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "platforms"]
+        source = 'git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml"'
+        self.assertIn(source, body)
+        body = body.replace(source, 'cat "$TAGGED_WORKFLOW"')
+        cases = [
+            ("intel", "jobs:\n  sdk-intel-release:\n    runs-on: macos-15-intel\n", 0, 2),
+            ("legacy", "jobs:\n  gpu-macos-arm64: {}\n", 0, 1),
+            ("missing jobs", "name: build\n", 2, None),
+            ("malformed jobs", "jobs: []\n", 2, None),
+            ("null jobs", "jobs: null\n", 2, None),
+            ("non-hash declaration", "jobs:\n  sdk-intel-release: []\n", 2, None),
+            ("null declaration", "jobs:\n  sdk-intel-release: null\n", 2, None),
+            ("wrong runner", "jobs:\n  sdk-intel-release:\n    runs-on: macos-15\n", 2, None),
+            ("missing runner", "jobs:\n  sdk-intel-release: {}\n", 2, None),
+            ("invalid YAML", "jobs: [\n", 2, None),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tagged, output = root / "workflow.yml", root / "output"
+            for name, text, status, count in cases:
+                with self.subTest(case=name):
+                    tagged.write_text(text)
+                    output.write_text("")
+                    env = {**os.environ, "SOURCE_COMMIT": "a" * 40,
+                           "TAGGED_WORKFLOW": str(tagged), "GITHUB_OUTPUT": str(output)}
+                    done = subprocess.run(["bash", "-euo", "pipefail", "-c", body],
+                                          env=env, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(done.returncode, status, done.stderr)
+                    if count is None:
+                        self.assertEqual(output.read_text(), "")
+                    else:
+                        matrix = json.loads(output.read_text().removeprefix("matrix="))
+                        self.assertEqual(len(matrix["include"]), count)
+                        self.assertEqual(matrix["include"][0]["platform"], "darwin-arm64")
+                        if count == 2:
+                            self.assertEqual(matrix["include"][1]["platform"], "darwin-x64")
+
+
 if __name__ == "__main__":
     unittest.main()

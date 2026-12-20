@@ -58,10 +58,20 @@ jobs:
               exit 2
             end
             jobs = doc.is_a?(Hash) && doc["jobs"]
-            abort "tagged gpu workflow has no readable jobs mapping" unless jobs.is_a?(Hash)
+            unless jobs.is_a?(Hash)
+              warn "tagged gpu workflow has no readable jobs mapping"
+              exit 2
+            end
+            exit 1 unless jobs.key?("sdk-intel-release")
             job = jobs["sdk-intel-release"]
-            abort "tagged gpu workflow has an unreadable sdk-intel-release declaration" unless job.is_a?(Hash)
-            abort "sdk-intel-release declaration is missing its Intel runner" unless job["runs-on"] == "macos-15-intel"
+            unless job.is_a?(Hash)
+              warn "tagged gpu workflow has an unreadable sdk-intel-release declaration"
+              exit 2
+            end
+            unless job["runs-on"] == "macos-15-intel"
+              warn "sdk-intel-release declaration is missing its Intel runner"
+              exit 2
+            end
           '; then
             intel=',{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
           else
@@ -742,9 +752,10 @@ jobs:
             mkdir -p "$leg_root"
             gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
               --name "$artifact" --dir "$leg_root"
-            python3 - "$leg_root" "$platform" "$SOURCE_COMMIT" "$lock_root/renderer-lock.json" "$RUNNER_TEMP/source-run-jobs.json" <<'PY'
+            python3 - "$leg_root" "$platform" "$SOURCE_COMMIT" "$lock_root/renderer-lock.json" "$RUNNER_TEMP/source-run-jobs.json" "$lock_root/renderer-archive" <<'PY'
           import hashlib, json, os, pathlib, sys
-          root, platform, source, lock_path, jobs_path = map(pathlib.Path, sys.argv[1:])
+          root, platform, source, lock_path, jobs_path, archive_path = sys.argv[1:]
+          root, jobs_path = pathlib.Path(root), pathlib.Path(jobs_path)
           rows = list(root.rglob("renderer-binding.json"))
           if len(rows) != 1:
               raise SystemExit(f"{platform}: renderer binding is missing or duplicated")
@@ -754,6 +765,7 @@ jobs:
           expected_name = "sdk-intel-release" if platform == "darwin-x64" else "gpu-macos-arm64"
           matches = [row for row in jobs if row.get("name") == expected_name]
           expected_lock = hashlib.sha256(pathlib.Path(lock_path).read_bytes()).hexdigest()
+          expected_archive = hashlib.sha256(pathlib.Path(archive_path).read_bytes()).hexdigest()
           if (value.get("schema") != "vellum.renderer-leg-binding.v1"
                   or value.get("platform") != platform
                   or len(matches) != 1
@@ -761,8 +773,7 @@ jobs:
                   or value.get("source_run_id") != int(os.environ["SOURCE_RUN_ID"])
                   or value.get("source_commit") != str(source)
                   or value.get("renderer_lock_sha256") != expected_lock
-                  or not isinstance(value.get("renderer_archive_sha256"), str)
-                  or len(value["renderer_archive_sha256"]) != 64):
+                  or value.get("renderer_archive_sha256") != expected_archive):
               raise SystemExit(f"{platform}: renderer binding does not match the tagged source")
           PY
           done <<< "$legs"
