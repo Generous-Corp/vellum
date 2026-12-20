@@ -49,7 +49,7 @@ function(vellum_add_framework_test name)
 endfunction()
 
 # Compile the compute interface without creating a device or running an app.
-add_library(vellum-framework-gpu-compute-header-test OBJECT
+add_executable(vellum-framework-gpu-compute-header-test
     gpu_compute_header_test.cpp)
 target_include_directories(vellum-framework-gpu-compute-header-test PRIVATE
     "${PROJECT_SOURCE_DIR}/framework/core/render/include")
