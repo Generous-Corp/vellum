@@ -980,6 +980,48 @@ def assert_mirror_pulp_pin(text: str) -> None:
             raise AssertionError("mirror Pulp pin must verify detached HEAD equals the receipt SHA")
 
 
+# The hosted Intel runner is allowed in exactly two jobs: the Intel qualification
+# workflow (a `__hosted__` entry in EXPECTED_RUNNERS) and gpu-macos.yml's tag-only
+# Intel SDK proof. The SDK job has no repository-variable selector, so the general
+# selector rule cannot cover it; this exact workflow and job scope does instead.
+INTEL_RUNS_ON = "runs-on: macos-15-intel"
+INTEL_RUNNER_SCOPE = {("gpu-macos-intel.yml", "darwin-x64"), ("gpu-macos.yml", "sdk-intel-release")}
+
+
+def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:
+    """Return every place the Intel runner appears outside INTEL_RUNNER_SCOPE.
+
+    Reads the job-level `runs-on` field from the strictly parsed workflow, so
+    text in a step, comment or env value can never stand in for the runner.
+    Every textual mention must be one of those parsed fields."""
+    errors = []
+    label = INTEL_RUNS_ON.split(": ", 1)[1]
+    for name, text in sorted(workflows.items()):
+        scoped = {job for workflow, job in INTEL_RUNNER_SCOPE if workflow == name}
+        if label not in text and not scoped:
+            continue
+        doc = load_workflow_strict(text)
+        jobs = doc.get("jobs") if isinstance(doc, dict) else None
+        jobs = jobs if isinstance(jobs, dict) else {}
+        fields = 0
+        for job, body in jobs.items():
+            runs_on = body.get("runs-on") if isinstance(body, dict) else None
+            names_intel = label in json.dumps(runs_on)
+            if job in scoped:
+                if runs_on != label:
+                    errors.append(f"{name} job {job} must run on `{label}` as its job-level runs-on, not {runs_on!r}")
+                else:
+                    fields += 1
+            elif names_intel:
+                errors.append(f"{name} job {job} uses the Intel runner outside its reviewed scope")
+        for job in sorted(scoped - set(jobs)):
+            if label in text:
+                errors.append(f"{name} names the Intel runner but has no reviewed job {job}")
+        if text.count(label) != fields:
+            errors.append(f"{name} names the Intel runner outside a reviewed job-level runs-on field")
+    return errors
+
+
 def workflow_jobs(text: str) -> dict[str, str]:
     """Split the `jobs:` mapping into per-job bodies.
 
@@ -2590,6 +2632,11 @@ class RunnerPolicyTests(unittest.TestCase):
                     if variable == "__hosted__":
                         self.assertEqual(line, f"runs-on: {fallback}")
                         continue
+                    if line == INTEL_RUNS_ON:
+                        # Admitted only for the reviewed job; IntelRunnerScopeTests
+                        # holds the workflow and job scope.
+                        self.assertEqual(intel_runner_scope_errors({path.name: path.read_text(encoding="utf-8")}), [])
+                        continue
                     self.assertIn(f"vars.{variable}", line)
                     self.assertIn(fallback, line)
                     # Public repository: Actions are free on GitHub-hosted
@@ -3200,7 +3247,6 @@ class RunnerPolicyTests(unittest.TestCase):
         for context in ("gpu-macos-arm64", "sterile-consumer"):
             self.assertNotIn(context, qualification)
             self.assertIn(context, workflow_jobs(gpu))
-        self.assertNotIn("darwin-x64", gpu)
         self.assertNotIn("intel_build", gpu)
         steps = job_step_blocks(intel)
         self.assertIn("fetch-depth: 0", steps["Check out Vellum"])
@@ -3303,7 +3349,7 @@ class RunnerPolicyTests(unittest.TestCase):
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
         self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
-                                        "gpu-macos-arm64", "gpu-package-offslot", "sterile-consumer"])
+                                        "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
         # needs only decide, and runs whatever it concluded.
@@ -3351,6 +3397,7 @@ class RunnerPolicyTests(unittest.TestCase):
             "Prove the installed SDK artifact is reproducible",
             "Prove and install the gpu-runtime package for mirror consumers",
             "Prove the RmlUi SDK archive is reproducible and consumable",
+            "Build the Intel SDK twice and compare the archives",
         ])
         disable = '          CCACHE_DISABLE: "1"\n'
         launcher = '            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \\\n'
@@ -4048,6 +4095,91 @@ def gpu_steps(job: str) -> dict[str, str]:
     return {step.splitlines()[0]: step for step in steps}
 
 
+class IntelRunnerScopeTests(unittest.TestCase):
+    """The Intel runner exception is scoped to one workflow and one job."""
+
+    def test_only_the_intel_sdk_job_uses_the_intel_runner(self) -> None:
+        workflows = {path.name: path.read_text(encoding="utf-8") for path in sorted(WORKFLOWS.glob("*.yml"))}
+        self.assertEqual(intel_runner_scope_errors(workflows), [])
+        gpu_jobs = workflow_jobs(workflows["gpu-macos.yml"])
+        self.assertIn(INTEL_RUNS_ON, [line.strip() for line in gpu_jobs["sdk-intel-release"].splitlines()])
+        users = sorted(name for name, text in workflows.items() if "macos-15-intel" in text)
+        self.assertEqual(users, ["gpu-macos-intel.yml", "gpu-macos.yml"])
+
+    def test_a_misplaced_intel_selector_is_refused(self) -> None:
+        good = "on: push\njobs:\n  sdk-intel-release:\n    runs-on: macos-15-intel\n    steps: []\n"
+        self.assertEqual(intel_runner_scope_errors({"gpu-macos.yml": good}), [])
+        other_job = good.replace("sdk-intel-release", "gpu-macos-arm64")
+        other_workflow = good
+        doubled = good.replace("    steps: []\n", "    steps:\n      - run: echo macos-15-intel\n")
+        outside = "env:\n  RUNNER: macos-15-intel\n" + good
+        # The job runs elsewhere; a step prints the exact selector line.
+        step_text = ("on: push\njobs:\n  sdk-intel-release:\n    runs-on: macos-15\n    steps:\n"
+                     "      - run: |\n          cat <<'EOF'\n          runs-on: macos-15-intel\n          EOF\n")
+        for name, workflows in {
+            "another job in gpu-macos.yml": {"gpu-macos.yml": other_job},
+            "the same job name in another workflow": {"linux.yml": other_workflow},
+            "a second mention inside the scoped job": {"gpu-macos.yml": doubled},
+            "a mention outside any job": {"gpu-macos.yml": outside},
+            "the selector text in a step while the job runs elsewhere": {"gpu-macos.yml": step_text},
+        }.items():
+            with self.subTest(name):
+                self.assertNotEqual(intel_runner_scope_errors(workflows), [], name)
+
+
+class SdkEvidenceArtifactLayoutTests(unittest.TestCase):
+    """Model upload-artifact's common-ancestor layout for both SDK legs."""
+
+    def test_finalizer_paths_are_at_the_artifact_root_for_both_macos_legs(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        jobs = workflow_jobs(gpu)
+        uploads = {
+            "darwin-arm64": gpu_steps("gpu-macos-arm64")["Upload retained GPU evidence"],
+            "darwin-x64": job_step_blocks(jobs["sdk-intel-release"])[
+                "Retain the Intel SDK and sterile controls"
+            ],
+        }
+        expected = {
+            "vellum-sdk-0.0.0-{platform}.tar.gz",
+            "SHA256SUMS",
+            "install.sh",
+            "install_core.py",
+        }
+        for platform, step in uploads.items():
+            with self.subTest(platform=platform):
+                path_block = step.split("          path: |\n", 1)[1].split(
+                    "          if-no-files-found:", 1
+                )[0]
+                paths = [
+                    line.strip().replace("${{ runner.temp }}", "/runner/temp")
+                    .replace("${{ env.VELLUM_RELEASE_ARCHIVE }}",
+                             f"vellum-sdk-0.0.0-{platform}.tar.gz")
+                    for line in path_block.splitlines()
+                    if line.strip()
+                ]
+                fixture = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, fixture, ignore_errors=True)
+                sdk = fixture / "sdk-intel"
+                sdk.mkdir()
+                output = fixture
+                for name in expected:
+                    (output / name.format(platform=platform)).write_text("fixture")
+                (fixture / "renderer-binding.json").write_text("fixture")
+                matches = []
+                for path in paths:
+                    pattern = Path(path.replace("/runner/temp", str(fixture)))
+                    if pattern.is_dir():
+                        matches.extend(item for item in pattern.rglob("*") if item.is_file())
+                    else:
+                        matches.extend(item for item in pattern.parent.glob(pattern.name) if item.is_file())
+                common = Path(os.path.commonpath([str(path.parent) for path in matches]))
+                uploaded = {str(path.relative_to(common)) for path in matches}
+                names = {name.format(platform=platform) for name in expected}
+                self.assertTrue(names <= uploaded, sorted(uploaded))
+                self.assertTrue({"SHA256SUMS", "install.sh", "install_core.py"} <= uploaded)
+
+
+
 def run_extracted_step(job: str, step: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     """Run one step's `run:` script exactly as written, with a test environment."""
     with tempfile.TemporaryDirectory() as directory:
@@ -4133,16 +4265,21 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         return module.step_script(text, "windows", name)
 
-    def test_x64_is_the_only_mirror_gpu_leg(self) -> None:
+    def test_only_windows_x64_builds_the_mirror_with_gpu(self) -> None:
         text = (WORKFLOWS / "windows.yml").read_text(encoding="utf-8")
         job = workflow_jobs(text)["windows"]
         legs = re.findall(r"(?m)^          - arch: (\w+)\n"
-                          r"            runs_on: .+\n"
+                          r"            runs_on: '([^']+)'\n"
+                          r"            renderer_platform: ([\w-]+)\n"
                           r"            mirror_gpu: '(ON|OFF)'$", job)
-        self.assertEqual(dict(legs), {"x64": "ON", "ARM64": "OFF"})
+        self.assertCountEqual(legs, [
+            ("x64", '["windows-2022"]', "windows-x64", "ON"),
+            ("ARM64", '["windows-11-arm"]', "windows-arm64", "OFF"),
+        ])
         self.assertIn("        if: matrix.mirror_gpu == 'ON'\n", job)
         self.assertIn("      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}\n", job)
         self.assertIn("      WINDOWS_ARCH: ${{ matrix.arch }}\n", job)
+        self.assertIn("      WINDOWS_RENDERER_PLATFORM: ${{ matrix.renderer_platform }}\n", job)
         triggers = "\n" + text.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
         self.assertIn("\n  workflow_dispatch:", triggers)
         self.assertIn("\n  schedule:", triggers)
@@ -4153,7 +4290,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         configure = self.step("Configure")
         check = self.step("Check what the configure enabled")
         for arch, enabled in (("x64", "ON"), ("ARM64", "OFF")):
-            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(arch=arch, enabled=enabled), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 archive = str(root / "archive with spaces.zip") if enabled == "ON" else ""
                 cmake = root / "cmake"
@@ -4191,9 +4328,15 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                 self.assertIn(f"{features[-1]} must be {enabled}", result.stdout)
 
     def test_download_uses_and_verifies_the_windows_renderer_pin(self) -> None:
+        for platform, other_platform in (("windows-x64", "windows-arm64"),
+                                         ("windows-arm64", "windows-x64")):
+            with self.subTest(platform=platform):
+                self.check_renderer_pin(platform, other_platform)
+
+    def check_renderer_pin(self, platform: str, other_platform: str) -> None:
         step = self.step("Download and verify the locked Skia and Dawn archive")
         lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
-        row = lock["platforms"]["windows-x64"]
+        row = lock["platforms"][platform]
         url = f"{lock['builder']['repository']}/releases/download/{row['release']}/{row['asset']}"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -4221,7 +4364,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
             python.chmod(0o755)
             exports = root / "env"
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", RUNNER_TEMP=str(runner_temp),
-                       GITHUB_ENV=str(exports))
+                       GITHUB_ENV=str(exports), WINDOWS_RENDERER_PLATFORM=platform)
             for digest in ("0" * 64, hashlib.sha256(b"renderer fixture\n").hexdigest()):
                 with self.subTest(digest=digest):
                     row["sha256"] = digest
@@ -4239,7 +4382,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
             for target, field, invalid in (
                 (lock["builder"], "repository", "https://github.com/example/other"),
                 (row, "release", "chrome/m1"),
-                (row, "asset", "skia-build-win-arm64-gpu-release.zip"),
+                (row, "asset", lock["platforms"][other_platform]["asset"]),
             ):
                 with self.subTest(field=field):
                     exports.unlink(missing_ok=True)
@@ -4250,7 +4393,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                     result = subprocess.run(["bash", "-c", step], cwd=root, env=env,
                                             capture_output=True, text=True, check=False)
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("renderer lock names an unexpected Windows x64 asset",
+                    self.assertIn("renderer lock names an unexpected Windows asset",
                                   result.stderr)
                     self.assertEqual(result.stdout, "", "curl ran for a rejected lock")
                     self.assertFalse(exports.exists())
@@ -4293,9 +4436,9 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
         present = self.run_ctest_step("ON", base + [uia])
         self.assertEqual(present.returncode, 0, present.stdout + present.stderr)
         self.assertTrue(present.selected)
-        arm64 = self.run_ctest_step("OFF", base)
-        self.assertEqual(arm64.returncode, 0, arm64.stdout + arm64.stderr)
-        self.assertTrue(arm64.selected)
+        without_mirror = self.run_ctest_step("OFF", base)
+        self.assertEqual(without_mirror.returncode, 0, without_mirror.stdout + without_mirror.stderr)
+        self.assertTrue(without_mirror.selected)
 
 
 
