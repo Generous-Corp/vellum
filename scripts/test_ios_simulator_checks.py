@@ -139,6 +139,20 @@ class PlatformTests(Fixture):
                   "  cmdsize 24\n platform 7\n")
         self.assertTrue(checks.archive_members_match(output, "7", ["member0.o"]))
 
+    def test_complete_macho_object_dump_records_pass(self):
+        output = ("Archive : libx.a\nlibx.a(member0.o):\nLoad command 0\n"
+                  "      cmd LC_SEGMENT_64\n  cmdsize 472\n  segname __TEXT\n"
+                  "  vmaddr 0x0\n  vmsize 0x1000\n  fileoff 0\n  filesize 4096\n"
+                  "  maxprot 7\n  initprot 5\n  nsects 1\n  flags 0\nSection\n"
+                  "  sectname __text\n  segname __TEXT\n  addr 0x0\n  size 64\n"
+                  "  offset 0\n  align 2^2 (4)\n  reloff 0\n  nreloc 0\n"
+                  "  flags 0x80000400\n  reserved1 0\n  reserved2 0\n  reserved3 0\n"
+                  "Load command 1\n      cmd LC_SYMTAB\n  cmdsize 24\n  symoff 4096\n"
+                  "  nsyms 1\n  stroff 4112\n  strsize 32\nLoad command 2\n"
+                  "      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform 7\n  minos 18.0\n"
+                  "  sdk 18.0\n  ntools 1\n  tool 3\n  version 1.0\n")
+        self.assertTrue(checks.archive_members_match(output, "7", ["member0.o"]))
+
     def test_unrecognized_member_after_valid_member_fails(self):
         output = ("Archive : libx.a\nlibx.a(member0.o):\nLoad command 0\n"
                   "      cmd LC_BUILD_VERSION\n  cmdsize 24\n platform 7\n"

@@ -29,9 +29,10 @@ _ARCHIVE_MEMBER_RECORD = re.compile(
 _OTOOL_TOP_LEVEL = re.compile(r"^(?:Load command \d+|Section)$")
 _OTOOL_INDENTED = re.compile(
     r"^[ \t]+(?:cmd(?:size)?|platform|segname|vmaddr|vmsize|fileoff|filesize|"
-    r"maxprot|initprot|nsects|flags|sectname|type|attributes|address|size|offset|"
+    r"maxprot|initprot|nsects|flags|sectname|type|attributes|address|addr|size|offset|"
     r"align|reloff|nreloc|reserved[0-9]*|version|minos|sdk|ntools|name|path|"
-    r"timestamp|dataoff|datasize|cryptoff|cryptsize|cryptid|entryoff|stacksize|"
+    r"timestamp|dataoff|datasize|symoff|nsyms|stroff|strsize|cryptoff|cryptsize|"
+    r"cryptid|entryoff|stacksize|"
     r"uuid|tool|source_version|current version|compatibility version)(?:[ \t]+.*)?$")
 _OTOOL_ALIGN = re.compile(r"^[ \t]+align[ \t]+[^()]+\([^()]+\)[ \t]*$")
 
