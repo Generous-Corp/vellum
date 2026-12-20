@@ -272,12 +272,13 @@ class NativeConfigureOptions(unittest.TestCase):
     def test_provider_release_symbols_test_is_release_only(self):
         cmake = (SCRIPT_DIR.parent / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn(
-            'if(CMAKE_BUILD_TYPE STREQUAL "Release")\n'
-            "                add_test(NAME vellum.provider-release-symbols\n",
+            'if(CMAKE_CONFIGURATION_TYPES)\n'
+            "                add_test(NAME vellum.provider-release-symbols CONFIGURATIONS Release\n",
             cmake,
         )
         self.assertIn(
-            "add_test(NAME vellum.provider-release-symbols CONFIGURATIONS Release\n",
+            'elseif(CMAKE_BUILD_TYPE STREQUAL "Release")\n'
+            "                add_test(NAME vellum.provider-release-symbols\n",
             cmake,
         )
 

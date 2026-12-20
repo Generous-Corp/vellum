@@ -561,6 +561,10 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
         if checksum_line(gpu / name) != line:
             raise ValueError(f"{platform} source installer differs: {name}")
         lines.append(line)
+    if platform == LEGACY_PLATFORM:
+        sidecar = gpu / f"vellum-sdk-{version}-{platform}-provider.dSYM.zip"
+        if sidecar.is_file():
+            lines.append(checksum_line(sidecar))
     if (gpu / "SHA256SUMS").read_bytes() != "".join(sorted(lines)).encode("ascii"):
         raise ValueError(f"{platform} source checksums differ")
 

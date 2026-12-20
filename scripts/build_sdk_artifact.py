@@ -1183,10 +1183,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         if sidecar_archive is not None:
             artifacts.insert(1, (sidecar_archive, output_dir / sidecar_archive.name))
         else:
-            stale_sidecars = sorted(output_dir.glob(
-                f"vellum-sdk-{FRAMEWORK_VERSION}-{target}-provider.dSYM.zip"
-            ))
-            artifacts.extend((None, stale) for stale in stale_sidecars)
+            artifacts.append((None, output_dir /
+                              f"vellum-sdk-{FRAMEWORK_VERSION}-{target}-provider.dSYM.zip"))
         publish_artifacts(artifacts, output_dir)
         return {**evidence, "artifact_path": str(final_archive), "evidence_path": str(final_evidence)}
     finally:
