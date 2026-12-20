@@ -62,7 +62,8 @@ jobs:
               warn "tagged gpu workflow has no readable jobs mapping"
               exit 2
             end
-            exit 1 unless jobs.key?("sdk-intel-release")
+            # 3, not 1: Ruby itself exits 1 on a crash or a failed require.
+            exit 3 unless jobs.key?("sdk-intel-release")
             job = jobs["sdk-intel-release"]
             unless job.is_a?(Hash)
               warn "tagged gpu workflow has an unreadable sdk-intel-release declaration"
@@ -76,7 +77,7 @@ jobs:
             intel=',{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
           else
             status=$?
-            test "$status" = 1 || exit "$status"
+            test "$status" = 3 || exit "$status"
           fi
           printf 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}%s]}\n' \
             "$intel" >> "$GITHUB_OUTPUT"

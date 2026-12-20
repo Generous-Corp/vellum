@@ -459,6 +459,27 @@ class PlatformSelectorTest(unittest.TestCase):
                         if count == 2:
                             self.assertEqual(matrix["include"][1]["platform"], "darwin-x64")
 
+    def test_a_selector_crash_never_reads_as_legacy(self) -> None:
+        # Ruby exits 1 on an uncaught error or a failed require; that must fail
+        # the job instead of selecting the ARM-only matrix.
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        steps = workflow["jobs"]["release-platforms"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "platforms"]
+        body = body.replace('git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml"', 'cat "$TAGGED_WORKFLOW"')
+        self.assertIn("ruby -ryaml", body)
+        body = body.replace("ruby -ryaml", "ruby -rvellum_missing_library_for_test")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tagged, output = root / "workflow.yml", root / "output"
+            tagged.write_text("jobs:\n  gpu-macos-arm64: {}\n")
+            output.write_text("")
+            env = {**os.environ, "SOURCE_COMMIT": "a" * 40,
+                   "TAGGED_WORKFLOW": str(tagged), "GITHUB_OUTPUT": str(output)}
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", body],
+                                  env=env, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(output.read_text(), "")
+
 
 if __name__ == "__main__":
     unittest.main()
