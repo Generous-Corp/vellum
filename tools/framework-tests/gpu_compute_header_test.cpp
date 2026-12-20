@@ -59,7 +59,7 @@ public:
     std::vector<BenchmarkResult> benchmark_complex_multiply(const std::vector<uint32_t>&, int) override { return {}; }
 #ifdef VELLUM_BENCHMARK
 #if VELLUM_GPU_RUNTIME
-    void set_bench_counters(gpu_runtime::bench::PerfCounters*) override {}
+    void set_bench_counters(vellum::render::bench::PerfCounters*) override {}
 #else
     void set_bench_counters(vellum::render::bench::PerfCounters*) override {}
 #endif
