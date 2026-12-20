@@ -1590,6 +1590,26 @@ class FrameworkTransferTest(unittest.TestCase):
                 "integrations/legacy-platform-hosts/linux/src/accessibility_linux.cpp": ["-fno-rtti"]
             })
 
+    def test_indexed_macos_source_compile_options_use_the_selected_closure(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cmake = root / "mirror/core/runtime/CMakeLists.txt"
+            cmake.parent.mkdir(parents=True)
+            cmake.write_text(
+                "add_library(pulp-runtime STATIC src/indexed.cpp)\n"
+                "set_source_files_properties(src/indexed.cpp PROPERTIES COMPILE_OPTIONS \"-fno-rtti\")\n",
+                encoding="utf-8",
+            )
+            closure = {
+                "configure": {"options": {"CMAKE_SYSTEM_NAME": "Darwin"}},
+                "targets": [{"name": "pulp-runtime", "sources": ["core/runtime/src/indexed.cpp"]}],
+            }
+            self.assertEqual(mp.source_compile_options_for(
+                root, {"files": []}, [("foundation", closure)], platform="macos-arm64", ledger=({}, {})), {})
+            self.assertEqual(mp.source_compile_options_for(
+                root, {"files": []}, [("foundation", closure)], platform="macos-arm64", ledger=({}, {}),
+                selected_record={}), {"core/runtime/src/indexed.cpp": ["-fno-rtti"]})
+
     def transferred_repo_record_only(self, root: Path) -> None:
         (root / mp.FRAMEWORK_TRANSFER).parent.mkdir(parents=True)
         (root / mp.FRAMEWORK_TRANSFER).write_text("{}", encoding="utf-8")
@@ -2086,6 +2106,96 @@ class PlatformRecordPlanTest(unittest.TestCase):
         sources = self.sources(plan)
         self.assertEqual(sources.count(self.planned(self.LINUX_HOST)), 1)  # once, though closure and row both name it
 
+    def test_macos_prefers_indexed_record_and_keeps_transfer_authority(self) -> None:
+        before = self.plan("macos-arm64")
+        receipt = self.fixture.repo / before["receipt"]
+        original = receipt.read_bytes()
+        record = self.write_record(record_platform="macos-arm64")
+        selected = self.plan("macos-arm64")
+        self.assertEqual(selected["closures"], [row["closure_manifest"] for row in record["units"]])
+        self.assertEqual(selected["receipt"], before["receipt"])
+        self.assertEqual(receipt.read_bytes(), original)
+        self.assertEqual(self.sources(selected), self.sources(before))
+        path = self.fixture.repo / record["units"][0]["closure_manifest"]
+        path.write_text(path.read_text() + " ")
+        with self.assertRaisesRegex(mp.PlanError, "does not match the record's digest"):
+            self.plan("macos-arm64")
+        self.write_record(record_platform="macos-arm64")
+        self.plan("macos-arm64")
+
+    def test_macos_orphaned_record_is_not_replaced_by_the_receipt(self) -> None:
+        self.write_record(record_platform="macos-arm64")
+        index = self.fixture.repo / mp.platform_closures.INDEX
+        document = json.loads(index.read_text())
+        del document["platforms"]["macos-arm64"]
+        index.write_text(json.dumps(document), encoding="utf-8")
+
+        with self.assertRaisesRegex(mp.PlanError, "record.json exists.*lists no record"):
+            self.plan("macos-arm64")
+
+    def test_platform_only_macos_closure_source_gets_its_recorded_compile_options(self) -> None:
+        source = "framework/core/runtime/src/macos_only.cpp"
+        cmake = "framework/core/runtime/CMakeLists.txt"
+        self.fixture.write(source, b"int macos_only() { return 6; }\n")
+        self.fixture.write(cmake, (b"add_library(pulp-runtime STATIC src/a.cpp src/macos_only.cpp)\n"
+                                   b"set_source_files_properties(src/macos_only.cpp PROPERTIES COMPILE_OPTIONS \"-O3\")\n"))
+        transfer = json.loads((self.fixture.repo / mp.FRAMEWORK_TRANSFER).read_text())
+        transfer["records"].extend([
+            {"framework_path": source, "framework_git_blob_sha": mp.git_blob_sha((self.fixture.repo / source).read_bytes())},
+            {"framework_path": cmake, "framework_git_blob_sha": mp.git_blob_sha((self.fixture.repo / cmake).read_bytes())},
+        ])
+        self.fixture.write(mp.FRAMEWORK_TRANSFER, json.dumps(transfer).encode())
+        receipt = json.loads((self.fixture.repo / f"provenance/mirror/receipts/{EXPORT_ID}.json").read_text())
+        self.assertNotIn("mirror/core/runtime/src/macos_only.cpp",
+                         {row["mirror_path"] for row in receipt["files"]})
+        self.write_record(["core/runtime/src/macos_only.cpp"], record_platform="macos-arm64")
+        plan = self.plan("macos-arm64")
+        self.assertEqual(plan["platform"], "macos-arm64")
+        self.assertEqual(plan["source_compile_options"]["core/runtime/src/macos_only.cpp"], ["-O3"])
+
+    def test_macos_new_lock_requires_matching_closure(self) -> None:
+        self.fixture.skia_asset = "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc"
+        with self.assertRaises(mp.PlanError):
+            self.plan("macos-arm64")
+        self.write_record(record_platform="macos-arm64")
+        with self.assertRaisesRegex(mp.PlanError, "but Vellum locks"):
+            self.plan("macos-arm64")
+        self.fixture.closure["external_inputs"][0]["asset_sha256"] = self.fixture.skia_asset
+        self.fixture.closure["targets"][0]["external_link_inputs"][0]["asset_sha256"] = self.fixture.skia_asset
+        self.write_record(record_platform="macos-arm64", renderer_asset={
+            "name": "skia-build-mac-universal-gpu-release.zip", "sha256": self.fixture.skia_asset})
+        self.assertEqual(self.plan("macos-arm64")["platform"], "macos-arm64")
+
+    def test_macos_indexed_sources_and_generated_inputs_remain_checked(self) -> None:
+        self.write_record(["core/runtime/src/untransferred.cpp"], record_platform="macos-arm64")
+        with self.assertRaisesRegex(mp.PlanError, "port it through the ledger first"):
+            self.plan("macos-arm64")
+        self.write_record(record_platform="macos-arm64")
+        self.plan("macos-arm64")
+        self.fixture.closure["generated_inputs"][0]["sha256"] = "f" * 64
+        self.write_record(record_platform="macos-arm64")
+        with self.assertRaisesRegex(mp.PlanError, "digest"):
+            self.plan("macos-arm64")
+
+    def test_macos_does_not_substitute_separate_audio_archive_for_sources(self) -> None:
+        self.write_record(record_platform="macos-arm64", link_audio=True)
+        with self.assertRaisesRegex(mp.PlanError, "neither mirrored nor a recipe target"):
+            self.plan("macos-arm64")
+        self.write_record(record_platform="macos-arm64")
+        self.plan("macos-arm64")
+
+    def test_macos_indexed_audio_target_requires_a_ported_source(self) -> None:
+        audio_path = "framework/core/view/audio/audio.cpp"
+        self.fixture.closure["targets"].append({
+            "name": "pulp-view-audio", "type": "STATIC_LIBRARY",
+            "sources": ["core/view/audio/audio.cpp"], "include_dirs": [],
+            "compile_definitions": [], "link_targets": [], "external_link_inputs": []})
+        self.write_record(record_platform="macos-arm64", link_audio=True)
+        with self.assertRaisesRegex(mp.PlanError, "port it through the ledger first"):
+            self.plan("macos-arm64")
+        self.fixture.write(audio_path, b"int audio() { return 1; }\n")
+        self.fixture.write_ledger([self.fixture.row(audio_path, target="pulp-view-audio")])
+        self.assertIn(self.planned(audio_path), self.sources(self.plan("macos-arm64")))
     def test_a_port_can_name_a_target_in_its_platform_record_only(self) -> None:
         target = "pulp-fixture-host"
         self.port_linux_host(["windows-x64"], target)
@@ -2096,6 +2206,101 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.port_linux_host(["macos-arm64", "windows-x64"], target)
         with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
             self.plan("macos-arm64")
+
+    def test_foreign_non_static_target_is_refused(self) -> None:
+        target = "pulp-fixture-host"
+        self.port_linux_host(["linux-x64"], target)
+        self.write_record(target_name=target)
+        self.plan("macos-arm64")
+        for kind in ("SHARED_LIBRARY", "INTERFACE_LIBRARY", "EXECUTABLE"):
+            with self.subTest(kind=kind):
+                self.rewrite_closure(lambda closure: closure["targets"][0].update(name=target, type=kind))
+                with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
+                    self.plan("macos-arm64")
+
+    def test_foreign_target_missing_from_one_scoped_record_is_refused(self) -> None:
+        target = "pulp-fixture-host"
+        self.port_linux_host(["linux-x64", "windows-x64"], target)
+        self.write_record(target_name=target)
+        self.write_record(record_platform="windows-x64", target_name=target)
+        index = self.fixture.repo / mp.platform_closures.INDEX
+        index.write_text(json.dumps({"schema": mp.platform_closures.INDEX_SCHEMA, "platforms": {
+            key: f"provenance/framework/platforms/{key}/record.json"
+            for key in ("linux-x64", "windows-x64")}}))
+        self.plan("macos-arm64")
+        indexed = index.read_bytes()
+        self.rewrite_closure(lambda closure: closure["targets"][0].update(name="pulp-other"))
+        index.write_bytes(indexed)
+        with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
+            self.plan("macos-arm64")
+
+    def test_foreign_target_missing_from_one_scoped_index_record_is_refused(self) -> None:
+        target = "pulp-fixture-host"
+        self.port_linux_host(["linux-x64", "windows-x64"], target)
+        self.write_record(record_platform="windows-x64", target_name=target)
+        with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
+            self.plan("macos-arm64")
+
+    def test_foreign_target_uses_indexed_macos_record(self) -> None:
+        target = "pulp-fixture-host"
+        self.port_linux_host(["macos-arm64"], target)
+        self.write_record(["core/runtime/src/linux_host.cpp"],
+                          record_platform="macos-arm64", target_name=target)
+        self.write_record(record_platform="linux-x64")
+        index = self.fixture.repo / mp.platform_closures.INDEX
+        index.write_text(json.dumps({"schema": mp.platform_closures.INDEX_SCHEMA, "platforms": {
+            key: f"provenance/framework/platforms/{key}/record.json"
+            for key in ("linux-x64", "macos-arm64")}}))
+        plan = self.plan("linux-x64")
+        self.assertEqual(plan["platform"], "linux-x64")
+
+    def test_foreign_target_rejects_an_orphaned_macos_record(self) -> None:
+        target = "pulp-fixture-host"
+        self.port_linux_host(["linux-x64", "macos-arm64"], target)
+        self.write_record(record_platform="macos-arm64", target_name=target)
+        self.write_record(record_platform="linux-x64")
+        index = self.fixture.repo / mp.platform_closures.INDEX
+        index.write_text(json.dumps({"schema": mp.platform_closures.INDEX_SCHEMA, "platforms": {
+            key: f"provenance/framework/platforms/{key}/record.json"
+            for key in ("linux-x64", "macos-arm64")}}))
+        document = json.loads(index.read_text())
+        del document["platforms"]["macos-arm64"]
+        index.write_text(json.dumps(document), encoding="utf-8")
+
+        # The historical receipt is deliberately made to contain the target;
+        # a Linux plan must still reject the orphaned indexed macOS record
+        # instead of validating the row against that fallback closure.
+        receipt_path = self.fixture.repo / f"provenance/mirror/receipts/{EXPORT_ID}.json"
+        receipt = json.loads(receipt_path.read_text())
+        closure_path = self.fixture.repo / receipt["units"][0]["closure_manifest"]
+        closure = json.loads(closure_path.read_text())
+        closure["targets"][0]["name"] = target
+        closure_path.write_text(json.dumps(closure), encoding="utf-8")
+        receipt["units"][0]["closure_sha256"] = mp.sha256_file(closure_path)
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+        with self.assertRaisesRegex(mp.PlanError, "record.json exists.*lists no record"):
+            self.plan("linux-x64")
+
+    def test_receipt_manifest_paths_are_rejected_before_open(self) -> None:
+        repo = self.fixture.repo
+        outside = repo.parent / "outside.json"
+        outside.write_text(json.dumps(self.fixture.closure))
+        link = repo / "escaped"
+        link.symlink_to(repo.parent, target_is_directory=True)
+        _, receipt = mp.newest_receipt(repo)
+        original_open = Path.open
+
+        def guarded_open(path, *args, **kwargs):
+            self.assertNotEqual(path.resolve(), outside.resolve(), "outside file was opened")
+            return original_open(path, *args, **kwargs)
+
+        for relative in (str(outside), "../outside.json", "escaped/outside.json", None, ""):
+            with self.subTest(relative=relative):
+                receipt["units"][0]["closure_manifest"] = relative
+                with mock.patch.object(Path, "open", guarded_open):
+                    with self.assertRaisesRegex(mp.PlanError, "closure manifest path"):
+                        mp.load_closures(repo, receipt)
 
     def test_a_nonmac_closure_carrying_the_view_audio_target_is_refused(self) -> None:
         # A view-core source whose name looks like audio is still view-core's.
@@ -2425,15 +2630,23 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertEqual(pc.errors(repo), [])
         self.plan("linux-x64")
 
-    def stage_manifest(self) -> Path:
+    def stage_manifest(self, record_platform: str = "linux-x64") -> Path:
         pc = mp.platform_closures
-        self.write_record()
+        self.write_record(record_platform=record_platform)
         repo = self.fixture.repo
         (repo / pc.INDEX).unlink()
-        platform = repo / pc.ROOT / "linux-x64"
+        platform = repo / pc.ROOT / record_platform
         (platform / "record.json").unlink()
         self.assertEqual(pc.errors(repo), [])
         return platform / "foundation.json"
+
+    def test_macos_manifests_can_be_staged_before_the_platform_record(self) -> None:
+        manifest = self.stage_manifest("macos-arm64")
+        self.assertEqual(mp.platform_closures.errors(self.fixture.repo), [])
+        manifest.write_text(json.dumps({"schema": "pulp.vellum.closure.v1"}), encoding="utf-8")
+        self.assertEqual(mp.platform_closures.errors(self.fixture.repo), [
+            f"{mp.platform_closures.ROOT}/macos-arm64/foundation.json: configure must be an object"
+        ])
 
     def test_staging_refuses_unrelated_files_and_noncanonical_filenames(self) -> None:
         manifest = self.stage_manifest()
