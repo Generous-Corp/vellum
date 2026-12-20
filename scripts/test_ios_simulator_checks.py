@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -100,7 +101,7 @@ class PlatformTests(Fixture):
                 self.assertEqual(self.check_archive(*platforms), 1)
 
     def test_unrecognized_member_header_fails_closed(self):
-        for malformed in ("libx.a(member0.o)", "member0.o:"):
+        for malformed in ("libx.a(member0.o)", "member0.o:", "  member0.o:"):
             with self.subTest(malformed=malformed):
                 output = ("Archive : libx.a\n"
                           f"{malformed}\n"
@@ -163,36 +164,25 @@ class RuntimeOutputTests(Fixture):
 
 class WorkflowConfigureTest(unittest.TestCase):
     def test_gui_labels_exclude_both_runtime_tests_locally(self):
-        cmake = (Path(__file__).resolve().parents[1] /
-                 "tools/mirror/consumer/ios-auv3/CMakeLists.txt").read_text()
-        labels = {}
-        for name in (RUNTIME, CONTROL):
-            self.assertRegex(
-                cmake,
-                rf"set_tests_properties\({re.escape(name)} PROPERTIES\s+LABELS gui\b",
-            )
-            labels[name] = "gui"
-
+        if shutil.which("xcrun") is None:
+            self.skipTest("iOS SDK tooling is unavailable")
+        consumer = Path(__file__).resolve().parents[1] / "tools/mirror/consumer/ios-auv3"
         with tempfile.TemporaryDirectory() as tmp:
-            test_dir = Path(tmp)
-            ctest_file = [
-                "cmake_minimum_required(VERSION 3.24)",
-                "project(ios-label-selection NONE)",
-                "enable_testing()",
-            ]
-            for name, label in labels.items():
-                ctest_file.append(f"add_test(NAME {name} COMMAND false)")
-                ctest_file.append(f"set_tests_properties({name} PROPERTIES LABELS {label})")
-            (test_dir / "CMakeLists.txt").write_text("\n".join(ctest_file) + "\n")
-            subprocess.run(["cmake", "-S", str(test_dir), "-B", str(test_dir / "build")],
-                           check=True, capture_output=True, text=True)
+            build = Path(tmp) / "build"
+            subprocess.run([
+                "cmake", "-S", str(consumer), "-B", str(build), "-G", "Ninja",
+                "-DCMAKE_SYSTEM_NAME=iOS", "-DCMAKE_OSX_SYSROOT=iphonesimulator",
+                "-DCMAKE_OSX_ARCHITECTURES=arm64",
+                "-DVELLUM_RMLUI_IOS_METAL_RUNTIME_TEST=ON",
+                "-DVELLUM_RMLUI_IOS_METAL_NEGATIVE_CONTROL=ON",
+            ], check=True, capture_output=True, text=True, timeout=180)
             excluded = subprocess.run(
-                ["ctest", "--test-dir", str(test_dir / "build"), "-N", "--label-exclude", "gui"],
+                ["ctest", "--test-dir", str(build), "-N", "--label-exclude", "gui"],
                 check=True, capture_output=True, text=True).stdout
             unfiltered = subprocess.run(
-                ["ctest", "--test-dir", str(test_dir / "build"), "-N"],
+                ["ctest", "--test-dir", str(build), "-N"],
                 check=True, capture_output=True, text=True).stdout
-            for name in labels:
+            for name in (RUNTIME, CONTROL):
                 self.assertNotIn(name, excluded)
                 self.assertIn(name, unfiltered)
 

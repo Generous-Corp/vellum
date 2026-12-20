@@ -58,7 +58,7 @@ def _archive_members(otool_output: str) -> list[str] | None:
         # not be folded into the preceding member's load-command text.
         # `otool -l` emits only member headers and `Load command N` at column 0;
         # any other unindented record is an unrecognized archive member line.
-        if ("(" in record or ")" in record or
+        if ("(" in record or ")" in record or record.strip().endswith(":") or
                 (not record.startswith((" ", "\t")) and
                  not re.fullmatch(r"Load command \d+", record))):
             return None
