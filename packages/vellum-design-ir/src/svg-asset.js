@@ -35,6 +35,7 @@ export const SVG_ASSET_LIMITS = Object.freeze({
 });
 export const DEFAULT_SVG_NODE_BUDGET = 512;
 export const DEFAULT_SVG_PATH_DATA_BUDGET = 64 * 1024;
+const countExpansionWork = Symbol('countExpansionWork');
 
 export class SvgAssetRefusal extends TypeError {
     constructor(reason) {
@@ -576,16 +577,13 @@ function referencesOf(node, ids) {
     return found;
 }
 
-// One iterative walk over the document's children and references refuses a
-// reference cycle and bounds what expansion can cost before any is done: the
-// nodes every reference kind copies in and how deep they nest, each element
-// costed once.
 // The geometry an element emits each time it is drawn: a path's commands
 // and coordinate pairs, or a polyline's points, counted in one pass without
 // parsing.
-function geometryWeight(node) {
+function geometryWeight(node, countWork) {
     const data = node.name === 'path' ? node.attributes.d
         : node.name === 'polyline' || node.name === 'polygon' ? node.attributes.points : undefined;
+    countWork?.(1 + (data?.length ?? 0));
     if (typeof data !== 'string') return 0;
     let commands = 0;
     let numbers = 0;
@@ -603,7 +601,8 @@ function geometryWeight(node) {
     return commands + Math.ceil(numbers / 2);
 }
 
-function checkExpansion(root, ids) {
+// Cache each element's cost across all references to it.
+function checkExpansion(root, ids, countWork) {
     const sizes = new Map();
     const geometry = new Map();
     const depths = new Map();
@@ -629,7 +628,7 @@ function checkExpansion(root, ids) {
             continue;
         }
         let total = 1;
-        let weight = geometryWeight(node);
+        let weight = geometryWeight(node, countWork);
         let depth = 1;
         for (const [target, expands] of edges) {
             if (!expands) continue;
@@ -654,7 +653,7 @@ function checkExpansion(root, ids) {
     }
 }
 
-function checkHostility(root) {
+function checkHostility(root, countWork) {
     const ids = new Map();
     const visit = (node) => {
         const where = `<${node.name}>`;
@@ -705,7 +704,7 @@ function checkHostility(root) {
         for (const child of node.children) visit(child);
     };
     visit(root);
-    checkExpansion(root, ids);
+    checkExpansion(root, ids, countWork);
     return ids;
 }
 
@@ -1570,7 +1569,7 @@ class Importer {
         this.expanded = 0;
         this.nesting = 0;
         this.root = parseXml(svg);
-        this.ids = checkHostility(this.root);
+        this.ids = checkHostility(this.root, options[countExpansionWork]);
         this.parents = new Map();
         this.states = new Map();
         const link = (node) => node.children.forEach((child) => {
@@ -1767,6 +1766,7 @@ class Importer {
     // Every element lowered, through any reference, counts against the same
     // limits the expansion preflight applies.
     element(node, path, state, active, scoped = false) {
+        this.options[countExpansionWork]?.(1);
         if (++this.expanded > SVG_ASSET_LIMITS.maxExpandedNodes) {
             refuse(`references expand to more than ${SVG_ASSET_LIMITS.maxExpandedNodes} nodes`);
         }
@@ -2949,7 +2949,7 @@ export function svgAssetToDesignIR(svg, { source, tokens, ...options } = {}) {
 }
 
 export const svgAssetTesting = Object.freeze({
-    parsePathData, pathBounds, serializePath, parseColor, parseTransform, sha256,
+    parsePathData, pathBounds, serializePath, parseColor, parseTransform, sha256, countExpansionWork,
     // Every scanner that reads text from the asset, for the linear-time test.
     scanners: Object.freeze({
         numberEnd: (text) => numberEnd(text, 0), readUrl: (text) => readUrl(text, 0), leadingUrl,
