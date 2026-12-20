@@ -119,6 +119,58 @@ def download_validation(root: Path, platforms: list[str], repository: str, run_i
         staging.rename(trusted)
 
 
+def download_source(root: Path, repository: str, run_id: int, name: str, platform: str,
+                    *, validated: bool) -> None:
+    endpoint = f"repos/{repository}/actions"
+    identity_name = "trusted-source-artifact.json"
+    if validated:
+        identity = read_json(trusted_leg(root, platform) / identity_name)
+    else:
+        listing = subprocess.check_output([
+            "gh", "api", "--paginate", "--slurp",
+            f"{endpoint}/runs/{run_id}/artifacts?name={name}&per_page=100",
+        ])
+        pages = json.loads(listing, object_pairs_hook=reject_duplicates)
+        if not isinstance(pages, list) or not all(
+                isinstance(page, dict) and isinstance(page.get("artifacts"), list) for page in pages):
+            raise ValueError("invalid source artifact listing")
+        rows = [row for page in pages for row in page["artifacts"] if row["expired"] is not True]
+        if len(rows) != 1 or rows[0]["expired"] is not False:
+            raise ValueError(f"expected one active source artifact for {name}")
+        row = rows[0]
+        identity = {"id": row["id"], "digest": row["digest"], "name": row["name"],
+                    "source_run_id": row["workflow_run"]["id"]}
+
+    if (set(identity) != {"id", "digest", "name", "source_run_id"}
+            or not positive_count(identity["id"]) or not positive_count(identity["source_run_id"])
+            or identity["source_run_id"] != run_id or identity["name"] != name
+            or not isinstance(identity["digest"], str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity["digest"])):
+        raise ValueError(f"invalid source artifact identity for {name}")
+
+    target = root / "gpu"
+    if validated:
+        target /= platform
+    if target.exists() or target.is_symlink():
+        raise ValueError(f"source download directory already exists for {platform}")
+    with tempfile.TemporaryFile(dir=root) as stream:
+        subprocess.run(["gh", "api", f"{endpoint}/artifacts/{identity['id']}/zip"],
+                       stdout=stream, check=True)
+        stream.seek(0)
+        if f"sha256:{hashlib.file_digest(stream, 'sha256').hexdigest()}" != identity["digest"]:
+            raise ValueError(f"digest mismatch for {name}")
+        stream.seek(0)
+        with ZipFile(stream) as archive:
+            members = archive.namelist()
+            if (not members or len(set(members)) != len(members)
+                    or any(any(part in ("", ".", "..") for part in member.rstrip("/").split("/"))
+                           or "\\" in member for member in members)):
+                raise ValueError(f"invalid archive paths for {name}")
+            archive.extractall(target)
+    if not validated:
+        (root / identity_name).write_text(json.dumps(identity, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dict[str, int]:
     """Bind each leg to the newest validation bundle uploaded by this run.
 
@@ -157,9 +209,9 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
         rows[name] = root / name
     for platform in platforms:
         contract = publication_contract(platform)
-        rows[archives(version, platform)[0]] = root / "gpu" / platform / archives(version, platform)[0]
-        if contract["companions"]:
-            rows.update({name: root / "gpu" / platform / name for name in archives(version, platform)[1:]})
+        sdk, *companions = archives(version, platform)
+        rows.update({name: root / "gpu" / platform / name
+                     for name in (sdk, *(companions if contract["companions"] else ()))})
         suffix = "" if platform == LEGACY_PLATFORM else f"-{platform}"
         names = ["sdk-verification", "sdk-installed-validation"]
         if contract["companions"]:
@@ -554,7 +606,8 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
         descriptor, descriptor_sha256 = check_descriptor(pin_root, PULP_REPOSITORY)
         check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"),
                                  descriptor, descriptor_sha256, view_audio_dir)
-        check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
+        if platform != "darwin-x64":
+            check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
         check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"], platform)
     except (InstallError, Mismatch, Unusable) as error:
         raise ValueError(str(error)) from error
@@ -718,7 +771,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("legs", "assets", "checksums", "verify-sdk", "bind-trust",
                                             "materialize-pin", "download-validation", "select-validation",
-                                            "verify-renderer-binding"))
+                                            "verify-renderer-binding", "download-source"))
+    parser.add_argument("--validated", action="store_true")
     parser.add_argument("--platform")
     parser.add_argument("--legacy-only", choices=("true", "false"))
     parser.add_argument("--binding-root", type=Path)
@@ -752,6 +806,15 @@ def main() -> int:
         root = Path(os.environ["RUNNER_TEMP"])
         if args.command == "bind-trust":
             bind_trust(root, platforms)
+            return 0
+        if args.command == "download-source":
+            if args.platform not in platforms:
+                raise ValueError("source download platform is outside the release matrix")
+            run_id = int(os.environ["SOURCE_RUN_ID"])
+            if not positive_count(run_id):
+                raise ValueError("invalid source run ID")
+            download_source(root, os.environ["GITHUB_REPOSITORY"], run_id, dict(matrix)[args.platform],
+                            args.platform, validated=args.validated)
             return 0
         if args.command == "download-validation":
             download_validation(root, platforms, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"])

@@ -17,6 +17,7 @@ import textwrap
 import unittest
 from unittest import mock
 from pathlib import Path
+from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1988,7 +1989,10 @@ class RunnerPolicyTests(unittest.TestCase):
         eligibility = named_step_body(workflow, "Require renderer release eligibility at the release source")
         self.assertIsNotNone(eligibility)
         assert eligibility is not None
-        self.assertIn("renderer-leg-bindings", eligibility)
+        download = named_step_body(workflow, "Download exact release-shaped artifacts")
+        self.assertIn('download-source --validated --platform "$platform"', download)
+        self.assertIn('leg_root="$RUNNER_TEMP/gpu/$platform"', eligibility)
+        self.assertNotIn("gh run download", eligibility)
         self.assertIn('sdk_release_matrix.py verify-renderer-binding --legacy-only "$LEGACY_ONLY"',
                       eligibility)
         verifier = (ROOT / "scripts/sdk_release_matrix.py").read_text()
@@ -1997,7 +2001,7 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertIn(needle, verifier)
         # Negative control: the leg-binding loop is required in addition to the
         # one global renderer attestation, so a global-only verifier fails this test.
-        self.assertEqual(eligibility.count("renderer-leg-bindings"), 1)
+        self.assertEqual(eligibility.count("verify-renderer-binding"), 1)
 
     def test_checkout_ref_policy_rejects_uppercase_hex_mutation(self) -> None:
         with self.assertRaises(AssertionError):
@@ -4835,6 +4839,9 @@ class ReleaseShapeTests(unittest.TestCase):
     executed, so a change to either side is caught here rather than on a
     frozen tag."""
 
+    platform = "darwin-arm64"
+    artifact_name = "vellum-gpu-macos-arm64-evidence"
+
     def setUp(self) -> None:
         if not all(shutil.which(tool) for tool in ("bash", "git", "shasum", "cmp")):
             self.skipTest("bash, git, shasum and cmp are required")
@@ -4852,7 +4859,7 @@ class ReleaseShapeTests(unittest.TestCase):
         coordinates = self.root / "validation-coordinates.env"
         subprocess.run(["bash", "-c", derive], check=True, capture_output=True, text=True,
                        env={**os.environ, "GITHUB_ENV": str(coordinates), "RELEASE_TAG": self.tag,
-                            "RELEASE_PLATFORM": "darwin-arm64"})
+                            "RELEASE_PLATFORM": self.platform})
         derived = dict(line.split("=", 1) for line in coordinates.read_text().splitlines())
         self.version = derived["RELEASE_VERSION"]
         self.ARCHIVE = derived["RELEASE_ARCHIVE"]
@@ -4965,23 +4972,26 @@ class ReleaseShapeTests(unittest.TestCase):
         self.manifest = {"schema": "vellum.web-payload.v1", "source_commit": self.commit,
                          "compiler": "emcc", "backend": "wasm",
                          "files": {"index.html": {"sha256": "0" * 64, "size": 1}}}
-        self.write_archive(first / self.ARCHIVE, "web/manifest.json", self.manifest)
+        intel = self.platform == "darwin-x64"
+        self.write_archive(first / self.ARCHIVE, None if intel else "web/manifest.json", self.manifest)
         self.gpu_output.mkdir()
         subprocess.run(
             ["bash", "-c", script], cwd=self.repo, check=True, capture_output=True,
             env={**os.environ, "first": str(first), "archive": self.ARCHIVE,
                  "RUNNER_TEMP": str(self.gpu_output)})
-        (self.gpu_output / "web-payload.json").write_text(
-            json.dumps({**self.manifest, "output": "/runner/web-payload"}))
-        (self.gpu_output / "pulp-view-audio-archive.json").write_text(json.dumps(self.fetch_receipt))
+        if not intel:
+            (self.gpu_output / "web-payload.json").write_text(
+                json.dumps({**self.manifest, "output": "/runner/web-payload"}))
+            (self.gpu_output / "pulp-view-audio-archive.json").write_text(json.dumps(self.fetch_receipt))
 
-    def write_archive(self, path: Path, member: str, manifest: dict[str, object] | bytes) -> None:
+    def write_archive(self, path: Path, member: str | None, manifest: dict[str, object] | bytes) -> None:
         data = manifest if isinstance(manifest, bytes) else json.dumps(manifest).encode()
         with tarfile.open(path, "w:gz") as archive:
             archive.add(self.sdk_tree, arcname="sdk")
-            info = tarfile.TarInfo(member)
-            info.size = len(data)
-            archive.addfile(info, io.BytesIO(data))
+            if member is not None:
+                info = tarfile.TarInfo(member)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
 
     def rewrite_gpu_archive(self, member: str, manifest: dict[str, object] | bytes) -> None:
         """Replace the source artifact's archive and keep its SHA256SUMS consistent."""
@@ -4992,7 +5002,7 @@ class ReleaseShapeTests(unittest.TestCase):
                  for line in sums.read_text().splitlines()]
         sums.write_text("\n".join(sorted(lines)) + "\n")
 
-    def run_finalizer(self) -> subprocess.CompletedProcess[str]:
+    def run_finalizer(self, *, replace_source: bool = False) -> subprocess.CompletedProcess[str]:
         """Run the finalizer's download step up to its live immutable-release read."""
         finalizer = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
         script = script_span(
@@ -5000,11 +5010,11 @@ class ReleaseShapeTests(unittest.TestCase):
             "set -euo pipefail",
             "# Whether releases are immutable is read live now", through=False)
         runner = self.root / "runner"
-        trusted = runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64"
+        trusted = runner / f"trusted/vellum-trusted-sdk-validation-{self.platform}"
         trusted.mkdir(parents=True)
         verified = self.verified_sha or hashlib.sha256(
             (self.gpu_output / self.ARCHIVE).read_bytes()).hexdigest()
-        coordinates = {"artifact": self.ARCHIVE, "target": "darwin-arm64", "source_commit": self.commit,
+        coordinates = {"artifact": self.ARCHIVE, "target": self.platform, "source_commit": self.commit,
                        "framework_version": self.version, "cli_version": self.version}
         import sdk_release_matrix as matrix
         for name, schema, key in matrix.RECEIPTS:
@@ -5021,6 +5031,8 @@ class ReleaseShapeTests(unittest.TestCase):
             inputs.update(payload=self.repo / "scripts", NATIVE_COMMANDS=("build", "run", "test", "capture", "package"),
                           WEB_COMMANDS=("build", "run", "test", "capture", "package"),
                           commands=dict.fromkeys(("build", "run", "test", "capture", "package", "import", "reimport"), True))
+            if self.platform == "darwin-x64":
+                inputs.update(native_ready=False, web_ready=False)
             claims = eval(compile(ast.Expression(cap_return), "build_sdk_artifact.py return fixture", "eval"), inputs)
             details = ({"file_count": 3, "contamination_free": True, "contamination_findings": []}
                        if key == "sha256" else {"gpu_claims_required": True,
@@ -5028,6 +5040,20 @@ class ReleaseShapeTests(unittest.TestCase):
                        "mirror": self.mirror,
                        "rmlui": {"consumer_ran": True, "consumer_output": "installed VellumRmlUi soft render ok",
                                  "missing_package_refused": True}})
+            if self.platform == "darwin-x64":
+                if key == "artifact_sha256":
+                    schema = matrix.GPU_MIRROR_SCHEMA
+                    producer = ast.parse((ROOT / "scripts/sdk_installed_consumer.py").read_text())
+                    validator = next(node for node in producer.body if isinstance(node, ast.FunctionDef)
+                                     and node.name == "validate_gpu_mirror_sdk")
+                    checks = next(node.value for node in validator.body if isinstance(node, ast.Assign)
+                                  and any(isinstance(target, ast.Name) and target.id == "checks"
+                                          for target in node.targets))
+                    intel_checks = next(node.value.keywords for node in ast.walk(validator)
+                                        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                                        and ast.unparse(node.value.func) == "checks.update")
+                    details = {"mirror": self.mirror, "checks": dict.fromkeys(
+                        [check.value for check in checks.keys] + [check.arg for check in intel_checks], True)}
             record = {"schema": schema, "ok": True, **coordinates, key: verified,
                       "source_tree_clean": True, "claims": claims, **details, **self.receipt_edits}
             text = json.dumps(record)
@@ -5060,20 +5086,51 @@ class ReleaseShapeTests(unittest.TestCase):
             shutil.copyfile(ROOT / "tools/mirror" / name, mirror_dir / name)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        # `gh run download ... --dir DIR` delivers the source run's artifact.
-        (bin_dir / "gh").write_text(
-            "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n"
-            "  if [ \"$1\" = --dir ]; then cp \"$GPU_OUTPUT\"/* \"$2\"/; exit 0; fi\n"
-            "  shift\ndone\nexit 1\n")
+        source_zip = self.root / "source.zip"
+        with ZipFile(source_zip, "w") as archive:
+            for path in self.gpu_output.iterdir():
+                archive.write(path, path.name)
+        listing = self.root / "source.json"
+        download_log = self.root / "source-calls.log"
+        row = {"id": 17371043436, "name": self.artifact_name, "expired": False,
+               "digest": f"sha256:{hashlib.sha256(source_zip.read_bytes()).hexdigest()}",
+               "workflow_run": {"id": 1, "head_sha": self.commit, "head_branch": self.tag,
+                                "repository_id": 1309219868, "head_repository_id": 1309219868}}
+        listing.write_text(json.dumps([{"total_count": 1, "artifacts": [row]}]))
+        (bin_dir / "gh").write_text(textwrap.dedent("""\
+            #!/bin/sh
+            printf '%s\\n' "$*" >> "$DOWNLOAD_LOG"
+            case "$*" in
+              "api --paginate --slurp repos/Generous-Corp/vellum/actions/runs/1/artifacts?name="*)
+                cat "$SOURCE_LISTING" ;;
+              "api repos/Generous-Corp/vellum/actions/artifacts/17371043436/zip")
+                cat "$SOURCE_ZIP" ;;
+              *) exit 1 ;;
+            esac
+            """))
         (bin_dir / "gh").chmod(0o755)
         self.runner = runner
         final_coordinates = runner / "finalizer-coordinates.env"
         env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                "RUNNER_TEMP": str(runner), "GITHUB_ENV": str(final_coordinates),
-               "RELEASE_MATRIX": '{"include":[{"platform":"darwin-arm64",'
-                                 '"source_artifact":"vellum-gpu-macos-arm64-evidence"}]}',
+               "RELEASE_MATRIX": json.dumps({"include": [
+                   {"platform": self.platform, "source_artifact": self.artifact_name}]}),
+               "RELEASE_PLATFORM": self.platform, "SOURCE_RUN_ID": "1",
                "TRIGGER_SOURCE_COMMIT": self.commit, "TRIGGER_RELEASE_TAG": self.tag, "TRIGGER_RUN_ID": "1",
-               "GPU_OUTPUT": str(self.gpu_output), "GITHUB_REPOSITORY": "Generous-Corp/vellum"}
+               "GITHUB_REPOSITORY": "Generous-Corp/vellum", "SOURCE_ZIP": str(source_zip),
+               "SOURCE_LISTING": str(listing), "DOWNLOAD_LOG": str(download_log)}
+        validation = Path(tempfile.mkdtemp(prefix="source-validation-", dir=self.root))
+        downloaded = subprocess.run(["bash", "-c", run_block(finalizer, "Download the exact source-run GPU artifact")],
+                                    cwd=self.repo, capture_output=True, text=True,
+                                    env=env | {"RUNNER_TEMP": str(validation)})
+        self.assertEqual(downloaded.returncode, 0, downloaded.stderr)
+        self.assertEqual((validation / "gpu" / self.ARCHIVE).read_bytes(),
+                         (self.gpu_output / self.ARCHIVE).read_bytes())
+        shutil.copyfile(validation / "trusted-source-artifact.json", trusted / "trusted-source-artifact.json")
+        if replace_source:
+            listing.write_text(json.dumps([{"total_count": 1, "artifacts": [row | {"id": 2}]}]))
+        self.source_calls = download_log
+        self.source_zip = source_zip
         loaded = subprocess.run(["bash", "-c", run_block(finalizer, "Load validated release coordinates")],
                                 cwd=self.repo, capture_output=True, text=True, env=env)
         self.assertEqual(loaded.returncode, 0, loaded.stderr)
@@ -5083,6 +5140,54 @@ class ReleaseShapeTests(unittest.TestCase):
         self.finalizer_env = {**env, **final}
         return subprocess.run(["bash", "-c", script], cwd=self.repo, capture_output=True, text=True,
                               env=self.finalizer_env)
+
+    def test_finalizer_downloads_the_validated_artifact_after_name_replacement(self) -> None:
+        result = self.run_finalizer(replace_source=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.source_calls.read_text().splitlines()
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[1], calls[2])
+        self.assertIn("/artifacts/17371043436/zip", calls[2])
+
+    def test_finalizer_refuses_changed_source_zip_bytes(self) -> None:
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with ZipFile(self.source_zip, "a") as archive:
+            archive.writestr("replacement.txt", "changed")
+        shutil.rmtree(self.runner / "gpu")
+        result = subprocess.run(
+            [sys.executable, "-I", "scripts/sdk_release_matrix.py", "download-source",
+             "--validated", "--platform", self.platform], env=self.finalizer_env,
+            cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("digest mismatch", result.stderr)
+        self.assertFalse((self.runner / "gpu").exists())
+
+    def test_intel_installed_receipt_passes_validation_and_finalization(self) -> None:
+        import sdk_release_matrix as matrix
+
+        self.platform = "darwin-x64"
+        self.artifact_name = "vellum-gpu-macos-intel-evidence"
+        self.ARCHIVE = f"vellum-sdk-{self.version}-{self.platform}.tar.gz"
+        shutil.rmtree(self.gpu_output)
+        shutil.rmtree(self.root / "first")
+        self.write_gpu_output()
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        validation, assess = self.validation_assessment()
+        trusted = matrix.trusted_leg(self.runner, self.platform)
+        name = "trusted-sdk-installed-validation.json"
+        original = (trusted / name).read_text()
+        for check in ("installed_x64_binaries", "installed_cli_identity"):
+            with self.subTest(check=check):
+                receipt = json.loads(original)
+                del receipt["checks"][check]
+                for directory in (validation, trusted):
+                    (directory / name).write_text(json.dumps(receipt))
+                with self.assertRaisesRegex(ValueError, "incomplete installed checks"):
+                    assess(1)
+                with self.assertRaisesRegex(ValueError, "incomplete installed checks"):
+                    matrix.verify_sdk(self.runner, self.version, self.platform, self.commit)
 
     def test_finalizer_binds_both_receipt_versions_to_the_release(self) -> None:
         import sdk_release_matrix as matrix
@@ -5107,7 +5212,7 @@ class ReleaseShapeTests(unittest.TestCase):
     def validation_assessment(self):
         from unittest import mock
 
-        trusted = self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64"
+        trusted = self.runner / f"trusted/vellum-trusted-sdk-validation-{self.platform}"
         body = run_block((WORKFLOWS / "sdk-release.yml").read_text(),
                          "Rebuild trusted controls and run the complete installed journey")
         assessments = re.findall(r"python3 - <<'PY'\n(.*?)\nPY", body, re.S)
@@ -5121,7 +5226,7 @@ class ReleaseShapeTests(unittest.TestCase):
             fetch[field] = str((validation / "pulp-view-audio").resolve() / Path(fetch[field]).name)
         (validation / "pulp-view-audio-archive.json").write_text(json.dumps(fetch))
         env = dict(os.environ, RUNNER_TEMP=str(validation), RELEASE_VERSION=self.version,
-                   RELEASE_PLATFORM="darwin-arm64", RELEASE_ARCHIVE=self.ARCHIVE, SOURCE_COMMIT=self.commit)
+                   RELEASE_PLATFORM=self.platform, RELEASE_ARCHIVE=self.ARCHIVE, SOURCE_COMMIT=self.commit)
 
         def assess(index):
             with mock.patch.dict(os.environ, env):

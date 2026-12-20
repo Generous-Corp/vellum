@@ -54,6 +54,8 @@ jobs:
           if printf '%s\n' "$source_workflow" | ruby -ryaml -e '
             text = STDIN.read
             begin
+              stream = Psych.parse_stream(text)
+              raise "expected exactly one YAML document" unless stream.children.length == 1
               doc = YAML.safe_load(text, aliases: false)
             rescue StandardError => error
               warn "tagged gpu workflow is unreadable: #{error.message}"
@@ -76,7 +78,7 @@ jobs:
               end
             end
             begin
-              check_duplicates.call(Psych.parse(text).root)
+              check_duplicates.call(stream.children.first.root)
             rescue StandardError => error
               warn "tagged gpu workflow has duplicate keys: #{error.message}"
               exit 2
@@ -90,7 +92,16 @@ jobs:
             # malformed or unknown shapes fail closed.
             unless jobs.key?("sdk-intel-release")
               legacy = jobs["gpu-macos-arm64"]
-              if legacy.is_a?(Hash) && legacy["name"] == "gpu-macos-arm64" && legacy.key?("runs-on")
+              runner = legacy.is_a?(Hash) && legacy["runs-on"]
+              arm_runner = ->(label) { label.is_a?(String) && label.match?(/\A(?:macos-(?:latest|[0-9]+)|\$\{\{[[:space:]]*fromJSON\(.+\)[[:space:]]*\}\})\z/) }
+              steps = legacy.is_a?(Hash) && legacy["steps"]
+              executable = lambda do |step|
+                next false unless step.is_a?(Hash)
+                keys = step.keys & %w[run uses]
+                keys.length == 1 && step[keys.first].is_a?(String) && !step[keys.first].strip.empty?
+              end
+              if arm_runner.call(runner) && legacy["name"] == "gpu-macos-arm64" &&
+                 steps.is_a?(Array) && !steps.empty? && steps.all?(&executable)
                 exit 3
               end
               warn "tagged gpu workflow is neither Intel nor recognized legacy"
@@ -238,22 +249,10 @@ jobs:
       - name: Download the exact source-run GPU artifact
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_MATRIX: ${{ needs.release-platforms.outputs.matrix }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/gpu"
-          # Source artifact identity: name: ${{ matrix.source_artifact }}
-          rows="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts?name=${{ matrix.source_artifact }}&per_page=100" \
-            --jq '.artifacts[] | select(.expired | not) | [.id, .name, .workflow_run.id, .digest] | @tsv')"
-          test "$(printf '%s\n' "$rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1
-          IFS=$'\t' read -r artifact_id artifact_name artifact_run artifact_digest <<< "$rows"
-          test "$artifact_name" = "${{ matrix.source_artifact }}"
-          test "$artifact_run" = "$SOURCE_RUN_ID"
-          [[ "$artifact_id" =~ ^[1-9][0-9]*$ && "$artifact_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          archive="$RUNNER_TEMP/source-artifact.zip"
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$archive"
-          test "sha256:$(shasum -a 256 "$archive" | awk '{print $1}')" = "$artifact_digest"
-          unzip -q "$archive" -d "$RUNNER_TEMP/gpu"
-          printf '%s\n' "{\"id\":$artifact_id,\"name\":\"$artifact_name\",\"digest\":\"$artifact_digest\"}" > "$RUNNER_TEMP/source-artifact-${{ matrix.platform }}.json"
+          python3 -I scripts/sdk_release_matrix.py download-source --platform "$RELEASE_PLATFORM"
 
       # The pinned verifier reads the tagged commit's view-audio pin because
       # that pin was used to build the SDK archive.
@@ -404,6 +403,7 @@ jobs:
             ${{ runner.temp }}/trusted-sterile-bundle.json
             ${{ runner.temp }}/validation-release-trust.json
             ${{ runner.temp }}/trusted-release-source.json
+            ${{ runner.temp }}/trusted-source-artifact.json
             ${{ runner.temp }}/pulp-view-audio-archive.json
             ${{ runner.temp }}/trusted-gpu-runtime-verification.json
             ${{ runner.temp }}/trusted-rmlui-sdk-verification.json
@@ -647,19 +647,8 @@ jobs:
             > "$RUNNER_TEMP/trusted/install_core.py"
           python3 -I scripts/sdk_release_matrix.py materialize-pin
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
-          while read -r platform artifact; do
-            gpu="$RUNNER_TEMP/gpu/$platform"
-            mkdir -p "$gpu"
-            rows="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts?name=$artifact&per_page=100" \
-              --jq '.artifacts[] | select(.expired | not) | [.id, .name, .workflow_run.id, .digest] | @tsv')"
-            test "$(printf '%s\n' "$rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1
-            IFS=$'\t' read -r artifact_id artifact_name artifact_run artifact_digest <<< "$rows"
-            test "$artifact_name" = "$artifact" && test "$artifact_run" = "$SOURCE_RUN_ID"
-            [[ "$artifact_id" =~ ^[1-9][0-9]*$ && "$artifact_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-            artifact_zip="$RUNNER_TEMP/source-$platform.zip"
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$artifact_zip"
-            test "sha256:$(shasum -a 256 "$artifact_zip" | awk '{print $1}')" = "$artifact_digest"
-            unzip -q "$artifact_zip" -d "$gpu"
+          while read -r platform _; do
+            python3 -I scripts/sdk_release_matrix.py download-source --validated --platform "$platform"
             python3 -I scripts/sdk_release_matrix.py verify-sdk --platform "$platform"
           done <<< "$legs"
           python3 -I scripts/sdk_release_matrix.py checksums
@@ -801,16 +790,8 @@ jobs:
           # successful source job. The binding ties the renderer archive and
           # tagged lock digest to that leg's build evidence.
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
-          binding_root="$RUNNER_TEMP/renderer-leg-bindings"
-          mkdir -p "$binding_root"
           while read -r platform _; do
-            leg_root="$binding_root/$platform"
-            mkdir -p "$leg_root"
-            # The exact source artifact was selected, digest-checked and
-            # extracted during Download exact release-shaped artifacts above.
-            # Reuse those bytes so renderer evidence and publication cannot
-            # resolve the mutable artifact name independently.
-            cp -R "$RUNNER_TEMP/gpu/$platform/." "$leg_root/"
+            leg_root="$RUNNER_TEMP/gpu/$platform"
             python3 -I scripts/sdk_release_matrix.py verify-renderer-binding --legacy-only "$LEGACY_ONLY" --binding-root "$leg_root" --platform "$platform" --source "$SOURCE_COMMIT" --lock "$lock_root/renderer-lock.json" --jobs "$RUNNER_TEMP/source-run-jobs.json" --archive "$lock_root/renderer-archive"
           done <<< "$legs"
           python3 -I tools/provenance/verify_renderer_dependency.py \

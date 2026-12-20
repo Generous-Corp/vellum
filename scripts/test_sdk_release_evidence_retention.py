@@ -458,6 +458,33 @@ class RendererBindingTest(unittest.TestCase):
                                           env=env, capture_output=True, text=True, timeout=10)
                     self.assertNotEqual(done.returncode, 0)
 
+    def test_source_job_id_must_be_a_positive_integer(self) -> None:
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["finalize-sdk-release"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "source"]
+        check, = re.findall(r"python3 - <<'PY'\n(.*?)\nPY", body, re.S)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sha = "a" * 40
+            run = {"id": 42, "name": "Locked macOS GPU proof", "path": ".github/workflows/gpu-macos.yml",
+                   "event": "push", "head_branch": "v1.2.3", "head_sha": sha,
+                   "status": "completed", "conclusion": "success"}
+            (root / "source-run.json").write_text(json.dumps(run))
+            env = {**os.environ, "RUNNER_TEMP": directory, "SOURCE_RUN_ID": "42", "SOURCE_COMMIT": sha,
+                   "RELEASE_TAG": "v1.2.3", "RELEASE_MATRIX": '{"include":[{"platform":"darwin-x64"}]}'}
+            for job_id in (99, 99.0, "99", True, 0, -1, None):
+                with self.subTest(job_id=job_id):
+                    jobs = [{"name": name, "id": job_id if name == "sdk-intel-release" else 42,
+                             "conclusion": "success", "head_sha": sha}
+                            for name in ("gpu-macos-arm64", "sterile-consumer", "sdk-intel-release")]
+                    (root / "source-run-jobs.json").write_text(json.dumps([{"jobs": jobs}]))
+                    result = subprocess.run([sys.executable, "-c", check], env=env,
+                                            capture_output=True, text=True)
+                    if type(job_id) is int and job_id > 0:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("Intel source job is not bound", result.stderr)
+
     def test_duplicate_binding_members_are_rejected(self) -> None:
         workflow = yaml.safe_load(WORKFLOW.read_text())
         steps = workflow["jobs"]["finalize-sdk-release"]["steps"]
@@ -487,9 +514,15 @@ class PlatformSelectorTest(unittest.TestCase):
         source = 'git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml"'
         self.assertIn(source, body)
         body = body.replace(source, 'cat "$TAGGED_WORKFLOW"')
+        legacy = ("jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n"
+                  "    runs-on: macos-15\n    steps:\n      - run: echo fixture\n")
         cases = [
             ("intel", "jobs:\n  sdk-intel-release:\n    runs-on: macos-15-intel\n", 0, 2),
-            ("legacy", "jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n    runs-on: macos-15\n", 0, 1),
+            ("legacy", legacy, 0, 1),
+            ("multiple documents", legacy + "---\n" + legacy, 2, None),
+            ("null runner", legacy.replace("macos-15", "null"), 2, None),
+            ("mapping runner", legacy.replace("macos-15", "{}"), 2, None),
+            ("missing steps", legacy.split("    steps:")[0], 2, None),
             ("malformed legacy declaration", "jobs:\n  gpu-macos-arm64: []\n", 2, None),
             ("unnamed legacy declaration", "jobs:\n  gpu-macos-arm64:\n    runs-on: macos-15\n", 2, None),
             ("missing jobs", "name: build\n", 2, None),
