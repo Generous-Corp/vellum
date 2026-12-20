@@ -15,12 +15,21 @@ def run(*args: str) -> str:
     return result.stdout
 
 
-def exports(path: Path) -> set[str]:
-    return {
-        fields[-1]
-        for line in run("nm", "-gU", str(path)).splitlines()
-        if len(fields := line.split()) >= 2
-    }
+def exports(path: Path) -> dict[str, set[str]]:
+    architectures = run("lipo", "-archs", str(path)).split()
+    if not architectures or len(architectures) != len(set(architectures)):
+        raise RuntimeError("provider architecture coverage is missing or duplicate")
+    result = {}
+    for arch in architectures:
+        symbols = {
+            fields[-1]
+            for line in run("nm", "-arch", arch, "-gU", str(path)).splitlines()
+            if len(fields := line.split()) == 3 and fields[1] in ("T", "D", "S", "B", "A")
+        }
+        if not symbols:
+            raise RuntimeError(f"provider has no usable exports for {arch}")
+        result[arch] = symbols
+    return result
 
 
 def local_symbols(path: Path) -> set[str]:
@@ -44,10 +53,13 @@ def check(path: Path) -> list[str]:
         shutil.copy2(path, stripped)
         subprocess.run(("strip", "-x", str(stripped)), check=True, capture_output=True, text=True)
         after_exports = exports(stripped)
-    if before_exports != after_exports:
-        missing = sorted(before_exports - after_exports)
-        added = sorted(after_exports - before_exports)
-        problems.append(f"strip -x changed exports, missing={missing[:3]}, added={added[:3]}")
+    if before_exports.keys() != after_exports.keys():
+        problems.append("strip -x changed architecture coverage")
+    for arch in before_exports.keys() & after_exports.keys():
+        missing = sorted(before_exports[arch] - after_exports[arch])
+        added = sorted(after_exports[arch] - before_exports[arch])
+        if missing or added:
+            problems.append(f"strip -x changed {arch} exports, missing={missing[:3]}, added={added[:3]}")
     return problems
 
 

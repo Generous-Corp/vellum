@@ -103,9 +103,16 @@ _run("libc++ availability" "${Python3_EXECUTABLE}"
 # One gpu-runtime coordinator and one Dawn proc table across every installed
 # image, the mirror's units included (mirror_package links the in-tree
 # gpu-runtime only into vellum-skia-dawn-provider).
+set(_gpu_census_args)
+if(_macos_build)
+    list(APPEND _gpu_census_args --provider "${_provider}")
+    foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)
+        list(APPEND _gpu_census_args "--provider-map=${_map}")
+    endforeach()
+endif()
 _run("gpu-runtime census" "${Python3_EXECUTABLE}"
     "${VELLUM_SOURCE_DIR}/tools/mirror/gpu_runtime_census.py"
-    ${_libraries} ${_installed_libraries})
+    ${_gpu_census_args} ${_libraries} ${_installed_libraries})
 
 # framework/'s units share the vellum namespace with native code: no symbol
 # anywhere under vellum:: may be defined both by a mirror library and by a native

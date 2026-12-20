@@ -258,7 +258,7 @@ class PublishStep(unittest.TestCase):
                 directory.mkdir(parents=True, exist_ok=True)
             for kind in ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk"):
                 (gpu / f"{kind}-{version}-{platform}.tar.gz").write_bytes(f"{kind} {platform}".encode())
-            if platform == "darwin-arm64":
+            if platform.startswith("darwin-"):
                 (gpu / f"vellum-sdk-{version}-{platform}-provider.dSYM.zip").write_bytes(b"provider dsym")
             for name in ("trusted-sdk-verification", "trusted-sdk-installed-validation", "web-payload",
                          "trusted-gpu-runtime-verification", "trusted-rmlui-sdk-verification"):
@@ -320,7 +320,7 @@ class PublishStep(unittest.TestCase):
                 self.assertIn(name, uploaded)
                 if kind == "vellum-sdk":
                     lines.append(f"{hashlib.sha256(f'{kind} {platform}'.encode()).hexdigest()}  {name}")
-            if platform == "darwin-arm64":
+            if platform.startswith("darwin-"):
                 sidecar = f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip"
                 lines.append(f"{hashlib.sha256((root / 'gpu' / platform / sidecar).read_bytes()).hexdigest()}  {sidecar}")
             suffix = "" if platform == "darwin-arm64" else f"-{platform}"
@@ -361,7 +361,10 @@ class PublishStep(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr[-2000:])
         release = github.current()["releases"][0]
         self.assertEqual(release["body"], "Publish rehearsal: synthetic assets, not an SDK. Deleted when the run ends.\n")
-        self.assertEqual(len(release["assets"]), 68)
+        self.assertEqual(len(release["assets"]), 69)
+        for platform in ("darwin-arm64", "darwin-x64"):
+            self.assertIn(f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip",
+                          {asset["name"] for asset in release["assets"]})
         before = len(github.calls())
         second, _ = self.run_publish("publish-rehearsal", tag=tag, github=github, platforms=platforms)
         self.assertIn(f"must never reach: release verify {tag}", second.stderr)

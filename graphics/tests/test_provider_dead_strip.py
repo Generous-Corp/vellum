@@ -62,6 +62,7 @@ def has_section(path: Path, segment: str, section: str) -> bool:
 def map_kept_text_symbols(paths: list[Path]) -> list[str]:
     names: list[str] = []
     for path in paths:
+        start = len(names)
         in_kept = False
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             if line == "# Symbols:":
@@ -78,8 +79,8 @@ def map_kept_text_symbols(paths: list[Path]) -> list[str]:
             )
             if match:
                 names.append(match.group(1))
-    if not names:
-        raise RuntimeError("provider link map has no kept symbols")
+        if len(names) == start:
+            raise RuntimeError(f"provider link map has no kept symbols: {path.name}")
     return subprocess.run(
         ["c++filt"], input="\n".join(names), check=True,
         capture_output=True, text=True,
@@ -88,6 +89,16 @@ def map_kept_text_symbols(paths: list[Path]) -> list[str]:
 
 def check(path: Path, provider_maps: list[Path] | None = None) -> list[str]:
     problems: list[str] = []
+    if provider_maps:
+        expected = set(run("lipo", "-archs", str(path)).split())
+        actual = []
+        for provider_map in provider_maps:
+            matches = re.findall(r"(?m)^# Arch: (\S+)\s*$", provider_map.read_text())
+            if len(matches) != 1:
+                raise RuntimeError("provider link map has no unique architecture")
+            actual.extend(matches)
+        if not expected or set(actual) != expected or len(actual) != len(expected):
+            raise RuntimeError("provider link maps do not cover every architecture")
     every = demangled_text_symbols(path, exported=False) if not provider_maps else [
         ("", name) for name in map_kept_text_symbols(provider_maps)
     ]

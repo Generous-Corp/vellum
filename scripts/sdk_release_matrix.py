@@ -10,6 +10,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -150,6 +151,81 @@ def archives(version: str, platform: str) -> tuple[str, ...]:
     return tuple(f"{kind}-{version}-{platform}.tar.gz" for kind in ARCHIVES)
 
 
+def sdk_assets(version: str, platform: str) -> tuple[str, ...]:
+    sdk = archives(version, platform)[0]
+    return (sdk, sdk.removesuffix(".tar.gz") + "-provider.dSYM.zip") if platform.startswith("darwin-") else (sdk,)
+
+
+def validate_provider_dwarf(provider: Path, dwarf: Path, output=None) -> None:
+    tool = shutil.which("dwarfdump") or shutil.which("llvm-dwarfdump")
+    if tool is None:
+        raise ValueError("provider validation requires dwarfdump")
+    if output is None:
+        def output(args):
+            return subprocess.run(args, check=True, capture_output=True, text=True).stdout
+
+    def uuids(path):
+        rows = re.findall(r"(?m)^UUID: ([0-9A-Fa-f-]{36}) \(([^)]+)\)(?: |$)",
+                          output([tool, "--uuid", str(path)]))
+        if not rows or len({arch for _, arch in rows}) != len(rows):
+            raise ValueError("provider debug UUID coverage is missing or duplicate")
+        return {arch: uuid.lower() for uuid, arch in rows}
+
+    expected = uuids(provider)
+    if expected != uuids(dwarf):
+        raise ValueError("provider and dSYM UUIDs differ")
+    output([tool, "--verify", str(dwarf)])
+    for arch in expected:
+        info = output([tool, "--arch=" + arch, "--debug-info", str(dwarf)])
+        if not re.search(r"(?m)^\s*0x[0-9a-fA-F]+:\s+DW_TAG_compile_unit\s*$", info):
+            raise ValueError("dSYM contains no usable DWARF compile-unit information")
+
+
+def validate_provider_sidecar(archive: Path, sidecar: Path) -> dict:
+    """Validate the sidecar against the provider in the SDK checked by this job."""
+    with tempfile.TemporaryDirectory(prefix="vellum-provider-debug-") as temporary:
+        root = Path(temporary)
+        with tarfile.open(archive, "r:gz") as sdk:
+            providers = [m for m in sdk.getmembers()
+                         if re.fullmatch(r"libvellum-skia-dawn-provider[^/]*\.dylib", PurePosixPath(m.name).name)
+                         and m.isfile()]
+            if len(providers) != 1:
+                raise ValueError("SDK must contain one regular provider image")
+            provider = root / "provider"
+            provider.write_bytes(sdk.extractfile(providers[0]).read())
+        prefix = sidecar.name.removesuffix(".zip") + "/"
+        dwarf_name = prefix + "Contents/Resources/DWARF/" + PurePosixPath(providers[0].name).name
+        with ZipFile(sidecar) as bundle:
+            names = bundle.namelist()
+            if len(names) != len(set(names)):
+                raise ValueError("duplicate dSYM archive entry")
+            for member in bundle.infolist():
+                name = member.filename
+                mode = member.external_attr >> 16
+                if (not name.startswith(prefix) or ".." in PurePosixPath(name).parts
+                        or "\\" in name or name.startswith("/")
+                        or stat.S_IFMT(mode) not in (stat.S_IFREG, stat.S_IFDIR)):
+                    raise ValueError("unsafe dSYM archive entry")
+                if not member.is_dir() and name not in (dwarf_name, prefix + "Contents/Info.plist"):
+                    raise ValueError("unexpected dSYM archive file")
+            if dwarf_name not in names or prefix + "Contents/Info.plist" not in names:
+                raise ValueError("incomplete dSYM archive")
+            dwarf = root / "debug"
+            dwarf.write_bytes(bundle.read(dwarf_name))
+            if not dwarf.stat().st_size:
+                raise ValueError("empty provider DWARF")
+        validate_provider_dwarf(provider, dwarf)
+    return {"schema": "vellum.provider-debug.v1", "sdk_sha256": checksum_line(archive).split()[0],
+            "sidecar": sidecar.name, "sha256": checksum_line(sidecar).split()[0]}
+
+
+def verify_provider_sidecar_receipt(archive: Path, sidecar: Path, trusted: Path) -> None:
+    expected = {"schema": "vellum.provider-debug.v1", "sdk_sha256": checksum_line(archive).split()[0],
+                "sidecar": sidecar.name, "sha256": checksum_line(sidecar).split()[0]}
+    if read_json(trusted / "trusted-provider-debug.json") != expected:
+        raise ValueError("trusted provider debug receipt differs")
+
+
 def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path]:
     trusted = root / "trusted"
     rows = {name: trusted / name for name in (*INSTALLERS, "SHA256SUMS")}
@@ -157,11 +233,8 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
         rows[name] = root / name
     for platform in platforms:
         rows.update({name: root / "gpu" / platform / name for name in archives(version, platform)})
-        if platform == LEGACY_PLATFORM:
-            sidecar = f"vellum-sdk-{version}-{platform}-provider.dSYM.zip"
-            sidecar_path = root / "gpu" / platform / sidecar
-            if sidecar_path.is_file():
-                rows[sidecar] = sidecar_path
+        for sidecar in sdk_assets(version, platform)[1:]:
+            rows[sidecar] = root / "gpu" / platform / sidecar
         suffix = "" if platform == LEGACY_PLATFORM else f"-{platform}"
         for name in ("sdk-verification", "sdk-installed-validation", "gpu-runtime-verification",
                      "rmlui-sdk-verification", "web-payload"):
@@ -183,12 +256,8 @@ def checksum_line(path: Path) -> str:
 def write_checksums(root: Path, version: str, platforms: list[str]) -> None:
     lines = [checksum_line(root / "trusted" / name) for name in INSTALLERS]
     for platform in platforms:
-        sdk, _, _ = archives(version, platform)
-        lines.append(checksum_line(root / "gpu" / platform / sdk))
-        if platform == LEGACY_PLATFORM:
-            sidecar = root / "gpu" / platform / f"vellum-sdk-{version}-{platform}-provider.dSYM.zip"
-            if sidecar.is_file():
-                lines.append(checksum_line(sidecar))
+        for name in sdk_assets(version, platform):
+            lines.append(checksum_line(root / "gpu" / platform / name))
     (root / "trusted/SHA256SUMS").write_bytes("".join(sorted(lines)).encode("ascii"))
 
 
@@ -561,10 +630,10 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
         if checksum_line(gpu / name) != line:
             raise ValueError(f"{platform} source installer differs: {name}")
         lines.append(line)
-    if platform == LEGACY_PLATFORM:
-        sidecar = gpu / f"vellum-sdk-{version}-{platform}-provider.dSYM.zip"
-        if sidecar.is_file():
-            lines.append(checksum_line(sidecar))
+    for name in sdk_assets(version, platform)[1:]:
+        sidecar = gpu / name
+        lines.append(checksum_line(sidecar))
+        verify_provider_sidecar_receipt(archive, sidecar, trusted)
     if (gpu / "SHA256SUMS").read_bytes() != "".join(sorted(lines)).encode("ascii"):
         raise ValueError(f"{platform} source checksums differ")
 

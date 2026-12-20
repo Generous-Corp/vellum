@@ -116,13 +116,13 @@ def run_output(arguments: list[str], *, cwd: Path | None = None) -> str:
         cwd=cwd,
         text=True,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE,
         check=False,
     )
     if completed.returncode:
         raise ArtifactError(
             f"command failed ({completed.returncode}): {' '.join(arguments)}\n"
-            f"{completed.stdout}"
+            f"{completed.stdout}{completed.stderr}"
         )
     return completed.stdout
 
@@ -651,29 +651,11 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
         if not dwarf.is_file() or dwarf.stat().st_size == 0:
             raise ArtifactError("dsymutil produced no usable DWARF for the provider")
 
-        uuid_pattern = re.compile(
-            r"(?m)^\s*UUID:\s*([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
-            r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})(?:\s|$)"
-        )
-
-        def uuids(path: Path) -> set[str]:
-            found = {match.group(1) for match in uuid_pattern.finditer(
-                run_output([dwarfdump, "--uuid", str(path)])
-            )}
-            if not found:
-                raise ArtifactError(f"dwarfdump found no UUID for {path.name}")
-            return found
-
-        provider_uuids = uuids(providers[0])
-        dwarf_uuids = uuids(dwarf)
-        if provider_uuids != dwarf_uuids:
-            raise ArtifactError(
-                "provider and dSYM UUIDs differ: "
-                f"provider={sorted(provider_uuids)} dsym={sorted(dwarf_uuids)}"
-            )
-        debug_info = run_output([dwarfdump, "--debug-info", str(dwarf)])
-        if not any(marker in debug_info for marker in ("DW_TAG_compile_unit", "Compile Unit")):
-            raise ArtifactError("dSYM contains no usable DWARF compile-unit information")
+        from sdk_release_matrix import validate_provider_dwarf
+        try:
+            validate_provider_dwarf(providers[0], dwarf, output=run_output)
+        except ValueError as error:
+            raise ArtifactError(str(error)) from error
 
         with zipfile.ZipFile(partial, "w") as bundle:
             for path in sorted((temporary, *temporary.rglob("*")), key=lambda item: item.as_posix()):
@@ -720,55 +702,89 @@ def publication_lock(output_dir: Path):
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Path) -> None:
-    """Replace a validated artifact set, restoring the old set on failure."""
+def sync_directory(path: Path) -> None:
+    if os.name != "nt":
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
+
+def recover_publication(output_dir: Path) -> None:
+    journal = output_dir / ".vellum-sdk-transaction.json"
+    if not journal.exists():
+        return
+    record = json.loads(journal.read_text())
+    rollback = output_dir / record["rollback"]
+    try:
+        for name, existed in record["destinations"]:
+            destination = output_dir / name
+            if existed:
+                backup = rollback / name
+                restore = rollback / (name + ".restore")
+                shutil.copy2(backup, restore)
+                with restore.open("rb") as stream:
+                    os.fsync(stream.fileno())
+                os.replace(restore, destination)
+            elif destination.exists():
+                destination.unlink()
+        sync_directory(output_dir)
+        journal.unlink()
+        sync_directory(output_dir)
+    except BaseException as error:
+        raise ArtifactError(f"artifact publication rollback failed; recovery files retained at {rollback}") from error
+    shutil.rmtree(rollback)
+
+
+def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Path) -> None:
+    """Journal the previous set before replacement; recover it after interruption."""
     with publication_lock(output_dir):
+        recover_publication(output_dir)
         rollback = Path(tempfile.mkdtemp(prefix=".vellum-sdk-rollback-", dir=output_dir))
-        backups: list[tuple[Path, Path]] = []
-        moved: list[Path] = []
-        preserve_rollback = False
+        journal = output_dir / ".vellum-sdk-transaction.json"
+        prepared = output_dir / ".vellum-sdk-transaction.tmp"
+        destinations = []
         try:
             for source, destination in artifacts:
+                if destination.parent != output_dir or destination.name in [n for n, _ in destinations]:
+                    raise ArtifactError("artifact destinations must be distinct files in the output directory")
                 if source is not None and (not source.is_file() or source.is_symlink()):
                     raise ArtifactError(f"staged artifact is missing: {source.name}")
-                if destination.exists():
-                    if not destination.is_file() or destination.is_symlink():
-                        raise ArtifactError(f"artifact destination is not a regular file: {destination.name}")
+                existed = destination.exists()
+                if destination.is_symlink() or (existed and not destination.is_file()):
+                    raise ArtifactError(f"artifact destination is not a regular file: {destination.name}")
+                if existed:
                     backup = rollback / destination.name
                     shutil.copy2(destination, backup)
-                    backups.append((backup, destination))
+                    with backup.open("rb") as stream:
+                        os.fsync(stream.fileno())
+                destinations.append((destination.name, existed))
+            sync_directory(rollback)
+            with prepared.open("w") as stream:
+                json.dump({"rollback": rollback.name, "destinations": destinations}, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(prepared, journal)
+            sync_directory(output_dir)
             for source, destination in artifacts:
                 if source is None:
                     if destination.exists():
                         destination.unlink()
                 else:
+                    with source.open("rb") as stream:
+                        os.fsync(stream.fileno())
                     os.replace(source, destination)
-                moved.append(destination)
-        except (Exception, KeyboardInterrupt):
-            backed_destinations = {destination for _, destination in backups}
-            rollback_error = None
-            for destination in reversed(moved):
-                if destination not in backed_destinations and (destination.is_file() or destination.is_symlink()):
-                    try:
-                        destination.unlink()
-                    except OSError as error:
-                        rollback_error = error
-            for backup, destination in backups:
-                if backup.exists():
-                    try:
-                        os.replace(backup, destination)
-                    except OSError as error:
-                        rollback_error = error
-            if rollback_error is not None:
-                preserve_rollback = True
-                raise ArtifactError(
-                    f"artifact publication rollback failed; recovery files retained at {rollback}"
-                ) from rollback_error
+            sync_directory(output_dir)
+            journal.unlink()
+            sync_directory(output_dir)
+        except BaseException:
+            recover_publication(output_dir)
             raise
         finally:
-            if not preserve_rollback:
+            if not journal.exists():
                 shutil.rmtree(rollback, ignore_errors=True)
+                prepared.unlink(missing_ok=True)
 
 
 def static_archives(install_tree: Path, target: str) -> list[Path]:
@@ -1079,6 +1095,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         args.graphics == "auto" and platform.system() == "Darwin"
     )
     output_dir.mkdir(parents=True, exist_ok=True)
+    with publication_lock(output_dir):
+        recover_publication(output_dir)
     publication_dir = Path(tempfile.mkdtemp(prefix=".vellum-sdk-publish-", dir=output_dir))
     sidecar_archive: Path | None = None
 

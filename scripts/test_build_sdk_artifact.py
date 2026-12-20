@@ -145,7 +145,7 @@ class ProviderDsym(unittest.TestCase):
             def fake_tool_output(arguments):
                 if "--uuid" in arguments:
                     return "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
-                return "DW_TAG_compile_unit\n"
+                return "0x00000000: DW_TAG_compile_unit\n"
 
             staging = Path(tempfile.mkdtemp(prefix=".vellum-sdk-publish-", dir=root))
             try:
@@ -253,16 +253,17 @@ class ProviderDsym(unittest.TestCase):
             self.assertFalse(stale.exists())
             self.assertEqual((root / staged.name).read_bytes(), b"current")
 
+    @mock.patch.object(builder, "FRAMEWORK_VERSION", "9.8.7")
     def test_build_failure_after_symbol_generation_preserves_release_set(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             output = root / "dist"
             output.mkdir()
             old = {
-                "vellum-sdk-0.2.9-darwin-arm64.tar.gz": b"old-sdk",
-                "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM.zip": b"old-dsym",
+                f"vellum-sdk-{builder.FRAMEWORK_VERSION}-darwin-arm64.tar.gz": b"old-sdk",
+                f"vellum-sdk-{builder.FRAMEWORK_VERSION}-darwin-arm64-provider.dSYM.zip": b"old-dsym",
                 "SHA256SUMS": b"old-checksum",
-                "vellum-sdk-0.2.9-darwin-arm64.tar.gz.evidence.json": b"old-evidence",
+                f"vellum-sdk-{builder.FRAMEWORK_VERSION}-darwin-arm64.tar.gz.evidence.json": b"old-evidence",
             }
             for name, contents in old.items():
                 (output / name).write_bytes(contents)
@@ -282,7 +283,7 @@ class ProviderDsym(unittest.TestCase):
                     build_dir = Path(arguments[arguments.index("-B") + 1])
                     build_dir.mkdir(parents=True, exist_ok=True)
                     (build_dir / "CMakeCache.txt").write_text(
-                        "CMAKE_PROJECT_VERSION:STATIC=0.2.9\n", encoding="utf-8"
+                        f"CMAKE_PROJECT_VERSION:STATIC={builder.FRAMEWORK_VERSION}\n", encoding="utf-8"
                     )
                 elif arguments[:2] == ["cmake", "--install"]:
                     install_dir = Path(arguments[arguments.index("--prefix") + 1])
@@ -291,7 +292,7 @@ class ProviderDsym(unittest.TestCase):
                     provider.write_bytes(b"provider")
 
             def fake_sidecar(_install, destination, _version, _target):
-                sidecar = destination / "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM.zip"
+                sidecar = destination / f"vellum-sdk-{builder.FRAMEWORK_VERSION}-darwin-arm64-provider.dSYM.zip"
                 sidecar.write_bytes(b"new-dsym")
                 return sidecar
 
@@ -319,6 +320,230 @@ class ProviderDsym(unittest.TestCase):
                 with self.assertRaisesRegex(builder.ArtifactError, "injected"):
                     builder.build(args)
             self.assertEqual({name: (output / name).read_bytes() for name in old}, old)
+
+
+class ProviderRepairTests(unittest.TestCase):
+    def test_dwarf_requires_matching_architecture_uuids_and_real_compile_units(self):
+        import sdk_release_matrix as matrix
+        provider, dwarf = Path("provider"), Path("debug")
+        good = "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
+        for bad in (good.replace("01234567", "11234567"), good.replace("arm64", "x86_64")):
+            def output(args):
+                return good if args[-1] == "provider" else bad
+            with mock.patch.object(matrix.shutil, "which", return_value="dwarfdump"):
+                with self.assertRaisesRegex(ValueError, "UUIDs differ"):
+                    matrix.validate_provider_dwarf(provider, dwarf, output)
+        with mock.patch.object(matrix.shutil, "which", return_value="dwarfdump"):
+            for info in ("warning: no Compile Unit found", "warning: DW_TAG_compile_unit", ""):
+                with self.assertRaisesRegex(ValueError, "no usable DWARF"):
+                    matrix.validate_provider_dwarf(provider, dwarf,
+                        lambda args: good if "--uuid" in args else info)
+            matrix.validate_provider_dwarf(provider, dwarf,
+                lambda args: good if "--uuid" in args else "0x0000000b: DW_TAG_compile_unit\n")
+
+    def test_builder_rejects_diagnostic_compile_unit_marker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            provider = touch(root / "install", "lib/libvellum-skia-dawn-provider.dylib")
+            def dsym(args):
+                touch(Path(args[-1]), "Contents/Resources/DWARF/" + provider.name)
+            def output(args):
+                if "--uuid" in args:
+                    return "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
+                return "warning: no Compile Unit found\n"
+            with mock.patch.object(builder.shutil, "which", return_value="dwarfdump"), \
+                 mock.patch.object(builder, "run", side_effect=dsym), \
+                 mock.patch.object(builder, "run_output", side_effect=output):
+                with self.assertRaisesRegex(builder.ArtifactError, "no usable DWARF"):
+                    builder.emit_provider_dsym(root / "install", root, builder.FRAMEWORK_VERSION, "darwin-arm64")
+
+    def test_builder_rejects_mismatched_provider_uuid(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            provider = touch(root / "install", "lib/libvellum-skia-dawn-provider.dylib")
+            def dsym(args):
+                touch(Path(args[-1]), "Contents/Resources/DWARF/" + provider.name)
+            def output(args):
+                if "--uuid" in args:
+                    first = "01234567" if Path(args[-1]) == provider else "11234567"
+                    return f"UUID: {first}-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
+                return "0x0000000b: DW_TAG_compile_unit\n"
+            with mock.patch.object(builder.shutil, "which", return_value="dwarfdump"), \
+                 mock.patch.object(builder, "run", side_effect=dsym), \
+                 mock.patch.object(builder, "run_output", side_effect=output):
+                with self.assertRaisesRegex(builder.ArtifactError, "UUIDs differ"):
+                    builder.emit_provider_dsym(root / "install", root, builder.FRAMEWORK_VERSION, "darwin-arm64")
+
+    def test_darwin_inventory_does_not_depend_on_staged_files(self):
+        import sdk_release_matrix as matrix
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for platform in ("darwin-arm64", "darwin-x64"):
+                name = f"vellum-sdk-0.2.9-{platform}-provider.dSYM.zip"
+                self.assertIn(name, matrix.asset_rows(root, "0.2.9", [platform]))
+                for installer in matrix.INSTALLERS:
+                    touch(root / "trusted", installer)
+                touch(root / "gpu" / platform, matrix.archives("0.2.9", platform)[0])
+                with self.assertRaises(FileNotFoundError):
+                    matrix.write_checksums(root, "0.2.9", [platform])
+                with self.assertRaises(FileNotFoundError):
+                    matrix.verify_sdk(root, "0.2.9", platform, "a" * 40)
+
+    def test_sidecar_receipt_binds_both_archives(self):
+        import sdk_release_matrix as matrix
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sdk, sidecar = touch(root, "sdk.tar.gz"), touch(root, "provider.dSYM.zip")
+            record = {"schema": "vellum.provider-debug.v1", "sidecar": sidecar.name,
+                      "sdk_sha256": matrix.checksum_line(sdk).split()[0],
+                      "sha256": matrix.checksum_line(sidecar).split()[0]}
+            (root / "trusted-provider-debug.json").write_text(json.dumps(record))
+            matrix.verify_provider_sidecar_receipt(sdk, sidecar, root)
+            for path in (sdk, sidecar):
+                original = path.read_bytes()
+                path.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "receipt differs"):
+                    matrix.verify_provider_sidecar_receipt(sdk, sidecar, root)
+                path.write_bytes(original)
+
+    def test_sidecar_archive_structure_and_provider_binding(self):
+        import io
+        import stat
+        import tarfile
+        import sdk_release_matrix as matrix
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sdk = root / "sdk.tar.gz"
+            provider_name = "libvellum-skia-dawn-provider.dylib"
+            with tarfile.open(sdk, "w:gz") as archive:
+                entry = tarfile.TarInfo("sdk/lib/" + provider_name)
+                entry.size = 8
+                archive.addfile(entry, io.BytesIO(b"provider"))
+            sidecar = root / "provider.dSYM.zip"
+            dwarf_name = "provider.dSYM/Contents/Resources/DWARF/" + provider_name
+            def write(entries):
+                with zipfile.ZipFile(sidecar, "w") as archive:
+                    for name, mode in entries:
+                        entry = zipfile.ZipInfo(name)
+                        entry.external_attr = mode << 16
+                        archive.writestr(entry, b"debug")
+            good = [(dwarf_name, stat.S_IFREG | 0o644),
+                    ("provider.dSYM/Contents/Info.plist", stat.S_IFREG | 0o644)]
+            with mock.patch.object(matrix, "validate_provider_dwarf") as validate:
+                write(good)
+                receipt = matrix.validate_provider_sidecar(sdk, sidecar)
+                self.assertEqual(receipt["sha256"], matrix.checksum_line(sidecar).split()[0])
+                self.assertEqual(validate.call_count, 1)
+                for entries in (good[:1], good + [("../outside", stat.S_IFREG)],
+                                [(dwarf_name, stat.S_IFLNK)] + good[1:]):
+                    write(entries)
+                    with self.assertRaises(ValueError):
+                        matrix.validate_provider_sidecar(sdk, sidecar)
+                write(good)
+                validate.side_effect = ValueError("provider and dSYM UUIDs differ")
+                with self.assertRaisesRegex(ValueError, "UUIDs differ"):
+                    matrix.validate_provider_sidecar(sdk, sidecar)
+
+    def test_interruption_after_new_destination_is_rolled_back(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = touch(root / "stage", "new.zip")
+            destination = root / source.name
+            replace = builder.os.replace
+            def interrupt(source_path, destination_path):
+                replace(source_path, destination_path)
+                if Path(destination_path) == destination:
+                    raise KeyboardInterrupt
+            with mock.patch.object(builder.os, "replace", side_effect=interrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    builder.publish_artifacts([(source, destination)], root)
+            self.assertFalse(destination.exists())
+
+    def test_next_publication_recovers_process_death(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            touch(root, "old.zip").write_bytes(b"old")
+            touch(root / "stage", "old.zip").write_bytes(b"new")
+            touch(root / "stage", "new.zip")
+            script = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import build_sdk_artifact as builder
+root = Path(sys.argv[2])
+replace = builder.os.replace
+def die(source, destination):
+    replace(source, destination)
+    if Path(destination) == root / 'new.zip':
+        os._exit(23)
+builder.os.replace = die
+builder.publish_artifacts([(root / 'stage' / name, root / name) for name in ('old.zip', 'new.zip')], root)
+"""
+            result = subprocess.run([sys.executable, "-c", script, str(SCRIPT_DIR), str(root)])
+            self.assertEqual(result.returncode, 23)
+            with self.assertRaises(builder.ArtifactError):
+                builder.publish_artifacts([(root / "missing", root / "other.zip")], root)
+            self.assertEqual((root / "old.zip").read_bytes(), b"old")
+            self.assertFalse((root / "new.zip").exists())
+
+    @staticmethod
+    def symbol_module(name):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(name, SCRIPT_DIR.parent / "graphics/tests" / (name + ".py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_every_link_map_requires_kept_symbols(self):
+        module = self.symbol_module("test_provider_dead_strip")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            good, empty = touch(root, "arm.map"), touch(root, "intel.map")
+            good.write_text("# Arch: arm64\n# Symbols:\n0x1000 0x20 [ 1] _retained\n")
+            empty.write_text("# Arch: x86_64\n# Symbols:\nmalformed\n")
+            with self.assertRaisesRegex(RuntimeError, "no kept symbols"):
+                module.map_kept_text_symbols([good, empty])
+            with mock.patch.object(module, "run", return_value="arm64 x86_64"):
+                with self.assertRaisesRegex(RuntimeError, "every architecture"):
+                    module.check(Path("provider"), [good])
+
+    def test_export_parity_is_per_architecture_and_nonempty(self):
+        module = self.symbol_module("test_provider_release_symbols")
+        with tempfile.TemporaryDirectory() as temporary:
+            provider = touch(Path(temporary), "provider")
+            def output(*args):
+                if args[0] == "lipo":
+                    return "arm64 x86_64"
+                if "-mU" in args:
+                    return ""
+                arch = args[2]
+                after = Path(args[-1]) != provider
+                symbols = ("_one", "_two") if (arch == "arm64") != after else ("_one",)
+                return "".join("00000000 T " + name + "\n" for name in symbols)
+            with mock.patch.object(module, "run", side_effect=output), \
+                 mock.patch.object(module.subprocess, "run"):
+                self.assertTrue(module.check(provider), "union equality hid changed exports")
+            with mock.patch.object(module, "run", side_effect=lambda *args: "arm64" if args[0] == "lipo" else ""):
+                with self.assertRaisesRegex(RuntimeError, "no usable exports"):
+                    module.exports(provider)
+
+    def test_intel_evidence_requires_and_checksums_the_sidecar(self):
+        text = (SCRIPT_DIR.parent / ".github/workflows/gpu-macos.yml").read_text()
+        intel = text.split("      - name: Build the Intel SDK twice", 1)[1].split("\n  sterile-consumer:", 1)[0]
+        for command in ('test -s "$input/$sidecar"', 'test -s "$second/$sidecar"',
+                        'shasum -a 256 "$archive" "$sidecar" install.sh install_core.py',
+                        '${{ runner.temp }}/vellum-sdk-*-darwin-x64-provider.dSYM.zip'):
+            self.assertTrue(command in intel, command)
+
+    def test_workflow_retains_sidecars_and_validates_them_on_trusted_host(self):
+        root = SCRIPT_DIR.parent
+        workflow = (root / ".github/workflows/gpu-macos.yml").read_text()
+        for name in ("sdk-first", "sdk-second"):
+            self.assertTrue(f"{name}/*-provider.dSYM.zip" in workflow, "mismatch upload omits provider sidecars")
+        self.assertTrue('for file in "$ARCHIVE" "${ARCHIVE%.tar.gz}-provider.dSYM.zip"' in workflow, "package omits provider sidecar")
+        release = (root / ".github/workflows/sdk-release.yml").read_text()
+        self.assertIn('receipt = validate_provider_sidecar(root / "gpu" / assets[0], root / "gpu" / assets[1])', release)
+        self.assertIn('${{ runner.temp }}/trusted-provider-debug.json', release)
 
 
 class NativeConfigureOptions(unittest.TestCase):

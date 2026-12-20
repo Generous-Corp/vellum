@@ -258,6 +258,20 @@ jobs:
                                   view_audio_dir=root / "pulp-view-audio")
           PY
 
+      - name: Validate provider debug symbols against the trusted SDK
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from sdk_release_matrix import sdk_assets, validate_provider_sidecar
+          root = Path(os.environ["RUNNER_TEMP"])
+          assets = sdk_assets(os.environ["RELEASE_VERSION"], os.environ["RELEASE_PLATFORM"])
+          if len(assets) > 1:
+              receipt = validate_provider_sidecar(root / "gpu" / assets[0], root / "gpu" / assets[1])
+              (root / "trusted-provider-debug.json").write_text(json.dumps(receipt) + "\n")
+          PYTHON
+
       - name: Hold the gpu-runtime archive to the release source
         run: |
           set -euo pipefail
@@ -297,6 +311,7 @@ jobs:
           name: vellum-trusted-sdk-validation-${{ matrix.platform }}-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/trusted-sdk-verification.json
+            ${{ runner.temp }}/trusted-provider-debug.json
             ${{ runner.temp }}/trusted-sdk-installed-validation.json
             ${{ runner.temp }}/trusted-sdk-installed-validation.stdout.json
             ${{ runner.temp }}/trusted-sterile-bundle.json
