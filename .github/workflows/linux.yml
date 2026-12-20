@@ -126,9 +126,15 @@ jobs:
           ctest --test-dir build-linux --output-on-failure --no-tests=error \
             -R '^vellum\.gpu\.frame_readback_has_pixels$' \
             | tee build-linux/gpu-pixel-readback-ctest.log
-          if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' build-linux/gpu-pixel-readback-ctest.log; then
+          skip_status=0
+          grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' \
+            build-linux/gpu-pixel-readback-ctest.log || skip_status=$?
+          if [[ "$skip_status" -eq 0 ]]; then
             echo "::error::the GPU pixel readback probe was skipped; this lane requires it to pass" >&2
             exit 1
+          elif [[ "$skip_status" -ne 1 ]]; then
+            echo "::error::could not inspect the GPU pixel readback CTest log" >&2
+            exit "$skip_status"
           fi
 
       - name: Test Linux hosts

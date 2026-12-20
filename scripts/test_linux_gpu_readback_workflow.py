@@ -3,6 +3,8 @@
 
 from pathlib import Path
 import shlex
+import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -28,8 +30,36 @@ class LinuxGpuReadbackWorkflowTest(unittest.TestCase):
         ])
         self.assertIn("set -euo pipefail", probe["run"])
         self.assertIn("| tee build-linux/gpu-pixel-readback-ctest.log", probe["run"])
-        self.assertRegex(probe["run"], r"grep -Eq 'Not Run|\\\*\\\*\\\*Skipped|tests did not run'")
         self.assertIn("the GPU pixel readback probe was skipped", probe["run"])
+        self.assertIn('skip_status=0', probe["run"])
+        self.assertIn('elif [[ "$skip_status" -ne 1 ]]', probe["run"])
+        self.assertIn("could not inspect the GPU pixel readback CTest log", probe["run"])
+
+        check = probe["run"].split("skip_status=0", 1)[1]
+        check = "skip_status=0" + check
+        cases = {
+            "100% tests passed, 1 test passed out of 1": 0,
+            "1/1 Test #1: vellum.gpu.frame_readback_has_pixels ...***Skipped": 1,
+            "1/1 Test #1: vellum.gpu.frame_readback_has_pixels ...Not Run": 1,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / "build-linux/gpu-pixel-readback-ctest.log"
+            log.parent.mkdir()
+            for contents, expected in cases.items():
+                log.write_text(contents, encoding="utf-8")
+                result = subprocess.run(
+                    ["bash", "-c", "set -euo pipefail\n" + check],
+                    cwd=temporary,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, expected, contents)
+            log.unlink()
+            result = subprocess.run(
+                ["bash", "-c", "set -euo pipefail\n" + check],
+                cwd=temporary,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == "__main__":
