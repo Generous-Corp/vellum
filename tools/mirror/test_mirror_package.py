@@ -2120,6 +2120,26 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.write_record(record_platform="macos-arm64")
         self.plan("macos-arm64")
 
+    def test_platform_only_macos_closure_source_gets_its_recorded_compile_options(self) -> None:
+        source = "framework/core/runtime/src/macos_only.cpp"
+        cmake = "framework/core/runtime/CMakeLists.txt"
+        self.fixture.write(source, b"int macos_only() { return 6; }\n")
+        self.fixture.write(cmake, (b"add_library(pulp-runtime STATIC src/a.cpp src/macos_only.cpp)\n"
+                                   b"set_source_files_properties(src/macos_only.cpp PROPERTIES COMPILE_OPTIONS \"-O3\")\n"))
+        transfer = json.loads((self.fixture.repo / mp.FRAMEWORK_TRANSFER).read_text())
+        transfer["records"].extend([
+            {"framework_path": source, "framework_git_blob_sha": mp.git_blob_sha((self.fixture.repo / source).read_bytes())},
+            {"framework_path": cmake, "framework_git_blob_sha": mp.git_blob_sha((self.fixture.repo / cmake).read_bytes())},
+        ])
+        self.fixture.write(mp.FRAMEWORK_TRANSFER, json.dumps(transfer).encode())
+        receipt = json.loads((self.fixture.repo / f"provenance/mirror/receipts/{EXPORT_ID}.json").read_text())
+        self.assertNotIn("mirror/core/runtime/src/macos_only.cpp",
+                         {row["mirror_path"] for row in receipt["files"]})
+        self.write_record(["core/runtime/src/macos_only.cpp"], record_platform="macos-arm64")
+        plan = self.plan("macos-arm64")
+        self.assertEqual(plan["platform"], "macos-arm64")
+        self.assertEqual(plan["source_compile_options"]["core/runtime/src/macos_only.cpp"], ["-O3"])
+
     def test_macos_new_lock_requires_matching_closure(self) -> None:
         self.fixture.skia_asset = "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc"
         with self.assertRaises(mp.PlanError):
@@ -2492,15 +2512,23 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertEqual(pc.errors(repo), [])
         self.plan("linux-x64")
 
-    def stage_manifest(self) -> Path:
+    def stage_manifest(self, record_platform: str = "linux-x64") -> Path:
         pc = mp.platform_closures
-        self.write_record()
+        self.write_record(record_platform=record_platform)
         repo = self.fixture.repo
         (repo / pc.INDEX).unlink()
-        platform = repo / pc.ROOT / "linux-x64"
+        platform = repo / pc.ROOT / record_platform
         (platform / "record.json").unlink()
         self.assertEqual(pc.errors(repo), [])
         return platform / "foundation.json"
+
+    def test_macos_manifests_can_be_staged_before_the_platform_record(self) -> None:
+        manifest = self.stage_manifest("macos-arm64")
+        self.assertEqual(mp.platform_closures.errors(self.fixture.repo), [])
+        manifest.write_text(json.dumps({"schema": "pulp.vellum.closure.v1"}), encoding="utf-8")
+        self.assertEqual(mp.platform_closures.errors(self.fixture.repo), [
+            f"{mp.platform_closures.ROOT}/macos-arm64/foundation.json: configure must be an object"
+        ])
 
     def test_staging_refuses_unrelated_files_and_noncanonical_filenames(self) -> None:
         manifest = self.stage_manifest()

@@ -543,7 +543,7 @@ def errors(repo: Path) -> list[str]:
                 found.append(f"{ROOT}/{child.name}: platform entry must not be a symlink")
             elif child.is_dir():
                 record = child / "record.json"
-                if child.name in IDENTITIES and child.name != RECEIPT_PLATFORM \
+                if child.name in IDENTITIES \
                         and not record.is_symlink() and not record.exists():
                     found.extend(_staging_errors(repo, child))
                     continue
