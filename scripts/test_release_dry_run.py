@@ -189,6 +189,9 @@ if path == f"repos/{repo}/releases/latest":
     latest_id = state.get("latest_id")
     if latest_id is None:
         sys.exit("latest release was never promoted")
+    if state.get("malformed_latest_read") and state.get("promotion_count", 0) >= 1:
+        print("{}")
+        sys.exit(0)
     print(json.dumps(release_by_id(latest_id)))
     sys.exit(0)
 if method == "DELETE" and path.startswith(f"repos/{repo}/releases/assets/"):
@@ -251,6 +254,7 @@ class FakeGitHub:
                  fail_rollback: bool = False,
                  fail_after_promotion_scan: bool = False,
                  fail_latest_read: bool = False,
+                 malformed_latest_read: bool = False,
                  ineffective_rollback: bool = False,
                  initial_latest_id: int | None = None) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -281,6 +285,7 @@ class FakeGitHub:
                                           "fail_rollback": fail_rollback,
                                           "fail_after_promotion_scan": fail_after_promotion_scan,
                                           "fail_latest_read": fail_latest_read,
+                                          "malformed_latest_read": malformed_latest_read,
                                           "ineffective_rollback": ineffective_rollback}))
         self.log = self.root / "calls.log"
         self.log.write_text("")
@@ -665,6 +670,23 @@ class PublishStep(unittest.TestCase):
                 done, _ = self.run_publish("false", tag=tag, github=github)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertEqual(github.current()["latest_id"], 7)
+
+    def test_recovery_preserves_preexisting_latest_on_malformed_latest_read(self) -> None:
+        tag = "v0.1.10"
+        ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
+        ruleset["name"] = f"freeze-{tag}"
+        ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
+        old = {"id": 7, "tag_name": "v0.1.9", "name": "old", "body": "", "draft": False,
+               "immutable": True, "prerelease": False, "published_at": "2026-11-04T00:00:00Z", "assets": []}
+        github = FakeGitHub(self, {tag: TAG_OBJECT, "v0.1.9": TAG_OBJECT}, [old],
+                            rulesets=[ruleset], initial_latest_id=7, malformed_latest_read=True)
+        done, _ = self.run_publish("false", tag=tag, github=github)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("rollback failed; manual latest correction required", done.stdout + done.stderr)
+        self.assertEqual(github.current()["latest_id"], 7)
+        calls = github.calls()
+        self.assertTrue(any("make_latest=false" in call for call in calls))
+        self.assertTrue(any("make_latest=true" in call for call in calls))
 
     def test_recovery_keeps_a_retry_that_was_already_latest(self) -> None:
         tag = "v0.1.10"

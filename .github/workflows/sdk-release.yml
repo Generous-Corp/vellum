@@ -1045,7 +1045,7 @@ jobs:
                 local current_latest_id=""
                 if gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
                   > "$RUNNER_TEMP/release-current-latest.json" 2> "$RUNNER_TEMP/release-current-latest.error"; then
-                  current_latest_id="$(python3 - "$RUNNER_TEMP/release-current-latest.json" <<'PY2'
+                  if ! current_latest_id="$(python3 - "$RUNNER_TEMP/release-current-latest.json" <<'PY2'
           import json
           import sys
           from pathlib import Path
@@ -1056,7 +1056,12 @@ jobs:
               raise SystemExit("current latest release has a malformed ID")
           print(release_id)
           PY2
-                  )"
+                  )"; then
+                    # A successful API response can still be malformed. Keep
+                    # recovery running so the promoted release is disabled and
+                    # the previous winner is restored through the verified path.
+                    current_latest_id=""
+                  fi
                 fi
                 local expected_latest_id="$requested_latest_id"
                 # Preserve a winner another tag promoted after this run's
