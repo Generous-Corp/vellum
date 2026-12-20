@@ -78,7 +78,10 @@ class ProviderDsym(unittest.TestCase):
 
                 def fake_tool_output(arguments):
                     if "--uuid" in arguments:
-                        return "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
+                        return (
+                            "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
+                            "/tmp/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/provider\n"
+                        )
                     return "0x00000000: DW_TAG_compile_unit\n"
 
                 with mock.patch.object(builder.shutil, "which", return_value="dsymutil"):
@@ -209,6 +212,33 @@ class ProviderDsym(unittest.TestCase):
             recovery = list(root.glob(".vellum-sdk-rollback-*"))
             self.assertEqual(len(recovery), 1)
             shutil.rmtree(recovery[0], ignore_errors=True)
+
+    def test_publication_interrupt_restores_the_previous_release_set(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            names = ("sdk.tar.gz", "provider.dSYM.zip")
+            for name in names:
+                (root / name).write_bytes(b"old-" + name.encode())
+            staged = Path(tempfile.mkdtemp(prefix=".vellum-sdk-publish-", dir=root))
+            artifacts = []
+            for name in names:
+                source = staged / name
+                source.write_bytes(b"new-" + name.encode())
+                artifacts.append((source, root / name))
+            original_replace = builder.os.replace
+
+            def interrupt_between_replacements(source, destination):
+                if Path(source).parent == staged and Path(source).name == names[1]:
+                    raise KeyboardInterrupt
+                original_replace(source, destination)
+
+            with mock.patch.object(builder.os, "replace", side_effect=interrupt_between_replacements):
+                with self.assertRaises(KeyboardInterrupt):
+                    builder.publish_artifacts(artifacts, root)
+            self.assertEqual(
+                {name: (root / name).read_bytes() for name in names},
+                {name: b"old-" + name.encode() for name in names},
+            )
 
     def test_publication_removes_an_obsolete_provider_sidecar(self):
         with tempfile.TemporaryDirectory() as temporary:

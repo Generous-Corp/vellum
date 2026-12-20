@@ -652,11 +652,14 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
             raise ArtifactError("dsymutil produced no usable DWARF for the provider")
 
         uuid_pattern = re.compile(
-            r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+            r"(?m)^\s*UUID:\s*([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
+            r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})(?:\s|$)"
         )
 
         def uuids(path: Path) -> set[str]:
-            found = set(uuid_pattern.findall(run_output([dwarfdump, "--uuid", str(path)])))
+            found = {match.group(1) for match in uuid_pattern.finditer(
+                run_output([dwarfdump, "--uuid", str(path)])
+            )}
             if not found:
                 raise ArtifactError(f"dwarfdump found no UUID for {path.name}")
             return found
@@ -742,7 +745,7 @@ def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Pat
                 else:
                     os.replace(source, destination)
                 moved.append(destination)
-        except Exception:
+        except (Exception, KeyboardInterrupt):
             backed_destinations = {destination for _, destination in backups}
             rollback_error = None
             for destination in reversed(moved):
