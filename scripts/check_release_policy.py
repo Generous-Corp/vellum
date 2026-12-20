@@ -2369,8 +2369,8 @@ number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
 current=false
 if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRANCH"; then
   main_tip="$(git rev-parse origin/main)"
-  ours="$(git -c core.hooksPath=/dev/null patch-id --stable --verbatim < "$RUNNER_TEMP/bump/bump.patch" | cut -d' ' -f1)"
-  theirs="$(git -c core.hooksPath=/dev/null show FETCH_HEAD | git patch-id --stable --verbatim | cut -d' ' -f1)"
+  ours="$(git -c core.hooksPath=/dev/null patch-id --verbatim < "$RUNNER_TEMP/bump/bump.patch" | cut -d' ' -f1)"
+  theirs="$(git -c core.hooksPath=/dev/null show FETCH_HEAD | git patch-id --verbatim | cut -d' ' -f1)"
   bot="$(printf '%s\n%s\n%s\n%s' vellum-version-at-land vellum-version-at-land@users.noreply.github.com \
     vellum-version-at-land vellum-version-at-land@users.noreply.github.com)"
   if [ "$(git rev-list --count origin/main..FETCH_HEAD)" = 1 ] && [ -n "$ours" ] && [ "$ours" = "$theirs" ] \
@@ -2616,7 +2616,7 @@ git -c core.hooksPath=/dev/null -c user.name=vellum-version-at-land \
   -c user.email=vellum-version-at-land@users.noreply.github.com am --quiet "$patch"
 test "$(git rev-parse HEAD^)" = "$MAIN"
 paths="$RUNNER_TEMP/bump/paths"
-git -c core.hooksPath=/dev/null diff --name-only -z --no-renames "$MAIN" HEAD > "$paths"
+git -c core.hooksPath=/dev/null diff --name-only -z --no-renames --ignore-submodules=none "$MAIN" HEAD > "$paths"
 while IFS= read -r -d '' path; do
   ok=false
   for entry in "${allowed[@]}"; do [ "$path" = "$entry" ] && ok=true; done
