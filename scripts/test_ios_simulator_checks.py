@@ -160,6 +160,11 @@ class PlatformTests(Fixture):
                  "  cmdsize 24\n platform 7\n")
         self.assertFalse(checks.archive_member_match(valid + later, "7", archive, "member0.o"))
 
+    def test_selected_member_rejects_indented_spaced_later_member_record(self):
+        output = ("libx.a(member0.o):\n  other member.o:\nLoad command 1\n"
+                  "      cmd LC_BUILD_VERSION\n  cmdsize 24\n platform 7\n")
+        self.assertFalse(checks.archive_member_match(output, "7", "libx.a", "member0.o"))
+
     def test_selected_member_rejects_wrong_archive(self):
         output = self.otool_member(0, 7).replace("libx.a", "other.a", 1)
         self.assertFalse(checks.archive_member_match(output, "7", "libx.a", "member0.o"))

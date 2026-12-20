@@ -25,7 +25,7 @@ SDK_PLATFORMS = {"iphoneos": "2", "iphonesimulator": "7"}
 _ARCHIVE_HEADER = re.compile(r"^Archive : .+$")
 _ARCHIVE_MEMBER_HEADER = re.compile(r"^(?P<archive>.+)\((?P<member>[^()\n]+)\):[ \t]*$")
 _ARCHIVE_MEMBER_RECORD = re.compile(
-    r"^[ \t]*(?:.+\.a\([^()\n]+\)|[^()\s]+\.(?:o|bc|swiftmodule)):?[ \t]*$")
+    r"^[ \t]*(?:.+\.a\([^()\n]+\)|[^()\n]+\.(?:o|bc|swiftmodule)):?[ \t]*$")
 _OTOOL_TOP_LEVEL = re.compile(r"^(?:Load command \d+|Section)$")
 
 REQUIRED_TESTS = (
