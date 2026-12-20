@@ -38,6 +38,7 @@ endif()
 set(_root "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 get_filename_component(_root "${_root}" ABSOLUTE)
 set(_core "${_root}/framework/core")
+set(_android_object_marker "${CMAKE_CURRENT_LIST_DIR}/android_object_marker.hpp")
 
 set(_excluded
     runtime/src/big_integer.cpp
@@ -80,6 +81,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/android-sources.txt" "${_selected_text}\n")
 add_library(vellum-android-framework STATIC ${_sources})
 target_compile_features(vellum-android-framework PUBLIC cxx_std_20)
 target_compile_options(vellum-android-framework PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_compile_options(vellum-android-framework PRIVATE -include "${_android_object_marker}")
 target_compile_definitions(vellum-android-framework PUBLIC VELLUM_RUNTIME_LOG_SHARED_STATE=1)
 target_include_directories(vellum-android-framework PUBLIC
     "${_core}/runtime/include" "${_core}/state/include" "${_core}/events/include"
@@ -95,7 +97,7 @@ target_link_libraries(vellum-android-framework PUBLIC log android)
 if(VELLUM_ANDROID_GPU_SURFACE)
     add_library(vellum-android-gpu-surface STATIC ${_gpu_surface_sources})
     target_compile_features(vellum-android-gpu-surface PUBLIC cxx_std_20)
-    target_compile_definitions(vellum-android-gpu-surface PRIVATE __ANDROID__)
+    target_compile_options(vellum-android-gpu-surface PRIVATE -include "${_android_object_marker}")
     target_include_directories(vellum-android-gpu-surface PUBLIC
         "${_root}/framework/core/render/include"
         "${_root}/framework/core/render/platform/android"

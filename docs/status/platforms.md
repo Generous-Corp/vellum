@@ -13,7 +13,7 @@ This table is generated from the [capability manifest](capabilities.yaml) by
 | Linux | in progress | No published SDK. | Renderer, windowing, SDK archive. | [`linux`](../../.github/workflows/linux.yml) |
 | iOS | in progress | Nothing yet. | Build, simulator, device, package. | none yet |
 | macOS on Intel | in progress | No published SDK. | An x86_64 or universal SDK archive. | none yet |
-| Android | in progress | No published SDK. | Window, GPU surface, input, packaged app. | [`android-framework-arm64`](../../.github/workflows/android.yml) |
+| Android | in progress | No published SDK. | Window, GPU surface, input, packaged app. | [`android-framework`](../../.github/workflows/android.yml) |
 <!-- docs-sync: capabilities:end -->
 
 A project's `framework.lock` pins the SDK version, source commit, target and

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Platform closure records: what each platform other than macOS compiles.
+"""Platform closure records: what each indexed platform compiles.
 
 The export receipt's closures describe one configuration, Darwin arm64 with
 Skia. Every other platform's build graph comes from Pulp's own configure for
@@ -23,7 +23,7 @@ record; it runs no git. The mirror
 build (tools/mirror/mirror_package.py) plans a platform only from a record
 that passes, and the provenance lane checks every record.
 
-macOS needs no record: the receipt's closures are its closures.
+macOS uses the receipt's closures only when it has no indexed record.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ EXPORTER = "tools/scripts/vellum_closure.py"
 SHA40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 UNIT_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
-# The platform the export receipt's closures describe; it has no record.
+# The platform the historical export receipt's closures describe.
 RECEIPT_PLATFORM = "macos-arm64"
 # Pulp builds its view-audio target for macOS only. Membership is read from the
 # recorded closure (the targets it carries and links), never from file names:
@@ -197,13 +197,20 @@ def index(repo: Path) -> dict[str, str]:
     return parse_index(_load_json(repo, INDEX, "the platform index"))
 
 
+def record_present(repo: Path, key: str) -> bool:
+    """Whether a platform directory carries a record, including invalid symlinks."""
+    directory = repo / ROOT / key
+    record = directory / "record.json"
+    return directory.is_symlink() or record.is_symlink() or record.exists()
+
+
 def parse_index(document: Any) -> dict[str, str]:
     if not isinstance(document, dict) or set(document) != {"schema", "platforms"} \
             or document["schema"] != INDEX_SCHEMA or not isinstance(document["platforms"], dict):
         raise RecordError(f"{INDEX}: must be an object with schema {INDEX_SCHEMA} and a platforms object")
     out = {}
     for key, relative in sorted(document["platforms"].items()):
-        if key not in IDENTITIES or key == RECEIPT_PLATFORM:
+        if key not in IDENTITIES:
             raise RecordError(f"{INDEX}: {key!r} is not a platform that takes a record")
         if relative != f"{ROOT}/{key}/record.json":
             raise RecordError(f"{INDEX}: the record of {key} is {ROOT}/{key}/record.json, not {relative!r}")
@@ -543,8 +550,7 @@ def errors(repo: Path) -> list[str]:
                 found.append(f"{ROOT}/{child.name}: platform entry must not be a symlink")
             elif child.is_dir():
                 record = child / "record.json"
-                if child.name in IDENTITIES and child.name != RECEIPT_PLATFORM \
-                        and not record.is_symlink() and not record.exists():
+                if child.name in IDENTITIES and not record_present(repo, child.name):
                     found.extend(_staging_errors(repo, child))
                     continue
                 found.append(f"{ROOT}/{child.name}/ is not listed in {INDEX}")
