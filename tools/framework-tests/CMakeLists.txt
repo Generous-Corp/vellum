@@ -58,6 +58,8 @@ set_target_properties(vellum-framework-gpu-compute-header-test PROPERTIES
     CXX_STANDARD_REQUIRED ON)
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     gpu_compute_header_test.cpp)
+add_test(NAME vellum.framework.gpu-compute-header COMMAND vellum-framework-gpu-compute-header-test)
+set_tests_properties(vellum.framework.gpu-compute-header PROPERTIES LABELS framework)
 
 # Keep a public-header consumer independent from the mirrored implementation
 # targets so missing standard-library includes fail at the package boundary.
