@@ -23,6 +23,14 @@ class LandedPortTest(unittest.TestCase):
         skia_block = cmake.split("if(PULP_HAS_SKIA)", 1)[1].split("endif()", 1)[0]
         self.assertIn("src/skia_chromium_raw_ptr_compat.cpp", skia_block)
 
+    def test_windows_link_probe_uses_the_native_canvas_target(self):
+        root = Path(__file__).resolve().parents[2]
+        cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+        probe = cmake.split("add_executable(vellum-chromium-raw-ptr-link-test", 1)[1]
+        probe = probe.split("add_test(NAME vellum.chromium-raw-ptr-link", 1)[0]
+        self.assertIn("PRIVATE pulp-canvas", probe)
+        self.assertNotIn("vellum::canvas", probe)
+
 
 if __name__ == "__main__":
     unittest.main()
