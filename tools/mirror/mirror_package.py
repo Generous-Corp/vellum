@@ -558,7 +558,11 @@ def load_closures(repo: Path, receipt: dict[str, Any]) -> list[tuple[str, dict[s
     units = []
     for unit in receipt.get("units", []):
         relative = unit.get("closure_manifest")
-        path = repo / str(relative)
+        if not platform_closures.safe_relative_path(relative):
+            raise PlanError(f"closure manifest path is unsafe: {relative!r}")
+        path = (repo / relative).resolve()
+        if not path.is_relative_to(repo.resolve()):
+            raise PlanError(f"closure manifest path escapes the checkout: {relative}")
         if not path.is_file():
             raise PlanError(f"closure manifest is missing: {relative}")
         if sha256_file(path) != unit.get("closure_sha256"):
@@ -2154,12 +2158,14 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                 else:
                     continue
                 other_targets[other] = {target["name"] for _, closure in other_units
-                                        for target in closure.get("targets", [])}
+                                        for target in closure.get("targets", [])
+                                        if target.get("type") == "STATIC_LIBRARY"}
         except platform_closures.RecordError as error:
             raise PlanError(str(error)) from error
     unknown = sorted(f"{path} (target {target})" for path, target in unknown_rows.items()
                      if platform in scopes[path]
-                     or not any(target in other_targets.get(other, ()) for other in scopes[path]))
+                     or not (recorded := scopes[path] & other_targets.keys())
+                     or not all(target in other_targets[other] for other in recorded))
     if unknown:
         raise PlanError("the ports ledger adds sources to targets no closure builds and "
                         f"{framework_ports.UNITS} does not declare: {unknown[:5]}")

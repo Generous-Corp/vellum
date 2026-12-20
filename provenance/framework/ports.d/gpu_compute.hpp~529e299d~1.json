@@ -5,6 +5,6 @@
   "origin": "native",
   "pulp_commits": [],
   "pulp_path": null,
-  "reason": "Adapt the pinned Pulp source to the Vellum framework spellings required by the name-debt ratchet.",
+  "reason": "Adapt core/render/include/pulp/render/gpu_compute.hpp from Pulp revisions f93601aef1049ea1266b91dbfd4fb0b5d7b98df8 and f3f5ad76870cfc2fa7e03181c969f9e3395d68b6 to the Vellum framework spellings required by the name-debt ratchet.",
   "target": null
 }
