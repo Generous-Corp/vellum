@@ -147,8 +147,7 @@ def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dic
 def archives(version: str, platform: str) -> tuple[str, ...]:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("invalid release version")
-    kinds = ARCHIVES[:1] if platform == "darwin-x64" else ARCHIVES
-    return tuple(f"{kind}-{version}-{platform}.tar.gz" for kind in kinds)
+    return tuple(f"{kind}-{version}-{platform}.tar.gz" for kind in ARCHIVES)
 
 
 def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path]:
@@ -159,15 +158,12 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
     for platform in platforms:
         rows.update({name: root / "gpu" / platform / name for name in archives(version, platform)})
         suffix = "" if platform == LEGACY_PLATFORM else f"-{platform}"
-        receipts = ["sdk-verification", "sdk-installed-validation"]
-        if platform != "darwin-x64":
-            receipts.extend(("gpu-runtime-verification", "rmlui-sdk-verification", "web-payload"))
-        for name in receipts:
+        for name in ("sdk-verification", "sdk-installed-validation", "gpu-runtime-verification",
+                     "rmlui-sdk-verification", "web-payload"):
             local = name if name == "web-payload" else f"trusted-{name}"
             rows[f"{name}{suffix}.json"] = trusted_leg(root, platform) / f"{local}.json"
-        if platform != "darwin-x64":
-            for name in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
-                rows[f"{name}{suffix}.sha256"] = trusted_leg(root, platform) / f"{name}.sha256"
+        for name in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
+            rows[f"{name}{suffix}.sha256"] = trusted_leg(root, platform) / f"{name}.sha256"
     return rows
 
 
@@ -182,7 +178,7 @@ def checksum_line(path: Path) -> str:
 def write_checksums(root: Path, version: str, platforms: list[str]) -> None:
     lines = [checksum_line(root / "trusted" / name) for name in INSTALLERS]
     for platform in platforms:
-        sdk = archives(version, platform)[0]
+        sdk, _, _ = archives(version, platform)
         lines.append(checksum_line(root / "gpu" / platform / sdk))
     (root / "trusted/SHA256SUMS").write_bytes("".join(sorted(lines)).encode("ascii"))
 
@@ -365,7 +361,7 @@ def check_mirror(mirror: object) -> None:
 # Whether each target's SDK is the native application SDK (True) or the GPU +
 # mirror SDK (False): sdk_target_profile.PROFILES, which a policy file may not
 # import; cli/tests/test_gpu_mirror_validation.py holds the two equal.
-APPLICATION_PROFILES = {"darwin-arm64": True, "darwin-x64": False, "linux-x64": False, "windows-x64": False}
+APPLICATION_PROFILES = {"darwin-arm64": True, "linux-x64": False, "windows-x64": False}
 
 
 def application_profile(platform: str) -> bool:
@@ -436,10 +432,7 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
             raise ValueError("SDK receipt claims differ from the verified artifact")
         check_mirror(record["mirror"])
         if not application:
-            checks = GPU_MIRROR_CHECKS
-            if platform == "darwin-x64":
-                checks = checks | {"installed_cli_identity", "installed_x64_binaries"}
-            if not success_checks(record.get("checks"), checks):
+            if not success_checks(record.get("checks"), GPU_MIRROR_CHECKS):
                 raise ValueError("SDK receipt has incomplete installed checks")
             return
         rmlui = record["rmlui"]
@@ -541,8 +534,7 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
         descriptor, descriptor_sha256 = check_descriptor(pin_root, PULP_REPOSITORY)
         check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"),
                                  descriptor, descriptor_sha256, view_audio_dir)
-        if platform != "darwin-x64":
-            check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
+        check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
         check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"], platform)
     except (InstallError, Mismatch, Unusable) as error:
         raise ValueError(str(error)) from error
@@ -563,22 +555,19 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     if (gpu / "SHA256SUMS").read_bytes() != "".join(sorted(lines)).encode("ascii"):
         raise ValueError(f"{platform} source checksums differ")
 
-    with tarfile.open(archive, "r:gz") as handle:
-        verify_sdk_receipts(trusted, version, platform, commit, digest, handle, root / "release-source-pin",
-                            source_fetch_receipt=gpu / "pulp-view-audio-archive.json")
-        if platform == "darwin-x64":
-            return
-        matches = [member for member in handle.getmembers() if member.name == "web/manifest.json"]
-        if len(matches) != 1 or not matches[0].isfile():
-            raise ValueError("SDK archive web manifest coverage differs")
-        with handle.extractfile(matches[0]) as stream:
-            manifest = json.loads(stream.read().decode("utf-8"), object_pairs_hook=reject_duplicates)
-
     evidence = read_json(gpu / "web-payload.json")
     if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "output"}:
         raise ValueError("web payload evidence fields differ")
     if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
         raise ValueError("web payload evidence source differs")
+    with tarfile.open(archive, "r:gz") as handle:
+        verify_sdk_receipts(trusted, version, platform, commit, digest, handle, root / "release-source-pin",
+                            source_fetch_receipt=gpu / "pulp-view-audio-archive.json")
+        matches = [member for member in handle.getmembers() if member.name == "web/manifest.json"]
+        if len(matches) != 1 or not matches[0].isfile():
+            raise ValueError("SDK archive web manifest coverage differs")
+        with handle.extractfile(matches[0]) as stream:
+            manifest = json.loads(stream.read().decode("utf-8"), object_pairs_hook=reject_duplicates)
     # JSON serialization preserves boolean versus numeric values at every depth.
     staged = {key: evidence[key] for key in evidence if key != "output"}
     if json.dumps(staged, sort_keys=True, allow_nan=False) != json.dumps(

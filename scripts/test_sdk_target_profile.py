@@ -91,8 +91,7 @@ class SkiaArchiveHelp(unittest.TestCase):
                     if "--skia-archive" in action.option_strings)
         self.assertIn("on darwin-arm64 the native GPU host, Authoring, @vellum/ui and CLI payload "
                       "(needs --node-binary)", text)
-        self.assertIn("on darwin-x64, linux-x64 and windows-x64 the GPU renderer and mirror units only, "
-                      "without Node", text)
+        self.assertIn("on linux-x64 and windows-x64 the GPU renderer and mirror units only, without Node", text)
 
 
 if __name__ == "__main__":

@@ -413,26 +413,6 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertIn("release-assets-verification.json", linked)
         self.assertNotIn("experimental", notes)
 
-    def test_the_intel_leg_publishes_only_the_sdk_and_its_receipts(self) -> None:
-        import sdk_release_matrix as matrix
-
-        platforms = ["darwin-arm64", "darwin-x64"]
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            rows = matrix.asset_rows(root, "0.2.9", platforms)
-            self.assertEqual({name for name in rows if "darwin-x64" in name}, {
-                "vellum-sdk-0.2.9-darwin-x64.tar.gz",
-                "sdk-verification-darwin-x64.json",
-                "sdk-installed-validation-darwin-x64.json",
-            })
-            for name, path in rows.items():
-                if name in matrix.INSTALLERS or name.startswith("vellum-sdk-"):
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(name.encode())
-            matrix.write_checksums(root, "0.2.9", platforms)
-            self.assertIn("  vellum-sdk-0.2.9-darwin-x64.tar.gz\n",
-                          rows["SHA256SUMS"].read_text())
-
     def test_v026_darwin_inventory(self) -> None:
         notes = release_notes.render(self.REPOSITORY, "v0.2.6", self.DARWIN_ASSETS)
         base = self.DOWNLOAD_BASE

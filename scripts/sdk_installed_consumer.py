@@ -3,8 +3,8 @@
 
 Every pinned-Skia SDK carries the GPU renderer and the landed mirror's units,
 installed where its runtime image manifest names them. A macOS SDK is also
-the native application SDK on Apple silicon, which validate_installed_sdk.py installs and
-drives through its whole journey. An Intel Mac, Linux or Windows SDK is the GPU + mirror
+the native application SDK, which validate_installed_sdk.py installs and
+drives through its whole journey. A Linux or Windows SDK is the GPU + mirror
 SDK: no app host, authoring runtime, @vellum/ui or RmlUi package, and no
 shell installer or activation on Windows. It is verified and extracted by
 the installer core alone, then judged by the mirror's CMake consumer.
@@ -38,9 +38,7 @@ SUPPORT_ROOT = (
     else REPO
 )
 # The GPU frontend image the provider topology probe compares with the
-# provider, by operating system. Native applications on Apple silicon and
-# other hosts are checked through the same installed consumer contract. The
-# probe reads Mach-O symbol tables and
+# provider, by operating system. The probe reads Mach-O symbol tables and
 # dyld fixups (nm -m, dyld_info), so it runs only where those exist.
 TOPOLOGY_GPU_IMAGES = {"darwin": "lib/libvellum-gpu.dylib"}
 
@@ -282,11 +280,6 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     images = runtime_images((sdk_prefix / RUNTIME_IMAGES_MANIFEST).read_bytes(), verification["target"])
     if missing := sorted(path for path in images.values() if not (sdk_prefix / path).is_file()):
         raise ValidationError(f"GPU + mirror SDK lacks the runtime images its manifest names: {missing}")
-    intel = verification["target"] == "darwin-x64"
-    if intel:
-        for image in sorted((*sdk_prefix.rglob("*.dylib"), *sdk_prefix.rglob("*.a"))):
-            run(["lipo", "-verify_arch", "x86_64", str(image)], cwd=root)
-        validate_sdk_launcher(sdk_prefix)
     consumer_source, consumer_build = root / "consumer-source", root / "consumer-build"
     shutil.copytree(SUPPORT_ROOT / "apps/minimal-scene", consumer_source)
     run(["cmake", "-S", str(consumer_source), "-B", str(consumer_build), f"-DCMAKE_PREFIX_PATH={sdk_prefix}",
@@ -310,8 +303,6 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
         "installed_mirror_phase6_debts_inert": mirror["inertness"]["inert"],
         "installed_mirror_single_skia_provider": mirror["two_providers_refused"],
     }
-    if intel:
-        checks.update(installed_x64_binaries=True, installed_cli_identity=True)
     if not all(passed is True for passed in checks.values()):
         failed = sorted(name for name, passed in checks.items() if passed is not True)
         raise ValidationError(f"installed GPU + mirror SDK validation checks failed: {failed}")
