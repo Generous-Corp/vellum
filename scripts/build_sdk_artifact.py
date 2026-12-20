@@ -724,6 +724,7 @@ def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Pat
         rollback = Path(tempfile.mkdtemp(prefix=".vellum-sdk-rollback-", dir=output_dir))
         backups: list[tuple[Path, Path]] = []
         moved: list[Path] = []
+        preserve_rollback = False
         try:
             for source, destination in artifacts:
                 if source is not None and (not source.is_file() or source.is_symlink()):
@@ -742,15 +743,26 @@ def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Pat
                     os.replace(source, destination)
                 moved.append(destination)
         except Exception:
+            backed_destinations = {destination for _, destination in backups}
             for destination in reversed(moved):
-                if destination.is_file() or destination.is_symlink():
+                if destination not in backed_destinations and (destination.is_file() or destination.is_symlink()):
                     destination.unlink()
+            rollback_error = None
             for backup, destination in backups:
                 if backup.exists():
-                    os.replace(backup, destination)
+                    try:
+                        os.replace(backup, destination)
+                    except OSError as error:
+                        rollback_error = error
+            if rollback_error is not None:
+                preserve_rollback = True
+                raise ArtifactError(
+                    f"artifact publication rollback failed; recovery files retained at {rollback}"
+                ) from rollback_error
             raise
         finally:
-            shutil.rmtree(rollback, ignore_errors=True)
+            if not preserve_rollback:
+                shutil.rmtree(rollback, ignore_errors=True)
 
 
 def static_archives(install_tree: Path, target: str) -> list[Path]:

@@ -185,6 +185,31 @@ class ProviderDsym(unittest.TestCase):
                 {name: b"old-" + name.encode() for name in names},
             )
 
+    def test_publication_retains_recovery_files_if_restore_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            old = root / "sdk.tar.gz"
+            old.write_bytes(b"old")
+            staged = root / "stage"
+            staged.mkdir()
+            new = staged / old.name
+            new.write_bytes(b"new")
+            original_replace = builder.os.replace
+
+            def fail_publish_and_restore(source, destination):
+                if Path(source) == new:
+                    raise OSError("simulated publication failure")
+                if ".vellum-sdk-rollback-" in str(source):
+                    raise OSError("simulated restore failure")
+                original_replace(source, destination)
+
+            with mock.patch.object(builder.os, "replace", side_effect=fail_publish_and_restore):
+                with self.assertRaisesRegex(builder.ArtifactError, "recovery files retained"):
+                    builder.publish_artifacts([(new, old)], root)
+            recovery = list(root.glob(".vellum-sdk-rollback-*"))
+            self.assertEqual(len(recovery), 1)
+            shutil.rmtree(recovery[0], ignore_errors=True)
+
     def test_publication_removes_an_obsolete_provider_sidecar(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -277,7 +302,12 @@ class NativeConfigureOptions(unittest.TestCase):
             cmake,
         )
         self.assertIn(
-            'elseif(CMAKE_BUILD_TYPE STREQUAL "Release")\n'
+            'string(TOUPPER "${CMAKE_BUILD_TYPE}" _vellum_build_type_upper)\n'
+            '            if(CMAKE_CONFIGURATION_TYPES)',
+            cmake,
+        )
+        self.assertIn(
+            'elseif(_vellum_build_type_upper STREQUAL "RELEASE")\n'
             "                add_test(NAME vellum.provider-release-symbols\n",
             cmake,
         )
