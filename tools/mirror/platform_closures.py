@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Platform closure records: what each platform other than macOS compiles.
+"""Platform closure records: what each indexed platform compiles.
 
 The export receipt's closures describe one configuration, Darwin arm64 with
 Skia. Every other platform's build graph comes from Pulp's own configure for
@@ -23,7 +23,7 @@ record; it runs no git. The mirror
 build (tools/mirror/mirror_package.py) plans a platform only from a record
 that passes, and the provenance lane checks every record.
 
-macOS needs no record: the receipt's closures are its closures.
+macOS uses the receipt's closures only when it has no indexed record.
 """
 
 from __future__ import annotations
@@ -51,12 +51,17 @@ EXPORTER = "tools/scripts/vellum_closure.py"
 SHA40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 UNIT_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
-# The platform the export receipt's closures describe; it has no record.
+# The platform the historical export receipt's closures describe.
 RECEIPT_PLATFORM = "macos-arm64"
 # Pulp builds its view-audio target for macOS only. Membership is read from the
 # recorded closure (the targets it carries and links), never from file names:
 # pulp-view-core itself owns sources such as midi_learn_menu.cpp.
 VIEW_AUDIO_TARGET = "pulp-view-audio"
+# Closure artifacts are generated JSON records. Keep the importer bounded even
+# when a remote artifact is malformed or unexpectedly compressed.
+MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+MAX_MEMBER_BYTES = 16 * 1024 * 1024
+MAX_TOTAL_MEMBER_BYTES = 64 * 1024 * 1024
 # Each platform key and the configure identity its closures must carry
 # (CMake's CMAKE_SYSTEM_NAME and CMAKE_SYSTEM_PROCESSOR, as Pulp's exporter
 # records them).
@@ -90,6 +95,8 @@ def verify_export_artifact(repo: Path, key: str, record: dict[str, Any], archive
     metadata, and closure manifests must all agree with the record before the
     provenance lane accepts the platform.
     """
+    if len(archive) > MAX_ARCHIVE_BYTES:
+        raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact exceeds the size limit")
     export = record["export"]
     if hashlib.sha256(archive).hexdigest() != export["artifact_sha256"]:
         raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact digest differs from the record")
@@ -109,8 +116,20 @@ def verify_export_artifact(repo: Path, key: str, record: dict[str, Any], archive
         if any(not name or name.startswith(("/", "\\")) or ".." in Path(name).parts
                for name in names):
             raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact contains an unsafe member")
+        total_size = 0
+
+        def read_member(name: str) -> bytes:
+            nonlocal total_size
+            info = handle.getinfo(name)
+            if info.file_size < 0 or info.file_size > MAX_MEMBER_BYTES:
+                raise RecordError(f"{ROOT}/{key}/record.json: downloaded {name} exceeds the member size limit")
+            total_size += info.file_size
+            if total_size > MAX_TOTAL_MEMBER_BYTES:
+                raise RecordError(f"{ROOT}/{key}/record.json: downloaded Pulp artifact exceeds the total member size limit")
+            return handle.read(info)
+
         try:
-            export_meta = json.loads(handle.read("export.json"))
+            export_meta = json.loads(read_member("export.json"))
         except (UnicodeDecodeError, ValueError, KeyError) as exc:
             raise RecordError(f"{ROOT}/{key}/record.json: downloaded export.json is unreadable: {exc}") from exc
         expected_meta = {
@@ -125,7 +144,7 @@ def verify_export_artifact(repo: Path, key: str, record: dict[str, Any], archive
         downloaded_units = []
         for unit in record["units"]:
             name = f"{unit['name']}.json"
-            data = handle.read(name)
+            data = read_member(name)
             digest = hashlib.sha256(data).hexdigest()
             if digest != unit["closure_sha256"]:
                 raise RecordError(f"{ROOT}/{key}/record.json: downloaded {name} differs from the record")
@@ -203,7 +222,7 @@ def parse_index(document: Any) -> dict[str, str]:
         raise RecordError(f"{INDEX}: must be an object with schema {INDEX_SCHEMA} and a platforms object")
     out = {}
     for key, relative in sorted(document["platforms"].items()):
-        if key not in IDENTITIES or key == RECEIPT_PLATFORM:
+        if key not in IDENTITIES:
             raise RecordError(f"{INDEX}: {key!r} is not a platform that takes a record")
         if relative != f"{ROOT}/{key}/record.json":
             raise RecordError(f"{INDEX}: the record of {key} is {ROOT}/{key}/record.json, not {relative!r}")
