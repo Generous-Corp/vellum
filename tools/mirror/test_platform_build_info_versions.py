@@ -16,6 +16,7 @@ spec.loader.exec_module(mirror_package)
 
 WINDOWS_EXPORT_SHA = "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"  # Pulp closure run 49550815072
 ANDROID_EXPORT_SHA = "5f4faf4d03d91e7c6f99989c49330a5f411eb877"
+ANDROID_X86_EXPORT_SHA = "b6e63c404d49778cae843cee5ad4ab2adc3091a4"
 
 
 class PlatformBuildInfoVersionsTest(unittest.TestCase):
@@ -28,6 +29,13 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
         self.assertEqual(record["pulp_sha"], ANDROID_EXPORT_SHA)
         receipt = mirror_package.platform_build_receipt({"build_info_version": "0.0.0"}, record)
         self.assertEqual(receipt, {"pulp_sha": ANDROID_EXPORT_SHA, "build_info_version": "1.299.0"})
+
+    def test_android_x86_64_build_info_uses_the_export_commit_and_sdk_version(self) -> None:
+        record, units = mirror_package.platform_closures.load_record(HERE.parent.parent, "android-x86_64")
+        self.assertEqual(len(units), 9)
+        self.assertEqual(record["pulp_sha"], ANDROID_X86_EXPORT_SHA)
+        receipt = mirror_package.platform_build_receipt({"build_info_version": "0.0.0"}, record)
+        self.assertEqual(receipt, {"pulp_sha": ANDROID_X86_EXPORT_SHA, "build_info_version": "1.300.0"})
 
     def test_an_unlisted_commit_has_no_version(self) -> None:
         # Control: a commit with no row yields None, which Configure reports as a missing version.

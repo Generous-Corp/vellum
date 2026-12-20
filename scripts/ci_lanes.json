@@ -107,6 +107,10 @@
         ]
       },
       {
+        "script": "scripts/test_linux_gpu_readback_workflow.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_ci_lanes.py",
         "isolated": true
       },
