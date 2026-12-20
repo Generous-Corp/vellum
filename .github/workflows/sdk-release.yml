@@ -11,6 +11,15 @@ on:
     workflows: [Locked macOS GPU proof]
     types: [completed]
 
+# GitHub's `make_latest` flag is repository-wide, while each run also mutates a
+# tag-scoped draft and its assets.  Keep the whole finalizer exclusive so a
+# second tag cannot overwrite latest (or a retry can race the same draft).
+concurrency:
+  # GitHub latest is repository-wide. Serialize draft, publication and latest
+  # mutation together so no release can roll back another tag's winner.
+  group: sdk-release-${{ github.repository }}
+  cancel-in-progress: false
+
 permissions:
   actions: read
   contents: read
@@ -940,7 +949,8 @@ jobs:
             gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
               > "$RUNNER_TEMP/releases-for-latest.json"
             latest_status=0
-            python3 - "$RUNNER_TEMP/releases-for-latest.json" "$RELEASE_TAG" "$release_id" <<'PY' || latest_status=$?
+            python3 - "$RUNNER_TEMP/releases-for-latest.json" "$RELEASE_TAG" "$release_id" \
+              "$RUNNER_TEMP/release-published.json" <<'PY' || latest_status=$?
           import json
           import re
           import sys
@@ -949,6 +959,7 @@ jobs:
           payload = json.loads(Path(sys.argv[1]).read_text())
           tag = sys.argv[2]
           expected_id = int(sys.argv[3])
+          published = json.loads(Path(sys.argv[4]).read_text())
           if not isinstance(payload, list):
               raise SystemExit("GitHub releases response is not a list")
           if all(isinstance(row, dict) for row in payload):
@@ -957,7 +968,12 @@ jobs:
               rows = [row for page in payload for row in page]
           else:
               raise SystemExit("GitHub releases response has malformed pages")
+          if not isinstance(published, dict) or published.get("id") != expected_id \
+                  or published.get("tag_name") != tag or published.get("draft") is not False:
+              raise SystemExit("published release record does not match the verified release")
           canonical = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+          ids = []
+          tags = []
           versions = []
           for release in rows:
               if not isinstance(release, dict):
@@ -968,6 +984,8 @@ jobs:
               candidate = release.get("tag_name")
               if not isinstance(candidate, str) or not candidate:
                   raise SystemExit("GitHub release has a malformed tag name")
+              ids.append(release_id)
+              tags.append(candidate)
               if not isinstance(release.get("draft"), bool) or not isinstance(release.get("prerelease"), bool):
                   raise SystemExit("GitHub release has malformed eligibility flags")
               published_at = release.get("published_at")
@@ -978,6 +996,8 @@ jobs:
               match = canonical.fullmatch(candidate)
               if match and not release["draft"] and not release["prerelease"]:
                   versions.append((tuple(int(part) for part in match.groups()), candidate, release_id))
+          if len(ids) != len(set(ids)) or len(tags) != len(set(tags)):
+              raise SystemExit("GitHub releases response has non-unique IDs or tags")
           matches = [row for row in rows if row.get("tag_name") == tag]
           if len(matches) != 1:
               raise SystemExit("GitHub releases response does not contain one verified release")
@@ -994,11 +1014,105 @@ jobs:
               echo "::error::could not establish the newest published non-prerelease release"
               exit 1
             else
+              # The workflow is repository-wide exclusive because latest is a
+              # repository-wide mutation. Capture the previous winner so every
+              # post-PATCH failure can restore it, rather than leaving latest
+              # empty after clearing a stale promotion.
+              previous_latest_id=""
+              previous_latest_error="$RUNNER_TEMP/release-previous-latest.error"
+              if ! gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+                > "$RUNNER_TEMP/release-previous-latest.json" 2> "$previous_latest_error"; then
+                if ! grep -Eq '404|Not Found|latest release was never promoted' "$previous_latest_error"; then
+                  echo "::error::could not determine the previous latest release; refusing promotion"
+                  exit 1
+                fi
+              else
+                previous_latest_id="$(python3 - "$RUNNER_TEMP/release-previous-latest.json" <<'PY2'
+          import json
+          import sys
+          from pathlib import Path
+
+          release = json.loads(Path(sys.argv[1]).read_text())
+          release_id = release.get("id")
+          if isinstance(release_id, bool) or not isinstance(release_id, int) or release_id <= 0:
+              raise SystemExit("previous latest release has a malformed ID")
+          print(release_id)
+          PY2
+                )"
+              fi
+              restore_latest() {
+                local reason="$1" rollback_status=0 requested_latest_id="${2:-$previous_latest_id}"
+                local current_latest_id=""
+                if gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+                  > "$RUNNER_TEMP/release-current-latest.json" 2> "$RUNNER_TEMP/release-current-latest.error"; then
+                  current_latest_id="$(python3 - "$RUNNER_TEMP/release-current-latest.json" <<'PY2'
+          import json
+          import sys
+          from pathlib import Path
+
+          release = json.loads(Path(sys.argv[1]).read_text())
+          release_id = release.get("id")
+          if isinstance(release_id, bool) or not isinstance(release_id, int) or release_id <= 0:
+              raise SystemExit("current latest release has a malformed ID")
+          print(release_id)
+          PY2
+                  )"
+                fi
+                local expected_latest_id="$requested_latest_id"
+                # Preserve a winner another tag promoted after this run's
+                # snapshot. If this retry was already latest, keep that binding
+                # instead of clearing it before recovery.
+                if [ -n "$current_latest_id" ] && [ "$current_latest_id" != "$release_id" ]; then
+                  expected_latest_id="$current_latest_id"
+                fi
+                if [ "$expected_latest_id" != "$release_id" ]; then
+                  if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+                    -f make_latest=false > /dev/null; then
+                    rollback_status=1
+                  fi
+                  if [ -n "$expected_latest_id" ]; then
+                    if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$expected_latest_id" \
+                      -f make_latest=true > /dev/null; then
+                      rollback_status=1
+                    fi
+                  fi
+                fi
+                recovery_error="$RUNNER_TEMP/release-latest-recovery.error"
+                if [ -n "$expected_latest_id" ]; then
+                  if ! gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+                    > "$RUNNER_TEMP/release-latest-recovery.json" 2> "$recovery_error" ||
+                    ! python3 - "$RUNNER_TEMP/release-latest-recovery.json" "$expected_latest_id" <<'PY2'
+          import json
+          import sys
+          from pathlib import Path
+
+          release = json.loads(Path(sys.argv[1]).read_text())
+          if release.get("id") != int(sys.argv[2]):
+              raise SystemExit("latest recovery selected the wrong release")
+          PY2
+                  then
+                    rollback_status=1
+                  fi
+                elif gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+                  > "$RUNNER_TEMP/release-latest-recovery.json" 2> "$recovery_error"; then
+                  rollback_status=1
+                elif ! grep -Eq '404|Not Found|latest release was never promoted' "$recovery_error"; then
+                  rollback_status=1
+                fi
+                if [ "$rollback_status" -ne 0 ]; then
+                  echo "::error::$reason; rollback failed; manual latest correction required"
+                else
+                  echo "::error::$reason; promotion reverted and latest reconciled"
+                fi
+                exit 1
+              }
               # Re-read the live retirement record after the complete scan and
               # immediately before the repository-wide latest mutation.
               verify_release_guard
-              gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
-                -f make_latest=true > "$RUNNER_TEMP/release-latest-promoted.json"
+              if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+                -f make_latest=true > "$RUNNER_TEMP/release-latest-promoted.json"; then
+                restore_latest "latest promotion request failed"
+              fi
               guard_status=0
               set +e
               # Run the post-write guard in a command substitution with
@@ -1009,27 +1123,19 @@ jobs:
               guard_status=$?
               set -e
               if [ "$guard_status" -ne 0 ]; then
-                # Retirement can be recorded while the API request is in
-                # flight. Undo the promotion before failing so a revoked tag
-                # is never left advertised as latest.
-                if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
-                  -f make_latest=false > /dev/null; then
-                  echo "::error::latest promotion guard failed and rollback failed; manual latest correction required"
-                  exit 1
-                fi
-                echo "::error::latest promotion guard failed; promotion reverted"
-                exit 1
+                restore_latest "latest promotion guard failed"
               fi
-              # A repository-wide concurrency group has only one pending slot,
-              # so a third release can otherwise displace a distinct tag. Let
-              # every release run and re-check the winner after promotion;
-              # if a newer release appeared during the write, undo this stale
-              # promotion and leave the newer release as latest.
-              gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-                > "$RUNNER_TEMP/releases-after-latest.json"
+              # Every operation after the mutation is part of one recovery
+              # path. A failed scan, latest read, or readback must restore the
+              # prior winner before the job exits.
+              if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                > "$RUNNER_TEMP/releases-after-latest.json"; then
+                restore_latest "latest promotion re-check could not read releases"
+              fi
               post_latest_status=0
               set +e
-              python3 - "$RUNNER_TEMP/releases-after-latest.json" "$RELEASE_TAG" "$release_id" <<'PY'
+              python3 - "$RUNNER_TEMP/releases-after-latest.json" "$RELEASE_TAG" "$release_id" \
+                "$RUNNER_TEMP/release-published.json" "$RUNNER_TEMP/latest-winner-id" <<'PY2'
           import json
           import re
           import sys
@@ -1038,6 +1144,7 @@ jobs:
           payload = json.loads(Path(sys.argv[1]).read_text())
           tag = sys.argv[2]
           expected_id = int(sys.argv[3])
+          published = json.loads(Path(sys.argv[4]).read_text())
           if not isinstance(payload, list):
               raise SystemExit("GitHub releases response is not a list")
           if all(isinstance(row, dict) for row in payload):
@@ -1046,7 +1153,12 @@ jobs:
               rows = [row for page in payload for row in page]
           else:
               raise SystemExit("GitHub releases response has malformed pages")
+          if not isinstance(published, dict) or published.get("id") != expected_id \
+                  or published.get("tag_name") != tag or published.get("draft") is not False:
+              raise SystemExit("published release record does not match the verified release")
           canonical = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+          ids = []
+          tags = []
           versions = []
           for release in rows:
               if not isinstance(release, dict):
@@ -1057,6 +1169,8 @@ jobs:
               candidate = release.get("tag_name")
               if not isinstance(candidate, str) or not candidate:
                   raise SystemExit("GitHub release has a malformed tag name")
+              ids.append(release_id)
+              tags.append(candidate)
               if not isinstance(release.get("draft"), bool) or not isinstance(release.get("prerelease"), bool):
                   raise SystemExit("GitHub release has malformed eligibility flags")
               published_at = release.get("published_at")
@@ -1067,31 +1181,33 @@ jobs:
               match = canonical.fullmatch(candidate)
               if match and not release["draft"] and not release["prerelease"]:
                   versions.append((tuple(int(part) for part in match.groups()), candidate, release_id))
+          if len(ids) != len(set(ids)) or len(tags) != len(set(tags)):
+              raise SystemExit("GitHub releases response has non-unique IDs or tags")
           matches = [row for row in rows if row.get("tag_name") == tag]
           if len(matches) != 1 or matches[0].get("id") != expected_id:
               raise SystemExit("GitHub releases response changed the verified release ID")
-          if not versions or max(versions)[2] != expected_id:
+          if not versions:
               raise SystemExit(2)
-          PY
+          winner_id = max(versions)[2]
+          Path(sys.argv[5]).write_text(str(winner_id))
+          if winner_id != expected_id:
+              raise SystemExit(2)
+          PY2
               post_latest_status=$?
               set -e
               if [ "$post_latest_status" -ne 0 ]; then
-                if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
-                  -f make_latest=false > /dev/null; then
-                  echo "::error::latest promotion became stale and rollback failed; manual latest correction required"
-                  exit 1
-                fi
                 if [ "$post_latest_status" -eq 2 ]; then
-                  echo "release $RELEASE_TAG was superseded during latest promotion; promotion reverted"
-                else
-                  echo "::error::latest promotion re-check failed; promotion reverted"
+                  winner_id="$(cat "$RUNNER_TEMP/latest-winner-id" 2>/dev/null || true)"
+                  restore_latest "release $RELEASE_TAG was superseded during latest promotion" "$winner_id"
                 fi
-                exit 1
+                restore_latest "latest promotion re-check failed"
               fi
-              gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
-                > "$RUNNER_TEMP/release-latest.json"
-              python3 - "$RUNNER_TEMP/release-latest-promoted.json" \
-                "$RUNNER_TEMP/release-latest.json" "$RELEASE_TAG" "$release_id" <<'PY'
+              if ! gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+                > "$RUNNER_TEMP/release-latest.json"; then
+                restore_latest "latest promotion latest read failed"
+              fi
+              if ! python3 - "$RUNNER_TEMP/release-latest-promoted.json" \
+                "$RUNNER_TEMP/release-latest.json" "$RELEASE_TAG" "$release_id" <<'PY2'
           import json
           import sys
           from pathlib import Path
@@ -1102,7 +1218,10 @@ jobs:
               release = json.loads(Path(filename).read_text())
               if release.get("id") != expected_id or release.get("tag_name") != expected_tag:
                   raise SystemExit("GitHub latest release does not match the verified release ID")
-          PY
+          PY2
+              then
+                restore_latest "latest promotion readback failed"
+              fi
             fi
           fi
 
