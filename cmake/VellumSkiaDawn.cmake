@@ -204,9 +204,9 @@ install(DIRECTORY "${_vellum_skia_include}/webgpu/"
 add_library(vellum-skia-dawn-provider SHARED
     "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.cpp")
 add_library(Vellum::SkiaDawnProvider ALIAS vellum-skia-dawn-provider)
-target_compile_options(vellum-skia-dawn-provider PRIVATE
-    "$<$<CONFIG:Release>:-g>")
 if(APPLE)
+    target_compile_options(vellum-skia-dawn-provider PRIVATE
+        "$<$<CONFIG:Release>:-g>")
     set(_vellum_provider_exports_source "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.exports")
     set(_vellum_provider_export_rules_file "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.rules")
     set(_vellum_provider_exports "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.exports")

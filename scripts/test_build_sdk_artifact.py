@@ -265,7 +265,7 @@ class NativeConfigureOptions(unittest.TestCase):
         cmake = (SCRIPT_DIR.parent / "cmake/VellumSkiaDawn.cmake").read_text(encoding="utf-8")
         self.assertIn(
             'target_compile_options(vellum-skia-dawn-provider PRIVATE\n'
-            '    "$<$<CONFIG:Release>:-g>")',
+            '        "$<$<CONFIG:Release>:-g>")',
             cmake,
         )
 
