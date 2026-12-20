@@ -489,10 +489,17 @@ if(VELLUM_BUILD_TESTS)
                 COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_provider_dead_strip.py"
                     "$<TARGET_FILE:vellum-skia-dawn-provider>")
-            add_test(NAME vellum.provider-release-symbols CONFIGURATIONS Release
-                COMMAND "${Python3_EXECUTABLE}"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_provider_release_symbols.py"
-                    "$<TARGET_FILE:vellum-skia-dawn-provider>")
+            if(CMAKE_BUILD_TYPE STREQUAL "Release")
+                add_test(NAME vellum.provider-release-symbols
+                    COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_provider_release_symbols.py"
+                        "$<TARGET_FILE:vellum-skia-dawn-provider>")
+            elseif(CMAKE_CONFIGURATION_TYPES)
+                add_test(NAME vellum.provider-release-symbols CONFIGURATIONS Release
+                    COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_provider_release_symbols.py"
+                        "$<TARGET_FILE:vellum-skia-dawn-provider>")
+            endif()
         endif()
 
         add_executable(vellum-legacy-config-caller-test

@@ -157,6 +157,11 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
         rows[name] = root / name
     for platform in platforms:
         rows.update({name: root / "gpu" / platform / name for name in archives(version, platform)})
+        if platform == LEGACY_PLATFORM:
+            sidecar = f"vellum-sdk-{version}-{platform}-provider.dSYM.zip"
+            sidecar_path = root / "gpu" / platform / sidecar
+            if sidecar_path.is_file():
+                rows[sidecar] = sidecar_path
         suffix = "" if platform == LEGACY_PLATFORM else f"-{platform}"
         for name in ("sdk-verification", "sdk-installed-validation", "gpu-runtime-verification",
                      "rmlui-sdk-verification", "web-payload"):
@@ -180,6 +185,10 @@ def write_checksums(root: Path, version: str, platforms: list[str]) -> None:
     for platform in platforms:
         sdk, _, _ = archives(version, platform)
         lines.append(checksum_line(root / "gpu" / platform / sdk))
+        if platform == LEGACY_PLATFORM:
+            sidecar = root / "gpu" / platform / f"vellum-sdk-{version}-{platform}-provider.dSYM.zip"
+            if sidecar.is_file():
+                lines.append(checksum_line(sidecar))
     (root / "trusted/SHA256SUMS").write_bytes("".join(sorted(lines)).encode("ascii"))
 
 

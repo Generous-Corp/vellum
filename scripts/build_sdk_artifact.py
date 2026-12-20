@@ -12,7 +12,7 @@ renderer and the mirror's units for CMake consumers.
 from __future__ import annotations
 
 import argparse
-import fcntl
+import contextlib
 import fnmatch
 import gzip
 import hashlib
@@ -30,6 +30,11 @@ import tarfile
 import tempfile
 import zipfile
 from typing import Iterable
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -588,7 +593,9 @@ def normalize_macho_executable(path: Path, commit: str, target: str) -> None:
     run([codesign, "--verify", "--strict", str(path)])
 
 
-def normalize_macho_dylibs(install_tree: Path, commit: str, target: str) -> None:
+def normalize_macho_dylibs(
+    install_tree: Path, commit: str, target: str, *, canonicalize_paths: bool = True
+) -> None:
     """Give every installed dylib stable UUID and ad-hoc signature identities."""
 
     codesign = shutil.which("codesign")
@@ -606,7 +613,8 @@ def normalize_macho_dylibs(install_tree: Path, commit: str, target: str) -> None
         ).digest()[:16])
         identity[6] = (identity[6] & 0x0F) | 0x50
         identity[8] = (identity[8] & 0x3F) | 0x80
-        canonicalize_macho_temp_root(path)
+        if canonicalize_paths:
+            canonicalize_macho_temp_root(path)
         rewrite_macho_uuid(path, bytes(identity))
         identifier = "org.generous.vellum.dylib." + hashlib.sha256(
             relative.encode("utf-8")
@@ -690,11 +698,29 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
         raise
 
 
+@contextlib.contextmanager
+def publication_lock(output_dir: Path):
+    lock_path = output_dir / ".vellum-sdk-publish.lock"
+    with lock_path.open("a+b") as lock:
+        lock.seek(0)
+        if os.name == "nt":
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Path) -> None:
     """Replace a validated artifact set, restoring the old set on failure."""
 
-    with (output_dir / ".vellum-sdk-publish.lock").open("a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with publication_lock(output_dir):
         rollback = Path(tempfile.mkdtemp(prefix=".vellum-sdk-rollback-", dir=output_dir))
         backups: list[tuple[Path, Path]] = []
         moved: list[Path] = []
@@ -706,7 +732,7 @@ def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Pat
                     if not destination.is_file() or destination.is_symlink():
                         raise ArtifactError(f"artifact destination is not a regular file: {destination.name}")
                     backup = rollback / destination.name
-                    os.replace(destination, backup)
+                    shutil.copy2(destination, backup)
                     backups.append((backup, destination))
             for source, destination in artifacts:
                 if source is None:
@@ -725,7 +751,6 @@ def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Pat
             raise
         finally:
             shutil.rmtree(rollback, ignore_errors=True)
-            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def static_archives(install_tree: Path, target: str) -> list[Path]:
@@ -1085,6 +1110,13 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             if target.startswith(("linux-", "windows-")):
                 normalize_native_binaries(install_tree, commit, target, signed_vendor_binaries(target))
             if profile and target == "darwin-arm64":
+                # Keep the original debug-map paths resolvable for dsymutil,
+                # while assigning the deterministic UUID that the final
+                # normalized provider will retain.
+                normalize_macho_dylibs(install_tree, commit, target, canonicalize_paths=False)
+                sidecar_archive = emit_provider_dsym(
+                    install_tree, publication_dir, FRAMEWORK_VERSION, target
+                )
                 normalize_macho_dylibs(install_tree, commit, target)
                 for path in executables_to_normalize(install_tree / "bin"):
                     normalize_macho_executable(path, commit, target)
@@ -1116,10 +1148,6 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             # Generate the sidecar in the private publication directory. Nothing
             # reaches the destination until the SDK, sidecar, checksums and
             # evidence have all been produced and validated.
-            if profile and target == "darwin-arm64":
-                sidecar_archive = emit_provider_dsym(
-                    install_tree, publication_dir, FRAMEWORK_VERSION, target
-                )
             asset_name = f"vellum-sdk-{FRAMEWORK_VERSION}-{target}.tar.gz"
             archive = publication_dir / asset_name
             write_archive(payload, archive)

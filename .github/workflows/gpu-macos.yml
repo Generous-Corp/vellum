@@ -1354,24 +1354,28 @@ jobs:
           test "$(python3 cli/vellum_cli.py --version)" = \
             "vellum $VELLUM_RELEASE_VERSION"
           archive="$VELLUM_RELEASE_ARCHIVE"
+          sidecar="vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64-provider.dSYM.zip"
+          sidecar_present=false
           test "$archive" = \
             "vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz"
+          if [ -f "$first/$sidecar" ]; then sidecar_present=true; fi
           if [ "$single_build" != true ]; then
             python3 scripts/compare_sdk_archives.py "$first/$archive" "$second/$archive"
-            cmp "$first/SHA256SUMS" "$second/SHA256SUMS"
+            first_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$first/SHA256SUMS")"
+            second_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$second/SHA256SUMS")"
+            test -n "$first_sdk_sum" && test "$first_sdk_sum" = "$second_sdk_sum"
           fi
           (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
           shasum -a 256 "$first/$archive" > "$RUNNER_TEMP/vellum-sdk.sha256"
           cp "$first/$archive" "$RUNNER_TEMP/$archive"
+          if [ "$sidecar_present" = true ]; then cp "$first/$sidecar" "$RUNNER_TEMP/$sidecar"; fi
           cp scripts/install.sh "$RUNNER_TEMP/install.sh"
           cp scripts/install_core.py "$RUNNER_TEMP/install_core.py"
+          checksum_inputs=("$archive" install.sh install_core.py)
+          if [ "$sidecar_present" = true ]; then checksum_inputs+=("$sidecar"); fi
           (
             cd "$RUNNER_TEMP"
-            shasum -a 256 \
-              "$archive" \
-              install.sh \
-              install_core.py \
-              | LC_ALL=C sort > SHA256SUMS
+            shasum -a 256 "${checksum_inputs[@]}" | LC_ALL=C sort > SHA256SUMS
             shasum -a 256 -c SHA256SUMS
           )
           python3 scripts/verify_sdk_artifact.py \
@@ -2368,6 +2372,7 @@ jobs:
             ${{ runner.temp }}/html-import*.json.stderr
             ${{ runner.temp }}/cdp-timings.jsonl
             ${{ runner.temp }}/${{ env.VELLUM_RELEASE_ARCHIVE }}
+            ${{ runner.temp }}/vellum-sdk-${{ env.VELLUM_RELEASE_VERSION }}-darwin-arm64-provider.dSYM.zip
             ${{ runner.temp }}/install.sh
             ${{ runner.temp }}/install_core.py
             ${{ runner.temp }}/SHA256SUMS
