@@ -45,9 +45,28 @@ jobs:
           set -euo pipefail
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || exit 1
           source_workflow="$(git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml")"
+          # Parse the tagged workflow's jobs mapping. A missing or unreadable
+          # declaration is an error; only a structurally verified legacy file
+          # may select the ARM-only matrix.
           intel=''
-          if grep -qx '  sdk-intel-release:' <<< "$source_workflow"; then
+          if printf '%s\n' "$source_workflow" | ruby -ryaml -e '
+            text = STDIN.read
+            begin
+              doc = YAML.safe_load(text, aliases: false)
+            rescue StandardError => error
+              warn "tagged gpu workflow is unreadable: #{error.message}"
+              exit 2
+            end
+            jobs = doc.is_a?(Hash) && doc["jobs"]
+            abort "tagged gpu workflow has no readable jobs mapping" unless jobs.is_a?(Hash)
+            job = jobs["sdk-intel-release"]
+            abort "tagged gpu workflow has an unreadable sdk-intel-release declaration" unless job.is_a?(Hash)
+            abort "sdk-intel-release declaration is missing its Intel runner" unless job["runs-on"] == "macos-15-intel"
+          '; then
             intel=',{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
+          else
+            status=$?
+            test "$status" = 1 || exit "$status"
           fi
           printf 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}%s]}\n' \
             "$intel" >> "$GITHUB_OUTPUT"
@@ -478,6 +497,7 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ steps.finalizer-token.outputs.token }}
+          RELEASE_MATRIX: ${{ needs.release-platforms.outputs.matrix }}
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = Generous-Corp/vellum
@@ -516,10 +536,18 @@ jobs:
           jobs = [row for page in pages for row in page["jobs"]]
           if not all(isinstance(row, dict) for row in jobs):
               raise SystemExit("source-run job row is malformed")
-          for name in ("gpu-macos-arm64", "sterile-consumer"):
+          required = ["gpu-macos-arm64", "sterile-consumer"]
+          matrix = json.loads(os.environ.get("RELEASE_MATRIX", "{}"))
+          if any(row.get("platform") == "darwin-x64" for row in matrix.get("include", [])):
+              required.append("sdk-intel-release")
+          for name in required:
               matches = [row for row in jobs if row.get("name") == name]
               if len(matches) != 1 or matches[0].get("conclusion") != "success" or matches[0].get("head_sha") != expected["head_sha"]:
                   raise SystemExit(f"missing exact successful source job: {name}")
+          if "sdk-intel-release" in required:
+              intel = next(row for row in jobs if row.get("name") == "sdk-intel-release")
+              if intel.get("id") is None or intel.get("head_sha") != expected["head_sha"]:
+                  raise SystemExit("Intel source job is not bound to the tagged head")
           PY
           remote_row="$(
             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" \
@@ -660,6 +688,8 @@ jobs:
           mkdir "$lock_root"
           git show "$SOURCE_COMMIT:provenance/third-party-lock.json" \
             > "$lock_root/third-party-lock.json"
+          git show "$SOURCE_COMMIT:gpu-runtime/renderer-lock.json" \
+            > "$lock_root/renderer-lock.json"
           git show "$SOURCE_COMMIT:provenance/renderer-attestation.json" \
             > "$lock_root/renderer-attestation.json"
           # Every asset a builder-attested record names is fetched from the
@@ -701,6 +731,41 @@ jobs:
             fi
             proof+=("--$flag" "$lock_root/renderer-$flag")
           done < "$lock_root/renderer-assets.tsv"
+          # Each selected leg must carry a renderer binding produced by its
+          # successful source job. The binding ties the renderer archive and
+          # tagged lock digest to that leg's build evidence.
+          legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
+          binding_root="$RUNNER_TEMP/renderer-leg-bindings"
+          mkdir -p "$binding_root"
+          while read -r platform artifact; do
+            leg_root="$binding_root/$platform"
+            mkdir -p "$leg_root"
+            gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              --name "$artifact" --dir "$leg_root"
+            python3 - "$leg_root" "$platform" "$SOURCE_COMMIT" "$lock_root/renderer-lock.json" "$RUNNER_TEMP/source-run-jobs.json" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          root, platform, source, lock_path, jobs_path = map(pathlib.Path, sys.argv[1:])
+          rows = list(root.rglob("renderer-binding.json"))
+          if len(rows) != 1:
+              raise SystemExit(f"{platform}: renderer binding is missing or duplicated")
+          value = json.loads(rows[0].read_text())
+          pages = json.loads(jobs_path.read_text())
+          jobs = [row for page in pages for row in page.get("jobs", [])]
+          expected_name = "sdk-intel-release" if platform == "darwin-x64" else "gpu-macos-arm64"
+          matches = [row for row in jobs if row.get("name") == expected_name]
+          expected_lock = hashlib.sha256(pathlib.Path(lock_path).read_bytes()).hexdigest()
+          if (value.get("schema") != "vellum.renderer-leg-binding.v1"
+                  or value.get("platform") != platform
+                  or len(matches) != 1
+                  or value.get("source_job") != expected_name
+                  or value.get("source_run_id") != int(os.environ["SOURCE_RUN_ID"])
+                  or value.get("source_commit") != str(source)
+                  or value.get("renderer_lock_sha256") != expected_lock
+                  or not isinstance(value.get("renderer_archive_sha256"), str)
+                  or len(value["renderer_archive_sha256"]) != 64):
+              raise SystemExit(f"{platform}: renderer binding does not match the tagged source")
+          PY
+          done <<< "$legs"
           python3 -I tools/provenance/verify_renderer_dependency.py \
             --lock "$lock_root/third-party-lock.json" \
             --attestation "$lock_root/renderer-attestation.json" \

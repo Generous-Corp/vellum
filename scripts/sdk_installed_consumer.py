@@ -3,7 +3,7 @@
 
 Every pinned-Skia SDK carries the GPU renderer and the landed mirror's units,
 installed where its runtime image manifest names them. A macOS SDK is also
-the native application SDK, which validate_installed_sdk.py installs and
+the native application SDK on Apple silicon, which validate_installed_sdk.py installs and
 drives through its whole journey. An Intel Mac, Linux or Windows SDK is the GPU + mirror
 SDK: no app host, authoring runtime, @vellum/ui or RmlUi package, and no
 shell installer or activation on Windows. It is verified and extracted by
@@ -38,7 +38,9 @@ SUPPORT_ROOT = (
     else REPO
 )
 # The GPU frontend image the provider topology probe compares with the
-# provider, by operating system. The probe reads Mach-O symbol tables and
+# provider, by operating system. Native applications on Apple silicon and
+# other hosts are checked through the same installed consumer contract. The
+# probe reads Mach-O symbol tables and
 # dyld fixups (nm -m, dyld_info), so it runs only where those exist.
 TOPOLOGY_GPU_IMAGES = {"darwin": "lib/libvellum-gpu.dylib"}
 

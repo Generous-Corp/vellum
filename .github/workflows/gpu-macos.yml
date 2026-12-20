@@ -1422,6 +1422,21 @@ jobs:
             --archive "$VELLUM_SKIA_ARCHIVE" \
             --require-macho
 
+      - name: Bind renderer evidence to the ARM64 build
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        run: |
+          set -euo pipefail
+          python3 - "$VELLUM_SKIA_ARCHIVE" "$GITHUB_SHA" "$RUNNER_TEMP/renderer-binding.json" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          archive, source, output = map(pathlib.Path, sys.argv[1:])
+          lock = pathlib.Path("gpu-runtime/renderer-lock.json")
+          value = {"schema": "vellum.renderer-leg-binding.v1", "platform": "darwin-arm64",
+                   "source_job": os.environ["GITHUB_JOB"], "source_run_id": int(os.environ["GITHUB_RUN_ID"]),
+                   "source_commit": str(source), "renderer_archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+                   "renderer_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest()}
+          output.write_text(json.dumps(value, sort_keys=True) + "\n")
+          PY
+
       - name: Prove and install the gpu-runtime package for mirror consumers
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
         timeout-minutes: 20
@@ -2397,6 +2412,7 @@ jobs:
             ${{ runner.temp }}/web-payload.json
             ${{ runner.temp }}/phase3-browser-evidence.json
             ${{ runner.temp }}/release-trust.json
+            ${{ runner.temp }}/renderer-binding.json
             ${{ runner.temp }}/pulp-view-audio/libpulp-view-audio.a
             ${{ runner.temp }}/pulp-view-audio-archive.json
           if-no-files-found: warn
@@ -2628,6 +2644,20 @@ jobs:
             --step "Verify the locked renderer archive" --output "$RUNNER_TEMP/intel-renderer.sh"
           bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/intel-renderer.sh"
 
+      - name: Bind renderer evidence to the Intel build
+        run: |
+          set -euo pipefail
+          python3 - "$VELLUM_SKIA_ARCHIVE" "$GITHUB_SHA" "$RUNNER_TEMP/renderer-binding.json" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          archive, source, output = map(pathlib.Path, sys.argv[1:])
+          lock = pathlib.Path("gpu-runtime/renderer-lock.json")
+          value = {"schema": "vellum.renderer-leg-binding.v1", "platform": "darwin-x64",
+                   "source_job": os.environ["GITHUB_JOB"], "source_run_id": int(os.environ["GITHUB_RUN_ID"]),
+                   "source_commit": str(source), "renderer_archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+                   "renderer_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest()}
+          output.write_text(json.dumps(value, sort_keys=True) + "\n")
+          PY
+
       - name: Build the Intel SDK twice and compare the archives
         env:
           CCACHE_DISABLE: "1"
@@ -2660,7 +2690,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-macos-intel-evidence
-          path: ${{ runner.temp }}/sdk-intel/
+          path: |
+            ${{ runner.temp }}/sdk-intel/
+            ${{ runner.temp }}/renderer-binding.json
           if-no-files-found: error
           retention-days: 90
 
