@@ -2097,6 +2097,60 @@ class PlatformRecordPlanTest(unittest.TestCase):
         with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
             self.plan("macos-arm64")
 
+    def test_foreign_non_static_target_is_refused(self) -> None:
+        target = "pulp-fixture-host"
+        self.port_linux_host(["linux-x64"], target)
+        self.write_record(target_name=target)
+        self.plan("macos-arm64")
+        for kind in ("SHARED_LIBRARY", "INTERFACE_LIBRARY", "EXECUTABLE"):
+            with self.subTest(kind=kind):
+                self.rewrite_closure(lambda closure: closure["targets"][0].update(name=target, type=kind))
+                with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
+                    self.plan("macos-arm64")
+
+    def test_foreign_target_missing_from_one_scoped_record_is_refused(self) -> None:
+        target = "pulp-fixture-host"
+        self.port_linux_host(["linux-x64", "windows-x64"], target)
+        self.write_record(target_name=target)
+        self.write_record(record_platform="windows-x64", target_name=target)
+        index = self.fixture.repo / mp.platform_closures.INDEX
+        index.write_text(json.dumps({"schema": mp.platform_closures.INDEX_SCHEMA, "platforms": {
+            key: f"provenance/framework/platforms/{key}/record.json"
+            for key in ("linux-x64", "windows-x64")}}))
+        self.plan("macos-arm64")
+        indexed = index.read_bytes()
+        self.rewrite_closure(lambda closure: closure["targets"][0].update(name="pulp-other"))
+        index.write_bytes(indexed)
+        with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
+            self.plan("macos-arm64")
+
+    def test_foreign_target_missing_from_one_scoped_index_record_is_refused(self) -> None:
+        target = "pulp-fixture-host"
+        self.port_linux_host(["linux-x64", "windows-x64"], target)
+        self.write_record(record_platform="windows-x64", target_name=target)
+        with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
+            self.plan("macos-arm64")
+
+    def test_receipt_manifest_paths_are_rejected_before_open(self) -> None:
+        repo = self.fixture.repo
+        outside = repo.parent / "outside.json"
+        outside.write_text(json.dumps(self.fixture.closure))
+        link = repo / "escaped"
+        link.symlink_to(repo.parent, target_is_directory=True)
+        _, receipt = mp.newest_receipt(repo)
+        original_open = Path.open
+
+        def guarded_open(path, *args, **kwargs):
+            self.assertNotEqual(path.resolve(), outside.resolve(), "outside file was opened")
+            return original_open(path, *args, **kwargs)
+
+        for relative in (str(outside), "../outside.json", "escaped/outside.json", None, ""):
+            with self.subTest(relative=relative):
+                receipt["units"][0]["closure_manifest"] = relative
+                with mock.patch.object(Path, "open", guarded_open):
+                    with self.assertRaisesRegex(mp.PlanError, "closure manifest path"):
+                        mp.load_closures(repo, receipt)
+
     def test_a_nonmac_closure_carrying_the_view_audio_target_is_refused(self) -> None:
         # A view-core source whose name looks like audio is still view-core's.
         self.write_record(["core/view/src/midi_learn_menu.cpp", "core/view/src/widgets/visualizers.cpp"])
