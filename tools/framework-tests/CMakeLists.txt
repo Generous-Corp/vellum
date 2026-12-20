@@ -810,6 +810,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
     vellum_add_framework_test(headless-surface-gpu
         SOURCES headless_surface_gpu_test.cpp
         UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    set_property(TEST vellum.framework.headless-surface-gpu APPEND PROPERTY LABELS gui)
     target_include_directories(vellum-framework-headless-surface-gpu-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     # In the GPU lane (VELLUM_REQUIRE_GPU=ON) a missing or broken device is a
@@ -823,7 +824,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
                 -DEXPECTED_OUTPUT=FAIL
                 -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
         set_tests_properties(vellum.framework.headless-surface-gpu-required-failure
-            PROPERTIES LABELS framework)
+            PROPERTIES LABELS "framework;gui")
     else()
         set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES SKIP_RETURN_CODE 77)
     endif()
