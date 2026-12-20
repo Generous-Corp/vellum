@@ -254,6 +254,11 @@ class ProviderDsym(unittest.TestCase):
                     (build_dir / "CMakeCache.txt").write_text(
                         "CMAKE_PROJECT_VERSION:STATIC=0.2.9\n", encoding="utf-8"
                     )
+                elif arguments[:2] == ["cmake", "--install"]:
+                    install_dir = Path(arguments[arguments.index("--prefix") + 1])
+                    provider = install_dir / "lib/libvellum-skia-dawn-provider.dylib"
+                    provider.parent.mkdir(parents=True, exist_ok=True)
+                    provider.write_bytes(b"provider")
 
             def fake_sidecar(_install, destination, _version, _target):
                 sidecar = destination / "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM.zip"
@@ -293,6 +298,8 @@ class NativeConfigureOptions(unittest.TestCase):
             '        "$<$<CONFIG:Release>:-g>")',
             cmake,
         )
+        source = inspect.getsource(builder.build)
+        self.assertIn('run([strip_tool, "-S", str(provider_binary)])', source)
 
     def test_provider_release_symbols_test_is_release_only(self):
         cmake = (SCRIPT_DIR.parent / "CMakeLists.txt").read_text(encoding="utf-8")

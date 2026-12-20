@@ -744,10 +744,13 @@ def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Pat
                 moved.append(destination)
         except Exception:
             backed_destinations = {destination for _, destination in backups}
+            rollback_error = None
             for destination in reversed(moved):
                 if destination not in backed_destinations and (destination.is_file() or destination.is_symlink()):
-                    destination.unlink()
-            rollback_error = None
+                    try:
+                        destination.unlink()
+                    except OSError as error:
+                        rollback_error = error
             for backup, destination in backups:
                 if backup.exists():
                     try:
@@ -1129,6 +1132,13 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 sidecar_archive = emit_provider_dsym(
                     install_tree, publication_dir, FRAMEWORK_VERSION, target
                 )
+                strip_tool = shutil.which("strip")
+                if strip_tool is None:
+                    raise ArtifactError("Darwin SDK artifacts require strip to remove debug maps")
+                provider_binary = next(path for path in sorted(install_tree.rglob(
+                    "libvellum-skia-dawn-provider*.dylib"
+                )) if path.is_file() and not path.is_symlink())
+                run([strip_tool, "-S", str(provider_binary)])
                 normalize_macho_dylibs(install_tree, commit, target)
                 for path in executables_to_normalize(install_tree / "bin"):
                     normalize_macho_executable(path, commit, target)
