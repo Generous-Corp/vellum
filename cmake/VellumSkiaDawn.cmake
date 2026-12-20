@@ -247,7 +247,8 @@ if(APPLE)
     endif()
     target_link_options(vellum-skia-dawn-provider PRIVATE
         "LINKER:-exported_symbols_list,${_vellum_provider_exports}"
-        "LINKER:-dead_strip")
+        "LINKER:-dead_strip"
+        "$<$<CONFIG:Release>:LINKER:-x>")
     set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY LINK_DEPENDS
         "${_vellum_provider_export_rules_file}"
         "${CMAKE_CURRENT_LIST_DIR}/../scripts/provider_exports.py"

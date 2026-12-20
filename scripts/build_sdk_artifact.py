@@ -594,6 +594,31 @@ def normalize_macho_dylibs(install_tree: Path, commit: str, target: str) -> None
         run([codesign, "--verify", "--strict", str(path)])
 
 
+def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, target: str) -> Path:
+    """Emit the provider's debug symbols as a release asset outside the SDK payload."""
+
+    if not target.startswith("darwin-"):
+        raise ArtifactError("provider dSYM assets are supported only for Darwin SDKs")
+    dsymutil = shutil.which("dsymutil")
+    if dsymutil is None:
+        raise ArtifactError("Darwin SDK artifacts require dsymutil for provider debug symbols")
+    providers = sorted(
+        path for path in install_tree.rglob("libvellum-skia-dawn-provider*.dylib")
+        if path.is_file() and not path.is_symlink()
+    )
+    if len(providers) != 1:
+        raise ArtifactError(f"expected one installed provider for dSYM, found {len(providers)}")
+    temporary = output_dir / f"vellum-sdk-{version}-{target}-provider.dSYM"
+    if temporary.exists():
+        shutil.rmtree(temporary)
+    run([dsymutil, str(providers[0]), "-o", str(temporary)])
+    archive_base = output_dir / temporary.name
+    archive = Path(shutil.make_archive(str(archive_base), "zip", root_dir=temporary.parent,
+                                       base_dir=temporary.name))
+    shutil.rmtree(temporary)
+    return archive
+
+
 def static_archives(install_tree: Path, target: str) -> list[Path]:
     """The installed static and import libraries, which are ar archives on every target."""
 
@@ -903,6 +928,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     )
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    debug_symbols_asset: Path | None = None
     with tempfile.TemporaryDirectory(prefix="vellum-sdk-artifact-") as temporary_text:
         temporary = Path(temporary_text)
         build_dir = temporary / "build"
@@ -949,6 +975,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             normalize_native_binaries(install_tree, commit, target, signed_vendor_binaries(target))
         if profile and target == "darwin-arm64":
             normalize_macho_dylibs(install_tree, commit, target)
+            debug_symbols_asset = emit_provider_dsym(
+                install_tree, output_dir, FRAMEWORK_VERSION, target)
             for path in executables_to_normalize(install_tree / "bin"):
                 normalize_macho_executable(path, commit, target)
         if profile:
@@ -982,11 +1010,17 @@ def build(args: argparse.Namespace) -> dict[str, object]:
 
     digest = sha256(archive)
     checksums = output_dir / "SHA256SUMS"
-    checksums.write_text(f"{digest}  {asset_name}\n", encoding="utf-8")
+    checksum_lines = [f"{digest}  {asset_name}"]
+    if debug_symbols_asset is not None:
+        checksum_lines.append(f"{sha256(debug_symbols_asset)}  {debug_symbols_asset.name}")
+    checksums.write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
     evidence: dict[str, object] = {
         "schema": EVIDENCE_SCHEMA,
         "artifact": asset_name,
         "artifact_sha256": digest,
+        **({"debug_symbols_asset": debug_symbols_asset.name,
+            "debug_symbols_sha256": sha256(debug_symbols_asset)}
+           if debug_symbols_asset is not None else {}),
         "checksums": checksums.name,
         "framework_version": FRAMEWORK_VERSION,
         "source_commit": commit,
