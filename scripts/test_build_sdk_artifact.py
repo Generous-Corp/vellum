@@ -157,6 +157,33 @@ class ProviderDsym(unittest.TestCase):
                 existing,
             )
 
+    def test_publication_failure_restores_the_previous_release_set(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            names = ("sdk.tar.gz", "provider.dSYM.zip", "SHA256SUMS", "sdk.evidence.json")
+            for name in names:
+                (root / name).write_bytes(b"old-" + name.encode())
+            staged = Path(tempfile.mkdtemp(prefix=".vellum-sdk-publish-", dir=root))
+            artifacts = []
+            for name in names:
+                source = staged / name
+                source.write_bytes(b"new-" + name.encode())
+                artifacts.append((source, root / name))
+            original_replace = builder.os.replace
+
+            def fail_on_checksums(source, destination):
+                if Path(source).parent == staged and Path(source).name == "SHA256SUMS":
+                    raise OSError("simulated destination failure")
+                original_replace(source, destination)
+
+            with mock.patch.object(builder.os, "replace", side_effect=fail_on_checksums):
+                with self.assertRaisesRegex(OSError, "simulated destination failure"):
+                    builder.publish_artifacts(artifacts, root)
+            self.assertEqual(
+                {name: (root / name).read_bytes() for name in names},
+                {name: b"old-" + name.encode() for name in names},
+            )
+
 
 class NativeConfigureOptions(unittest.TestCase):
     def test_provider_release_symbols_test_is_release_only(self):

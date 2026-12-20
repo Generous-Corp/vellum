@@ -689,6 +689,35 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
         raise
 
 
+def publish_artifacts(artifacts: list[tuple[Path, Path]], output_dir: Path) -> None:
+    """Replace a validated artifact set, restoring the old set on failure."""
+
+    rollback = Path(tempfile.mkdtemp(prefix=".vellum-sdk-rollback-", dir=output_dir))
+    backups: list[tuple[Path, Path]] = []
+    moved: list[Path] = []
+    try:
+        for source, destination in artifacts:
+            if not source.is_file():
+                raise ArtifactError(f"staged artifact is missing: {source.name}")
+            if destination.exists():
+                backup = rollback / destination.name
+                os.replace(destination, backup)
+                backups.append((backup, destination))
+        for source, destination in artifacts:
+            os.replace(source, destination)
+            moved.append(destination)
+    except Exception:
+        for destination in reversed(moved):
+            if destination.is_file() or destination.is_symlink():
+                destination.unlink()
+        for backup, destination in backups:
+            if backup.exists():
+                os.replace(backup, destination)
+        raise
+    finally:
+        shutil.rmtree(rollback, ignore_errors=True)
+
+
 def static_archives(install_tree: Path, target: str) -> list[Path]:
     """The installed static and import libraries, which are ar archives on every target."""
 
@@ -1105,11 +1134,14 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         final_archive = output_dir / asset_name
         final_checksums = output_dir / checksums.name
         final_evidence = output_dir / evidence_path.name
-        os.replace(archive, final_archive)
+        artifacts = [
+            (archive, final_archive),
+            (checksums, final_checksums),
+            (evidence_path, final_evidence),
+        ]
         if sidecar_archive is not None:
-            os.replace(sidecar_archive, output_dir / sidecar_archive.name)
-        os.replace(checksums, final_checksums)
-        os.replace(evidence_path, final_evidence)
+            artifacts.insert(1, (sidecar_archive, output_dir / sidecar_archive.name))
+        publish_artifacts(artifacts, output_dir)
         return {**evidence, "artifact_path": str(final_archive), "evidence_path": str(final_evidence)}
     finally:
         shutil.rmtree(publication_dir, ignore_errors=True)
