@@ -432,7 +432,7 @@ class RendererBindingTest(unittest.TestCase):
             digest = hashlib.sha256((root / "renderer-archive").read_bytes()).hexdigest()
             for platform, job in (("darwin-arm64", "gpu-macos-arm64"),
                                   ("darwin-x64", "sdk-intel-release")):
-                (root / "source-run-jobs.json").write_text(json.dumps([{"jobs": [{"name": job}]}]))
+                (root / "source-run-jobs.json").write_text(json.dumps([{"jobs": [{"name": job, "id": 99}]}]))
                 binding = {"schema": "vellum.renderer-leg-binding.v1", "platform": platform,
                            "source_job": job, "source_run_id": 42, "source_commit": "a" * 40,
                            "renderer_lock_sha256": hashlib.sha256(b"locked renderer").hexdigest(),
@@ -451,6 +451,12 @@ class RendererBindingTest(unittest.TestCase):
                         else:
                             self.assertNotEqual(done.returncode, 0, done.stderr)
                             self.assertIn("renderer binding does not match", done.stderr)
+                for bad_run_id in (42.0, True, 0, -1):
+                    (root / "renderer-binding.json").write_text(json.dumps(
+                        binding | {"source_run_id": bad_run_id}))
+                    done = subprocess.run(["bash", "-euo", "pipefail", "-c", command],
+                                          env=env, capture_output=True, text=True, timeout=10)
+                    self.assertNotEqual(done.returncode, 0)
 
     def test_duplicate_binding_members_are_rejected(self) -> None:
         workflow = yaml.safe_load(WORKFLOW.read_text())
@@ -483,7 +489,9 @@ class PlatformSelectorTest(unittest.TestCase):
         body = body.replace(source, 'cat "$TAGGED_WORKFLOW"')
         cases = [
             ("intel", "jobs:\n  sdk-intel-release:\n    runs-on: macos-15-intel\n", 0, 2),
-            ("legacy", "jobs:\n  gpu-macos-arm64: {}\n", 0, 1),
+            ("legacy", "jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n    runs-on: macos-15\n", 0, 1),
+            ("malformed legacy declaration", "jobs:\n  gpu-macos-arm64: []\n", 2, None),
+            ("unnamed legacy declaration", "jobs:\n  gpu-macos-arm64:\n    runs-on: macos-15\n", 2, None),
             ("missing jobs", "name: build\n", 2, None),
             ("malformed jobs", "jobs: []\n", 2, None),
             ("null jobs", "jobs: null\n", 2, None),

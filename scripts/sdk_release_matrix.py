@@ -156,14 +156,22 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
     for name in ("release-trust.json", "immutable-release-preflight.json", "release-tag-protection.json"):
         rows[name] = root / name
     for platform in platforms:
-        rows.update({name: root / "gpu" / platform / name for name in archives(version, platform)})
+        contract = publication_contract(platform)
+        rows[archives(version, platform)[0]] = root / "gpu" / platform / archives(version, platform)[0]
+        if contract["companions"]:
+            rows.update({name: root / "gpu" / platform / name for name in archives(version, platform)[1:]})
         suffix = "" if platform == LEGACY_PLATFORM else f"-{platform}"
-        for name in ("sdk-verification", "sdk-installed-validation", "gpu-runtime-verification",
-                     "rmlui-sdk-verification", "web-payload"):
+        names = ["sdk-verification", "sdk-installed-validation"]
+        if contract["companions"]:
+            names.extend(("gpu-runtime-verification", "rmlui-sdk-verification"))
+        if contract["web_payload"]:
+            names.append("web-payload")
+        for name in names:
             local = name if name == "web-payload" else f"trusted-{name}"
             rows[f"{name}{suffix}.json"] = trusted_leg(root, platform) / f"{local}.json"
-        for name in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
-            rows[f"{name}{suffix}.sha256"] = trusted_leg(root, platform) / f"{name}.sha256"
+        if contract["companions"]:
+            for name in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
+                rows[f"{name}{suffix}.sha256"] = trusted_leg(root, platform) / f"{name}.sha256"
     return rows
 
 
@@ -241,6 +249,7 @@ GPU_MIRROR_CHECKS = set("""checksum_and_payload_manifest artifact_contamination_
 installed_gpu_package relocatable_cmake_package sterile_consumer_configure sterile_consumer_build
 sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_inert
 installed_mirror_single_skia_provider""".split())
+INTEL_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_x64_binaries", "installed_cli_identity"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
@@ -361,7 +370,10 @@ def check_mirror(mirror: object) -> None:
 # Whether each target's SDK is the native application SDK (True) or the GPU +
 # mirror SDK (False): sdk_target_profile.PROFILES, which a policy file may not
 # import; cli/tests/test_gpu_mirror_validation.py holds the two equal.
-APPLICATION_PROFILES = {"darwin-arm64": True, "linux-x64": False, "windows-x64": False}
+APPLICATION_PROFILES = {
+    "darwin-arm64": True, "darwin-x64": False, "linux-x64": False, "linux-arm64": False,
+    "windows-x64": False, "windows-arm64": False,
+}
 
 
 def application_profile(platform: str) -> bool:
@@ -369,6 +381,13 @@ def application_profile(platform: str) -> bool:
     if platform not in APPLICATION_PROFILES:
         raise ValueError(f"no pinned-Skia SDK profile for target {platform!r}")
     return APPLICATION_PROFILES[platform]
+
+
+def publication_contract(platform: str) -> dict[str, bool]:
+    """Return the companion assets and web evidence this target publishes."""
+    application_profile(platform)
+    intel = platform == "darwin-x64"
+    return {"companions": not intel, "web_payload": not intel}
 
 
 def installed_receipt_schema(platform: str) -> str:
@@ -432,7 +451,8 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
             raise ValueError("SDK receipt claims differ from the verified artifact")
         check_mirror(record["mirror"])
         if not application:
-            if not success_checks(record.get("checks"), GPU_MIRROR_CHECKS):
+            required = INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64" else GPU_MIRROR_CHECKS
+            if not success_checks(record.get("checks"), required):
                 raise ValueError("SDK receipt has incomplete installed checks")
             return
         rmlui = record["rmlui"]
@@ -555,27 +575,30 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     if (gpu / "SHA256SUMS").read_bytes() != "".join(sorted(lines)).encode("ascii"):
         raise ValueError(f"{platform} source checksums differ")
 
-    evidence = read_json(gpu / "web-payload.json")
-    if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "output"}:
-        raise ValueError("web payload evidence fields differ")
-    if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
-        raise ValueError("web payload evidence source differs")
+    evidence = None
+    if publication_contract(platform)["web_payload"]:
+        evidence = read_json(gpu / "web-payload.json")
+        if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "output"}:
+            raise ValueError("web payload evidence fields differ")
+        if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
+            raise ValueError("web payload evidence source differs")
     with tarfile.open(archive, "r:gz") as handle:
         verify_sdk_receipts(trusted, version, platform, commit, digest, handle, root / "release-source-pin",
                             source_fetch_receipt=gpu / "pulp-view-audio-archive.json")
-        matches = [member for member in handle.getmembers() if member.name == "web/manifest.json"]
-        if len(matches) != 1 or not matches[0].isfile():
-            raise ValueError("SDK archive web manifest coverage differs")
-        with handle.extractfile(matches[0]) as stream:
-            manifest = json.loads(stream.read().decode("utf-8"), object_pairs_hook=reject_duplicates)
-    # JSON serialization preserves boolean versus numeric values at every depth.
-    staged = {key: evidence[key] for key in evidence if key != "output"}
-    if json.dumps(staged, sort_keys=True, allow_nan=False) != json.dumps(
-        manifest, sort_keys=True, allow_nan=False
-    ):
-        raise ValueError("published web payload evidence differs from SDK archive")
-    (trusted / "web-payload.json").write_text(
-        json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+        if evidence is not None:
+            matches = [member for member in handle.getmembers() if member.name == "web/manifest.json"]
+            if len(matches) != 1 or not matches[0].isfile():
+                raise ValueError("SDK archive web manifest coverage differs")
+            with handle.extractfile(matches[0]) as stream:
+                manifest = json.loads(stream.read().decode("utf-8"), object_pairs_hook=reject_duplicates)
+            staged = {key: evidence[key] for key in evidence if key != "output"}
+            if json.dumps(staged, sort_keys=True, allow_nan=False) != json.dumps(
+                manifest, sort_keys=True, allow_nan=False
+            ):
+                raise ValueError("published web payload evidence differs from SDK archive")
+    if evidence is not None:
+        (trusted / "web-payload.json").write_text(
+            json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
 
 
 TRUST_SCHEMA = "vellum.release-trust.v1"
@@ -682,7 +705,9 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
             or value.get("platform") != platform
             or len(matches) != 1
             or value.get("source_job") != expected_name
-            or value.get("source_run_id") != int(os.environ["SOURCE_RUN_ID"])
+            or type(value.get("source_run_id")) is not int
+            or value["source_run_id"] <= 0
+            or value["source_run_id"] != int(os.environ["SOURCE_RUN_ID"])
             or value.get("source_commit") != str(source)
             or value.get("renderer_lock_sha256") != expected_lock
             or value.get("renderer_archive_sha256") != expected_archive):

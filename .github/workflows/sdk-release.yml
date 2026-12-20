@@ -89,7 +89,10 @@ jobs:
             # 3 selects a positively identified legacy workflow; all other
             # malformed or unknown shapes fail closed.
             unless jobs.key?("sdk-intel-release")
-              exit 3 if jobs.key?("gpu-macos-arm64")
+              legacy = jobs["gpu-macos-arm64"]
+              if legacy.is_a?(Hash) && legacy["name"] == "gpu-macos-arm64" && legacy.key?("runs-on")
+                exit 3
+              end
               warn "tagged gpu workflow is neither Intel nor recognized legacy"
               exit 2
             end
@@ -233,12 +236,24 @@ jobs:
           PY
 
       - name: Download the exact source-run GPU artifact
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: ${{ matrix.source_artifact }}
-          path: ${{ runner.temp }}/gpu
-          run-id: ${{ env.SOURCE_RUN_ID }}
-          github-token: ${{ github.token }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gpu"
+          # Source artifact identity: name: ${{ matrix.source_artifact }}
+          rows="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts?name=${{ matrix.source_artifact }}&per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | [.id, .name, .workflow_run.id, .digest] | @tsv')"
+          test "$(printf '%s\n' "$rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1
+          IFS=$'\t' read -r artifact_id artifact_name artifact_run artifact_digest <<< "$rows"
+          test "$artifact_name" = "${{ matrix.source_artifact }}"
+          test "$artifact_run" = "$SOURCE_RUN_ID"
+          [[ "$artifact_id" =~ ^[1-9][0-9]*$ && "$artifact_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          archive="$RUNNER_TEMP/source-artifact.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$archive"
+          test "sha256:$(shasum -a 256 "$archive" | awk '{print $1}')" = "$artifact_digest"
+          unzip -q "$archive" -d "$RUNNER_TEMP/gpu"
+          printf '%s\n' "{\"id\":$artifact_id,\"name\":\"$artifact_name\",\"digest\":\"$artifact_digest\"}" > "$RUNNER_TEMP/source-artifact-${{ matrix.platform }}.json"
 
       # The pinned verifier reads the tagged commit's view-audio pin because
       # that pin was used to build the SDK archive.
@@ -589,7 +604,7 @@ jobs:
                   raise SystemExit(f"missing exact successful source job: {name}")
           if "sdk-intel-release" in required:
               intel = next(row for row in jobs if row.get("name") == "sdk-intel-release")
-              if intel.get("id") is None or intel.get("head_sha") != expected["head_sha"]:
+              if type(intel.get("id")) is not int or intel["id"] <= 0 or intel.get("head_sha") != expected["head_sha"]:
                   raise SystemExit("Intel source job is not bound to the tagged head")
           PY
           remote_row="$(
@@ -635,8 +650,16 @@ jobs:
           while read -r platform artifact; do
             gpu="$RUNNER_TEMP/gpu/$platform"
             mkdir -p "$gpu"
-            gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-              --name "$artifact" --dir "$gpu"
+            rows="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts?name=$artifact&per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | [.id, .name, .workflow_run.id, .digest] | @tsv')"
+            test "$(printf '%s\n' "$rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1
+            IFS=$'\t' read -r artifact_id artifact_name artifact_run artifact_digest <<< "$rows"
+            test "$artifact_name" = "$artifact" && test "$artifact_run" = "$SOURCE_RUN_ID"
+            [[ "$artifact_id" =~ ^[1-9][0-9]*$ && "$artifact_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            artifact_zip="$RUNNER_TEMP/source-$platform.zip"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$artifact_zip"
+            test "sha256:$(shasum -a 256 "$artifact_zip" | awk '{print $1}')" = "$artifact_digest"
+            unzip -q "$artifact_zip" -d "$gpu"
             python3 -I scripts/sdk_release_matrix.py verify-sdk --platform "$platform"
           done <<< "$legs"
           python3 -I scripts/sdk_release_matrix.py checksums
@@ -780,18 +803,14 @@ jobs:
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           binding_root="$RUNNER_TEMP/renderer-leg-bindings"
           mkdir -p "$binding_root"
-          while read -r platform artifact; do
+          while read -r platform _; do
             leg_root="$binding_root/$platform"
             mkdir -p "$leg_root"
-            artifact_rows="$(gh api --paginate \
-              "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts?name=$artifact&per_page=100" \
-              --jq '.artifacts[] | select(.expired | not) | [.id, .name, .workflow_run.id] | @tsv')"
-            test "$(printf '%s\n' "$artifact_rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1
-            IFS=$'\t' read -r _artifact_id artifact_name artifact_run <<< "$artifact_rows"
-            test "$artifact_name" = "$artifact"
-            test "$artifact_run" = "$SOURCE_RUN_ID"
-            gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-              --name "$artifact" --dir "$leg_root"
+            # The exact source artifact was selected, digest-checked and
+            # extracted during Download exact release-shaped artifacts above.
+            # Reuse those bytes so renderer evidence and publication cannot
+            # resolve the mutable artifact name independently.
+            cp -R "$RUNNER_TEMP/gpu/$platform/." "$leg_root/"
             python3 -I scripts/sdk_release_matrix.py verify-renderer-binding --legacy-only "$LEGACY_ONLY" --binding-root "$leg_root" --platform "$platform" --source "$SOURCE_COMMIT" --lock "$lock_root/renderer-lock.json" --jobs "$RUNNER_TEMP/source-run-jobs.json" --archive "$lock_root/renderer-archive"
           done <<< "$legs"
           python3 -I tools/provenance/verify_renderer_dependency.py \

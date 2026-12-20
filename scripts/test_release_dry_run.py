@@ -240,6 +240,18 @@ class FakeGitHub:
 class PublishStep(unittest.TestCase):
     """sdk-release's publish step, run for real against a stand-in GitHub."""
 
+    def test_intel_publication_contract_has_no_application_companions_or_web_payload(self) -> None:
+        assets = set(matrix.asset_rows(Path("/runner"), "0.1.10", ["darwin-x64"]))
+        self.assertEqual(assets - {"install.sh", "install_core.py", "SHA256SUMS", "release-trust.json",
+                                   "immutable-release-preflight.json", "release-tag-protection.json"}, {
+            "vellum-sdk-0.1.10-darwin-x64.tar.gz",
+            "sdk-verification-darwin-x64.json",
+            "sdk-installed-validation-darwin-x64.json",
+        })
+        self.assertEqual(matrix.installed_receipt_schema("darwin-x64"), matrix.GPU_MIRROR_SCHEMA)
+        self.assertEqual(matrix.INTEL_GPU_MIRROR_CHECKS - matrix.GPU_MIRROR_CHECKS,
+                         {"installed_x64_binaries", "installed_cli_identity"})
+
     def run_publish(self, dry_run: str | None, tag: str = DRY_TAG, script: str | None = None,
                     github: "FakeGitHub | None" = None, platforms: tuple[str, ...] = ("darwin-arm64",)):
         github = github or FakeGitHub(self, {tag: TAG_OBJECT})
@@ -356,7 +368,9 @@ class PublishStep(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr[-2000:])
         release = github.current()["releases"][0]
         self.assertEqual(release["body"], "Publish rehearsal: synthetic assets, not an SDK. Deleted when the run ends.\n")
-        self.assertEqual(len(release["assets"]), 67)
+        expected_assets = set(matrix.asset_rows(Path("/runner"), "0.1.10", list(platforms)))
+        expected_assets.add("release-assets-verification.json")
+        self.assertEqual(len(release["assets"]), len(expected_assets))
         before = len(github.calls())
         second, _ = self.run_publish("publish-rehearsal", tag=tag, github=github, platforms=platforms)
         self.assertIn(f"must never reach: release verify {tag}", second.stderr)
