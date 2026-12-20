@@ -12,6 +12,9 @@ function(vellum_add_gpu_diagnostics_test target)
         "${PROJECT_SOURCE_DIR}/framework/core/render/include"
         "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
         "${PROJECT_SOURCE_DIR}/tools/framework-tests")
+    if(TARGET vellum-tracing)
+        target_link_libraries("${target}" PRIVATE vellum-tracing)
+    endif()
 endfunction()
 
 vellum_add_gpu_diagnostics_test(vellum-gpu-diagnostics-test)
