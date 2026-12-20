@@ -85,7 +85,7 @@ PLATFORM_ASSETS = {
 }
 
 WASM_PLATFORMS = frozenset({"wasm32", "wasm32-simd"})
-TOOLCHAIN_PLATFORMS = frozenset()
+TOOLCHAIN_PLATFORMS = WASM_PLATFORMS
 
 # A release may carry a separate iOS statement. All other platforms share one.
 SEPARATE_ATTESTATION_PLATFORMS = frozenset({"ios-device-arm64", "ios-simulator-arm64"})
@@ -143,10 +143,7 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
         problems.append(f"{label} attestation digest is missing or malformed")
     manifest = record.get("legal_manifest")
     stem = str(record.get("asset", "")).removesuffix(".zip")
-    if key in WASM_PLATFORMS:
-        if manifest is not None:
-            problems.append(f"{label} must not declare a legal manifest")
-    elif not isinstance(manifest, dict) or not is_digest(manifest.get("sha256")) \
+    if not isinstance(manifest, dict) or not is_digest(manifest.get("sha256")) \
             or manifest.get("name") != f"{stem}.legal-manifest.sha256-{manifest.get('sha256')}.json":
         problems.append(f"{label} legal manifest name does not carry its own digest")
     toolchain = record.get("toolchain_manifest")
@@ -154,7 +151,7 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
         if not isinstance(toolchain, dict) or not is_digest(toolchain.get("sha256")) \
                 or toolchain.get("name") != f"{stem}.emsdk-toolchain.sha256-{toolchain.get('sha256')}.json":
             problems.append(f"{label} emsdk toolchain manifest name does not carry its own digest")
-    elif "toolchain_manifest" in record:
+    elif "toolchain_manifest" in record and key not in WASM_PLATFORMS:
         problems.append(f"{label} must not declare an emsdk toolchain manifest")
     if record.get("configuration") != "Release":
         problems.append(f"{label} configuration is {record.get('configuration')!r}, not Release")
@@ -302,11 +299,13 @@ def derive(repository: str, release: str, fetcher: Fetcher,
                              if n.startswith(f"{stem}.provenance-attestation.sha256-")]
         manifest_names = [n for n in published if n.startswith(f"{stem}.legal-manifest.sha256-")]
         toolchain_names = [n for n in published if n.startswith(f"{stem}.emsdk-toolchain.sha256-")]
-        expected_toolchains = 1 if key in TOOLCHAIN_PLATFORMS else 0
-        expected_manifests = 0 if key in WASM_PLATFORMS else 1
+        expected_toolchains = 1 if key in TOOLCHAIN_PLATFORMS or (
+            key in WASM_PLATFORMS and release.endswith(".3")) else 0
+        expected_manifests = 1 if key not in WASM_PLATFORMS or release.endswith(".3") else 0
         if len(attestation_names) != 1 or len(manifest_names) != expected_manifests \
                 or len(toolchain_names) != expected_toolchains:
-            raise DeriveError(f"{asset}: expected one attestation and {expected_manifests} legal manifest, found "
+            wanted_manifest = "one legal manifest" if expected_manifests else "0 legal manifests"
+            raise DeriveError(f"{asset}: expected one attestation and {wanted_manifest}, found "
                               f"{len(attestation_names)} and {len(manifest_names)} plus "
                               f"{len(toolchain_names)} emsdk toolchain manifests")
         attestation_name = attestation_names[0]

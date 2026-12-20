@@ -1,20 +1,20 @@
 {
   "schema": "gpu-runtime.renderer-platform-evidence.v1",
-  "release": "chrome/m161-attested.1",
+  "release": "chrome/m161-attested.3",
   "builder": {
     "repository": "https://github.com/danielraffel/skia-builder",
-    "commit": "db517d590d9bbdc26aa74d86518186030a58b19f"
+    "commit": "df27b46b562fa60f758735ab9296f15c0045e056"
   },
   "attestation": {
-    "sha256": "4fe1cfcbe6d058297b54e52d147d8468500ebc80ce05e504e3a7cca92524ce57"
+    "sha256": "32bf7cad72d7e2bb898ae09aef6a307e797ef630bebac244d95d7bf3b2e67d04"
   },
   "platforms": {
     "android-arm64-v8a": {
       "asset": "skia-build-android-arm64-v8a-gpu-release.zip",
-      "sha256": "d5bbe591fd10d11e72d15499899d72271db427d83df7616d0b3ba1de0e23930d",
+      "sha256": "3937ef24b187020a5dfa46fea6c0412b7c11eb277d32676a607afee543039d65",
       "legal_manifest": {
-        "name": "skia-build-android-arm64-v8a-gpu-release.legal-manifest.sha256-9a72180131078cb90a9799cd3a9363c7332f4d92504b01a73b4ae02c337955e7.json",
-        "sha256": "9a72180131078cb90a9799cd3a9363c7332f4d92504b01a73b4ae02c337955e7"
+        "name": "skia-build-android-arm64-v8a-gpu-release.legal-manifest.sha256-19b7238109840f7bbb142ff976cc5d480781b58a7d1626436cc6d809bc04ec5f.json",
+        "sha256": "19b7238109840f7bbb142ff976cc5d480781b58a7d1626436cc6d809bc04ec5f"
       },
       "configuration": "Release",
       "archive_root": "build/android-gpu/lib/Release",
@@ -34,10 +34,10 @@
     },
     "android-x86_64": {
       "asset": "skia-build-android-x86_64-gpu-release.zip",
-      "sha256": "1929eabf23ee6f84dd0441f3aeba36cbbb3c454b93d7e1768df975bbe739ddfd",
+      "sha256": "a912b1b6c70b5acdc8220834940a918f9ccf199b7645d5e3aa739b44844c9162",
       "legal_manifest": {
-        "name": "skia-build-android-x86_64-gpu-release.legal-manifest.sha256-504af092e489fb715fbd0983d07e47afabb7d5a779c98ae710938303e400b5ec.json",
-        "sha256": "504af092e489fb715fbd0983d07e47afabb7d5a779c98ae710938303e400b5ec"
+        "name": "skia-build-android-x86_64-gpu-release.legal-manifest.sha256-f5b65131521e0f25e9e3bb688fe9665673d1b98b8f271ccead18ba505f61ba24.json",
+        "sha256": "f5b65131521e0f25e9e3bb688fe9665673d1b98b8f271ccead18ba505f61ba24"
       },
       "configuration": "Release",
       "archive_root": "build/android-gpu-x86_64/lib/Release",
@@ -57,62 +57,62 @@
     },
     "ios-device-arm64": {
       "asset": "skia-build-ios-device-arm64-gpu-release.zip",
-      "sha256": "b11e0c3501915f56707c006512a33cce9f8f26390312d49ef209533b7f7869ff",
+      "sha256": "bd775440cc435c490d7447bf5168a773e11680f62d125e6ce6df550c242ef123",
       "legal_manifest": {
-        "name": "skia-build-ios-device-arm64-gpu-release.legal-manifest.sha256-fc10a378fa6bd1d290eac3ec0cbfadccb026dc09fc0cdb98498304f4f8266ac3.json",
-        "sha256": "fc10a378fa6bd1d290eac3ec0cbfadccb026dc09fc0cdb98498304f4f8266ac3"
+        "name": "skia-build-ios-device-arm64-gpu-release.legal-manifest.sha256-afb7ab713d445b949d4e834390dea603a5f6f91d347f172db5900911f9ec9975.json",
+        "sha256": "afb7ab713d445b949d4e834390dea603a5f6f91d347f172db5900911f9ec9975"
       },
       "configuration": "Release",
       "archive_root": "build/ios-gpu/lib/Release/device-arm64",
       "archives": {
-        "libdawn_combined.a": "79507d63bf27de44d0f214035b296fab481843aee233fd36a55c921513d9a343",
-        "libjsonreader.a": "70d5d639380514629e9a4439529161bbb0bc968592cf5909cd785120b786962b",
-        "libskia.a": "ee2067772f7966441a62960ce83794dfadec60b6deefeeafc69eb35cfca28828",
-        "libskottie.a": "6af1c9ed0c0eec55e431ec800df4d59eaab78cd6f2142b552a06e8e1d34bc8e0",
-        "libskparagraph.a": "43f1ac99f1d67bfdccdf991a32335e83a95e5bf14f4e6c836a48395a4082c667",
-        "libskresources.a": "782da56e72b93faad9aa124f5fd65539319bdef399fb24304012835823863813",
-        "libsksg.a": "fe5fc9f1fc02c2ac6133543820e57069ec08d18d4b733011472021b121702e7a",
-        "libskshaper.a": "ecefb46b7e8d9a659a2e05979c5b456ddad1b1019b500b668f1ce0b72cb103ee",
-        "libskunicode_core.a": "6377f66483147420d6b92824861efd0e25a2f38113f5cef1d472fd4ebfd58e0d",
-        "libskunicode_icu.a": "96a15317f50795fc65cbdd59330ad8fa0594b07a4c23633c31b20910a8867a6c",
-        "libsvg.a": "6d0e8534aa42e50be5871dcde5a4ec1863256515210dabeb86133fcf511dbbbf"
+        "libdawn_combined.a": "0bc1b958fcb98645cfe0e2fcbb82dc892aefc7749e53b6686a85bbc6f69a6931",
+        "libjsonreader.a": "91da5ea28cec4b0af3b7d5f0dd384e71e66335c5a9e05567efa3cafd5b993718",
+        "libskia.a": "2a617645803321e783b389bcbed797532e990f06c33f17e86a114d236460d70c",
+        "libskottie.a": "9cda8b23fe9d4fe26db1ff8ff5a55fb868aa72a863833ac45eb44f9e5ffd8665",
+        "libskparagraph.a": "65037ead57e441233a87c4bfc11d0e6cf13d13aa7c2efefda7eff3f9360cd7c9",
+        "libskresources.a": "9ad83071304445f5f3c5362438f91c495f484a6988f48a7ea25d43e43e8a6942",
+        "libsksg.a": "c41e43cb1ef4394ead80fd43d3893a339b29c4c82ffbea04d83c4bd3c4c8d1f1",
+        "libskshaper.a": "582baa43f9840e6dcbc429035e5841995fd697ade6407cbe06f942f104e55417",
+        "libskunicode_core.a": "cafdb15de9d19b4ff738eb3fcdcdda8adf9a268accf18412f4f46d3bf954d37a",
+        "libskunicode_icu.a": "35b753772b2b811b4f3292dc25d9f5430d8e0012df83c977cef0b58d1684c9f3",
+        "libsvg.a": "63b3c7617d5096397a93b79126fdf97fc1bdc16056d0533a4b568d0655925cf5"
       },
       "attestation": {
-        "sha256": "b5b0b82dc15cb9769a6d82cbf752bca13b3da550d86c39c17fa2399eb3edabb3"
+        "sha256": "eeaf2541f35902f72683c380f4759a7e58f44fa0082a31246a1d9dd6c620b48f"
       }
     },
     "ios-simulator-arm64": {
       "asset": "skia-build-ios-simulator-arm64-x86_64-gpu-release.zip",
-      "sha256": "4005f6837f5c31f27be1b263c9e0b55a8aa8b682878561955a7f7c2af0ad406e",
+      "sha256": "9eaeac48f387c4751bb2920735b010eb6b3471d9854b11728bd401ac457b60c6",
       "legal_manifest": {
-        "name": "skia-build-ios-simulator-arm64-x86_64-gpu-release.legal-manifest.sha256-839c378c81736402c146697ecdf739362c25554ad1e85d468c33530ac937bc56.json",
-        "sha256": "839c378c81736402c146697ecdf739362c25554ad1e85d468c33530ac937bc56"
+        "name": "skia-build-ios-simulator-arm64-x86_64-gpu-release.legal-manifest.sha256-af5e64923c7ec81f0b5ff84418747456eeb35fe3e2f38e52565ace04a21da0be.json",
+        "sha256": "af5e64923c7ec81f0b5ff84418747456eeb35fe3e2f38e52565ace04a21da0be"
       },
       "configuration": "Release",
       "archive_root": "build/ios-gpu/lib/Release/simulator-arm64",
       "archives": {
-        "libdawn_combined.a": "777ea3987bba3364c931332a89816ec3dcc037ae14ffeb8132faf1f39dc2eeef",
-        "libjsonreader.a": "a01521ab17b7d2dd9425c210ccf2ad4f8cbf97f14a96e9a9d21e0b24e7f357fd",
-        "libskia.a": "003b92a5ad382c30c0bc1d3a42f2dcf47352f23a548afdf1a9b3c107bccaaff4",
-        "libskottie.a": "a5e42713eec4aab09f375b56a59cb2e4605d9a49fc6646823231f4dfb9d882cf",
-        "libskparagraph.a": "f09f44907276e6628c7c916acc83f63a6c9c716f44b9c547c3c270f596d63ef3",
-        "libskresources.a": "09ba91db4dad2527471bee738263299a26b3a296c9c778dbd5ed889712c3293b",
-        "libsksg.a": "e28748d5f4f6f53255cacef148bca1973939bf1b94faa5e47a04f406c0b9ef35",
-        "libskshaper.a": "23dfa15b5209fd650194ee23e488bb8817c238b888a3e72cfcf019f6bd6a55ba",
-        "libskunicode_core.a": "7fb382b609dc7977fb75727b50c7c4444d32178845631b68bb857a9f231a918a",
-        "libskunicode_icu.a": "8767ff58633e2202de3178bfabba439f948e1edb38af3989cf973b8e366a8f0b",
-        "libsvg.a": "8a06921e9b0bd97d90c299df51ff95e81428fa795c354ae62853711805b899c7"
+        "libdawn_combined.a": "8600a78fd13516e16d0a7cc89d18538f293fdc674bd531d054a428098daa5025",
+        "libjsonreader.a": "3172ce3748479940fb0d7898246cfc3b7332324c45c50092e280e43c9b07fe3b",
+        "libskia.a": "e48a53566a4552ab5710b182960ffbba8d0550cf12adf546bbcb7cd7db9bf34a",
+        "libskottie.a": "1e7c1af38ce8d474ad1a017ebf322cc600bc2009d5e9a00ec43865698687a6fe",
+        "libskparagraph.a": "290c242d67b412796cbe7ba44614cdd98f50ec7a5d28aee956140694065ba61a",
+        "libskresources.a": "6851cd5996997ea80532d39f20c22d5e49ca04d79575b4192523df4e0938819c",
+        "libsksg.a": "2af91f642079897d400b910879a5dfcbe2a2dd185066b08a67602df8c2b06ed4",
+        "libskshaper.a": "ce8bffcc756c5236a59bf562069ffb152ed11b972d4205257e15ff0d2ccfb968",
+        "libskunicode_core.a": "5c3feb4e0da58589d6dfcf3a4320ae9d85e2ee503d9cfa37840ecdf6fdbea3ad",
+        "libskunicode_icu.a": "ca0658dfdf7a28b1da4724540bd93dd38cc35f8ed0229e4f9343b67de8871bcf",
+        "libsvg.a": "e280972c623122cce190cd42fab37a25348a1e4208fe10e8bee831bed5347d7b"
       },
       "attestation": {
-        "sha256": "b5b0b82dc15cb9769a6d82cbf752bca13b3da550d86c39c17fa2399eb3edabb3"
+        "sha256": "eeaf2541f35902f72683c380f4759a7e58f44fa0082a31246a1d9dd6c620b48f"
       }
     },
     "linux-arm64": {
       "asset": "skia-build-linux-arm64-gpu-release.zip",
-      "sha256": "cdea28d54e09ac0244aeaba3b21f99e16812551fb7b875b567684e1ebb4166a6",
+      "sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
       "legal_manifest": {
-        "name": "skia-build-linux-arm64-gpu-release.legal-manifest.sha256-997485a291e03a5b55b4727cb09566251b1c5eb6a4c290393096b7fcda02b361.json",
-        "sha256": "997485a291e03a5b55b4727cb09566251b1c5eb6a4c290393096b7fcda02b361"
+        "name": "skia-build-linux-arm64-gpu-release.legal-manifest.sha256-a3dd6669fca3006224ef822d0064219c50171299bb2af1dbcd303f76878ffe1f.json",
+        "sha256": "a3dd6669fca3006224ef822d0064219c50171299bb2af1dbcd303f76878ffe1f"
       },
       "configuration": "Release",
       "archive_root": "build/linux-gpu/lib/Release/arm64",
@@ -132,10 +132,10 @@
     },
     "linux-x64": {
       "asset": "skia-build-linux-x64-gpu-release.zip",
-      "sha256": "1e40cb40c328410d8f06334cf558980ef573f918775b059d5c35192c0af096d4",
+      "sha256": "160e69ee2e39e7ad1cdd538564cc5625c08fdb28f160fa4bf27a209846bc35fd",
       "legal_manifest": {
-        "name": "skia-build-linux-x64-gpu-release.legal-manifest.sha256-87ace38adaa20cb50ad957d639b2bf6b923a578207d5897878f7a267844c1e2f.json",
-        "sha256": "87ace38adaa20cb50ad957d639b2bf6b923a578207d5897878f7a267844c1e2f"
+        "name": "skia-build-linux-x64-gpu-release.legal-manifest.sha256-e9e9ca2ec9b2d601d833fddd5f36723af1a3e3e2b3dd05a7f3c556c338e4e94d.json",
+        "sha256": "e9e9ca2ec9b2d601d833fddd5f36723af1a3e3e2b3dd05a7f3c556c338e4e94d"
       },
       "configuration": "Release",
       "archive_root": "build/linux-gpu/lib/Release/x64",
@@ -155,7 +155,15 @@
     },
     "wasm32": {
       "asset": "skia-build-wasm-wasm32-gpu-release.zip",
-      "sha256": "8ea29dfe39150e5201f67d3865b99ab8e32b052b734459da39a6b1dce46ed1ba",
+      "sha256": "da554f54e2d71bb829e7cf2b29042d5d5c2582cfdcc5ba15152dc568e03a96c3",
+      "legal_manifest": {
+        "name": "skia-build-wasm-wasm32-gpu-release.legal-manifest.sha256-0ec00b90fd80f54d22b0cd8740660b08d037506e4f118160d8a381cd07caeb68.json",
+        "sha256": "0ec00b90fd80f54d22b0cd8740660b08d037506e4f118160d8a381cd07caeb68"
+      },
+      "toolchain_manifest": {
+        "name": "skia-build-wasm-wasm32-gpu-release.emsdk-toolchain.sha256-4890c170cf4e805fe20c71aec0c311d5b5f1028cd6be8cd4229ee8c347c15f5c.json",
+        "sha256": "4890c170cf4e805fe20c71aec0c311d5b5f1028cd6be8cd4229ee8c347c15f5c"
+      },
       "configuration": "Release",
       "archive_root": "build/wasm-gpu/lib/Release",
       "archives": {
@@ -173,7 +181,15 @@
     },
     "wasm32-simd": {
       "asset": "skia-build-wasm-wasm32-gpu-simd-release.zip",
-      "sha256": "033d86daaeb8ab6e04ebee3b44fb057004652bf7e310c21c3295734e1dd8eab9",
+      "sha256": "9bb0712ee6d487aee3b387a05927b00d9f86c34ba8bb171eae5af4fb0dcf2912",
+      "legal_manifest": {
+        "name": "skia-build-wasm-wasm32-gpu-simd-release.legal-manifest.sha256-7bf36fb73555abb237aaae06a03edc6b1017f3a0e863df917260eb4fcee56556.json",
+        "sha256": "7bf36fb73555abb237aaae06a03edc6b1017f3a0e863df917260eb4fcee56556"
+      },
+      "toolchain_manifest": {
+        "name": "skia-build-wasm-wasm32-gpu-simd-release.emsdk-toolchain.sha256-1fb921faeb8e7a20ebce2652751283ea480ed6c997a27aed3300074f153835a1.json",
+        "sha256": "1fb921faeb8e7a20ebce2652751283ea480ed6c997a27aed3300074f153835a1"
+      },
       "configuration": "Release",
       "archive_root": "build/wasm-gpu-simd/lib/Release",
       "archives": {
@@ -191,48 +207,48 @@
     },
     "windows-arm64": {
       "asset": "skia-build-win-arm64-gpu-release.zip",
-      "sha256": "38a9e65c9cbbce02198faeeb34a7d846af44e7f91777cb39c49caa3c9ad4c9a9",
+      "sha256": "e0c9cd3f7cd96adebee32e4ea02e89a5028be66e62d96a4fce0c79c2e68a8d87",
       "legal_manifest": {
-        "name": "skia-build-win-arm64-gpu-release.legal-manifest.sha256-0b04d6ede3899915eea4f9fb1d4c6d2e338185793a2a79cda344b0dffa91332a.json",
-        "sha256": "0b04d6ede3899915eea4f9fb1d4c6d2e338185793a2a79cda344b0dffa91332a"
+        "name": "skia-build-win-arm64-gpu-release.legal-manifest.sha256-3caf5985a562ba678c6a135964eb7c7b76ffb2610d3938f22e8b9a411af8be52.json",
+        "sha256": "3caf5985a562ba678c6a135964eb7c7b76ffb2610d3938f22e8b9a411af8be52"
       },
       "configuration": "Release",
       "archive_root": "build/win-gpu/lib/Release/arm64",
       "archives": {
-        "dawn_combined.lib": "6ef91f9de07f8062929c067e0fa8d5c4fd8501ccfb873445fd18677d99ea367b",
-        "jsonreader.lib": "dcf7832cb6dcbe65d93e574511eccb62275106e9fe97b97405471222b2eab78a",
-        "skia.lib": "d4bdf199cc40ef750edf86ca57dcd1092f7611c12f272dfe559f3f64e96b505d",
-        "skottie.lib": "917d7f17d0a256b9229b3f5cb7ef85f512667650eceddb1c667d8fae08343846",
-        "skparagraph.lib": "2949732a47c301a80cb6829767010b0dbd8ac27439d32066eedb6f7469541621",
-        "skresources.lib": "a37ad97a6e8b479e98abd75132eb3dad71555186e8f46d644c93dada9ffd9d16",
-        "sksg.lib": "0a863198dbbd109dc87f0a8b8a68ce14929a883a79ddb51568346efbb253909c",
-        "skshaper.lib": "7778994222abaf7145759a09adc02c54567d5af95f40e4fa4e3478bbf36f9042",
-        "skunicode_core.lib": "721a41169a76a8276c772c43ce2b51a2395b819e6f1933655710a73879f2fda2",
-        "skunicode_icu.lib": "0cde906a9227b827dc055636839b058a0a46d9beca00b683c3a2511dc83dddbd",
-        "svg.lib": "5cb6dd43a25e959f99a1f97afb188695fb2c9c8cb44aae3ddaa60598d124edf0"
+        "dawn_combined.lib": "06dfd2fc94c453536ceba470b3e3353085df1b9385e67c90398c3b91c4e4363f",
+        "jsonreader.lib": "1070f69fb6b3b6ef7342615868add1a8416755dd003c4a971b6db0e3b3828d63",
+        "skia.lib": "5165152f0844a25111816ec76de0b0a5a8c7eeff0f26304abf7a2b4c5794e1ca",
+        "skottie.lib": "82fce6ab32bb5d50ed18d33a2c23511c38ee1dfdff2b1427a6c26237b8eab784",
+        "skparagraph.lib": "88e9e0934b2c54ad7088d7878d77b9fd0d043bdd52312ec471e0dcf8c67fd24b",
+        "skresources.lib": "19c0ea981d14fb7949c72fed1b47b998224e194b850bf86185e36bfd6d75ac09",
+        "sksg.lib": "9245d5a7923ca096652384e06df3c57cd2a124d2b7a371074beddd451d22cdfc",
+        "skshaper.lib": "c5c61fac7df198f0b4182b26b83570c42785f7a08d988a36bc8ab024aaa2427e",
+        "skunicode_core.lib": "b68d0d356c1847a011279fbe2195e0681a49f439dd4797a2eb0cb2eb7de7432e",
+        "skunicode_icu.lib": "b3ebe08f20d4a53d4f012d3e6aee2878bc7b5ab08b119ebf254f00a06ac0eb24",
+        "svg.lib": "61b8d2975bd1d02f7d9d4d9c482f1faf96273c249fb59b69a1d4baf73b69252b"
       }
     },
     "windows-x64": {
       "asset": "skia-build-win-x64-gpu-release.zip",
-      "sha256": "269b81b046e456619ba7905fa75a793fc8753fad3e3d6c39b3266203603d88df",
+      "sha256": "57436033c670e1fe42155046e16cc2c1e40bb59ffbb9b8ddad1770ac96753883",
       "legal_manifest": {
-        "name": "skia-build-win-x64-gpu-release.legal-manifest.sha256-7b9f74ffaf71f631a7121f9709dd56cc16b52f2a50979656b48aed6e7dea143c.json",
-        "sha256": "7b9f74ffaf71f631a7121f9709dd56cc16b52f2a50979656b48aed6e7dea143c"
+        "name": "skia-build-win-x64-gpu-release.legal-manifest.sha256-a5c5791e9fcb85dfa4be94672a1a21e9b781e2317734f57949ce4357bed60732.json",
+        "sha256": "a5c5791e9fcb85dfa4be94672a1a21e9b781e2317734f57949ce4357bed60732"
       },
       "configuration": "Release",
       "archive_root": "build/win-gpu/lib/Release/x64",
       "archives": {
-        "dawn_combined.lib": "aaf3ee6d55e9b1410342417a597aa140f6f75ec760f7356e2bf87166ff0f33f4",
-        "jsonreader.lib": "7835c0039de401e5aa85e3265847f649b6e153f7770fb577015f07ef9f9f40ab",
-        "skia.lib": "4702510867763687f1369a9b6ff668be6f64c0d4a3e27837fbcea60ba185fcf9",
-        "skottie.lib": "183a596a2ec1d817aa1024a6de8252e143f2a1c182473b99bf77a70f551a8f40",
-        "skparagraph.lib": "f7f97c9d3e3036f3edbd454ef228db2a1de2517fe9196a1dcdb4d09a69bd877b",
-        "skresources.lib": "48fdd51a7deffa4009016d2091d44e3245b48553f00d4e53e5bba0759fef113e",
-        "sksg.lib": "8e24e7e23ff93c6557e9032d8da9ecb375889fe34debd0287984987cc0a534a4",
-        "skshaper.lib": "f5a93fe1121dea07f010ce8ab37cbe7eb9cbd84e5a2ab819ffcfc820eaf07571",
-        "skunicode_core.lib": "e70a038b80b896932d623d2deb2cf71608f7722d8bef0b9658fa18efc8ca6be4",
-        "skunicode_icu.lib": "c943fc8c8332cc20f6494dfe02849898f4117f2f952c1761e85ea098413a0515",
-        "svg.lib": "e6053b17dbfc655d477fd557b943738596bf8651bd0eb4894d8d481880fe7cfc"
+        "dawn_combined.lib": "abac628ad6bdb8b0254ee34436b562a88420c72b24623505b196c773123c1e8c",
+        "jsonreader.lib": "d2b474743c00e7c0db87e873dc1dd4576ca773c68123b70ea012ab22d5a2f115",
+        "skia.lib": "768aa886add9cce5146e463bf93223d9b01bc5c1585136a7747a41a46fe08a12",
+        "skottie.lib": "739e2eb0f97f67fd4293e7df84d9df6e7bd098d3b09f48c9c398ad56522bb9ad",
+        "skparagraph.lib": "10529f6a72970bfb4826c1d95d7b49bad4d44692b83593cbd84382c1fc0a058a",
+        "skresources.lib": "1601514323a02818d68f2fc79ad5492d99f037c5f5af140805e6eeb0361a0815",
+        "sksg.lib": "eb3c864b07ea728ca32859b34c130140f49351939a4ac543a7857b71bdeccfc6",
+        "skshaper.lib": "6d680266513435eb0ec0167d00bf6266110753cb2297fbfa65dbfb5910ae36fd",
+        "skunicode_core.lib": "62b235f8d2951fa7d55264e27e4ead16cb5c0333349cfc2ecd6c6a02f537da4e",
+        "skunicode_icu.lib": "894dfa165de819a694c96cd87c7708a8601e585842d0f28a21f038ee69a0c1d8",
+        "svg.lib": "daf449f6d6ed98c7ab1b27b5de03cc0729fdf35f321e37958b587510b526a80c"
       }
     }
   }

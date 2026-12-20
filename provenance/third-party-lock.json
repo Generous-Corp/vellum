@@ -6,7 +6,7 @@
       "name": "Skia Graphite and Dawn renderer toolchain",
       "version": "chrome/m161",
       "license": "multiple; see NOTICE.md and runtime_toolchain_dependencies",
-      "sha256": "69bcb3d326d7bbeacb9d342ef842dced3c1ed99e4b944a605a6ddd25663631cd",
+      "sha256": "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc",
       "surface": "byte-locked build input statically linked into the optional installed Vellum::SkiaDawnProvider shared library used by Vellum::Gpu and Vellum::MirrorCanvas; release eligibility rests on the builder's build-provenance attestation, legal manifest and toolchain receipt"
     },
     {
@@ -180,11 +180,11 @@
       "consumer_boundary": "selected static archive members are linked into the installed Vellum::SkiaDawnProvider shared library used by Vellum::Gpu and Vellum::MirrorCanvas; the prebuilt archive is not installed",
       "artifact": {
         "repository": "https://github.com/danielraffel/skia-builder",
-        "release_tag": "chrome/m161-attested.1",
+        "release_tag": "chrome/m161-attested.3",
         "name": "skia-build-mac-universal-gpu-release.zip",
-        "url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.1/skia-build-mac-universal-gpu-release.zip",
-        "sha256": "69bcb3d326d7bbeacb9d342ef842dced3c1ed99e4b944a605a6ddd25663631cd",
-        "builder_commit": "db517d590d9bbdc26aa74d86518186030a58b19f",
+        "url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.3/skia-build-mac-universal-gpu-release.zip",
+        "sha256": "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc",
+        "builder_commit": "df27b46b562fa60f758735ab9296f15c0045e056",
         "target": "macos-arm64",
         "configuration": "Release",
         "archive_root": "build/mac-gpu/lib/Release",
@@ -226,7 +226,7 @@
         },
         "builder": {
           "repository": "https://github.com/danielraffel/skia-builder",
-          "commit": "db517d590d9bbdc26aa74d86518186030a58b19f",
+          "commit": "df27b46b562fa60f758735ab9296f15c0045e056",
           "evidence": "The build-provenance attestation for the archive was signed by build-skia.yml on refs/heads/main at this commit (skia-builder run 50226375436, attempt 1, GitHub-hosted)."
         }
       },
@@ -240,47 +240,47 @@
       "archives": [
         {
           "name": "libdawn_combined.a",
-          "sha256": "fa2847aeadb0d23a029ded3b6a081f6df19927e02fc658086a0b8b384ecef763"
+          "sha256": "dd3b0b925d35c05198e8a0b322cc8cd665c003b50a4072058d69796b67fdf060"
         },
         {
           "name": "libjsonreader.a",
-          "sha256": "1bb93c01f44385349dfe0749ff6fc53a10e2fafd423611325048882eb078ff1d"
+          "sha256": "6a6ddbd95fe2d5243475eb024465e2e7c87e3deb80e39141e541aa3a3dcfb4f7"
         },
         {
           "name": "libskia.a",
-          "sha256": "d4280aabf747461f55ce4e900807568aefcdc8c7d69e407670a1b7944527685c"
+          "sha256": "f68e4e0c816271d7d40e45b9b2de93c0e686cdf3971f84f2f031abff372e60c9"
         },
         {
           "name": "libskottie.a",
-          "sha256": "55d091fe291161028c6db74556055b8d9f4e484d215c87777f0c4b5d8cb6dfdd"
+          "sha256": "5c429352ad1129b2f52167ba9109a20f25dac03239252a4f56403dc5337ade92"
         },
         {
           "name": "libskparagraph.a",
-          "sha256": "1b00a59eec9d9c3dd9190f0999919aff5259577a4a9d3c9c5a42c0affa1f1f00"
+          "sha256": "fbc0b241b60ad65c20d1dca8b9d9c44a579d97660fb98a4ac399b904a03a7277"
         },
         {
           "name": "libskresources.a",
-          "sha256": "70c90c859249a1821d6bb26d89f34785c62124bf0a7b48c7ab7c8594fae2a94a"
+          "sha256": "343cfb749275ec4bf0d2a39cc9cc9302be8304c04327bfb40e2dd41f927b0cfd"
         },
         {
           "name": "libsksg.a",
-          "sha256": "62eac11792ef3ebc54c1e7f3420945cd1d362fd85834fd2b4bc0c58c469ca515"
+          "sha256": "324b543621f2c262ca6e0f9f2177acd0c95ae548ae2da279a090d6cd87b2e543"
         },
         {
           "name": "libskshaper.a",
-          "sha256": "08b5b337566d77b1ddca680534583940be70286b8a832ab52f4dbec5c47cf53a"
+          "sha256": "87c1ee40ad7580be5503d6ce4296d69c307ae13d517b7c60103915b4fb58eaf5"
         },
         {
           "name": "libskunicode_core.a",
-          "sha256": "ac502bbae57a930949bdf01e952386a8153ad7985546a00cc5d5a6621b98356f"
+          "sha256": "a8ca84bc4993a5f9662e85dc503f9f09163ed3b742e74fb2ce85e89f51eeb8d0"
         },
         {
           "name": "libskunicode_icu.a",
-          "sha256": "3bd931461a8e236f81c0296455c35b1bb5bd85054a295066cc067c5497ca48ce"
+          "sha256": "4dd06d35748187e5c07c1276889764d478f170d8f4365840bf82828b9d315567"
         },
         {
           "name": "libsvg.a",
-          "sha256": "bc4dcc061ed02652b921b79d30d144e2f1408bd4d3866aefbca29ecb0307c8c9"
+          "sha256": "cb042004f0edb6974108083f3f9a41ee11674d33cfcf94eccea0c041c559d63e"
         }
       ],
       "observed_macho": {
@@ -389,7 +389,7 @@
       "bundled_components_completeness": {
         "claim": "exhaustive",
         "method": "the builder's content-addressed legal manifest, re-derived against every zip member and every static-archive member and symbol table of the locked archive",
-        "legal_manifest_sha256": "5e146de49943457628e70899a4e93f695f55ab2b777feba25eef3662290c5604"
+        "legal_manifest_sha256": "c9bf1dedd80d79af45bfcfc2416ea8e66ec2419067c4f32889a8ba1477697c3d"
       },
       "identity_limits": [
         "Release eligibility rests on skia-builder's own records: the build-provenance attestation, the legal manifest and the toolchain receipt. No Vellum-side signature is added.",

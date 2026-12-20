@@ -102,8 +102,8 @@ To link the installed SDK from your own CMake project, see
 
 CMake libraries built from current source target macOS 13.3 or later.
 The renderer links one pinned Skia Graphite and Dawn build. The macOS archive
-is from release `chrome/m161-attested.1`.
-`skia-build-mac-universal-gpu-release.zip` has SHA-256 `69bcb3d326d7bbeacb9d342ef842dced3c1ed99e4b944a605a6ddd25663631cd`.
+is from release `chrome/m161-attested.3`.
+`skia-build-mac-universal-gpu-release.zip` has SHA-256 `e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc`.
 
 From a clone of this repository, on a Mac with Apple silicon:
 

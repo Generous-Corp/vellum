@@ -105,26 +105,29 @@ def verified_manifest(release: Release, asset: str, archive: Path, digest: str,
                       commit: str) -> dict:
     stem = asset.removesuffix(".zip")
     if asset.startswith("skia-build-wasm-"):
-        bundle, _ = release.download(release.record(stem, "provenance-attestation", r"sigstore\.json"))
-        statement = proof.bundle_statement(bundle.read_bytes())
-        invocation = statement["predicate"]["runDetails"]["metadata"]["invocationId"]
-        require(proof.RUN_INVOCATION.fullmatch(invocation), f"{asset}: invalid builder run")
-        proof.verify_statement(statement, {"archive": (asset, digest)}, commit, invocation)
-        proof.verify_subject_with_sigstore("archive", archive, bundle, statement, commit,
-                                           invocation, proof.run_gh)
-        variant = "gpu-simd" if asset.startswith("skia-build-wasm-wasm32-gpu-simd") else "gpu"
-        root = f"build/wasm-{variant}/lib/Release"
-        members = []
-        with zipfile.ZipFile(archive) as zipped:
-            for info in zipped.infolist():
-                if info.filename.startswith(f"{root}/lib") and info.filename.endswith(".a"):
-                    with zipped.open(info) as library:
-                        members.append({"name": info.filename, "sha256": hashlib.file_digest(
-                            library, "sha256").hexdigest(), "kind": "static-archive"})
-        require(members, f"{asset}: archive has no static libraries")
-        return {"cell": {"platform": "wasm", "architectures": ["wasm32"],
-                          "configuration": "Release", "variant": variant},
-                "zip_members": members}
+        try:
+            legal_name = release.record(stem, "legal-manifest", "json")
+        except (KeyError, proof.VerificationError):
+            bundle, _ = release.download(release.record(stem, "provenance-attestation", r"sigstore\.json"))
+            statement = proof.bundle_statement(bundle.read_bytes())
+            invocation = statement["predicate"]["runDetails"]["metadata"]["invocationId"]
+            require(proof.RUN_INVOCATION.fullmatch(invocation), f"{asset}: invalid builder run")
+            proof.verify_statement(statement, {"archive": (asset, digest)}, commit, invocation)
+            proof.verify_subject_with_sigstore("archive", archive, bundle, statement, commit,
+                                               invocation, proof.run_gh)
+            variant = "gpu-simd" if asset.startswith("skia-build-wasm-wasm32-gpu-simd") else "gpu"
+            root = f"build/wasm-{variant}/lib/Release"
+            members = []
+            with zipfile.ZipFile(archive) as zipped:
+                for info in zipped.infolist():
+                    if info.filename.startswith(f"{root}/lib") and info.filename.endswith(".a"):
+                        with zipped.open(info) as library:
+                            members.append({"name": info.filename, "sha256": hashlib.file_digest(
+                                library, "sha256").hexdigest(), "kind": "static-archive"})
+            require(members, f"{asset}: archive has no static libraries")
+            return {"cell": {"platform": "wasm", "architectures": ["wasm32"],
+                              "configuration": "Release", "variant": variant},
+                    "zip_members": members}
     legal, legal_sha = release.download(release.record(stem, "legal-manifest", "json"))
     bundle, _ = release.download(release.record(stem, "provenance-attestation", r"sigstore\.json"))
     statement = proof.bundle_statement(bundle.read_bytes())

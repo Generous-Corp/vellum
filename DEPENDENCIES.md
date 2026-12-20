@@ -38,7 +38,7 @@ The macOS arm64 GPU proof uses one byte-locked prebuilt renderer artifact:
 
 | Artifact | Locked identity | Use |
 |---|---|---|
-| `skia-build-mac-universal-gpu-release.zip` | `danielraffel/skia-builder` release `chrome/m161-attested.1`; SHA-256 `69bcb3d326d7bbeacb9d342ef842dced3c1ed99e4b944a605a6ddd25663631cd` | Build-time Skia Graphite and Dawn/Metal static libraries and headers |
+| `skia-build-mac-universal-gpu-release.zip` | `danielraffel/skia-builder` release `chrome/m161-attested.3`; SHA-256 `e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc` | Build-time Skia Graphite and Dawn/Metal static libraries and headers |
 
 The pin itself is written once, in `gpu-runtime/renderer-lock.json`; this
 table, `provenance/third-party-lock.json` and the attestation must agree with
@@ -50,7 +50,7 @@ artifact's `libdawn_combined.a` unchanged, with the Dawn and Tint, Abseil and
 PartitionAlloc notices the legal inventory places in it.
 
 The artifact was built by skia-builder's `build-skia.yml` on `refs/heads/main`
-at builder commit `db517d590d9bbdc26aa74d86518186030a58b19f` (run
+at builder commit `df27b46b562fa60f758735ab9296f15c0045e056` (run
 50226375436, attempt 1, GitHub-hosted). Its source tuple is Skia commit
 `140960a2cd66c39054175e602f777a818bc24432` and Dawn commit
 `34b40be8613254ef6e726db2c1f856707f9fbfb5`, as recorded by the release's legal
