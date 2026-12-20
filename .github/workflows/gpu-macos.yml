@@ -1355,18 +1355,15 @@ jobs:
             "vellum $VELLUM_RELEASE_VERSION"
           archive="$VELLUM_RELEASE_ARCHIVE"
           sidecar="vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64-provider.dSYM.zip"
-          first_sidecar_present=false
-          second_sidecar_present=false
           test "$archive" = \
             "vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz"
-          if [ -f "$first/$sidecar" ]; then first_sidecar_present=true; fi
+          test -f "$first/$sidecar"
           if [ "$single_build" = true ]; then
-            second_sidecar_present="$first_sidecar_present"
-          elif [ -f "$second/$sidecar" ]; then
-            second_sidecar_present=true
+            sidecar_present=true
+          else
+            test -f "$second/$sidecar"
+            sidecar_present=true
           fi
-          test "$first_sidecar_present" = "$second_sidecar_present"
-          sidecar_present="$first_sidecar_present"
           if [ "$single_build" != true ]; then
             python3 scripts/compare_sdk_archives.py "$first/$archive" "$second/$archive"
             first_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$first/SHA256SUMS")"

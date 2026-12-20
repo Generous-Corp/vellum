@@ -258,6 +258,8 @@ class PublishStep(unittest.TestCase):
                 directory.mkdir(parents=True, exist_ok=True)
             for kind in ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk"):
                 (gpu / f"{kind}-{version}-{platform}.tar.gz").write_bytes(f"{kind} {platform}".encode())
+            if platform == "darwin-arm64":
+                (gpu / f"vellum-sdk-{version}-{platform}-provider.dSYM.zip").write_bytes(b"provider dsym")
             for name in ("trusted-sdk-verification", "trusted-sdk-installed-validation", "web-payload",
                          "trusted-gpu-runtime-verification", "trusted-rmlui-sdk-verification"):
                 (validation / f"{name}.json").write_text(json.dumps({"target": platform}))
@@ -291,7 +293,8 @@ class PublishStep(unittest.TestCase):
         self.assertIn("--draft", next(call for call in calls if call[:2] == ["release", "create"]))
         uploaded = sorted(asset["name"] for asset in github.current()["releases"][0]["assets"])
         self.assertEqual(uploaded, sorted([
-            "vellum-sdk-0.1.10-darwin-arm64.tar.gz", "install.sh", "install_core.py", "SHA256SUMS",
+            "vellum-sdk-0.1.10-darwin-arm64.tar.gz", "vellum-sdk-0.1.10-darwin-arm64-provider.dSYM.zip",
+            "install.sh", "install_core.py", "SHA256SUMS",
             "sdk-verification.json", "sdk-installed-validation.json", "web-payload.json", "release-trust.json",
             "immutable-release-preflight.json", "release-tag-protection.json", "release-assets-verification.json",
             "vellum-gpu-runtime-0.1.10-darwin-arm64.tar.gz", "vellum-gpu-runtime.sha256",
@@ -317,6 +320,9 @@ class PublishStep(unittest.TestCase):
                 self.assertIn(name, uploaded)
                 if kind == "vellum-sdk":
                     lines.append(f"{hashlib.sha256(f'{kind} {platform}'.encode()).hexdigest()}  {name}")
+            if platform == "darwin-arm64":
+                sidecar = f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip"
+                lines.append(f"{hashlib.sha256((root / 'gpu' / platform / sidecar).read_bytes()).hexdigest()}  {sidecar}")
             suffix = "" if platform == "darwin-arm64" else f"-{platform}"
             for name in ("sdk-verification", "sdk-installed-validation", "web-payload",
                          "gpu-runtime-verification", "rmlui-sdk-verification"):

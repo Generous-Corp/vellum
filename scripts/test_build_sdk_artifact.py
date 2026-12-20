@@ -341,7 +341,7 @@ class NativeConfigureOptions(unittest.TestCase):
                                             ("Debug", False), ("RelWithDebInfo", False)):
                 build = root / configuration
                 result = subprocess.run(
-                    ["cmake", "-S", str(root), "-B", str(build),
+                    ["cmake", "-G", "Unix Makefiles", "-S", str(root), "-B", str(build),
                      f"-DCMAKE_BUILD_TYPE={configuration}"],
                     check=True, capture_output=True, text=True,
                 )
@@ -350,6 +350,21 @@ class NativeConfigureOptions(unittest.TestCase):
                     build / "CTestTestfile.cmake"
                 ).read_text(encoding="utf-8")
                 self.assertEqual(registered, expected, configuration)
+            multi = root / "multi"
+            subprocess.run(
+                ["cmake", "-G", "Ninja Multi-Config", "-S", str(root), "-B", str(multi)],
+                check=True, capture_output=True, text=True,
+            )
+            release = subprocess.run(
+                ["ctest", "--test-dir", str(multi), "-N", "-C", "Release"],
+                check=True, capture_output=True, text=True,
+            )
+            debug = subprocess.run(
+                ["ctest", "--test-dir", str(multi), "-N", "-C", "Debug"],
+                check=True, capture_output=True, text=True,
+            )
+            self.assertIn("provider-release-symbols", release.stdout)
+            self.assertNotIn("provider-release-symbols", debug.stdout)
 
     def test_provider_release_build_keeps_debug_information_for_dsym(self):
         cmake = (SCRIPT_DIR.parent / "cmake/VellumSkiaDawn.cmake").read_text(encoding="utf-8")
