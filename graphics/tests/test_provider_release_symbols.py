@@ -17,9 +17,9 @@ def run(*args: str) -> str:
 
 def exports(path: Path) -> set[str]:
     return {
-        fields[2]
+        fields[-1]
         for line in run("nm", "-gU", str(path)).splitlines()
-        if len(fields := line.split()) >= 3
+        if len(fields := line.split()) >= 2
     }
 
 
