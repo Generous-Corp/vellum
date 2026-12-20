@@ -12,6 +12,7 @@ renderer and the mirror's units for CMake consumers.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import fnmatch
 import gzip
 import hashlib
@@ -692,34 +693,39 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
 def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Path) -> None:
     """Replace a validated artifact set, restoring the old set on failure."""
 
-    rollback = Path(tempfile.mkdtemp(prefix=".vellum-sdk-rollback-", dir=output_dir))
-    backups: list[tuple[Path, Path]] = []
-    moved: list[Path] = []
-    try:
-        for source, destination in artifacts:
-            if source is not None and not source.is_file():
-                raise ArtifactError(f"staged artifact is missing: {source.name}")
-            if destination.exists():
-                backup = rollback / destination.name
-                os.replace(destination, backup)
-                backups.append((backup, destination))
-        for source, destination in artifacts:
-            if source is None:
+    with (output_dir / ".vellum-sdk-publish.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rollback = Path(tempfile.mkdtemp(prefix=".vellum-sdk-rollback-", dir=output_dir))
+        backups: list[tuple[Path, Path]] = []
+        moved: list[Path] = []
+        try:
+            for source, destination in artifacts:
+                if source is not None and (not source.is_file() or source.is_symlink()):
+                    raise ArtifactError(f"staged artifact is missing: {source.name}")
                 if destination.exists():
+                    if not destination.is_file() or destination.is_symlink():
+                        raise ArtifactError(f"artifact destination is not a regular file: {destination.name}")
+                    backup = rollback / destination.name
+                    os.replace(destination, backup)
+                    backups.append((backup, destination))
+            for source, destination in artifacts:
+                if source is None:
+                    if destination.exists():
+                        destination.unlink()
+                else:
+                    os.replace(source, destination)
+                moved.append(destination)
+        except Exception:
+            for destination in reversed(moved):
+                if destination.is_file() or destination.is_symlink():
                     destination.unlink()
-            else:
-                os.replace(source, destination)
-            moved.append(destination)
-    except Exception:
-        for destination in reversed(moved):
-            if destination.is_file() or destination.is_symlink():
-                destination.unlink()
-        for backup, destination in backups:
-            if backup.exists():
-                os.replace(backup, destination)
-        raise
-    finally:
-        shutil.rmtree(rollback, ignore_errors=True)
+            for backup, destination in backups:
+                if backup.exists():
+                    os.replace(backup, destination)
+            raise
+        finally:
+            shutil.rmtree(rollback, ignore_errors=True)
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def static_archives(install_tree: Path, target: str) -> list[Path]:

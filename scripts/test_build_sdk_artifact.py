@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import inspect
 import json
 import os
@@ -197,13 +198,81 @@ class ProviderDsym(unittest.TestCase):
             self.assertFalse(stale.exists())
             self.assertEqual((root / staged.name).read_bytes(), b"current")
 
+    def test_build_failure_after_symbol_generation_preserves_release_set(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "dist"
+            output.mkdir()
+            old = {
+                "vellum-sdk-0.2.9-darwin-arm64.tar.gz": b"old-sdk",
+                "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM.zip": b"old-dsym",
+                "SHA256SUMS": b"old-checksum",
+                "vellum-sdk-0.2.9-darwin-arm64.tar.gz.evidence.json": b"old-evidence",
+            }
+            for name, contents in old.items():
+                (output / name).write_bytes(contents)
+            skia = root / "skia.tar.gz"
+            skia.write_bytes(b"skia")
+
+            class Profile:
+                application = False
+                name = "test-profile"
+
+                @staticmethod
+                def configure_options(_archive):
+                    return []
+
+            def fake_run(arguments):
+                if arguments[:2] == ["cmake", "-S"]:
+                    build_dir = Path(arguments[arguments.index("-B") + 1])
+                    build_dir.mkdir(parents=True, exist_ok=True)
+                    (build_dir / "CMakeCache.txt").write_text(
+                        "CMAKE_PROJECT_VERSION:STATIC=0.2.9\n", encoding="utf-8"
+                    )
+
+            def fake_sidecar(_install, destination, _version, _target):
+                sidecar = destination / "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM.zip"
+                sidecar.write_bytes(b"new-dsym")
+                return sidecar
+
+            args = argparse.Namespace(
+                repo=root, output_dir=output, source_commit=None, allow_dirty=False,
+                target="darwin-arm64", skia_archive=skia, graphics="on", web_payload=None,
+                node_binary=None, node_license=None, node_provenance=None,
+            )
+            with mock.patch.object(builder, "verify_cli_identity"), \
+                 mock.patch.object(builder, "source_identity", return_value=("commit", True)), \
+                 mock.patch.object(builder, "sdk_profile", return_value=Profile()), \
+                 mock.patch.object(builder, "deterministic_build_flags", return_value={}), \
+                 mock.patch.object(builder, "generator_options", return_value=[]), \
+                 mock.patch.object(builder, "run", side_effect=fake_run), \
+                 mock.patch.object(builder, "static_archives", return_value=[]), \
+                 mock.patch.object(builder, "normalize_macho_dylibs"), \
+                 mock.patch.object(builder, "executables_to_normalize", return_value=[]), \
+                 mock.patch.object(builder, "check_profile_install"), \
+                 mock.patch.object(builder, "copy_payload", return_value={
+                     "capabilities": {"gpu_renderer": True, "targets": {"macos": {"commands": {}}}}
+                 }), \
+                 mock.patch.object(builder, "emit_provider_dsym", side_effect=fake_sidecar), \
+                 mock.patch.object(builder, "write_archive", side_effect=builder.ArtifactError("injected")):
+                with self.assertRaisesRegex(builder.ArtifactError, "injected"):
+                    builder.build(args)
+            self.assertEqual({name: (output / name).read_bytes() for name in old}, old)
+
 
 class NativeConfigureOptions(unittest.TestCase):
+    def test_provider_release_build_keeps_debug_information_for_dsym(self):
+        cmake = (SCRIPT_DIR.parent / "cmake/VellumSkiaDawn.cmake").read_text(encoding="utf-8")
+        self.assertIn(
+            'target_compile_options(vellum-skia-dawn-provider PRIVATE\n'
+            '    "$<$<CONFIG:Release>:-g>")',
+            cmake,
+        )
+
     def test_provider_release_symbols_test_is_release_only(self):
         cmake = (SCRIPT_DIR.parent / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn(
-            "set_tests_properties(vellum.provider-release-symbols PROPERTIES\n"
-            "                CONFIGURATIONS Release)",
+            "add_test(NAME vellum.provider-release-symbols CONFIGURATIONS Release\n",
             cmake,
         )
 
