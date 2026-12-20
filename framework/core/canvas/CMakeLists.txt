@@ -434,7 +434,7 @@ if(PULP_HAS_SKIA)
     if(WIN32)
         add_executable(vellum-chromium-raw-ptr-link-test
             "${CMAKE_SOURCE_DIR}/tools/mirror/chromium_raw_ptr_link_test.cpp")
-        target_link_libraries(vellum-chromium-raw-ptr-link-test PRIVATE vellum::canvas)
+        target_link_libraries(vellum-chromium-raw-ptr-link-test PRIVATE pulp-canvas)
         add_test(NAME vellum.chromium-raw-ptr-link
             COMMAND vellum-chromium-raw-ptr-link-test)
         set_tests_properties(vellum.chromium-raw-ptr-link PROPERTIES
