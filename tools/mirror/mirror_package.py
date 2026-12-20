@@ -588,7 +588,8 @@ def mirror_cmake_files(repo: Path) -> dict[str, str]:
 def source_compile_options_for(repo: Path, receipt: dict[str, Any],
                                units: list[tuple[str, dict[str, Any]]],
                                platform: str = RECEIPT_PLATFORM,
-                               ledger: tuple[dict[str, dict[str, Any]], dict[str, frozenset[str]]] | None = None
+                               ledger: tuple[dict[str, dict[str, Any]], dict[str, frozenset[str]]] | None = None,
+                               selected_record: dict[str, Any] | None = None
                                ) -> dict[str, list[str]]:
     """Exported source -> the per-source COMPILE_OPTIONS Pulp's CMake applies to it
     under the closures' configure (tools/mirror/source_compile_options.py).
@@ -603,10 +604,11 @@ def source_compile_options_for(repo: Path, receipt: dict[str, Any],
     if not isinstance(options, dict):
         raise PlanError("the landed closures record no configure options")
     # The selected platform closures, rather than the Darwin receipt, define
-    # the source set for a non-macOS plan. A platform record may carry sources
-    # absent from the macOS export, and those sources still need their CMake
-    # per-source options evaluated. Keep the receipt file set for macOS so
-    # exported files that are not compiled by a closure still fail closed.
+    # the source set whenever a platform record is selected. A platform record
+    # may carry sources absent from the historical receipt, and those sources
+    # still need their CMake per-source options evaluated. Keep the receipt
+    # file set only for the macOS fallback with no indexed record, so exported
+    # files that are not compiled by a closure still fail closed.
     # The CMake files in framework/ retain their transfer-time paths, while a
     # platform closure can name a source after Pulp moved its directory.  Keep
     # the closure spelling for the plan's target attachment, but evaluate the
@@ -622,7 +624,7 @@ def source_compile_options_for(repo: Path, receipt: dict[str, Any],
             raise PlanError(f"relocated sources {previous!r} and {source!r} resolve to {normalized!r}")
         return normalized
 
-    if platform == RECEIPT_PLATFORM:
+    if platform == RECEIPT_PLATFORM and selected_record is None:
         exported = {str(row.get("mirror_path", "")).removeprefix(f"{MIRROR_DIR}/")
                     for row in receipt.get("files", [])}
         exported = {framework_source(path) for path in exported}
@@ -2151,7 +2153,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
     ports_added = {path: row for path, row in ports_added.items()
                    if not framework_ports.compiled(path) or framework_ports.compiled_on(scopes, path, platform)}
     declared = [target for target in declared if platform in framework_ports.platforms_of(target)]
-    source_options = source_compile_options_for(repo, receipt, units, platform, ledger)
+    source_options = source_compile_options_for(repo, receipt, units, platform, ledger,
+                                                selected_record=record)
     attached: set[str] = set()
     ported_targets: set[str] = set()
     deps = external_dependencies(units)

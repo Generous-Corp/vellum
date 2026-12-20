@@ -1590,6 +1590,26 @@ class FrameworkTransferTest(unittest.TestCase):
                 "integrations/legacy-platform-hosts/linux/src/accessibility_linux.cpp": ["-fno-rtti"]
             })
 
+    def test_indexed_macos_source_compile_options_use_the_selected_closure(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cmake = root / "mirror/core/runtime/CMakeLists.txt"
+            cmake.parent.mkdir(parents=True)
+            cmake.write_text(
+                "add_library(pulp-runtime STATIC src/indexed.cpp)\n"
+                "set_source_files_properties(src/indexed.cpp PROPERTIES COMPILE_OPTIONS \"-fno-rtti\")\n",
+                encoding="utf-8",
+            )
+            closure = {
+                "configure": {"options": {"CMAKE_SYSTEM_NAME": "Darwin"}},
+                "targets": [{"name": "pulp-runtime", "sources": ["core/runtime/src/indexed.cpp"]}],
+            }
+            self.assertEqual(mp.source_compile_options_for(
+                root, {"files": []}, [("foundation", closure)], platform="macos-arm64", ledger=({}, {})), {})
+            self.assertEqual(mp.source_compile_options_for(
+                root, {"files": []}, [("foundation", closure)], platform="macos-arm64", ledger=({}, {}),
+                selected_record={}), {"core/runtime/src/indexed.cpp": ["-fno-rtti"]})
+
     def transferred_repo_record_only(self, root: Path) -> None:
         (root / mp.FRAMEWORK_TRANSFER).parent.mkdir(parents=True)
         (root / mp.FRAMEWORK_TRANSFER).write_text("{}", encoding="utf-8")
