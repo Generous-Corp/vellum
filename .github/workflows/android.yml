@@ -188,13 +188,18 @@ jobs:
           mkdir -p "$control"
           printf 'int wrong_abi_object() { return 1; }\n' > "$RUNNER_TEMP/wrong-abi.cpp"
           "$bin/${{ matrix.negative_compiler_target }}-linux-android${ANDROID_API_FLOOR}-clang++" \
+            -include tools/android/android_object_marker.hpp \
             -c "$RUNNER_TEMP/wrong-abi.cpp" -o "$control/wrong-abi.o"
+          python3 -I tools/android/check_android_objects.py \
+            --build-dir "$RUNNER_TEMP/control-wrong-abi" --expect-sources 1 \
+            --machine "${{ matrix.negative_machine }}"
           if python3 -I tools/android/check_android_objects.py \
             --build-dir "$RUNNER_TEMP/control-wrong-abi" --expect-sources 1 \
-            --machine "${{ matrix.machine }}"; then
+            --machine "${{ matrix.machine }}" > "$RUNNER_TEMP/control-wrong-abi.log" 2>&1; then
             echo "the object check accepted an object for the wrong ABI" >&2
             exit 1
           fi
+          grep -F "wrong architecture" "$RUNNER_TEMP/control-wrong-abi.log"
 
       - name: Control, a host object must be refused on every ABI
         shell: bash
