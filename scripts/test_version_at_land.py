@@ -656,11 +656,67 @@ class Workflow(unittest.TestCase):
         listed = apply.split("allowed=(\n", 1)[1].split("\n          )", 1)[0].split()
         self.assertEqual(listed, [*val.VERSION_SURFACES, val.INSTALLER_SUMS])
 
+    def _run_apply_for_rename(self, source: str, destination: str, *, fail_listing: bool = False) -> subprocess.CompletedProcess[str]:
+        """Run the credential-free apply step against a real patch and repo."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo"
+            runner = Path(temporary) / "runner"
+            (runner / "bump").mkdir(parents=True)
+            root.mkdir()
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-C", str(root), *args], check=True,
+                                      capture_output=True, text=True).stdout.strip()
+            git("init", "-q", "-b", "main")
+            git("config", "user.name", "t")
+            git("config", "user.email", "t@t")
+            (root / source).write_text("version\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            main = git("rev-parse", "HEAD")
+            git("checkout", "-q", "-b", "bump")
+            git("mv", source, destination)
+            git("commit", "-q", "-m", "rename")
+            patch = subprocess.run(["git", "-C", str(root), "format-patch", "-1", "--stdout"],
+                                   check=True, capture_output=True).stdout
+            (runner / "bump" / "bump.patch").write_bytes(patch)
+            git("checkout", "-q", "main")
+            apply = self.step(self.push_job, "Apply the planned bump")
+            script = textwrap.dedent(apply.split("run: |\n", 1)[1])
+            environment = {**os.environ, "MAIN": main, "RUNNER_TEMP": str(runner)}
+            if fail_listing:
+                fake_bin = Path(temporary) / "bin"
+                fake_bin.mkdir()
+                real_git = shutil.which("git") or "/usr/bin/git"
+                (fake_bin / "git").write_text(
+                    f"#!/bin/sh\ncase \" $* \" in *' diff '*) exit 42;; esac\nexec {real_git} \"$@\"\n")
+                (fake_bin / "git").chmod(0o755)
+                environment["PATH"] = f"{fake_bin}:{environment['PATH']}"
+            return subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", script],
+                                  cwd=root, env=environment, capture_output=True, text=True)
+
+    def test_a_rename_into_a_forbidden_path_is_rejected_after_apply(self) -> None:
+        result = self._run_apply_for_rename("CMakeLists.txt", "forbidden.txt")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a version surface", result.stderr + result.stdout)
+
+    def test_a_rename_out_of_a_forbidden_path_is_rejected_after_apply(self) -> None:
+        result = self._run_apply_for_rename("forbidden.txt", "README.md")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a version surface", result.stderr + result.stdout)
+
+    def test_a_failing_path_listing_cannot_reach_the_token_step(self) -> None:
+        result = self._run_apply_for_rename("CMakeLists.txt", "README.md", fail_listing=True)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_an_allowed_rename_passes_the_apply_step(self) -> None:
+        result = self._run_apply_for_rename("CMakeLists.txt", "README.md")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_a_standing_bump_is_kept_only_when_it_is_this_exact_patch(self) -> None:
         # An extra file (or commit) on automation/version-bump changes the
         # patch id or the commit count, so the branch is rewritten.
         standing = self.step(self.plan_job, "Read the standing bump pull request")
-        self.assertIn("patch-id --stable", standing)
+        self.assertIn("patch-id --stable --verbatim", standing)
         self.assertIn('"$(git rev-list --count origin/main..FETCH_HEAD)" = 1', standing)
         self.assertIn('[ "$ours" = "$theirs" ]', standing)
         self.assertNotIn("CMakeLists", standing)
@@ -673,7 +729,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("actions: read", self.text)
         self.assertIn('actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100', standing)
         self.assertIn('select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")', standing)
-        self.assertIn('behind="$(git rev-list --count FETCH_HEAD..$main_tip)"', standing)
+        self.assertIn('behind="$(git rev-list --count \"FETCH_HEAD..$main_tip\")"', standing)
         decision = re.search(r'^([ ]+)if [^\n]*"\$failed_runs"[^\n]*; then\n[\s\S]*?^\1fi$',
                              standing, re.MULTILINE)
         self.assertIsNotNone(decision, "standing bump decision block is missing")
