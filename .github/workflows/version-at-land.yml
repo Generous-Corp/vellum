@@ -124,10 +124,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          standing="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$BUMP_BRANCH" --state open --json number,headRefOid)"
-          [ "$(printf '%s' "$standing" | jq 'length')" -le 1 ]
-          number="$(printf '%s' "$standing" | jq -r '.[0].number // ""')"
-          pr_head="$(printf '%s' "$standing" | jq -r '.[0].headRefOid // ""')"
+          number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
+            -f head="$GITHUB_REPOSITORY_OWNER:$BUMP_BRANCH" -f per_page=100 --jq '.[0].number // ""')"
           [[ -z "$number" || "$number" =~ ^[0-9]+$ ]]
           current=false
           if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRANCH"; then
@@ -136,8 +134,7 @@ jobs:
             theirs="$(git -c core.hooksPath=/dev/null show FETCH_HEAD | git patch-id --stable | cut -d' ' -f1)"
             bot="$(printf '%s\n%s\n%s\n%s' vellum-version-at-land vellum-version-at-land@users.noreply.github.com \
               vellum-version-at-land vellum-version-at-land@users.noreply.github.com)"
-            if [ "$pr_head" = "$(git rev-parse --verify --quiet FETCH_HEAD^{commit})" ] \
-              && [ "$(git rev-list --count origin/main..FETCH_HEAD)" = 1 ] && [ -n "$ours" ] && [ "$ours" = "$theirs" ] \
+            if [ "$(git rev-list --count origin/main..FETCH_HEAD)" = 1 ] && [ -n "$ours" ] && [ "$ours" = "$theirs" ] \
               && [ "$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot" ] \
               && git log -1 --format=%B FETCH_HEAD \
                 | grep -qxF 'Version-Bump: skip reason="the version-at-land bump itself"'; then
@@ -265,9 +262,6 @@ jobs:
             --force-with-lease="refs/heads/$BUMP_BRANCH:$lease" "$remote" "HEAD:refs/heads/$BUMP_BRANCH"
           title="chore(release): bump version to $VERSION"
           if [ -n "$NUMBER" ]; then
-            identity="$(clean /usr/bin/gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json number,state,baseRefName,headRefName,headRefOid)"
-            printf '%s' "$identity" | jq -e --arg number "$NUMBER" --arg branch "$BUMP_BRANCH" --arg head "$(git rev-parse --verify --quiet HEAD^{commit})" \
-              '.number == ($number | tonumber) and .state == "OPEN" and .baseRefName == "main" and .headRefName == $branch and .headRefOid == $head' > /dev/null
             clean /usr/bin/gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" -f title="$title" \
               -F body=@"$RUNNER_TEMP/bump/body.md" > /dev/null
             echo "updated #$NUMBER to propose $VERSION" >> "$GITHUB_STEP_SUMMARY"

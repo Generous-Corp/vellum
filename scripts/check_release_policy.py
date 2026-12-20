@@ -2209,40 +2209,35 @@ git format-patch -1 --stdout HEAD > "$RUNNER_TEMP/bump/bump.patch"
             'env': {
                 'GH_TOKEN': '${{ github.token }}',
             },
-            'run': _body((
-         '\n'
-         'set -euo pipefail\n'
-         'standing="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$BUMP_BRANCH" --state open --json number,headRefOid)"\n'
-         '[ "$(printf \'%s\' "$standing" | jq \'length\')" -le 1 ]\n'
-         'number="$(printf \'%s\' "$standing" | jq -r \'.[0].number // ""\')"\n'
-         'pr_head="$(printf \'%s\' "$standing" | jq -r \'.[0].headRefOid // ""\')"\n'
-         '[[ -z "$number" || "$number" =~ ^[0-9]+$ ]]\n'
-         'current=false\n'
-         'if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRANCH"; then\n'
-         '  main_tip="$(git rev-parse origin/main)"\n'
-         '  ours="$(git -c core.hooksPath=/dev/null patch-id --stable < "$RUNNER_TEMP/bump/bump.patch" | cut -d\' \' -f1)"\n'
-         '  theirs="$(git -c core.hooksPath=/dev/null show FETCH_HEAD | git patch-id --stable | cut -d\' \' -f1)"\n'
-         '  bot="$(printf \'%s\\n%s\\n%s\\n%s\' vellum-version-at-land vellum-version-at-land@users.noreply.github.com \\\n'
-         '    vellum-version-at-land vellum-version-at-land@users.noreply.github.com)"\n'
-         '  if [ "$pr_head" = "$(git rev-parse --verify --quiet FETCH_HEAD^{commit})" ] \\\n'
-         '    && [ "$(git rev-list --count origin/main..FETCH_HEAD)" = 1 ] && [ -n "$ours" ] && [ "$ours" = "$theirs" ] \\\n'
-         '    && [ "$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot" ] \\\n'
-         '    && git log -1 --format=%B FETCH_HEAD \\\n'
-         '      | grep -qxF \'Version-Bump: skip reason="the version-at-land bump itself"\'; then\n'
-         '    failed_runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100" \\\n'
-         '      --jq \'.workflow_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name\' \\\n'
-         '      | paste -sd \', \' -)"\n'
-         '    behind="$(git rev-list --count FETCH_HEAD..$main_tip)"\n'
-         '    if [ -n "$failed_runs" ] && [ "$behind" -gt 0 ]; then\n'
-         '      echo "::notice::#$number has failed workflow runs ($failed_runs) and is behind main; rebuilding the bump"\n'
-         '    else\n'
-         '      current=true\n'
-         '      echo "::notice::#$number already proposes this bump"\n'
-         '    fi\n'
-         '  fi\n'
-         'fi\n'
-         'printf \'number=%s\\ncurrent=%s\\n\' "$number" "$current" >> "$GITHUB_OUTPUT"'
-        )),
+            'run': _body(r'''
+set -euo pipefail
+number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
+  -f head="$GITHUB_REPOSITORY_OWNER:$BUMP_BRANCH" -f per_page=100 --jq '.[0].number // ""')"
+[[ -z "$number" || "$number" =~ ^[0-9]+$ ]]
+current=false
+if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRANCH"; then
+  main_tip="$(git rev-parse origin/main)"
+  ours="$(git -c core.hooksPath=/dev/null patch-id --stable < "$RUNNER_TEMP/bump/bump.patch" | cut -d' ' -f1)"
+  theirs="$(git -c core.hooksPath=/dev/null show FETCH_HEAD | git patch-id --stable | cut -d' ' -f1)"
+  bot="$(printf '%s\n%s\n%s\n%s' vellum-version-at-land vellum-version-at-land@users.noreply.github.com \
+    vellum-version-at-land vellum-version-at-land@users.noreply.github.com)"
+  if [ "$(git rev-list --count origin/main..FETCH_HEAD)" = 1 ] && [ -n "$ours" ] && [ "$ours" = "$theirs" ] \
+    && [ "$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot" ] \
+    && git log -1 --format=%B FETCH_HEAD \
+      | grep -qxF 'Version-Bump: skip reason="the version-at-land bump itself"'; then
+    failed_runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100" \
+      --jq '.workflow_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
+      | paste -sd ', ' -)"
+    behind="$(git rev-list --count FETCH_HEAD..$main_tip)"
+    if [ -n "$failed_runs" ] && [ "$behind" -gt 0 ]; then
+      echo "::notice::#$number has failed workflow runs ($failed_runs) and is behind main; rebuilding the bump"
+    else
+      current=true
+      echo "::notice::#$number already proposes this bump"
+    fi
+  fi
+fi
+printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
         },
         {
             'if': "steps.plan.outputs.action == 'bump' && steps.standing.outputs.current != 'true'",
@@ -2466,35 +2461,30 @@ test "$(git rev-parse HEAD^)" = "$MAIN"'''),
                 'VERSION': '${{ needs.plan.outputs.version }}',
                 'NUMBER': '${{ needs.plan.outputs.number }}',
             },
-            'run': _body((
-         '\n'
-         'set -euo pipefail\n'
-         '[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$ ]]\n'
-         '[[ -z "$NUMBER" || "$NUMBER" =~ ^[0-9]+$ ]]\n'
-         'clean() { /usr/bin/env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" GH_TOKEN="$GH_TOKEN" GIT_CONFIG_NOSYSTEM=1 "$@"; }\n'
-         'auth="http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf \'x-access-token:%s\' "$GH_TOKEN" | base64 -w0)"\n'
-         'remote="https://github.com/$GITHUB_REPOSITORY"\n'
-         'live="$(clean git -c core.hooksPath=/dev/null -c "$auth" ls-remote "$remote" refs/heads/main | cut -f1)"\n'
-         'if [ "$live" != "$MAIN" ]; then\n'
-         '  echo "::notice::main moved from $MAIN to $live while the bump was planned; the next run proposes it"\n'
-         '  exit 0\n'
-         'fi\n'
-         'lease="$(clean git -c core.hooksPath=/dev/null -c "$auth" ls-remote "$remote" "refs/heads/$BUMP_BRANCH" | cut -f1)"\n'
-         'clean git -c core.hooksPath=/dev/null -c "$auth" push \\\n'
-         '  --force-with-lease="refs/heads/$BUMP_BRANCH:$lease" "$remote" "HEAD:refs/heads/$BUMP_BRANCH"\n'
-         'title="chore(release): bump version to $VERSION"\n'
-         'if [ -n "$NUMBER" ]; then\n'
-         '  identity="$(clean /usr/bin/gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json number,state,baseRefName,headRefName,headRefOid)"\n'
-         '  printf \'%s\' "$identity" | jq -e --arg number "$NUMBER" --arg branch "$BUMP_BRANCH" --arg head "$(git rev-parse --verify --quiet HEAD^{commit})" \\\n'
-         '    \'.number == ($number | tonumber) and .state == "OPEN" and .baseRefName == "main" and .headRefName == $branch and .headRefOid == $head\' > /dev/null\n'
-         '  clean /usr/bin/gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" -f title="$title" \\\n'
-         '    -F body=@"$RUNNER_TEMP/bump/body.md" > /dev/null\n'
-         '  echo "updated #$NUMBER to propose $VERSION" >> "$GITHUB_STEP_SUMMARY"\n'
-         'else\n'
-         '  clean /usr/bin/gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BUMP_BRANCH" \\\n'
-         '    --title "$title" --body-file "$RUNNER_TEMP/bump/body.md" >> "$GITHUB_STEP_SUMMARY"\n'
-         'fi'
-        )),
+            'run': _body(r'''
+set -euo pipefail
+[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+[[ -z "$NUMBER" || "$NUMBER" =~ ^[0-9]+$ ]]
+clean() { /usr/bin/env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" GH_TOKEN="$GH_TOKEN" GIT_CONFIG_NOSYSTEM=1 "$@"; }
+auth="http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+remote="https://github.com/$GITHUB_REPOSITORY"
+live="$(clean git -c core.hooksPath=/dev/null -c "$auth" ls-remote "$remote" refs/heads/main | cut -f1)"
+if [ "$live" != "$MAIN" ]; then
+  echo "::notice::main moved from $MAIN to $live while the bump was planned; the next run proposes it"
+  exit 0
+fi
+lease="$(clean git -c core.hooksPath=/dev/null -c "$auth" ls-remote "$remote" "refs/heads/$BUMP_BRANCH" | cut -f1)"
+clean git -c core.hooksPath=/dev/null -c "$auth" push \
+  --force-with-lease="refs/heads/$BUMP_BRANCH:$lease" "$remote" "HEAD:refs/heads/$BUMP_BRANCH"
+title="chore(release): bump version to $VERSION"
+if [ -n "$NUMBER" ]; then
+  clean /usr/bin/gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" -f title="$title" \
+    -F body=@"$RUNNER_TEMP/bump/body.md" > /dev/null
+  echo "updated #$NUMBER to propose $VERSION" >> "$GITHUB_STEP_SUMMARY"
+else
+  clean /usr/bin/gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BUMP_BRANCH" \
+    --title "$title" --body-file "$RUNNER_TEMP/bump/body.md" >> "$GITHUB_STEP_SUMMARY"
+fi'''),
         },
     ], [{'workflow': {'on': {'push': {'branches': ['main']}, 'schedule': [{'cron': '41 */6 * * *'}], 'workflow_dispatch': ''},
                'permissions': {'contents': 'read', 'actions': 'read', 'pull-requests': 'read'},

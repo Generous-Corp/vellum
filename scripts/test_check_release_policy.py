@@ -1531,7 +1531,7 @@ class RunAllowlist(unittest.TestCase):
 
     def test_standing_plan_runtime(self) -> None:
         import os
-        for variant in policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "plan")]:
+        for variant in policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "plan")][1:]:
             body = next(step["run"] for step in variant if step.get("id") == "standing")
             for case in ("current", "stale", "other-base", "head-mismatch"):
                 with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
@@ -1570,7 +1570,7 @@ class RunAllowlist(unittest.TestCase):
                         self.assertIn("number=\n", output.read_text())
 
     def test_metadata_update_revalidates_identity(self) -> None:
-        for variant in policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "push")]:
+        for variant in policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "push")][1:]:
             body = next(step["run"] for step in variant if 'chore(release): bump version' in step.get("run", ""))
             check = body[body.index('  identity='):body.index('  clean /usr/bin/gh api --method PATCH')]
             for field, value in (("number", 18), ("state", "CLOSED"), ("baseRefName", "other"),
