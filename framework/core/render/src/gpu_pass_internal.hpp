@@ -13,7 +13,7 @@
 #define VELLUM_HAS_WEBGPU 0
 #endif
 
-#if defined(VELLUM_HAS_SKIA) && defined(VELLUM_HAS_WEBGPU) && !defined(__EMSCRIPTEN__)
+#if VELLUM_HAS_SKIA && VELLUM_HAS_WEBGPU && !defined(__EMSCRIPTEN__)
 #define VELLUM_GPU_PASS_HAS_DAWN 1
 #include "webgpu/webgpu_cpp.h"
 #else
