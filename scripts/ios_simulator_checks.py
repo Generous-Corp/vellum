@@ -22,6 +22,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SDK_PLATFORMS = {"iphoneos": "2", "iphonesimulator": "7"}
+_ARCHIVE_HEADER = re.compile(r"^Archive : .+$")
+_ARCHIVE_MEMBER_HEADER = re.compile(r"^.+\([^()\n]+\):[ \t]*$")
 
 REQUIRED_TESTS = (
     "vellum.rmlui.metal-ios-compile",
@@ -38,14 +40,45 @@ def iphone_devices(inventory: str) -> list[str]:
             for d in entries if d.get("isAvailable") and d.get("name", "").startswith("iPhone")]
 
 
+def _archive_members(otool_output: str) -> list[str] | None:
+    """Split `otool -l` output, rejecting malformed or unrecognized members."""
+    lines = otool_output.splitlines(keepends=True)
+    if not lines or not _ARCHIVE_HEADER.fullmatch(lines[0].rstrip("\r\n")):
+        return None
+
+    headers = []
+    for index, line in enumerate(lines[1:], start=1):
+        record = line.rstrip("\r\n")
+        if not record.strip():
+            continue
+        if _ARCHIVE_MEMBER_HEADER.fullmatch(record):
+            headers.append(index)
+            continue
+        # A parenthesized record that was not recognized as a member header must
+        # not be folded into the preceding member's load-command text.
+        if "(" in record or ")" in record:
+            return None
+
+    if not headers:
+        return None
+    return [
+        "".join(lines[start + 1:end])
+        for start, end in zip(headers, headers[1:] + [len(lines)])
+    ]
+
+
 def archive_members_match(otool_output: str, platform: str) -> bool:
     """Require one matching LC_BUILD_VERSION in each `otool -l` archive member."""
-    members = re.split(r"^.+\([^\n]+\):[ \t]*$", otool_output, flags=re.MULTILINE)[1:]
-    return bool(members) and all(
-        re.findall(r"^[ \t]*cmd LC_BUILD_VERSION\n[ \t]*cmdsize \d+\n"
-                   r"[ \t]*platform (\d+)[ \t]*$", member, flags=re.MULTILINE) == [platform]
-        for member in members
-    )
+    members = _archive_members(otool_output)
+    if not members:
+        return False
+    for member in members:
+        if len(re.findall(r"^[ \t]*cmd LC_BUILD_VERSION[ \t]*$", member, flags=re.MULTILINE)) != 1:
+            return False
+        if re.findall(r"^[ \t]*cmd LC_BUILD_VERSION\n[ \t]*cmdsize \d+\n"
+                      r"[ \t]*platform (\d+)[ \t]*$", member, flags=re.MULTILINE) != [platform]:
+            return False
+    return True
 
 
 def unrun_tests(junit_xml: str, required: tuple[str, ...] = REQUIRED_TESTS) -> list[str]:

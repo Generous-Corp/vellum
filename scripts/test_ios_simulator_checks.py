@@ -3,6 +3,7 @@ from pathlib import Path
 import contextlib
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -97,6 +98,16 @@ class PlatformTests(Fixture):
             with self.subTest(platforms=platforms):
                 self.assertEqual(self.check_archive(*platforms), 1)
 
+    def test_unrecognized_member_header_fails_closed(self):
+        output = ("Archive : libx.a\n"
+                  "libx.a(member0.o)\n"
+                  "Load command 1\n      cmd LC_BUILD_VERSION\n"
+                  "  cmdsize 24\n platform 7\n"
+                  "libx.a(member1.o):\n"
+                  "Load command 1\n      cmd LC_BUILD_VERSION\n"
+                  "  cmdsize 24\n platform 7\n")
+        self.assertFalse(checks.archive_members_match(output, "7"))
+
     def test_device_rejects_simulator_and_missing_platform_members(self):
         for platforms in ((7,), (2, 7), (2, None)):
             with self.subTest(platforms=platforms):
@@ -148,6 +159,21 @@ class RuntimeOutputTests(Fixture):
 
 
 class WorkflowConfigureTest(unittest.TestCase):
+    def test_gui_labels_exclude_both_runtime_tests_locally(self):
+        cmake = (Path(__file__).resolve().parents[1] /
+                 "tools/mirror/consumer/ios-auv3/CMakeLists.txt").read_text()
+        for name in (RUNTIME, CONTROL):
+            self.assertRegex(
+                cmake,
+                rf"set_tests_properties\({re.escape(name)} PROPERTIES\s+LABELS gui\b",
+            )
+
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
+        simulator_run = workflow.split("- name: Run the simulator tests with none skipped", 1)[1]
+        simulator_run = simulator_run.split("- name:", 1)[0]
+        self.assertNotIn("--label-exclude", simulator_run)
+        self.assertIn("--output-junit", simulator_run)
+
     def test_device_compile_checks_device_archives(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
         self.assertIn("-DCMAKE_OSX_SYSROOT=iphoneos", workflow)
