@@ -22,6 +22,15 @@ class LandedPortTest(unittest.TestCase):
                     self.assertIn("linux-x64", scopes[source])
                     self.assertIn("windows-x64", scopes[source])
 
+    def test_windows_surface_port_has_native_handle_declarations(self):
+        root = Path(__file__).resolve().parents[2]
+        text = (root / "framework/core/render/src/gpu_surface_dawn.cpp").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("#if defined(_WIN32)", text)
+        self.assertIn("#include <windows.h>", text)
+        self.assertIn("GetModuleHandle(nullptr)", text)
+
 
 if __name__ == "__main__":
     unittest.main()

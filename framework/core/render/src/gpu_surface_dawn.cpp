@@ -11,6 +11,16 @@
 #include <TargetConditionals.h>
 #endif
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #ifdef VELLUM_HAS_SKIA
 // When Skia is available, we use Dawn's C++ API (which Skia requires).
 // This ensures a single Dawn device can be shared with SkiaSurface.
