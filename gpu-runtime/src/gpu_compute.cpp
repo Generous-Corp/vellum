@@ -2472,6 +2472,10 @@ class DawnGpuCompute : public GpuCompute {
         return read_back(plan.readback, out_block, blk_bytes);
     }
 
+    bool wavenet_prepared(uint32_t block_size, uint32_t instance) const override {
+        return wavenet_plans_.count(wavenet_plan_key(block_size, instance)) != 0;
+    }
+
     bool wavenet_forward_batch(const float* const* in_blocks, float* const* out_blocks,
                                const uint32_t* instances, uint32_t count, uint32_t block_size,
                                double* gpu_busy_us) override {

@@ -490,6 +490,14 @@ public:
     virtual bool wavenet_forward(const float* in_block, float* out_block,
                                  uint32_t block_size, uint32_t instance = 0) = 0;
 
+    /// True when prepare_wavenet() succeeded for (block_size, instance) on this
+    /// device. The default reports false, so the default wavenet_forward_batch()
+    /// refuses every batch on a subclass that cannot report readiness, rather
+    /// than running part of it.
+    virtual bool wavenet_prepared(uint32_t /*block_size*/, uint32_t /*instance*/) const {
+        return false;
+    }
+
     /// Prepare a group of `count` independent WaveNet instances that share one
     /// shape (`arrays`) and run as one unit: `weights[i]` / `head_scales[i]` are
     /// instance i's blob and head_scale, laid out exactly as for
@@ -540,7 +548,9 @@ public:
     /// encoding, so a rejected batch advances no instance's history. Blocks on the
     /// readback like wavenet_forward(): run it on a GPU worker or offline, never
     /// on the audio thread. The default implementation calls wavenet_forward()
-    /// per instance.
+    /// per instance. It preflights every pointer and wavenet_prepared() result
+    /// before making any wavenet_forward() call, so a rejected batch advances
+    /// no history.
     virtual bool wavenet_forward_batch(const float* const* in_blocks, float* const* out_blocks,
                                        const uint32_t* instances, uint32_t count,
                                        uint32_t block_size, double* gpu_busy_us = nullptr) {
@@ -552,6 +562,9 @@ public:
             for (uint32_t j = i + 1; j < count; ++j)
                 if (instances[i] == instances[j])
                     return false;
+        for (uint32_t i = 0; i < count; ++i)
+            if (!in_blocks[i] || !out_blocks[i] || !wavenet_prepared(block_size, instances[i]))
+                return false;
         for (uint32_t i = 0; i < count; ++i)
             if (!wavenet_forward(in_blocks[i], out_blocks[i], block_size, instances[i]))
                 return false;
