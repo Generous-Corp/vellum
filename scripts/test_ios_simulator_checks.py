@@ -149,8 +149,16 @@ class PlatformTests(Fixture):
                   "  flags 0x80000400\n  reserved1 0\n  reserved2 0\n  reserved3 0\n"
                   "Load command 1\n      cmd LC_SYMTAB\n  cmdsize 24\n  symoff 4096\n"
                   "  nsyms 1\n  stroff 4112\n  strsize 32\nLoad command 2\n"
+                  "      cmd LC_DYSYMTAB\n  cmdsize 80\n  ilocalsym 0\n  nlocalsym 1\n"
+                  "  iextdefsym 1\n  nextdefsym 0\n  iundefsym 1\n  nundefsym 0\n"
+                  "  tocoff 0\n  ntoc 0\n  modtaboff 0\n  nmodtab 0\n"
+                  "  extrefsymoff 0\n  nextrefsyms 0\n  indirectsymoff 0\n  nindirectsyms 0\n"
+                  "  extreloff 0\n  nextrel 0\n  locreloff 0\n  nlocrel 0\nLoad command 3\n"
                   "      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform 7\n  minos 18.0\n"
-                  "  sdk 18.0\n  ntools 1\n  tool 3\n  version 1.0\n")
+                  "  sdk 18.0\n  ntools 1\n  tool 3\n  version 1.0\n"
+                  "Load command 4\n      cmd LC_SEGMENT_64\n  cmdsize 152\nSection\n"
+                  "  sectname __stubs\n  reserved1 0 (index into indirect symbol table)\n"
+                  "  reserved2 12 (size of stubs)\n")
         self.assertTrue(checks.archive_members_match(output, "7", ["member0.o"]))
 
     def test_unrecognized_member_after_valid_member_fails(self):

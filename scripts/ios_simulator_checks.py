@@ -31,10 +31,15 @@ _OTOOL_INDENTED = re.compile(
     r"^[ \t]+(?:cmd(?:size)?|platform|segname|vmaddr|vmsize|fileoff|filesize|"
     r"maxprot|initprot|nsects|flags|sectname|type|attributes|address|addr|size|offset|"
     r"align|reloff|nreloc|reserved[0-9]*|version|minos|sdk|ntools|name|path|"
-    r"timestamp|dataoff|datasize|symoff|nsyms|stroff|strsize|cryptoff|cryptsize|"
+    r"timestamp|dataoff|datasize|symoff|nsyms|stroff|strsize|ilocalsym|nlocalsym|"
+    r"iextdefsym|nextdefsym|iundefsym|nundefsym|tocoff|ntoc|modtaboff|nmodtab|"
+    r"extrefsymoff|nextrefsyms|indirectsymoff|nindirectsyms|extreloff|nextrel|"
+    r"locreloff|nlocrel|cryptoff|cryptsize|"
     r"cryptid|entryoff|stacksize|"
     r"uuid|tool|source_version|current version|compatibility version)(?:[ \t]+.*)?$")
 _OTOOL_ALIGN = re.compile(r"^[ \t]+align[ \t]+[^()]+\([^()]+\)[ \t]*$")
+_OTOOL_SECTION_ANNOTATION = re.compile(
+    r"^[ \t]+reserved[123][ \t]+[^()]+\([^()]+\)[ \t]*$")
 
 REQUIRED_TESTS = (
     "vellum.rmlui.metal-ios-compile",
@@ -58,7 +63,10 @@ def _is_otool_record(record: str) -> bool:
     if not _OTOOL_INDENTED.fullmatch(record) or _ARCHIVE_MEMBER_RECORD.fullmatch(record):
         return False
     stripped = record.rstrip()
-    return not stripped.endswith(":") and ("(" not in stripped or _OTOOL_ALIGN.fullmatch(record))
+    return not stripped.endswith(":") and (
+        "(" not in stripped
+        or _OTOOL_ALIGN.fullmatch(record)
+        or _OTOOL_SECTION_ANNOTATION.fullmatch(record))
 
 
 def _archive_members(otool_output: str) -> list[tuple[str, str, str]] | None:
