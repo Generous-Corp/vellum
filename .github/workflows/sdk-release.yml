@@ -15,12 +15,6 @@ permissions:
   actions: read
   contents: read
 
-concurrency:
-  # GitHub's `latest` release is repository-wide, so every real release must
-  # serialize its publication and promotion with every other release tag.
-  group: sdk-release-${{ github.repository }}
-  cancel-in-progress: false
-
 jobs:
   release-platforms:
     if: >-
@@ -1007,16 +1001,91 @@ jobs:
                 -f make_latest=true > "$RUNNER_TEMP/release-latest-promoted.json"
               guard_status=0
               set +e
-              verify_release_guard
+              # Run the post-write guard in a command substitution with
+              # errexit enabled. Calling the function directly while the
+              # caller has `set +e` would let failed checks continue to the
+              # final `cp` and report success.
+              guard_output="$(set -e; verify_release_guard)"
               guard_status=$?
               set -e
               if [ "$guard_status" -ne 0 ]; then
                 # Retirement can be recorded while the API request is in
                 # flight. Undo the promotion before failing so a revoked tag
                 # is never left advertised as latest.
-                gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
-                  -f make_latest=false > /dev/null || true
-                echo "::error::release was retired during latest promotion; promotion reverted"
+                if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+                  -f make_latest=false > /dev/null; then
+                  echo "::error::latest promotion guard failed and rollback failed; manual latest correction required"
+                  exit 1
+                fi
+                echo "::error::latest promotion guard failed; promotion reverted"
+                exit 1
+              fi
+              # A repository-wide concurrency group has only one pending slot,
+              # so a third release can otherwise displace a distinct tag. Let
+              # every release run and re-check the winner after promotion;
+              # if a newer release appeared during the write, undo this stale
+              # promotion and leave the newer release as latest.
+              gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                > "$RUNNER_TEMP/releases-after-latest.json"
+              post_latest_status=0
+              set +e
+              python3 - "$RUNNER_TEMP/releases-after-latest.json" "$RELEASE_TAG" "$release_id" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          payload = json.loads(Path(sys.argv[1]).read_text())
+          tag = sys.argv[2]
+          expected_id = int(sys.argv[3])
+          if not isinstance(payload, list):
+              raise SystemExit("GitHub releases response is not a list")
+          if all(isinstance(row, dict) for row in payload):
+              rows = payload
+          elif all(isinstance(page, list) for page in payload):
+              rows = [row for page in payload for row in page]
+          else:
+              raise SystemExit("GitHub releases response has malformed pages")
+          canonical = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+          versions = []
+          for release in rows:
+              if not isinstance(release, dict):
+                  raise SystemExit("GitHub releases response has a malformed row")
+              release_id = release.get("id")
+              if isinstance(release_id, bool) or not isinstance(release_id, int) or release_id <= 0:
+                  raise SystemExit("GitHub release has a malformed numeric id")
+              candidate = release.get("tag_name")
+              if not isinstance(candidate, str) or not candidate:
+                  raise SystemExit("GitHub release has a malformed tag name")
+              if not isinstance(release.get("draft"), bool) or not isinstance(release.get("prerelease"), bool):
+                  raise SystemExit("GitHub release has malformed eligibility flags")
+              published_at = release.get("published_at")
+              if published_at is not None and (not isinstance(published_at, str) or not published_at):
+                  raise SystemExit("GitHub release has malformed publication metadata")
+              if not release["draft"] and not published_at:
+                  raise SystemExit("GitHub published release has incomplete publication metadata")
+              match = canonical.fullmatch(candidate)
+              if match and not release["draft"] and not release["prerelease"]:
+                  versions.append((tuple(int(part) for part in match.groups()), candidate, release_id))
+          matches = [row for row in rows if row.get("tag_name") == tag]
+          if len(matches) != 1 or matches[0].get("id") != expected_id:
+              raise SystemExit("GitHub releases response changed the verified release ID")
+          if not versions or max(versions)[2] != expected_id:
+              raise SystemExit(2)
+          PY
+              post_latest_status=$?
+              set -e
+              if [ "$post_latest_status" -ne 0 ]; then
+                if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+                  -f make_latest=false > /dev/null; then
+                  echo "::error::latest promotion became stale and rollback failed; manual latest correction required"
+                  exit 1
+                fi
+                if [ "$post_latest_status" -eq 2 ]; then
+                  echo "release $RELEASE_TAG was superseded during latest promotion; promotion reverted"
+                else
+                  echo "::error::latest promotion re-check failed; promotion reverted"
+                fi
                 exit 1
               fi
               gh api "repos/$GITHUB_REPOSITORY/releases/latest" \

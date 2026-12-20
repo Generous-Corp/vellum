@@ -139,6 +139,8 @@ method = option("--method") or "GET"
 path = next(a for a in args[1:] if a.startswith("repos/"))
 jq = option("--jq")
 if path == f"repos/{repo}/immutable-releases":
+    if state.get("fail_guard_after_promotion") and state.get("latest_id") is not None:
+        print("false" if jq == ".enabled" else json.dumps({"enabled": False, "enforced_by_owner": False})); sys.exit(0)
     print("true" if jq == ".enabled" else json.dumps({"enabled": True, "enforced_by_owner": False})); sys.exit(0)
 if path == f"repos/{repo}/rulesets?includes_parents=true&per_page=100":
     print(json.dumps([state["rulesets"]])); sys.exit(0)
@@ -205,6 +207,8 @@ if path.startswith(f"repos/{repo}/releases/") and path.rsplit("/", 1)[1].isdigit
                 state["retire_during_promotion"] = False
             state["latest_id"] = rid
         if "-f" in args and "make_latest=false" in args and state.get("latest_id") == rid:
+            if state.get("fail_rollback"):
+                sys.exit("fake gh: rollback failed")
             state["latest_id"] = None
         save()
     print(json.dumps(release)); sys.exit(0)
@@ -236,7 +240,9 @@ class FakeGitHub:
                  runs: dict | None = None, tag_objects: dict | None = None,
                  rulesets: list | None = None, *, retire_on_read: int = 0,
                  retire_during_latest_scan: bool = False,
-                 retire_during_promotion: bool = False) -> None:
+                 retire_during_promotion: bool = False,
+                 fail_guard_after_promotion: bool = False,
+                 fail_rollback: bool = False) -> None:
         temporary = tempfile.TemporaryDirectory()
         case.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -259,7 +265,9 @@ class FakeGitHub:
                                           "retirement_reads": 0, "latest_id": None,
                                           "retire_during_latest_scan": retire_during_latest_scan,
                                           "retire_triggered": False,
-                                          "retire_during_promotion": retire_during_promotion}))
+                                          "retire_during_promotion": retire_during_promotion,
+                                          "fail_guard_after_promotion": fail_guard_after_promotion,
+                                          "fail_rollback": fail_rollback}))
         self.log = self.root / "calls.log"
         self.log.write_text("")
 
@@ -478,7 +486,10 @@ class PublishStep(unittest.TestCase):
         self.assertLess(text.index("--require-published --require-immutable"), text.index("make_latest=true"))
 
     def test_latest_promotion_serializes_all_release_tags(self) -> None:
-        self.assertIn("group: sdk-release-${{ github.repository }}", (WORKFLOWS / "sdk-release.yml").read_text())
+        text = (WORKFLOWS / "sdk-release.yml").read_text()
+        self.assertNotIn("group: sdk-release-${{ github.repository }}", text)
+        self.assertIn("releases-after-latest.json", text)
+        self.assertIn("was superseded during latest promotion", text)
 
     def test_promotion_must_change_latest_state(self) -> None:
         tag = "v0.1.10"
@@ -619,6 +630,30 @@ class PublishStep(unittest.TestCase):
         self.assertIn("promotion reverted", done.stdout + done.stderr)
         self.assertIsNone(github.current()["latest_id"])
         self.assertTrue(any("make_latest=false" in call for call in github.calls()))
+
+    def test_post_promotion_guard_failure_is_reverted(self) -> None:
+        tag = "v0.1.10"
+        ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
+        ruleset["name"] = f"freeze-{tag}"
+        ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
+        github = FakeGitHub(self, {tag: TAG_OBJECT}, rulesets=[ruleset], fail_guard_after_promotion=True)
+        done, _ = self.run_publish("false", tag=tag, github=github)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("latest promotion guard failed; promotion reverted", done.stdout + done.stderr)
+        self.assertIsNone(github.current()["latest_id"])
+        self.assertTrue(any("make_latest=false" in call for call in github.calls()))
+
+    def test_failed_promotion_rollback_is_reported(self) -> None:
+        tag = "v0.1.10"
+        ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
+        ruleset["name"] = f"freeze-{tag}"
+        ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
+        github = FakeGitHub(self, {tag: TAG_OBJECT}, rulesets=[ruleset],
+                            fail_guard_after_promotion=True, fail_rollback=True)
+        done, _ = self.run_publish("false", tag=tag, github=github)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("rollback failed; manual latest correction required", done.stdout + done.stderr)
+        self.assertEqual(github.current()["latest_id"], github.current()["releases"][0]["id"])
 
     def test_a_publish_rehearsal_mode_on_a_dry_run_tag_never_publishes(self) -> None:
         done, github = self.run_publish("publish-rehearsal")
