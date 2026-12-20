@@ -989,24 +989,36 @@ INTEL_RUNNER_SCOPE = {("gpu-macos-intel.yml", "darwin-x64"), ("gpu-macos.yml", "
 
 
 def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:
-    """Return every place the Intel runner appears outside INTEL_RUNNER_SCOPE."""
+    """Return every place the Intel runner appears outside INTEL_RUNNER_SCOPE.
+
+    Reads the job-level `runs-on` field from the strictly parsed workflow, so
+    text in a step, comment or env value can never stand in for the runner.
+    Every textual mention must be one of those parsed fields."""
     errors = []
+    label = INTEL_RUNS_ON.split(": ", 1)[1]
     for name, text in sorted(workflows.items()):
-        if "macos-15-intel" not in text:
+        scoped = {job for workflow, job in INTEL_RUNNER_SCOPE if workflow == name}
+        if label not in text and not scoped:
             continue
-        jobs = workflow_jobs(text) if "\njobs:" in "\n" + text else {}
-        located = 0
+        doc = load_workflow_strict(text)
+        jobs = doc.get("jobs") if isinstance(doc, dict) else None
+        jobs = jobs if isinstance(jobs, dict) else {}
+        fields = 0
         for job, body in jobs.items():
-            hits = [line.strip() for line in body.splitlines() if "macos-15-intel" in line]
-            if not hits:
-                continue
-            located += len(hits)
-            if (name, job) not in INTEL_RUNNER_SCOPE:
+            runs_on = body.get("runs-on") if isinstance(body, dict) else None
+            names_intel = label in json.dumps(runs_on)
+            if job in scoped:
+                if runs_on != label:
+                    errors.append(f"{name} job {job} must run on `{label}` as its job-level runs-on, not {runs_on!r}")
+                else:
+                    fields += 1
+            elif names_intel:
                 errors.append(f"{name} job {job} uses the Intel runner outside its reviewed scope")
-            elif hits != [INTEL_RUNS_ON]:
-                errors.append(f"{name} job {job} must select the Intel runner exactly once as `{INTEL_RUNS_ON}`")
-        if located != text.count("macos-15-intel"):
-            errors.append(f"{name} names the Intel runner outside a job body")
+        for job in sorted(scoped - set(jobs)):
+            if label in text:
+                errors.append(f"{name} names the Intel runner but has no reviewed job {job}")
+        if text.count(label) != fields:
+            errors.append(f"{name} names the Intel runner outside a reviewed job-level runs-on field")
     return errors
 
 
@@ -4101,11 +4113,15 @@ class IntelRunnerScopeTests(unittest.TestCase):
         other_workflow = good
         doubled = good.replace("    steps: []\n", "    steps:\n      - run: echo macos-15-intel\n")
         outside = "env:\n  RUNNER: macos-15-intel\n" + good
+        # The job runs elsewhere; a step prints the exact selector line.
+        step_text = ("on: push\njobs:\n  sdk-intel-release:\n    runs-on: macos-15\n    steps:\n"
+                     "      - run: |\n          cat <<'EOF'\n          runs-on: macos-15-intel\n          EOF\n")
         for name, workflows in {
             "another job in gpu-macos.yml": {"gpu-macos.yml": other_job},
             "the same job name in another workflow": {"linux.yml": other_workflow},
             "a second mention inside the scoped job": {"gpu-macos.yml": doubled},
             "a mention outside any job": {"gpu-macos.yml": outside},
+            "the selector text in a step while the job runs elsewhere": {"gpu-macos.yml": step_text},
         }.items():
             with self.subTest(name):
                 self.assertNotEqual(intel_runner_scope_errors(workflows), [], name)
