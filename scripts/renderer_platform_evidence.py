@@ -405,7 +405,7 @@ def trusted_verifier():
 
 def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher: Fetcher,
                            runner: GhRunner | None = None) -> list[str]:
-    """Sigstore-verify each platform's attestation against every committed subject.
+    """Sigstore-verify each iOS and WASM attestation against its committed subjects.
 
     iOS has per-platform bundles. WASM uses the shared builder bundle, which is
     verified against its archive, legal manifest and emsdk receipt here too.

@@ -192,7 +192,8 @@ class RendererLockUpdateTest(unittest.TestCase):
 
     def test_v8_without_an_attestation_is_refused(self):
         release = self.release()
-        with patch.object(release, "download", return_value=(self.scratch / "unused", "a" * 64)):
+        with patch.object(update, "tag_commit", return_value="c" * 40), \
+                patch.object(release, "download", return_value=(self.scratch / "unused", "a" * 64)):
             with self.assertRaisesRegex(update.proof.VerificationError, "one published provenance-attestation"):
                 update.verify_v8(release, "chrome/m161", {"skia": "a" * 40, "dawn": "b" * 40})
 
@@ -222,13 +223,21 @@ class RendererLockUpdateTest(unittest.TestCase):
                     return metadata, update.M158_V8_DIGESTS[0]
                 return archive, update.M158_V8_DIGESTS[1]
 
-        builder_ref = "bf4751122bf0c2c916336c73e7806e1d714536d6"
+        builder_ref = update.M158_V8_BUILDER_COMMIT
         with patch.object(update, "tag_commit", return_value=builder_ref):
             result = update.verify_v8(
                 LegacyRelease(), "chrome/m158",
                 {"skia": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
                  "dawn": "1716e88cc9e58398fab5d4473f7f2e858667b677"})
         self.assertEqual(result["builder_ref"], builder_ref)
+
+        with patch.object(update, "tag_commit", return_value="0" * 40):
+            with self.assertRaisesRegex(update.proof.VerificationError,
+                                        "recorded M158 V8 builder commit differs"):
+                update.verify_v8(
+                    LegacyRelease(), "chrome/m158",
+                    {"skia": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+                     "dawn": "1716e88cc9e58398fab5d4473f7f2e858667b677"})
 
     def test_signed_replay_refuses_a_consumed_v8_pin_changed_in_the_lock(self):
         lock_path = self.scratch / "third-party-lock.json"

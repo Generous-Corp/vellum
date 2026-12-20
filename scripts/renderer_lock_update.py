@@ -33,6 +33,9 @@ M158_V8_DIGESTS = (
     "5393fe41d2b16e39bed2e5e526dab8e08bc1d4b865eb13ea5b3056c05b67e6b1",
     "828ec374aad252afd284da044743c2099ce3c9401d5e914df79aec4713517eff",
 )
+# M158 predates the builder's Sigstore bundles, so keep its historical tag
+# target pinned alongside the two recorded release-asset digests.
+M158_V8_BUILDER_COMMIT = "bf4751122bf0c2c916336c73e7806e1d714536d6"
 PLATFORMS = {
     "macos-arm64": ("mac", ["arm64", "x86_64"], ""),
     "linux-x64": ("linux", ["x64"], "/x64"),
@@ -171,6 +174,8 @@ def verify_v8(release: Release, milestone: str, sources: dict) -> dict:
     archive, archive_sha = release.download(asset)
     commit = tag_commit(V8, release.tag)
     if release.tag == M158_V8:
+        require(commit == M158_V8_BUILDER_COMMIT,
+                "recorded M158 V8 builder commit differs")
         require((metadata_sha, archive_sha) == M158_V8_DIGESTS, "recorded M158 V8 bytes differ")
     else:
         stem = asset.removesuffix(".zip")
