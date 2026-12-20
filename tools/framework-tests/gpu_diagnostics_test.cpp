@@ -71,9 +71,10 @@ FRAMEWORK_TEST(enabled) {
 
     const std::string long_message(kGpuDiagnosticMessageLimit + 1, 'x');
     std::vector<std::pair<LogLevel, std::string>> logs;
-    vellum::runtime::set_log_sink([&](LogLevel level, std::string_view, std::string_view message) {
+    const auto collect_log = [&](LogLevel level, std::string_view, std::string_view message) {
         logs.emplace_back(level, message);
-    });
+    };
+    vellum::runtime::set_log_sink(collect_log);
     const auto before = gpu_diagnostics_stats();
     SkLog(SkLogPriority::kWarning, "warning %d\r\n", 7);
     SkLog(SkLogPriority::kInfo, "%s", long_message.c_str());

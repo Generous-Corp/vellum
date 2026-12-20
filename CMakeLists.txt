@@ -208,9 +208,7 @@ if(VELLUM_BUILD_TESTS)
     enable_testing()
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 
-    if(CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux|Windows)$")
-        add_subdirectory(tools/gpu-diagnostics)
-    endif()
+    add_subdirectory(tools/gpu-diagnostics)
 
     add_executable(vellum-foundation-test
         foundation/tests/foundation_test.cpp)

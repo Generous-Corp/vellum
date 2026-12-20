@@ -1,6 +1,11 @@
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES gpu_diagnostics_test.cpp)
+if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux|Windows)$")
+    return()
+endif()
+
 function(vellum_add_gpu_diagnostics_test target)
     add_executable("${target}"
-        gpu_diagnostics_test.cpp
+        "${PROJECT_SOURCE_DIR}/tools/framework-tests/gpu_diagnostics_test.cpp"
         "${PROJECT_SOURCE_DIR}/framework/core/render/src/gpu_diagnostics.cpp")
     target_include_directories("${target}" PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/platform/include"
