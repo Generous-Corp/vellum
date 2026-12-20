@@ -183,10 +183,6 @@ endif()
 # Skia Graphite GPU rendering backend
 if(PULP_HAS_SKIA)
     target_sources(pulp-canvas PRIVATE
-        # Skia's Windows prebuilt references Chromium BackupRefPtr support
-        # symbols. The standalone bundle does not ship PartitionAlloc, so
-        # this compatibility TU supplies the inert pointer-storage symbols.
-        src/skia_chromium_raw_ptr_compat.cpp
         src/skia_canvas.cpp
         src/skia_canvas_fonts.cpp
         src/skia_canvas_text.cpp
@@ -218,6 +214,13 @@ if(PULP_HAS_SKIA)
         src/font_weight_match.cpp
         src/css_weight_font_manager.cpp
     )
+
+    # The Chromium raw_ptr compatibility port is present in the Windows GPU
+    # closures only. Keep both its definitions and link probe on supported
+    # 64-bit Windows targets, where the Skia bundle needs them.
+    if(WIN32 AND CMAKE_SIZEOF_VOID_P GREATER 4)
+        target_sources(pulp-canvas PRIVATE src/skia_chromium_raw_ptr_compat.cpp)
+    endif()
     if(NOT MSVC)
         # It subclasses SkFontMgr, whose type info the prebuilt Skia does not
         # export.
@@ -431,7 +434,7 @@ if(PULP_HAS_SKIA)
     # Android: Skia bundles FreeType + HarfBuzz, no system fontconfig needed
     endif()
 
-    if(WIN32)
+    if(WIN32 AND CMAKE_SIZEOF_VOID_P GREATER 4)
         add_executable(vellum-chromium-raw-ptr-link-test
             "${CMAKE_SOURCE_DIR}/tools/mirror/chromium_raw_ptr_link_test.cpp")
         target_link_libraries(vellum-chromium-raw-ptr-link-test PRIVATE pulp-canvas)
