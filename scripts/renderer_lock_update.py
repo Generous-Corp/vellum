@@ -169,13 +169,13 @@ def verify_v8(release: Release, milestone: str, sources: dict) -> dict:
     asset = f"v8-mac-arm64-{release.tag.removeprefix('v8-')}.zip"
     metadata, metadata_sha = release.download("release-metadata.json")
     archive, archive_sha = release.download(asset)
+    commit = tag_commit(V8, release.tag)
     if release.tag == M158_V8:
         require((metadata_sha, archive_sha) == M158_V8_DIGESTS, "recorded M158 V8 bytes differ")
     else:
         stem = asset.removesuffix(".zip")
         bundle, _ = release.download(release.record(stem, "provenance-attestation", r"sigstore\.json"))
         statement = proof.bundle_statement(bundle.read_bytes())
-        commit = tag_commit(V8, release.tag)
         subjects = [(row["name"], row["digest"]["sha256"]) for row in statement["subject"]]
         for path, digest in ((metadata, metadata_sha), (archive, archive_sha)):
             require([item for item in subjects if item[0] == path.name] == [(path.name, digest)],

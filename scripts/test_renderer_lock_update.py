@@ -196,6 +196,40 @@ class RendererLockUpdateTest(unittest.TestCase):
             with self.assertRaisesRegex(update.proof.VerificationError, "one published provenance-attestation"):
                 update.verify_v8(release, "chrome/m161", {"skia": "a" * 40, "dawn": "b" * 40})
 
+    def test_legacy_m158_v8_returns_its_builder_identity(self):
+        metadata = self.scratch / "release-metadata.json"
+        archive = self.scratch / "v8-mac-arm64-m158-15.8.62.6-38351a002e2c.zip"
+        metadata.write_text(json.dumps({
+            "schema": 1,
+            "assets": [archive.name],
+            "pair": {
+                "this_artifact": "v8",
+                "milestone": 158,
+                "built_revision": "38351a002e2c2890eca99d3abb6622728bfd7798",
+                "skia_release_tag": "chrome/m158",
+                "validated_skia_release": "chrome/m158",
+                "built_skia": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+                "built_dawn": "1716e88cc9e58398fab5d4473f7f2e858667b677",
+            },
+        }))
+        archive.write_bytes(b"legacy V8 archive")
+
+        class LegacyRelease:
+            tag = update.M158_V8
+
+            def download(self, name):
+                if name == "release-metadata.json":
+                    return metadata, update.M158_V8_DIGESTS[0]
+                return archive, update.M158_V8_DIGESTS[1]
+
+        builder_ref = "bf4751122bf0c2c916336c73e7806e1d714536d6"
+        with patch.object(update, "tag_commit", return_value=builder_ref):
+            result = update.verify_v8(
+                LegacyRelease(), "chrome/m158",
+                {"skia": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+                 "dawn": "1716e88cc9e58398fab5d4473f7f2e858667b677"})
+        self.assertEqual(result["builder_ref"], builder_ref)
+
     def test_signed_replay_refuses_a_consumed_v8_pin_changed_in_the_lock(self):
         lock_path = self.scratch / "third-party-lock.json"
         lock_path.write_bytes((update.ROOT / "provenance/third-party-lock.json").read_bytes())
