@@ -16,6 +16,7 @@ on:
       - 'cmake/VellumSkiaDawn*.cmake'
       - 'gpu-runtime/**'
       - 'scripts/test_skia_dawn_platform_selection.cmake'
+      - 'scripts/ios_ctest_selection.sh'
       - 'scripts/ios_simulator_checks.py'
       - '.github/workflows/ios.yml'
   push:
@@ -31,6 +32,7 @@ on:
       - 'cmake/VellumSkiaDawn*.cmake'
       - 'gpu-runtime/**'
       - 'scripts/test_skia_dawn_platform_selection.cmake'
+      - 'scripts/ios_ctest_selection.sh'
       - 'scripts/ios_simulator_checks.py'
       - '.github/workflows/ios.yml'
   workflow_dispatch:

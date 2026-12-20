@@ -248,7 +248,42 @@ class WorkflowConfigureTest(unittest.TestCase):
                         env=env, capture_output=True, text=True, check=False,
                     )
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("failed to scan the CTest selection", result.stdout)
+                    self.assertIn("invalid CTest selection", result.stdout)
+
+    def test_ctest_scan_validates_structure_and_allows_valid_empty_selection(self):
+        root = Path(__file__).resolve().parents[1]
+
+        def run_selection(expectation, selection):
+            return subprocess.run(
+                ["bash", "-c", (
+                    "source \"$1\"; "
+                    "assert_ctest_selection \"$2\" \"$3\" runtime"
+                ), "ctest-selection-test", str(root / "scripts/ios_ctest_selection.sh"),
+                 expectation, selection],
+                capture_output=True, text=True, check=False,
+            )
+
+        malformed = run_selection(
+            "absent", "Test project /tmp\nmalformed\nTotal Tests: 0",
+        )
+        self.assertNotEqual(malformed.returncode, 0)
+        self.assertIn("invalid CTest selection", malformed.stdout)
+
+        out_of_order = run_selection(
+            "absent", "Total Tests: 1\n  Test #1: runtime\nTest project /tmp",
+        )
+        self.assertNotEqual(out_of_order.returncode, 0)
+        self.assertIn("invalid CTest selection", out_of_order.stdout)
+
+        empty = "Test project /tmp\nTotal Tests: 0"
+        self.assertEqual(run_selection("absent", empty).returncode, 0)
+        present = run_selection("present", empty)
+        self.assertNotEqual(present.returncode, 0)
+        self.assertIn("absent from the unfiltered", present.stdout)
+
+    def test_ctest_helper_changes_trigger_both_workflow_events(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
+        self.assertEqual(workflow.count("      - 'scripts/ios_ctest_selection.sh'"), 2)
 
     def test_gui_labels_exclude_both_runtime_tests_locally(self):
         root = Path(__file__).resolve().parents[1]

@@ -7,12 +7,45 @@ assert_ctest_selection() {
   local test_name="$3"
   local scan_result
 
-  if scan_result="$(awk -v name="$test_name" \
-      '$1 == "Test" && $NF == name { found = 1 } END { print found ? "match" : "no-match" }' \
-      <<<"$selection")"; then
+  if scan_result="$(awk -v name="$test_name" '
+      BEGIN { state = 0; total = -1; tests = 0; found = 0; malformed = 0 }
+      /^Test project( |$)/ {
+        if (state != 0) malformed = 1
+        state = 1
+        next
+      }
+      /^[[:space:]]+Test #[0-9]+: .+$/ {
+        if (state != 1) {
+          malformed = 1
+          next
+        }
+        test = $0
+        sub(/^[[:space:]]+Test #[0-9]+: /, "", test)
+        tests++
+        if (test == name) found = 1
+        next
+      }
+      /^Total Tests: [0-9]+$/ {
+        if (state != 1) {
+          malformed = 1
+        } else {
+          total = $3
+          state = 2
+        }
+        next
+      }
+      /^[[:space:]]*$/ { next }
+      { malformed = 1 }
+      END {
+        if (state != 2 || total < 0 || total != tests || malformed) {
+          print "invalid"
+          exit 2
+        }
+        print found ? "match" : "no-match"
+      }' <<<"$selection")"; then
     :
   else
-    echo "::error::failed to scan the CTest selection for $test_name"
+    echo "::error::invalid CTest selection for $test_name"
     return 1
   fi
 
