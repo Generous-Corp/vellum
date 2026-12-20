@@ -17,18 +17,18 @@ def elf_header(machine: int, klass: int = 2, data: int = 1) -> bytes:
     return ident + struct.pack("<HH", 1, machine) + bytes(8)
 
 
-def elf_object(machine: int, comment: bytes = b"") -> bytes:
+def elf_object(machine: int, marker: bytes | None = None) -> bytes:
     """Build a minimal ELF64 object with a section string table and comment."""
-    names = b"\0.comment\0.shstrtab\0"
-    comment = comment + (b"\0" if comment else b"")
-    section_offset = 64 + len(comment) + len(names)
+    names = b"\0.vellum.android.target\0.shstrtab\0"
+    marker = marker + b"\0" if marker is not None else b""
+    section_offset = 64 + len(marker) + len(names)
     header = bytearray(elf_header(machine) + bytes(36))
     struct.pack_into("<Q", header, 40, section_offset)
     struct.pack_into("<HHH", header, 58, 64, 3, 2)
     null = bytes(64)
-    comment_section = struct.pack("<IIQQQQIIQQ", 1, 1, 0, 0, 64, len(comment), 0, 0, 1, 0)
-    names_section = struct.pack("<IIQQQQIIQQ", 10, 3, 0, 0, 64 + len(comment), len(names), 0, 0, 1, 0)
-    return bytes(header)[:64] + comment + names + null + comment_section + names_section
+    marker_section = struct.pack("<IIQQQQIIQQ", 1, 1, 0, 0, 64, len(marker), 0, 0, 1, 0)
+    names_section = struct.pack("<IIQQQQIIQQ", 24, 3, 0, 0, 64 + len(marker), len(names), 0, 0, 1, 0)
+    return bytes(header)[:64] + marker + names + null + marker_section + names_section
 
 
 class ClassifyTests(unittest.TestCase):
@@ -54,13 +54,12 @@ class ClassifyTests(unittest.TestCase):
     def test_truncated_header_is_refused(self) -> None:
         self.assertIn("shorter", check.classify(b"\x7fELF"))
 
-    def test_host_x86_object_has_no_android_compiler_identity(self) -> None:
-        self.assertEqual(check.elf_comment(elf_object(check.EM_X86_64)), b"")
-        self.assertNotIn(b"Android", elf_object(check.EM_X86_64))
+    def test_host_x86_object_has_no_android_target_marker(self) -> None:
+        self.assertIsNone(check.android_target(elf_object(check.EM_X86_64)))
 
-    def test_android_compiler_identity_is_read_from_comment(self) -> None:
-        data = elf_object(check.EM_X86_64, b"Android clang version 18")
-        self.assertEqual(check.elf_comment(data), b"Android clang version 18\0")
+    def test_android_target_is_read_from_compiler_marker(self) -> None:
+        data = elf_object(check.EM_X86_64, b"x86_64")
+        self.assertEqual(check.android_target(data), "x86_64")
 
 
 class BuildDirTests(unittest.TestCase):
@@ -79,7 +78,12 @@ class BuildDirTests(unittest.TestCase):
 
     def test_android_identity_is_required_for_cli_objects(self) -> None:
         root = self.build([elf_header(check.EM_AARCH64)])
-        self.assertIn("Android compiler identity", check.check_objects(
+        self.assertIn("missing Android target", check.check_objects(
+            root, 1, check.EM_AARCH64, require_android=True)[0])
+
+    def test_wrong_android_target_marker_fails_selected_abi(self) -> None:
+        root = self.build([elf_object(check.EM_AARCH64, b"x86_64")])
+        self.assertIn("missing Android target aarch64", check.check_objects(
             root, 1, check.EM_AARCH64, require_android=True)[0])
 
     def test_all_x86_64_with_expected_machine_passes(self) -> None:

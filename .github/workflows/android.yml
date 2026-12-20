@@ -171,6 +171,7 @@ jobs:
           CPP
           "$bin/${{ matrix.compiler_target }}-linux-android${ANDROID_API_FLOOR}-clang++" -std=c++20 -c \
             -I framework/core/platform/include \
+            -include tools/android/android_object_marker.hpp \
             "$probe/jni_probe.cpp" -o "$probe/CMakeFiles/jni-probe.dir/jni_probe.o"
           python3 -I tools/android/check_android_objects.py \
             --build-dir "$probe" --expect-sources 1 \
@@ -206,6 +207,23 @@ jobs:
             --build-dir "$RUNNER_TEMP/control-host" --expect-sources 1 \
             --machine "${{ matrix.machine }}"; then
             echo "the object check accepted a host-compiled object" >&2
+            exit 1
+          fi
+
+      - name: Control, the NDK host target must be refused
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          control="$RUNNER_TEMP/control-ndk-host/CMakeFiles/host.dir"
+          mkdir -p "$control"
+          printf 'int host_target_object() { return 1; }\n' > "$RUNNER_TEMP/ndk-host.cpp"
+          "$bin/clang++" --target=x86_64-linux-gnu -include tools/android/android_object_marker.hpp \
+            -c "$RUNNER_TEMP/ndk-host.cpp" -o "$control/host.o"
+          if python3 -I tools/android/check_android_objects.py \
+            --build-dir "$RUNNER_TEMP/control-ndk-host" --expect-sources 1 \
+            --machine "${{ matrix.machine }}"; then
+            echo "the object check accepted an NDK host-target object" >&2
             exit 1
           fi
 

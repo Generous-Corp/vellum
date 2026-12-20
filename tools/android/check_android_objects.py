@@ -2,10 +2,10 @@
 """Check that an Android build produced objects for the selected ABI.
 
 A build that silently used the host compiler would also "succeed", so the check
-reads the ELF header of every object and archive member in the build directory
-and refuses anything that is not a 64-bit little-endian object for that ABI. The
-compiler's Android identity is read from each object's ``.comment`` section so
-a host x86_64 object cannot pass the x86_64 Android leg. It then
+reads the ELF header and compiler-recorded target marker of every object in the
+build directory and refuses anything that is not a 64-bit little-endian object
+for that ABI. A host x86_64 object therefore cannot pass the x86_64 Android leg.
+It then
 requires one object per source the CMake file selected, and the probe symbols
 named with --require-symbol (read with llvm-nm).
 
@@ -49,8 +49,8 @@ def classify(header: bytes, expected_machine: int = EM_AARCH64) -> str:
     return "ok"
 
 
-def elf_comment(data: bytes) -> bytes | None:
-    """Return the ELF ``.comment`` section, if the object has one."""
+def elf_section(data: bytes, wanted: bytes) -> bytes | None:
+    """Return one named ELF section, if the object has it."""
     if len(data) < 64 or data[:4] != ELF_MAGIC or data[4] != ELFCLASS64 \
             or data[5] != ELFDATA2LSB:
         return None
@@ -82,12 +82,20 @@ def elf_comment(data: bytes) -> bytes | None:
         if name_offset >= len(strings):
             continue
         name_end = strings.find(b"\0", name_offset)
-        if name_end < 0 or strings[name_offset:name_end] != b".comment":
+        if name_end < 0 or strings[name_offset:name_end] != wanted:
             continue
         if payload_offset + payload_size > len(data):
             return None
         return data[payload_offset:payload_offset + payload_size]
     return None
+
+
+def android_target(data: bytes) -> str | None:
+    """Return the target marker emitted by android_object_marker.hpp."""
+    marker = elf_section(data, b".vellum.android.target")
+    if not marker:
+        return None
+    return marker.rstrip(b"\0").decode("ascii", errors="replace")
 
 
 def object_files(build_dir: Path) -> list[Path]:
@@ -109,10 +117,10 @@ def check_objects(build_dir: Path, expected: int,
         if verdict != "ok":
             problems.append(f"{path.relative_to(build_dir)}: {verdict}")
         elif require_android:
-            comment = elf_comment(data)
-            if comment is None or b"Android" not in comment or b"clang version" not in comment:
+            expected_target = MACHINE_NAMES[expected_machine]
+            if android_target(data) != expected_target:
                 problems.append(
-                    f"{path.relative_to(build_dir)}: missing Android compiler identity")
+                    f"{path.relative_to(build_dir)}: missing Android target {expected_target}")
     return problems
 
 
