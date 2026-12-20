@@ -2164,7 +2164,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
             raise PlanError(str(error)) from error
     unknown = sorted(f"{path} (target {target})" for path, target in unknown_rows.items()
                      if platform in scopes[path]
-                     or not (recorded := scopes[path] & other_targets.keys())
+                     or not (recorded := scopes[path] - {platform})
+                     or not recorded.issubset(other_targets)
                      or not all(target in other_targets[other] for other in recorded))
     if unknown:
         raise PlanError("the ports ledger adds sources to targets no closure builds and "

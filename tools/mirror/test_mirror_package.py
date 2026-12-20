@@ -2124,6 +2124,13 @@ class PlatformRecordPlanTest(unittest.TestCase):
         with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
             self.plan("macos-arm64")
 
+    def test_foreign_target_missing_from_one_scoped_index_record_is_refused(self) -> None:
+        target = "pulp-fixture-host"
+        self.port_linux_host(["linux-x64", "windows-x64"], target)
+        self.write_record(record_platform="windows-x64", target_name=target)
+        with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
+            self.plan("macos-arm64")
+
     def test_receipt_manifest_paths_are_rejected_before_open(self) -> None:
         repo = self.fixture.repo
         outside = repo.parent / "outside.json"
