@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -99,14 +100,16 @@ class PlatformTests(Fixture):
                 self.assertEqual(self.check_archive(*platforms), 1)
 
     def test_unrecognized_member_header_fails_closed(self):
-        output = ("Archive : libx.a\n"
-                  "libx.a(member0.o)\n"
-                  "Load command 1\n      cmd LC_BUILD_VERSION\n"
-                  "  cmdsize 24\n platform 7\n"
-                  "libx.a(member1.o):\n"
-                  "Load command 1\n      cmd LC_BUILD_VERSION\n"
-                  "  cmdsize 24\n platform 7\n")
-        self.assertFalse(checks.archive_members_match(output, "7"))
+        for malformed in ("libx.a(member0.o)", "member0.o:"):
+            with self.subTest(malformed=malformed):
+                output = ("Archive : libx.a\n"
+                          f"{malformed}\n"
+                          "Load command 1\n      cmd LC_BUILD_VERSION\n"
+                          "  cmdsize 24\n platform 7\n"
+                          "libx.a(member1.o):\n"
+                          "Load command 1\n      cmd LC_BUILD_VERSION\n"
+                          "  cmdsize 24\n platform 7\n")
+                self.assertFalse(checks.archive_members_match(output, "7"))
 
     def test_device_rejects_simulator_and_missing_platform_members(self):
         for platforms in ((7,), (2, 7), (2, None)):
@@ -162,11 +165,36 @@ class WorkflowConfigureTest(unittest.TestCase):
     def test_gui_labels_exclude_both_runtime_tests_locally(self):
         cmake = (Path(__file__).resolve().parents[1] /
                  "tools/mirror/consumer/ios-auv3/CMakeLists.txt").read_text()
+        labels = {}
         for name in (RUNTIME, CONTROL):
             self.assertRegex(
                 cmake,
                 rf"set_tests_properties\({re.escape(name)} PROPERTIES\s+LABELS gui\b",
             )
+            labels[name] = "gui"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            test_dir = Path(tmp)
+            ctest_file = [
+                "cmake_minimum_required(VERSION 3.24)",
+                "project(ios-label-selection NONE)",
+                "enable_testing()",
+            ]
+            for name, label in labels.items():
+                ctest_file.append(f"add_test(NAME {name} COMMAND false)")
+                ctest_file.append(f"set_tests_properties({name} PROPERTIES LABELS {label})")
+            (test_dir / "CMakeLists.txt").write_text("\n".join(ctest_file) + "\n")
+            subprocess.run(["cmake", "-S", str(test_dir), "-B", str(test_dir / "build")],
+                           check=True, capture_output=True, text=True)
+            excluded = subprocess.run(
+                ["ctest", "--test-dir", str(test_dir / "build"), "-N", "--label-exclude", "gui"],
+                check=True, capture_output=True, text=True).stdout
+            unfiltered = subprocess.run(
+                ["ctest", "--test-dir", str(test_dir / "build"), "-N"],
+                check=True, capture_output=True, text=True).stdout
+            for name in labels:
+                self.assertNotIn(name, excluded)
+                self.assertIn(name, unfiltered)
 
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
         simulator_run = workflow.split("- name: Run the simulator tests with none skipped", 1)[1]

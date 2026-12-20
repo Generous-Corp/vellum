@@ -56,7 +56,11 @@ def _archive_members(otool_output: str) -> list[str] | None:
             continue
         # A parenthesized record that was not recognized as a member header must
         # not be folded into the preceding member's load-command text.
-        if "(" in record or ")" in record:
+        # `otool -l` emits only member headers and `Load command N` at column 0;
+        # any other unindented record is an unrecognized archive member line.
+        if ("(" in record or ")" in record or
+                (not record.startswith((" ", "\t")) and
+                 not re.fullmatch(r"Load command \d+", record))):
             return None
 
     if not headers:
