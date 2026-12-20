@@ -1534,6 +1534,7 @@ class RunAllowlist(unittest.TestCase):
         for variant in policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "plan")][1:]:
             body = next(step["run"] for step in variant if step.get("id") == "standing")
             self.assertIn('-f head="$GITHUB_REPOSITORY_OWNER:$BUMP_BRANCH"', body)
+            self.assertIn('.head.repo.full_name == "Generous-Corp/vellum"', body)
             self.assertNotIn('gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$BUMP_BRANCH"', body)
             for case in ("current", "stale", "other-base", "head-mismatch", "fork-same-sha"):
                 with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
@@ -1558,7 +1559,7 @@ class RunAllowlist(unittest.TestCase):
                     (repo / "bump/bump.patch").write_text(git("format-patch", "-1", "--stdout"))
                     mock_bin = repo / "bin"
                     mock_bin.mkdir()
-                    (mock_bin / "gh").write_text("#!/usr/bin/env python3\nimport json, os, sys\nargs = sys.argv[1:]\nif args and args[0] == 'api' and '/pulls' in ' '.join(args):\n    fields = [args[i + 1] for i, value in enumerate(args[:-1]) if value == '-f']\n    selected = (os.environ['CASE'] not in ('other-base', 'fork-same-sha')\n                and 'head=Generous-Corp:bump' in fields)\n    print(json.dumps([{'number': 17, 'head': {'sha': os.environ['PR_HEAD']}}] if selected else []))\n")
+                    (mock_bin / "gh").write_text("#!/usr/bin/env python3\nimport json, os, sys\nargs = sys.argv[1:]\nif args and args[0] == 'api' and '/pulls' in ' '.join(args):\n    fields = [args[i + 1] for i, value in enumerate(args[:-1]) if value == '-f']\n    selected = (os.environ['CASE'] != 'other-base'\n                and 'head=Generous-Corp:bump' in fields)\n    if selected:\n        repo = 'Generous-Corp/vellum-fork' if os.environ['CASE'] == 'fork-same-sha' else 'Generous-Corp/vellum'\n        print(json.dumps([{'number': 17, 'head': {'sha': os.environ['PR_HEAD'], 'repo': {'full_name': repo}}}]))\n    else:\n        print('[]')\n")
                     (mock_bin / "gh").chmod(0o755)
                     output = repo / "output"
                     env = {**os.environ, "PATH": str(mock_bin) + ":" + os.environ["PATH"],
@@ -1576,11 +1577,13 @@ class RunAllowlist(unittest.TestCase):
             body = next(step["run"] for step in variant if 'chore(release): bump version' in step.get("run", ""))
             check = body[body.index('  identity='):body.index('  clean /usr/bin/gh api --method PATCH')]
             for field, value in (("number", 18), ("state", "CLOSED"), ("baseRefName", "other"),
-                                 ("headRefName", "other"), ("headRefOid", "wrong"), (None, None)):
-                identity = dict(number=17, state="OPEN", baseRefName="main", headRefName="bump", headRefOid="abc")
+                                 ("headRefName", "other"), ("headRefOid", "wrong"),
+                                 ("headRepository", {"nameWithOwner": "Generous-Corp/vellum-fork"}), (None, None)):
+                identity = dict(number=17, state="OPEN", baseRefName="main", headRefName="bump", headRefOid="abc",
+                                headRepository={"nameWithOwner": "Generous-Corp/vellum"})
                 if field:
                     identity[field] = value
-                script = "set -euo pipefail\nNUMBER=17; BUMP_BRANCH=bump; GITHUB_REPOSITORY=test/repo\n"
+                script = "set -euo pipefail\nNUMBER=17; BUMP_BRANCH=bump; GITHUB_REPOSITORY=Generous-Corp/vellum\n"
                 import shlex
                 script += "clean() { printf '%s' " + shlex.quote(json.dumps(identity)) + "; }\n"
                 script += "git() { echo abc; }\n" + check
