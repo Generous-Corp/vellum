@@ -17,6 +17,12 @@ if(VELLUM_TARGET_SYSTEM_NAME STREQUAL "Darwin")
 else()
     set(_macos_build FALSE)
 endif()
+set(_provider_map_args)
+if(_macos_build)
+    foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)
+        list(APPEND _provider_map_args "--provider-map=${_map}")
+    endforeach()
+endif()
 
 # A view unit makes the archive-backed symbol-floor proof mandatory.  Keep the
 # value explicit at the test boundary so CI can supply the provenance-pinned
@@ -320,10 +326,10 @@ if(NOT _host_match)
     message(FATAL_ERROR "weak Tint consumer did not export its conflicting definition")
 endif()
 set(_weak_tint_name "${CMAKE_MATCH_1}")
-_run("provider symbol table" "${_nm}" -jU "${_provider}")
-if(NOT _last_stdout MATCHES "(^|\n)${_weak_tint_name}(\n|$)")
-    message(FATAL_ERROR "provider does not define the Tint matcher planted in the consumer")
-endif()
+_run("provider symbol table" "${Python3_EXECUTABLE}"
+    "${VELLUM_SOURCE_DIR}/tools/mirror/provider_symbol_census.py"
+    "${_provider}" "${VELLUM_BUILD_DIR}/vellum-skia-dawn-provider.exports"
+    --require-symbol "${_weak_tint_name}" ${_provider_map_args})
 _run("weak Tint consumer using Dawn Null" "${_weak_tint_host}")
 if(_run_live_gpu)
     _run("weak Tint consumer using Metal" "${_weak_tint_host}" --live-gpu)
@@ -723,6 +729,7 @@ execute_process(
         "${_work}/consumer/vellum-mirror-consumer"
         "${_prefix}/${VELLUM_INSTALL_LIBDIR}/libvellum-gpu.dylib"
         "${_provider}"
+        ${_provider_map_args}
         "${_canvas}"
         "${_duplicate}"
     RESULT_VARIABLE _duplicate_census_result
@@ -741,6 +748,7 @@ _run("shared provider symbol ownership" "${Python3_EXECUTABLE}"
     "${_work}/consumer/vellum-mirror-consumer"
     "${_prefix}/${VELLUM_INSTALL_LIBDIR}/libvellum-gpu.dylib"
     "${_provider}"
+    ${_provider_map_args}
     "${_canvas}")
 _run("Phase-6 debt inertness" "${Python3_EXECUTABLE}"
     "${VELLUM_SOURCE_DIR}/tools/mirror/verify_mirror_inertness.py"

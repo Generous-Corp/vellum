@@ -437,17 +437,20 @@ if(VELLUM_BUILD_TESTS)
             BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
         add_test(NAME vellum.dawn-provider-bootstrap
             COMMAND vellum-dawn-provider-topology-test)
-        add_test(NAME vellum.dawn-provider-topology
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_dawn_provider_topology.py"
-                "$<TARGET_FILE:vellum-dawn-provider-topology-test>"
-                "$<TARGET_FILE:vellum-gpu>"
-                "$<TARGET_FILE:vellum-skia-dawn-provider>")
         if(APPLE)
             set(_vellum_provider_map_args)
             foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)
                 list(APPEND _vellum_provider_map_args "--provider-map=${_map}")
             endforeach()
+        endif()
+        add_test(NAME vellum.dawn-provider-topology
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_dawn_provider_topology.py"
+                "$<TARGET_FILE:vellum-dawn-provider-topology-test>"
+                "$<TARGET_FILE:vellum-gpu>"
+                "$<TARGET_FILE:vellum-skia-dawn-provider>"
+                ${_vellum_provider_map_args})
+        if(APPLE)
             # Every in-tree consumer of the provider (apps, tools and tests)
             # finds each symbol it binds or coalesces exported by the built
             # provider. A coalesced one that is missing would link and load,
@@ -800,6 +803,7 @@ if(VELLUM_BUILD_TESTS)
             COMMAND "${Python3_EXECUTABLE}" -I tools/draco/check_draco.py
                 build "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
                 --expect ${_vellum_draco_expect}
+                ${_vellum_provider_map_args}
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
     add_test(NAME vellum.draco-check-unit
