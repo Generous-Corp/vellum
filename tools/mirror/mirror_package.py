@@ -2104,15 +2104,13 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
     repo = repo.resolve()
     if platform not in framework_ports.PLATFORMS:
         raise PlanError(f"unknown platform {platform!r}; known: {list(framework_ports.PLATFORMS)}")
-    # Every platform but the receipt's needs a record; refuse before any other work.
-    if platform != RECEIPT_PLATFORM:
-        try:
-            listed = platform_closures.index(repo)
-        except platform_closures.RecordError as error:
-            raise PlanError(str(error)) from error
-        if platform not in listed:
-            raise PlanError(f"no verified closure for platform {platform}: the landed closures describe "
-                            f"{RECEIPT_PLATFORM}, and {platform_closures.INDEX} lists no record for it")
+    try:
+        listed = platform_closures.index(repo)
+    except platform_closures.RecordError as error:
+        raise PlanError(str(error)) from error
+    if platform != RECEIPT_PLATFORM and platform not in listed:
+        raise PlanError(f"no verified closure for platform {platform}: the landed closures describe "
+                        f"{RECEIPT_PLATFORM}, and {platform_closures.INDEX} lists no record for it")
     receipt_path, receipt = newest_receipt(repo)
     file_count = (verify_framework_identity(repo, receipt_path, receipt) if transferred(repo)
                   else verify_mirror_identity(repo, receipt))
@@ -2123,7 +2121,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
     if declared_errors:
         raise PlanError(declared_errors[0])
     record: dict[str, Any] | None = None
-    if platform == RECEIPT_PLATFORM:
+    if platform == RECEIPT_PLATFORM and platform not in listed:
         units = load_closures(repo, receipt)
         build_receipt = receipt
     else:
@@ -2195,7 +2193,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                 raise PlanError(f"{unit}/{name}: only static mirrored targets are packaged")
             sources = []
             for source in target.get("sources", []):
-                candidate = mirrored(repo, source, confined=platform != RECEIPT_PLATFORM)
+                candidate = mirrored(repo, source, confined=record is not None)
                 generated_source = None
                 if source == "@build/core/view/web_compat_preludes_gen.cpp":
                     generated_source = generated["prelude_dir"] / "web_compat_preludes_gen.cpp"
@@ -2275,7 +2273,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
             for source in target.get("sources", []):
                 if source in source_options:
                     if not ledger_removed(repo, source, ports_removed):
-                        option_sources.append({"source": str(mirrored(repo, source, confined=platform != RECEIPT_PLATFORM)),
+                        option_sources.append({"source": str(mirrored(repo, source, confined=record is not None)),
                                                "options": source_options[source]})
                     attached.add(source)
             for path in ported:

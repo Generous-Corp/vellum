@@ -2083,6 +2083,67 @@ class PlatformRecordPlanTest(unittest.TestCase):
         sources = self.sources(plan)
         self.assertEqual(sources.count(self.planned(self.LINUX_HOST)), 1)  # once, though closure and row both name it
 
+    def test_macos_prefers_indexed_record_and_keeps_transfer_authority(self) -> None:
+        before = self.plan("macos-arm64")
+        receipt = self.fixture.repo / before["receipt"]
+        original = receipt.read_bytes()
+        record = self.write_record(record_platform="macos-arm64")
+        selected = self.plan("macos-arm64")
+        self.assertEqual(selected["closures"], [row["closure_manifest"] for row in record["units"]])
+        self.assertEqual(selected["receipt"], before["receipt"])
+        self.assertEqual(receipt.read_bytes(), original)
+        self.assertEqual(self.sources(selected), self.sources(before))
+        path = self.fixture.repo / record["units"][0]["closure_manifest"]
+        path.write_text(path.read_text() + " ")
+        with self.assertRaisesRegex(mp.PlanError, "does not match the record's digest"):
+            self.plan("macos-arm64")
+        self.write_record(record_platform="macos-arm64")
+        self.plan("macos-arm64")
+
+    def test_macos_new_lock_requires_matching_closure(self) -> None:
+        self.fixture.skia_asset = "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc"
+        with self.assertRaises(mp.PlanError):
+            self.plan("macos-arm64")
+        self.write_record(record_platform="macos-arm64")
+        with self.assertRaisesRegex(mp.PlanError, "but Vellum locks"):
+            self.plan("macos-arm64")
+        self.fixture.closure["external_inputs"][0]["asset_sha256"] = self.fixture.skia_asset
+        self.fixture.closure["targets"][0]["external_link_inputs"][0]["asset_sha256"] = self.fixture.skia_asset
+        self.write_record(record_platform="macos-arm64", renderer_asset={
+            "name": "skia-build-mac-universal-gpu-release.zip", "sha256": self.fixture.skia_asset})
+        self.assertEqual(self.plan("macos-arm64")["platform"], "macos-arm64")
+
+    def test_macos_indexed_sources_and_generated_inputs_remain_checked(self) -> None:
+        self.write_record(["core/runtime/src/untransferred.cpp"], record_platform="macos-arm64")
+        with self.assertRaisesRegex(mp.PlanError, "port it through the ledger first"):
+            self.plan("macos-arm64")
+        self.write_record(record_platform="macos-arm64")
+        self.plan("macos-arm64")
+        self.fixture.closure["generated_inputs"][0]["sha256"] = "f" * 64
+        self.write_record(record_platform="macos-arm64")
+        with self.assertRaisesRegex(mp.PlanError, "digest"):
+            self.plan("macos-arm64")
+
+    def test_macos_does_not_substitute_separate_audio_archive_for_sources(self) -> None:
+        self.write_record(record_platform="macos-arm64", link_audio=True)
+        with self.assertRaisesRegex(mp.PlanError, "neither mirrored nor a recipe target"):
+            self.plan("macos-arm64")
+        self.write_record(record_platform="macos-arm64")
+        self.plan("macos-arm64")
+
+    def test_macos_indexed_audio_target_requires_a_ported_source(self) -> None:
+        audio_path = "framework/core/view/audio/audio.cpp"
+        self.fixture.closure["targets"].append({
+            "name": "pulp-view-audio", "type": "STATIC_LIBRARY",
+            "sources": ["core/view/audio/audio.cpp"], "include_dirs": [],
+            "compile_definitions": [], "link_targets": [], "external_link_inputs": []})
+        self.write_record(record_platform="macos-arm64", link_audio=True)
+        with self.assertRaisesRegex(mp.PlanError, "port it through the ledger first"):
+            self.plan("macos-arm64")
+        self.fixture.write(audio_path, b"int audio() { return 1; }\n")
+        self.fixture.write_ledger([self.fixture.row(audio_path, target="pulp-view-audio")])
+        self.assertIn(self.planned(audio_path), self.sources(self.plan("macos-arm64")))
+
     def test_a_nonmac_closure_carrying_the_view_audio_target_is_refused(self) -> None:
         # A view-core source whose name looks like audio is still view-core's.
         self.write_record(["core/view/src/midi_learn_menu.cpp", "core/view/src/widgets/visualizers.cpp"])
