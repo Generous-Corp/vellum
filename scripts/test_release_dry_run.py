@@ -371,7 +371,21 @@ class PublishStep(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr[-2000:])
         release = github.current()["releases"][0]
         self.assertEqual(release["body"], "Publish rehearsal: synthetic assets, not an SDK. Deleted when the run ends.\n")
-        expected_assets = set(matrix.asset_rows(Path("/runner"), "0.1.10", list(platforms)))
+        expected_assets = {"install.sh", "install_core.py", "SHA256SUMS", "release-trust.json",
+                           "immutable-release-preflight.json", "release-tag-protection.json"}
+        for platform in platforms:
+            suffix = "" if platform == "darwin-arm64" else f"-{platform}"
+            expected_assets.update({f"vellum-sdk-0.1.10-{platform}.tar.gz"})
+            if platform != "darwin-x64":
+                expected_assets.update({f"vellum-gpu-runtime-0.1.10-{platform}.tar.gz",
+                                        f"vellum-rmlui-sdk-0.1.10-{platform}.tar.gz",
+                                        f"gpu-runtime-verification{suffix}.json",
+                                        f"rmlui-sdk-verification{suffix}.json",
+                                        f"vellum-gpu-runtime{suffix}.sha256",
+                                        f"vellum-rmlui-sdk{suffix}.sha256"})
+            expected_assets.update({f"sdk-verification{suffix}.json", f"sdk-installed-validation{suffix}.json"})
+            if platform != "darwin-x64":
+                expected_assets.add(f"web-payload{suffix}.json")
         expected_assets.add("release-assets-verification.json")
         self.assertEqual(len(release["assets"]), len(expected_assets))
         before = len(github.calls())

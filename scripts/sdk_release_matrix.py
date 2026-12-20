@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import unicodedata
 from zipfile import BadZipFile, ZipFile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -40,6 +41,21 @@ def reject_duplicates(pairs: list[tuple[str, object]]) -> dict:
     if len(set(keys)) != len(keys):
         raise ValueError("duplicate key in the release matrix")
     return dict(pairs)
+
+
+def safe_archive_members(members: list[str]) -> None:
+    """Reject paths that can alias after platform extraction normalization."""
+    canonical: set[str] = set()
+    for member in members:
+        if not isinstance(member, str) or not member or member.startswith(("/", "\\")) or "\\" in member:
+            raise ValueError("invalid archive paths")
+        parts = member.rstrip("/").split("/")
+        if not parts or any(part in ("", ".", "..") for part in parts):
+            raise ValueError("invalid archive paths")
+        normalized = "/".join(unicodedata.normalize("NFC", part).casefold() for part in parts)
+        if normalized in canonical:
+            raise ValueError("archive paths collide after normalization")
+        canonical.add(normalized)
 
 
 def legs(matrix: str) -> list[tuple[str, str]]:
@@ -115,6 +131,7 @@ def download_validation(root: Path, platforms: list[str], repository: str, run_i
                             or any(not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.json", member)
                                    for member in members)):
                         raise ValueError(f"invalid receipt paths in {name}")
+                    safe_archive_members(members)
                     archive.extractall(staging / name)
         staging.rename(trusted)
 
@@ -162,10 +179,9 @@ def download_source(root: Path, repository: str, run_id: int, name: str, platfor
         stream.seek(0)
         with ZipFile(stream) as archive:
             members = archive.namelist()
-            if (not members or len(set(members)) != len(members)
-                    or any(any(part in ("", ".", "..") for part in member.rstrip("/").split("/"))
-                           or "\\" in member for member in members)):
+            if not members or len(set(members)) != len(members):
                 raise ValueError(f"invalid archive paths for {name}")
+            safe_archive_members(members)
             archive.extractall(target)
     if not validated:
         (root / identity_name).write_text(json.dumps(identity, sort_keys=True) + "\n", encoding="utf-8")
@@ -748,16 +764,25 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
         value = read_json(rows[0])
     except (OSError, ValueError) as error:
         raise ValueError(f"{platform}: renderer binding is not a strict receipt: {error}")
-    pages = json.loads(jobs_path.read_text())
+    pages = json.loads(jobs_path.read_text(), object_pairs_hook=reject_duplicates)
     jobs = [row for page in pages for row in page.get("jobs", [])]
     expected_name = "sdk-intel-release" if platform == "darwin-x64" else "gpu-macos-arm64"
     matches = [row for row in jobs if row.get("name") == expected_name]
     expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()
     expected_archive = hashlib.sha256(Path(archive_path).read_bytes()).hexdigest()
+    producer = matches[0]
     if (value.get("schema") != "vellum.renderer-leg-binding.v1"
             or value.get("platform") != platform
             or len(matches) != 1
             or value.get("source_job") != expected_name
+            or type(value.get("source_job_id")) is not int
+            or value["source_job_id"] <= 0
+            or value["source_job_id"] != producer.get("id")
+            or producer.get("conclusion") != "success"
+            or producer.get("head_sha") != str(source)
+            or type(value.get("source_run_attempt")) is not int
+            or value["source_run_attempt"] < 1
+            or value["source_run_attempt"] != producer.get("run_attempt")
             or type(value.get("source_run_id")) is not int
             or value["source_run_id"] <= 0
             or value["source_run_id"] != int(os.environ["SOURCE_RUN_ID"])

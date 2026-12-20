@@ -374,6 +374,14 @@ class ValidationRetentionTest(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("gh is required", done.stderr)
 
+    def test_archive_member_aliases_are_rejected_before_extract(self) -> None:
+        import sdk_release_matrix as matrix
+        for members in (("Readme", "README"), ("cafe\N{COMBINING ACUTE ACCENT}", "caf\N{LATIN SMALL LETTER E WITH ACUTE}"),
+                        ("safe/file", "safe/../file")):
+            with self.subTest(members=members):
+                with self.assertRaises(ValueError):
+                    matrix.safe_archive_members(list(members))
+
     def test_download_uses_the_workflow_token_and_verified_downloader(self) -> None:
         step = self.download_step()
         self.assertEqual(step["env"]["GH_TOKEN"], "${{ github.token }}")
@@ -432,9 +440,11 @@ class RendererBindingTest(unittest.TestCase):
             digest = hashlib.sha256((root / "renderer-archive").read_bytes()).hexdigest()
             for platform, job in (("darwin-arm64", "gpu-macos-arm64"),
                                   ("darwin-x64", "sdk-intel-release")):
-                (root / "source-run-jobs.json").write_text(json.dumps([{"jobs": [{"name": job, "id": 99}]}]))
+                (root / "source-run-jobs.json").write_text(json.dumps([{"jobs": [{"name": job, "id": 99,
+                    "conclusion": "success", "head_sha": "a" * 40, "run_attempt": 1}]}]))
                 binding = {"schema": "vellum.renderer-leg-binding.v1", "platform": platform,
                            "source_job": job, "source_run_id": 42, "source_commit": "a" * 40,
+                           "source_job_id": 99, "source_run_attempt": 1,
                            "renderer_lock_sha256": hashlib.sha256(b"locked renderer").hexdigest(),
                            "renderer_archive_sha256": digest}
                 env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
@@ -515,9 +525,9 @@ class PlatformSelectorTest(unittest.TestCase):
         self.assertIn(source, body)
         body = body.replace(source, 'cat "$TAGGED_WORKFLOW"')
         legacy = ("jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n"
-                  "    runs-on: macos-15\n    steps:\n      - run: echo fixture\n")
+                  "    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo fixture\n")
         cases = [
-            ("intel", "jobs:\n  sdk-intel-release:\n    runs-on: macos-15-intel\n", 0, 2),
+            ("intel", "jobs:\n  sdk-intel-release:\n    name: sdk-intel-release\n    runs-on: macos-15-intel\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo fixture\n", 0, 2),
             ("legacy", legacy, 0, 1),
             ("multiple documents", legacy + "---\n" + legacy, 2, None),
             ("null runner", legacy.replace("macos-15", "null"), 2, None),
