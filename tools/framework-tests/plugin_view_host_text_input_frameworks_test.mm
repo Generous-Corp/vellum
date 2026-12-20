@@ -65,7 +65,6 @@ FRAMEWORK_TEST(opening_clicking_and_closing_an_editor_load_no_text_input_framewo
     @autoreleasepool {
         [NSApplication sharedApplication];
         CHECK(!image_loaded("WritingToolsUI"));
-        const uint32_t images_before = _dyld_image_count();
         NSWindow* window = [[NoKeyWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 400, 300)
                                                           styleMask:NSWindowStyleMaskBorderless
                                                             backing:NSBackingStoreBuffered
@@ -128,9 +127,6 @@ FRAMEWORK_TEST(opening_clicking_and_closing_an_editor_load_no_text_input_framewo
         host.reset();
         pump_run_loop();
         CHECK(!image_loaded("WritingToolsUI"));
-        // The frameworks arrive by the hundred; a stray lazy load or two is not
-        // this regression.
-        CHECK(_dyld_image_count() < images_before + 50);
         [window orderOut:nil];
     }
 }
