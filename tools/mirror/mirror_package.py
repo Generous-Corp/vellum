@@ -2135,16 +2135,23 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                                  else ([], []))
     if declared_errors:
         raise PlanError(declared_errors[0])
-    selected_record: dict[str, Any] | None = None
-    if platform == RECEIPT_PLATFORM and platform not in listed:
-        units = load_closures(repo, receipt)
-        build_receipt = receipt
-    else:
+    def units_for(target_platform: str) -> tuple[dict[str, Any] | None, list[tuple[str, dict[str, Any]]]]:
+        """Select an indexed closure, or the receipt fallback when no record exists."""
+        if target_platform == RECEIPT_PLATFORM and target_platform not in listed:
+            if platform_closures.record_present(repo, target_platform):
+                raise PlanError(f"{platform_closures.ROOT}/{target_platform}/record.json exists but "
+                                f"{platform_closures.INDEX} lists no record for it")
+            return None, load_closures(repo, receipt)
         try:
-            selected_record, units = platform_closures.load_record(repo, platform)
-            units = dependency_order(units)
+            record, target_units = platform_closures.load_record(repo, target_platform)
         except platform_closures.RecordError as error:
             raise PlanError(str(error)) from error
+        return record, dependency_order(target_units)
+
+    selected_record, units = units_for(platform)
+    if selected_record is None:
+        build_receipt = receipt
+    else:
         if skia_asset_sha256 is not None and selected_record["renderer_asset"]["sha256"] != skia_asset_sha256:
             raise PlanError(f"the {platform} record links renderer asset {selected_record['renderer_asset']['sha256']}, "
                             f"but Vellum locks {skia_asset_sha256}")
@@ -2163,12 +2170,9 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
             indexed = platform_closures.index(repo)
             other_platforms = set().union(*(scopes[path] for path in unknown_rows)) - {platform}
             for other in sorted(other_platforms):
-                if other in indexed:
-                    _, other_units = platform_closures.load_record(repo, other)
-                elif other == RECEIPT_PLATFORM:
-                    other_units = load_closures(repo, receipt)
-                else:
+                if other not in indexed and other != RECEIPT_PLATFORM:
                     continue
+                _, other_units = units_for(other)
                 other_targets[other] = {target["name"] for _, closure in other_units
                                         for target in closure.get("targets", [])
                                         if target.get("type") == "STATIC_LIBRARY"}

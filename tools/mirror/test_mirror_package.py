@@ -2254,6 +2254,34 @@ class PlatformRecordPlanTest(unittest.TestCase):
         plan = self.plan("linux-x64")
         self.assertEqual(plan["platform"], "linux-x64")
 
+    def test_foreign_target_rejects_an_orphaned_macos_record(self) -> None:
+        target = "pulp-fixture-host"
+        self.port_linux_host(["linux-x64", "macos-arm64"], target)
+        self.write_record(record_platform="macos-arm64", target_name=target)
+        self.write_record(record_platform="linux-x64")
+        index = self.fixture.repo / mp.platform_closures.INDEX
+        index.write_text(json.dumps({"schema": mp.platform_closures.INDEX_SCHEMA, "platforms": {
+            key: f"provenance/framework/platforms/{key}/record.json"
+            for key in ("linux-x64", "macos-arm64")}}))
+        document = json.loads(index.read_text())
+        del document["platforms"]["macos-arm64"]
+        index.write_text(json.dumps(document), encoding="utf-8")
+
+        # The historical receipt is deliberately made to contain the target;
+        # a Linux plan must still reject the orphaned indexed macOS record
+        # instead of validating the row against that fallback closure.
+        receipt_path = self.fixture.repo / f"provenance/mirror/receipts/{EXPORT_ID}.json"
+        receipt = json.loads(receipt_path.read_text())
+        closure_path = self.fixture.repo / receipt["units"][0]["closure_manifest"]
+        closure = json.loads(closure_path.read_text())
+        closure["targets"][0]["name"] = target
+        closure_path.write_text(json.dumps(closure), encoding="utf-8")
+        receipt["units"][0]["closure_sha256"] = mp.sha256_file(closure_path)
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+        with self.assertRaisesRegex(mp.PlanError, "record.json exists.*lists no record"):
+            self.plan("linux-x64")
+
     def test_receipt_manifest_paths_are_rejected_before_open(self) -> None:
         repo = self.fixture.repo
         outside = repo.parent / "outside.json"
