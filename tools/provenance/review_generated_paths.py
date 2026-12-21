@@ -23,6 +23,8 @@ except ModuleNotFoundError:  # Direct execution from tools/provenance.
 
 
 TRANSFER = "provenance/framework/transfer.json"
+PORTS_MANIFEST = "provenance/framework/ports.d-manifest.json"
+PORTS_ROW_DIR = "provenance/framework/ports.d"
 CONFIG = ".shipyard/config.toml"
 PLATFORM_PREFIX = "provenance/framework/platforms/"
 FRAMEWORK_PREFIX = "framework/"
@@ -70,6 +72,51 @@ def exact_origin_paths(root: Path) -> tuple[set[str], list[str]]:
     return eligible, []
 
 
+def ports_manifest_errors(root: Path) -> list[str]:
+    """Fail closed when the manifest no longer covers every active ports.d row."""
+    manifest = root / PORTS_MANIFEST
+    try:
+        document = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return [f"{PORTS_MANIFEST}: cannot read manifest: {exc}"]
+    rows = document.get("rows") if isinstance(document, dict) else None
+    schema = document.get("schema") if isinstance(document, dict) else None
+    if schema != "vellum.framework-ports-d-manifest.v1" or not isinstance(rows, list):
+        return [f"{PORTS_MANIFEST}: invalid manifest schema"]
+
+    expected = sorted(
+        path.relative_to(root).as_posix()
+        for path in (root / PORTS_ROW_DIR).iterdir()
+        if path.is_file() and not path.is_symlink()
+    )
+    listed: list[str] = []
+    errors: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("file"), str):
+            errors.append(f"{PORTS_MANIFEST}: every row must name a file")
+            continue
+        file = row["file"]
+        parsed = PurePosixPath(file)
+        if (parsed.is_absolute() or any(part in ("", ".", "..") for part in parsed.parts)
+                or not file.startswith(f"{PORTS_ROW_DIR}/")):
+            errors.append(f"{PORTS_MANIFEST}: unsafe row path: {file}")
+            continue
+        listed.append(file)
+        path = root / file
+        if not path.is_file() or path.is_symlink():
+            errors.append(f"{file}: manifest row is missing or not a regular file")
+            continue
+        digest = row.get("sha256")
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest != actual:
+            errors.append(f"{file}: manifest sha256 does not match the active row")
+    if listed != sorted(set(listed)):
+        errors.append(f"{PORTS_MANIFEST}: rows must be unique and sorted")
+    if listed != expected:
+        errors.append(f"{PORTS_MANIFEST}: rows do not match the active ports.d inventory")
+    return errors
+
+
 def declared_generated_entries(root: Path) -> tuple[list[dict], list[str]]:
     """Read and validate every generated-path exemption table."""
     try:
@@ -114,6 +161,9 @@ def declared_generated_paths(root: Path) -> tuple[set[str], list[str]]:
 
 def verify_declared_paths(root: Path) -> list[str]:
     """Fail closed when a declared exemption is not an exact-origin import."""
+    manifest_errors = ports_manifest_errors(root)
+    if manifest_errors:
+        return manifest_errors
     entries, errors = declared_generated_entries(root)
     if errors:
         return errors

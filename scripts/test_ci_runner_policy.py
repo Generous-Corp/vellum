@@ -1886,6 +1886,22 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         self.assertEqual(declared, exact)
         self.assertTrue(all(not path.startswith("provenance/framework/ports") for path in declared))
 
+    def test_ports_row_manifest_rejects_an_unrecorded_edit(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "review_generated_paths", ROOT / "tools/provenance/review_generated_paths.py")
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = root / verifier.PORTS_MANIFEST
+            manifest.parent.mkdir(parents=True)
+            shutil.copy(ROOT / verifier.PORTS_MANIFEST, manifest)
+            shutil.copytree(ROOT / verifier.PORTS_ROW_DIR, root / verifier.PORTS_ROW_DIR)
+            row = next((root / verifier.PORTS_ROW_DIR).iterdir())
+            row.write_bytes(row.read_bytes() + b"\n")
+            errors = verifier.ports_manifest_errors(root)
+        self.assertTrue(any("sha256 does not match" in error for error in errors))
+
     def test_the_proof_step_downloads_and_compares_the_pulp_export(self) -> None:
         doc = load_workflow_strict((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))
         job = next(body for body in doc["jobs"].values() if body.get("name") == "forbidden-deps")
