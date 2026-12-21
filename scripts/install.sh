@@ -416,8 +416,8 @@ if [ -n "$version" ]; then
   fi
   case "$release_target" in *[!0-9A-Za-z._-]*|'') printf '%s\n' 'Release target contains unsafe characters.' >&2; exit 2 ;; esac
   case "$release_target" in
-    darwin-arm64|darwin-x64|darwin-universal) ;;
-    *) printf 'Unsupported macOS SDK target: %s (choose darwin-arm64, darwin-x64 or darwin-universal).\n' \
+    darwin-arm64|darwin-x64|darwin-universal|linux-x64|linux-arm64|windows-x64|windows-arm64|test-host) ;;
+    *) printf 'Unsupported SDK target: %s.\n' \
          "$release_target" >&2; exit 2 ;;
   esac
   if [ "$release_base" = "$official_release_base" ]; then
