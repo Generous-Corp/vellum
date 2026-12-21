@@ -56,6 +56,34 @@ class StagedNode(unittest.TestCase):
 
 
 class ProviderDsym(unittest.TestCase):
+    def test_dsym_dwarf_paths_are_canonicalized_before_archiving(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            install = root / "install"
+            provider = touch(install, "lib/libvellum-skia-dawn-provider.dylib")
+            random_root = b"vellum-sdk-artifact-abcdef12/src/provider.cpp\0"
+
+            def fake_dsymutil(arguments):
+                dwarf = Path(arguments[-1]) / "Contents/Resources/DWARF" / provider.name
+                dwarf.parent.mkdir(parents=True, exist_ok=True)
+                dwarf.write_bytes(random_root)
+
+            def fake_tool_output(arguments):
+                if "--uuid" in arguments:
+                    return "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64)\n"
+                return "0x00000000: DW_TAG_compile_unit\n"
+
+            with mock.patch.object(builder.shutil, "which", return_value="dsymutil"), \
+                 mock.patch.object(builder, "run", side_effect=fake_dsymutil), \
+                 mock.patch.object(builder, "run_output", side_effect=fake_tool_output):
+                sidecar = builder.emit_provider_dsym(install, root, "0.2.9", "darwin-arm64")
+
+            with zipfile.ZipFile(sidecar) as archive:
+                dwarf_name = "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM/Contents/Resources/DWARF/" + provider.name
+                dwarf = archive.read(dwarf_name)
+            self.assertNotIn(random_root, dwarf)
+            self.assertIn(builder.MACHO_TEMP_ROOT + b"/src/provider.cpp\0", dwarf)
+
     def test_archive_ignores_dsym_file_mtimes_and_modes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

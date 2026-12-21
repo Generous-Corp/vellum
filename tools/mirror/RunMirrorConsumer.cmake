@@ -736,7 +736,8 @@ execute_process(
     OUTPUT_VARIABLE _duplicate_census_stdout
     ERROR_VARIABLE _duplicate_census_stderr)
 if(_duplicate_census_result EQUAL 0 OR
-   NOT _duplicate_census_stderr MATCHES "defines a second|incorrect dawn::native::GetProcs")
+   NOT _duplicate_census_stderr MATCHES
+       "defines a second|incorrect dawn::native::GetProcs|incorrect Dawn bootstrap coordinator ownership")
     message(FATAL_ERROR
         "provider census accepted a second image:\n"
         "${_duplicate_census_stdout}\n${_duplicate_census_stderr}")

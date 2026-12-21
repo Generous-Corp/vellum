@@ -650,6 +650,10 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
         dwarf = temporary / "Contents" / "Resources" / "DWARF" / providers[0].name
         if not dwarf.is_file() or dwarf.stat().st_size == 0:
             raise ArtifactError("dsymutil produced no usable DWARF for the provider")
+        # dsymutil needs the original debug-map paths while it resolves object
+        # files, but the resulting DWARF is part of the reproducible sidecar.
+        # Normalize its temporary build root before validation and archiving.
+        canonicalize_macho_temp_root(dwarf)
 
         from sdk_release_matrix import validate_provider_dwarf
         try:
