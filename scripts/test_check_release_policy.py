@@ -1461,11 +1461,11 @@ class RunAllowlist(unittest.TestCase):
         for job in ("plan", "push"):
             with self.subTest(job=job):
                 variants = policy.RUN_ALLOWLIST[(name, job)]
-                # The committed workflow is the first variant. While a step
-                # change is between its two pull requests, the second lists the
-                # next sequence; the workflow change drops the old one.
+                # The committed workflow is the first variant. Policy-only
+                # preparation may add a quoted equivalent before the workflow
+                # changes to the fixed replacement sequence.
                 self.assertEqual(variants[0], entries[job])
-                self.assertLessEqual(len(variants), 2)
+                self.assertLessEqual(len(variants), 3)
                 self.assertEqual(len({repr(v) for v in variants}), len(variants))
 
     def test_version_at_land_replacement_variants_match_fixed_workflow(self) -> None:
@@ -1473,8 +1473,9 @@ class RunAllowlist(unittest.TestCase):
         expected = policy.allowlist_entries(policy.VERSION_WORKFLOW, fixed)
         for job in ("plan", "push"):
             with self.subTest(job=job):
-                self.assertEqual(policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, job)][1], expected[job])
-                self.assertNotEqual(policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, job)][0], expected[job])
+                variants = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, job)]
+                self.assertIn(expected[job], variants)
+                self.assertNotEqual(variants[0], expected[job])
 
     def test_standing_bump_requires_parent_and_tree_equality(self) -> None:
         with tempfile.TemporaryDirectory(prefix="standing-bump-") as directory:
@@ -1531,8 +1532,12 @@ class RunAllowlist(unittest.TestCase):
 
     def test_standing_plan_runtime(self) -> None:
         import os
-        for variant in policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "plan")][1:]:
+        variants = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "plan")]
+        policy_only_variant = variants[1]
+        for variant in variants[1:]:
             body = next(step["run"] for step in variant if step.get("id") == "standing")
+            if variant == policy_only_variant:
+                continue
             self.assertIn('-f head="$GITHUB_REPOSITORY_OWNER:$BUMP_BRANCH"', body)
             self.assertIn('.head.repo.full_name == "Generous-Corp/vellum"', body)
             self.assertNotIn('gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$BUMP_BRANCH"', body)
