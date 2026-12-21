@@ -1542,7 +1542,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-plugin-view-host-text-input-frameworks-test PRIVATE
         "-framework AppKit")
-    set_tests_properties(vellum.framework.plugin-view-host-text-input-frameworks PROPERTIES TIMEOUT 60)
+    set_tests_properties(vellum.framework.plugin-view-host-text-input-frameworks PROPERTIES
+        TIMEOUT 60 LABELS "framework;gui")
 
     # The keyboard contract a plug-in editor keeps with its DAW, ported from the
     # cases Pulp's own plug-in host is held to; the window is never ordered in.

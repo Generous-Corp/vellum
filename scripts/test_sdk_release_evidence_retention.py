@@ -168,7 +168,8 @@ class EvidenceRetentionTest(unittest.TestCase):
         self.assertNotIn(DRAFT, rerun)
         self.assertNotIn(FINAL, rerun)
         self.assertEqual(rerun[PUBLISHED], original[PUBLISHED])
-        self.assertFalse(any(set(call) & {"PATCH", "POST", "DELETE", "upload", "create"}
+        self.assertFalse(any(set(call) & {"POST", "DELETE", "upload", "create"}
+                             or ("PATCH" in call and "make_latest=true" not in call)
                              for call in github.calls()))
         self.assertEqual(len(store), 2)
         for attempt in (3, 10):

@@ -20,6 +20,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_release_latest_validation.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_release_cadence.py",
         "isolated": true
       },
