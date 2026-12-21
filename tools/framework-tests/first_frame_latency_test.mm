@@ -1,4 +1,5 @@
 #include "framework_test.hpp"
+#include "gpu_required.hpp"
 
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/canvas/canvas.hpp>
@@ -9,6 +10,7 @@
 #import <AppKit/AppKit.h>
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <string>
@@ -38,10 +40,7 @@ std::string json_string(const std::string& value) {
     return out;
 }
 
-void write_sample() {
-    const char* output = std::getenv("VELLUM_FIRST_FRAME_SAMPLE");
-    if (!output || !*output) return;
-
+void write_sample(const char* output) {
     FixedScene root;
     PluginViewHost::Options options;
     options.size = {800, 550};
@@ -107,6 +106,8 @@ void write_sample() {
            << "    \"attach\": " << attach_ms << "\n"
            << "  }\n"
            << "}\n";
+    stream.close();
+    CHECK(stream.good());
 
     host->detach();
     host.reset();
@@ -116,7 +117,12 @@ void write_sample() {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main() {
+    const char* output = std::getenv("VELLUM_FIRST_FRAME_SAMPLE");
+    if (!output || !*output) {
+        std::fputs("VELLUM_FIRST_FRAME_SAMPLE must name a sample file\n", stderr);
+        return 1;
+    }
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
@@ -125,7 +131,7 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
-        write_sample();
+        write_sample(output);
     }
     return framework_test::failures_in_case() == 0 ? 0 : 1;
 }

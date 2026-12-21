@@ -12,8 +12,7 @@ set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
 # The Python fixture test at tools/test_first_frame_latency.py runs with the
 # framework test suite so aggregation stays covered on every platform.
 add_test(NAME vellum.framework.first-frame-latency-unit
-    COMMAND ${Python3_EXECUTABLE} -m unittest
-            "${PROJECT_SOURCE_DIR}/tools/test_first_frame_latency.py")
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/test_first_frame_latency.py")
 set_tests_properties(vellum.framework.first-frame-latency-unit PROPERTIES LABELS framework)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -921,6 +920,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
             "-framework AppKit" "-framework QuartzCore")
         set_tests_properties(vellum.framework.plugin-view-host-first-frame PROPERTIES TIMEOUT 120)
         vellum_framework_gpu_probe(plugin-view-host-first-frame)
+        vellum_add_framework_test(first-frame-latency
+            SOURCES first_frame_latency_test.mm
+            UNITS Vellum::MirrorView_core Vellum::MirrorCanvas Vellum::MirrorRender_2d Vellum::Gpu)
+        target_include_directories(vellum-framework-first-frame-latency-test PRIVATE
+            "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+        target_link_libraries(vellum-framework-first-frame-latency-test PRIVATE
+            "-framework AppKit")
+        if(VELLUM_REQUIRE_GPU)
+            target_compile_definitions(vellum-framework-first-frame-latency-test PRIVATE
+                VELLUM_REQUIRE_GPU_DEVICE=1)
+        endif()
+        set_tests_properties(vellum.framework.first-frame-latency PROPERTIES
+            LABELS "framework;gui" TIMEOUT 120 SKIP_RETURN_CODE 77)
+        set_property(TEST vellum.framework.first-frame-latency PROPERTY ENVIRONMENT
+            "VELLUM_FIRST_FRAME_SAMPLE=${CMAKE_CURRENT_BINARY_DIR}/first-frame-latency.json"
+            "VELLUM_FIRST_FRAME_MODE=cache-disabled"
+            "VELLUM_DAWN_BLOB_CACHE=0"
+            "VELLUM_GPU_CACHE_DIR=off")
         # An editor that asks for no GPU paints on the CPU, and a failed GPU
         # initialization falls back to it. One window at (-30000, -30000).
         vellum_add_framework_test(plugin-view-host-cpu-paint
@@ -1095,6 +1112,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
             "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
             "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
+            "first_frame_latency_test.mm"
             "plugin_view_host_cpu_paint_test.mm"
             "plugin_view_host_first_mouse_test.mm"
             "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
@@ -1106,6 +1124,7 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         "gpu_surface_swapchain_macos_test.mm" "plugin_view_host_offscreen_test.mm"
         "gpu_window_host_stationary_hover_test.mm" "plugin_view_host_first_frame_test.mm"
+        "first_frame_latency_test.mm"
             "plugin_view_host_cpu_paint_test.mm"
         "plugin_view_host_first_mouse_test.mm"
         "gpu_window_host_paint_request_test.mm" "plugin_view_host_reentrant_paint_test.mm"
@@ -1527,14 +1546,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-plugin-view-host-prewarm-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-prewarm PROPERTIES TIMEOUT 60)
-
-    vellum_add_framework_test(first-frame-latency
-        SOURCES first_frame_latency_test.mm
-        UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
-    target_link_libraries(vellum-framework-first-frame-latency-test PRIVATE
-        "-framework AppKit")
-    set_tests_properties(vellum.framework.first-frame-latency PROPERTIES
-        LABELS "framework;gui" TIMEOUT 120 SKIP_RETURN_CODE 77)
 
     # The plug-in view host leaves the keyboard to the DAW unless a text field
     # needs it; the window is never ordered in.

@@ -1,10 +1,13 @@
+import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
-from first_frame_latency import run_samples, summarize
+from first_frame_latency import main, summarize
 
 
 def sample(mode: str, presented: bool = True) -> dict:
@@ -17,7 +20,6 @@ def sample(mode: str, presented: bool = True) -> dict:
         "sandboxed": False,
         "timings_ms": {
             "adapter_device_creation": 10.0,
-            "dawn_shader_work": 4.0,
             "graphite_pipeline_compilation": 8.0,
             "first_present": 20.0,
             "offscreen_readback": 3.0,
@@ -47,26 +49,44 @@ class FirstFrameLatencyTests(unittest.TestCase):
     def test_run_samples_controls_cache_state_for_each_mode(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            harness = root / "harness.py"
-            harness.write_text(
-                "#!/usr/bin/env python3\n"
-                "import json, os, pathlib\n"
-                "pathlib.Path(os.environ['VELLUM_FIRST_FRAME_SAMPLE']).write_text(json.dumps({\n"
-                "'schema': 'vellum.first-frame-latency.v1',\n"
-                "'mode': os.environ['VELLUM_FIRST_FRAME_MODE'], 'presented': True,\n"
-                "'backend': 'fixture', 'device': 'fixture', 'sandboxed': False,\n"
-                "'timings_ms': {'adapter_device_creation': 1, 'graphite_pipeline_compilation': 1,\n"
-                "'first_present': 1, 'offscreen_readback': 1}}))\n",
-                encoding="utf-8",
-            )
-            harness.chmod(0o755)
-            samples = run_samples(harness, root / "output", 2)
-            self.assertEqual(len(samples), 6)
+            harness = root / "harness"
+            summary_path = root / "summary.json"
+            report_path = root / "report.md"
+
+            def run_fixture(command, *, check, env):
+                self.assertEqual(command, [str(harness)])
+                self.assertTrue(check)
+                output = Path(env["VELLUM_FIRST_FRAME_SAMPLE"])
+                mode = env["VELLUM_FIRST_FRAME_MODE"]
+                cache_path = env["VELLUM_GPU_CACHE_DIR"]
+                if mode == "cache-disabled":
+                    self.assertEqual(env["VELLUM_DAWN_BLOB_CACHE"], "0")
+                    self.assertEqual(cache_path, "off")
+                else:
+                    self.assertIsNone(env.get("VELLUM_DAWN_BLOB_CACHE"))
+                    cache = Path(cache_path)
+                    blob = cache / "fixture.bin"
+                    if mode == "cold" or output.name == ".warm-prime.json":
+                        self.assertEqual(list(cache.iterdir()), [])
+                        blob.write_bytes(b"fixture shader")
+                    else:
+                        self.assertEqual(blob.read_bytes(), b"fixture shader")
+                output.write_text(json.dumps(sample(mode)), encoding="utf-8")
+
+            args = ["first_frame_latency.py", "--harness", str(harness), "--samples", "2",
+                    "--output-dir", str(root / "output"), "--json", str(summary_path),
+                    "--report", str(report_path)]
+            with patch.object(sys, "argv", args), \
+                 patch.dict(os.environ, {"VELLUM_DAWN_BLOB_CACHE": "0", "VELLUM_GPU_CACHE_DIR": "off"}), \
+                 patch("first_frame_latency.subprocess.run", side_effect=run_fixture):
+                self.assertEqual(main(), 0)
+            modes = json.loads(summary_path.read_text(encoding="utf-8"))["modes"]
+            self.assertEqual({mode: data["samples"] for mode, data in modes.items()},
+                             {"cold": 2, "warm": 2, "cache-disabled": 2})
             cache_root = root / "output" / ".dawn-cache"
-            self.assertEqual(
-                len(list((cache_root / "cold").iterdir())), 2
-            )
+            self.assertEqual(len(list((cache_root / "cold").iterdir())), 2)
             self.assertTrue((cache_root / "warm").is_dir())
+            self.assertNotIn("dawn_shader_work", report_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -30,11 +30,13 @@ is refused, and the SDK builder configures with tests off.
 ## First-frame latency
 
 The macOS GPU test uses an 800 x 550 window and a fixed two-shape scene. It
-records adapter and device startup, Dawn shader work, Graphite creation, first
-present and a readback after presentation. The existing Dawn blob cache is
-reused. The test fails when the host presents no frame, even if readback works.
+records adapter and device startup, Graphite creation, first present and a
+readback after presentation. Each cold sample starts with an empty Dawn blob
+cache. An unmeasured run primes the cache shared by the warm samples.
+Cache-disabled samples bypass the Dawn blob cache. The test fails when the host
+presents no frame, even if readback works.
 
-Run the measurement on a GitHub macOS GPU runner from the build directory:
+Run the measurement from the checkout on a GitHub macOS GPU runner.
 
 ```sh
 python3 tools/first_frame_latency.py \
