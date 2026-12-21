@@ -26,6 +26,7 @@ import {
 import {
     generatedFiles,
     snapshotProvenance,
+    collectBrowserButtonCoverage,
 } from './backend-materialization.js';
 import {
     conflictsAsDiagnostics,
@@ -243,21 +244,7 @@ function validateRegeneratedSource(loaded, lockedSource, provenance) {
 }
 
 export function requireBrowserButtonBindings(applied) {
-    const bound = new Set(applied.resolvedBindings
-        .filter(({ event }) => event === 'press')
-        .map(({ resolvedNodeId }) => resolvedNodeId));
-    const missing = [];
-    const pending = [applied.materialized.root];
-    while (pending.length) {
-        const node = pending.pop();
-        for (const child of node.children ?? []) pending.push(child);
-        const { attributes, computedStyles, layout, tagName } = node.properties ?? {};
-        const role = attributes?.role?.trim().split(/\s+/)[0];
-        if ((tagName !== 'button' && role !== 'button') || bound.has(node.id) ||
-            ['hidden', 'collapse'].includes(computedStyles?.visibility) ||
-            computedStyles?.display === 'none' || layout?.display === 'none') continue;
-        missing.push(node.id);
-    }
+    const { missing } = collectBrowserButtonCoverage(applied);
     if (missing.length) {
         fail('unbound_browser_buttons', `${missing.length} browser buttons have no resolved press binding`, {
             diagnostics: missing.slice(0, 32).map(id => ({

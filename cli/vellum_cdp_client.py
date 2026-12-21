@@ -563,6 +563,7 @@ class CdpClient:
             layout = document["layout"]
             styles_by_node = dict(zip(layout["nodeIndex"], layout["styles"]))
             parents = document["nodes"]["parentIndex"]
+            node_types = document["nodes"].get("nodeType", [])
             for node, text in zip(layout["nodeIndex"], layout["text"]):
                 if text < 0 or strings[text] != expected:
                     continue
@@ -575,6 +576,10 @@ class CdpClient:
                         visible = False
                         break
                     seen.add(owner)
+                    # Document and shadow-root nodes do not have computed element styles.
+                    if owner < len(node_types) and node_types[owner] in (9, 11):
+                        owner = parents[owner]
+                        continue
                     styles = styles_by_node.get(owner)
                     if not isinstance(styles, list) or len(styles) < 2:
                         visible = False
