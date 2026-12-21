@@ -1461,11 +1461,14 @@ class RunAllowlist(unittest.TestCase):
         for job in ("plan", "push"):
             with self.subTest(job=job):
                 variants = policy.RUN_ALLOWLIST[(name, job)]
-                # The committed workflow is the first variant. Policy-only
-                # preparation may add a quoted equivalent before the workflow
-                # changes to the fixed replacement sequence.
+                # The committed workflow is the first variant. Step 2 keeps
+                # the quoted range and drops the unquoted transition variant.
                 self.assertEqual(variants[0], entries[job])
-                self.assertLessEqual(len(variants), 3)
+                self.assertLessEqual(len(variants), 2)
+                if job == "plan":
+                    first_body = "\n".join(step.get("run", "") for step in variants[0])
+                    self.assertIn('git rev-list --count "FETCH_HEAD..$main_tip"', first_body)
+                    self.assertNotIn("git rev-list --count FETCH_HEAD..$main_tip", first_body)
                 self.assertEqual(len({repr(v) for v in variants}), len(variants))
 
     def test_version_at_land_replacement_variants_match_fixed_workflow(self) -> None:
@@ -1474,7 +1477,7 @@ class RunAllowlist(unittest.TestCase):
         for job in ("plan", "push"):
             with self.subTest(job=job):
                 variants = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, job)]
-                self.assertIn(expected[job], variants)
+                self.assertEqual(variants[1], expected[job])
                 self.assertNotEqual(variants[0], expected[job])
 
     def test_standing_bump_requires_parent_and_tree_equality(self) -> None:

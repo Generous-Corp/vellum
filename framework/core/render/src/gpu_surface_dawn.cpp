@@ -170,6 +170,9 @@ public:
         }
         stage_start = std::chrono::steady_clock::now();
 
+        // workaround(dawn-software-adapter-selection): explicit software
+        // backends must enumerate CPU adapters instead of trusting Dawn's
+        // fallback-adapter hint.
         // Request adapter (compatible with surface if we have one). The
         // software proof lane selects a concrete backend and enumerates CPU
         // adapters. Dawn's forceFallbackAdapter hint asks for SwiftShader on

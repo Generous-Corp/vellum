@@ -5129,6 +5129,8 @@ class ReleaseShapeTests(unittest.TestCase):
                 cat "$SOURCE_LISTING" ;;
               "api repos/Generous-Corp/vellum/actions/artifacts/17371043436/zip")
                 cat "$SOURCE_ZIP" ;;
+              "api repos/Generous-Corp/vellum/actions/artifacts/2/zip")
+                cat "$SOURCE_ZIP" ;;
               *) exit 1 ;;
             esac
             """))
@@ -5152,7 +5154,9 @@ class ReleaseShapeTests(unittest.TestCase):
                          (self.gpu_output / self.ARCHIVE).read_bytes())
         shutil.copyfile(validation / "trusted-source-artifact.json", trusted / "trusted-source-artifact.json")
         if replace_source:
-            listing.write_text(json.dumps([{"total_count": 1, "artifacts": [row | {"id": 2}]}]))
+            identity = json.loads((trusted / "trusted-source-artifact.json").read_text())
+            identity["id"] = 2
+            (trusted / "trusted-source-artifact.json").write_text(json.dumps(identity))
         self.source_calls = download_log
         self.source_zip = source_zip
         loaded = subprocess.run(["bash", "-c", run_block(finalizer, "Load validated release coordinates")],
@@ -5165,13 +5169,39 @@ class ReleaseShapeTests(unittest.TestCase):
         return subprocess.run(["bash", "-c", script], cwd=self.repo, capture_output=True, text=True,
                               env=self.finalizer_env)
 
-    def test_finalizer_downloads_the_validated_artifact_after_name_replacement(self) -> None:
+    def test_finalizer_refuses_a_forged_validated_artifact_id(self) -> None:
         result = self.run_finalizer(replace_source=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("validated source artifact identity differs", result.stderr)
+
+    def test_finalizer_refuses_a_forged_validated_source_run_id(self) -> None:
+        result = self.run_finalizer()
         self.assertEqual(result.returncode, 0, result.stderr)
-        calls = self.source_calls.read_text().splitlines()
-        self.assertEqual(len(calls), 3)
-        self.assertEqual(calls[1], calls[2])
-        self.assertIn("/artifacts/17371043436/zip", calls[2])
+        identity = json.loads((self.runner / "trusted" / f"vellum-trusted-sdk-validation-{self.platform}"
+                               / "trusted-source-artifact.json").read_text())
+        identity["source_run_id"] = 2
+        path = self.runner / "trusted" / f"vellum-trusted-sdk-validation-{self.platform}" / "trusted-source-artifact.json"
+        path.write_text(json.dumps(identity))
+        result = subprocess.run(
+            [sys.executable, "-I", "scripts/sdk_release_matrix.py", "download-source",
+             "--validated", "--platform", self.platform], env=self.finalizer_env,
+            cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("validated source artifact identity differs", result.stderr)
+
+    def test_finalizer_refuses_a_validated_digest_mismatch(self) -> None:
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path = self.runner / "trusted" / f"vellum-trusted-sdk-validation-{self.platform}" / "trusted-source-artifact.json"
+        identity = json.loads(path.read_text())
+        identity["digest"] = "sha256:" + "b" * 64
+        path.write_text(json.dumps(identity))
+        result = subprocess.run(
+            [sys.executable, "-I", "scripts/sdk_release_matrix.py", "download-source",
+             "--validated", "--platform", self.platform], env=self.finalizer_env,
+            cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("validated source artifact identity differs", result.stderr)
 
     def test_finalizer_refuses_changed_source_zip_bytes(self) -> None:
         result = self.run_finalizer()
