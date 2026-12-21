@@ -61,6 +61,8 @@ def main() -> int:
     parser.add_argument("provider", type=Path)
     parser.add_argument("export_list", type=Path)
     parser.add_argument("--plant", action="store_true")
+    parser.add_argument("--provider-map", type=Path, action="append", default=[])
+    parser.add_argument("--require-symbol", action="append", default=[])
     parser.add_argument("--plant-privacy", action="store_true",
                         help="append prompt-raising import rows to dyld_info's output (negative control)")
     args = parser.parse_args()
@@ -88,6 +90,22 @@ def main() -> int:
     if not imports:
         raise RuntimeError("provider import census could not see any dynamic binds")
     defined = set(run("nm", "-jU", args.provider).splitlines())
+    if args.provider_map:
+        scripts = Path(__file__).resolve().parents[2] / "scripts"
+        sys.path.insert(0, str(scripts))
+        import provider_exports as proof  # noqa: E402
+
+        architectures = proof.architectures(proof.run, args.provider)
+        maps = proof.maps_by_arch(args.provider_map, architectures)
+        for arch, link_map in maps.items():
+            output, kept, _, _ = proof.read_link_map(link_map, arch)
+            proof.match_map(link_map, output, args.provider, arch, len(architectures) > 1,
+                            proof.export_offsets(args.provider, arch), kept)
+            defined.update(kept)
+    missing = [symbol for symbol in args.require_symbol if symbol not in defined]
+    if missing:
+        raise RuntimeError("provider link map does not define required symbol(s): "
+                           + ", ".join(missing))
     private_binds = sorted(f"{name} (from {owner})" for name, owner in imports
                            if not allowed(name) and
                            (name in defined or PRIVATE_NAMES.search(name)))
