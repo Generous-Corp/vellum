@@ -36,6 +36,7 @@ def current_version() -> str:
 
 
 VERSION = current_version()
+RETIRED_RELEASE_VERSIONS = {"0.1.7", "0.1.8", "0.1.9", "0.2.10"}
 
 
 @unittest.skipUnless(shutil.which("cmake") and (shutil.which("shasum") or shutil.which("sha256sum")), "CMake/checksum tools unavailable")
@@ -638,7 +639,7 @@ class SdkArtifactTests(unittest.TestCase):
             self.assertEqual(install_manifest["artifact_sha256"], verification["sha256"])
             self.assertEqual(install_manifest["source_commit"], current_head)
             self.assertTrue(install_manifest["verified"])
-            if shutil.which("curl"):
+            if shutil.which("curl") and VERSION not in RETIRED_RELEASE_VERSIONS:
                 release_dir = root / f"release/v{VERSION}"
                 release_dir.mkdir(parents=True)
                 shutil.copy2(first_archive, release_dir / first_archive.name)
