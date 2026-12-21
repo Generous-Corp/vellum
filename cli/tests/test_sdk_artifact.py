@@ -36,6 +36,10 @@ def current_version() -> str:
 
 
 VERSION = current_version()
+sys.path.insert(0, str(REPO / "scripts"))
+import retired_release_tags  # noqa: E402
+
+RETIRED_RELEASE_VERSIONS = {tag.removeprefix("v") for tag in retired_release_tags.load()}
 
 
 @unittest.skipUnless(shutil.which("cmake") and (shutil.which("shasum") or shutil.which("sha256sum")), "CMake/checksum tools unavailable")
@@ -148,7 +152,7 @@ class SdkArtifactTests(unittest.TestCase):
                 name: native for name in ("build", "run", "test", "capture", "package")}}}}
 
         self.assertEqual(refused("darwin-arm64", claims(True, True)), [])
-        for target in ("linux-x64", "windows-x64"):
+        for target in ("darwin-x64", "linux-x64", "windows-x64"):
             with self.subTest(target=target):
                 self.assertEqual(refused(target, claims(True, False)), [])
                 self.assertEqual(refused(target, claims(True, True)), ["native_application"])
@@ -452,7 +456,8 @@ class SdkArtifactTests(unittest.TestCase):
             package = install_tree / "lib/cmake/Vellum"
             package.mkdir(parents=True)
             (package / "VellumConfig.cmake").write_text(
-                "# Vellum::Gpu Vellum::Authoring\n", encoding="utf-8"
+                "add_library(Vellum::Gpu SHARED IMPORTED)\n"
+                "add_library(Vellum::Authoring SHARED IMPORTED)\n", encoding="utf-8"
             )
             images = {
                 "provider": "lib/libvellum-skia-dawn-provider-a1b2c3d4e5f6.dylib",
@@ -637,7 +642,7 @@ class SdkArtifactTests(unittest.TestCase):
             self.assertEqual(install_manifest["artifact_sha256"], verification["sha256"])
             self.assertEqual(install_manifest["source_commit"], current_head)
             self.assertTrue(install_manifest["verified"])
-            if shutil.which("curl"):
+            if shutil.which("curl") and VERSION not in RETIRED_RELEASE_VERSIONS:
                 release_dir = root / f"release/v{VERSION}"
                 release_dir.mkdir(parents=True)
                 shutil.copy2(first_archive, release_dir / first_archive.name)

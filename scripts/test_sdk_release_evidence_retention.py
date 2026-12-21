@@ -152,7 +152,9 @@ class EvidenceRetentionTest(unittest.TestCase):
             self.assertIn(receipt, original)
         self.assertFalse(json.loads(original[DRAFT])["immutable"])
         self.assertTrue(json.loads(original[PUBLISHED])["immutable"])
-        self.assertEqual(len(json.loads(original[PUBLISHED])["assets"]), 17)
+        self.assertEqual(len(json.loads(original[PUBLISHED])["assets"]), 18)
+        self.assertIn("vellum-sdk-0.1.10-darwin-arm64-provider.dSYM.zip",
+                      json.loads(original[PUBLISHED])["assets"])
         self.assertEqual(len(github.current()["published"]), 1)
 
         # A rerun gets a fresh runner, while GitHub keeps the published release.
@@ -166,7 +168,8 @@ class EvidenceRetentionTest(unittest.TestCase):
         self.assertNotIn(DRAFT, rerun)
         self.assertNotIn(FINAL, rerun)
         self.assertEqual(rerun[PUBLISHED], original[PUBLISHED])
-        self.assertFalse(any(set(call) & {"PATCH", "POST", "DELETE", "upload", "create"}
+        self.assertFalse(any(set(call) & {"POST", "DELETE", "upload", "create"}
+                             or ("PATCH" in call and "make_latest=true" not in call)
                              for call in github.calls()))
         self.assertEqual(len(store), 2)
         for attempt in (3, 10):

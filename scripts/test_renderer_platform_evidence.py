@@ -34,7 +34,10 @@ import renderer_platform_evidence as evidence  # noqa: E402
 import ios_renderer_evidence as ios  # noqa: E402
 
 DATA = ROOT / "scripts" / "testdata" / "renderer_platform"
-COPIED = (drift.LOCK, *drift.READERS, *drift.RECORDS, *drift.DOCUMENTS, evidence.PLATFORM_FILE,
+COPIED = (drift.LOCK, drift.WORKAROUNDS,
+          "framework/core/render/src/gpu_surface_dawn.cpp",
+          "gpu-runtime/src/gpu_surface_dawn.cpp",
+          *drift.READERS, *drift.RECORDS, *drift.DOCUMENTS, evidence.PLATFORM_FILE,
           evidence.EVIDENCE)
 RELEASE = "chrome/m161-attested.3"
 KNOWN_BAD = ("android-x86_64 archive_root build/android-gpu/lib/Release repeats android-arm64-v8a",

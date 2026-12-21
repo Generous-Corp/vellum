@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Vellum
-    VERSION 0.2.9
+    VERSION 0.2.11
     DESCRIPTION "Experimental audio-free native application kernel"
     LANGUAGES CXX)
 
@@ -207,6 +207,8 @@ endif()
 if(VELLUM_BUILD_TESTS)
     enable_testing()
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+
+    add_subdirectory(tools/gpu-diagnostics)
 
     add_executable(vellum-foundation-test
         foundation/tests/foundation_test.cpp)
@@ -435,17 +437,20 @@ if(VELLUM_BUILD_TESTS)
             BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
         add_test(NAME vellum.dawn-provider-bootstrap
             COMMAND vellum-dawn-provider-topology-test)
-        add_test(NAME vellum.dawn-provider-topology
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_dawn_provider_topology.py"
-                "$<TARGET_FILE:vellum-dawn-provider-topology-test>"
-                "$<TARGET_FILE:vellum-gpu>"
-                "$<TARGET_FILE:vellum-skia-dawn-provider>")
         if(APPLE)
             set(_vellum_provider_map_args)
             foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)
                 list(APPEND _vellum_provider_map_args "--provider-map=${_map}")
             endforeach()
+        endif()
+        add_test(NAME vellum.dawn-provider-topology
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_dawn_provider_topology.py"
+                "$<TARGET_FILE:vellum-dawn-provider-topology-test>"
+                "$<TARGET_FILE:vellum-gpu>"
+                "$<TARGET_FILE:vellum-skia-dawn-provider>"
+                ${_vellum_provider_map_args})
+        if(APPLE)
             # Every in-tree consumer of the provider (apps, tools and tests)
             # finds each symbol it binds or coalesces exported by the built
             # provider. A coalesced one that is missing would link and load,
@@ -488,7 +493,20 @@ if(VELLUM_BUILD_TESTS)
             add_test(NAME vellum.provider-dead-strip
                 COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_provider_dead_strip.py"
-                    "$<TARGET_FILE:vellum-skia-dawn-provider>")
+                    "$<TARGET_FILE:vellum-skia-dawn-provider>"
+                    ${_vellum_provider_map_args})
+            string(TOUPPER "${CMAKE_BUILD_TYPE}" _vellum_build_type_upper)
+            if(CMAKE_CONFIGURATION_TYPES)
+                add_test(NAME vellum.provider-release-symbols CONFIGURATIONS Release
+                    COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_provider_release_symbols.py"
+                        "$<TARGET_FILE:vellum-skia-dawn-provider>")
+            elseif(_vellum_build_type_upper STREQUAL "RELEASE")
+                add_test(NAME vellum.provider-release-symbols
+                    COMMAND "${Python3_EXECUTABLE}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/graphics/tests/test_provider_release_symbols.py"
+                        "$<TARGET_FILE:vellum-skia-dawn-provider>")
+            endif()
         endif()
 
         add_executable(vellum-legacy-config-caller-test
@@ -785,6 +803,7 @@ if(VELLUM_BUILD_TESTS)
             COMMAND "${Python3_EXECUTABLE}" -I tools/draco/check_draco.py
                 build "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
                 --expect ${_vellum_draco_expect}
+                ${_vellum_provider_map_args}
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
     add_test(NAME vellum.draco-check-unit

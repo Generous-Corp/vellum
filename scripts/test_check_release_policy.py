@@ -1461,12 +1461,139 @@ class RunAllowlist(unittest.TestCase):
         for job in ("plan", "push"):
             with self.subTest(job=job):
                 variants = policy.RUN_ALLOWLIST[(name, job)]
-                # The committed workflow is the first variant. While a step
-                # change is between its two pull requests, the second lists the
-                # next sequence; the workflow change drops the old one.
+                # The committed workflow is the first variant. Policy-only
+                # preparation may add a quoted equivalent before the workflow
+                # changes to the fixed replacement sequence.
                 self.assertEqual(variants[0], entries[job])
-                self.assertLessEqual(len(variants), 2)
+                self.assertLessEqual(len(variants), 3)
                 self.assertEqual(len({repr(v) for v in variants}), len(variants))
+
+    def test_version_at_land_replacement_variants_match_fixed_workflow(self) -> None:
+        fixed = (ROOT / "scripts/fixtures/version-at-land.fixed.yml").read_text(encoding="utf-8")
+        expected = policy.allowlist_entries(policy.VERSION_WORKFLOW, fixed)
+        for job in ("plan", "push"):
+            with self.subTest(job=job):
+                variants = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, job)]
+                self.assertIn(expected[job], variants)
+                self.assertNotEqual(variants[0], expected[job])
+
+    def test_standing_bump_requires_parent_and_tree_equality(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="standing-bump-") as directory:
+            repo = Path(directory)
+            def git(*args: str, input: str | None = None) -> str:
+                return subprocess.run(["git", *args], cwd=repo, input=input, text=True,
+                                      capture_output=True, check=True).stdout.strip()
+            git("init", "-q")
+            git("config", "user.name", "test")
+            git("config", "user.email", "test@example.com")
+            (repo / "file").write_text("base\n")
+            git("add", "file"); git("commit", "-qm", "base")
+            parent = git("rev-parse", "HEAD")
+            (repo / "file").write_text("planned\n")
+            git("commit", "-qam", "planned")
+            planned = git("rev-parse", "HEAD")
+            (repo / "file").write_text("other\n")
+            git("reset", "-q", "--hard", parent)
+            (repo / "file").write_text("other\n")
+            git("commit", "-qam", "other")
+            different_tree = git("rev-parse", "HEAD")
+            helper = ROOT / "scripts/version_at_land_standing_current.sh"
+            self.assertNotEqual(subprocess.run([str(helper), planned, different_tree, parent], cwd=repo).returncode, 0)
+            identical_tree = git("commit-tree", f"{planned}^{{tree}}", "-p", parent, input="same metadata\n")
+            self.assertEqual(subprocess.run([str(helper), planned, identical_tree, parent], cwd=repo).returncode, 0)
+            different_parent = git("commit-tree", f"{planned}^{{tree}}", "-p", planned, input="different parent\n")
+            self.assertNotEqual(subprocess.run([str(helper), planned, different_parent, parent], cwd=repo).returncode, 0)
+
+    def test_standing_bump_rejects_merge_and_unresolved_objects(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            def git(*args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+            git("init", "-q")
+            git("config", "user.name", "test")
+            git("config", "user.email", "test@example.com")
+            git("commit", "--allow-empty", "-qm", "main")
+            main = git("rev-parse", "HEAD")
+            tree = git("rev-parse", "HEAD^{tree}")
+            planned = git("commit-tree", tree, "-p", main, "-m", "planned")
+            other = git("commit-tree", tree, "-p", main, "-m", "other")
+            merged = git("commit-tree", tree, "-p", main, "-p", other, "-m", "merge")
+            helper = str(ROOT / "scripts/version_at_land_standing_current.sh")
+            for left, right in ((planned, merged), (merged, planned), ("0" * 40, "0" * 40)):
+                with self.subTest(left=left, right=right):
+                    self.assertNotEqual(subprocess.run([helper, left, right, main], cwd=repo).returncode, 0)
+            mock_bin = repo / "bin"
+            mock_bin.mkdir()
+            (mock_bin / "git").write_text("#!/bin/sh\nexit 1\n")
+            (mock_bin / "git").chmod(0o755)
+            import os
+            self.assertNotEqual(subprocess.run([helper, planned, planned, main], cwd=repo,
+                env={**os.environ, "PATH": str(mock_bin) + ":" + os.environ["PATH"]}).returncode, 0)
+
+    def test_standing_plan_runtime(self) -> None:
+        import os
+        variants = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "plan")]
+        policy_only_variant = variants[1]
+        for variant in variants[1:]:
+            body = next(step["run"] for step in variant if step.get("id") == "standing")
+            if variant == policy_only_variant:
+                continue
+            self.assertIn('-f head="$GITHUB_REPOSITORY_OWNER:$BUMP_BRANCH"', body)
+            self.assertIn('.head.repo.full_name == "Generous-Corp/vellum"', body)
+            self.assertNotIn('gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$BUMP_BRANCH"', body)
+            for case in ("current", "stale", "other-base", "head-mismatch", "fork-same-sha"):
+                with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                    repo = Path(directory)
+                    def git(*args: str) -> str:
+                        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+                    git("init", "-q")
+                    git("config", "user.name", "vellum-version-at-land")
+                    git("config", "user.email", "vellum-version-at-land@users.noreply.github.com")
+                    git("commit", "--allow-empty", "-qm", "main")
+                    main = git("rev-parse", "HEAD")
+                    git("update-ref", "refs/remotes/origin/main", main)
+                    (repo / "version").write_text("bump")
+                    git("add", "version")
+                    git("commit", "-qm", 'Version-Bump: skip reason="the version-at-land bump itself"')
+                    planned = git("rev-parse", "HEAD")
+                    git("branch", "bump", main if case == "stale" else planned)
+                    git("remote", "add", "origin", str(repo))
+                    (repo / "scripts").mkdir()
+                    shutil.copy2(ROOT / "scripts/version_at_land_standing_current.sh", repo / "scripts")
+                    (repo / "bump").mkdir()
+                    (repo / "bump/bump.patch").write_text(git("format-patch", "-1", "--stdout"))
+                    mock_bin = repo / "bin"
+                    mock_bin.mkdir()
+                    (mock_bin / "gh").write_text("#!/usr/bin/env python3\nimport json, os, sys\nargs = sys.argv[1:]\nif args and args[0] == 'api' and '/pulls' in ' '.join(args):\n    fields = [args[i + 1] for i, value in enumerate(args[:-1]) if value == '-f']\n    selected = (os.environ['CASE'] != 'other-base'\n                and 'head=Generous-Corp:bump' in fields)\n    if selected:\n        repo = 'Generous-Corp/vellum-fork' if os.environ['CASE'] == 'fork-same-sha' else 'Generous-Corp/vellum'\n        print(json.dumps([{'number': 17, 'head': {'sha': os.environ['PR_HEAD'], 'repo': {'full_name': repo}}}]))\n    else:\n        print('[]')\n")
+                    (mock_bin / "gh").chmod(0o755)
+                    output = repo / "output"
+                    env = {**os.environ, "PATH": str(mock_bin) + ":" + os.environ["PATH"],
+                           "CASE": case, "PR_HEAD": main if case == "head-mismatch" else planned,
+                           "GITHUB_REPOSITORY": "Generous-Corp/vellum", "GITHUB_REPOSITORY_OWNER": "Generous-Corp",
+                           "BUMP_BRANCH": "bump", "RUNNER_TEMP": str(repo), "GITHUB_OUTPUT": str(output)}
+                    result = subprocess.run(["bash", "-c", body], cwd=repo, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("current=" + ("true" if case == "current" else "false"), output.read_text())
+                    if case in ("other-base", "fork-same-sha"):
+                        self.assertIn("number=\n", output.read_text())
+
+    def test_metadata_update_revalidates_identity(self) -> None:
+        for variant in policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "push")][1:]:
+            body = next(step["run"] for step in variant if 'chore(release): bump version' in step.get("run", ""))
+            check = body[body.index('  identity='):body.index('  clean /usr/bin/gh api --method PATCH')]
+            for field, value in (("number", 18), ("state", "CLOSED"), ("baseRefName", "other"),
+                                 ("headRefName", "other"), ("headRefOid", "wrong"),
+                                 ("headRepository", {"nameWithOwner": "Generous-Corp/vellum-fork"}), (None, None)):
+                identity = dict(number=17, state="OPEN", baseRefName="main", headRefName="bump", headRefOid="abc",
+                                headRepository={"nameWithOwner": "Generous-Corp/vellum"})
+                if field:
+                    identity[field] = value
+                script = "set -euo pipefail\nNUMBER=17; BUMP_BRANCH=bump; GITHUB_REPOSITORY=Generous-Corp/vellum\n"
+                import shlex
+                script += "clean() { printf '%s' " + shlex.quote(json.dumps(identity)) + "; }\n"
+                script += "git() { echo abc; }\n" + check
+                result = subprocess.run(["bash", "-c", script], capture_output=True)
+                self.assertEqual(result.returncode == 0, field is None)
 
     def test_a_job_runs_one_of_its_listed_variants(self) -> None:
         # A step changes in two pull requests: the first lists the new sequence

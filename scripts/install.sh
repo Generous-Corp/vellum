@@ -344,8 +344,8 @@ if [ -n "$local_root" ]; then
   cat > "$temporary/metadata.json" <<'JSON'
 {
   "schema": "vellum.sdk-artifact.v1",
-  "framework_version": "0.2.9",
-  "cli_version": "0.2.9",
+  "framework_version": "0.2.11",
+  "cli_version": "0.2.11",
   "cli_api": 1,
   "source_commit": null,
   "target": "local-development",
@@ -373,7 +373,7 @@ JSON
   "verified": false,
   "artifact": null,
   "artifact_sha256": null,
-  "framework_version": "0.2.9",
+  "framework_version": "0.2.11",
   "target": "local-development",
   "source_commit": null
 }
@@ -391,14 +391,11 @@ if [ -n "$version" ]; then
     latest|vlatest|'') printf '%s\n' 'Release installs require an exact version, not latest.' >&2; exit 2 ;;
     v*) version=${version#v} ;;
   esac
-  # A retired version is never installed: it names bytes that no longer exist
-  # or were never published; see provenance/retired-release-tags.json. Refuse
-  # it before any download. The list is literal because this bootstrap runs
-  # standalone from a release asset, without the repository's records;
-  # cli/tests/test_installer.py fails unless this list equals that record's
-  # tags exactly.
+  # A retired version is refused before downloading from any source.
+  # This standalone bootstrap carries a literal list; the installer test
+  # checks it against provenance/retired-release-tags.json.
   case "$version" in
-    0.1.7|0.1.8|0.1.9) printf '%s\n' "Vellum v$version is a retired release and cannot be installed; choose a published version from https://github.com/Generous-Corp/vellum/releases." >&2; exit 2 ;;
+    0.1.7|0.1.8|0.1.9|0.2.10) printf '%s\n' "Vellum v$version is a retired release and cannot be installed; choose a published version from https://github.com/Generous-Corp/vellum/releases." >&2; exit 2 ;;
   esac
   case "$version" in *[!0-9A-Za-z._-]*) printf '%s\n' 'Release version contains unsafe characters.' >&2; exit 2 ;; esac
   if [ -z "$release_target" ]; then

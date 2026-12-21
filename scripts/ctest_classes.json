@@ -24,6 +24,7 @@
       "vellum.authoring-ui-bundle",
       "vellum.blend-mode",
       "vellum.capture-stats",
+      "vellum.chromium-raw-ptr-link",
       "vellum.ci-runner-policy",
       "vellum.cli-design-debug",
       "vellum.cli-design-emit",
@@ -89,6 +90,11 @@
       "vellum.framework.font-container-route",
       "vellum.framework.gpu-capabilities",
       "vellum.framework.gpu-compute-header",
+      "vellum.framework.gpu-diagnostics-disabled",
+      "vellum.framework.gpu-diagnostics-emission",
+      "vellum.framework.gpu-diagnostics-enabled",
+      "vellum.framework.gpu-diagnostics-occupied",
+      "vellum.framework.gpu-diagnostics-unavailable",
       "vellum.framework.gpu-environment-variables",
       "vellum.framework.gpu-surface-lease",
       "vellum.framework.graphite-image-cache-key",
@@ -433,6 +439,7 @@
       "vellum.macos-accessibility",
       "vellum.provider-dead-strip",
       "vellum.provider-exports-in-tree",
+      "vellum.provider-release-symbols",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
@@ -1074,6 +1081,10 @@
       "cmake/VellumSkiaDawn.cmake",
       "cmake/skia_dawn_provider.exports",
       "scripts/provider_exports.py"
+    ],
+    "vellum.provider-release-symbols": [
+      "cmake/VellumSkiaDawn.cmake",
+      "graphics/tests/test_provider_release_symbols.py"
     ],
     "vellum.rmlui.cpu-bench": [
       "rmlui/tests/cpu_bench.cpp",

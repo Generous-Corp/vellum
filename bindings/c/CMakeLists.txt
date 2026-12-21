@@ -51,13 +51,20 @@ if(VELLUM_BUILD_TESTS)
             "${PROJECT_SOURCE_DIR}/packages/vellum-swift/Fixtures/host-proof-app.js")
     set_tests_properties(vellum.host-c PROPERTIES ENVIRONMENT "MTL_DEBUG_LAYER=0")
 
+    if(APPLE)
+        set(_vellum_host_c_provider_map_args)
+        foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)
+            list(APPEND _vellum_host_c_provider_map_args "--provider-map=${_map}")
+        endforeach()
+    endif()
     add_test(NAME vellum.host-c-dawn-topology
         COMMAND "${Python3_EXECUTABLE}"
             "${PROJECT_SOURCE_DIR}/graphics/tests/test_dawn_provider_topology.py"
             "$<TARGET_FILE:vellum-host-c-test>"
             "$<TARGET_FILE:vellum-gpu>"
             "$<TARGET_FILE:vellum-skia-dawn-provider>"
-            "$<TARGET_FILE:vellum-host-c>")
+            "$<TARGET_FILE:vellum-host-c>"
+            ${_vellum_host_c_provider_map_args})
 
     add_test(NAME vellum.host-c-exports
         COMMAND "${Python3_EXECUTABLE}"

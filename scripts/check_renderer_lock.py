@@ -44,11 +44,15 @@ sys.path.append(str(ROOT / "tools/mirror"))
 import platform_closures  # noqa: E402
 
 LOCK = "gpu-runtime/renderer-lock.json"
+WORKAROUNDS = "gpu-runtime/workarounds.json"
+WORKAROUND_SCHEMA = "gpu-runtime.workarounds.v1"
 SCHEMA = "gpu-runtime.renderer-lock.v1"
 PLATFORM = "macos-arm64"
 HEX_64 = re.compile(r"\b[0-9a-f]{64}\b")
 # Any-case digests in other files: an UPPERCASE hand copy is still a copy.
 ANY_HEX_64 = re.compile(r"\b[0-9a-fA-F]{64}\b")
+WORKAROUND_MARKER = re.compile(r"workaround\(([a-z0-9][a-z0-9_.-]*)\)")
+WORKAROUND_ID = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
 
 
 def digests_in(text: str) -> set[str]:
@@ -114,6 +118,95 @@ def load_lock(root: Path, problems: list[str]) -> dict | None:
             continue
         check_platform_row(key, platform, lock.get("milestone"), seen, seen_assets, problems)
     return None if problems else lock
+
+
+def workaround_source_text(root: Path) -> str:
+    """Read source trees where pin-bound workaround markers are allowed."""
+    chunks: list[str] = []
+    for directory in (root / "framework", root / "gpu-runtime"):
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.rglob("*")):
+            if not path.is_file() or path == root / WORKAROUNDS:
+                continue
+            try:
+                chunks.append(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                continue
+    return "\n".join(chunks)
+
+
+def check_workarounds(root: Path, lock: dict, problems: list[str]) -> None:
+    path = root / WORKAROUNDS
+    try:
+        ledger = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        problems.append(f"{WORKAROUNDS}: cannot be read: {error}")
+        return
+    if not isinstance(ledger, dict) or ledger.get("schema") != WORKAROUND_SCHEMA:
+        problems.append(f"{WORKAROUNDS}: schema is not {WORKAROUND_SCHEMA}")
+        return
+    entries = ledger.get("entries")
+    if not isinstance(entries, list):
+        problems.append(f"{WORKAROUNDS}: entries is not an array")
+        return
+
+    source_text = workaround_source_text(root)
+    source_markers = set(WORKAROUND_MARKER.findall(source_text))
+    entry_markers: set[str] = set()
+    entry_ids: set[str] = set()
+    identities = {
+        "skia": lock["sources"]["skia"],
+        "dawn": lock["sources"]["dawn"],
+        "builder": effective_builder_commit(lock),
+    }
+    stale: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            problems.append(f"{WORKAROUNDS}: entry is not an object")
+            continue
+        entry_id = entry.get("id")
+        if not isinstance(entry_id, str) or not WORKAROUND_ID.fullmatch(entry_id):
+            problems.append(f"{WORKAROUNDS}: entry has an invalid id {entry_id!r}")
+            continue
+        if entry_id in entry_ids:
+            problems.append(f"{WORKAROUNDS}: duplicate entry id {entry_id}")
+        entry_ids.add(entry_id)
+        kind = entry.get("kind")
+        marker = entry.get("marker")
+        patch_id = entry.get("patch_id")
+        if kind == "source":
+            if not isinstance(marker, str) or marker != entry_id:
+                problems.append(f"{WORKAROUNDS}: {entry_id} source marker must equal id")
+            else:
+                entry_markers.add(marker)
+                if marker not in source_markers:
+                    problems.append(f"{WORKAROUNDS}: orphaned entry {entry_id}; marker is missing")
+        elif kind == "builder":
+            if not isinstance(patch_id, str) or not patch_id:
+                problems.append(f"{WORKAROUNDS}: {entry_id} builder entry has no patch_id")
+            else:
+                entry_markers.add(patch_id)
+                if patch_id not in source_text:
+                    problems.append(f"{WORKAROUNDS}: orphaned entry {entry_id}; patch {patch_id} is missing")
+        else:
+            problems.append(f"{WORKAROUNDS}: {entry_id} has invalid kind {kind!r}")
+        validated = entry.get("validated")
+        if not isinstance(validated, dict):
+            problems.append(f"{WORKAROUNDS}: {entry_id} has no validated identities")
+            continue
+        for name in ("skia", "dawn", "builder"):
+            if not isinstance(validated.get(name), str) or not HEX_40.fullmatch(validated[name]):
+                problems.append(f"{WORKAROUNDS}: {entry_id} has an invalid validated {name} identity")
+        changed = [name for name in ("skia", "dawn") if validated.get(name) != identities[name]]
+        if changed:
+            stale.append(entry_id)
+
+    unrecorded = sorted(source_markers - entry_markers)
+    for marker in unrecorded:
+        problems.append(f"{WORKAROUNDS}: source marker {marker} has no ledger entry")
+    if stale:
+        problems.append(f"{WORKAROUNDS}: stale entries after pin change: {', '.join(sorted(set(stale)))}")
 
 
 def effective_release(lock: dict, key: str = PLATFORM) -> str:
@@ -527,6 +620,7 @@ def check(root: Path) -> list[str]:
     lock = load_lock(root, problems)
     if lock is None:
         return problems
+    check_workarounds(root, lock, problems)
     check_platform_evidence(root, lock, problems)
     check_readers(root, lock, problems)
     check_cmake_names(root, lock, problems)
