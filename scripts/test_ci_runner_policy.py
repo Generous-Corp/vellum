@@ -1904,9 +1904,14 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
             root = Path(temporary)
             manifest = root / verifier.PORTS_MANIFEST
             manifest.parent.mkdir(parents=True)
-            shutil.copy(ROOT / verifier.PORTS_MANIFEST, manifest)
-            shutil.copytree(ROOT / verifier.PORTS_ROW_DIR, root / verifier.PORTS_ROW_DIR)
-            row = next((root / verifier.PORTS_ROW_DIR).iterdir())
+            row = root / verifier.PORTS_ROW_DIR / "synthetic.json"
+            row.parent.mkdir(parents=True)
+            row.write_bytes(b"{}\n")
+            manifest.write_text(json.dumps({
+                "schema": "vellum.framework-ports-d-manifest.v1",
+                "rows": [{"file": row.relative_to(root).as_posix(),
+                          "sha256": hashlib.sha256(row.read_bytes()).hexdigest()}],
+            }), encoding="utf-8")
             row.write_bytes(row.read_bytes() + b"\n")
             errors = verifier.ports_manifest_errors(root)
         self.assertTrue(any("sha256 does not match" in error for error in errors))
