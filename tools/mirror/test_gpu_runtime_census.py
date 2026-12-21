@@ -6,6 +6,8 @@ from __future__ import annotations
 import importlib.util
 import sys
 import unittest
+import tempfile
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -43,6 +45,37 @@ class GpuRuntimeCensusTest(unittest.TestCase):
     def test_no_owner_fails_so_a_wrong_image_list_is_visible(self) -> None:
         findings = self.run_census({"unit.dylib": UNIT})
         self.assertEqual(len(findings), 2)
+
+    def test_stripped_provider_uses_bound_link_map_and_still_rejects_second_owner(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "provider.map"
+            path.write_text("# Path: /build/provider.dylib\n# Arch: arm64\n"
+                            "# Object files:\n[ 1] /build/provider.o\n# Sections:\n# Symbols:\n"
+                            f"0x100\t0x10\t[ 1] {COORDINATOR}\n"
+                            "0x200\t0x10\t[ 1] _dawnProcSetProcs\n"
+                            "0x300\t0x10\t[ 1] _export\n")
+            provider = Path("provider.dylib")
+            unit = Path("unit.dylib")
+            with mock.patch.object(census.provider_proof, "architectures", return_value=["arm64"]), \
+                 mock.patch.object(census.provider_proof, "export_offsets", return_value={"_export": 0x300}):
+                def run(second=UNIT):
+                    return census.census([provider, unit],
+                        nm=lambda image: "_export T 300 10\n" if image == provider else second,
+                        provider=provider, provider_maps=[path])
+                self.assertEqual(run(), [])
+                self.assertTrue(run(UNIT + f"{COORDINATOR} t 100 10\n"))
+                good = path.read_text()
+                path.write_text(good.replace("0x300", "0x400"))
+                with self.assertRaisesRegex(census.provider_proof.InspectionError, "another address"):
+                    run()
+                path.write_text(good.replace("arm64", "x86_64"))
+                with self.assertRaises(census.provider_proof.InspectionError):
+                    run()
+                path.write_text(good.replace(f"0x100\t0x10\t[ 1] {COORDINATOR}\n", ""))
+                with self.assertRaisesRegex(RuntimeError, "no gpu-runtime coordinator"):
+                    run()
+        script = (HERE / "RunMirrorConsumer.cmake").read_text()
+        self.assertIn('list(APPEND _gpu_census_args "--provider-map=${_map}")', script)
 
     def test_undefined_references_do_not_count(self) -> None:
         self.assertEqual(census.defined_symbols("_a U\n_b u\n_c w\n_d T 0 1\n"), {"_d"})

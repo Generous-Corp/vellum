@@ -524,7 +524,7 @@ class ConsumerProviderPathTest(unittest.TestCase):
         text = (HERE / "RunMirrorConsumer.cmake").read_text()
         self.assertNotRegex(text, r"\bif\((?:NOT )?APPLE\b")
         self.assertNotIn("CMAKE_SYSTEM_NAME", re.sub(r"#[^\n]*", "", text))
-        self.assertEqual(len(re.findall(r"^if\(_macos_build\)$", text, re.M)), 2)
+        self.assertEqual(len(re.findall(r"^if\(_macos_build\)$", text, re.M)), 4)
         top_level = (HERE.parent.parent / "CMakeLists.txt").read_text()
         self.assertIn('"-DVELLUM_TARGET_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}"', top_level)
         prologue = text[:text.index("endif()", text.index("if(VELLUM_TARGET_SYSTEM_NAME")) + len("endif()")]
