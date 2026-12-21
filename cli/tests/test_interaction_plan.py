@@ -49,20 +49,20 @@ class InteractionPlanTests(unittest.TestCase):
         visible_snapshot = {
             "strings": ["Visible", "visible", "1"],
             "documents": [{
-                "nodes": {"parentIndex": [-1, 0, 1]},
+                "nodes": {"parentIndex": [-1, 0, 1], "nodeType": [9, 1, 3]},
                 "layout": {
                     "nodeIndex": [0, 1, 2], "text": [-1, -1, 0],
-                    "styles": [[1, 2], [1, 2], []],
+                    "styles": [[], [1, 2], []],
                 },
             }],
         }
         hidden_snapshot = {
             "strings": ["Hidden", "visible", "1", "0"],
             "documents": [{
-                "nodes": {"parentIndex": [-1, 0, 1]},
+                "nodes": {"parentIndex": [-1, 0, 1], "nodeType": [9, 1, 3]},
                 "layout": {
                     "nodeIndex": [0, 1, 2], "text": [-1, -1, 0],
-                    "styles": [[1, 2], [1, 3], []],
+                    "styles": [[], [1, 3], []],
                 },
             }],
         }
