@@ -1108,7 +1108,7 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         shadows = [shadow for layer in reversed(shadow_layers)
                    if (shadow := _computed_box_shadow(layer)) is not None]
         if shadows:
-            paint["boxShadow"] = shadows[-8:]
+            paint["boxShadow"] = shadows[:8]
         # CSS lists the top layer first. Native paints back to front.
         layers = _css_components(computed.get("background-image", "none"))
         gradients = []

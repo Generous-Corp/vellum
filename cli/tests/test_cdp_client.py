@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "cli"))
 from vellum_cdp import CdpAdmission
 from vellum_cdp_client import (CANVAS_DATA_URLS_EXPRESSION, IMAGE_DATA_URLS_EXPRESSION,
-                               CdpClient, CdpClientError, FIXED_EXPRESSIONS)
+                               CdpClient, CdpClientError, FIXED_EXPRESSIONS, STATIC_SVG_EXPRESSION)
 sys.path.pop(0)
 
 
@@ -372,6 +372,21 @@ class CdpClientTests(unittest.TestCase):
         }  # type: ignore[method-assign]
         self.assertEqual(client.capture_canvas_data_urls(),
                          [None, {"mimeType": "image/png", "data": encoded}])
+
+    def test_static_svg_capture_awaits_the_bounded_image_decode(self) -> None:
+        client = object.__new__(CdpClient)
+        encoded = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
+        calls = []
+        client.command = lambda method, params=None: (
+            calls.append((method, params)) or {
+                "result": {"value": [f"data:image/png;base64,{encoded}", None]},
+            }
+        )  # type: ignore[method-assign]
+        self.assertEqual(client.capture_static_svg_data_urls(), [
+            {"mimeType": "image/png", "data": encoded}, None])
+        self.assertEqual(calls[0][1], {
+            "expression": STATIC_SVG_EXPRESSION, "returnByValue": True, "awaitPromise": True,
+        })
 
     @unittest.skipIf(shutil.which("node") is None, "node is not installed")
     def test_canvas_expression_yields_null_for_tainted_and_empty_canvases(self) -> None:
