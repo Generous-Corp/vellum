@@ -141,23 +141,33 @@ def download_source(root: Path, repository: str, run_id: int, name: str, platfor
                     *, validated: bool) -> None:
     endpoint = f"repos/{repository}/actions"
     identity_name = "trusted-source-artifact.json"
+    listing = subprocess.check_output([
+        "gh", "api", "--paginate", "--slurp",
+        f"{endpoint}/runs/{run_id}/artifacts?name={name}&per_page=100",
+    ])
+    pages = json.loads(listing, object_pairs_hook=reject_duplicates)
+    if not isinstance(pages, list) or not all(
+            isinstance(page, dict) and isinstance(page.get("artifacts"), list) for page in pages):
+        raise ValueError("invalid source artifact listing")
+    rows = [row for page in pages for row in page["artifacts"]
+            if isinstance(row, dict) and row.get("expired") is not True]
+    if len(rows) != 1 or rows[0].get("expired") is not False:
+        raise ValueError(f"expected one active source artifact for {name}")
+    row = rows[0]
+    workflow_run = row.get("workflow_run")
+    if (row.get("name") != name or type(row.get("id")) is not int or row["id"] < 1
+            or not isinstance(workflow_run, dict) or type(workflow_run.get("id")) is not int
+            or workflow_run["id"] != run_id or not isinstance(row.get("digest"), str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", row["digest"])):
+        raise ValueError(f"source artifact listing is not bound to run {run_id}")
     if validated:
         identity = read_json(trusted_leg(root, platform) / identity_name)
+        if (identity.get("id") != row["id"] or identity.get("digest") != row["digest"]
+                or identity.get("name") != row["name"] or identity.get("source_run_id") != run_id):
+            raise ValueError(f"validated source artifact identity differs from run {run_id}")
     else:
-        listing = subprocess.check_output([
-            "gh", "api", "--paginate", "--slurp",
-            f"{endpoint}/runs/{run_id}/artifacts?name={name}&per_page=100",
-        ])
-        pages = json.loads(listing, object_pairs_hook=reject_duplicates)
-        if not isinstance(pages, list) or not all(
-                isinstance(page, dict) and isinstance(page.get("artifacts"), list) for page in pages):
-            raise ValueError("invalid source artifact listing")
-        rows = [row for page in pages for row in page["artifacts"] if row["expired"] is not True]
-        if len(rows) != 1 or rows[0]["expired"] is not False:
-            raise ValueError(f"expected one active source artifact for {name}")
-        row = rows[0]
         identity = {"id": row["id"], "digest": row["digest"], "name": row["name"],
-                    "source_run_id": row["workflow_run"]["id"]}
+                    "source_run_id": run_id}
 
     if (set(identity) != {"id", "digest", "name", "source_run_id"}
             or not positive_count(identity["id"]) or not positive_count(identity["source_run_id"])
