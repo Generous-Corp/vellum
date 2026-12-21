@@ -192,10 +192,11 @@ class RendererLockUpdateTest(unittest.TestCase):
 
     def test_v8_without_an_attestation_is_refused(self):
         release = self.release()
-        with patch.object(update, "tag_commit", return_value="c" * 40), \
+        with patch.object(update, "tag_commit", return_value="c" * 40) as tag_lookup, \
                 patch.object(release, "download", return_value=(self.scratch / "unused", "a" * 64)):
             with self.assertRaisesRegex(update.proof.VerificationError, "one published provenance-attestation"):
                 update.verify_v8(release, "chrome/m161", {"skia": "a" * 40, "dawn": "b" * 40})
+        tag_lookup.assert_called_once_with(update.V8, release.tag)
 
     def test_legacy_m158_v8_returns_its_builder_identity(self):
         metadata = self.scratch / "release-metadata.json"

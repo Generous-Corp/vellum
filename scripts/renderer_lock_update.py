@@ -176,14 +176,19 @@ def verify_v8(release: Release, milestone: str, sources: dict) -> dict:
     asset = f"v8-mac-arm64-{release.tag.removeprefix('v8-')}.zip"
     metadata, metadata_sha = release.download("release-metadata.json")
     archive, archive_sha = release.download(asset)
-    commit = tag_commit(V8, release.tag)
     if release.tag == M158_V8:
-        require(commit == M158_V8_PIN["builder_commit"],
+        # The historical release has no attestation.  Keep its recorded asset
+        # digests and builder identity together; the live tag is only a
+        # consistency check and never becomes the identity we return.
+        live_commit = tag_commit(V8, release.tag)
+        commit = M158_V8_PIN["builder_commit"]
+        require(live_commit == commit,
                 "recorded M158 V8 builder commit differs")
         require((metadata_sha, archive_sha) == (M158_V8_PIN["metadata_sha256"],
                                                 M158_V8_PIN["archive_sha256"]),
                 "recorded M158 V8 bytes differ")
     else:
+        commit = tag_commit(V8, release.tag)
         stem = asset.removesuffix(".zip")
         bundle, _ = release.download(release.record(stem, "provenance-attestation", r"sigstore\.json"))
         statement = proof.bundle_statement(bundle.read_bytes())
