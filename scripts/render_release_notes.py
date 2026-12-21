@@ -12,7 +12,7 @@ MACOS_CLI_MINIMUM = "15"
 PLATFORM_MINIMUMS = {
     "macOS": f"{MACOS_SDK_MINIMUM}+ for SDK libraries, {MACOS_CLI_MINIMUM}+ for CLI and native app bundles",
     "Windows": "Windows 10+",
-    "Linux": "glibc 2.17+",
+    "Linux": "Linux toolchain floor not declared",
     "iOS device": "iOS 16+",
     "iOS simulator": "iOS 16+",
     "Android": "API 26+",
