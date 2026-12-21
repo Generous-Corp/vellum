@@ -838,11 +838,54 @@ function parseDropShadow(value, inheritedColor = 'black') {
     return { offsetX, offsetY, sigma, color: hexString(color) };
 }
 
-function retainedDropShadow(options, values, inheritedColor) {
-    if (!options.retainDropShadows || values.filter === undefined || values.filter === 'none') {
-        return null;
+function filterAttributes(node, allowed) {
+    if (!node || Object.keys(node.attributes).some(name =>
+        name !== 'id' && !name.startsWith('data-') && !allowed.includes(name))) return null;
+    return node.attributes;
+}
+
+function parseSvgFilter(node) {
+    if (node?.name !== 'filter') return null;
+    const attrs = filterAttributes(node, ['x', 'y', 'width', 'height', 'filterUnits', 'primitiveUnits']);
+    if (!attrs || (attrs.filterUnits ?? 'objectBoundingBox') !== 'objectBoundingBox' ||
+        (attrs.primitiveUnits ?? 'userSpaceOnUse') !== 'userSpaceOnUse') return null;
+    const region = ['x', 'y', 'width', 'height'].map((name, index) => {
+        const value = attrs[name] ?? ['-10%', '-10%', '120%', '120%'][index];
+        return value.endsWith('%') ? parseFraction(value, null) : parseNumber(value);
+    });
+    if (!region.every(Number.isFinite) || region[2] <= 0 || region[3] <= 0) return null;
+    const [blur, offset, transfer, merge] = node.children;
+    if (blur?.name !== 'feGaussianBlur' || blur.children.length) return null;
+    const blurAttrs = filterAttributes(blur, ['in', 'result', 'stdDeviation']);
+    const sigma = parseNumber(blurAttrs?.stdDeviation);
+    if (!Number.isFinite(sigma) || sigma < 0 || sigma > 128) return null;
+    if (node.children.length === 1 && (blurAttrs.in ?? 'SourceGraphic') === 'SourceGraphic') {
+        return { kind: 'Gaussian blur', sigma, region };
     }
-    return parseDropShadow(values.filter, inheritedColor);
+    if (node.children.length !== 4 || blurAttrs.in !== 'SourceAlpha' ||
+        offset.name !== 'feOffset' || offset.children.length ||
+        transfer.name !== 'feComponentTransfer' || transfer.children.length !== 1 ||
+        merge.name !== 'feMerge' || merge.children.length !== 2) return null;
+    const offsetAttrs = filterAttributes(offset, ['in', 'result', 'dx', 'dy']);
+    const transferAttrs = filterAttributes(transfer, ['in', 'result']);
+    const [alpha] = transfer.children;
+    if (alpha.name !== 'feFuncA' || alpha.children.length) return null;
+    const alphaAttrs = filterAttributes(alpha, ['type', 'slope', 'intercept']);
+    const [shadow, source] = merge.children;
+    if (!offsetAttrs || !transferAttrs || !filterAttributes(merge, []) ||
+        shadow.name !== 'feMergeNode' || source.name !== 'feMergeNode' ||
+        shadow.children.length || source.children.length) return null;
+    if (offsetAttrs.in !== undefined && (!blurAttrs.result || offsetAttrs.in !== blurAttrs.result) ||
+        transferAttrs.in !== undefined && (!offsetAttrs.result || transferAttrs.in !== offsetAttrs.result) ||
+        !transferAttrs.result || filterAttributes(shadow, ['in'])?.in !== transferAttrs.result ||
+        filterAttributes(source, ['in'])?.in !== 'SourceGraphic' ||
+        alphaAttrs?.type !== 'linear' || parseNumber(alphaAttrs.intercept ?? '0') !== 0) return null;
+    const opacity = parseNumber(alphaAttrs.slope ?? '1');
+    const offsetX = parseNumber(offsetAttrs.dx ?? '0');
+    const offsetY = parseNumber(offsetAttrs.dy ?? '0');
+    if (![opacity, offsetX, offsetY].every(Number.isFinite) || opacity < 0 || opacity > 1 ||
+        Math.abs(offsetX) > 4096 || Math.abs(offsetY) > 4096) return null;
+    return { kind: 'SourceAlpha shadow', sigma, offsetX, offsetY, opacity, region };
 }
 
 function parseFraction(value, fallback) {
@@ -1595,6 +1638,70 @@ class Importer {
         this.diagnostics.push({ code, disposition, message, path, severity });
     }
 
+    recordUnresolvedFilter(value, path) {
+        const reference = leadingUrl(value);
+        const filter = reference?.id && reference.rest === ''
+            ? parseSvgFilter(this.ids.get(reference.id)) : null;
+        const detail = filter ? `; ${filter.kind} at #${reference.id} requires filtered compositing` : '';
+        this.rasterOnly.push({ path, reason: `filter needs rasterization${detail}` });
+    }
+
+    applyLocalFilters(item, parent = IDENTITY) {
+        if (item.kind !== 'group') return;
+        const world = multiply(parent, item.transform);
+        for (const child of item.children) this.applyLocalFilters(child, world);
+        if (!item.svgFilter) return;
+        const { value, path } = item.svgFilter;
+        const reference = leadingUrl(value);
+        const effect = reference?.id && reference.rest === ''
+            ? parseSvgFilter(this.ids.get(reference.id)) : null;
+        const [a, b, c, d] = world;
+        const scale = Math.hypot(a, b);
+        // The retained effect takes frame pixels. A nonuniform transform
+        // requires an anisotropic filter and cannot use the scalar blur.
+        const similarity = scale > 0 && Math.abs(Math.hypot(c, d) - scale) < scale * 1e-8 &&
+            Math.abs(a * c + b * d) < scale * scale * 1e-8;
+        const box = effect && similarity && !item.clip && !item.mask
+            ? filterGeometryBounds(item.children) : null;
+        const sigma = effect?.sigma * scale;
+        const fill = item.children.length === 1 && item.children[0].kind === 'shape'
+            ? item.children[0] : null;
+        const solidSource = fill && (
+            (fill.fill.kind === 'color' && fill.stroke.kind === 'none') ||
+            (fill.fill.kind === 'none' && fill.stroke.kind === 'color'));
+        if (!box || !(sigma <= 128) || (effect.kind === 'Gaussian blur' && !solidSource)) {
+            this.recordUnresolvedFilter(value, path);
+            return;
+        }
+        const width = box.right - box.left;
+        const height = box.bottom - box.top;
+        const [x, y, w, h] = effect.region;
+        const left = box.left + x * width;
+        const top = box.top + y * height;
+        const right = left + w * width;
+        const bottom = top + h * height;
+        const offsetX = a * (effect.offsetX ?? 0) + c * (effect.offsetY ?? 0);
+        const offsetY = b * (effect.offsetX ?? 0) + d * (effect.offsetY ?? 0);
+        if (!(width > 0 && height > 0) || Math.abs(offsetX) > 4096 || Math.abs(offsetY) > 4096 ||
+            ![left, top, right, bottom].every(edge => Math.abs(edge) <= SVG_ASSET_LIMITS.maxNumber)) {
+            this.recordUnresolvedFilter(value, path);
+            return;
+        }
+        if (effect.kind === 'SourceAlpha shadow') {
+            // The shadow graph has intermediate primitive clips. The retained
+            // drop shadow can only match when those clips leave the source intact.
+            const source = paintBounds({ ...item, transform: IDENTITY });
+            if (source.left < left || source.top < top || source.right > right || source.bottom > bottom) {
+                this.recordUnresolvedFilter(value, path);
+                return;
+            }
+        }
+        item.filterClip = `M ${fmt(left)} ${fmt(top)} L ${fmt(right)} ${fmt(top)} L ${fmt(right)} ${fmt(bottom)} L ${fmt(left)} ${fmt(bottom)} Z`;
+        if (effect.kind === 'Gaussian blur') item.filterBlur = sigma;
+        else item.dropShadow = { offsetX, offsetY, sigma, color: hexString([0, 0, 0, effect.opacity]) };
+        this.hasLocalFilters = true;
+    }
+
     // The drawable intermediate tree: groups and shapes with resolved paint.
     build() {
         const svg = this.root;
@@ -1640,15 +1747,14 @@ class Importer {
                 this.report('svg-root-reference-dropped', this.rootId, `${name} on the root <svg> was dropped`);
             }
         }
-        const rootState = this.inherit(INITIAL, svg);
-        const rootDropShadow = values.display === 'none' ? null
-            : retainedDropShadow(this.options, values, rootState.color);
-        // A root with display none draws nothing, so its filter needs no
-        // rasterizer. A supported single drop-shadow is retained like any
-        // other element filter.
-        if (values.filter !== undefined && values.filter !== 'none' && !rootDropShadow &&
-            values.display !== 'none') {
-            this.rasterOnly.push({ path: this.rootId, reason: 'filter needs rasterization' });
+        // Keep the root effect outside the viewBox transform so CSS pixel
+        // offsets and blur apply in the displayed viewport's coordinates.
+        if (values.filter !== undefined && values.filter !== 'none' && values.display !== 'none') {
+            this.rootDropShadow = this.options.retainDropShadows
+                ? parseDropShadow(values.filter, this.inherit(INITIAL, svg).color) : null;
+            if (!this.rootDropShadow) {
+                this.recordUnresolvedFilter(values.filter, this.rootId);
+            }
         }
         this.dropUnknownAttributes(svg, this.rootId);
         // A stylesheet anywhere, definitions included, is not applied.
@@ -1666,11 +1772,11 @@ class Importer {
         }
         // A root with display none draws nothing, whatever it contains.
         const children = values.display === 'none' ? []
-            : this.children(svg, this.rootId, rootState, new Set());
+            : this.children(svg, this.rootId, this.inherit(INITIAL, svg), new Set());
         // ".viewport" follows the root id; an authored id always enters
         // after a ":" with its length, so id="viewport" cannot collide with it.
         return { kind: 'group', id: `${this.rootId}.viewport`, transform: viewport, opacity,
-            children, name: this.title(svg), ...(rootDropShadow ? { dropShadow: rootDropShadow } : {}) };
+            children, name: this.title(svg) };
     }
 
     viewBoxTransform(box, width, height, aspect = 'xMidYMid meet', path) {
@@ -1799,11 +1905,15 @@ class Importer {
         if (values.display === 'none') return null;
         const inner = this.inherit(state, node);
         this.dropUnknownAttributes(node, path);
-        const dropShadow = retainedDropShadow(this.options, values, inner.color);
+        const dropShadow = this.options.retainDropShadows && values.filter &&
+            parseDropShadow(values.filter, inner.color);
+        const localFilter = this.options.retainLocalFilters && values.filter !== undefined &&
+            values.filter !== 'none' && !dropShadow && leadingUrl(values.filter)?.id;
         for (const name of ['filter', 'marker-start', 'marker-mid', 'marker-end']) {
             if (values[name] !== undefined && values[name] !== 'none' &&
-                !(name === 'filter' && dropShadow)) {
-                this.rasterOnly.push({ path, reason: `${name} needs rasterization` });
+                !(name === 'filter' && (dropShadow || localFilter))) {
+                if (name === 'filter') this.recordUnresolvedFilter(values.filter, path);
+                else this.rasterOnly.push({ path, reason: `${name} needs rasterization` });
             }
         }
         const sourceId = this.sourceIdFor(node, path, scoped);
@@ -1824,8 +1934,10 @@ class Importer {
         }
         const group = { kind: 'group', id: sourceId, transform, opacity, children: [],
             name: this.title(node) };
+        if (localFilter) group.svgFilter = { value: values.filter, path };
         if (dropShadow) {
             group.dropShadow = dropShadow;
+            this.hasDropShadows = true;
         }
         if (node.name === 'use') {
             const targetId = localReference(node.attributes.href ?? node.attributes['xlink:href'] ?? '');
@@ -1951,7 +2063,7 @@ class Importer {
             });
             const shape = this.shape(node, sourceId, path, inner);
             if (!shape) return null;
-            if (isIdentity(transform) && opacity === 1 && values['clip-path'] === undefined &&
+            if (!localFilter && isIdentity(transform) && opacity === 1 && values['clip-path'] === undefined &&
                 values.mask === undefined) {
                 if (dropShadow) shape.dropShadow = dropShadow;
                 return shape;
@@ -1995,13 +2107,14 @@ class Importer {
             if (parsed === null) this.report('svg-opacity-dropped', path, '<symbol> has a malformed opacity');
             else group.opacity = Math.min(1, Math.max(0, parsed));
         }
-        const targetState = this.inherit(inner, target, path);
-        const dropShadow = retainedDropShadow(this.options, values, targetState.color);
+        const dropShadow = this.options.retainDropShadows && values.filter &&
+            parseDropShadow(values.filter, this.inherit(inner, target, path).color);
         if (values.filter !== undefined && values.filter !== 'none' && !dropShadow) {
             this.rasterOnly.push({ path, reason: 'a symbol filter needs rasterization' });
         }
         if (dropShadow) {
             group.dropShadow = dropShadow;
+            this.hasDropShadows = true;
         }
         this.clipAndMask(group, values, path, inner, active);
         return group;
@@ -2490,6 +2603,11 @@ class SubtreeLowering {
         };
         if (group.name) node.name = group.name;
         if (group.dropShadow) node.properties.dropShadow = group.dropShadow;
+        if (group.filterBlur !== undefined) node.properties.filterBlur = group.filterBlur;
+        if (group.filterClip) {
+            paint.clipPath = group.filterClip;
+            this.pathBytes += utf8Length(group.filterClip);
+        }
         const content = [];
         for (const child of group.children) {
             const lowered = this.lower(child, tokens);
@@ -2707,29 +2825,14 @@ function countTree(item) {
     return { nodes, bytes };
 }
 
-function hasRetainedShadow(item) {
-    if (item.kind === 'raster-only') return false;
-    if (item.kind === 'shape') return item.dropShadow !== undefined;
-    const hasDrawableChild = item.children.some((child) =>
-        child.kind === 'shape' || (child.kind !== 'raster-only' && hasDrawableContent(child)));
-    return (item.dropShadow !== undefined && hasDrawableChild) ||
-        item.children.some(hasRetainedShadow);
-}
-
-function hasDrawableContent(item) {
-    if (item.kind === 'shape') return true;
-    if (item.kind === 'raster-only') return false;
-    return item.children.some(hasDrawableContent);
-}
-
 // The box the drawable tree can paint in the asset's viewport coordinates,
 // strokes included; null when it paints nothing. Clips only shrink it, so it
 // ignores them.
-function paintBounds(item, matrix = IDENTITY) {
+function paintBounds(item, matrix = IDENTITY, strokes = true) {
     if (item.kind === 'raster-only') return null;
     if (item.kind === 'shape') {
         if (!item.bounds) return null;
-        const stroked = item.stroke.kind !== 'none';
+        const stroked = strokes && item.stroke.kind !== 'none';
         const factor = Math.max(1, item.join === 'miter' ? item.miter : 1,
             item.cap === 'butt' ? 1 : Math.SQRT2);
         const outset = stroked ? item.strokeWidth * factor / 2 : 0;
@@ -2737,14 +2840,13 @@ function paintBounds(item, matrix = IDENTITY) {
         const corners = [[x - outset, y - outset], [x + width + outset, y - outset],
             [x - outset, y + height + outset], [x + width + outset, y + height + outset]]
             .map(([px, py]) => apply(matrix, px, py));
-        let box = {
+        const box = {
             left: Math.min(...corners.map((corner) => corner[0])),
             top: Math.min(...corners.map((corner) => corner[1])),
             right: Math.max(...corners.map((corner) => corner[0])),
             bottom: Math.max(...corners.map((corner) => corner[1])),
         };
-        if (item.dropShadow) box = shadowBounds(box, item.dropShadow, matrix);
-        return box;
+        return strokes && item.dropShadow ? shadowBounds(box, item.dropShadow, matrix) : box;
     }
     const inner = multiply(matrix, item.transform);
     if (inner.some((value) => !Number.isFinite(value) || Math.abs(value) > SVG_ASSET_LIMITS.maxMatrixEntry)) {
@@ -2761,13 +2863,12 @@ function paintBounds(item, matrix = IDENTITY) {
     for (const child of item.mask?.children ?? []) paintBounds(child, inner);
     let box = null;
     for (const child of item.children) {
-        const next = paintBounds(child, inner);
+        const next = paintBounds(child, inner, strokes);
         if (!next) continue;
         box = box ? { left: Math.min(box.left, next.left), top: Math.min(box.top, next.top),
             right: Math.max(box.right, next.right), bottom: Math.max(box.bottom, next.bottom) } : next;
     }
-    if (box && item.dropShadow) box = shadowBounds(box, item.dropShadow, inner);
-    return box;
+    return box && strokes && item.dropShadow ? shadowBounds(box, item.dropShadow, inner) : box;
 }
 
 function shadowBounds(box, shadow, matrix) {
@@ -2781,6 +2882,18 @@ function shadowBounds(box, shadow, matrix) {
         right: Math.max(box.right, box.right + dx + blurX),
         bottom: Math.max(box.bottom, box.bottom + dy + blurY),
     };
+}
+
+function filterGeometryBounds(children) {
+    const pending = [...children];
+    while (pending.length) {
+        const item = pending.pop();
+        if (item.kind === 'group') {
+            if (item.transform[1] !== 0 || item.transform[2] !== 0) return null;
+            pending.push(...item.children);
+        }
+    }
+    return paintBounds({ kind: 'group', transform: IDENTITY, children }, IDENTITY, false);
 }
 
 function sourceTreeDepth(root) {
@@ -2850,16 +2963,21 @@ export function importSvgAsset(svg, options = {}) {
     const importer = new Importer(svg, settings);
     importer.compiledLimits = [];
     const tree = importer.build();
+    if (settings.retainLocalFilters) importer.applyLocalFilters(tree);
     const contentHash = sha256(svg);
     const rootLayout = { width: Number(fmt(importer.width)), height: Number(fmt(importer.height)) };
     const fill = { x: 0, y: 0, ...rootLayout };
     // The viewport clips only when something reaches past it, so an asset
     // drawn inside its box keeps a clip-free root that partial redraw can cut.
-    const reach = paintBounds(tree);
+    let reach = paintBounds(tree);
+    if (reach && importer.rootDropShadow) reach = shadowBounds(reach, importer.rootDropShadow, IDENTITY);
     const spills = reach !== null && (reach.left < 0 || reach.top < 0 ||
         reach.right > importer.width || reach.bottom > importer.height);
     const root = (children) => ({ kind: 'view', sourceId: settings.sourceId,
-        properties: { layout: rootLayout, paint: spills ? { overflow: 'hidden' } : {} }, children });
+        properties: {
+            layout: rootLayout, paint: spills ? { overflow: 'hidden' } : {},
+            ...(importer.rootDropShadow ? { dropShadow: importer.rootDropShadow } : {}),
+        }, children });
     const decision = (code, message, disposition = 'lowered', severity = 'info') =>
         importer.report(code, settings.sourceId, message, disposition, severity);
 
@@ -2891,7 +3009,8 @@ export function importSvgAsset(svg, options = {}) {
     }
 
     const compiled = new CompiledLowering(importer);
-    if (hasRetainedShadow(tree)) importer.compiledLimits.push('CSS drop shadows');
+    if (importer.hasDropShadows || importer.rootDropShadow) importer.compiledLimits.push('CSS drop shadows');
+    if (importer.hasLocalFilters) importer.compiledLimits.push('SVG filters');
     compiled.lower(tree);
     let depth = 0;
     let deepest = 0;
