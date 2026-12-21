@@ -7,16 +7,25 @@ import re
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 RUN = r"[1-9][0-9]*-[1-9][0-9]*"
-PLATFORMS = {
-    "macOS (Apple silicon)": ("darwin-arm64",),
-    "macOS (Intel)": ("darwin-x64", "darwin-x86_64"),
-    "Windows (Intel or AMD)": ("windows-x64",),
-    "Windows (Arm)": ("windows-arm64",),
-    "Linux (Intel or AMD)": ("linux-x64", "linux-x86_64"),
-    "Linux (Arm)": ("linux-arm64",),
-    "iOS": ("ios-device-arm64", "ios-simulator-arm64"),
-    "Android": ("android-arm64-v8a", "android-x86_64"),
-}
+MACOS_SDK_MINIMUM = "13.3"
+MACOS_CLI_MINIMUM = "15"
+PLATFORMS = (
+    ("macOS", "arm64 (Apple silicon)",
+     f"{MACOS_SDK_MINIMUM}+ for SDK libraries, {MACOS_CLI_MINIMUM}+ for CLI and native app bundles",
+     ("darwin-arm64",)),
+    ("macOS", "x86_64 (Intel)", "", ("darwin-x64", "darwin-x86_64")),
+    ("macOS", "Universal (arm64 and x86_64)", "", ("darwin-universal",)),
+    ("Windows", "x64", "", ("windows-x64",)),
+    ("Windows", "arm64", "", ("windows-arm64",)),
+    ("Linux", "x64", "", ("linux-x64", "linux-x86_64")),
+    ("Linux", "arm64", "", ("linux-arm64",)),
+    ("iOS device", "arm64", "", ("ios-device-arm64",)),
+    ("iOS simulator", "arm64", "", ("ios-simulator-arm64",)),
+    ("Android", "arm64-v8a", "", ("android-arm64-v8a",)),
+    ("Android", "x86_64", "", ("android-x86_64",)),
+    ("Web/Wasm", "wasm32", "", ("wasm32", "wasm32-simd")),
+)
+ARCHIVE_EXTENSIONS = ("tar.gz", "zip")
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
@@ -51,40 +60,50 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     def link(name: str, label: str) -> str:
         return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{name})"
 
-    rows = []
+    rows = [
+        "| Platform | Architecture | Minimum OS | " + " | ".join(label for _, label, _ in PACKAGES) + " |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    linked_archives = set()
     available_packages = set()
-    for label, platforms in PLATFORMS.items():
+    for platform, architecture, minimum_os, targets in PLATFORMS:
         cells = []
         for prefix, _, _ in PACKAGES:
             downloads = []
-            for platform in platforms:
-                for extension in ("tar.gz", "zip"):
-                    name = f"{prefix}-{tag[1:]}-{platform}.{extension}"
+            for target in targets:
+                for extension in ARCHIVE_EXTENSIONS:
+                    name = f"{prefix}-{tag[1:]}-{target}.{extension}"
                     if name in assets:
+                        if name in linked_archives:
+                            raise ValueError(f"release archive maps to multiple rows: {name}")
+                        linked_archives.add(name)
                         downloads.append((name, extension))
             if downloads:
                 available_packages.add(prefix)
             formats = [extension for _, extension in downloads]
             cells.append(", ".join(link(name, extension if formats.count(extension) == 1 else name)
-                                   for name, extension in downloads))
-        if any(cells):
-            rows.append("| " + " | ".join([label, *cells]) + " |")
+                                   for name, extension in downloads) or "Not in this release")
+        rows.append("| " + " | ".join([platform, architecture, minimum_os, *cells]) + " |")
 
-    sections = ["The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest."]
-    if rows:
-        sections.append("\n".join([
-            "| Platform | " + " | ".join(label for _, label, _ in PACKAGES) + " |",
-            "| --- | --- | --- | --- |",
-            *rows,
-        ]))
+    archive_suffixes = tuple(f".{extension}" for extension in ARCHIVE_EXTENSIONS)
+    unknown_archives = sorted(name for name in assets - linked_archives if name.endswith(archive_suffixes))
+    if unknown_archives:
+        raise ValueError("unmapped release archives: " + ", ".join(unknown_archives))
+
+    sections = [
+        "\n".join(rows),
+        "Pick the row for your target platform and architecture. "
+        "The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest.",
+    ]
+    if available_packages:
         sections.append("\n".join(f"- **{label}**: {use}" for prefix, label, use in PACKAGES
                                   if prefix in available_packages))
-        if len(available_packages) > 1:
-            sections.append("Use the same version of all three.")
-    if any(f"vellum-sdk-{tag[1:]}-darwin-arm64.{ext}" in assets for ext in ("tar.gz", "zip")):
+    if len(available_packages) > 1:
+        sections.append("Use the same version of all three.")
+    if any(f"vellum-sdk-{tag[1:]}-darwin-arm64.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
         sections.append(
-            "The Apple silicon SDK libraries target macOS 13.3 or later. "
-            "The `vellum` CLI and native macOS `.app` bundles it packages require macOS 15 or later. "
+            f"The Apple silicon SDK libraries target macOS {MACOS_SDK_MINIMUM} or later. "
+            f"The `vellum` CLI and native macOS `.app` bundles it packages require macOS {MACOS_CLI_MINIMUM} or later. "
             "The CLI packages static web output separately for hosting and use in a browser."
         )
 
@@ -92,14 +111,14 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     if "install.sh" in assets:
         installer.append(
             f"The {link('install.sh', 'macOS installer')} installs the full Vellum SDK "
-            "on Apple silicon with macOS 15 or later."
+            f"on Apple silicon with macOS {MACOS_CLI_MINIMUM} or later."
         )
     if "install_core.py" in assets:
         installer.append(f"See also the {link('install_core.py', 'installer helper')}.")
     if installer:
         sections.append(" ".join(installer))
 
-    platform_suffix = "|".join(platform for platforms in PLATFORMS.values() for platform in platforms)
+    platform_suffix = "|".join(target for _, _, _, targets in PLATFORMS for target in targets)
     checksums = [link(name, name) for name in sorted(assets) if name == "SHA256SUMS" or
                  re.fullmatch(rf"vellum-(gpu-runtime|rmlui-sdk)(-({platform_suffix}))?\.sha256", name)]
     if checksums:
