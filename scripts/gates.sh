@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the required CI checks that need no GPU and no VM, locally, before a push.
 #
-# Usage: scripts/gates.sh [--full] [base]        default base: origin/main
+# Usage: scripts/gates.sh [--full] [--local-only] [base]  default base: origin/main
 #
 # Default (fast, about 5 minutes): prose-lint, product-quality,
 # product-ui-packages, release-policy, release-policy-base, the authority
@@ -61,10 +61,12 @@ if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == true ]];
 fi
 CONFLICT_MARKER_GUARD="$ROOT/scripts/conflict_marker_check.py"
 FULL=0
+LOCAL_ONLY=0
 BASE=""
 for arg in "$@"; do
   case "$arg" in
     --full) FULL=1 ;;
+    --local-only) LOCAL_ONLY=1 ;;
     -*) echo "gates: unknown option $arg" >&2; exit 2 ;;
     *) BASE="$arg" ;;
   esac
@@ -148,6 +150,31 @@ trap cleanup EXIT
 passed=()
 failed=()
 skipped=()
+
+coverage_manifest="$ROOT/scripts/gates_ci_coverage.json"
+covered_by_required_ci() {
+  [[ "$LOCAL_ONLY" -eq 1 && -f "$coverage_manifest" ]] || return 1
+  python3 -I - "$coverage_manifest" "$1" <<'PY'
+import json
+import sys
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+for entry in manifest.get("checks", []):
+    if entry.get("gates_check") == sys.argv[2] and entry.get("required") is True:
+        print(entry["ci_check"])
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
+run_or_skip_check() {
+  local name="$1" fn="$2" ci_name
+  if ci_name="$(covered_by_required_ci "$name")"; then
+    printf 'skipped: covered by required CI %s\n' "$ci_name"
+    skipped+=("$name")
+  else
+    run_check "$name" "$fn"
+  fi
+}
 
 # run_check <name> <function>: the function runs in a subshell under set -e with
 # its own RUNNER_TEMP, its output goes to a log, and only a failure prints it.
@@ -636,32 +663,32 @@ check_release_rehearsal() {
 printf 'gates: base=%s merge-base=%s head=%s mode=%s\n' "$BASE" "$GIT_BASE" "$HEAD_SHA" "$([[ $FULL -eq 1 ]] && echo full || echo fast)"
 
 wants_check() { [[ -z "${GATES_ONLY:-}" || ",$GATES_ONLY," == *",$1,"* ]]; }
-if wants_check release-policy || wants_check release-policy-base; then
+if (wants_check release-policy && ! covered_by_required_ci release-policy >/dev/null) || (wants_check release-policy-base && ! covered_by_required_ci release-policy-base >/dev/null); then
   # Built once, here, before any check runs in parallel. A failure fails both
   # checks, never the run as a whole.
   policy_python || POLICY_PYTHON=""
 fi
 
 if [[ $FULL -eq 0 ]]; then PARALLEL=1; fi
-run_check conflict-marker-guard check_conflict_marker_guard
-run_check no-root-next check_no_root_next
-run_check prose-lint check_prose_lint
-run_check product-quality check_product_quality
+run_or_skip_check conflict-marker-guard check_conflict_marker_guard
+run_or_skip_check no-root-next check_no_root_next
+run_or_skip_check prose-lint check_prose_lint
+run_or_skip_check product-quality check_product_quality
 if command -v npm >/dev/null; then
-  run_check product-ui-packages check_product_ui
+  run_or_skip_check product-ui-packages check_product_ui
 else
   skip_check product-ui-packages "npm not installed"
 fi
-run_check release-policy check_release_policy_lane
-run_check release-policy-base check_release_policy_base
+run_or_skip_check release-policy check_release_policy_lane
+run_or_skip_check release-policy-base check_release_policy_base
 if [[ $FULL -eq 1 ]]; then
-  run_check forbidden-deps check_forbidden_deps
-  run_check provenance-verify check_provenance_verify
-  run_check authority-protocol check_authority_protocol
-  run_check observatory-verify check_observatory
+  run_or_skip_check forbidden-deps check_forbidden_deps
+  run_or_skip_check provenance-verify check_provenance_verify
+  run_or_skip_check authority-protocol check_authority_protocol
+  run_or_skip_check observatory-verify check_observatory
 else
-  run_check authority-tests check_authority_tests
-  run_check observatory-tests check_observatory_tests
+  run_or_skip_check authority-tests check_authority_tests
+  run_or_skip_check observatory-tests check_observatory_tests
   # The verify reads Pulp and takes minutes, so run it only when the change can
   # need an observation event; the observatory's own mapping decides.
   if [[ -f tools/provenance/observatory.py && -f provenance/pulp-observatory/cursor.json ]]; then
@@ -671,7 +698,7 @@ else
       skip_check observatory-events "observatory: no mapped paths changed"
     else
       printf 'gates: observatory-events runs: %s\n' "${prefilter#yes: }"
-      run_check observatory-events check_observatory_events
+      run_or_skip_check observatory-events check_observatory_events
     fi
   else
     skip_check observatory-events "no observatory in this tree"

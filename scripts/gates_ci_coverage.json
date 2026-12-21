@@ -1,0 +1,20 @@
+{
+  "checks": [
+    {
+      "gates_check": "release-policy",
+      "ci_check": "release-policy",
+      "workflow": ".github/workflows/release-policy.yml",
+      "job": "release-policy",
+      "required": true,
+      "command": "scripts/run_ci_lane.py --lane release-policy"
+    },
+    {
+      "gates_check": "release-policy-base",
+      "ci_check": "release-policy",
+      "workflow": ".github/workflows/release-policy.yml",
+      "job": "release-policy",
+      "required": true,
+      "command": "--from-base check"
+    }
+  ]
+}

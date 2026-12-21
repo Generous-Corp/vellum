@@ -655,6 +655,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_gates_ci_coverage.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/conflict_marker_check.py",
         "args": [
           "--selftest"

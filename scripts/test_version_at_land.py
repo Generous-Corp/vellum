@@ -19,6 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import version_at_land as val  # noqa: E402
+import check_release_policy as release_policy  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CMAKE = "cmake_minimum_required(VERSION 3.24)\nproject(Vellum\n    VERSION {v}\n    LANGUAGES CXX)\n"
@@ -668,12 +669,24 @@ class Workflow(unittest.TestCase):
         self.assertIn('"$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot"', standing)
         self.assertIn("grep -qxF 'Version-Bump: skip reason=\"the version-at-land bump itself\"'", standing)
 
+    def test_release_policy_requires_the_quoted_main_tip_range(self) -> None:
+        name = "version-at-land.yml"
+        self.assertEqual(release_policy.run_body_problems(name, self.text), [])
+        unquoted = self.text.replace(
+            'git rev-list --count "FETCH_HEAD..$main_tip"',
+            'git rev-list --count FETCH_HEAD..$main_tip',
+        )
+        problems = release_policy.run_body_problems(name, unquoted)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("Read the standing bump pull request of job plan", problems[0])
+        self.assertIn("unsupported run body", problems[0])
+
     def test_a_red_standing_bump_is_rebuilt_only_when_main_is_ahead(self) -> None:
         standing = self.step(self.plan_job, "Read the standing bump pull request")
         self.assertIn("actions: read", self.text)
         self.assertIn('actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100', standing)
         self.assertIn('select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")', standing)
-        self.assertIn('behind="$(git rev-list --count FETCH_HEAD..$main_tip)"', standing)
+        self.assertIn('behind="$(git rev-list --count "FETCH_HEAD..$main_tip")"', standing)
         decision = re.search(r'^([ ]+)if [^\n]*"\$failed_runs"[^\n]*; then\n[\s\S]*?^\1fi$',
                              standing, re.MULTILINE)
         self.assertIsNotNone(decision, "standing bump decision block is missing")
@@ -775,6 +788,32 @@ class VerifyBump(unittest.TestCase):
     def test_a_bump_pull_request_of_more_than_one_commit_is_refused(self) -> None:
         self.repo.bot_bump("0.1.11", extra_commits=1)
         self.assertIn("is not one commit", self.verify())
+
+    def test_retired_bump_with_main_merged_proposes_the_next_version(self) -> None:
+        repo = Repo(self, version="0.2.9")
+        repo.tag("v0.2.9")
+        repo.land("fix: correct the core", {"foundation/src/core.cpp": "int y;\n"})
+        planned = repo.main
+        landing = repo.bot_bump("0.2.10")
+        bot = repo.git("rev-parse", f"{landing}^2")
+        repo.main = planned
+        main = repo.land("docs: clarify usage", {"docs/usage.md": "Usage\n"})
+        repo.git("checkout", "-q", "--detach", bot)
+        repo.git("merge", "-q", "--no-ff", "-m", "Merge main into bump", main)
+        repaired = repo.git("rev-parse", "HEAD")
+        repo.git("checkout", "-q", "--detach", main)
+        repo.git("merge", "-q", "--no-ff", "-m",
+                 "Merge pull request #1 from Generous-Corp/automation/version-bump", repaired)
+        repo.main = repo.git("rev-parse", "HEAD")
+        self.assertIn("is not one commit", val.bot_structure_problem(repo.root, repo.main))
+        record = json.loads((ROOT / val.RETIRED_TAGS).read_text())
+        result = repo.plan(record)
+        self.assertEqual((result.action, result.version), ("bump", "0.2.11"))
+        unretired = {**record, "tags": [row for row in record["tags"] if row["tag"] != "v0.2.10"]}
+        with self.assertRaisesRegex(val.VersionError, "is not one commit"):
+            repo.plan(unretired)
+        repo.bot_bump("0.2.11")
+        self.assertIsNone(val.verify_bump(repo.root, repo.main, repo.tags, record))
 
     def test_a_bump_without_the_bot_trailer_is_refused(self) -> None:
         self.repo.bot_bump("0.1.11", body="")
