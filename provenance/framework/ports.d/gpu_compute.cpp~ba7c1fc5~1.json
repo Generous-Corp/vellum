@@ -1,0 +1,16 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/render/src/gpu_compute.cpp",
+  "origin": "native",
+  "platforms": [
+    "linux-arm64",
+    "linux-x64",
+    "windows-arm64",
+    "windows-x64"
+  ],
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Dawn compute device behind GpuCompute (buffers, FFT, convolution and WaveNet kernels) the GPU device unit compiles on Linux and Windows. Ported from Pulp core/render/src/gpu_compute.cpp at f93601aef1, the commit the linux-x64 platform record was exported at; its Pulp build switches, trace macros and environment variable names are spelled VELLUM_ so the framework name debt does not rise. On Linux and Windows the debug switch is read as VELLUM_GPU_SOFTWARE_ADAPTER with no PULP_GPU_SOFTWARE_ADAPTER fallback; macOS keeps reading Pulp's name through gpu_runtime_hooks.cpp.",
+  "target": "pulp-gpu-device"
+}
