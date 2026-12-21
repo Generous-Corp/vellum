@@ -452,7 +452,8 @@ class SdkArtifactTests(unittest.TestCase):
             package = install_tree / "lib/cmake/Vellum"
             package.mkdir(parents=True)
             (package / "VellumConfig.cmake").write_text(
-                "# Vellum::Gpu Vellum::Authoring\n", encoding="utf-8"
+                "add_library(Vellum::Gpu SHARED IMPORTED)\n"
+                "add_library(Vellum::Authoring SHARED IMPORTED)\n", encoding="utf-8"
             )
             images = {
                 "provider": "lib/libvellum-skia-dawn-provider-a1b2c3d4e5f6.dylib",
