@@ -57,6 +57,19 @@ test('installed material audit reports silent drops and clean fixtures', async (
     }
 });
 
+test('material audit source runs from a relative script path', async () => {
+    const root = await mkdtemp(join(fileURLToPath(new URL('..', import.meta.url)), '.material-audit-'));
+    try {
+        await writeFixture(root, { mix_blend_mode: 'multiply' });
+        const result = await run(process.execPath, ['src/fig-file/material_audit.mjs', '--dir', root], {
+            cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8',
+        });
+        assert.match(result.stdout, /No silent drops/);
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
 test('material audit catches partial shadow layers and missing fill stacks', () => {
     const result = auditMaterials({ nodes: [
         {
