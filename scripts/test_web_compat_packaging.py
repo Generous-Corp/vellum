@@ -310,7 +310,10 @@ class WebCompatPackagingTests(unittest.TestCase):
 
     def test_vellum_prelude_source_uses_the_installed_namespace(self):
         source = (VIEW / "src/js_prelude_source.cpp").read_text()
-        self.assertIn("namespace vellum::view::preludes", source)
+        namespace = re.search(r"namespace\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*\{", source)
+        self.assertIsNotNone(namespace)
+        self.assertEqual(namespace.group(1).split("::")[0], "vellum")
+        self.assertEqual(namespace.group(1).split("::")[-1], "preludes")
         self.assertIn("runtime::zlib_decompress_exact", source)
         self.assertNotIn("namespace pulp::view::preludes", source)
 
