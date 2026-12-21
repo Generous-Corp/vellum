@@ -8,6 +8,7 @@ import inspect
 import json
 import os
 import shutil
+import stat
 import struct
 import subprocess
 from pathlib import Path
