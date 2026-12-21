@@ -34,6 +34,13 @@
       "original_repository": "Generous-Corp/vellum",
       "target_commit": "7d690c97959253ac75288b0ce3f869eed922e5ee",
       "reason": "The automated bump landed in https://github.com/Generous-Corp/vellum/pull/1390 with two branch commits: the bot rewrite and a merge from main. The version-at-land guard requires one bot commit and refuses this landing. No v0.2.10 tag or release was created. Retire the coordinate so the unchanged guard can propose v0.2.11; never reuse v0.2.10."
+    },
+    {
+      "tag": "v0.2.11",
+      "status": "retired-unpublished",
+      "original_repository": "Generous-Corp/vellum",
+      "target_commit": "08005bd3dbb1f41bdf3fc5263efe2a10ff84ae3e",
+      "reason": "The automated bump merged with more than one branch commit, so version-at-land refuses the landing. The delegated release ruling retires this coordinate rather than reverting history. The mirror-promotion waiver does not satisfy the one-commit release guard. Never publish or reuse v0.2.11; let version-at-land propose the next version as one bot commit after this retirement lands."
     }
   ]
 }
