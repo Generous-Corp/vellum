@@ -991,7 +991,8 @@ INTEL_RUNNER_SCOPE = {("gpu-macos-intel.yml", "darwin-x64"), ("gpu-macos.yml", "
 # so its job-level runs-on is this exact expression and nothing else.
 INTEL_CONDITIONAL_RUNS_ON = {
     ("sdk-release.yml", "validate-sdk-artifacts"):
-        "${{ fromJSON(matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
+        "${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
+        "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }
 
@@ -2736,7 +2737,8 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertEqual(
                     set(runs_on_lines),
                     {
-                        "runs-on: ${{ fromJSON(matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
+                        "runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
+                        "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
                         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
                         "runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || "
                         "'[\"ubuntu-latest\"]') }}",
@@ -3430,7 +3432,7 @@ class RunnerPolicyTests(unittest.TestCase):
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs["legacy-only"], "true")
             self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
-                             ["darwin-arm64", "android-arm64-v8a", "android-x86_64"])
+                             ["darwin-arm64"])
             workflow.write_text(gpu)
             git("add", ".github")
             git("commit", "-q", "-m", "Intel release")
@@ -3443,9 +3445,20 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertEqual(outputs["legacy-only"], "false")
             matrix = json.loads(outputs["matrix"])
             self.assertEqual([leg["platform"] for leg in matrix["include"]],
-                             ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64"])
+                             ["darwin-arm64", "darwin-x64"])
             self.assertEqual(matrix["include"][1]["source_artifact"],
                              "vellum-gpu-macos-intel-evidence")
+            android_stub = """\n  sdk-android-release:\n    name: sdk-android-release\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo android producer\n"""
+            workflow.write_text(gpu + android_stub)
+            git("add", ".github")
+            git("commit", "-q", "-m", "Android release producer")
+            android_source = git("rev-parse", "HEAD")
+            output.write_text("")
+            subprocess.run(["bash", "-c", selector], cwd=root, check=True,
+                           env={**os.environ, "SOURCE_COMMIT": android_source, "GITHUB_OUTPUT": str(output)})
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
+                             ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64"])
             workflow.write_text(gpu.replace("  sdk-intel-release:\n" + producer, ""))
             git("add", ".github")
             git("commit", "-q", "-m", "Intel job removed")

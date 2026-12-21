@@ -46,6 +46,7 @@ jobs:
           # declaration is an error; only a structurally verified historical file
           # may select the ARM-only matrix.
           intel=''
+          android=''
           legacy_only=false
           if printf '%s\n' "$source_workflow" | ruby -ryaml -e '
             text = STDIN.read
@@ -127,11 +128,21 @@ jobs:
               warn "sdk-intel-release declaration is missing its Intel runner"
               exit 2
             end
+            android_job = jobs["sdk-android-release"]
+            unless android_job.nil? || android_job.is_a?(Hash)
+              warn "sdk-android-release declaration is unreadable"
+              exit 2
+            end
+            exit 4 if jobs.key?("sdk-android-release")
           '; then
             intel='{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
           else
             status=$?
-            test "$status" = 3 || exit "$status"
+            if test "$status" = 4; then
+              intel='{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
+              android='true'
+            else
+              test "$status" = 3 || exit "$status"
             # Last commit before the Intel release job was introduced.
             legacy_boundary=ba6155af35c659356d557b55a5def33d598f64b6
             git merge-base --is-ancestor "$SOURCE_COMMIT" "$legacy_boundary" || {
@@ -142,9 +153,10 @@ jobs:
               echo "ARM-only release source does not match the pinned legacy workflow" >&2
               exit 2
             }
-            legacy_only=true
+              legacy_only=true
+            fi
           fi
-          matrix="$(INTEL_LEG="$intel" python3 - <<'PY'
+          matrix="$(INTEL_LEG="$intel" ANDROID_LEG="$android" python3 - <<'PY'
           import json
           import os
 
@@ -153,14 +165,16 @@ jobs:
           ]
           if os.environ["INTEL_LEG"]:
               entries.append(json.loads(os.environ["INTEL_LEG"]))
-          entries.extend([
-              {"platform": "android-arm64-v8a", "source_artifact": "vellum-gpu-android-arm64-v8a-evidence"},
-              {"platform": "android-x86_64", "source_artifact": "vellum-gpu-android-x86_64-evidence"},
-          ])
+          if os.environ["ANDROID_LEG"]:
+              entries.extend([
+                  {"platform": "android-arm64-v8a", "source_artifact": "vellum-gpu-android-arm64-v8a-evidence"},
+                  {"platform": "android-x86_64", "source_artifact": "vellum-gpu-android-x86_64-evidence"},
+              ])
           print(json.dumps({"include": entries}, separators=(",", ":")))
           PY
           )"
-          MATRIX="$matrix" python3 - <<'PY'
+          if [[ -n "$android" ]]; then
+            MATRIX="$matrix" python3 - <<'PY'
           import json
           import os
 
@@ -175,6 +189,7 @@ jobs:
               missing = sorted(set(expected) - set(actual))
               raise SystemExit("Android release matrix is incomplete: missing " + ", ".join(missing))
           PY
+          fi
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
           printf 'legacy-only=%s\n' "$legacy_only" >> "$GITHUB_OUTPUT"
 
