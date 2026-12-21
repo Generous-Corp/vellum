@@ -2154,7 +2154,8 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertEqual(plan["source_compile_options"]["core/runtime/src/macos_only.cpp"], ["-O3"])
 
     def test_macos_new_lock_requires_matching_closure(self) -> None:
-        self.fixture.skia_asset = "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc"
+        lock = json.loads((HERE.parents[1] / "gpu-runtime/renderer-lock.json").read_text())
+        self.fixture.skia_asset = lock["platforms"]["macos-arm64"]["sha256"]
         with self.assertRaises(mp.PlanError):
             self.plan("macos-arm64")
         self.write_record(record_platform="macos-arm64")
