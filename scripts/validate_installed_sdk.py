@@ -56,7 +56,7 @@ def verify_universal_slices(archive: Path, target: str) -> None:
         root = Path(temporary)
         with tarfile.open(archive, "r:gz") as handle:
             for member in handle.getmembers():
-                if not member.isfile() or not member.name.startswith("sdk/"):
+                if not member.isfile():
                     continue
                 stream = handle.extractfile(member)
                 if stream is None:

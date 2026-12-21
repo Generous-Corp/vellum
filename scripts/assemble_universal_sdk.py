@@ -124,7 +124,8 @@ def assemble(arm_dir: Path, intel_dir: Path, output_dir: Path, version: str,
         raise ValueError("invalid release version")
     output_dir.mkdir(parents=True, exist_ok=True)
     records = []
-    for kind in ARCHIVES:
+    # Intel publishes only the main SDK archive; companions have no Intel leg.
+    for kind in ARCHIVES[:1]:
         arm = arm_dir / f"{kind}-{version}-darwin-arm64.tar.gz"
         intel = intel_dir / f"{kind}-{version}-darwin-x64.tar.gz"
         if not arm.is_file() or not intel.is_file():
@@ -135,14 +136,12 @@ def assemble(arm_dir: Path, intel_dir: Path, output_dir: Path, version: str,
         records.append(combine_archive(arm, intel, output))
     receipt = {"schema": "vellum.sdk-universal-assembly.v1", "target": "darwin-universal",
                "version": version, "source_archives": records,
+               "archives": {record["archive"]: {"sha256": record["sha256"], "files": record["files"]}
+                           for record in records},
                "source_digests": {"darwin-arm64": {r["archive"]: r["arm64_sha256"] for r in records},
                                   "darwin-x64": {r["archive"]: r["x86_64_sha256"] for r in records}}}
     (output_dir / "universal-assembly-verification.json").write_text(
         json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    for kind in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
-        archive_path = output_dir / f"{kind}-{version}-darwin-universal.tar.gz"
-        (output_dir / f"{kind}.sha256").write_text(
-            f"{digest(archive_path)}  {archive_path.name}\n", encoding="ascii")
     return receipt
 
 

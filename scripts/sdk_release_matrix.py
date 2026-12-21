@@ -232,6 +232,8 @@ def archives(version: str, platform: str) -> tuple[str, ...]:
 
 
 def sdk_assets(version: str, platform: str) -> tuple[str, ...]:
+    # The universal assembly has no separately produced dSYM; its receipt binds
+    # the merged archive and source digests directly.
     if platform == UNIVERSAL_PLATFORM:
         return (archives(version, platform)[0],)
     sdk = archives(version, platform)[0]
@@ -325,12 +327,10 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
             rows[sidecar] = root / "gpu" / platform / sidecar
         suffix = "" if platform == LEGACY_PLATFORM else f"-{platform}"
         if platform == UNIVERSAL_PLATFORM:
-            assembly = root / "gpu" / platform / "universal-assembly-verification.json"
-            for name in ("sdk-verification", "sdk-installed-validation",
-                         "gpu-runtime-verification", "rmlui-sdk-verification"):
-                rows[f"{name}{suffix}.json"] = assembly
-            for name in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
-                rows[f"{name}{suffix}.sha256"] = root / "gpu" / platform / f"{name}.sha256"
+            # Keep the assembly receipt under its own schema/name. It is not a
+            # substitute for per-platform SDK or installed-validation receipts.
+            rows["universal-assembly-verification.json"] = (
+                root / "gpu" / platform / "universal-assembly-verification.json")
             continue
         names = ["sdk-verification", "sdk-installed-validation"]
         if contract["companions"]:

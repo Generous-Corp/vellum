@@ -713,6 +713,19 @@ jobs:
               --x64-dir "$RUNNER_TEMP/gpu/darwin-x64" \
               --output-dir "$RUNNER_TEMP/gpu/darwin-universal" \
               --version "$RELEASE_VERSION" --json
+            # The universal archive is checked independently of the per-leg
+            # receipts: every Mach-O image must carry both release slices.
+            python3 - <<'PY'
+            import sys
+            import os
+            from pathlib import Path
+            sys.path.insert(0, "scripts")
+            from validate_installed_sdk import verify_universal_slices
+            verify_universal_slices(
+                Path(os.environ["RUNNER_TEMP"]) / "gpu/darwin-universal" /
+                f"vellum-sdk-{os.environ['RELEASE_VERSION']}-darwin-universal.tar.gz",
+                "darwin-universal")
+            PY
           fi
           python3 -I scripts/sdk_release_matrix.py checksums
           python3 -I scripts/sdk_release_matrix.py bind-trust
