@@ -33,6 +33,11 @@ lower_dom_snapshot = BACKEND_MODULE["lower_dom_snapshot"]
 _pair_canvas_captures = BACKEND_MODULE["_pair_canvas_captures"]
 lower_computed_material = BACKEND_MODULE["_lower_computed_material"]
 computed_gradient = BACKEND_MODULE["_computed_gradient"]
+computed_box_shadow = BACKEND_MODULE["_computed_box_shadow"]
+lower_uniform_dashed_border = BACKEND_MODULE["_lower_uniform_dashed_border"]
+browser_capture_loss_diagnostics = BACKEND_MODULE["browser_capture_loss_diagnostics"]
+CaptureFontLinks = BACKEND_MODULE["_CaptureFontLinks"]
+capture_font_resources = BACKEND_MODULE["_capture_font_resources"]
 CAPTURE_STYLE_NAMES = BACKEND_MODULE["CAPTURE_STYLE_NAMES"]
 chrome_path = BACKEND_MODULE["chrome_path"]
 BackendFailure = BACKEND_MODULE["BackendFailure"]
@@ -133,6 +138,74 @@ class LiveBrowserGateTests(unittest.TestCase):
                 {"position": 1, "color": "#1a1a1d"},
             ],
         }])
+
+    def test_computed_box_shadow_parses_inset_and_paints_css_layers_back_to_front(self) -> None:
+        self.assertEqual(computed_box_shadow("inset rgb(1, 2, 3) 1px 2px 3px 4px"), {
+            "color": "#010203", "offsetX": 1, "offsetY": 2, "blurRadius": 3,
+            "spreadRadius": 4, "inset": True,
+        })
+        node = {"kind": "view", "properties": {}}
+        layers = ", ".join(f"rgb({index}, 0, 0) {index}px 0px 1px" for index in range(10))
+        lower_computed_material(node, {"box-shadow": layers}, (0, 0, 80, 40))
+        shadows = node["properties"]["paint"]["boxShadow"]
+        self.assertEqual(len(shadows), 8)
+        self.assertEqual(shadows[0]["offsetX"], 9)
+        self.assertEqual(shadows[-1]["offsetX"], 2)
+
+    def test_uniform_dashed_border_lowers_square_and_rounded_paths_and_skips_mismatches(self) -> None:
+        def node(radius=0):
+            styles = {f"border-{side}-style": "dashed" for side in ("top", "right", "bottom", "left")}
+            styles.update({f"border-{side}-width": "2px" for side in ("top", "right", "bottom", "left")})
+            styles.update({f"border-{side}-color": "rgb(10, 20, 30)" for side in ("top", "right", "bottom", "left")})
+            return {"sourceId": "box", "kind": "view", "name": "div", "properties": {
+                "computedStyles": styles, "layout": {"width": 40, "height": 20},
+                "paint": ({"borderRadius": radius} if radius else {}),
+            }, "children": []}
+        square = node()
+        lower_uniform_dashed_border(square)
+        self.assertEqual(square["children"][0]["properties"]["path"]["d"], "M1 1H39V19H1Z")
+        self.assertEqual(square["children"][0]["properties"]["path"]["strokeDasharray"], [6, 4])
+        rounded = node(30)
+        lower_uniform_dashed_border(rounded)
+        self.assertIn("A9 9", rounded["children"][0]["properties"]["path"]["d"])
+        skipped = node()
+        skipped["properties"]["computedStyles"]["border-left-style"] = "solid"
+        lower_uniform_dashed_border(skipped)
+        self.assertEqual(skipped["children"], [])
+
+    def test_browser_capture_loss_diagnostics_reports_shadow_svg_and_button_details(self) -> None:
+        root = {"kind": "view", "children": [
+            {"kind": "view", "name": "svg", "properties": {"layout": {"width": 5, "height": 5},
+                "computedStyles": {"visibility": "visible"}}, "children": []},
+            {"kind": "view", "name": "button", "properties": {
+                "domNodeIndex": 7, "layout": {"x": 2, "y": 3, "width": 20, "height": 10},
+                "computedStyles": {"visibility": "visible", "box-shadow": "rgb(0, 0, 0) 1px 1px 2px, rgb(1, 1, 1) 0 0 1px"},
+                "attributes": {"aria-label": "Save"}, "paint": {"boxShadow": []}}, "children": []},
+        ], "properties": {}}
+        losses = browser_capture_loss_diagnostics(root)
+        self.assertEqual([loss["code"] for loss in losses], [
+            "browser-box-shadow-unmaterialized", "browser-svg-paint-unmaterialized",
+            "browser-button-behavior-unmaterialized"])
+        self.assertIn("Save", losses[-1]["detail"][0]["label"])
+        self.assertEqual(losses[0]["message"], "2 browser box shadow layers have no native paint.")
+
+    def test_capture_font_links_only_rewrites_supported_google_stylesheets(self) -> None:
+        source = ('<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter&display=swap">'
+                  '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter&foo=x">'
+                  '<script>const x = "https://fonts.googleapis.com/css2?family=Inter"</script>')
+        links = CaptureFontLinks(source).links
+        self.assertEqual(len(links), 1)
+        self.assertEqual(source[links[0][0]:links[0][1]],
+                         "https://fonts.googleapis.com/css2?family=Inter&display=swap")
+        with tempfile.TemporaryDirectory() as directory:
+            entry = Path(directory) / "index.html"
+            font = Path(directory) / "Inter-Regular.ttf"
+            entry.write_text(source, encoding="utf-8")
+            font.write_bytes(b"font")
+            resources = capture_font_resources(entry, font)
+            self.assertIn("entry", resources)
+            stylesheet = next(value for key, value in resources.items() if key != "entry")
+            self.assertIn(b"data:font/ttf;base64", stylesheet)
 
     def test_computed_material_rejects_repeating_band_with_offset_origin(self) -> None:
         with self.assertRaisesRegex(BackendFailure, "unsupported CSS gradient layer"):
@@ -331,6 +404,19 @@ class BrowserCaptureLoweringTests(unittest.TestCase):
         bare_root, bare_assets, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
         self.assertEqual(bare_root["children"][0]["children"][0]["kind"], "view")
         self.assertEqual(bare_assets, [])
+
+    def test_static_svg_capture_becomes_an_image_node(self) -> None:
+        snapshot = self.canvas_snapshot()
+        snapshot["strings"][2] = "SVG"
+        snapshot["strings"].append("data-vellum-static-art")
+        snapshot["documents"][0]["nodes"]["attributes"][2] = [5, -1]
+        root, assets, _ = lower_dom_snapshot(
+            snapshot, settled_snapshot=snapshot, screenshot={},
+            canvas_captures={2: {"mimeType": "image/png", "data": self.CANVAS_PNG}},
+        )
+        svg = root["children"][0]["children"][0]
+        self.assertEqual(svg["kind"], "image")
+        self.assertEqual(svg["properties"]["assetRefs"], [assets[0]["uri"]])
 
     def test_canvas_pairing_skips_unreadable_canvases_and_ambiguous_counts(self) -> None:
         capture = {"mimeType": "image/png", "data": self.CANVAS_PNG}

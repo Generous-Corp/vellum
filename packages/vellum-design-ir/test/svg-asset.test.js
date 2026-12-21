@@ -139,6 +139,30 @@ test('retains bounded root and symbol drop shadows with CSS color controls', () 
     assert.ok(codes(malformed.document).includes('svg-raster-feature-dropped'));
 });
 
+test('retains bounded local SVG blur and shadow filter graphs', () => {
+    const gaussian = wrap(
+        '<defs><filter id="blur"><feGaussianBlur stdDeviation="2"/></filter></defs>' +
+        '<rect width="5" height="5" fill="red" filter="url(#blur)"/>');
+    const blurred = svgAssetToDesignIR(gaussian, { source, retainLocalFilters: true });
+    const blurredGroup = blurred.document.root.children[0].children[0];
+    assert.equal(blurredGroup.properties.filterBlur, 2);
+    assert.match(blurredGroup.properties.paint.clipPath, /M -0\.5 -0\.5/);
+    assert.deepEqual(codes(blurred.document), []);
+
+    const shadow = wrap(
+        '<defs><filter id="shadow">' +
+        '<feGaussianBlur in="SourceAlpha" stdDeviation="1" result="blur"/>' +
+        '<feOffset in="blur" dx="2" dy="3" result="off"/>' +
+        '<feComponentTransfer in="off" result="alpha"><feFuncA type="linear" slope="0.5"/></feComponentTransfer>' +
+        '<feMerge><feMergeNode in="alpha"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>' +
+        '<rect width="5" height="5" fill="red" filter="url(#shadow)"/>');
+    const shadowed = svgAssetToDesignIR(shadow, { source, retainLocalFilters: true });
+    assert.deepEqual(shadowed.document.root.children[0].children[0].properties.dropShadow, {
+        color: '#00000080', offsetX: 2, offsetY: 3, sigma: 1,
+    });
+    assert.deepEqual(codes(shadowed.document), []);
+});
+
 test('every dropped or approximated feature is a loss entry', () => {
     const svg = wrap(
         '<style>rect { fill: red }</style>' +
