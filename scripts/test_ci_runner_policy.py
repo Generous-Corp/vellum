@@ -1784,7 +1784,12 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         self.records = self.verifier.load_platform_closures()
 
     def test_new_platform_record_is_counted_and_its_manifests_are_declared(self) -> None:
-        paths = [entry for entry in self.declared if entry.get("path", "").startswith("provenance/framework/platforms/")]
+        paths = [entry for entry in self.declared
+                 if "path" in entry and not entry["path"].startswith("framework/")]
+        self.assertTrue(all(
+            entry["path"].startswith(("framework/", "provenance/framework/platforms/"))
+            for entry in self.declared if "path" in entry
+        ))
         dirs = {entry["dir"]: entry for entry in self.declared if "dir" in entry}
         legacy = {f"{self.records.ROOT}/{key}" for key in ("linux-x64", "windows-x64")}
         platform_dirs = {f"{self.records.ROOT}/{key}" for key in self.records.IDENTITIES
@@ -1801,6 +1806,13 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 elif entry in paths:
                     record, _ = self.records.load_record(ROOT, Path(entry["path"]).parent.name)
                     self.assertIn(entry["path"], {unit["closure_manifest"] for unit in record["units"]})
+
+    def test_unrecognized_generated_path_is_rejected(self) -> None:
+        malformed = next(entry for entry in self.declared if "path" in entry).copy()
+        malformed["path"] = "scripts/untracked.py"
+        self.declared.append(malformed)
+        with self.assertRaises(AssertionError):
+            self.test_new_platform_record_is_counted_and_its_manifests_are_declared()
 
     def fixture(self, unindexed_platform: str | None = None) -> Path:
         temporary = tempfile.TemporaryDirectory()
