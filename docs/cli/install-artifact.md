@@ -423,12 +423,12 @@ Keep editor translation units on the mirror package. Include
 include `<vellum/view/plugin_view_host.hpp>` for the host. The forward
 declaration is the supported boundary and does not require `VELLUM_MIRROR_BUILD`.
 
-Put device creation and GPU work in a separate translation unit. That unit may
-include `<gpu_runtime/gpu_surface.hpp>` and must link the `Device` target from
-the separately published `vellum-gpu-runtime-0.2.6-darwin-arm64.tar.gz`
-artifact. The runtime package provides the `DeviceApi`, `Device`, `Bootstrap`,
-and `SkiaLogBridge` targets. Add both installed prefixes to
-`CMAKE_PREFIX_PATH` when the SDK and runtime artifact are installed separately.
+Put device creation and GPU work in a separate translation unit. Link the SDK's
+`Vellum::Gpu` and `Vellum::DawnHeaders` targets. The shared
+`Vellum::SkiaDawnProvider` supplies the static Dawn definitions and the host
+registers its versioned bootstrap callback. Use the separately published
+`vellum-gpu-runtime-0.2.6-darwin-arm64.tar.gz` artifact only for GPU work
+without Vellum, such as an audio plug-in with no UI.
 
 ```cmake
 cmake_minimum_required(VERSION 3.24)
@@ -437,13 +437,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Vellum 0.2.6 EXACT CONFIG REQUIRED)
-find_package(VellumGpuRuntime 0.2.6 EXACT CONFIG REQUIRED COMPONENTS Device)
 
 add_library(editor_host editor.cpp) # only vellum/platform/gpu_fwd.hpp and view headers
 target_link_libraries(editor_host PRIVATE Vellum::MirrorView_core)
 
-add_library(editor_gpu editor_gpu.cpp) # includes <gpu_runtime/gpu_surface.hpp>
-target_link_libraries(editor_gpu PRIVATE VellumGpuRuntime::Device)
+add_library(editor_gpu editor_gpu.cpp) # includes Vellum GPU and Dawn headers
+target_link_libraries(editor_gpu PRIVATE Vellum::Gpu Vellum::DawnHeaders)
 
 add_executable(my_plugin editor_entry.cpp)
 target_link_libraries(my_plugin PRIVATE editor_host editor_gpu)

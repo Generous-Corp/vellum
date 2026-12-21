@@ -149,7 +149,7 @@ jobs:
           python3 -I scripts/ios_simulator_checks.py platform --sdk iphoneos \
             build-ios-device/Release-iphoneos/libvellum-ios-auv3-proof.a \
             build-ios-device/Release-iphoneos/libvellum-ios-auv3-integration.a \
-            build-ios-device/Release-iphoneos/libvellum-rmlui-metal.a \
+            build-ios-device/rmlui/Release-iphoneos/libvellum-rmlui-metal.a \
             build-ios-device/Release-iphoneos/libvellum-rmlui-metal-ios-tests.a
 
       - name: Shut the simulators down

@@ -60,6 +60,7 @@ You need a Mac with Apple silicon on macOS 15.0 or later.
 release, then creates and runs an app. To choose a release yourself, follow the
 [exact-version install instructions](docs/cli/install-artifact.md#tagged-release-installation).
 To build the SDK yourself, see [build from source](docs/build-from-source.md).
+The Vellum SDK has everything; the GPU runtime is Dawn without Vellum, and the RmlUi SDK is RmlUi without Vellum, so you can take one part without the rest.
 
 ## Vellum and Pulp
 
