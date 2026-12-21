@@ -1,0 +1,15 @@
+{
+  "change": "added",
+  "framework_blob": "7dac92ccd1647f247d8dbfafbf672adf35dff60e",
+  "framework_path": "framework/core/platform/src/popup_window_stub.cpp",
+  "origin": "pulp",
+  "platforms": [
+    "macos-arm64"
+  ],
+  "pulp_commits": [
+    "21980d8ef04fb47384cd2b284f08c5cb52a83f83"
+  ],
+  "pulp_path": "core/platform/src/popup_window_stub.cpp",
+  "reason": "Popup window fallback the platform unit compiles on macOS. Scoped to macOS, the only platform with a MainThreadScope backend; Linux and Windows follow when their main-thread backend lands.",
+  "target": "pulp-platform"
+}

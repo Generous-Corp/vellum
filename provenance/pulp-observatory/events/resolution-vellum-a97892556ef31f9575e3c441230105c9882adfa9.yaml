@@ -1,0 +1,24 @@
+{
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "created_at": "2026-12-18T07:47:54Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-a97892556ef31f9575e3c441230105c9882adfa9",
+  "kind": "resolution",
+  "linked_commits": [
+    "a97892556ef31f9575e3c441230105c9882adfa9"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1290"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Owner-delegated ruling recorded by the drain lead (owner quote: 'can you let yourself handle both of those and not require me', 2026-12-18); disposition per ruling sheet: Vellum owns the SVG lowering and retained format.",
+  "resolves": "vellum-a97892556ef31f9575e3c441230105c9882adfa9",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

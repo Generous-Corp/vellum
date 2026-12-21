@@ -555,6 +555,26 @@ bool bind_canvas_program(View& root, std::string anchor, CanvasWidget* source,
 
 } // namespace
 
+void WidgetBridge::rebind_canvas_relays(View& from, View& to) {
+    const auto rebind = [&](auto* relay) {
+        if (!relay || relay->root != &from) return;
+        if (relay->target_capture.live_in(from) == &from) relay->target_capture.set(&to);
+        if (relay->owner_capture.live_in(from) == &from) relay->owner_capture.set(&to);
+        relay->root = &to;
+        relay->root_lifetime = to.import_binding_lifetime_token();
+    };
+    const auto visit = [&](auto&& recurse, View& node) -> void {
+        rebind(node.on_dom_pointer_event.target<DomPointerRelay>());
+        rebind(node.on_dom_pointer_move_event.target<DomPointerRelay>());
+        rebind(node.on_dom_wheel_event.target<DomWheelRelay>());
+        rebind(node.on_click.target<ClickRelay>());
+        rebind(node.on_context_menu.target<ContextMenuRelay>());
+        for (std::size_t i = 0; i < node.child_count(); ++i)
+            recurse(recurse, *node.child_at(i));
+    };
+    visit(visit, from);
+}
+
 void BridgeRegistrars::register_metadata_removal_api(WidgetBridge& self) {
     BridgeApiContext api{self.engine_};
 
@@ -636,7 +656,7 @@ void BridgeRegistrars::register_metadata_source_api(WidgetBridge& self) {
         const auto anchor = args.get<std::string>(0, "");
         if (anchor.empty()) return choc::value::createBool(false);
         int matches = 0;
-        auto* target = unique_anchor(self.root_, anchor, matches);
+        auto* target = unique_anchor(self.root_view(), anchor, matches);
         if (matches != 1 || target == nullptr)
             return choc::value::createBool(false);
         target->set_visible(args.get<bool>(1, true));
@@ -680,7 +700,7 @@ void BridgeRegistrars::register_metadata_source_api(WidgetBridge& self) {
             ? canvas_at(*source_root, static_cast<std::size_t>(raw_index), seen)
             : nullptr;
         return choc::value::createBool(
-            source && bind_canvas_program(self.root_, anchor, source, source_root,
+            source && bind_canvas_program(self.root_view(), anchor, source, source_root,
                                           behavior_owner));
     });
 

@@ -8,7 +8,7 @@ example. Choose another published, immutable SDK release from the
 `vMAJOR.MINOR.PATCH` tag and the required assets (`install.sh`, `install_core.py`,
 `SHA256SUMS`, and the target SDK archive). Use the full tag for `gh release`
 and the same version without the `v` for `install.sh --version`. The source
-tree identifies as `0.2.7`.
+tree identifies as `0.2.10`.
 The name `v0.1.7` is retired and is never reused; [`provenance/retired-release-tags.json`](../../provenance/retired-release-tags.json)
 records why, and `scripts/verify_release_tag.py` refuses any retired tag.
 `v0.1.8` and `v0.1.9` are retired too: their tags stay in place, frozen, but no
@@ -29,10 +29,13 @@ The minimum CLI version provides the immutable-release verification commands
 required by the installer.
 
 Verified archive and release installation is currently exposed only through
-`install.sh` on the supported macOS target. `install.ps1` supports explicit
-`-LocalRoot` development installs only; its archive and release parameters fail
-closed before reading, downloading, extracting, or installing anything. This
-prevents PowerShell from becoming a second artifact-verification authority.
+`install.sh` on the supported macOS target. `install.ps1` installs explicit
+`-LocalRoot` development copies. Given `-Archive` and `-Checksums`, it runs
+`install_core.py verify-archive` beside it and then stops: it reports the
+verified archive and installs nothing, because activation is not yet available
+on Windows. Its release parameters fail closed before downloading anything.
+PowerShell parses no archive itself, so it never becomes a second
+artifact-verification authority.
 
 Each step runs only if the one before it succeeded, so a failed verification
 never reaches `sh`:
@@ -141,6 +144,7 @@ metadata.json
 sdk/include/...
 sdk/lib/cmake/Vellum/...
 sdk/lib/libvellum-*.a
+sdk/bin/vellum                     # vellum.cmd on Windows
 sdk/bin/vellum-app-host             # pinned-Skia mode
 sdk/lib/libvellum-authoring.dylib   # pinned-Skia mode
 sdk/lib/libvellum-gpu.dylib         # pinned-Skia mode
@@ -163,6 +167,9 @@ node/LICENSE                        # complete Node distribution license
 node/provenance.json                # exact version/source/hash tuple
 vellum_native_backend.py            # pinned-Skia mode
 ```
+
+For an extracted SDK, put its `sdk/bin` directory on `PATH` and run
+`vellum import --help`. Python 3.9 or newer must be on `PATH`.
 
 Raw-path consumers must apply every `compile_definitions` entry from
 `runtime-images.json` and link the listed foundation image alongside the
@@ -191,9 +198,10 @@ GPU artifacts claim `custom_components` (native only) when the installed
 complete native backend are all present. The verifier derives that claim again
 from archive bytes.
 
-Pass the verified pinned Skia archive explicitly to compose the installed
-`Vellum::Gpu` and `Vellum::Authoring` targets plus `@vellum/ui` and its exact
-esbuild/TypeScript dependencies:
+Pass the verified pinned Skia archive explicitly to compose the target's
+pinned-Skia profile. On `darwin-arm64` that is the native application SDK: the
+installed `Vellum::Gpu` and `Vellum::Authoring` targets plus `@vellum/ui` and its
+exact esbuild/TypeScript dependencies, which need an exact Node runtime:
 
 ```sh
 skia_archive="$(python3 scripts/fetch_pinned_renderer.py)" &&
@@ -204,6 +212,17 @@ python3 scripts/build_sdk_artifact.py \
   --node-provenance /path/to/node-provenance.json \
   --output-dir dist --json
 ```
+
+On `linux-x64` and `windows-x64` the same option composes the GPU + mirror SDK:
+`Vellum::Gpu`, the Skia/Dawn provider and the mirror's units for CMake consumers,
+installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
+`bin/` on Windows, with their import libraries in `lib/`). It carries no
+Authoring, app host, `@vellum/ui` or RmlUi package, so it takes no Node runtime:
+only the macOS application profile, or a `--web-payload`, needs one. Build it
+with the command above, without the `--node-*` options, on a host of that
+target: `--skia-archive` names the verified pinned Skia/Dawn archive built for
+that target (`scripts/fetch_pinned_renderer.py` fetches the macOS one), and
+`VELLUM_MIRROR_DEPS_DIR` may name the mirror's prebuilt dependencies.
 
 `node-provenance.json` uses `vellum.node-runtime-provenance.v1` and contains
 exactly `schema`, `name` (`Node.js`), `version`, SDK `target`, HTTPS
@@ -320,10 +339,10 @@ Build and validate the artifact:
 ```sh
 python3 scripts/build_sdk_artifact.py --output-dir dist --json
 python3 scripts/verify_sdk_artifact.py \
-  --archive dist/vellum-sdk-0.2.7-darwin-arm64.tar.gz \
+  --archive dist/vellum-sdk-0.2.10-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS --json
 python3 scripts/validate_installed_sdk.py \
-  --archive dist/vellum-sdk-0.2.7-darwin-arm64.tar.gz \
+  --archive dist/vellum-sdk-0.2.10-darwin-arm64.tar.gz \
   --checksums dist/SHA256SUMS \
   --output dist/installed-validation.json --json
 ```
@@ -343,8 +362,10 @@ installed build/run/test/capture/package journey.
 
 The mirror, inertness and native-journey checks each run only when the
 artifact claims the capability they cover. The release lanes therefore pass
-`--require-gpu-claims`, which fails unless the artifact claims the GPU
-renderer and every native macOS command, together with the provenance-pinned
+`--require-gpu-claims`, which fails unless the artifact claims what its
+profile releases: a macOS SDK the GPU renderer and every native macOS
+command, a Linux or Windows GPU + mirror SDK the GPU renderer and no
+application command. The lanes also pass the provenance-pinned
 `--view-audio-archive` the mirror inertness proof needs.
 
 The template gate uses only the installed launcher and SDK bytes:
@@ -389,7 +410,7 @@ release attestation is required and verified. See
 [Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 and [GitHub security features](https://docs.github.com/en/code-security/getting-started/github-security-features#artifact-attestations).
 
-These are release gates, not claims that `v0.2.7` exists before the tag workflow
+These are release gates, not claims that `v0.2.10` exists before the tag workflow
 has completed. The local artifact flow exercises the same archive verification
 and transactional installation logic but cannot claim hosted release
 immutability or GitHub asset digests.
@@ -402,12 +423,12 @@ Keep editor translation units on the mirror package. Include
 include `<vellum/view/plugin_view_host.hpp>` for the host. The forward
 declaration is the supported boundary and does not require `VELLUM_MIRROR_BUILD`.
 
-Put device creation and GPU work in a separate translation unit. That unit may
-include `<gpu_runtime/gpu_surface.hpp>` and must link the `Device` target from
-the separately published `vellum-gpu-runtime-0.2.6-darwin-arm64.tar.gz`
-artifact. The runtime package provides the `DeviceApi`, `Device`, `Bootstrap`,
-and `SkiaLogBridge` targets. Add both installed prefixes to
-`CMAKE_PREFIX_PATH` when the SDK and runtime artifact are installed separately.
+Put device creation and GPU work in a separate translation unit. Link the SDK's
+`Vellum::Gpu` and `Vellum::DawnHeaders` targets. The shared
+`Vellum::SkiaDawnProvider` supplies the static Dawn definitions and the host
+registers its versioned bootstrap callback. Use the separately published
+`vellum-gpu-runtime-0.2.6-darwin-arm64.tar.gz` artifact only for GPU work
+without Vellum, such as an audio plug-in with no UI.
 
 ```cmake
 cmake_minimum_required(VERSION 3.24)
@@ -416,13 +437,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Vellum 0.2.6 EXACT CONFIG REQUIRED)
-find_package(VellumGpuRuntime 0.2.6 EXACT CONFIG REQUIRED COMPONENTS Device)
 
 add_library(editor_host editor.cpp) # only vellum/platform/gpu_fwd.hpp and view headers
 target_link_libraries(editor_host PRIVATE Vellum::MirrorView_core)
 
-add_library(editor_gpu editor_gpu.cpp) # includes <gpu_runtime/gpu_surface.hpp>
-target_link_libraries(editor_gpu PRIVATE VellumGpuRuntime::Device)
+add_library(editor_gpu editor_gpu.cpp) # includes Vellum GPU and Dawn headers
+target_link_libraries(editor_gpu PRIVATE Vellum::Gpu Vellum::DawnHeaders)
 
 add_executable(my_plugin editor_entry.cpp)
 target_link_libraries(my_plugin PRIVATE editor_host editor_gpu)

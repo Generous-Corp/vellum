@@ -25,6 +25,52 @@ import {
 
 const protocol = 'vellum.authoring-host.v1';
 
+test('native dispatch serializes the same tree and rejects the same invalid output', () => {
+    const create = () => mount(createApp({
+        initialState: { color: '#123456' },
+        actions: { set: (model, color) => ({ ...model, color }) },
+        render: (model) => View({ id: 'panel', style: { width: 120, height: 80,
+            backgroundColor: model.color }, children: Text({ text: 'Panel' }) }),
+    }));
+    const request = JSON.stringify({ protocol, action: 'named:set', payload: '#654321' });
+    const canonical = create().dispatchJSON(request);
+    const native = create().dispatchJSON(request, true);
+    assert.notEqual(native, canonical);
+    assert.deepEqual(JSON.parse(native), JSON.parse(canonical));
+    const invalid = JSON.stringify({ protocol, action: 'named:set', payload: null });
+    for (const nativeTransport of [false, true]) {
+        assert.throws(() => create().dispatchJSON(invalid, nativeTransport), /not serializable/);
+    }
+});
+
+test('native dispatch rejects sparse arrays that JSON.stringify would turn into null', () => {
+    for (const key of ['boxShadow', 'backgroundGradients']) {
+        const app = mount(createApp({
+            initialState: {},
+            actions: { poke: (model) => ({ ...model }) },
+            render: () => View({ id: 'panel', style: { width: 120, height: 80, [key]: new Array(1) },
+                children: Text({ text: 'Panel' }) }),
+        }));
+        const poke = JSON.stringify({ protocol, action: 'named:poke', payload: null });
+        for (const nativeTransport of [false, true]) {
+            assert.throws(() => app.dispatchJSON(poke, nativeTransport), /dense array/, key);
+        }
+    }
+});
+
+test('observes the application model without serializing persisted frames', () => {
+    const bridge = mount(createApp({
+        id: 'embedded-observer', initialState: { active: false },
+        render: () => jsx(View, { id: 'embedded' }),
+    }));
+    bridge.renderJSON();
+    const persisted = bridge.snapshotStateJSON();
+    assert.deepEqual(JSON.parse(bridge.snapshotModelJSON()), {
+        protocol, state: { model: { active: false } },
+    });
+    assert.equal(bridge.snapshotStateJSON(), persisted);
+});
+
 test('exposes the v2 invalidation pump for browser async settlement', async () => {
     const invalidations = [];
     globalThis.__vellumHostV2 = {
@@ -333,6 +379,18 @@ test('serializes bounded gradient, shadow, and attributed-run styles', () => {
     assert.throws(() => mount(() => jsx(View, {
         style: { backgroundLinearGradient: true },
     })).renderJSON(), /must be a plain object/);
+    assert.deepEqual(renderPaintStyle({ dropShadow: {
+        color: '#11223380', offsetX: 2, offsetY: -3, sigma: 4,
+    } }).dropShadow, { color: '#11223380', offsetX: 2, offsetY: -3, sigma: 4 });
+    assert.throws(() => mount(() => jsx(Text, {
+        children: jsx(TextRun, { style: { dropShadow: { color: '#000000' } }, children: 'x' }),
+    })).renderJSON(), /TextRun style\.dropShadow is not supported/);
+    assert.throws(() => mount(() => jsx(View, {
+        style: { dropShadow: { color: 'red' } },
+    })).renderJSON(), /dropShadow\.color must be a hex color/);
+    assert.throws(() => mount(() => jsx(View, {
+        style: { dropShadow: { color: '#000000', sigma: 129 } },
+    })).renderJSON(), /dropShadow\.sigma exceeds the retained effect limit/);
     assert.throws(() => mount(() => jsx(View, {
         style: { backgroundLinearGradient: {
             angle: 0,
@@ -1226,6 +1284,33 @@ test('restores snapshots on fresh mounts and across conditional navigation', () 
     const fresh = mount(createApp({ id: 'navigation-app', render: Application }));
     tree = JSON.parse(fresh.restoreStateJSON(snapshot)).tree;
     assert.equal(tree.children[1].children[0].text, 'A 1');
+});
+
+test('seeds an application model across conditional layouts without restoring hook state', () => {
+    const bridge = mount(createApp({
+        id: 'seed-app',
+        initialState: { pinned: false },
+        render: ({ pinned }) => jsx(Stack, {
+            children: pinned ? jsx(Text, { id: 'pin', children: 'Pinned' }) : [],
+        }),
+    }));
+    bridge.renderJSON();
+    const snapshot = JSON.parse(bridge.snapshotStateJSON());
+    snapshot.state.model.pinned = true;
+    assert.throws(() => bridge.restoreStateJSON(JSON.stringify(snapshot)), /incompatible.*layout/);
+    const seed = {
+        protocol, kind: 'model-seed',
+        state: {
+            application_id: 'seed-app',
+            application_state_version: '1',
+            model: { pinned: true },
+        },
+    };
+    assert.throws(() => bridge.restoreStateJSON(JSON.stringify({
+        ...seed, state: { ...seed.state, application_state_version: '2' },
+    })), /does not match/);
+    const tree = JSON.parse(bridge.restoreStateJSON(JSON.stringify(seed))).tree;
+    assert.equal(tree.children[0].id, 'pin');
 });
 
 test('validates every snapshot state slot exactly once', () => {

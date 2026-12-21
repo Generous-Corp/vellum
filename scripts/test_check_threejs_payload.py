@@ -1,9 +1,11 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,11 +13,17 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import check_threejs_payload as checker  # noqa: E402
 
 
+def finder_litter(directory, names):
+    """copytree ignore for fixture copies: Finder litter FILES only, never a directory."""
+    return [n for n in names if (n == ".DS_Store" or n.startswith("._")) and os.path.isfile(os.path.join(directory, n))]
+
+
 class ThreeJsPayloadTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        shutil.copytree(ROOT / "assets/threejs", self.root / "assets/threejs")
+        shutil.copytree(ROOT / "assets/threejs", self.root / "assets/threejs",
+                        ignore=finder_litter)
         (self.root / "provenance").mkdir()
         shutil.copy(ROOT / "provenance/third-party-lock.json", self.root / "provenance")
         self.addCleanup(self.tmp.cleanup)
@@ -43,6 +51,44 @@ class ThreeJsPayloadTest(unittest.TestCase):
         errors = checker.check(self.root)
         self.assertIn("missing LICENSE", errors)
         self.assertIn("unlisted file extra.js", errors)
+
+    def test_untracked_finder_metadata_is_not_payload(self):
+        payload = self.root / "assets/threejs"
+        subprocess.run(["git", "-C", str(self.root), "init", "-q"], check=True)
+        (payload / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+        (payload / "build/._three.core.js").write_bytes(b"\x00\x05\x16\x07")
+        self.assertEqual(checker.check(self.root), [])
+
+    def test_finder_metadata_fails_closed_when_the_git_lookup_fails(self):
+        payload = self.root / "assets/threejs"
+        (payload / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+        # Not a git checkout: ls-files exits nonzero.
+        self.assertIn("unlisted file .DS_Store", checker.check(self.root))
+        # git cannot start.
+        with mock.patch.object(checker.subprocess, "run", side_effect=OSError("no git")):
+            self.assertIn("unlisted file .DS_Store", checker.check(self.root))
+
+    def test_tracked_finder_metadata_is_still_unlisted(self):
+        payload = self.root / "assets/threejs"
+        (payload / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+        git = ["git", "-C", str(payload), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "-f", ".DS_Store"], check=True)
+        self.assertIn("unlisted file .DS_Store", checker.check(self.root))
+
+    def test_inherited_git_context_cannot_hide_a_tracked_finder_file(self):
+        payload = self.root / "assets/threejs"
+        other = self.root / "other"
+        other.mkdir()
+        (other / "x").write_text("x\n")
+        for place in (self.root, other):
+            subprocess.run(["git", "-C", str(place), "init", "-q"], check=True)
+        (payload / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+        subprocess.run(["git", "-C", str(self.root), "add", "-f", "assets/threejs/.DS_Store"], check=True)
+        subprocess.run(["git", "-C", str(other), "add", "x"], check=True)
+        for name, value in (("GIT_INDEX_FILE", other / ".git/index"), ("GIT_DIR", other / ".git")):
+            with mock.patch.dict(os.environ, {name: str(value)}):
+                self.assertIn("unlisted file .DS_Store", checker.check(self.root), name)
 
     def test_manifest_edit_without_lock_is_refused(self):
         path = self.root / "assets/threejs/payload-manifest.json"

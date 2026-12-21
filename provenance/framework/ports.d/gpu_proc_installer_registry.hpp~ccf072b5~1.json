@@ -1,0 +1,13 @@
+{
+  "change": "added",
+  "framework_blob": "307186ff1e70242a345b70ecfb472131f244f856",
+  "framework_path": "framework/core/render/src/gpu_proc_installer_registry.hpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8",
+    "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"
+  ],
+  "pulp_path": "core/render/src/gpu_proc_installer_registry.hpp",
+  "reason": "Source listed in the Linux and Windows GPU device closures.",
+  "target": null
+}

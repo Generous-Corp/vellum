@@ -60,6 +60,10 @@ struct DesignMdParseResult {
     // design tokens; lint uses them to suppress intentional missing-section
     // findings and to report unknown or redundant declarations.
     std::vector<DesignMdOmittedSection> omitted_sections;
+    // Prose-only sections are retained verbatim for consumers that round-trip
+    // the design document. DESIGN.md 0.5 explicitly includes Voice & Content
+    // Strategy between Shapes and Components.
+    std::map<std::string, std::string> prose_sections;
 };
 
 struct DesignMdTokenDiff {

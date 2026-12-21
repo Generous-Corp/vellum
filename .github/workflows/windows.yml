@@ -1,8 +1,8 @@
 name: Windows
 
-# Builds Vellum with MSVC on Windows x64 and ARM64. The x64 leg builds the
-# framework through the Windows x64 mirror closure and the locked Skia/Dawn
-# archive. The ARM64 leg builds with the mirror and GPU backend disabled.
+# Builds Vellum with MSVC on Windows x64 and ARM64. The x64 leg uses the
+# Windows mirror closure and locked Skia/Dawn archive; ARM64 stays on the
+# non-mirror profile until its GPU compute port is available.
 #
 # Tests: every registered test not run by the Python interpreter (the C++
 # binaries and the CMake install-consumer scripts) must pass, and a named set
@@ -57,18 +57,30 @@ jobs:
         include:
           - arch: x64
             runs_on: '["windows-2022"]'
+            renderer_platform: windows-x64
             mirror_gpu: 'ON'
           - arch: ARM64
             runs_on: '["windows-11-arm"]'
+            renderer_platform: windows-arm64
             mirror_gpu: 'OFF'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
       WINDOWS_ARCH: ${{ matrix.arch }}
+      WINDOWS_RENDERER_PLATFORM: ${{ matrix.renderer_platform }}
       WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}
     steps:
+      - name: Keep line endings as committed
+        shell: bash
+        run: |
+          # The runner image sets core.autocrlf=true, so a dependency the mirror
+          # fetches would hold CRLF bytes and miss the digests the closure
+          # record pins from the committed blobs.
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -80,19 +92,23 @@ jobs:
         run: |
           set -euo pipefail
           pin="$(python3 -I - <<'PY'
-          import json, re
+          import json, os, re
           with open("gpu-runtime/renderer-lock.json", encoding="utf-8") as handle:
               lock = json.load(handle)
-          platform = lock["platforms"]["windows-x64"]
+          platform = lock["platforms"][os.environ["WINDOWS_RENDERER_PLATFORM"]]
           repository, milestone = lock["builder"]["repository"], lock["milestone"]
           release = platform.get("release", milestone)
           asset, sha256 = platform["asset"], platform["sha256"]
+          expected_asset = {
+              "windows-x64": "skia-build-win-x64-gpu-release.zip",
+              "windows-arm64": "skia-build-win-arm64-gpu-release.zip",
+          }[os.environ["WINDOWS_RENDERER_PLATFORM"]]
           if (repository != "https://github.com/danielraffel/skia-builder"
                   or not re.fullmatch(r"chrome/m[0-9]+", milestone)
                   or not re.fullmatch(re.escape(milestone) + r"(-attested\.[0-9]+)?", release)
-                  or asset != "skia-build-win-x64-gpu-release.zip"
+                  or asset != expected_asset
                   or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
-              raise SystemExit("renderer lock names an unexpected Windows x64 asset")
+              raise SystemExit("renderer lock names an unexpected Windows asset")
           print(f"{repository}/releases/download/{release}/{asset}", asset, sha256)
           PY
           )"
@@ -168,19 +184,39 @@ jobs:
           if len(names) < 20:
               sys.exit(f"::error::only {len(names)} C++ tests registered")
           print(f"{len(names)} C++ tests of {len(tests)}", file=sys.stderr)
-          if not all(re.fullmatch(r"[A-Za-z0-9.-]+", n) for n in names):
-              sys.exit("::error::a test name needs escaping beyond '.'")
+          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", n) for n in names):
+              sys.exit("::error::a test name needs escaping beyond '.' and '_'")
           print("^(" + "|".join(n.replace(".", r"\.") for n in names) + ")$")
           PY
           )"
+          # Tests of the slow class (scripts/ctest_classes.json) rebuild or
+          # reinstall large trees, and one of them took 23 minutes and ate the
+          # step's budget. They run last, in their own ctest call with their own
+          # per-test timeout, so a slow or hung one cannot hide the fast
+          # results, and every test has a timeout so none can run unbounded.
+          fast_status=0
           ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests=error -R "$regex" --output-junit "$RUNNER_TEMP/windows-ctest.xml"
+            --no-tests=error --label-exclude '^slow$' --timeout 300 -R "$regex" \
+            --output-junit "$RUNNER_TEMP/windows-ctest.xml" || fast_status=$?
+          # Only the GPU mirror build registers slow tests.
+          slow_no_tests=error
+          if [ "$WINDOWS_MIRROR_GPU" != ON ]; then slow_no_tests=ignore; fi
+          slow_status=0
+          ctest --test-dir build-windows -C Release --output-on-failure \
+            --no-tests="$slow_no_tests" --label-regex '^slow$' --timeout 1800 -R "$regex" \
+            --output-junit "$RUNNER_TEMP/windows-ctest-slow.xml" || slow_status=$?
+          if [ "$fast_status" -ne 0 ] || [ "$slow_status" -ne 0 ]; then
+            echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
+            exit 1
+          fi
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-windows-${{ matrix.arch }}
-          path: ${{ runner.temp }}/windows-ctest.xml
+          path: |
+            ${{ runner.temp }}/windows-ctest.xml
+            ${{ runner.temp }}/windows-ctest-slow.xml
           if-no-files-found: warn
           retention-days: 30

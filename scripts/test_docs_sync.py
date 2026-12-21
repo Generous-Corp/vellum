@@ -283,7 +283,7 @@ jobs: *jobs
         for target, job in (
             ("windows", "windows.yml:windows"),
             ("linux", "linux.yml:linux"),
-            ("android", "android.yml:android-framework-arm64"),
+            ("android", "android.yml:android-framework"),
         ):
             with self.subTest(target=target):
                 self.assertEqual(rows[target]["ships"], "No published SDK.")

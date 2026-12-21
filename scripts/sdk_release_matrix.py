@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
+from zipfile import BadZipFile, ZipFile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SUPPORT_ROOT = SCRIPT_DIR / "sterile-support"
@@ -63,6 +65,58 @@ def legs(matrix: str) -> list[tuple[str, str]]:
 
 def trusted_leg(root: Path, platform: str) -> Path:
     return root / "trusted" / f"vellum-trusted-sdk-validation-{platform}"
+
+
+def download_validation(root: Path, platforms: list[str], repository: str, run_id: str) -> None:
+    endpoint = f"repos/{repository}/actions"
+    listing = subprocess.check_output([
+        "gh", "api", "--paginate", "--slurp", f"{endpoint}/runs/{run_id}/artifacts",
+    ])
+    pages = json.loads(listing, object_pairs_hook=reject_duplicates)
+    trusted = root / "trusted"
+    if trusted.exists() or trusted.is_symlink():
+        raise ValueError("the validation download directory already exists")
+    if not isinstance(pages, list):
+        raise ValueError("invalid validation artifact listing")
+    pattern = re.compile(r"vellum-trusted-sdk-validation-([a-z0-9]+-[a-z0-9_]+)-attempt-[1-9][0-9]*")
+    downloads = {}
+    for page in pages:
+        artifacts = page["artifacts"]
+        if not isinstance(artifacts, list):
+            raise ValueError("invalid validation artifact listing")
+        for artifact in artifacts:
+            name = artifact["name"]
+            match = pattern.fullmatch(name)
+            if not match or match[1] not in platforms or artifact["expired"] is True:
+                continue
+            artifact_id, digest = artifact["id"], artifact["digest"]
+            if (artifact["expired"] is not False or type(artifact_id) is not int or artifact_id < 1
+                    or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)):
+                raise ValueError(f"invalid metadata for {name}")
+            if name in downloads:
+                raise ValueError(f"duplicate artifact name {name}")
+            downloads[name] = (artifact_id, digest)
+
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        staging = Path(directory) / "trusted"
+        staging.mkdir()
+        for name, (artifact_id, digest) in downloads.items():
+            with tempfile.TemporaryFile(dir=directory) as stream:
+                subprocess.run(["gh", "api", f"{endpoint}/artifacts/{artifact_id}/zip"],
+                               stdout=stream, check=True)
+                stream.seek(0)
+                actual = hashlib.file_digest(stream, "sha256").hexdigest()
+                if f"sha256:{actual}" != digest:
+                    raise ValueError(f"digest mismatch for {name}")
+                stream.seek(0)
+                with ZipFile(stream) as archive:
+                    members = archive.namelist()
+                    if (not members or len(set(members)) != len(members)
+                            or any(not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.json", member)
+                                   for member in members)):
+                        raise ValueError(f"invalid receipt paths in {name}")
+                    archive.extractall(staging / name)
+        staging.rename(trusted)
 
 
 def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dict[str, int]:
@@ -140,7 +194,7 @@ def read_json(path: Path) -> dict:
 def materialize_release_pin(source: str, pin_root: Path) -> None:
     from fetch_view_audio_archive import DESCRIPTOR_PATH, INDEX_PATH, newest_receipt_path
 
-    if not re.fullmatch(r"[0-9a-f]{40}", source):
+    if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("SOURCE_COMMIT is not a full commit")
 
     def copy(relative: str) -> None:
@@ -180,6 +234,14 @@ installed_web_build installed_web_real_chrome_scenario installed_web_run_instruc
 installed_web_reproducible_package installed_web_exact_wasm installed_sdk_local_node
 installed_web_same_source_imported_behavior installed_phase3_browser_scenario installed_custom_cpp_component
 installed_cpp_component_template_selected""".split())
+# A GPU + mirror SDK has no native application to drive, so its installed
+# validation is a receipt of its own: sdk_installed_consumer.py emits these checks.
+GPU_MIRROR_SCHEMA = "vellum.installed-gpu-mirror-sdk-validation.v1"
+GPU_MIRROR_CHECKS = set("""checksum_and_payload_manifest artifact_contamination_scan extracted_without_activation
+installed_gpu_package relocatable_cmake_package sterile_consumer_configure sterile_consumer_build
+sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_inert
+installed_mirror_single_skia_provider""".split())
+NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
 
@@ -271,7 +333,7 @@ def check_mirror(mirror: object) -> None:
             or not isinstance(mirror["consumer_output"], str)
             or not mirror["consumer_output"].startswith("mirror consumer: ok")
             or not isinstance(mirror["export_id"], str) or not mirror["export_id"].strip()
-            or any(not isinstance(mirror[key], str) or not re.fullmatch(r"[0-9a-f]{40}", mirror[key])
+            or any(not isinstance(mirror[key], str) or not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", mirror[key])
                    for key in ("origin_commit", "mirror_sha"))):
         raise ValueError("SDK mirror receipt has incomplete consumer evidence")
     proof = mirror["inertness"]
@@ -296,18 +358,57 @@ def check_mirror(mirror: object) -> None:
     check_mirror_debts(mirror, proof)
 
 
+# Whether each target's SDK is the native application SDK (True) or the GPU +
+# mirror SDK (False): sdk_target_profile.PROFILES, which a policy file may not
+# import; cli/tests/test_gpu_mirror_validation.py holds the two equal.
+APPLICATION_PROFILES = {"darwin-arm64": True, "darwin-x64": False, "linux-x64": False, "windows-x64": False}
+
+
+def application_profile(platform: str) -> bool:
+    """Whether the platform's SDK is the native application SDK rather than the GPU + mirror SDK."""
+    if platform not in APPLICATION_PROFILES:
+        raise ValueError(f"no pinned-Skia SDK profile for target {platform!r}")
+    return APPLICATION_PROFILES[platform]
+
+
+def installed_receipt_schema(platform: str) -> str:
+    """The installed-validation receipt schema the platform's SDK profile produces."""
+    return RECEIPTS[1][1] if application_profile(platform) else GPU_MIRROR_SCHEMA
+
+
+def claimed_application_commands(claims: object) -> list[str]:
+    """The native and web application commands the claims name, which a GPU + mirror SDK must not.
+
+    The claims must have the producer's exact shape first: the macOS and web
+    targets, each naming every release command as an explicit boolean.
+    """
+    targets = claims.get("targets") if isinstance(claims, dict) else None
+    if not isinstance(targets, dict) or set(targets) != {"macos", "web"} or any(
+            not isinstance(target, dict) or set(target) != {"commands"}
+            or not isinstance(target["commands"], dict) or set(target["commands"]) != set(NATIVE_RELEASE_COMMANDS)
+            or any(type(value) is not bool for value in target["commands"].values())
+            for target in targets.values()):
+        raise ValueError("SDK claims do not name every target command as a boolean")
+    return sorted(f"targets.{name}.commands.{command}" for name in ("macos", "web")
+                  for command, value in targets[name]["commands"].items() if value)
+
+
 def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: str, commit: str,
                artifact: dict | None = None) -> None:
-    """Check the SDK producer's recorded evidence."""
+    """Check the SDK producer's recorded evidence against the platform's SDK profile."""
     if not isinstance(record, dict):
         raise ValueError("SDK receipt is not an object")
-    installed = schema == RECEIPTS[1][1]
+    application = application_profile(platform)
+    installed = schema != RECEIPTS[0][1]
+    if installed and schema != installed_receipt_schema(platform):
+        raise ValueError("SDK receipt schema differs from the platform's SDK profile")
     key = "artifact_sha256" if installed else "sha256"
     expected = {"schema": schema, "ok": True, "source_tree_clean": True, key: digest,
                 "artifact": archives(version, platform)[0], "target": platform, "source_commit": commit,
                 "framework_version": version, "cli_version": version}
-    fields = set(expected) | {"claims"} | ({"gpu_claims_required", "checks", "mirror", "rmlui"} if installed else
-                                         {"file_count", "contamination_free", "contamination_findings"})
+    receipt = ({"checks", "mirror"} | ({"gpu_claims_required", "rmlui"} if application else set()) if installed
+               else {"file_count", "contamination_free", "contamination_findings"})
+    fields = set(expected) | {"claims"} | receipt
     if set(record) != fields:
         raise ValueError("SDK receipt fields differ from the producer")
     if record.get("framework_version") != version or record.get("cli_version") != version:
@@ -319,8 +420,9 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
     for member in ("targets", "macos", "commands"):
         commands = commands.get(member, {}) if isinstance(commands, dict) else {}
     commands = commands if isinstance(commands, dict) else {}
-    if platform != LEGACY_PLATFORM or not isinstance(claims, dict) or claims.get("gpu_renderer") is not True or any(
-        commands.get(k) is not True for k in ("build", "run", "test", "capture", "package")
+    if not isinstance(claims, dict) or claims.get("gpu_renderer") is not True or (
+        any(commands.get(k) is not True for k in NATIVE_RELEASE_COMMANDS) if application
+        else claimed_application_commands(claims)
     ):
         raise ValueError("SDK receipt lacks the required target profile")
     if installed:
@@ -329,6 +431,10 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
         ):
             raise ValueError("SDK receipt claims differ from the verified artifact")
         check_mirror(record["mirror"])
+        if not application:
+            if not success_checks(record.get("checks"), GPU_MIRROR_CHECKS):
+                raise ValueError("SDK receipt has incomplete installed checks")
+            return
         rmlui = record["rmlui"]
         if (record.get("gpu_claims_required") is not True or not success_checks(record.get("checks"), INSTALLED_CHECKS)
                 or not isinstance(rmlui, dict) or rmlui.get("consumer_ran") is not True
@@ -352,7 +458,7 @@ def archived_debt_includes(installed_paths: list[PurePosixPath]) -> list[str]:
     return sorted(shipped)
 
 
-def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Path) -> None:
+def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Path, platform: str) -> None:
     proof = mirror["inertness"]
     export = read_json(export_path)
     units = sorted(unit["name"] for unit in export["units"])
@@ -379,12 +485,18 @@ def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Pa
         with archive.extractfile(manifest_path.as_posix()) as stream:
             manifest = stream.read()
         json.loads(manifest, object_pairs_hook=reject_duplicates)
-    images = {PurePosixPath("sdk") / name for name in runtime_images(manifest).values()}
+    images = {PurePosixPath("sdk") / name for name in runtime_images(manifest, platform).values()}
     libraries = {path for path in installed_paths if path.parent == mirror / "lib"
                  and any(path.match(pattern) for pattern in LIBRARY_GLOBS)}
+    windows = platform == "windows-x64"
+    if windows:
+        libraries.update(path for path in installed_paths if path.parent == mirror / "bin"
+                         and path.suffix.lower() == ".dll")
     image_paths = libraries | images
-    expected_images = {path.name for path in image_paths} | {"vellum-mirror-consumer"}
-    if len(expected_images) != len(image_paths) + 1:
+    consumer = "vellum-mirror-consumer.exe" if windows else "vellum-mirror-consumer"
+    expected_images = {path.name for path in image_paths} | {consumer}
+    distinct = {name.lower() for name in expected_images} if windows else expected_images
+    if len(distinct) != len(image_paths) + 1:
         raise ValueError("SDK mirror inspection has duplicate image basenames")
     if not images.issubset(installed_paths) or set(proof["evidence"]["images"]) != expected_images:
         raise ValueError("SDK mirror inspection images differ from the installed package and consumer")
@@ -413,7 +525,7 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
     from fetch_view_audio_archive import Mismatch, Unusable, check_descriptor
 
     artifact_name, artifact_schema, _ = RECEIPTS[0]
-    installed_name, installed_schema, _ = RECEIPTS[1]
+    installed_name, installed_schema = RECEIPTS[1][0], installed_receipt_schema(platform)
     artifact = read_json(trusted / artifact_name)
     assess_sdk(artifact, artifact_schema, digest, version, platform, commit)
     installed = read_json(trusted / installed_name)
@@ -423,7 +535,7 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
         check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"),
                                  descriptor, descriptor_sha256, view_audio_dir)
         check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
-        check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"])
+        check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"], platform)
     except (InstallError, Mismatch, Unusable) as error:
         raise ValueError(str(error)) from error
 
@@ -549,7 +661,7 @@ def bind_trust(root: Path, platforms: list[str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("legs", "assets", "checksums", "verify-sdk", "bind-trust",
-                                            "materialize-pin", "select-validation"))
+                                            "materialize-pin", "download-validation", "select-validation"))
     parser.add_argument("--platform")
     args = parser.parse_args()
     try:
@@ -571,6 +683,9 @@ def main() -> int:
         if args.command == "bind-trust":
             bind_trust(root, platforms)
             return 0
+        if args.command == "download-validation":
+            download_validation(root, platforms, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"])
+            return 0
         if args.command == "select-validation":
             for platform, attempt in select_validation(root, platforms, int(os.environ["RUN_ATTEMPT"])).items():
                 print(f"{platform} validation bundle: attempt {attempt}")
@@ -585,7 +700,8 @@ def main() -> int:
             if args.platform not in platforms:
                 raise ValueError("SDK verification platform is outside the release matrix")
             verify_sdk(root, version, args.platform, os.environ["SOURCE_COMMIT"])
-    except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
+    except (KeyError, OSError, TypeError, ValueError,
+            subprocess.CalledProcessError, tarfile.TarError, BadZipFile) as error:
         print(f"sdk-release-matrix: {error}", file=sys.stderr)
         return 1
     return 0

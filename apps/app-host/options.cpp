@@ -1,6 +1,7 @@
 #include "options.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <iostream>
 #include <cstdint>
 #include <iterator>
@@ -37,6 +38,14 @@ std::optional<std::uint32_t> positive_dimension(std::string_view text) {
     }
 }
 
+std::optional<int> drag_offset(std::string_view text) {
+    int offset = 0;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), offset);
+    if (result.ec != std::errc{} || result.ptr != text.data() + text.size() ||
+        offset < -1024 || offset > 1024) return std::nullopt;
+    return offset;
+}
+
 bool valid_frame_name(std::string_view name) {
     if (name.empty() || name.size() > 128U || name.front() == '.') return false;
     return std::all_of(name.begin(), name.end(), [](char c) {
@@ -60,10 +69,11 @@ std::optional<std::uint64_t> advance_milliseconds(std::string_view text) {
 void print_usage() {
     std::cerr << "usage: vellum-app-host [--bundle FILE] [--self-test|--no-window] "
                  "[--press NODE_ID] [--input NODE_ID TEXT] [--key NODE_ID KEY] "
+                 "[--key-down NODE_ID KEY] [--key-up NODE_ID KEY] "
                  "[--focus NODE_ID] [--compose NODE_ID TEXT] "
                  "[--assert-accessibility NODE_ID EXPECTED_JSON] "
                  "[--assert-text NODE_ID EXPECTED_TEXT] "
-                 "[--touch NODE_ID EVENT_JSON] [--command COMMAND_ID] "
+                 "[--drag NODE_ID DX DY] [--touch NODE_ID EVENT_JSON] [--command COMMAND_ID] "
                  "[--service-result NODE_ID RESPONSE_JSON] "
                  "[--expected-throw NODE_ID EXPECTED_TEXT] "
                  "[--service-capabilities JSON] "
@@ -154,6 +164,25 @@ std::optional<Options> parse_options(int argc, const char* argv[]) {
                 options.expected_height = positive_dimension(argv[index]);
                 if (!options.expected_height) return std::nullopt;
             }
+        } else if (argument == "--drag") {
+            if (index + 3 >= argc || !valid_node_id(argv[index + 1])) return std::nullopt;
+            const auto dx = drag_offset(argv[index + 2]);
+            const auto dy = drag_offset(argv[index + 3]);
+            if (!dx || !dy || (*dx == 0 && *dy == 0)) return std::nullopt;
+            options.steps.push_back({AutomationStep::Kind::drag, argv[index + 1], {}, *dx, *dy});
+            index += 3;
+        } else if (argument == "--key-down" || argument == "--key-up") {
+            if (index + 2 >= argc || !valid_node_id(argv[index + 1])) return std::nullopt;
+            const std::string_view key = argv[index + 2];
+            if (!valid_key(key) &&
+                !(key.size() == 1 && key.front() >= ' ' && key.front() <= '~')) {
+                return std::nullopt;
+            }
+            options.steps.push_back({
+                argument == "--key-down" ? AutomationStep::Kind::key_down : AutomationStep::Kind::key_up,
+                argv[index + 1], std::string(key),
+            });
+            index += 2;
         } else if (argument == "--focus") {
             if (++index >= argc || !valid_node_id(argv[index])) return std::nullopt;
             options.steps.push_back({

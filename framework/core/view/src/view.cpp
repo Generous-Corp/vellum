@@ -1969,7 +1969,8 @@ bool View::drag_active() const {
 // overlay_queue() which shares the fallback block's queue.)
 
 View::RootInteractionState& View::interaction() {
-    if (is_detached_widget(this)) return fallback_interaction();
+    // Explicit tree ownership also applies while a reload root has no children.
+    if (is_detached_widget(this) && !interaction_state_) return fallback_interaction();
     View* root = tree_root(this);
     if (!root->interaction_state_)
         root->interaction_state_ = std::make_unique<RootInteractionState>();
@@ -1988,14 +1989,15 @@ const View::RootInteractionState& View::interaction() const {
 }
 
 View::RootInteractionState* View::existing_interaction() {
-    if (is_detached_widget(this)) return &fallback_interaction();
+    if (is_detached_widget(this) && !interaction_state_) return &fallback_interaction();
     View* root = tree_root(this);
     return root->interaction_state_.get();  // nullptr if never allocated
 }
 
 void View::claim_input_focus() {
     interaction().focused_input = this;
-    focused_input_ = this;  // process-global shim mirror
+    if (!tree_root(this)->provisional_input_)
+        focused_input_ = this;  // process-global shim mirror
 }
 
 void View::release_input_focus() {

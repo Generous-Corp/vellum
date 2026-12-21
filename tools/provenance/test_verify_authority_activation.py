@@ -12,6 +12,13 @@ import unittest
 from unittest import mock
 
 try:
+    from .scratch_dir import scratch_dir
+except ImportError:  # Direct script execution.
+    import sys
+    sys.path.append(str(Path(__file__).resolve().parent))  # -I drops the script dir; append keeps the standard library first
+    from scratch_dir import scratch_dir
+
+try:
     from .git_test_environment import disable_auto_maintenance
 except ImportError:  # Direct script execution.
     import sys
@@ -43,7 +50,7 @@ class FakeGitHub:
 class AuthorityActivationTests(unittest.TestCase):
     def test_current_repository_is_prepared_and_cannot_activate(self) -> None:
         root = MODULE_PATH.parents[2]
-        with tempfile.TemporaryDirectory() as directory:
+        with scratch_dir() as directory:
             prepared = Path(directory)
             (prepared / activation.PLAN_PATH.parent).mkdir(parents=True)
             shutil.copy2(root / activation.PLAN_PATH, prepared / activation.PLAN_PATH)
@@ -63,7 +70,7 @@ class AuthorityActivationTests(unittest.TestCase):
                 activation.ActivationError, "must not contain"
             ):
                 activation.verify_prepared(prepared)
-        with tempfile.TemporaryDirectory() as directory:
+        with scratch_dir() as directory:
             ready_root = Path(directory)
             (ready_root / activation.PLAN_PATH.parent).mkdir(parents=True)
             shutil.copy2(
@@ -82,7 +89,7 @@ class AuthorityActivationTests(unittest.TestCase):
             self.assertEqual(policy["state"], "enabled")
 
     def test_pending_record_must_be_exact_single_commit_and_ref(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with scratch_dir() as directory:
             root = Path(directory)
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
             subprocess.run(
@@ -609,7 +616,7 @@ class AuthorityActivationTests(unittest.TestCase):
 
     def test_pulp_activation_evidence_is_live_and_exact(self) -> None:
         root = MODULE_PATH.parents[2]
-        with tempfile.TemporaryDirectory() as directory:
+        with scratch_dir() as directory:
             pulp = Path(directory)
             subprocess.run(["git", "init", "-q"], cwd=pulp, check=True)
             subprocess.run(
@@ -819,7 +826,7 @@ class AuthorityActivationTests(unittest.TestCase):
                 )
 
     def test_live_main_beyond_the_checkout_is_named(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with scratch_dir() as temporary:
             pulp = Path(temporary) / "pulp"
             pulp.mkdir()
             for args in (["init", "-q"], ["config", "user.name", "Test"],

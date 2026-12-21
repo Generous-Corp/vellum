@@ -423,6 +423,116 @@ class RendererLockDriftTest(unittest.TestCase):
         relative = self.write_platform_record()
         self.assertEqual(self.copies(relative), [])
 
+    def lock_real_archives(self) -> None:
+        """Lock the copied record's row with the real archive digests its manifests link."""
+        real = json.loads((ROOT / drift.LOCK).read_text(encoding="utf-8"))["platforms"][self.KEY]
+        self.edit_json(drift.LOCK, lambda lock: lock["platforms"][self.KEY]
+                       .update(archives=dict(real["archives"])))
+        self.lock = json.loads((self.root / drift.LOCK).read_text(encoding="utf-8"))
+
+    def manifest_copies(self) -> list[str]:
+        prefix = f"provenance/framework/platforms/{self.KEY}/"
+        return [problem for problem in drift.check(self.root)
+                if problem.startswith(prefix) and "record.json" not in problem
+                and "holds locked digest" in problem]
+
+    def test_a_verified_closure_manifest_may_hold_its_own_row_digests(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        manifest = (self.root / f"provenance/framework/platforms/{self.KEY}/canvas.json").read_text(
+            encoding="utf-8")
+        row = self.lock["platforms"][self.KEY]
+        self.assertIn(row["sha256"], manifest, "the manifest links no renderer asset, so the case tests nothing")
+        self.assertIn(row["archives"]["libskia.a"], manifest)
+        self.assertEqual(self.manifest_copies(), [])
+
+    def test_an_unindexed_closure_manifest_cannot_hold_row_digests(self) -> None:
+        self.write_platform_record(indexed=False)
+        self.lock_real_archives()
+        self.assertTrue(any("canvas.json: holds locked digest" in p for p in self.manifest_copies()))
+
+    def test_a_closure_manifest_cannot_hold_another_rows_digest(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        other = self.lock["platforms"][drift.PLATFORM]["sha256"]
+        path = self.root / f"provenance/framework/platforms/{self.KEY}/canvas.json"
+        path.write_text(path.read_text(encoding="utf-8").replace("}", f', "x": "{other}"}}', 1),
+                        encoding="utf-8")
+        # The edited manifest no longer matches its record, so nothing in it is exempt.
+        problems = self.manifest_copies()
+        self.assertTrue(any(other in p for p in problems), problems)
+
+    def rebind(self, unit: str, edit) -> None:
+        """Edit one closure manifest and rebind the record to the new bytes, so it still validates."""
+        base = self.root / f"provenance/framework/platforms/{self.KEY}"
+        path = base / f"{unit}.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        edit(manifest)
+        path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        record_path = base / "record.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        for entry in record["units"]:
+            if entry["name"] == unit:
+                entry["closure_sha256"] = drift.platform_closures.sha256_file(path)
+        record["export"]["manifest_sha256"] = drift.platform_closures.manifest_binding_sha256(
+            record["export"]["artifact_sha256"],
+            [{"name": entry["name"], "closure_sha256": entry["closure_sha256"]} for entry in record["units"]])
+        record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        drift.platform_closures.load_record(self.root, self.KEY)  # the rebound record is valid
+
+    def held(self, unit: str, digest: str) -> bool:
+        return any(f"{unit}.json: holds locked digest {digest}" in p for p in self.manifest_copies())
+
+    def test_a_rebound_manifest_cannot_hold_another_rows_digest_in_an_unrelated_field(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        other = self.lock["platforms"][drift.PLATFORM]["sha256"]
+        self.assertFalse(self.held("canvas", other))
+        self.rebind("canvas", lambda manifest: manifest.update(note=other))
+        self.assertTrue(self.held("canvas", other), self.manifest_copies())
+
+    def test_a_rebound_manifest_cannot_hold_its_own_asset_digest_outside_a_renderer_input(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        own = self.lock["platforms"][self.KEY]["sha256"]
+        self.assertFalse(self.held("canvas", own))
+        self.rebind("canvas", lambda manifest: manifest.update(note=own))
+        self.assertTrue(self.held("canvas", own), self.manifest_copies())
+
+    def test_a_rebound_unit_without_a_renderer_input_cannot_hold_row_digests(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        row = self.lock["platforms"][self.KEY]
+        digest = row["archives"]["libskia.a"]
+        manifest = json.loads((self.root / f"provenance/framework/platforms/{self.KEY}/foundation.json")
+                              .read_text(encoding="utf-8"))
+        self.assertFalse(any("asset_sha256" in json.dumps(e) for e in manifest.get("external_inputs", [])))
+        self.rebind("foundation", lambda manifest: manifest.update(note=digest))
+        self.assertTrue(self.held("foundation", digest), self.manifest_copies())
+
+    def test_a_rebound_renderer_input_cannot_name_another_rows_archive(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        other = self.lock["platforms"][drift.PLATFORM]["archives"]["libskia.a"]
+
+        def retarget(manifest: dict) -> None:
+            for entry in manifest["external_inputs"]:
+                if entry.get("asset_sha256") == self.lock["platforms"][self.KEY]["sha256"] and "sha256" in entry:
+                    entry["sha256"] = other
+                    return
+            raise AssertionError("no renderer input to retarget")
+
+        self.rebind("canvas", retarget)
+        self.assertTrue(self.held("canvas", other), self.manifest_copies())
+
+    def test_a_manifest_of_a_record_on_another_asset_cannot_hold_row_digests(self) -> None:
+        self.write_platform_record()
+        self.lock_real_archives()
+        self.edit_json(drift.LOCK, lambda lock: lock["platforms"][self.KEY].update(sha256="9" * 64))
+        problems = self.manifest_copies()
+        archive = self.lock["platforms"][self.KEY]["archives"]["libskia.a"]
+        self.assertTrue(any(archive in p for p in problems), problems)
+
     def test_an_unindexed_closure_cannot_copy_its_renderer_asset_digest(self) -> None:
         relative = self.write_platform_record(indexed=False)
         self.assertEqual(len(self.copies(relative)), 1)

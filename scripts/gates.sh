@@ -51,6 +51,14 @@ set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 2
 ROOT="$PWD"
+# These checks compare commits across the checkout's history. A shallow clone
+# can make a healthy tree look broken, so stop before running any gate that
+# needs unavailable commits. A full-depth partial clone keeps its history and
+# fetches blobs on demand, so it is not refused.
+if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == true ]]; then
+  echo "gates: SKIP checkout lacks history these gates need; run git fetch --unshallow or use a full clone" >&2
+  exit 77
+fi
 CONFLICT_MARKER_GUARD="$ROOT/scripts/conflict_marker_check.py"
 FULL=0
 BASE=""
@@ -441,6 +449,7 @@ check_forbidden_deps() {
   python3 -I tools/provenance/verify_extraction.py \
     ${upstream_root:+--pulp-root "$upstream_root"} \
     --output "$WORK/forbidden-deps-report.json"
+  python3 -I tools/provenance/review_generated_paths.py
 }
 
 check_provenance_verify() {
@@ -483,6 +492,7 @@ check_authority_tests() {
     --require-hashes -r tools/provenance/docs_requirements.txt
   python3 -I tools/provenance/test_verify_authority_activation.py
   python3 -I tools/provenance/test_finalize_authority_reconciliation.py
+  python3 -I tools/provenance/test_scratch_dir.py
   "$docs_python" -I tools/provenance/test_verify_current_state_docs.py
   python3 -I tools/provenance/test_verify_authority_expansion.py
   python3 -I tools/provenance/test_collect_release_evidence.py

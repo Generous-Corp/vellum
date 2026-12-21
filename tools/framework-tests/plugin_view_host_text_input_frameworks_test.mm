@@ -25,6 +25,8 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <set>
+#include <string_view>
 
 // A borderless window that never becomes key or main, as a host's editor
 // window shown off screen.
@@ -57,6 +59,35 @@ bool image_loaded(const char* name) {
     return false;
 }
 
+std::set<std::string> text_input_framework_images() {
+    std::set<std::string> images;
+    for (uint32_t i = 0, n = _dyld_image_count(); i < n; ++i) {
+        const char* name = _dyld_get_image_name(i);
+        if (!name)
+            continue;
+        const std::string_view path(name);
+        const auto end = path.rfind(".framework/");
+        if (end == std::string_view::npos)
+            continue;
+        const auto separator = path.rfind('/', end);
+        const auto start = separator == std::string_view::npos ? 0 : separator + 1;
+        const auto framework = path.substr(start, end - start);
+        if (framework.starts_with("TextInput") || framework.starts_with("RemoteTextInput") ||
+            framework.starts_with("WritingTools"))
+            images.emplace(path);
+    }
+    return images;
+}
+
+void check_no_new_text_input_frameworks(const std::set<std::string>& before) {
+    for (const auto& path : text_input_framework_images()) {
+        const bool already_loaded = before.contains(path);
+        if (!already_loaded)
+            std::fprintf(stderr, "  loaded text-input framework image: %s\n", path.c_str());
+        CHECK(already_loaded);
+    }
+}
+
 void pump_run_loop() {
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
 }
@@ -65,7 +96,7 @@ FRAMEWORK_TEST(opening_clicking_and_closing_an_editor_load_no_text_input_framewo
     @autoreleasepool {
         [NSApplication sharedApplication];
         CHECK(!image_loaded("WritingToolsUI"));
-        const uint32_t images_before = _dyld_image_count();
+        const auto images_before = text_input_framework_images();
         NSWindow* window = [[NoKeyWindow alloc] initWithContentRect:NSMakeRect(-30000, -30000, 400, 300)
                                                           styleMask:NSWindowStyleMaskBorderless
                                                             backing:NSBackingStoreBuffered
@@ -128,9 +159,7 @@ FRAMEWORK_TEST(opening_clicking_and_closing_an_editor_load_no_text_input_framewo
         host.reset();
         pump_run_loop();
         CHECK(!image_loaded("WritingToolsUI"));
-        // The frameworks arrive by the hundred; a stray lazy load or two is not
-        // this regression.
-        CHECK(_dyld_image_count() < images_before + 50);
+        check_no_new_text_input_frameworks(images_before);
         [window orderOut:nil];
     }
 }

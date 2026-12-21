@@ -14,11 +14,13 @@ PLATFORMS = {
     "Windows (Arm)": ("windows-arm64",),
     "Linux (Intel or AMD)": ("linux-x64", "linux-x86_64"),
     "Linux (Arm)": ("linux-arm64",),
+    "iOS": ("ios-device-arm64", "ios-simulator-arm64"),
+    "Android": ("android-arm64-v8a", "android-x86_64"),
 }
 PACKAGES = (
-    ("vellum-sdk", "Vellum SDK", "Build apps and editors with Vellum."),
-    ("vellum-gpu-runtime", "GPU runtime", "Add rendering and GPU device access to your app."),
-    ("vellum-rmlui-sdk", "RmlUi SDK", "Build interfaces with RmlUi."),
+    ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
+    ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
+    ("vellum-rmlui-sdk", "RmlUi SDK", "[RmlUi](https://mikke89.github.io/RmlUiDoc/), an HTML/CSS-style UI library, with a Metal renderer of our own, so it needs neither Vellum nor Dawn. Pulp supports it as a second UI option beside Vellum."),
 )
 
 
@@ -68,15 +70,17 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
         if any(cells):
             rows.append("| " + " | ".join([label, *cells]) + " |")
 
-    sections = ["Vellum is in active development. Pin the SDK to this exact version."]
+    sections = ["The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest."]
     if rows:
         sections.append("\n".join([
             "| Platform | " + " | ".join(label for _, label, _ in PACKAGES) + " |",
             "| --- | --- | --- | --- |",
             *rows,
         ]))
-        sections.append("\n".join(f"- **{label}**. {use}" for prefix, label, use in PACKAGES
+        sections.append("\n".join(f"- **{label}**: {use}" for prefix, label, use in PACKAGES
                                   if prefix in available_packages))
+        if len(available_packages) > 1:
+            sections.append("Use the same version of all three.")
     if any(f"vellum-sdk-{tag[1:]}-darwin-arm64.{ext}" in assets for ext in ("tar.gz", "zip")):
         sections.append(
             "The Apple silicon SDK libraries target macOS 13.3 or later. "

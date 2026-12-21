@@ -17,6 +17,8 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.append(str(HERE))
 
+from scratch_dir import scratch_dir
+
 SCRIPT = HERE / "collect_release_evidence.py"
 SPEC = importlib.util.spec_from_file_location("collect_release_evidence", SCRIPT)
 assert SPEC and SPEC.loader
@@ -136,7 +138,7 @@ class RepositorySetTests(unittest.TestCase):
 
 class CheckRunTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = scratch_dir()
         self.root = Path(self.temporary.name)
 
     def tearDown(self) -> None:
@@ -241,7 +243,7 @@ class CheckRunTests(unittest.TestCase):
 
 class OpenPullRequestTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = scratch_dir()
         self.root = Path(self.temporary.name)
         self.fixture = SnapshotFixture(self.root / "snapshot")
 
@@ -269,6 +271,24 @@ class OpenPullRequestTests(unittest.TestCase):
         duplicate = write(self.root / "dup.json", [[pull(3, sha("a"), sha("b"))], [pull(3, sha("a"), sha("b"))]])
         with self.assertRaisesRegex(SystemExit, "duplicate pull request numbers"):
             run_cli("open-pr-numbers", "--pulls", str(duplicate))
+
+    def test_open_pr_refresh_selects_and_replaces_one_settled_listing(self) -> None:
+        first = pull(3, sha("a"), sha("b"))
+        settled = pull(3, sha("a"), sha("c"))
+        pages = write(self.root / "pulls.json", [[first]])
+        selected = self.root / "selected.json"
+        run_cli(
+            "open-pr-pull", "--pulls", str(pages), "--number", "3",
+            "--output", str(selected),
+        )
+        self.assertEqual(json.loads(selected.read_text()), first)
+        replacement = write(self.root / "replacement.json", settled)
+        updated = self.root / "updated.json"
+        run_cli(
+            "replace-open-pr", "--pulls", str(pages), "--number", "3",
+            "--replacement", str(replacement), "--output", str(updated),
+        )
+        self.assertEqual(json.loads(updated.read_text()), [[settled]])
 
     def test_coordinate_lookups_print_the_fields_the_shell_reads(self) -> None:
         detail = write(self.root / "detail.json", pull(3, sha("a"), sha("b")))
@@ -463,7 +483,7 @@ class LandabilityTests(unittest.TestCase):
     HEAD = sha("b")
 
     def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = scratch_dir()
         self.root = Path(self.temporary.name)
         self.fixture = SnapshotFixture(self.root / "snapshot")
         matrix = json.loads((ROOT / verifier.MATRIX_PATH).read_text(encoding="utf-8"))

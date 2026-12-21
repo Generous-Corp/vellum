@@ -1,0 +1,22 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "created_at": "2026-12-18T07:47:54Z",
+  "disposition": "port-required",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-75e08f92e88151aaf1764d7f500f5d1ad4ece2d6",
+  "kind": "resolution",
+  "linked_commits": [
+    "75e08f92e88151aaf1764d7f500f5d1ad4ece2d6"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1108"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Owner-delegated ruling recorded by the drain lead (owner quote: 'can you let yourself handle both of those and not require me', 2026-12-18); disposition per ruling sheet: Pulp's separate C++ emitter lacks the equivalent generation-time check and still uses the source directory default. In Pulp's core/view/src/design_cpp_codegen.cpp, reject relative baked asset paths that escape the asset base at generation time and make the generated zero-argument factory default to bundle resources.",
+  "resolves": "vellum-75e08f92e88151aaf1764d7f500f5d1ad4ece2d6",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

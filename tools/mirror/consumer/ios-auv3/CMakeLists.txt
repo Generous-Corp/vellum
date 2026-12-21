@@ -44,8 +44,15 @@ set(_metal_ios_test_sources
     "${vellum_root}/rmlui/tests/metal/soft_reference.mm")
 add_library(vellum-rmlui-metal-ios-tests STATIC ${_metal_ios_test_sources})
 target_compile_features(vellum-rmlui-metal-ios-tests PRIVATE cxx_std_20)
-target_compile_options(vellum-rmlui-metal-ios-tests PRIVATE
-    $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+# Per-source rather than a COMPILE_LANGUAGE expression: the Xcode generator
+# does not evaluate that expression for a target that mixes C++ and Objective-C++,
+# and the weak references in metal_trim_test.mm then fail without ARC.
+foreach(_metal_ios_test_source IN LISTS _metal_ios_test_sources)
+    if(_metal_ios_test_source MATCHES "\\.mm$")
+        set_source_files_properties("${_metal_ios_test_source}" PROPERTIES
+            COMPILE_OPTIONS "-fobjc-arc")
+    endif()
+endforeach()
 target_compile_definitions(vellum-rmlui-metal-ios-tests PRIVATE
     VELLUM_RMLUI_TEST_FIXTURES="${vellum_root}/rmlui/tests/fixtures")
 target_include_directories(vellum-rmlui-metal-ios-tests PRIVATE
@@ -63,7 +70,12 @@ if(VELLUM_RMLUI_IOS_METAL_RUNTIME_TEST)
         "${vellum_root}/rmlui/tests/metal/cpu_vs_metal_test.mm")
     set_target_properties(vellum-rmlui-metal-ios-runtime PROPERTIES
         OSX_ARCHITECTURES arm64
-        MACOSX_BUNDLE TRUE)
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_GUI_IDENTIFIER "org.vellum.vellum-rmlui-metal-ios-runtime"
+        MACOSX_BUNDLE_BUNDLE_NAME "vellum-rmlui-metal-ios-runtime"
+        MACOSX_BUNDLE_BUNDLE_VERSION "1"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0"
+        MACOSX_BUNDLE_LONG_VERSION_STRING "1.0")
     target_compile_features(vellum-rmlui-metal-ios-runtime PRIVATE cxx_std_20)
     target_compile_options(vellum-rmlui-metal-ios-runtime PRIVATE -fobjc-arc)
     target_include_directories(vellum-rmlui-metal-ios-runtime PRIVATE
@@ -111,7 +123,7 @@ if(VELLUM_RMLUI_IOS_METAL_RUNTIME_TEST)
         COMMAND /bin/sh "${CMAKE_CURRENT_LIST_DIR}/run_ios_sim.sh"
             "$<TARGET_BUNDLE_DIR:vellum-rmlui-metal-ios-runtime>"
             "${_vellum_rmlui_rmlui_src}" "${vellum_root}/rmlui/tests/fixtures")
-    set_tests_properties(vellum.rmlui.metal-ios-runtime PROPERTIES SKIP_RETURN_CODE 77)
+    set_tests_properties(vellum.rmlui.metal-ios-runtime PROPERTIES LABELS gui SKIP_RETURN_CODE 77)
     endif()
     add_dependencies(vellum-rmlui-metal-ios-compile vellum-rmlui-metal-ios-runtime)
 endif()
@@ -126,7 +138,12 @@ if(VELLUM_RMLUI_IOS_METAL_NEGATIVE_CONTROL)
         "${vellum_root}/rmlui/tests/metal/cpu_vs_metal_test.mm")
     set_target_properties(vellum-rmlui-metal-ios-runtime-control PROPERTIES
         OSX_ARCHITECTURES arm64
-        MACOSX_BUNDLE TRUE)
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_GUI_IDENTIFIER "org.vellum.vellum-rmlui-metal-ios-runtime-control"
+        MACOSX_BUNDLE_BUNDLE_NAME "vellum-rmlui-metal-ios-runtime-control"
+        MACOSX_BUNDLE_BUNDLE_VERSION "1"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0"
+        MACOSX_BUNDLE_LONG_VERSION_STRING "1.0")
     target_compile_features(vellum-rmlui-metal-ios-runtime-control PRIVATE cxx_std_20)
     target_compile_options(vellum-rmlui-metal-ios-runtime-control PRIVATE -fobjc-arc)
     target_compile_definitions(vellum-rmlui-metal-ios-runtime-control PRIVATE
@@ -179,7 +196,7 @@ if(VELLUM_RMLUI_IOS_METAL_NEGATIVE_CONTROL)
             "$<TARGET_BUNDLE_DIR:vellum-rmlui-metal-ios-runtime-control>"
             "${_vellum_rmlui_rmlui_src}" "${vellum_root}/rmlui/tests/fixtures")
     set_tests_properties(vellum.rmlui.metal-ios-runtime-control PROPERTIES
-        SKIP_RETURN_CODE 77)
+        LABELS gui SKIP_RETURN_CODE 77)
     endif()
     add_dependencies(vellum-rmlui-metal-ios-compile vellum-rmlui-metal-ios-runtime-control)
 endif()

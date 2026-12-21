@@ -18,6 +18,8 @@ INTERACTION_KEYS = frozenset({
 })
 ACTION_FIELDS = {
     "navigate": {"action", "url"},
+    "assert-text": {"action", "text"},
+    "drag": {"action", "target", "dx", "dy"},
     "click": {"action", "target"},
     "focus": {"action", "target"},
     "input": {"action", "target", "value"},
@@ -64,10 +66,17 @@ def validate_interaction_plan(plan: object) -> dict[str, Any]:
     """Validate and return a plan without accepting unknown fields."""
     if not isinstance(plan, dict) or plan.get("schema") != SCHEMA:
         raise InteractionPlanError(f"Unsupported interaction plan schema; expected {SCHEMA}")
-    if set(plan) != {"schema", "name", "steps"}:
+    fields = {"schema", "name", "steps"}
+    if set(plan) not in (fields, fields | {"viewport"}):
         raise InteractionPlanError("Interaction plan contains unknown fields")
     if not _bounded_text(plan.get("name"), 256):
         raise InteractionPlanError("Interaction plan name is invalid")
+    if "viewport" in plan:
+        viewport = plan["viewport"]
+        if (not isinstance(viewport, dict) or set(viewport) != {"width", "height"}
+                or any(type(value) is not int or not 1 <= value <= 4096
+                       for value in viewport.values())):
+            raise InteractionPlanError("Interaction viewport must have integer dimensions from 1 to 4096")
     steps = plan.get("steps")
     if not isinstance(steps, list) or not steps or len(steps) > MAX_STEPS:
         raise InteractionPlanError(f"Interaction plan must contain 1-{MAX_STEPS} steps")
@@ -89,17 +98,29 @@ def validate_interaction_plan(plan: object) -> dict[str, Any]:
                 raise InteractionPlanError(f"Interaction snapshot step {index} has malformed computed styles")
             normalized.append({"action": action, "name": name, "computedStyles": list(styles)})
             continue
-        if set(step) != ACTION_FIELDS[action]:
+        allowed_fields = ACTION_FIELDS[action]
+        positioned_drag = action == "drag" and set(step) == allowed_fields | {"startX", "startY"}
+        if set(step) != allowed_fields and not positioned_drag:
             raise InteractionPlanError(f"Interaction step {index} has invalid fields")
         if action == "navigate":
             if not _loopback_url(step["url"]):
                 raise InteractionPlanError(f"Interaction step {index} navigation must use numeric loopback HTTP(S)")
-        elif action in {"click", "focus", "input", "key"}:
+        elif action in {"click", "drag", "focus", "input", "key"}:
             if not _bounded_text(step["target"], MAX_TARGET_BYTES):
                 raise InteractionPlanError(f"Interaction step {index} target is invalid")
+        if action == "drag":
+            if positioned_drag and not all(
+                type(step[key]) in {int, float} and 0 <= step[key] < 1 for key in ("startX", "startY")
+            ):
+                raise InteractionPlanError(f"Interaction step {index} drag start must lie within the target")
+            offsets = (step["dx"], step["dy"])
+            if not all(type(offset) is int and abs(offset) <= 1024 for offset in offsets) or not any(offsets):
+                raise InteractionPlanError(f"Interaction step {index} drag offset is outside the bounded range")
+        if action == "assert-text" and not _bounded_text(step["text"], MAX_TARGET_BYTES):
+            raise InteractionPlanError(f"Interaction step {index} expected text is invalid")
         if action == "input" and not _bounded_text(step["value"], MAX_VALUE_BYTES, allow_empty=True):
             raise InteractionPlanError(f"Interaction step {index} input is invalid")
         if action == "key" and step["key"] not in INTERACTION_KEYS:
             raise InteractionPlanError(f"Interaction step {index} key is not allowed")
         normalized.append(dict(step))
-    return {"schema": SCHEMA, "name": plan["name"], "steps": normalized}
+    return {**plan, "steps": normalized}

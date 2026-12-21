@@ -1,5 +1,7 @@
 @PACKAGE_INIT@
 
+set(Vellum_FONT_DIR "@PACKAGE_CMAKE_INSTALL_DATADIR@/vellum/fonts")
+
 # The installed binaries are built for one system and a fixed set of
 # architectures (the GPU artifact is macOS arm64 only). A consumer that targets
 # anything else (a universal or x86_64 macOS build, iOS, another OS) would
@@ -53,6 +55,31 @@ if(CMAKE_C_COMPILER_LOADED OR CMAKE_CXX_COMPILER_LOADED)
     include(CMakeFindDependencyMacro)
     find_dependency(Threads)
 endif()
+
+# BEGIN msvc-runtime
+# The Windows libraries are built against one MSVC runtime, and a target that
+# links them must use the same one (LNK2038 otherwise). The package states it
+# and gives consumers a way to apply it to their own targets; it never changes
+# a default for targets that do not ask, since that would also reach targets
+# that never link Vellum.
+set(Vellum_MSVC_RUNTIME_LIBRARY "@VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY@")
+# Bound beside the imported targets, so the helper still finds it when the
+# import ran inside a function whose variables are gone by the time it is called.
+set_property(GLOBAL PROPERTY VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY
+    "@VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY@")
+
+# vellum_use_msvc_runtime(<target>...) gives each target the runtime Vellum was
+# built with. It does nothing off MSVC.
+function(vellum_use_msvc_runtime)
+    get_property(_vellum_runtime GLOBAL PROPERTY VELLUM_PACKAGE_MSVC_RUNTIME_LIBRARY)
+    if(MSVC AND NOT "${_vellum_runtime}" STREQUAL "")
+        foreach(_vellum_target IN LISTS ARGN)
+            set_property(TARGET "${_vellum_target}" PROPERTY
+                MSVC_RUNTIME_LIBRARY "${_vellum_runtime}")
+        endforeach()
+    endif()
+endfunction()
+# END msvc-runtime
 
 include("${CMAKE_CURRENT_LIST_DIR}/VellumTargets.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/web-compat/VellumWebCompatPackage.cmake")

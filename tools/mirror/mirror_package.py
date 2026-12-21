@@ -64,6 +64,11 @@ import platform_closures  # noqa: E402
 import noto_input  # noqa: E402
 
 
+def write_utf8_lf(path: Path, text: str) -> None:
+    """Write UTF-8 text with explicit LF endings on Python 3.9."""
+    path.write_bytes(text.encode("utf-8"))
+
+
 RECEIPT_SCHEMA = "pulp.vellum.export-receipt.v2"
 CLOSURE_SCHEMA = "pulp.vellum.closure.v1"
 INDEX_SCHEMA = "vellum.mirror-receipt-index.v1"
@@ -76,6 +81,19 @@ MIRROR_DIR = "mirror"
 # each path is mapped through the rename when it is read.
 FRAMEWORK_DIR = "framework"
 FRAMEWORK_TRANSFER = "provenance/framework/transfer.json"
+
+
+def is_finder_metadata(path: Path) -> bool:
+    """A macOS Finder file (.DS_Store, AppleDouble ._*); only an untracked one is outside the file set."""
+    return path.name == ".DS_Store" or path.name.startswith("._")
+
+
+def tracked_paths(repo: Path) -> set[str]:
+    """Paths git tracks under repo; empty when repo is not a git checkout."""
+    done = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"], capture_output=True, check=False)
+    if done.returncode:
+        return set()
+    return set(done.stdout.decode("utf-8", errors="surrogateescape").split("\0"))
 
 
 def transferred(repo: Path) -> bool:
@@ -102,12 +120,19 @@ def renamed_path(relative: str) -> str:
     return "/".join(parts)
 
 
+# Pulp paths moved since the transfer, mapped back to where framework/ keeps
+# them. The ports-ledger proof (tools/provenance/verify_extraction.py) reads the
+# same table, so a ported row's framework path agrees with the mirror's.
+PULP_RELOCATIONS = framework_ports.PULP_RELOCATIONS
+relocated = framework_ports.relocated
+
+
 def mirrored(repo: Path, relative: str, *, confined: bool = False) -> Path:
     """Where a Pulp-relative exported path lives in this checkout."""
     if confined and not platform_closures.safe_relative_path(relative):
         raise PlanError(f"closure source {relative!r} is not a safe relative path")
     root = repo / (FRAMEWORK_DIR if transferred(repo) else MIRROR_DIR)
-    candidate = root / (renamed_path(relative) if transferred(repo) else relative)
+    candidate = root / (renamed_path(relocated(relative)) if transferred(repo) else relative)
     if confined and not platform_closures.contained_under(root, candidate):
         raise PlanError(f"closure source {relative!r} escapes the landed mirror")
     return candidate
@@ -134,8 +159,48 @@ def generated_matches(repo: Path, data: bytes, digest: str) -> bool:
         data = inverse_renamed(data)
     return sha256_bytes(data) == digest
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"}
-SHA40 = re.compile(r"[0-9a-f]{40}\Z")
+
+# Build switches a closure defines under a Pulp name, with the Vellum spelling
+# each is also defined as. A framework file ported with its macros respelled
+# tests the Vellum name; defining both from the same closure entry keeps that
+# file compiled exactly where Pulp's copy would be, instead of silently
+# preprocessed away. test_definition_respellings.py fails when framework/
+# tests a VELLUM_* macro that nothing defines.
+DEFINITION_RESPELLINGS = {
+    "PULP_GPU_RUNTIME": "VELLUM_GPU_RUNTIME",
+    "PULP_HAS_DAWN": "VELLUM_HAS_DAWN",
+    "PULP_HAS_SKIA": "VELLUM_HAS_SKIA",
+    "PULP_HAS_WEBGPU": "VELLUM_HAS_WEBGPU",
+    "PULP_DAWN_PROCS_HOST_OWNED": "VELLUM_DAWN_PROCS_HOST_OWNED",
+    "PULP_VIEW_HAS_GPU_CAPTURE": "VELLUM_VIEW_HAS_GPU_CAPTURE",
+}
+
+
+# VELLUM_* switches a ported file tests that no Vellum build defines, each with
+# its reason. Every one is an option that is OFF or absent in every recorded
+# closure, so code under it is compiled out exactly as in Pulp's own build.
+# test_definition_respellings.py accepts these as undefined and fails if any
+# record turns one on. Adding a name needs a lead ruling.
+NEVER_DEFINED_SWITCHES = {
+    "VELLUM_BENCHMARK": "Pulp's PULP_BENCHMARK option: tooling-only perf counters, OFF in every record.",
+}
+
+
+def with_respelled_definitions(definitions) -> list[str]:
+    """The definitions, plus the Vellum spelling of each one DEFINITION_RESPELLINGS lists, same value."""
+    result = set(definitions)
+    for definition in definitions:
+        name, separator, value = definition.partition("=")
+        if name in DEFINITION_RESPELLINGS:
+            result.add(DEFINITION_RESPELLINGS[name] + separator + value)
+    return sorted(result)
+SHA40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+# A Visual Studio generator adds this utility target as a dependency of every
+# target it builds, so a platform record exported on Windows names it in each
+# target's link list. It builds nothing and is not part of the mirror.
+GENERATOR_UTILITY_TARGETS = frozenset({"ZERO_CHECK"})
+
 BUILD_TIMESTAMP_PLACEHOLDER = "<build-timestamp>"
 
 # Vellum-owned build recipes for the pinned dependencies a closure may name.
@@ -294,7 +359,13 @@ BUILD_INFO_INPUTS = {
 # header carries that commit's SDK version, not the receipt's. The closure
 # digest proves each entry: a wrong version fails the digest check.
 PLATFORM_BUILD_INFO_VERSIONS = {
+    "5634b008db55543aa9a1e6812317198356ed88da": "1.300.0",
     "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
+    "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
+    "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6": "1.294.6",
+    "988e9e695747c9f73643becae6269f01e02af212": "1.299.0",
+    "5f4faf4d03d91e7c6f99989c49330a5f411eb877": "1.299.0",
+    "b6e63c404d49778cae843cee5ad4ab2adc3091a4": "1.300.0",
 }
 
 # Pulp's CHOC standards patch, re-expressed: the JSON number parser accepts a
@@ -408,7 +479,10 @@ def verify_framework_identity(repo: Path, receipt_path: str, receipt: dict[str, 
         raise PlanError(f"{FRAMEWORK_TRANSFER} does not name the newest receipt {receipt_path}")
     expected, _, _ = framework_file_set(repo)
     root = repo / FRAMEWORK_DIR
-    actual = {path.relative_to(repo).as_posix() for path in root.rglob("*") if path.is_file() or path.is_symlink()}
+    tracked = tracked_paths(repo)
+    actual = {path.relative_to(repo).as_posix() for path in root.rglob("*")
+              if (path.is_file() or path.is_symlink())
+              and (not is_finder_metadata(path) or path.relative_to(repo).as_posix() in tracked)}
     extra, missing = sorted(actual - expected), sorted(expected - actual)
     if extra:
         raise PlanError("framework/ holds files its file set (the transfer record and the ports ledger) "
@@ -436,7 +510,7 @@ def framework_native_edits(repo: Path) -> list[str]:
 
 def ledger_removed(repo: Path, relative: str, removed: set[str]) -> bool:
     """Whether the ports ledger removed the file a closure names by its Pulp-relative path."""
-    return bool(removed) and f"{FRAMEWORK_DIR}/{renamed_path(relative)}" in removed
+    return bool(removed) and f"{FRAMEWORK_DIR}/{renamed_path(relocated(relative))}" in removed
 
 
 def prelude_inputs_transferred(repo: Path, inputs: list[Path]) -> bool:
@@ -486,7 +560,11 @@ def load_closures(repo: Path, receipt: dict[str, Any]) -> list[tuple[str, dict[s
     units = []
     for unit in receipt.get("units", []):
         relative = unit.get("closure_manifest")
-        path = repo / str(relative)
+        if not platform_closures.safe_relative_path(relative):
+            raise PlanError(f"closure manifest path is unsafe: {relative!r}")
+        path = (repo / relative).resolve()
+        if not path.is_relative_to(repo.resolve()):
+            raise PlanError(f"closure manifest path escapes the checkout: {relative}")
         if not path.is_file():
             raise PlanError(f"closure manifest is missing: {relative}")
         if sha256_file(path) != unit.get("closure_sha256"):
@@ -516,7 +594,8 @@ def mirror_cmake_files(repo: Path) -> dict[str, str]:
 def source_compile_options_for(repo: Path, receipt: dict[str, Any],
                                units: list[tuple[str, dict[str, Any]]],
                                platform: str = RECEIPT_PLATFORM,
-                               ledger: tuple[dict[str, dict[str, Any]], dict[str, frozenset[str]]] | None = None
+                               ledger: tuple[dict[str, dict[str, Any]], dict[str, frozenset[str]]] | None = None,
+                               selected_record: dict[str, Any] | None = None
                                ) -> dict[str, list[str]]:
     """Exported source -> the per-source COMPILE_OPTIONS Pulp's CMake applies to it
     under the closures' configure (tools/mirror/source_compile_options.py).
@@ -531,16 +610,33 @@ def source_compile_options_for(repo: Path, receipt: dict[str, Any],
     if not isinstance(options, dict):
         raise PlanError("the landed closures record no configure options")
     # The selected platform closures, rather than the Darwin receipt, define
-    # the source set for a non-macOS plan. A platform record may carry sources
-    # absent from the macOS export, and those sources still need their CMake
-    # per-source options evaluated. Keep the receipt file set for macOS so
-    # exported files that are not compiled by a closure still fail closed.
-    if platform == RECEIPT_PLATFORM:
+    # the source set whenever a platform record is selected. A platform record
+    # may carry sources absent from the historical receipt, and those sources
+    # still need their CMake per-source options evaluated. Keep the receipt
+    # file set only for the macOS fallback with no indexed record, so exported
+    # files that are not compiled by a closure still fail closed.
+    # The CMake files in framework/ retain their transfer-time paths, while a
+    # platform closure can name a source after Pulp moved its directory.  Keep
+    # the closure spelling for the plan's target attachment, but evaluate the
+    # source properties against the spelling CMake resolves in framework/.
+    relocated_sources: dict[str, str] = {}
+
+    def framework_source(source: str) -> str:
+        if source.startswith("@"):
+            return source
+        normalized = relocated(source)
+        previous = relocated_sources.setdefault(normalized, source)
+        if previous != source:
+            raise PlanError(f"relocated sources {previous!r} and {source!r} resolve to {normalized!r}")
+        return normalized
+
+    if platform == RECEIPT_PLATFORM and selected_record is None:
         exported = {str(row.get("mirror_path", "")).removeprefix(f"{MIRROR_DIR}/")
                     for row in receipt.get("files", [])}
+        exported = {framework_source(path) for path in exported}
     else:
         exported = {
-            str(source)
+            framework_source(str(source))
             for _, closure in units
             for target in closure.get("targets", [])
             for source in target.get("sources", [])
@@ -558,9 +654,33 @@ def source_compile_options_for(repo: Path, receipt: dict[str, Any],
                      if framework_ports.compiled(path) and framework_ports.compiled_on(scopes, path, platform)}
     try:
         targets = {target["name"] for _, closure in units for target in closure.get("targets", [])}
-        return source_compile_options.evaluate(mirror_cmake_files(repo), options, exported, targets)
+        evaluated = source_compile_options.evaluate(mirror_cmake_files(repo), options, exported, targets)
+        return {relocated_sources.get(source, source): values for source, values in evaluated.items()}
     except source_compile_options.SourceOptionsError as error:
         raise PlanError(f"per-source compile options: {error}") from error
+
+
+def dependency_order(units: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+    """Units with each one after every unit whose targets it links, otherwise in the given order.
+
+    A platform record lists its units alphabetically, but the packaged build
+    creates each unit library before a later unit links it.
+    """
+    owner = {target["name"]: unit for unit, closure in units for target in closure.get("targets", [])}
+    needs = {unit: {owner[link] for target in closure.get("targets", [])
+                    for link in target.get("link_targets", []) if owner.get(link, unit) != unit}
+             for unit, closure in units}
+    ordered: list[tuple[str, dict[str, Any]]] = []
+    placed: set[str] = set()
+    pending = list(units)
+    while pending:
+        ready = next((row for row in pending if needs[row[0]] <= placed), None)
+        if ready is None:
+            raise PlanError(f"units link each other in a cycle: {sorted(row[0] for row in pending)}")
+        pending.remove(ready)
+        placed.add(ready[0])
+        ordered.append(ready)
+    return ordered
 
 
 def external_dependencies(units: list[tuple[str, dict[str, Any]]]) -> dict[str, dict[str, Any]]:
@@ -717,7 +837,7 @@ def apply_choc_v8_patch(root: Path) -> None:
     text = text.replace(CHOC_V8_ITERATE_BEFORE, CHOC_V8_ITERATE_AFTER, 1)
     if text == original or "Utf8LengthV2 (isolate)" not in text or CHOC_V8_ITERATE_AFTER not in text:
         raise PlanError("choc V8 compatibility patch did not match reviewed source")
-    header.write_text(text, encoding="utf-8")
+    write_utf8_lf(header, text)
 
 
 # Pulp's CHOC file watcher lifetime patch (pulp_patch_choc_file_watcher):
@@ -761,7 +881,7 @@ def apply_choc_file_watcher_patch(root: Path) -> None:
             raise PlanError("choc file watcher lifetime patch no longer matches the expected source")
         text = text.replace(before, after)
     if text != original:
-        header.write_text(text, encoding="utf-8")
+        write_utf8_lf(header, text)
 
 
 # An unresolvable import makes choc's loadStaticModule return an empty
@@ -857,7 +977,7 @@ def apply_choc_v8_module_patch(root: Path) -> None:
             raise PlanError("choc V8 module resolution patch no longer matches the expected source")
         text = text.replace(before, after)
     if text != original:
-        header.write_text(text, encoding="utf-8")
+        write_utf8_lf(header, text)
 
 
 # These configure-time edits are replayed when the closure pins the edited
@@ -965,7 +1085,7 @@ def apply_patch(name: str, patch: str, root: Path) -> None:
         return
     if text.count(CHOC_JSON_BEFORE) != 1:
         raise PlanError("choc JSON exponent parser no longer matches the expected source")
-    header.write_text(text.replace(CHOC_JSON_BEFORE, CHOC_JSON_AFTER), encoding="utf-8")
+    write_utf8_lf(header, text.replace(CHOC_JSON_BEFORE, CHOC_JSON_AFTER))
 
 
 def dependency_source_dir(name: str, root: Path) -> Path:
@@ -1044,6 +1164,7 @@ THIRD_PARTY_LOCK = "provenance/third-party-lock.json"
 # against, keyed by that archive's sha256. A closure is accepted against
 # another archive only when the new archive's whole header tree is this one.
 CLOSURE_RENDERER_HEADERS = "tools/mirror/closure_renderer_headers.json"
+RENDERER_LOCK = "gpu-runtime/renderer-lock.json"
 CLOSURE_RENDERER_HEADERS_SCHEMA = "vellum.mirror-closure-renderer-headers.v1"
 
 
@@ -1308,6 +1429,37 @@ def archive_mismatch(name: str, entry: dict[str, Any], skia_asset_sha256: str,
                   "header_file_count": count}
 
 
+def flattened_archive_member(repo: Path | None, asset_sha256: str | None, relative: str,
+                             digest: str) -> str | None:
+    """Where the locked archive holds a library a closure names at its flattened path, or None.
+
+    Pulp's Skia fetcher moves the static libraries out of the archive's
+    architecture directory (lib/Release/x64/libskia.a becomes
+    lib/Release/libskia.a), so a closure exported from Pulp's cache names the
+    flattened path. The archive itself keeps the directory, which the renderer
+    lock records as the platform's archive_root. A path maps only to that root,
+    one directory below the recorded one, and only for a library the lock pins
+    for this exact asset with the digest the closure recorded.
+    """
+    if repo is None or not asset_sha256:
+        return None
+    try:
+        platforms = json.loads((repo / RENDERER_LOCK).read_text(encoding="utf-8"))["platforms"]
+        rows = [row for row in platforms.values() if row.get("sha256") == asset_sha256]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if len(rows) != 1:
+        return None
+    archive_root, archives = rows[0].get("archive_root"), rows[0].get("archives")
+    if not (isinstance(archive_root, str) and platform_closures.safe_relative_path(archive_root)
+            and isinstance(archives, dict)):
+        return None
+    parent, _, name = relative.rpartition("/")
+    if not parent or parent != archive_root.rpartition("/")[0] or archives.get(name) != digest:
+        return None
+    return f"{archive_root}/{name}"
+
+
 def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_dir: Path | None,
                          skia_asset_sha256: str | None, repo: Path | None = None,
                          content_equivalence: list[dict[str, Any]] | None = None) -> dict[str, Path]:
@@ -1360,6 +1512,10 @@ def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_d
                 apply_patch(name, patch, root)
         for relative, digest in sorted(entry["files"].items()):
             candidate = root / relative
+            if recipe["kind"] == "archive" and not candidate.is_file():
+                member = flattened_archive_member(repo, skia_asset_sha256, relative, digest)
+                if member is not None:
+                    candidate = root / member
             try:
                 candidate.resolve().relative_to(root.resolve())
             except ValueError:
@@ -1519,6 +1675,17 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
     used_binary: dict[str, dict[str, Any]] = {}
     native_preludes: dict[str, str] = {}
     seen: set[str] = set()
+    # A path several units name is verified once, so every row for it must say
+    # the same thing: whichever order the units come in, a disagreement is
+    # refused rather than left to whichever row happens to be read first.
+    first_row: dict[str, tuple[str, dict[str, Any]]] = {}
+    for unit, closure in units:
+        for row in closure.get("generated_inputs", []):
+            path = row.get("path", "")
+            earlier = first_row.setdefault(path, (unit, row))
+            if earlier[1] != row:
+                raise PlanError(f"{unit}: generated input {path} is recorded differently from {earlier[0]}'s row "
+                                "for the same path")
     for unit, closure in units:
         for row in closure.get("generated_inputs", []):
             path = row.get("path", "")
@@ -1550,7 +1717,7 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
                 target = build_info_dir / ("vellum" if transferred(repo) else "pulp") / "runtime/build_info.hpp"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if not target.is_file() or target.read_text(encoding="utf-8") != rendered:
-                    target.write_text(rendered, encoding="utf-8")
+                    write_utf8_lf(target, rendered)
             elif prelude:
                 producer = mirrored(repo, "core/view/cmake/PulpViewJsPreludes.cmake")
                 cmake = read_producer(repo, "core/view/cmake/PulpViewJsPreludes.cmake")
@@ -1573,7 +1740,7 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
 
                 def generate(destination: Path) -> bytes:
                     if suffix == "hpp":
-                        destination.write_text(render_prelude_header(cmake, js_paths), encoding="utf-8")
+                        write_utf8_lf(destination, render_prelude_header(cmake, js_paths))
                     else:
                         completed = subprocess.run([sys.executable, str(embedder), str(destination),
                                                     *(str(js) for js in js_files)],
@@ -1661,6 +1828,92 @@ def confined_relative(path: str, relative: str) -> str:
     return relative
 
 
+# A Linux closure names a header directory the build host's package manager
+# installed as @system/<package>/<version>/<path under /usr/include>, the
+# spelling Pulp's exporter writes from the dpkg database.
+SYSTEM_INCLUDE = re.compile(
+    r"@system/(?P<package>[a-z0-9][a-z0-9._-]*)/(?P<version>[A-Za-z0-9.+~_-]+)(?:/(?P<rel>.*))?\Z")
+SYSTEM_INCLUDE_ROOTS = ("/usr/include", "/usr/local/include")
+
+
+def run_dpkg_query(*args: str) -> str:
+    try:
+        done = subprocess.run(["dpkg-query", *args], capture_output=True, text=True, check=False, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def dpkg_owner(path: str, query=run_dpkg_query) -> tuple[str, str] | None:
+    """The one dpkg package that owns path, and its installed version, or None."""
+    lines = [line for line in query("-S", path).splitlines()
+             if line.endswith(": " + path) and not line.startswith("diversion by ")]
+    if len(lines) != 1:
+        return None
+    packages = [name.strip() for name in lines[0].rsplit(": ", 1)[0].split(",")]
+    if len(packages) != 1 or not packages[0]:
+        return None
+    version = query("-W", "-f", "${Version}", packages[0])
+    return (packages[0].split(":", 1)[0], version) if version else None
+
+
+def system_include(path: str, *, system: str | None = None, query=run_dpkg_query,
+                   is_dir=os.path.isdir, resolve=os.path.realpath) -> str:
+    """The host directory a @system include names, after proving the host installed it.
+
+    The directory must exist under /usr/include (or /usr/local/include), and
+    the dpkg database must name the recorded package as its one owner at the
+    recorded version, compared whole (epoch, upstream version and Debian
+    revision, as dpkg reports it). Native packages may contain hyphens in
+    their upstream version, so no part of the version is stripped. Any
+    other version, another owner, or a host with no dpkg database is refused.
+    Every approved root is searched before a mismatch is reported. A
+    candidate is resolved through its symlinks first: the resolved directory
+    must stay inside one of the fixed approved roots (never a resolved
+    spelling of them), and dpkg must name the recorded package
+    as the owner of the resolved path, so a package-owned symlink cannot
+    redirect the compiler outside the approved roots.
+    """
+    match = SYSTEM_INCLUDE.match(path)
+    if not match:
+        raise PlanError(f"include directory {path} is not a @system/<package>/<version>/<path> spelling")
+    if (system or ("Linux" if sys.platform.startswith("linux") else sys.platform)) != "Linux":
+        raise PlanError(f"include directory {path} names a Linux system package, but this host is not Linux")
+    relative = match.group("rel") or ""
+    if relative and not platform_closures.safe_relative_path(relative):
+        raise PlanError(f"include directory {path} is not confined to the system include directory")
+    package, version = match.group("package"), match.group("version")
+    mismatch: str | None = None
+    for base in SYSTEM_INCLUDE_ROOTS:
+        candidate = f"{base}/{relative}" if relative else base
+        if not is_dir(candidate):
+            continue
+        real = resolve(candidate)
+        # Compare with the fixed roots, not their resolved spelling: a root (or
+        # an ancestor of one) that is itself a symlink would otherwise move
+        # the boundary with it.
+        if not any(real == root or real.startswith(root + "/") for root in SYSTEM_INCLUDE_ROOTS):
+            mismatch = mismatch or (f"include directory {path}: {candidate} resolves to {real}, "
+                                    f"outside {' and '.join(SYSTEM_INCLUDE_ROOTS)}")
+            continue
+        owner = dpkg_owner(real, query)
+        if owner is None:
+            continue
+        installed = re.sub(r"[^A-Za-z0-9.+~_-]", "_", owner[1])
+        if owner[0] != package:
+            mismatch = mismatch or f"include directory {path}: {candidate} belongs to {owner[0]}, not {package}"
+            continue
+        if installed != version:
+            mismatch = mismatch or (f"include directory {path}: the host has {package} {owner[1]}, not {version}; "
+                                    "install that version or re-export the platform record")
+            continue
+        return real
+    if mismatch:
+        raise PlanError(mismatch)
+    raise PlanError(f"include directory {path} is not installed: no package owns "
+                    f"{relative or '.'} under {' or '.join(SYSTEM_INCLUDE_ROOTS)}")
+
+
 def map_include(path: str, repo: Path, roots: dict[str, Path], generated: dict[str, Any],
                 generated_binary_dir: str, deps: dict[str, dict[str, Any]] | None = None) -> str:
     deps = deps or {}
@@ -1691,6 +1944,8 @@ def map_include(path: str, repo: Path, roots: dict[str, Path], generated: dict[s
         return str(joined)
     if path.startswith("@build/"):
         raise PlanError(f"closure names an unmapped build-tree include directory: {path}")
+    if path.startswith("@system/"):
+        return system_include(path)
     match = re.match(r"@external/(?P<name>[A-Za-z0-9_.-]+)/(?P<root>[^/]+)(?:/(?P<rel>.*))?\Z", path)
     if match:
         root = roots.get(match.group("name"))
@@ -1850,7 +2105,10 @@ def plan_declared_targets(repo: Path, declared: list[dict[str, Any]], units: lis
 
 
 def platform_build_receipt(receipt: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
-    """The receipt a platform's build-info header is rendered from: its record's commit and SDK version."""
+    """Render from a record whose Pulp commit has a version-table entry.
+
+    A missing entry intentionally keeps the historical receipt SDK version.
+    """
     build_receipt = {**receipt, "pulp_sha": record["pulp_sha"]}
     version = PLATFORM_BUILD_INFO_VERSIONS.get(record["pulp_sha"])
     if version is not None:
@@ -1865,15 +2123,17 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
     repo = repo.resolve()
     if platform not in framework_ports.PLATFORMS:
         raise PlanError(f"unknown platform {platform!r}; known: {list(framework_ports.PLATFORMS)}")
-    # Every platform but the receipt's needs a record; refuse before any other work.
-    if platform != RECEIPT_PLATFORM:
-        try:
-            listed = platform_closures.index(repo)
-        except platform_closures.RecordError as error:
-            raise PlanError(str(error)) from error
-        if platform not in listed:
-            raise PlanError(f"no verified closure for platform {platform}: the landed closures describe "
-                            f"{RECEIPT_PLATFORM}, and {platform_closures.INDEX} lists no record for it")
+    try:
+        listed = platform_closures.index(repo)
+    except platform_closures.RecordError as error:
+        raise PlanError(str(error)) from error
+    if platform != RECEIPT_PLATFORM and platform not in listed:
+        raise PlanError(f"no verified closure for platform {platform}: the landed closures describe "
+                        f"{RECEIPT_PLATFORM}, and {platform_closures.INDEX} lists no record for it")
+    if platform == RECEIPT_PLATFORM and platform not in listed \
+            and platform_closures.record_present(repo, platform):
+        raise PlanError(f"{platform_closures.ROOT}/{platform}/record.json exists but "
+                        f"{platform_closures.INDEX} lists no record for it")
     receipt_path, receipt = newest_receipt(repo)
     file_count = (verify_framework_identity(repo, receipt_path, receipt) if transferred(repo)
                   else verify_mirror_identity(repo, receipt))
@@ -1883,27 +2143,54 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                                  else ([], []))
     if declared_errors:
         raise PlanError(declared_errors[0])
-    record: dict[str, Any] | None = None
-    if platform == RECEIPT_PLATFORM:
-        units = load_closures(repo, receipt)
-        build_receipt = receipt
-    else:
+    def units_for(target_platform: str) -> tuple[dict[str, Any] | None, list[tuple[str, dict[str, Any]]]]:
+        """Select an indexed closure, or the receipt fallback when no record exists."""
+        if target_platform == RECEIPT_PLATFORM and target_platform not in listed:
+            if platform_closures.record_present(repo, target_platform):
+                raise PlanError(f"{platform_closures.ROOT}/{target_platform}/record.json exists but "
+                                f"{platform_closures.INDEX} lists no record for it")
+            return None, load_closures(repo, receipt)
         try:
-            record, units = platform_closures.load_record(repo, platform)
+            record, target_units = platform_closures.load_record(repo, target_platform)
         except platform_closures.RecordError as error:
             raise PlanError(str(error)) from error
-        if skia_asset_sha256 is not None and record["renderer_asset"]["sha256"] != skia_asset_sha256:
-            raise PlanError(f"the {platform} record links renderer asset {record['renderer_asset']['sha256']}, "
+        return record, dependency_order(target_units)
+
+    selected_record, units = units_for(platform)
+    if selected_record is None:
+        build_receipt = receipt
+    else:
+        if skia_asset_sha256 is not None and selected_record["renderer_asset"]["sha256"] != skia_asset_sha256:
+            raise PlanError(f"the {platform} record links renderer asset {selected_record['renderer_asset']['sha256']}, "
                             f"but Vellum locks {skia_asset_sha256}")
         # The build-info header Pulp generated names the commit the platform was exported at.
-        build_receipt = platform_build_receipt(receipt, record)
+        build_receipt = platform_build_receipt(receipt, selected_record)
     # Every compiled row names a target some closure builds or units.json
     # declares, whatever its scope: a row scoped away from this platform is
     # still checked here, since no other lane builds it yet.
     known_targets = ({target["name"] for _, closure in units for target in closure.get("targets", [])}
                      | {target["name"] for target in declared})
-    unknown = sorted(f"{path} (target {row['target']})" for path, row in ports_added.items()
-                     if row["target"] is not None and row["target"] not in known_targets)
+    unknown_rows = {path: row["target"] for path, row in ports_added.items()
+                    if row["target"] is not None and row["target"] not in known_targets}
+    other_targets: dict[str, set[str]] = {}
+    if unknown_rows:
+        try:
+            indexed = platform_closures.index(repo)
+            other_platforms = set().union(*(scopes[path] for path in unknown_rows)) - {platform}
+            for other in sorted(other_platforms):
+                if other not in indexed and other != RECEIPT_PLATFORM:
+                    continue
+                _, other_units = units_for(other)
+                other_targets[other] = {target["name"] for _, closure in other_units
+                                        for target in closure.get("targets", [])
+                                        if target.get("type") == "STATIC_LIBRARY"}
+        except platform_closures.RecordError as error:
+            raise PlanError(str(error)) from error
+    unknown = sorted(f"{path} (target {target})" for path, target in unknown_rows.items()
+                     if platform in scopes[path]
+                     or not (recorded := scopes[path] - {platform})
+                     or not recorded.issubset(other_targets)
+                     or not all(target in other_targets[other] for other in recorded))
     if unknown:
         raise PlanError("the ports ledger adds sources to targets no closure builds and "
                         f"{framework_ports.UNITS} does not declare: {unknown[:5]}")
@@ -1913,7 +2200,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
     ports_added = {path: row for path, row in ports_added.items()
                    if not framework_ports.compiled(path) or framework_ports.compiled_on(scopes, path, platform)}
     declared = [target for target in declared if platform in framework_ports.platforms_of(target)]
-    source_options = source_compile_options_for(repo, receipt, units, platform, ledger)
+    source_options = source_compile_options_for(repo, receipt, units, platform, ledger,
+                                                selected_record=selected_record)
     attached: set[str] = set()
     ported_targets: set[str] = set()
     deps = external_dependencies(units)
@@ -1965,7 +2253,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                 raise PlanError(f"{unit}/{name}: only static mirrored targets are packaged")
             sources = []
             for source in target.get("sources", []):
-                candidate = mirrored(repo, source, confined=platform != RECEIPT_PLATFORM)
+                candidate = mirrored(repo, source, confined=selected_record is not None)
                 generated_source = None
                 if source == "@build/core/view/web_compat_preludes_gen.cpp":
                     generated_source = generated["prelude_dir"] / "web_compat_preludes_gen.cpp"
@@ -2010,6 +2298,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                         sources.append(str(roots[dep] / relative))
             internal, external = [], []
             for link in target.get("link_targets", []):
+                if link in GENERATOR_UTILITY_TARGETS:
+                    continue
                 if link in all_targets:
                     internal.append(link)
                 elif link in provided:
@@ -2043,7 +2333,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
             for source in target.get("sources", []):
                 if source in source_options:
                     if not ledger_removed(repo, source, ports_removed):
-                        option_sources.append({"source": str(mirrored(repo, source, confined=platform != RECEIPT_PLATFORM)),
+                        option_sources.append({"source": str(mirrored(repo, source, confined=selected_record is not None)),
                                                "options": source_options[source]})
                     attached.add(source)
             for path in ported:
@@ -2056,7 +2346,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                 "sources": sources,
                 "source_compile_options": option_sources,
                 "include_dirs": include_dirs,
-                "compile_definitions": sorted(target.get("compile_definitions", [])),
+                "compile_definitions": with_respelled_definitions(target.get("compile_definitions", [])),
                 "internal_links": internal,
                 "external_links": external,
                 "skia": bool(skia),
@@ -2078,7 +2368,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
         unit_rows.append({
             "name": unit,
             "targets": targets,
-            "compile_definitions": sorted(closure.get("compile_definitions", [])),
+            "compile_definitions": with_respelled_definitions(closure.get("compile_definitions", [])),
         })
     unit_definitions = {row["name"]: row["compile_definitions"] for row in unit_rows}
     executables = plan_declared_targets(repo, declared, units, planned, unit_definitions, provided,
@@ -2127,8 +2417,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
         "framework_ports": {"added": sorted(ports_added), "removed": sorted(ports_removed)},
         "framework_units": [target["name"] for target in declared],
         "native_preludes": generated["native_preludes"],
-        "closures": ([unit["closure_manifest"] for unit in receipt["units"]] if record is None
-                     else [unit["closure_manifest"] for unit in record["units"]]),
+        "closures": ([unit["closure_manifest"] for unit in receipt["units"]] if selected_record is None
+                     else [unit["closure_manifest"] for unit in selected_record["units"]]),
         "dependencies": {name: {"pin": entry["pin"], "source": entry["source"],
                                  "files_verified": len(entry["files"])}
                           for name, entry in sorted({**deps, **declared_deps}.items())},
@@ -2148,14 +2438,41 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
         "executables": executables,
         "gpu_guard": gpu_guard,
         # Only a platform with its own record names it, so the receipt platform's plan is unchanged.
-        **({} if record is None else {"platform": platform,
+        **({} if selected_record is None else {"platform": platform,
                                       "platform_record": f"{platform_closures.ROOT}/{platform}/record.json",
-                                      "platform_pulp_sha": record["pulp_sha"]}),
+                                      "platform_pulp_sha": selected_record["pulp_sha"]}),
     }
 
 
 def cmake_quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
+
+
+# Whether the filesystem that supplied the plan's paths separates them with a
+# backslash. A test sets it to model the other host.
+HOST_IS_WINDOWS = os.name == "nt"
+
+
+def cmake_path(value: str) -> str:
+    """A filesystem path as a quoted CMake string, with forward slashes.
+
+    CMake reads a backslash in an unquoted list element as an escape, and a
+    Windows host's paths (drive, UNC or relative) reach add_library() that way,
+    so every path the plan writes goes through here and not cmake_quote.
+
+    The separator is converted by the filesystem that supplied the path. On a
+    POSIX host a backslash is a filename character, and CMake cannot write it
+    in a path, so the plan is refused instead of naming a different directory.
+    """
+    if "\\" in value:
+        if not HOST_IS_WINDOWS:
+            raise PlanError(f"a path with a backslash cannot be written to the CMake plan: {value!r}")
+        value = value.replace("\\", "/")
+    return cmake_quote(value)
+
+
+def cmake_path_list(name: str, values: list[str]) -> list[str]:
+    return [f"set({name}"] + [f"    {cmake_path(v)}" for v in values] + [")"]
 
 
 def cmake_path_suffix_regex(relative: str) -> str:
@@ -2172,22 +2489,22 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
     lines.append(f"set(VELLUM_MIRROR_EXPORT_ID {cmake_quote(build_plan['export_id'])})")
     lines.append(f"set(VELLUM_MIRROR_ORIGIN_SHA {cmake_quote(build_plan['pulp_sha'])})")
     lines.append(f"set(VELLUM_MIRROR_SHA {cmake_quote(build_plan['mirror_sha'])})")
-    lines.append(f"set(VELLUM_MIRROR_RECEIPT {cmake_quote(build_plan['receipt'])})")
+    lines.append(f"set(VELLUM_MIRROR_RECEIPT {cmake_path(build_plan['receipt'])})")
     lines += cmake_list("VELLUM_MIRROR_CLOSURES", build_plan["closures"])
     # The packaged units' source root: framework/ after the 8b transfer.
-    lines.append(f"set(VELLUM_MIRROR_SOURCE_DIR {cmake_quote(build_plan['source_dir'])})")
+    lines.append(f"set(VELLUM_MIRROR_SOURCE_DIR {cmake_path(build_plan['source_dir'])})")
     lines.append(f"set(VELLUM_MIRROR_ROOT_NAMESPACE {cmake_quote(build_plan['root_namespace'])})")
-    lines.append(f"set(VELLUM_MIRROR_BUILD_INFO_DIR {cmake_quote(build_plan['build_info_dir'])})")
-    lines.append(f"set(VELLUM_MIRROR_CHOC_ROOT {cmake_quote(build_plan['choc_root'] or '')})")
-    lines += cmake_list("VELLUM_MIRROR_CHOC_HEADERS", build_plan["choc_headers"])
+    lines.append(f"set(VELLUM_MIRROR_BUILD_INFO_DIR {cmake_path(build_plan['build_info_dir'])})")
+    lines.append(f"set(VELLUM_MIRROR_CHOC_ROOT {cmake_path(build_plan['choc_root'] or '')})")
+    lines += cmake_path_list("VELLUM_MIRROR_CHOC_HEADERS", build_plan["choc_headers"])
     lines += cmake_list("VELLUM_MIRROR_LICENSED_DEPENDENCIES", list(build_plan["licenses"]))
     for name, files in build_plan["licenses"].items():
         key = re.sub(r"[^A-Za-z0-9]", "_", name).upper()
-        lines += cmake_list(f"VELLUM_MIRROR_LICENSE_{key}_FILES", files)
+        lines += cmake_path_list(f"VELLUM_MIRROR_LICENSE_{key}_FILES", files)
     lines += cmake_list("VELLUM_MIRROR_DEPENDENCIES", list(build_plan["cmake_dependencies"]))
     for name, dep in build_plan["cmake_dependencies"].items():
         key = re.sub(r"[^A-Za-z0-9]", "_", name).upper()
-        lines.append(f"set(VELLUM_MIRROR_DEP_{key}_DIR {cmake_quote(dep['dir'])})")
+        lines.append(f"set(VELLUM_MIRROR_DEP_{key}_DIR {cmake_path(dep['dir'])})")
         lines += cmake_list(f"VELLUM_MIRROR_DEP_{key}_OPTIONS", [f"{k}={v}" for k, v in sorted(dep["options"].items())])
         lines += cmake_list(f"VELLUM_MIRROR_DEP_{key}_PROVIDES", dep["provides"])
         lines += cmake_list(f"VELLUM_MIRROR_DEP_{key}_CXX_OPTIONS", dep["cxx_options"])
@@ -2197,18 +2514,18 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
         if "noto_deps" in spec:
             lines.append(f"set(VELLUM_MIRROR_BINARY_{key}_NOTO_DEPS {cmake_quote(spec['noto_deps'])})")
         lines.append(f"set(VELLUM_MIRROR_BINARY_{key}_NAMESPACE {cmake_quote(spec['namespace'])})")
-        lines += cmake_list(f"VELLUM_MIRROR_BINARY_{key}_SOURCES", spec["sources"])
+        lines += cmake_path_list(f"VELLUM_MIRROR_BINARY_{key}_SOURCES", spec["sources"])
         lines.append(f"set(VELLUM_MIRROR_BINARY_{key}_HEADER_SHA256 {cmake_quote(spec['header_sha256'])})")
         for var, digest in sorted(spec["sources_sha256"].items()):
             lines.append(f"set(VELLUM_MIRROR_BINARY_{key}_{var}_SHA256 {cmake_quote(digest)})")
     guard = build_plan["gpu_guard"]
-    lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_CONFIG_DIR {cmake_quote(guard['config_dir'])})")
-    lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_MANIFEST {cmake_quote(guard['manifest'])})")
+    lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_CONFIG_DIR {cmake_path(guard['config_dir'])})")
+    lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_MANIFEST {cmake_path(guard['manifest'])})")
     lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_COUNT {len(guard['headers'])})")
     for index, header in enumerate(guard["headers"]):
-        lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_INCLUDE_DIR {cmake_quote(header['include_dir'])})")
-        lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_RELATIVE {cmake_quote(header['relative'])})")
-        lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_COPY {cmake_quote(header['copy'])})")
+        lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_INCLUDE_DIR {cmake_path(header['include_dir'])})")
+        lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_RELATIVE {cmake_path(header['relative'])})")
+        lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_COPY {cmake_path(header['copy'])})")
         lines.append(f"set(VELLUM_MIRROR_GPU_GUARD_{index}_EXCLUDE "
                      f"{cmake_quote(cmake_path_suffix_regex(header['relative']))})")
     lines += cmake_list("VELLUM_MIRROR_UNITS", [unit["name"] for unit in build_plan["units"]])
@@ -2224,7 +2541,7 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
             lines += cmake_list(f"VELLUM_MIRROR_UNIT_{ukey}_DEFINITIONS", unit["compile_definitions"])
         for target in unit["targets"]:
             tkey = re.sub(r"[^A-Za-z0-9]", "_", target["name"]).upper()
-            lines += cmake_list(f"VELLUM_MIRROR_TARGET_{tkey}_SOURCES", target["sources"])
+            lines += cmake_path_list(f"VELLUM_MIRROR_TARGET_{tkey}_SOURCES", target["sources"])
             includes = [
                 i.replace("@VELLUM_MIRROR_BINARY_DATA_DIR@", "${VELLUM_MIRROR_BINARY_DATA_DIR}")
                 for i in target["include_dirs"]
@@ -2234,7 +2551,7 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
                 if "${VELLUM_MIRROR_BINARY_DATA_DIR}" in include:
                     lines.append("    \"${VELLUM_MIRROR_BINARY_DATA_DIR}\"")
                 else:
-                    lines.append(f"    {cmake_quote(include)}")
+                    lines.append(f"    {cmake_path(include)}")
             lines.append(")")
             lines += cmake_list(f"VELLUM_MIRROR_TARGET_{tkey}_DEFINITIONS", target["compile_definitions"])
             lines += cmake_list(f"VELLUM_MIRROR_TARGET_{tkey}_INTERNAL_LINKS", target["internal_links"])
@@ -2245,7 +2562,7 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
             option_sources = target.get("source_compile_options", [])
             lines.append(f"set(VELLUM_MIRROR_TARGET_{tkey}_OPTION_SOURCE_COUNT {len(option_sources)})")
             for index, entry in enumerate(option_sources):
-                lines.append(f"set(VELLUM_MIRROR_TARGET_{tkey}_OPTION_SOURCE_{index} {cmake_quote(entry['source'])})")
+                lines.append(f"set(VELLUM_MIRROR_TARGET_{tkey}_OPTION_SOURCE_{index} {cmake_path(entry['source'])})")
                 lines += cmake_list(f"VELLUM_MIRROR_TARGET_{tkey}_OPTION_SOURCE_{index}_OPTIONS", entry["options"])
             lines.append(f"set(VELLUM_MIRROR_TARGET_{tkey}_UNIT {cmake_quote(unit_name)})")
             lines.append(f"set(VELLUM_MIRROR_TARGET_{tkey}_TYPE {cmake_quote(target.get('type', 'STATIC_LIBRARY'))})")
@@ -2253,7 +2570,7 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     text = "\n".join(lines) + "\n"
     if not output.is_file() or output.read_text(encoding="utf-8") != text:
-        output.write_text(text, encoding="utf-8")
+        write_utf8_lf(output, text)
 
 
 def main(argv: list[str] | None = None) -> int:

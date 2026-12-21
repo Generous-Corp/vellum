@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import secrets
 import socket
@@ -38,6 +39,8 @@ ALLOWED_COMMANDS = {
     "DOM.getBoxModel",
     "DOM.getDocument",
     "DOM.querySelector",
+    "DOM.scrollIntoViewIfNeeded",
+    "Emulation.setDeviceMetricsOverride",
     "Input.dispatchKeyEvent",
     "Input.dispatchMouseEvent",
     "Input.insertText",
@@ -97,7 +100,36 @@ IMAGE_DATA_URLS_EXPRESSION = (
     "canvas.getContext('2d').drawImage(image, 0, 0, width, height); "
     "return canvas.toDataURL('image/png'); } catch (error) { return null; } }); })()"
 )
-FIXED_EXPRESSIONS = {READINESS_EXPRESSION, CANVAS_DATA_URLS_EXPRESSION, IMAGE_DATA_URLS_EXPRESSION}
+AUTHORED_EVENT_NAMES = (
+    "Click", "PointerDown", "PointerMove", "PointerUp", "PointerCancel",
+    "LostPointerCapture", "MouseDown", "MouseMove", "MouseUp", "Wheel", "KeyDown", "KeyUp",
+)
+AUTHORED_EVENTS_EXPRESSION = r"""(() => {
+    const elements = document.querySelectorAll('*');
+    if (elements.length > 8192) return null;
+    const names = """ + json.dumps(AUTHORED_EVENT_NAMES) + r""";
+    return Array.from(elements, element => {
+        const reactKey = Object.keys(element).find(key => key.startsWith('__reactProps$'));
+        const props = reactKey && Object.getOwnPropertyDescriptor(element, reactKey)?.value;
+        const types = [];
+        for (const name of names) {
+            const type = name.toLowerCase();
+            const attr = 'on' + type;
+            const direct = element[attr];
+            // React may install an empty DOM onclick as a delegation shim.
+            // Keep authored attributes and props even when their body is empty.
+            const shim = type === 'click' && typeof direct === 'function' &&
+                /^function(?:\s+[\w$]+)?\s*\(\s*\)\s*\{\s*\}$/.test(Function.prototype.toString.call(direct));
+            if (element.hasAttribute(attr) || (typeof direct === 'function' && !shim) ||
+                (props && typeof Object.getOwnPropertyDescriptor(props, 'on' + name)?.value === 'function')) {
+                types.push(type);
+            }
+        }
+        return [element.localName, types];
+    });
+})()"""
+FIXED_EXPRESSIONS = {READINESS_EXPRESSION, CANVAS_DATA_URLS_EXPRESSION, IMAGE_DATA_URLS_EXPRESSION,
+                     AUTHORED_EVENTS_EXPRESSION}
 MAX_IMAGE_CAPTURE_BYTES = 64 * 1024 * 1024
 
 
@@ -389,6 +421,28 @@ class CdpClient:
             raise CdpClientError("CDP image capture exceeds the bounded total size")
         return captures
 
+    def capture_authored_events(self) -> list[list[Any]] | None:
+        """Return one [tag, events] row per element, or None when the page is over the probe bound.
+
+        None is "not captured", not a failure: an ordinary import keeps working and the
+        strict interaction check fails closed on the missing evidence.
+        """
+        result = self.command("Runtime.evaluate", {
+            "expression": AUTHORED_EVENTS_EXPRESSION, "returnByValue": True,
+        }).get("result")
+        values = result.get("value") if isinstance(result, dict) else None
+        if isinstance(result, dict) and result.get("subtype") == "null":
+            return None
+        allowed = {event.lower() for event in AUTHORED_EVENT_NAMES}
+        if not isinstance(values, list) or len(values) > 8192 or any(
+                not isinstance(row, list) or len(row) != 2 or
+                not isinstance(row[0], str) or len(row[0]) > 128 or
+                not isinstance(row[1], list) or len(row[1]) > len(allowed) or
+                any(not isinstance(event, str) or event not in allowed for event in row[1])
+                for row in values):
+            raise CdpClientError("CDP authored event evidence is malformed or unbounded")
+        return values
+
     def _capture_data_urls(self, expression: str) -> list[dict[str, Any] | None]:
         result = self.command("Runtime.evaluate", {
             "expression": expression, "returnByValue": True,
@@ -456,18 +510,42 @@ class CdpClient:
     def focus_target(self, target: str) -> None:
         self.command("DOM.focus", {"nodeId": self._query_node(target)})
 
-    def click_target(self, target: str) -> None:
+    def _target_point(self, target: str, u: float = 0.5, v: float = 0.5) -> tuple[float, float]:
         node = self._query_node(target)
+        self.command("DOM.scrollIntoViewIfNeeded", {"nodeId": node})
         box = self.command("DOM.getBoxModel", {"nodeId": node}).get("model", {})
         content = box.get("content")
         if not isinstance(content, list) or len(content) != 8 or not all(isinstance(value, (int, float)) for value in content):
             raise CdpClientError("CDP response did not provide a bounded element box")
-        x = (content[0] + content[2] + content[4] + content[6]) / 4
-        y = (content[1] + content[3] + content[5] + content[7]) / 4
+        weights = ((1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v)
+        x = sum(point * weight for point, weight in zip(content[::2], weights))
+        y = sum(point * weight for point, weight in zip(content[1::2], weights))
         if not (0 <= x <= 16384 and 0 <= y <= 16384):
             raise CdpClientError("CDP element box is outside the bounded viewport")
+        return x, y
+
+    def click_target(self, target: str) -> None:
+        x, y = self._target_point(target)
         self.command("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
         self.command("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
+
+    def drag_target(
+        self, target: str, dx: int, dy: int, u: float = 0.5, v: float = 0.5,
+    ) -> None:
+        x, y = self._target_point(target, u, v)
+        end_x, end_y = x + dx, y + dy
+        if not (0 <= end_x <= 16384 and 0 <= end_y <= 16384):
+            raise CdpClientError("CDP drag endpoint is outside the bounded viewport")
+        self.command("Input.dispatchMouseEvent", {
+            "type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1})
+        try:
+            for fraction in (0.25, 0.5, 0.75, 1.0):
+                self.command("Input.dispatchMouseEvent", {
+                    "type": "mouseMoved", "x": x + dx * fraction, "y": y + dy * fraction,
+                    "button": "none", "buttons": 1})
+        finally:
+            self.command("Input.dispatchMouseEvent", {
+                "type": "mouseReleased", "x": end_x, "y": end_y, "button": "left", "clickCount": 1})
 
     def input_target(self, target: str, value: str) -> None:
         self.focus_target(target)
@@ -477,6 +555,52 @@ class CdpClient:
         self.focus_target(target)
         self.command("Input.dispatchKeyEvent", {"type": "keyDown", "key": key})
         self.command("Input.dispatchKeyEvent", {"type": "keyUp", "key": key})
+
+    def assert_rendered_text(self, expected: str) -> None:
+        snapshot = self.capture_dom_snapshot(["visibility", "opacity"])
+        strings = snapshot["strings"]
+        for document in snapshot["documents"]:
+            layout = document["layout"]
+            styles_by_node = dict(zip(layout["nodeIndex"], layout["styles"]))
+            parents = document["nodes"]["parentIndex"]
+            for node, text in zip(layout["nodeIndex"], layout["text"]):
+                if text < 0 or strings[text] != expected:
+                    continue
+                # Text rows have no style array. Check their element and every ancestor.
+                owner = node if styles_by_node.get(node) else parents[node]
+                visible = True
+                seen: set[int] = set()
+                while owner >= 0:
+                    if owner in seen:
+                        visible = False
+                        break
+                    seen.add(owner)
+                    styles = styles_by_node.get(owner)
+                    if not isinstance(styles, list) or len(styles) < 2:
+                        visible = False
+                        break
+                    visibility_index, opacity_index = styles[:2]
+                    if (not isinstance(visibility_index, int) or visibility_index < 0
+                            or visibility_index >= len(strings)
+                            or strings[visibility_index] != "visible"):
+                        visible = False
+                        break
+                    if (not isinstance(opacity_index, int) or opacity_index < 0
+                            or opacity_index >= len(strings)):
+                        visible = False
+                        break
+                    try:
+                        opacity = float(strings[opacity_index])
+                    except (TypeError, ValueError):
+                        visible = False
+                        break
+                    if not math.isfinite(opacity) or opacity <= 0:
+                        visible = False
+                        break
+                    owner = parents[owner]
+                if visible:
+                    return
+        raise CdpClientError(f"Browser interaction expected rendered text {expected!r}")
 
     def execute_interaction_plan(self, plan: object) -> dict[str, Any]:
         try:
@@ -489,8 +613,17 @@ class CdpClient:
             if action == "navigate":
                 value = self.navigate(step["url"])
                 self.wait_for_dom()
+            elif action == "assert-text":
+                self.assert_rendered_text(step["text"])
+                value = {"text": step["text"]}
             elif action == "click":
                 value = self.click_target(step["target"]); value = {"target": step["target"]}
+            elif action == "drag":
+                self.drag_target(
+                    step["target"], step["dx"], step["dy"],
+                    step.get("startX", 0.5), step.get("startY", 0.5),
+                )
+                value = {key: value for key, value in step.items() if key != "action"}
             elif action == "focus":
                 value = self.focus_target(step["target"]); value = {"target": step["target"]}
             elif action == "input":

@@ -1,0 +1,52 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "capture-primitives",
+    "design-schema-compiler",
+    "macos-shell"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-18T11:51:40Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-82629973052f11062eabbfc5722f7800110dd5b8",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "capture-primitives",
+    "design-schema-compiler",
+    "macos-shell"
+  ],
+  "mapped_paths": [
+    "apps/app-host/test_html_import_geometry.py",
+    "packages/vellum-design-ir/bin/backend-commands.js",
+    "packages/vellum-design-ir/bin/backend-protocol.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "dcf3d67e18bd73d5530070353195233492fbcc1d",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "8f9844c67c658f77d06529e9b7fffa338bab59ff",
+    "to_commit": "82629973052f11062eabbfc5722f7800110dd5b8"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/bin/backend-commands.js",
+    "packages/vellum-design-ir/bin/backend-protocol.js"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "82629973052f11062eabbfc5722f7800110dd5b8",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}

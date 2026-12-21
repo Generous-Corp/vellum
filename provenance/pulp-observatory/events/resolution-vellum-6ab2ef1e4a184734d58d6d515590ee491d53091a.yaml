@@ -1,0 +1,22 @@
+{
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "created_at": "2026-12-18T07:47:54Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-6ab2ef1e4a184734d58d6d515590ee491d53091a",
+  "kind": "resolution",
+  "linked_commits": [
+    "6ab2ef1e4a184734d58d6d515590ee491d53091a"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1269"
+  ],
+  "owner": "@danielraffel",
+  "rationale": "Owner-delegated ruling recorded by the drain lead (owner quote: 'can you let yourself handle both of those and not require me', 2026-12-18); disposition per ruling sheet: the cleanup affects Vellum test fixtures.",
+  "resolves": "vellum-6ab2ef1e4a184734d58d6d515590ee491d53091a",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}

@@ -19,8 +19,13 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from install_core import InstallError, RUNTIME_IMAGES_MANIFEST, runtime_images
-from sdk_release_matrix import assess_sdk, read_json, reject_duplicates, RECEIPTS
+from install_core import InstallError
+from sdk_installed_consumer import (
+    CTEST, ValidationError, check_resolved_from, run, validate_gpu_mirror_sdk, validate_installed_mirror,
+    validate_sdk_launcher,
+)
+from sdk_release_matrix import assess_sdk, reject_duplicates, RECEIPTS
+from sdk_target_profile import PROFILES
 from verify_sdk_artifact import (
     payload_contamination_findings,
     should_scan_payload_content,
@@ -33,10 +38,6 @@ SUPPORT_ROOT = (
     if (SCRIPT_DIR / "sterile-support").is_dir()
     else REPO
 )
-
-
-class ValidationError(RuntimeError):
-    pass
 
 
 INSTALLED_PAYLOAD_ROOT = "lib/vellum-installs/"
@@ -613,18 +614,6 @@ def checkout_contamination_findings(search_roots: Iterable[Path]) -> list[str]:
     return sorted(set(findings))
 
 
-def run(arguments: list[str], *, cwd: Path | None = None,
-        env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    completed = subprocess.run(arguments, cwd=cwd, text=True, capture_output=True, check=False,
-                               env=env)
-    if completed.returncode:
-        raise ValidationError(
-            f"command failed ({completed.returncode}): {' '.join(arguments)}\n"
-            f"{completed.stdout}{completed.stderr}"
-        )
-    return completed
-
-
 def validate_installed_diagnose_gpu(prefix: Path, env: dict[str, str]) -> bool:
     """`vellum diagnose-gpu` runs the probe the SDK installed, and its control fails.
 
@@ -797,96 +786,6 @@ def validate_installed_phase3_browser(prefix: Path, root: Path,
     return True
 
 
-def validate_installed_mirror(
-    sdk_prefix: Path, root: Path, view_audio_archive: Path | None = None
-) -> dict[str, object]:
-    """Build and run a consumer of the landed mirror's units from the package alone.
-
-    The package carries the export receipt it was built from. The consumer
-    must report that receipt's origin commit, the Phase-6 view-audio debts
-    must be inert in it, both frontends must use the shared provider, and an
-    alternate Skia/Dawn provider must be rejected.
-    """
-    mirror = sdk_prefix / "mirror"
-    receipts = sorted((mirror / "share/provenance").glob("*.json"))
-    if len(receipts) != 1 or not (mirror / "lib/cmake/VellumMirror").is_dir():
-        raise ValidationError("GPU artifact does not carry the landed mirror's units and receipt")
-    receipt = read_json(receipts[0])
-    origin = receipt.get("pulp_sha")
-    if not isinstance(origin, str) or len(origin) != 40:
-        raise ValidationError("installed mirror receipt names no origin commit")
-
-    cmake_common = [
-        f"-DCMAKE_PREFIX_PATH={sdk_prefix}",
-        "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE",
-        "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
-        "-DCMAKE_BUILD_TYPE=Release",
-    ]
-    if shutil.which("ninja"):
-        cmake_common.extend(["-G", "Ninja"])
-    inertness_tool = SUPPORT_ROOT / "tools/mirror/verify_mirror_inertness.py"
-    source = root / "mirror-consumer-source"
-    shutil.copytree(SUPPORT_ROOT / "tools/mirror/consumer", source)
-    # One generated translation unit compiles every debt header the package
-    # ships, so the inertness proof reads the shims instead of passing beside them.
-    debt_probe = root / "mirror-debt-probe.cpp"
-    debt_probe_includes = json.loads(run([
-        sys.executable, str(inertness_tool), "--prefix", str(sdk_prefix),
-        *(('--view-audio-archive', str(view_audio_archive))
-          if view_audio_archive is not None else ()),
-        "--write-debt-probe", str(debt_probe),
-    ], cwd=root).stdout)["includes"]
-    build = root / "mirror-consumer-build"
-    run(["cmake", "-S", str(source), "-B", str(build), *cmake_common,
-         f"-DVELLUM_MIRROR_DEBT_PROBE={debt_probe}"], cwd=root)
-    run(["cmake", "--build", str(build)], cwd=root)
-    consumer = build / "vellum-mirror-consumer"
-    consumer_output = run([str(consumer), origin], cwd=root).stdout.strip()
-
-    manifest = sdk_prefix / RUNTIME_IMAGES_MANIFEST
-    images = runtime_images(manifest.read_bytes() if manifest.exists() else None)
-    run([
-        sys.executable, str(SUPPORT_ROOT / "graphics/tests/test_dawn_provider_topology.py"),
-        str(consumer), str(sdk_prefix / "lib/libvellum-gpu.dylib"),
-        str(sdk_prefix / images["provider"]),
-        str(sdk_prefix / images["canvas"]),
-    ], cwd=root)
-
-    inertness_path = root / "mirror-inertness.json"
-    completed = subprocess.run([
-        sys.executable, str(inertness_tool),
-        "--prefix", str(sdk_prefix), "--consumer-build", str(build),
-        "--image", str(consumer), "--output", str(inertness_path),
-        *(('--view-audio-archive', str(view_audio_archive))
-          if view_audio_archive is not None else ()),
-    ], text=True, capture_output=True, check=False)
-    if completed.returncode not in (0, 1) or not inertness_path.is_file():
-        raise ValidationError(
-            f"mirror inertness evidence is unusable:\n{completed.stdout}{completed.stderr}"
-        )
-    inertness = read_json(inertness_path)
-
-    conflict_source = root / "mirror-provider-conflict"
-    shutil.copytree(SUPPORT_ROOT / "tools/mirror/provider-conflict", conflict_source)
-    conflict = subprocess.run([
-        "cmake", "-S", str(conflict_source), "-B", str(root / "mirror-provider-conflict-build"),
-        *cmake_common,
-    ], cwd=root, text=True, capture_output=True, check=False)
-    two_providers_refused = (
-        conflict.returncode != 0 and "VELLUM_SKIA_DAWN_PROVIDER" in conflict.stderr
-    )
-    return {
-        "export_id": receipt.get("export_id"),
-        "origin_commit": origin,
-        "mirror_sha": receipt.get("mirror_sha"),
-        "consumer_ran": consumer_output.startswith("mirror consumer: ok"),
-        "consumer_output": consumer_output,
-        "debt_probe_includes": debt_probe_includes,
-        "inertness": inertness,
-        "two_providers_refused": two_providers_refused,
-    }
-
-
 def prefix_without_rmlui_package(sdk_prefix: Path, destination: Path) -> Path:
     """A symlinked view of the SDK prefix whose lib/cmake/VellumRmlUi is absent."""
     package = Path("lib/cmake/VellumRmlUi")
@@ -991,6 +890,12 @@ def validate(
             "--archive", str(archive), "--checksums", str(checksums), "--json",
         ]).stdout, object_pairs_hook=reject_duplicates
     )
+    profile = PROFILES.get(verification["target"])
+    if profile is not None and not profile.application and verification["claims"]["gpu_renderer"]:
+        # A GPU + mirror SDK has no native application to install and drive.
+        with tempfile.TemporaryDirectory(prefix="vellum-sterile-consumer-") as temporary_text:
+            return validate_gpu_mirror_sdk(verification, archive, Path(temporary_text), view_audio_archive,
+                                           forbid_path, require_gpu_claims)
     if require_gpu_claims:
         missing = missing_release_claims(verification.get("claims"))
         if missing:
@@ -1064,12 +969,10 @@ def validate(
             )
 
         consumer_source = root / "consumer-source"
-        shutil.copytree(
-            SUPPORT_ROOT / "apps/minimal-scene",
-            consumer_source,
-        )
+        shutil.copytree(SUPPORT_ROOT / "apps/minimal-scene", consumer_source)
         consumer_build = root / "consumer-build"
         sdk_prefix = prefix / "lib/vellum/sdk"
+        validate_sdk_launcher(sdk_prefix)
         run([
             "cmake", "-S", str(consumer_source), "-B", str(consumer_build),
             f"-DCMAKE_PREFIX_PATH={sdk_prefix}",
@@ -1077,8 +980,9 @@ def validate(
             "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
             "-DCMAKE_BUILD_TYPE=Release",
         ], cwd=root)
+        check_resolved_from(consumer_build, sdk_prefix)
         run(["cmake", "--build", str(consumer_build), "--parallel"], cwd=root)
-        run(["ctest", "--test-dir", str(consumer_build), "--output-on-failure"], cwd=root)
+        run([*CTEST, "--test-dir", str(consumer_build)], cwd=root)
 
         package_dir = sdk_prefix / "lib/cmake/Vellum"
         package_files = sorted(package_dir.glob("*.cmake"))
@@ -1111,7 +1015,7 @@ def validate(
         if native_claimed and not native_present:
             raise ValidationError("native command claims have no installed native backend")
         mirror_evidence = (
-            validate_installed_mirror(sdk_prefix, root, view_audio_archive)
+            validate_installed_mirror(sdk_prefix, root, verification["target"], view_audio_archive)
             if gpu_claimed else None
         )
         rmlui_evidence = (
@@ -1562,12 +1466,12 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--checksums", type=Path, required=True)
     parser.add_argument(
         "--view-audio-archive", type=Path,
-        help="provenance-pinned Pulp libpulp-view-audio.a for mirror inertness proof",
+        help="provenance-pinned Pulp view-audio archive for mirror inertness (Windows x64: MSVC .lib)",
     )
     parser.add_argument(
         "--require-gpu-claims", action="store_true",
-        help="fail unless the artifact claims the GPU renderer and every native "
-        "macOS command, so the checks those claims gate cannot be skipped",
+        help="fail unless the artifact claims its profile's release capabilities (macOS: GPU renderer and "
+        "every native command; GPU + mirror: GPU renderer, no application command) and passes its receipt",
     )
     parser.add_argument("--forbid-path", type=Path, default=REPO)
     parser.add_argument(

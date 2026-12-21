@@ -22,7 +22,7 @@ def verify():
         raise ValueError("unratified state cannot claim partial evidence")
     if value["status"]=="ratified":
         if any(x is None for x in values): raise ValueError("ratification requires complete evidence")
-        if not isinstance(rat["evidenceCommit"],str) or not re.fullmatch(r"[0-9a-f]{40}",rat["evidenceCommit"]):
+        if not isinstance(rat["evidenceCommit"],str) or not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})",rat["evidenceCommit"]):
             raise ValueError("evidence commit must be a full SHA")
         if any(not isinstance(rat[field],str) or not rat[field].endswith(".json")
                for field in ("environment","timings")):

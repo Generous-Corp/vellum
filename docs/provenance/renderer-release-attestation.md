@@ -61,13 +61,37 @@ archive's and all three records'.
 
 ## Updating the record
 
-Point the lock at the new archive first (digests, source identities, header
-and archive inventory, observed Mach-O tuple). Then download the archive and
-its three records from the locked release, and the release JSON, and let the
-verifier derive and prove the record:
+Generate `gpu-runtime/renderer-lock.json` with
+[`scripts/renderer_lock_update.py`](../../scripts/renderer_lock_update.py).
+Supply the attested Skia builder release, its matching V8 builder release and
+the Pulp commit that supplies the matching renderer binding. Use Python 3.11
+or later and a GitHub CLI with Sigstore support. Release metadata comes from
+`ghapp api` if available, or `gh api` otherwise.
+
+Use this command to replay the recorded M158 inputs and compare lock bytes.
 
 ```sh
-python3 tools/provenance/verify_renderer_dependency.py \
+python3 -I scripts/renderer_lock_update.py \
+  --release chrome/m158-attested.2 \
+  --v8-release v8-m158-15.8.62.6-38351a002e2c \
+  --upstream-commit b8723167802ffdf7a2033d92200346e9781e8213 \
+  --check
+```
+
+For a new pin, use `--out <candidate-path>` in place of `--check`. The generator
+hashes each ZIP and the selected libraries, verifies the Skia ZIP and legal
+manifest signatures, and checks that the V8 release pairs with the built
+Skia and Dawn commits. The recorded M158 V8 release predates signed bundles.
+Only its pinned macOS arm64 archive and release metadata digests qualify for
+the replay. New V8 inputs require signatures on both.
+
+Update the renderer entry in `provenance/third-party-lock.json` with the new
+archive, source identities, header and archive inventory, and observed
+Mach-O tuple. Download the archive, its three records and the release JSON
+from the locked release. The verifier derives and proves the record.
+
+```sh
+python3 -I tools/provenance/verify_renderer_dependency.py \
   --archive skia-build-mac-universal-gpu-release.zip \
   --legal-manifest skia-build-mac-universal-gpu-release.legal-manifest.sha256-<d>.json \
   --toolchain-receipt skia-build-mac-universal-gpu-release.apple-toolchain.sha256-<d>.json \
@@ -80,6 +104,11 @@ python3 tools/provenance/verify_renderer_dependency.py \
 Then set the lock's `release_eligibility` to `eligible`, its status to
 `byte-locked-renderer-release-attested`, clear `release_blockers`, and record
 `bundled_components_completeness.claim: exhaustive` with the manifest's digest.
+
+Refresh the platform evidence with
+`python3 -I scripts/renderer_platform_evidence.py derive --release "$tag" --out provenance/renderer-platform-evidence.json`.
+Run `python3 -I scripts/check_renderer_lock.py` once the generated lock, V8
+pin, dependency records and docs agree.
 
 ## Where it is checked
 

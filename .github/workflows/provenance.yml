@@ -37,6 +37,42 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # A push to main carries the commit its merge_group run already checked,
+      # and this job does the same work on both events (its Pulp reads are
+      # pinned to committed evidence either way). So that push reports the
+      # queue run instead of repeating it, when scripts/select_merge_group_run.py
+      # proves the newest queue run of this exact commit ran every step skipped
+      # below. The job still runs and concludes success, so release_request.py's
+      # newest-run rule and verify_authority_expansion.py's push-run binding
+      # still see a successful push check run; a tree with a parity completion
+      # record never reuses, and neither does a push that changes a platform
+      # closure record, whose Pulp export artifact must be proved live. Any
+      # doubt runs the full job. Tag pushes never reuse.
+      - name: Reuse the merge-queue run of this exact commit
+        id: reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -uo pipefail
+          if run_id="$(python3 -I scripts/select_merge_group_run.py \
+              --repository "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" \
+              --workflow provenance.yml --job forbidden-deps \
+              --before "$PUSH_BEFORE" --live-path provenance/framework/platforms \
+              --step "Resolve landed mirror export receipts" \
+              --step "Check out Pulp main with full history for mirror identity" \
+              --step "Pin mirror Pulp reads to committed Decision 0010 evidence" \
+              --step "Test active-source quarantine and forbidden dependencies" \
+              --step "Verify active-source quarantine and forbidden dependencies" \
+              --step "Retain forbidden-dependency evidence" \
+              --summary "${GITHUB_STEP_SUMMARY:-/dev/null}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::notice::forbidden-deps passed on this commit in merge-queue run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
+            echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::no reusable merge-queue run; running forbidden-deps in full"
+          fi
+
       # An evidence-only change (the coalesced observatory evidence pull
       # requests) cannot reach what this job checks, so its steps are skipped
       # and the job still reports success. The classifier is the Locked GPU
@@ -76,7 +112,7 @@ jobs:
           fi
 
       - name: Resolve landed mirror export receipts
-        if: steps.classify.outputs.unaffected != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         id: mirror-receipts
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
@@ -86,7 +122,7 @@ jobs:
           PY
 
       - name: Check out Pulp main with full history for mirror identity
-        if: steps.classify.outputs.unaffected != 'true' && steps.mirror-receipts.outputs.present == 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && steps.mirror-receipts.outputs.present == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Generous-Corp/pulp
@@ -96,7 +132,7 @@ jobs:
           persist-credentials: false
 
       - name: Pin mirror Pulp reads to committed Decision 0010 evidence
-        if: steps.classify.outputs.unaffected != 'true' && steps.mirror-receipts.outputs.present == 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' && steps.mirror-receipts.outputs.present == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -110,7 +146,7 @@ jobs:
               path = Path(entry)
               receipt = json.loads(path.read_text(encoding="utf-8"))
               ref = receipt.get("pulp_sha")
-              if not isinstance(ref, str) or re.fullmatch(r"[0-9a-f]{40}", ref) is None:
+              if not isinstance(ref, str) or re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", ref) is None:
                   raise SystemExit(f"invalid committed mirror receipt Pulp SHA: {path}")
               refs.append(ref)
           if not refs:
@@ -123,25 +159,27 @@ jobs:
           test "$(git -C .mirror-pulp rev-parse HEAD)" = "$pulp_ref"
 
       - name: Test active-source quarantine and forbidden dependencies
-        if: steps.classify.outputs.unaffected != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         run: |
           python3 -I tools/provenance/test_verify_extraction.py
           python3 -I tools/provenance/test_verify_mirror_export.py
 
       - name: Verify active-source quarantine and forbidden dependencies
-        if: steps.classify.outputs.unaffected != 'true'
+        if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         env:
           MIRROR_PULP_ROOT: ${{ steps.mirror-receipts.outputs.present == 'true' && '.mirror-pulp' || '' }}
           VELLUM_REQUIRE_PULP_IDENTITY: '1'
           VELLUM_REQUIRE_PLATFORM_EXPORT_ARTIFACT: '1'
+          VELLUM_GIT_BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 -I tools/provenance/verify_extraction.py \
             ${MIRROR_PULP_ROOT:+--pulp-root "$MIRROR_PULP_ROOT"} \
             --output "$RUNNER_TEMP/forbidden-deps-report.json"
+          python3 -I tools/provenance/review_generated_paths.py
 
       - name: Retain forbidden-dependency evidence
-        if: always() && steps.classify.outputs.unaffected != 'true'
+        if: always() && steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-forbidden-deps
@@ -257,7 +295,7 @@ jobs:
               path = Path(entry)
               receipt = json.loads(path.read_text(encoding="utf-8"))
               ref = receipt.get("pulp_sha")
-              if not isinstance(ref, str) or re.fullmatch(r"[0-9a-f]{40}", ref) is None:
+              if not isinstance(ref, str) or re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", ref) is None:
                   raise SystemExit(f"invalid committed mirror receipt Pulp SHA: {path}")
               refs.append(ref)
           if not refs:
@@ -283,7 +321,7 @@ jobs:
           import re
           pin = json.load(open("tools/provenance/mirror_edge_patterns.pin.json"))
           commit = pin["pulp_commit"]
-          if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+          if re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", commit) is None:
               raise SystemExit("mirror edge table pin is not a full commit SHA")
           print(commit)
           PY
@@ -467,7 +505,7 @@ jobs:
               values["delivery-sha"] = data.get("delivery_commit", "")
               values["promotion-path"] = promotion.as_posix()
           for name, value in values.items():
-              if name.endswith("sha") and value and re.fullmatch(r"[0-9a-f]{40}", value) is None:
+              if name.endswith("sha") and value and re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", value) is None:
                   raise SystemExit(f"{name} is not a full SHA")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               for name, value in values.items():
@@ -533,7 +571,7 @@ jobs:
           else:
               cursor = json.loads(Path("provenance/pulp-observatory/cursor.json").read_text(encoding="utf-8"))
               ref = cursor["pulp"]["last_scanned_commit"]
-          if re.fullmatch(r"[0-9a-f]{40}", ref) is None:
+          if re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", ref) is None:
               raise SystemExit("committed Pulp evidence is not a full commit SHA")
           print(ref)
           PY
@@ -660,26 +698,57 @@ jobs:
                   --pulls "$repository_root/pulls.json" \
                   > "$repository_root/numbers.txt"
                 while read -r pull_number; do
-                  gh api "repos/$repository/pulls/$pull_number" \
-                    > "$repository_root/details/$pull_number.json"
-                  python3 -I tools/provenance/collect_release_evidence.py pull-coordinates \
-                    --detail "$repository_root/details/$pull_number.json" \
-                    > "$repository_root/trees/$pull_number-coordinates.txt"
-                  read -r base_commit head_commit \
-                    < "$repository_root/trees/$pull_number-coordinates.txt"
-                  gh api "repos/$repository/compare/$base_commit...$head_commit" \
-                    > "$repository_root/trees/$pull_number-compare.json"
-                  merge_base_commit="$(python3 -I tools/provenance/collect_release_evidence.py merge-base-commit --compare "$repository_root/trees/$pull_number-compare.json")"
-                  gh api "repos/$repository/git/commits/$merge_base_commit" \
-                    > "$repository_root/trees/$pull_number-merge-base-commit.json"
-                  gh api "repos/$repository/git/commits/$head_commit" \
-                    > "$repository_root/trees/$pull_number-head-commit.json"
-                  merge_base_tree="$(python3 -I tools/provenance/collect_release_evidence.py commit-tree --commit "$repository_root/trees/$pull_number-merge-base-commit.json")"
-                  head_tree="$(python3 -I tools/provenance/collect_release_evidence.py commit-tree --commit "$repository_root/trees/$pull_number-head-commit.json")"
-                  gh api "repos/$repository/git/trees/$merge_base_tree?recursive=1" \
-                    > "$repository_root/trees/$pull_number-merge-base-tree.json"
-                  gh api "repos/$repository/git/trees/$head_tree?recursive=1" \
-                    > "$repository_root/trees/$pull_number-head-tree.json"
+                  listed="$repository_root/details/$pull_number-listed.json"
+                  python3 -I tools/provenance/collect_release_evidence.py open-pr-pull \
+                    --pulls "$repository_root/pulls.json" --number "$pull_number" \
+                    --output "$listed"
+                  settled=0
+                  for pull_attempt in 1 2 3; do
+                    gh api "repos/$repository/pulls/$pull_number" \
+                      > "$repository_root/details/$pull_number.partial"
+                    mv "$repository_root/details/$pull_number.partial" \
+                      "$repository_root/details/$pull_number.json"
+                    python3 -I tools/provenance/collect_release_evidence.py pull-coordinates \
+                      --detail "$listed" > "$repository_root/trees/$pull_number-listed-coordinates.txt"
+                    python3 -I tools/provenance/collect_release_evidence.py pull-coordinates \
+                      --detail "$repository_root/details/$pull_number.json" \
+                      > "$repository_root/trees/$pull_number-coordinates.txt"
+                    read -r base_commit head_commit \
+                      < "$repository_root/trees/$pull_number-coordinates.txt"
+                    gh api "repos/$repository/compare/$base_commit...$head_commit" \
+                      > "$repository_root/trees/$pull_number-compare.json"
+                    merge_base_commit="$(python3 -I tools/provenance/collect_release_evidence.py merge-base-commit --compare "$repository_root/trees/$pull_number-compare.json")"
+                    gh api "repos/$repository/git/commits/$merge_base_commit" \
+                      > "$repository_root/trees/$pull_number-merge-base-commit.json"
+                    gh api "repos/$repository/git/commits/$head_commit" \
+                      > "$repository_root/trees/$pull_number-head-commit.json"
+                    merge_base_tree="$(python3 -I tools/provenance/collect_release_evidence.py commit-tree --commit "$repository_root/trees/$pull_number-merge-base-commit.json")"
+                    head_tree="$(python3 -I tools/provenance/collect_release_evidence.py commit-tree --commit "$repository_root/trees/$pull_number-head-commit.json")"
+                    gh api "repos/$repository/git/trees/$merge_base_tree?recursive=1" \
+                      > "$repository_root/trees/$pull_number-merge-base-tree.json"
+                    gh api "repos/$repository/git/trees/$head_tree?recursive=1" \
+                      > "$repository_root/trees/$pull_number-head-tree.json"
+                    if cmp -s "$repository_root/trees/$pull_number-listed-coordinates.txt" \
+                      "$repository_root/trees/$pull_number-coordinates.txt"; then
+                      settled=1
+                      break
+                    fi
+                    if [[ "$pull_attempt" == 3 ]]; then
+                      echo "::error::$repository#$pull_number: list/detail head changed after 3 fresh reads"
+                      exit 1
+                    fi
+                    refreshed="$repository_root/pulls-$pull_number-refresh-$pull_attempt.json"
+                    gh api --method GET --paginate --slurp \
+                      "repos/$repository/pulls?state=open&per_page=100" > "$refreshed"
+                    python3 -I tools/provenance/collect_release_evidence.py open-pr-pull \
+                      --pulls "$refreshed" --number "$pull_number" --output "$listed"
+                    sleep "$pull_attempt"
+                  done
+                  test "$settled" = 1
+                  python3 -I tools/provenance/collect_release_evidence.py replace-open-pr \
+                    --pulls "$repository_root/pulls.json" --number "$pull_number" \
+                    --replacement "$listed" --output "$repository_root/pulls.next.json"
+                  mv "$repository_root/pulls.next.json" "$repository_root/pulls.json"
                   # Whether the pull request can land before the tag: its
                   # merge-queue entry (GraphQL only; REST auto_merge reads
                   # null for a queued pull request) and its comments, where a
@@ -924,7 +993,7 @@ jobs:
           authority_start = record.get("authority_start_commit")
           if (
               not isinstance(authority_start, str)
-              or re.fullmatch(r"[0-9a-f]{40}", authority_start) is None
+              or re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", authority_start) is None
           ):
               raise SystemExit(
                   "pending record authority-start commit is not a full SHA"
@@ -1079,7 +1148,7 @@ jobs:
           if record.get("authority_record_ref") != os.environ["EXPECTED_AUTHORITY_REF"]:
               raise SystemExit("pending record does not name the checked-out authority ref")
           authority_start = record.get("authority_start_commit")
-          if not isinstance(authority_start, str) or re.fullmatch(r"[0-9a-f]{40}", authority_start) is None:
+          if not isinstance(authority_start, str) or re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", authority_start) is None:
               raise SystemExit("pending record authority-start commit is not a full SHA")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write(f"authority-start={authority_start}\n")
@@ -1102,11 +1171,19 @@ jobs:
               )
           )
           commit = cursor["pulp"]["last_scanned_commit"]
-          if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+          if re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", commit) is None:
               raise SystemExit("observatory Pulp cursor is not a full commit SHA")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write(f"pulp-sha={commit}\n")
           PY
+
+      - name: Check receiver evidence tail before release tagging
+        if: github.event_name == 'pull_request' && github.head_ref == 'automation/pulp-observatory-coalesced'
+        env:
+          RECEIVER_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/provenance/observatory.py check-receiver-tail --target "$RECEIVER_PR_HEAD"
 
       - name: Check out exact observed Pulp cursor
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1128,7 +1205,7 @@ jobs:
             observatory_vellum_target="$AUTHORITY_START_SHA"
           fi
           observatory_git_base="$VELLUM_GIT_BASE"
-          if [[ ! "$observatory_git_base" =~ ^[0-9a-f]{40}$ ]] ||
+          if [[ ! "$observatory_git_base" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] ||
              [[ "$observatory_git_base" == 0000000000000000000000000000000000000000 ]] ||
              ! git cat-file -e "$observatory_git_base^{commit}" 2>/dev/null; then
             observatory_git_base="$(git rev-parse HEAD^)"

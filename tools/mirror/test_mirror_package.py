@@ -1880,6 +1880,28 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertNotIn(self.planned(path), self.sources(result))
         self.assertNotIn("noto-color-emoji", result["licenses"])
 
+    def test_enabled_noto_attaches_exact_license(self) -> None:
+        self.write_record()
+        license_file = self.fixture.repo / "tools/mirror/licenses/NotoColorEmoji.txt"
+        license_file.parent.mkdir(parents=True)
+        original = Path(__file__).resolve().parent / "licenses/NotoColorEmoji.txt"
+        license_file.write_bytes(original.read_bytes())
+        with mock.patch.object(mp.noto_input, "select", return_value=True), \
+                mock.patch.object(mp.noto_input, "read", return_value=b""):
+            result = self.plan("linux-x64")
+        self.assertEqual(result["licenses"]["noto-color-emoji"], [str(license_file.resolve())])
+
+    def test_disabled_noto_does_not_attach_port_or_license(self) -> None:
+        path = "framework/core/canvas/src/noto_color_emoji.cpp"
+        self.fixture.write(path, b"int noto_fixture() { return 1; }\n")
+        row = self.fixture.row(path, target="pulp-runtime")
+        row["platforms"] = ["linux-x64", "linux-arm64"]
+        self.fixture.write_ledger([row])
+        self.write_record()
+        result = self.plan("linux-x64")
+        self.assertNotIn(self.planned(path), self.sources(result))
+        self.assertNotIn("noto-color-emoji", result["licenses"])
+
     def test_platform_only_closure_source_gets_its_recorded_compile_options(self) -> None:
         source = "framework/core/runtime/src/linux_only.cpp"
         cmake = "framework/core/runtime/CMakeLists.txt"
@@ -3553,6 +3575,35 @@ class RepositoryInventoryTest(unittest.TestCase):
         self.assertTrue(mp.transferred(repo))
         receipt_path, receipt = mp.newest_receipt(repo)
         self.assertGreater(mp.verify_framework_identity(repo, receipt_path, receipt), 0)
+
+
+class IndexedRecordGeneratedInputsTest(unittest.TestCase):
+    """The linux-x64 record proves the generated inputs its closures name."""
+
+    def test_linux_record_matches_the_mirrored_build_info_template(self) -> None:
+        repo = HERE.parents[1]
+        _, receipt = mp.newest_receipt(repo)
+        record, units = mp.platform_closures.load_record(repo, "linux-x64")
+        build_receipt = mp.platform_build_receipt(receipt, record)
+        noto = os.environ.get("VELLUM_NOTO_TEST_DEPS")
+        if noto is None:
+            self.skipTest("VELLUM_NOTO_TEST_DEPS (a prepared Noto cache) is not set")
+        with tempfile.TemporaryDirectory() as generated:
+            result = mp.prepare_generated(repo, build_receipt, units, Path(generated),
+                                          noto_deps=Path(noto))
+            self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+
+    def test_build_info_alone_is_proven_without_the_font(self) -> None:
+        repo = HERE.parents[1]
+        _, receipt = mp.newest_receipt(repo)
+        record, units = mp.platform_closures.load_record(repo, "linux-x64")
+        build_receipt = mp.platform_build_receipt(receipt, record)
+        info_units = [(name, {**closure, "generated_inputs": [
+            row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
+            for name, closure in units]
+        with tempfile.TemporaryDirectory() as generated:
+            result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
+            self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
 
 
 class IndexedRecordGeneratedInputsTest(unittest.TestCase):

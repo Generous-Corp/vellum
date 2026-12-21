@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/platform/include/vellum/platform/test_visibility.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Pulp's test-visibility header, which the Linux and Windows foundation and view-core closures list, with the two environment variables it reads respelled PULP_TEST_OFFSCREEN -> VELLUM_TEST_OFFSCREEN and PULP_TEST_SHOW_WINDOWS -> VELLUM_TEST_SHOW_WINDOWS. The bytes are Pulp main f93601aef1 put through the transfer rename plus that respelling.",
+  "target": null
+}

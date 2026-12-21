@@ -61,6 +61,8 @@
       "vellum.framework.accessibility-geometry",
       "vellum.framework.accessibility-provider",
       "vellum.framework.accessibility-tree",
+      "vellum.framework.atspi-mapping",
+      "vellum.framework.binary-unique-name",
       "vellum.framework.canvas-raster-parity",
       "vellum.framework.child-process-input-session",
       "vellum.framework.codegen-breakout",
@@ -80,12 +82,25 @@
       "vellum.framework.design-ir-assets",
       "vellum.framework.design-ir-assets-exchange",
       "vellum.framework.draco-decoder",
+      "vellum.framework.durable-file-replacement",
+      "vellum.framework.event-stubs-contract",
       "vellum.framework.fader-parity",
+      "vellum.framework.file-drag",
       "vellum.framework.font-container-route",
       "vellum.framework.gpu-capabilities",
+      "vellum.framework.gpu-compute-header",
+      "vellum.framework.gpu-diagnostics-disabled",
+      "vellum.framework.gpu-diagnostics-emission",
+      "vellum.framework.gpu-diagnostics-enabled",
+      "vellum.framework.gpu-diagnostics-occupied",
+      "vellum.framework.gpu-diagnostics-unavailable",
+      "vellum.framework.gpu-environment-variables",
       "vellum.framework.gpu-surface-lease",
+      "vellum.framework.graphite-image-cache-key",
       "vellum.framework.host-param-surface-model",
       "vellum.framework.host-pointer-session",
+      "vellum.framework.host-run-loop",
+      "vellum.framework.interaction-router",
       "vellum.framework.js-bytecode-embed",
       "vellum.framework.jsx-lock",
       "vellum.framework.knob-fine-drag",
@@ -99,7 +114,12 @@
       "vellum.framework.macos-text-accessibility",
       "vellum.framework.macos-view-accessibility-install",
       "vellum.framework.macos-window-host-accessibility",
+      "vellum.framework.main-thread-period-grid",
+      "vellum.framework.main-thread-shared-source",
       "vellum.framework.main-thread-timer",
+      "vellum.framework.midi-learn-decode",
+      "vellum.framework.midi-learn-persistence",
+      "vellum.framework.midi-learn-persistence-linkage",
       "vellum.framework.modifier-keys",
       "vellum.framework.native-dialog-delivery",
       "vellum.framework.native-materializer-part1",
@@ -107,6 +127,7 @@
       "vellum.framework.native-materializer-part3",
       "vellum.framework.native-materializer-part4",
       "vellum.framework.param-model-binding",
+      "vellum.framework.plugin-instance-hooks",
       "vellum.framework.plugin-view-host-cursor",
       "vellum.framework.plugin-view-host-key-contract",
       "vellum.framework.plugin-view-host-key-ownership",
@@ -117,12 +138,20 @@
       "vellum.framework.plugin-view-host-text-input-frameworks",
       "vellum.framework.plugin-view-host-wheel",
       "vellum.framework.pointer-input",
+      "vellum.framework.popup-placement",
+      "vellum.framework.popup-window-stub",
+      "vellum.framework.preset-library",
+      "vellum.framework.preset-metadata-store",
+      "vellum.framework.preset-program-map",
       "vellum.framework.react-materialization",
+      "vellum.framework.reload-autocaps",
+      "vellum.framework.reload-capabilities",
       "vellum.framework.render-pass",
       "vellum.framework.render-surface-logic",
       "vellum.framework.runtime-import-parsers",
       "vellum.framework.runtime-log-header-consumer",
       "vellum.framework.screenshot-orientation",
+      "vellum.framework.screenshot-skia",
       "vellum.framework.scripted-ui-param-model",
       "vellum.framework.selection-delimiter-only-except-list-fails",
       "vellum.framework.selection-empty-except-list-fails",
@@ -131,6 +160,7 @@
       "vellum.framework.skp-capture",
       "vellum.framework.stationary-hover",
       "vellum.framework.stitch-transport-bar-parity",
+      "vellum.framework.test-visibility",
       "vellum.framework.text-button-measure",
       "vellum.framework.text-shaper-break-anywhere",
       "vellum.framework.trace-consumer",
@@ -140,7 +170,13 @@
       "vellum.framework.web-view-header-consumer",
       "vellum.framework.widget-bridge",
       "vellum.framework.widget-bridge-param-model",
+      "vellum.framework.win-plugin-input-router",
+      "vellum.framework.win-pointer-input",
       "vellum.framework.windows-accessibility",
+      "vellum.framework.windows-bonjour-backend",
+      "vellum.framework.windows-bonjour-dnssd",
+      "vellum.framework.x11-resize-echo",
+      "vellum.framework.xml-properties-file-backup",
       "vellum.gpu-runtime-artifact-unit",
       "vellum.grouping",
       "vellum.hit-test",
@@ -272,6 +308,9 @@
     ],
     "gpu": [
       "gpu-runtime.blob-cache",
+      "gpu-runtime.blob-cache-adapter-required",
+      "gpu-runtime.blob-cache-no-adapter",
+      "gpu-runtime.blob-cache-setup-failure",
       "gpu-runtime.device",
       "gpu-runtime.device-release",
       "gpu-runtime.graphite-old-sdk-host",
@@ -280,6 +319,8 @@
       "vellum.app-host-canvas-asset",
       "vellum.app-host-claude-design-import",
       "vellum.app-host-design-anchor-dump",
+      "vellum.app-host-embedded-view",
+      "vellum.app-host-header-consumer",
       "vellum.app-host-html-import-geometry",
       "vellum.app-host-html-import-pixels",
       "vellum.app-host-manual-clock-capture",
@@ -357,6 +398,7 @@
       "vellum.gpu.faded_command_layers",
       "vellum.gpu.frame-debug",
       "vellum.gpu.frame-driver",
+      "vellum.gpu.frame_readback_has_pixels",
       "vellum.gpu.group_opacity_layers",
       "vellum.gpu.grouping_version_refusal",
       "vellum.gpu.image-node",
@@ -396,7 +438,6 @@
       "vellum.macos-accessibility",
       "vellum.provider-dead-strip",
       "vellum.provider-exports-in-tree",
-      "vellum.provider-public-api",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
@@ -443,6 +484,7 @@
       "vellum.install-consumer-nested-libdir",
       "vellum.mirror-install-consumer",
       "vellum.provenance-unit",
+      "vellum.provider-public-api",
       "vellum.rmlui.cpu-bench",
       "vellum.rmlui.cpu-bench-2x",
       "vellum.rmlui.install-consumer-native",
@@ -470,6 +512,18 @@
     "gpu-runtime.blob-cache": [
       "gpu-runtime/tests/dawn_blob_cache_test.cpp"
     ],
+    "gpu-runtime.blob-cache-adapter-required": [
+      "gpu-runtime/tests/dawn_blob_cache_test.cpp",
+      "gpu-runtime/tests/expect_exit.cmake"
+    ],
+    "gpu-runtime.blob-cache-no-adapter": [
+      "gpu-runtime/tests/dawn_blob_cache_test.cpp",
+      "gpu-runtime/tests/expect_exit.cmake"
+    ],
+    "gpu-runtime.blob-cache-setup-failure": [
+      "gpu-runtime/tests/dawn_blob_cache_test.cpp",
+      "gpu-runtime/tests/expect_exit.cmake"
+    ],
     "gpu-runtime.device": [
       "gpu-runtime/tests/device_test.cpp"
     ],
@@ -488,8 +542,10 @@
     "vellum.app-host": [
       "apps/app-host/component_registry.cpp",
       "apps/app-host/macos_accessibility.mm",
+      "apps/app-host/main.cpp",
       "apps/app-host/main.mm",
       "apps/app-host/options.cpp",
+      "apps/app-host/tests/application_host_header_consumer.cpp",
       "apps/app-host/text_semantics.mm"
     ],
     "vellum.app-host-agent-workflow": [
@@ -504,6 +560,15 @@
     ],
     "vellum.app-host-design-anchor-dump": [
       "apps/app-host/test_design_anchor_dump.py"
+    ],
+    "vellum.app-host-embedded-view": [
+      "apps/app-host/include/vellum/app_host/application_host.hpp",
+      "apps/app-host/main.mm",
+      "apps/app-host/test_embedded_view.mm"
+    ],
+    "vellum.app-host-header-consumer": [
+      "apps/app-host/include/vellum/app_host/application_host.hpp",
+      "apps/app-host/tests/application_host_header_consumer.cpp"
     ],
     "vellum.app-host-html-import-geometry": [
       "apps/app-host/test_html_import_geometry.py"
@@ -647,6 +712,7 @@
       "tools/framework-tests/test_layout.hpp"
     ],
     "vellum.framework.plugin-view-host-frame-driver": [
+      "tools/framework-tests/frame_spacing.hpp",
       "tools/framework-tests/frame_timing_environment.hpp",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
@@ -654,6 +720,7 @@
     ],
     "vellum.framework.plugin-view-host-frame-driver-required-failure": [
       "cmake/CheckRequiredGpuFailure.cmake",
+      "tools/framework-tests/frame_spacing.hpp",
       "tools/framework-tests/frame_timing_environment.hpp",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
@@ -859,6 +926,9 @@
       "graphics/tests/frame_driver_gpu_test.cpp",
       "graphics/tests/support/gpu_test_environment.hpp",
       "graphics/tests/support/scene_capture_harness.hpp"
+    ],
+    "vellum.gpu.frame_readback_has_pixels": [
+      "graphics/tests/gpu_frame_readback_test.cpp"
     ],
     "vellum.gpu.group_opacity_layers": [
       "graphics/tests/gpu_style_test.cpp"
@@ -1186,6 +1256,9 @@
     ]
   },
   "own-source-unresolved": {
+    "gpu-runtime.blob-cache-adapter-required": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "gpu-runtime.blob-cache-no-adapter": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
+    "gpu-runtime.blob-cache-setup-failure": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "gpu-runtime.install-consumer": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.framework.threejs-render": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
     "vellum.framework.threejs-scene": "the registration runs a CMake script, a build target or a variable-built name, so no source file is named",
@@ -1215,5 +1288,5 @@
     "vellum.framework.plugin-view-host-live-resize",
     "vellum.framework.plugin-view-host-reentrant-paint"
   ],
-  "note": "slow also covers tests that need an input only the GPU lane provides: vellum.mirror-install-consumer and vellum.design-emitter-conformance need VELLUM_VIEW_AUDIO_ARCHIVE, fetched from a Pulp release by tools/mirror/fetch_view_audio_archive.py; vellum.framework.threejs-modules needs V8, which only the GPU lane configures. cheap-lane-extra names the slow tests the pull-request cheap lane also runs (its configure passes the view-audio archive); run-first names the tests the full proof runs before the rest of ctest. The cheap lane reads cheap-lane-extra from the base branch, so a pull request cannot drop one. gpu-only-coverage names, for every gpu or slow test the cheap lane does not run, the repository paths whose change only that test can catch; scripts/classify_gpu_proof.py runs the early full proof for a pull request that changes one, and scripts/test_ctest_classes.py requires an entry for every such test."
+  "note": "slow also covers tests that need an input only the GPU lane provides: vellum.mirror-install-consumer and vellum.design-emitter-conformance need VELLUM_VIEW_AUDIO_ARCHIVE, fetched from a Pulp release by tools/mirror/fetch_view_audio_archive.py; vellum.framework.threejs-modules needs V8, which only the GPU lane configures. vellum.provider-public-api reads the Skia/Dawn provider and its link map, which only the GPU lane builds; it uses no GPU, so it runs beside the gpu tests rather than among them. cheap-lane-extra names the slow tests the pull-request cheap lane also runs (its configure passes the view-audio archive); run-first names the tests the full proof runs before the rest of ctest. The cheap lane reads cheap-lane-extra from the base branch, so a pull request cannot drop one. gpu-only-coverage names, for every gpu or slow test the cheap lane does not run, the repository paths whose change only that test can catch; scripts/classify_gpu_proof.py runs the early full proof for a pull request that changes one, and scripts/test_ctest_classes.py requires an entry for every such test."
 }
