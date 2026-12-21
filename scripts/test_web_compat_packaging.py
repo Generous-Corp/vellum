@@ -275,6 +275,19 @@ class WebCompatPackagingTests(unittest.TestCase):
                                      f"-DCMAKE_PREFIX_PATH={prefix}",
                                      f"-DVellum_DIR={prefix / self.libdir / 'cmake/Vellum'}")
 
+    def test_installed_package_carries_the_prelude_dependency_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = self._install_package(Path(tmp))
+            manifest = self._manifest(prefix)
+        names = {entry["name"] for entry in manifest["preludes"]}
+        expected = {
+            "css-colors.js", "css-parser.js", "web-compat-element.js",
+            "web-compat-document.js", "web-compat-document-selectors.js",
+            "web-compat-dom-ops.js", "web-compat-scheduler.js", "import-runtime.js",
+        }
+        self.assertTrue(expected.issubset(names))
+        self.assertEqual(len(names), len(manifest["preludes"]))
+
     def test_manifest_matches_the_source_registry(self):
         with tempfile.TemporaryDirectory() as tmp:
             prefix = self._install_package(Path(tmp))
