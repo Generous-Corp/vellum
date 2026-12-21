@@ -221,9 +221,15 @@ jobs:
               "status": "completed",
               "conclusion": "success",
           }
-          for key, value in expected.items():
-              if run.get(key) != value:
-                  raise SystemExit(f"validation source run {key} differs")
+          def matches_source_run(run, expected):
+              expected_id = expected["id"]
+              if type(run.get("id")) is not int or run["id"] != expected_id:
+                  return False
+              return all(type(run.get(key)) is type(value) and run.get(key) == value
+                         for key, value in expected.items() if key != "id")
+
+          if not matches_source_run(run, expected):
+              raise SystemExit("validation source run differs")
           PY
           remote_row="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '[.object.type, .object.sha] | @tsv')"
           read -r remote_type tag_object_sha <<EOF
@@ -597,9 +603,15 @@ jobs:
               "status": "completed",
               "conclusion": "success",
           }
-          for key, value in expected.items():
-              if run.get(key) != value:
-                  raise SystemExit(f"source run {key} differs: {run.get(key)!r}")
+          def matches_source_run(run, expected):
+              expected_id = expected["id"]
+              if type(run.get("id")) is not int or run["id"] != expected_id:
+                  return False
+              return all(type(run.get(key)) is type(value) and run.get(key) == value
+                         for key, value in expected.items() if key != "id")
+
+          if not matches_source_run(run, expected):
+              raise SystemExit("source run differs")
           pages = json.loads((root / "source-run-jobs.json").read_text())
           if not isinstance(pages, list) or not all(
               isinstance(page, dict) and isinstance(page.get("jobs"), list)

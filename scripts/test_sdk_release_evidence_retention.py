@@ -495,6 +495,43 @@ class RendererBindingTest(unittest.TestCase):
                         self.assertNotEqual(result.returncode, 0)
                         self.assertIn("Intel source job is not bound", result.stderr)
 
+    def test_source_run_id_requires_a_strict_integer_in_both_readers(self) -> None:
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        cases = (
+            ("validate-sdk-artifacts", "Bind the artifact run to an owner-signed tag before execution"),
+            ("finalize-sdk-release", "Bind the exact successful build run and signed tag"),
+        )
+        sha = "a" * 40
+        for source_run_id, payload_id, succeeds in ((42, 42, True), (42, 42.0, False),
+                                                    (1, True, False)):
+            for job_name, step_name in cases:
+                with self.subTest(job=job_name, payload_id=payload_id):
+                    steps = workflow["jobs"][job_name]["steps"]
+                    step = next(step for step in steps if step.get("name") == step_name)
+                    checks = re.findall(r"python3 - <<'PY'\n(.*?)\nPY", step["run"], re.S)
+                    marker = "validation-source-run.json" if job_name == "validate-sdk-artifacts" else "source-run.json"
+                    check = next(check for check in checks if marker in check)
+                    with tempfile.TemporaryDirectory() as directory:
+                        run = {"id": payload_id, "name": "Locked macOS GPU proof",
+                               "path": ".github/workflows/gpu-macos.yml", "event": "push",
+                               "head_branch": "v1.2.3", "head_sha": sha, "status": "completed",
+                               "conclusion": "success"}
+                        Path(directory, "validation-source-run.json").write_text(json.dumps(run))
+                        Path(directory, "source-run.json").write_text(json.dumps(run))
+                        jobs = [{"name": name, "id": 99, "conclusion": "success", "head_sha": sha}
+                                for name in ("gpu-macos-arm64", "sterile-consumer", "sdk-intel-release")]
+                        Path(directory, "source-run-jobs.json").write_text(json.dumps([{"jobs": jobs}]))
+                        env = {**os.environ, "RUNNER_TEMP": directory,
+                               "SOURCE_RUN_ID": str(source_run_id), "SOURCE_COMMIT": sha,
+                               "RELEASE_TAG": "v1.2.3",
+                               "RELEASE_MATRIX": '{"include":[{"platform":"darwin-x64"}]}'}
+                        result = subprocess.run([sys.executable, "-c", check], env=env,
+                                                capture_output=True, text=True)
+                        if succeeds:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                        else:
+                            self.assertNotEqual(result.returncode, 0, result.stderr)
+
     def test_duplicate_binding_members_are_rejected(self) -> None:
         workflow = yaml.safe_load(WORKFLOW.read_text())
         steps = workflow["jobs"]["finalize-sdk-release"]["steps"]
