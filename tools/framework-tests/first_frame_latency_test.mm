@@ -101,7 +101,6 @@ void write_sample() {
            << "  \"sandboxed\": " << (sandboxed ? "true" : "false") << ",\n"
            << "  \"timings_ms\": {\n"
            << "    \"adapter_device_creation\": " << snapshot.adapter_ms + snapshot.device_ms << ",\n"
-           << "    \"dawn_shader_work\": " << snapshot.device_ms << ",\n"
            << "    \"graphite_pipeline_compilation\": " << snapshot.graphite_ms << ",\n"
            << "    \"first_present\": " << first_present_ms << ",\n"
            << "    \"offscreen_readback\": " << readback_ms << ",\n"

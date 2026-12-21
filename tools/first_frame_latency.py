@@ -7,6 +7,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import statistics
 import subprocess
 from pathlib import Path
@@ -14,7 +15,6 @@ from typing import Any
 
 STAGES = (
     "adapter_device_creation",
-    "dawn_shader_work",
     "graphite_pipeline_compilation",
     "first_present",
     "offscreen_readback",
@@ -98,17 +98,36 @@ def write_report(summary: dict[str, Any], path: Path) -> None:
 def run_samples(harness: Path, output_dir: Path, repetitions: int) -> list[dict[str, Any]]:
     output_dir.mkdir(parents=True, exist_ok=True)
     samples: list[dict[str, Any]] = []
+    cache_root = output_dir / ".dawn-cache"
+    shutil.rmtree(cache_root, ignore_errors=True)
+
+    def run_once(mode: str, output: Path, cache_dir: Path | None) -> None:
+        environment = os.environ.copy()
+        environment["VELLUM_FIRST_FRAME_MODE"] = mode
+        environment["VELLUM_FIRST_FRAME_SAMPLE"] = str(output)
+        if mode == "cache-disabled":
+            environment["VELLUM_DAWN_BLOB_CACHE"] = "0"
+            environment["VELLUM_GPU_CACHE_DIR"] = "off"
+        else:
+            environment.pop("VELLUM_DAWN_BLOB_CACHE", None)
+            environment["VELLUM_GPU_CACHE_DIR"] = str(cache_dir)
+        subprocess.run([str(harness)], check=True, env=environment)
+        validate_sample(json.loads(output.read_text(encoding="utf-8")))
+
     for mode in MODES:
+        if mode == "warm":
+            warm_cache = cache_root / "warm"
+            warm_cache.mkdir(parents=True)
+            run_once(mode, output_dir / ".warm-prime.json", warm_cache)
         for index in range(repetitions):
             output = output_dir / f"{mode}-{index + 1}.json"
-            environment = os.environ.copy()
-            environment["VELLUM_FIRST_FRAME_MODE"] = mode
-            if mode == "cache-disabled":
-                environment["VELLUM_DAWN_BLOB_CACHE"] = "0"
-            environment["VELLUM_FIRST_FRAME_SAMPLE"] = str(output)
-            subprocess.run([str(harness)], check=True, env=environment)
+            cache_dir = cache_root / mode / str(index + 1) if mode == "cold" else (
+                cache_root / "warm" if mode == "warm" else None
+            )
+            if cache_dir is not None:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+            run_once(mode, output, cache_dir)
             sample = json.loads(output.read_text(encoding="utf-8"))
-            validate_sample(sample)
             samples.append(sample)
     return samples
 
