@@ -391,18 +391,12 @@ if [ -n "$version" ]; then
     latest|vlatest|'') printf '%s\n' 'Release installs require an exact version, not latest.' >&2; exit 2 ;;
     v*) version=${version#v} ;;
   esac
-  # An official retired version is never installed: it names bytes that no
-  # longer exist or were never published; see provenance/retired-release-tags.json.
-  # Explicit custom release bases are local or private fixtures and may use a
-  # retired coordinate to exercise the rest of the installer. The list is
-  # literal because this bootstrap runs standalone from a release asset,
-  # without the repository's records; cli/tests/test_installer.py fails unless
-  # this list equals that record's tags exactly.
-  if [ "$release_base" = "$official_release_base" ]; then
-    case "$version" in
-      0.1.7|0.1.8|0.1.9|0.2.10) printf '%s\n' "Vellum v$version is a retired release and cannot be installed; choose a published version from https://github.com/Generous-Corp/vellum/releases." >&2; exit 2 ;;
-    esac
-  fi
+  # A retired version is refused before downloading from any source.
+  # This standalone bootstrap carries a literal list; the installer test
+  # checks it against provenance/retired-release-tags.json.
+  case "$version" in
+    0.1.7|0.1.8|0.1.9|0.2.10) printf '%s\n' "Vellum v$version is a retired release and cannot be installed; choose a published version from https://github.com/Generous-Corp/vellum/releases." >&2; exit 2 ;;
+  esac
   case "$version" in *[!0-9A-Za-z._-]*) printf '%s\n' 'Release version contains unsafe characters.' >&2; exit 2 ;; esac
   if [ -z "$release_target" ]; then
     case "$(uname -s)" in
