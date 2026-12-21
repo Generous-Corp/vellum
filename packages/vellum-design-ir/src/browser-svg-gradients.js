@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 const GRADIENT_TAGS = new Set(['linearGradient', 'radialGradient']);
+const DEFINITION_TAGS = new Set([...GRADIENT_TAGS, 'filter']);
 const LOCAL_PAINT_REFERENCE = /url\(\s*["']?#([\w.-]+)["']?\s*\)/g;
 
 function* descendants(root) {
@@ -22,14 +23,14 @@ export function indexBrowserSvgDefinitions(root, tagName) {
     for (const node of descendants(root)) {
         const id = attributes(node).id;
         if (typeof id === 'string' && id && !ids.has(id)) {
-            ids.set(id, GRADIENT_TAGS.has(tagName(node)) ? node : null);
+            ids.set(id, DEFINITION_TAGS.has(tagName(node)) ? node : null);
         }
     }
     return ids;
 }
 
 /**
- * Read gradient definitions from the settled browser document, including
+ * Read paint and filter definitions from the settled browser document, including
  * definitions inside SVG layers that the capture replaced with images.
  */
 export function indexSnapshotSvgDefinitions(snapshot) {
@@ -38,6 +39,7 @@ export function indexSnapshotSvgDefinitions(snapshot) {
     if (!Array.isArray(nodes?.attributes) || !Array.isArray(nodes.parentIndex)) return null;
     const ids = new Map();
     const gradientOwners = new Map();
+    const filterOwners = new Map();
     const attrMap = (row) => {
         const attrs = Object.create(null);
         for (let i = 0; i + 1 < row.length; i += 2)
@@ -48,11 +50,18 @@ export function indexSnapshotSvgDefinitions(snapshot) {
         const attrs = attrMap(nodes.attributes[i] ?? []);
         const name = strings[nodes.nodeName[i]];
         if (attrs.id && !ids.has(attrs.id)) {
-            const gradient = GRADIENT_TAGS.has(name)
+            const definition = DEFINITION_TAGS.has(name)
                 ? { name, properties: { attributes: attrs }, children: [] }
                 : null;
-            ids.set(attrs.id, gradient);
-            if (gradient) gradientOwners.set(i, gradient);
+            ids.set(attrs.id, definition);
+            if (name === 'filter') filterOwners.set(i, definition);
+            if (GRADIENT_TAGS.has(name)) gradientOwners.set(i, definition);
+        }
+        const filterParent = filterOwners.get(nodes.parentIndex[i]);
+        if (filterParent && typeof name === 'string' && XML_NAME.test(name)) {
+            const primitive = { name, properties: { attributes: attrs }, children: [] };
+            filterParent.children.push(primitive);
+            filterOwners.set(i, primitive);
         }
         if (name === 'stop') {
             gradientOwners.get(nodes.parentIndex[i])?.children.push({
@@ -63,14 +72,14 @@ export function indexSnapshotSvgDefinitions(snapshot) {
     return ids;
 }
 
-/** Resolve sibling SVG paint servers and their local inheritance dependencies. */
-export function browserSvgGradientDependencies(svg, definitions) {
+/** Resolve sibling SVG paint and filter references and their local dependencies. */
+export function browserSvgDefinitionDependencies(svg, definitions) {
     const localIds = new Set();
     const requested = new Set();
     for (const node of descendants(svg)) {
         const attrs = attributes(node);
         if (attrs.id) localIds.add(attrs.id);
-        for (const key of ['fill', 'stroke', 'style']) {
+        for (const key of ['fill', 'stroke', 'style', 'filter']) {
             if (typeof attrs[key] !== 'string') continue;
             for (const [, id] of attrs[key].matchAll(LOCAL_PAINT_REFERENCE)) requested.add(id);
         }
@@ -113,7 +122,7 @@ function serializeSvgNode(node, tagName, extra = '', depth = 0) {
 }
 
 export function serializeBrowserSvg(svg, definitions, tagName) {
-    const dependencies = browserSvgGradientDependencies(svg, definitions);
+    const dependencies = browserSvgDefinitionDependencies(svg, definitions);
     const defs = dependencies.length
         ? `<defs>${dependencies.map((node) => serializeSvgNode(node, tagName)).join('')}</defs>`
         : '';
@@ -132,6 +141,7 @@ export function serializeBrowserSvg(svg, definitions, tagName) {
 /** Extract simple SVG labels using Chromium's laid-out text bounds. */
 export function extractBrowserSvgLabels(svg, tagName) {
     const labels = [];
+    const directLabels = [];
     function extract(node, x, y) {
         const layout = node.properties?.layout;
         const left = x + (layout?.x ?? 0);
@@ -163,6 +173,10 @@ export function extractBrowserSvgLabels(svg, tagName) {
         if (!node.children?.length) return node;
         return { ...node, children: node.children.map(child => extract(child, left, top)).filter(Boolean) };
     }
-    const geometry = { ...svg, children: svg.children.map(child => extract(child, 0, 0)).filter(Boolean) };
-    return { geometry, labels };
+    const geometry = { ...svg, children: svg.children.map((child) => {
+        const lowered = extract(child, 0, 0);
+        if (lowered === null) directLabels.push(labels.at(-1));
+        return lowered;
+    }) };
+    return { geometry, labels, directLabels };
 }

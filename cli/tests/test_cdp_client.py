@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "cli"))
 from vellum_cdp import CdpAdmission
 from vellum_cdp_client import (CANVAS_DATA_URLS_EXPRESSION, IMAGE_DATA_URLS_EXPRESSION,
-                               CdpClient, CdpClientError, FIXED_EXPRESSIONS)
+                               CdpClient, CdpClientError, FIXED_EXPRESSIONS, STATIC_SVG_EXPRESSION)
 sys.path.pop(0)
 
 
@@ -275,15 +275,17 @@ class CdpClientTests(unittest.TestCase):
         finally:
             _FakeCdpHandler.loading_polls = 0
 
-    def test_runtime_evaluate_runs_only_the_fixed_readiness_check(self) -> None:
+    def test_runtime_evaluate_accepts_only_fixed_capture_expressions(self) -> None:
         client = object.__new__(CdpClient)
         client._socket = None
         for params in ({"expression": "fetch('/x')", "returnByValue": True},
                        {"expression": vellum_cdp_client_module().READINESS_EXPRESSION},
                        {"expression": vellum_cdp_client_module().READINESS_EXPRESSION,
-                        "returnByValue": True, "awaitPromise": True}):
+                        "returnByValue": True, "awaitPromise": True},
+                       {"expression": vellum_cdp_client_module().STATIC_SVG_EXPRESSION,
+                        "returnByValue": True}):
             with self.subTest(params=params):
-                with self.assertRaisesRegex(CdpClientError, "limited to the fixed readiness check"):
+                with self.assertRaisesRegex(CdpClientError, "limited to the fixed capture expressions"):
                     client.command("Runtime.evaluate", params)
 
     def test_paused_virtual_time_hangs_the_screenshot(self) -> None:
@@ -370,6 +372,21 @@ class CdpClientTests(unittest.TestCase):
         }  # type: ignore[method-assign]
         self.assertEqual(client.capture_canvas_data_urls(),
                          [None, {"mimeType": "image/png", "data": encoded}])
+
+    def test_static_svg_capture_awaits_the_bounded_image_decode(self) -> None:
+        client = object.__new__(CdpClient)
+        encoded = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
+        calls = []
+        client.command = lambda method, params=None: (
+            calls.append((method, params)) or {
+                "result": {"value": [f"data:image/png;base64,{encoded}", None]},
+            }
+        )  # type: ignore[method-assign]
+        self.assertEqual(client.capture_static_svg_data_urls(), [
+            {"mimeType": "image/png", "data": encoded}, None])
+        self.assertEqual(calls[0][1], {
+            "expression": STATIC_SVG_EXPRESSION, "returnByValue": True, "awaitPromise": True,
+        })
 
     @unittest.skipIf(shutil.which("node") is None, "node is not installed")
     def test_canvas_expression_yields_null_for_tainted_and_empty_canvases(self) -> None:
