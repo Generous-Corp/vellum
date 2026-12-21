@@ -779,14 +779,14 @@ function resolvedDesignActions(document, bindings, actions) {
     return resolved;
 }
 
-export function Design({ document, actions = {}, bindings = null, tokenLayers = undefined }) {
+export function Design({ document, actions = {}, bindings = null, tokenLayers = undefined, viewport }) {
     if (!document || typeof document !== 'object' || !document.root ||
         typeof actions !== 'object' || actions === null || Array.isArray(actions)) {
         throw new TypeError('Design requires a normalized document and an action map');
     }
     return materialize(
         normalizedDocument(document),
-        { actions: resolvedDesignActions(document, bindings, actions), tokenLayers },
+        { actions: resolvedDesignActions(document, bindings, actions), tokenLayers, viewport },
         (nodeId) => `Design binding target is missing from imported design: ${nodeId}`,
     );
 }
