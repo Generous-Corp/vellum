@@ -252,7 +252,7 @@ class InstallerTests(unittest.TestCase):
             sw_vers.chmod(0o755)
             rejected = _run_installer(
                 root / "rejected-prefix",
-                "--version", "0.2.10",
+                "--version", "0.2.9",
                 env=environment,
             )
             self.assertNotEqual(rejected.returncode, 0)
@@ -268,7 +268,7 @@ class InstallerTests(unittest.TestCase):
             )
             accepted_boundary = _run_installer(
                 root / "accepted-prefix",
-                "--version", "0.2.10",
+                "--version", "0.2.9",
                 env=environment,
             )
             self.assertNotEqual(accepted_boundary.returncode, 0)
@@ -371,7 +371,7 @@ class InstallerTests(unittest.TestCase):
             }
             rejected = _run_installer(
                 root / "prefix",
-                "--version", "0.2.10",
+                "--version", "0.2.9",
                 env=environment,
             )
             self.assertNotEqual(rejected.returncode, 0)
