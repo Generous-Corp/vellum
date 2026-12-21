@@ -18,6 +18,10 @@ import textwrap
 import unittest
 from pathlib import Path
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sdk_release_matrix as release_matrix  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/sdk-release.yml"
 TAG = "v9.9.9"
@@ -103,6 +107,32 @@ if args and args[0] == "api":
 print(f"fake gh: unexpected call {args}", file=sys.stderr)
 sys.exit(2)
 '''
+
+
+class AndroidReleaseMatrixContractTest(unittest.TestCase):
+    MATRIX = json.dumps({
+        "include": [
+            {"platform": "darwin-arm64", "source_artifact": "vellum-gpu-macos-arm64-evidence"},
+            {"platform": "android-arm64-v8a", "source_artifact": "vellum-gpu-android-arm64-v8a-evidence"},
+            {"platform": "android-x86_64", "source_artifact": "vellum-gpu-android-x86_64-evidence"},
+        ]
+    })
+
+    def test_release_contract_contains_both_android_abis(self) -> None:
+        self.assertEqual(
+            release_matrix.require_android_release_legs(self.MATRIX),
+            [("darwin-arm64", "vellum-gpu-macos-arm64-evidence"), *release_matrix.ANDROID_RELEASE_LEGS],
+        )
+
+    def test_release_contract_refuses_a_missing_android_abi(self) -> None:
+        missing = json.dumps({
+            "include": [
+                {"platform": "darwin-arm64", "source_artifact": "vellum-gpu-macos-arm64-evidence"},
+                {"platform": "android-arm64-v8a", "source_artifact": "vellum-gpu-android-arm64-v8a-evidence"},
+            ]
+        })
+        with self.assertRaisesRegex(ValueError, "missing android-x86_64"):
+            release_matrix.require_android_release_legs(missing)
 
 
 def selection_shell(workflow_text: str) -> str:

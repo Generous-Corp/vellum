@@ -128,7 +128,7 @@ jobs:
               exit 2
             end
           '; then
-            intel=',{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
+            intel='{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
           else
             status=$?
             test "$status" = 3 || exit "$status"
@@ -144,8 +144,38 @@ jobs:
             }
             legacy_only=true
           fi
-          printf 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}%s]}\n' \
-            "$intel" >> "$GITHUB_OUTPUT"
+          matrix="$(INTEL_LEG="$intel" python3 - <<'PY'
+          import json
+          import os
+
+          entries = [
+              {"platform": "darwin-arm64", "source_artifact": "vellum-gpu-macos-arm64-evidence"},
+          ]
+          if os.environ["INTEL_LEG"]:
+              entries.append(json.loads(os.environ["INTEL_LEG"]))
+          entries.extend([
+              {"platform": "android-arm64-v8a", "source_artifact": "vellum-gpu-android-arm64-v8a-evidence"},
+              {"platform": "android-x86_64", "source_artifact": "vellum-gpu-android-x86_64-evidence"},
+          ])
+          print(json.dumps({"include": entries}, separators=(",", ":")))
+          PY
+          )"
+          MATRIX="$matrix" python3 - <<'PY'
+          import json
+          import os
+
+          entries = json.loads(os.environ["MATRIX"])["include"]
+          expected = {
+              "android-arm64-v8a": "vellum-gpu-android-arm64-v8a-evidence",
+              "android-x86_64": "vellum-gpu-android-x86_64-evidence",
+          }
+          actual = {row.get("platform"): row.get("source_artifact") for row in entries
+                    if row.get("platform") in expected}
+          if actual != expected:
+              missing = sorted(set(expected) - set(actual))
+              raise SystemExit("Android release matrix is incomplete: missing " + ", ".join(missing))
+          PY
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
           printf 'legacy-only=%s\n' "$legacy_only" >> "$GITHUB_OUTPUT"
 
   validate-sdk-artifacts:
@@ -154,7 +184,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}
-    runs-on: ${{ fromJSON(matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-latest"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
       SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}

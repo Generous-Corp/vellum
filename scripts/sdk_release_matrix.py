@@ -35,6 +35,10 @@ ARCHIVES = ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk")
 INSTALLERS = ("install.sh", "install_core.py")
 LEGACY_PLATFORM = "darwin-arm64"
 PULP_REPOSITORY = "Generous-Corp/pulp"
+ANDROID_RELEASE_LEGS = (
+    ("android-arm64-v8a", "vellum-gpu-android-arm64-v8a-evidence"),
+    ("android-x86_64", "vellum-gpu-android-x86_64-evidence"),
+)
 
 
 def reject_duplicates(pairs: list[tuple[str, object]]) -> dict:
@@ -71,13 +75,32 @@ def legs(matrix: str) -> list[tuple[str, str]]:
     for entry in entries:
         platform, artifact = entry["platform"], entry["source_artifact"]
         if (not isinstance(platform, str) or not isinstance(artifact, str)
-                or not re.fullmatch(r"[a-z0-9]+-[a-z0-9_]+", platform)
+                or not re.fullmatch(r"[a-z0-9]+-[a-z0-9_-]+", platform)
                 or not re.fullmatch(r"vellum-gpu-[a-z0-9_-]+-evidence", artifact)):
             raise ValueError("invalid release matrix entry")
         result.append((platform, artifact))
     if any(len(set(column)) != len(result) for column in zip(*result)):
         raise ValueError("duplicate release platform or source artifact")
     return result
+
+
+def require_android_release_legs(matrix: str) -> list[tuple[str, str]]:
+    """Require both Android ABI legs before a release matrix can proceed."""
+
+    selected = legs(matrix)
+    expected = dict(ANDROID_RELEASE_LEGS)
+    actual = {platform: artifact for platform, artifact in selected
+              if platform in expected}
+    if actual != expected:
+        missing = sorted(set(expected) - set(actual))
+        unexpected = sorted(set(actual) - set(expected))
+        details = []
+        if missing:
+            details.append("missing " + ", ".join(missing))
+        if unexpected:
+            details.append("unexpected " + ", ".join(unexpected))
+        raise ValueError("Android release matrix is incomplete: " + "; ".join(details))
+    return selected
 
 
 def trusted_leg(root: Path, platform: str) -> Path:
@@ -527,7 +550,14 @@ def check_mirror(mirror: object) -> None:
 # Whether each target's SDK is the native application SDK (True) or the GPU +
 # mirror SDK (False): sdk_target_profile.PROFILES, which a policy file may not
 # import; cli/tests/test_gpu_mirror_validation.py holds the two equal.
-APPLICATION_PROFILES = {"darwin-arm64": True, "darwin-x64": False, "linux-x64": False, "windows-x64": False}
+APPLICATION_PROFILES = {
+    "darwin-arm64": True,
+    "darwin-x64": False,
+    "linux-x64": False,
+    "windows-x64": False,
+    "android-arm64-v8a": False,
+    "android-x86_64": False,
+}
 
 
 def application_profile(platform: str) -> bool:
@@ -888,11 +918,12 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("legs", "assets", "checksums", "verify-sdk", "bind-trust",
+    parser.add_argument("command", choices=("legs", "require-android", "assets", "checksums", "verify-sdk", "bind-trust",
                                             "materialize-pin", "download-validation", "select-validation",
                                             "verify-renderer-binding", "download-source"))
     parser.add_argument("--validated", action="store_true")
     parser.add_argument("--platform")
+    parser.add_argument("--matrix")
     parser.add_argument("--legacy-only", choices=("true", "false"))
     parser.add_argument("--binding-root", type=Path)
     parser.add_argument("--source")
@@ -901,6 +932,11 @@ def main() -> int:
     parser.add_argument("--archive", type=Path)
     args = parser.parse_args()
     try:
+        if args.command == "require-android":
+            if args.matrix is None:
+                raise ValueError("require-android needs --matrix")
+            require_android_release_legs(args.matrix)
+            return 0
         if args.command == "verify-renderer-binding":
             if any(value is None for value in (args.binding_root, args.platform, args.source,
                                                args.lock, args.jobs, args.archive, args.legacy_only)):

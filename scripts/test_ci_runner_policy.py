@@ -3430,7 +3430,7 @@ class RunnerPolicyTests(unittest.TestCase):
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs["legacy-only"], "true")
             self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
-                             ["darwin-arm64"])
+                             ["darwin-arm64", "android-arm64-v8a", "android-x86_64"])
             workflow.write_text(gpu)
             git("add", ".github")
             git("commit", "-q", "-m", "Intel release")
@@ -3443,7 +3443,7 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertEqual(outputs["legacy-only"], "false")
             matrix = json.loads(outputs["matrix"])
             self.assertEqual([leg["platform"] for leg in matrix["include"]],
-                             ["darwin-arm64", "darwin-x64"])
+                             ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64"])
             self.assertEqual(matrix["include"][1]["source_artifact"],
                              "vellum-gpu-macos-intel-evidence")
             workflow.write_text(gpu.replace("  sdk-intel-release:\n" + producer, ""))
