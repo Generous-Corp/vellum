@@ -280,6 +280,9 @@
         "script": "scripts/test_compare_sdk_archives.py"
       },
       {
+        "script": "scripts/test_assemble_universal_sdk.py"
+      },
+      {
         "discover": "tools/mirror",
         "pattern": "test_*.py"
       },

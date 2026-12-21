@@ -34,6 +34,7 @@ from verify_mirror_inertness import (  # noqa: E402
 ARCHIVES = ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk")
 INSTALLERS = ("install.sh", "install_core.py")
 LEGACY_PLATFORM = "darwin-arm64"
+UNIVERSAL_PLATFORM = "darwin-universal"
 PULP_REPOSITORY = "Generous-Corp/pulp"
 
 
@@ -216,11 +217,13 @@ def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dic
 def archives(version: str, platform: str) -> tuple[str, ...]:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("invalid release version")
-    kinds = ARCHIVES if platform != "darwin-x64" else ARCHIVES[:1]
+    kinds = ARCHIVES if platform not in ("darwin-x64",) else ARCHIVES[:1]
     return tuple(f"{kind}-{version}-{platform}.tar.gz" for kind in kinds)
 
 
 def sdk_assets(version: str, platform: str) -> tuple[str, ...]:
+    if platform == UNIVERSAL_PLATFORM:
+        return (archives(version, platform)[0],)
     sdk = archives(version, platform)[0]
     return (sdk, sdk.removesuffix(".tar.gz") + "-provider.dSYM.zip") if platform.startswith("darwin-") else (sdk,)
 
@@ -300,7 +303,10 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
     rows = {name: trusted / name for name in (*INSTALLERS, "SHA256SUMS")}
     for name in ("release-trust.json", "immutable-release-preflight.json", "release-tag-protection.json"):
         rows[name] = root / name
-    for platform in platforms:
+    release_platforms = [*platforms]
+    if {"darwin-arm64", "darwin-x64"}.issubset(platforms) and (root / "gpu" / UNIVERSAL_PLATFORM).is_dir():
+        release_platforms.append(UNIVERSAL_PLATFORM)
+    for platform in release_platforms:
         contract = publication_contract(platform)
         sdk, *companions = archives(version, platform)
         rows.update({name: root / "gpu" / platform / name
@@ -308,6 +314,14 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
         for sidecar in sdk_assets(version, platform)[1:]:
             rows[sidecar] = root / "gpu" / platform / sidecar
         suffix = "" if platform == LEGACY_PLATFORM else f"-{platform}"
+        if platform == UNIVERSAL_PLATFORM:
+            assembly = root / "gpu" / platform / "universal-assembly-verification.json"
+            for name in ("sdk-verification", "sdk-installed-validation",
+                         "gpu-runtime-verification", "rmlui-sdk-verification"):
+                rows[f"{name}{suffix}.json"] = assembly
+            for name in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
+                rows[f"{name}{suffix}.sha256"] = root / "gpu" / platform / f"{name}.sha256"
+            continue
         names = ["sdk-verification", "sdk-installed-validation"]
         if contract["companions"]:
             names.extend(("gpu-runtime-verification", "rmlui-sdk-verification"))
@@ -332,8 +346,12 @@ def checksum_line(path: Path) -> str:
 
 def write_checksums(root: Path, version: str, platforms: list[str]) -> None:
     lines = [checksum_line(root / "trusted" / name) for name in INSTALLERS]
-    for platform in platforms:
-        for name in sdk_assets(version, platform):
+    release_platforms = [*platforms]
+    if {"darwin-arm64", "darwin-x64"}.issubset(platforms) and (root / "gpu" / UNIVERSAL_PLATFORM).is_dir():
+        release_platforms.append(UNIVERSAL_PLATFORM)
+    for platform in release_platforms:
+        names = archives(version, platform) if platform == UNIVERSAL_PLATFORM else sdk_assets(version, platform)
+        for name in names:
             lines.append(checksum_line(root / "gpu" / platform / name))
     (root / "trusted/SHA256SUMS").write_bytes("".join(sorted(lines)).encode("ascii"))
 
@@ -517,7 +535,8 @@ def check_mirror(mirror: object) -> None:
 # Whether each target's SDK is the native application SDK (True) or the GPU +
 # mirror SDK (False): sdk_target_profile.PROFILES, which a policy file may not
 # import; cli/tests/test_gpu_mirror_validation.py holds the two equal.
-APPLICATION_PROFILES = {"darwin-arm64": True, "darwin-x64": False, "linux-x64": False, "windows-x64": False}
+APPLICATION_PROFILES = {"darwin-arm64": True, "darwin-x64": False, "darwin-universal": True,
+                       "linux-x64": False, "windows-x64": False}
 
 
 def application_profile(platform: str) -> bool:
@@ -534,6 +553,8 @@ def publication_contract(platform: str) -> dict[str, bool]:
     full asset set, whether or not it has a pinned-Skia build profile yet.
     """
     intel = platform == "darwin-x64"
+    if platform == UNIVERSAL_PLATFORM:
+        return {"companions": True, "web_payload": False}
     return {"companions": not intel, "web_payload": not intel}
 
 

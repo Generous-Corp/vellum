@@ -201,7 +201,13 @@ from archive bytes.
 Pass the verified pinned Skia archive explicitly to compose the target's
 pinned-Skia profile. On `darwin-arm64` that is the native application SDK: the
 installed `Vellum::Gpu` and `Vellum::Authoring` targets plus `@vellum/ui` and its
-exact esbuild/TypeScript dependencies, which need an exact Node runtime:
+exact esbuild/TypeScript dependencies, which need an exact Node runtime.
+
+Published macOS releases provide `darwin-arm64`, `darwin-x64` for Intel, and
+`darwin-universal`. The universal SDK is assembled from the verified arm64 and
+x86_64 archives and carries both Mach-O slices. `install.sh --target` accepts
+any of these three targets, while omitting `--target` selects the host
+architecture.
 
 ```sh
 skia_archive="$(python3 scripts/fetch_pinned_renderer.py)" &&

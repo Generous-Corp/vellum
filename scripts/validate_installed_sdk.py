@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tarfile
 from typing import Iterable
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -42,6 +43,35 @@ SUPPORT_ROOT = (
 
 INSTALLED_PAYLOAD_ROOT = "lib/vellum-installs/"
 ACTIVE_PAYLOAD_LINK = "lib/vellum/"
+
+
+def verify_universal_slices(archive: Path, target: str) -> None:
+    """Require every Mach-O image in a universal SDK to carry both slices."""
+    if target != "darwin-universal":
+        return
+    lipo = shutil.which("lipo")
+    if lipo is None:
+        raise ValidationError("darwin-universal validation requires lipo on the host")
+    with tempfile.TemporaryDirectory(prefix="vellum-universal-images-") as temporary:
+        root = Path(temporary)
+        with tarfile.open(archive, "r:gz") as handle:
+            for member in handle.getmembers():
+                if not member.isfile() or not member.name.startswith("sdk/"):
+                    continue
+                stream = handle.extractfile(member)
+                if stream is None:
+                    continue
+                data = stream.read()
+                if data[:4] not in {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
+                                   b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+                                   b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}:
+                    continue
+                image = root / str(len(list(root.iterdir())))
+                image.write_bytes(data)
+                result = subprocess.run([lipo, "-archs", str(image)], text=True,
+                                        capture_output=True, check=False)
+                if result.returncode or set(result.stdout.split()) != {"arm64", "x86_64"}:
+                    raise ValidationError(f"universal image lacks arm64 and x86_64 slices: {member.name}")
 
 
 def validate_installed_source_imports(prefix: Path, root: Path, env: dict[str, str], *, only: str | None = None) -> None:
@@ -890,6 +920,7 @@ def validate(
             "--archive", str(archive), "--checksums", str(checksums), "--json",
         ]).stdout, object_pairs_hook=reject_duplicates
     )
+    verify_universal_slices(archive, verification["target"])
     profile = PROFILES.get(verification["target"])
     if profile is not None and not profile.application and verification["claims"]["gpu_renderer"]:
         # A GPU + mirror SDK has no native application to install and drive.

@@ -706,6 +706,14 @@ jobs:
             python3 -I scripts/sdk_release_matrix.py download-source --validated --platform "$platform"
             python3 -I scripts/sdk_release_matrix.py verify-sdk --platform "$platform"
           done <<< "$legs"
+          if printf '%s\n' "$legs" | awk '$1 == "darwin-arm64" {arm=1} $1 == "darwin-x64" {intel=1} END {exit !(arm && intel)}'; then
+            mkdir -p "$RUNNER_TEMP/gpu/darwin-universal"
+            python3 -I scripts/assemble_universal_sdk.py \
+              --arm64-dir "$RUNNER_TEMP/gpu/darwin-arm64" \
+              --x64-dir "$RUNNER_TEMP/gpu/darwin-x64" \
+              --output-dir "$RUNNER_TEMP/gpu/darwin-universal" \
+              --version "$RELEASE_VERSION" --json
+          fi
           python3 -I scripts/sdk_release_matrix.py checksums
           python3 -I scripts/sdk_release_matrix.py bind-trust
           # Whether releases are immutable is read live now, with the finalizer

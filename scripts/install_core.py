@@ -1196,6 +1196,7 @@ def inspect_open_archive(
 TARGET_CAPABILITIES = {
     "darwin-arm64": frozenset({"gpu_renderer", "native_application"}),
     "darwin-x64": frozenset({"gpu_renderer"}),
+    "darwin-universal": frozenset({"gpu_renderer", "native_application"}),
     "linux-x64": frozenset({"gpu_renderer"}),
     "windows-x64": frozenset({"gpu_renderer"}),
 }

@@ -25,6 +25,8 @@ usage() {
     '' \
     'Exact-version installs require an authenticated GitHub CLI for release verification.' \
     '--local is an explicitly unverified development install. Artifact and' \
+    'macOS release targets are darwin-arm64, darwin-x64 and darwin-universal;' \
+    'the release default follows the host architecture.' \
     'exact-version release modes verify release digests and SHA-256 before' \
     'extracting.'
 }
@@ -413,11 +415,15 @@ if [ -n "$version" ]; then
     release_target="$release_os-$release_arch"
   fi
   case "$release_target" in *[!0-9A-Za-z._-]*|'') printf '%s\n' 'Release target contains unsafe characters.' >&2; exit 2 ;; esac
+  case "$release_target" in
+    darwin-arm64|darwin-x64|darwin-universal) ;;
+    *) printf 'Unsupported macOS SDK target: %s (choose darwin-arm64, darwin-x64 or darwin-universal).\n' \
+         "$release_target" >&2; exit 2 ;;
+  esac
   if [ "$release_base" = "$official_release_base" ]; then
-    if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ] || \
-       [ "$release_target" != "darwin-arm64" ]; then
-      printf 'Vellum v%s application SDK releases currently support only macOS 15.0+ arm64; detected %s %s and target %s.\n' \
-        "$version" "$(uname -s)" "$(uname -m)" "$release_target" >&2
+    if [ "$(uname -s)" != "Darwin" ]; then
+      printf 'Vellum v%s macOS SDK releases require macOS; detected %s.\n' \
+        "$version" "$(uname -s)" >&2
       exit 1
     fi
     command -v sw_vers >/dev/null 2>&1 || {
