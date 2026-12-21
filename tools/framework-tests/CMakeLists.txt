@@ -940,12 +940,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
                 VELLUM_REQUIRE_GPU_DEVICE=1)
         endif()
         set_tests_properties(vellum.framework.first-frame-latency PROPERTIES
-            LABELS "framework;gui" TIMEOUT 120 SKIP_RETURN_CODE 77)
-        set_property(TEST vellum.framework.first-frame-latency PROPERTY ENVIRONMENT
-            "VELLUM_FIRST_FRAME_SAMPLE=${CMAKE_CURRENT_BINARY_DIR}/first-frame-latency.json"
-            "VELLUM_FIRST_FRAME_MODE=cache-disabled"
-            "VELLUM_DAWN_BLOB_CACHE=0"
-            "VELLUM_GPU_CACHE_DIR=off")
+            LABELS "framework;gui" TIMEOUT 120 SKIP_RETURN_CODE 77
+            ENVIRONMENT
+                "VELLUM_FIRST_FRAME_SAMPLE=${CMAKE_CURRENT_BINARY_DIR}/first-frame-latency.json;VELLUM_FIRST_FRAME_MODE=cache-disabled;VELLUM_DAWN_BLOB_CACHE=0;VELLUM_GPU_CACHE_DIR=off")
         if(VELLUM_REQUIRE_GPU)
             add_test(NAME vellum.framework.first-frame-latency-cpu-fallback
                 COMMAND "${CMAKE_COMMAND}"
