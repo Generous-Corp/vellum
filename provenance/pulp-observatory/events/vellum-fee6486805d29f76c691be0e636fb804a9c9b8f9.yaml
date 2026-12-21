@@ -1,0 +1,44 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-21T20:29:46Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-fee6486805d29f76c691be0e636fb804a9c9b8f9",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler"
+  ],
+  "mapped_paths": [
+    "packages/vellum-design-ir/src/fig-file/material_audit.mjs",
+    "packages/vellum-design-ir/test/material-audit.test.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "0fd7dce36a6e750df9a74602343093a6a480940c",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "a4a4c11bd9bc89e194bc90b7ff014d41b506b3b4",
+    "to_commit": "045fdc6d805e27009a208501c01d51e4ce59d294"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/src/fig-file/material_audit.mjs",
+    "packages/vellum-design-ir/test/material-audit.test.js"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "fee6486805d29f76c691be0e636fb804a9c9b8f9",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
