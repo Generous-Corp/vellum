@@ -275,15 +275,17 @@ class CdpClientTests(unittest.TestCase):
         finally:
             _FakeCdpHandler.loading_polls = 0
 
-    def test_runtime_evaluate_runs_only_the_fixed_readiness_check(self) -> None:
+    def test_runtime_evaluate_accepts_only_fixed_capture_expressions(self) -> None:
         client = object.__new__(CdpClient)
         client._socket = None
         for params in ({"expression": "fetch('/x')", "returnByValue": True},
                        {"expression": vellum_cdp_client_module().READINESS_EXPRESSION},
                        {"expression": vellum_cdp_client_module().READINESS_EXPRESSION,
-                        "returnByValue": True, "awaitPromise": True}):
+                        "returnByValue": True, "awaitPromise": True},
+                       {"expression": vellum_cdp_client_module().STATIC_SVG_EXPRESSION,
+                        "returnByValue": True}):
             with self.subTest(params=params):
-                with self.assertRaisesRegex(CdpClientError, "limited to the fixed readiness check"):
+                with self.assertRaisesRegex(CdpClientError, "limited to the fixed capture expressions"):
                     client.command("Runtime.evaluate", params)
 
     def test_paused_virtual_time_hangs_the_screenshot(self) -> None:
