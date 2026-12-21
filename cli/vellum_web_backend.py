@@ -8,6 +8,8 @@ import base64
 import gzip
 import hashlib
 import html
+from html.parser import HTMLParser
+import io
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -24,7 +26,7 @@ import tempfile
 import threading
 import time
 from typing import Any, Iterable, Mapping
-from urllib.parse import quote, unquote_to_bytes
+from urllib.parse import parse_qs, quote, unquote_to_bytes
 
 from vellum_dev import build_input_digest, staleness, write_source_digest
 from vellum_manifest import (
@@ -1055,6 +1057,30 @@ def _computed_repeating_linear_gradient(layer: str) -> dict[str, Any] | None:
     }
 
 
+def _computed_box_shadow(layer: str) -> dict[str, Any] | None:
+    layer = layer.strip()
+    inset = False
+    if layer.startswith("inset "):
+        inset, layer = True, layer.removeprefix("inset ").strip()
+    elif layer.endswith(" inset"):
+        inset, layer = True, layer.removesuffix(" inset").strip()
+    match = _CSS_RGB.match(layer)
+    if not match:
+        return None
+    color = _computed_color(match[0])
+    lengths = [_computed_length(value) for value in layer[match.end():].split()]
+    if color is None or not 2 <= len(lengths) <= 4 or None in lengths:
+        return None
+    x, y, blur, spread = (lengths + [0, 0])[:4]
+    if blur < 0 or spread < 0:
+        return None
+    shadow = {"color": color, "offsetX": x, "offsetY": y, "blurRadius": blur,
+              "spreadRadius": spread}
+    if inset:
+        shadow["inset"] = True
+    return shadow
+
+
 def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
                              box: tuple[float, ...] | None) -> None:
     properties = node["properties"]
@@ -1077,6 +1103,12 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
     if background and (len(background) == 7 or not background.endswith("00")):
         paint["backgroundColor"] = background
     if box and box[2] > 0 and box[3] > 0:
+        shadow_layers = _css_components(computed.get("box-shadow", "none"))
+        # CSS lists the front shadow first. The native painter draws back to front.
+        shadows = [shadow for layer in reversed(shadow_layers)
+                   if (shadow := _computed_box_shadow(layer)) is not None]
+        if shadows:
+            paint["boxShadow"] = shadows[:8]
         # CSS lists the top layer first. Native paints back to front.
         layers = _css_components(computed.get("background-image", "none"))
         gradients = []
@@ -1157,6 +1189,50 @@ def _promote_page_background(root: dict[str, Any]) -> None:
         root["properties"]["paint"] = background
 
 
+def _lower_uniform_dashed_border(node: dict[str, Any]) -> None:
+    if node["kind"] != "view" or node["name"] == "svg":
+        return
+    properties = node["properties"]
+    styles = properties.get("computedStyles", {})
+    layout = properties.get("layout", {})
+    width, height = layout.get("width", 0), layout.get("height", 0)
+    sides = ("top", "right", "bottom", "left")
+    if not all(styles.get(f"border-{side}-style") == "dashed" for side in sides):
+        return
+    widths = {_computed_length(styles.get(f"border-{side}-width", "")) for side in sides}
+    colors = {_computed_color(styles.get(f"border-{side}-color", "")) for side in sides}
+    if len(widths) != 1 or len(colors) != 1:
+        return
+    stroke, color = next(iter(widths)), next(iter(colors))
+    if not stroke or not color or not 0 < stroke < min(width, height):
+        return
+    paint = properties.get("paint", {})
+    if any(f"border{corner}Radius" in paint for _, corner in _BOX_CORNERS):
+        return
+    inset = stroke / 2
+    radius = max(0, min(paint.get("borderRadius", 0), width / 2, height / 2) - inset)
+    left, top, right, bottom = inset, inset, width - inset, height - inset
+    if radius:
+        arc = f"A{radius:g} {radius:g} 0 0 1 "
+        path = (f"M{left + radius:g} {top:g}H{right - radius:g}{arc}{right:g} {top + radius:g}"
+                f"V{bottom - radius:g}{arc}{right - radius:g} {bottom:g}"
+                f"H{left + radius:g}{arc}{left:g} {bottom - radius:g}"
+                f"V{top + radius:g}{arc}{left + radius:g} {top:g}Z")
+    else:
+        path = f"M{left:g} {top:g}H{right:g}V{bottom:g}H{left:g}Z"
+    identity = node.get("semanticId") or node["sourceId"]
+    node["children"].insert(0, {
+        "sourceId": f"browser-dashed-border-{identity}",
+        "kind": "path",
+        "properties": {
+            "layout": {"x": 0, "y": 0, "width": width, "height": height},
+            "path": {"d": path, "fill": "none", "stroke": color, "strokeWidth": stroke,
+                     "strokeDasharray": [3 * stroke, 2 * stroke]},
+        },
+        "children": [],
+    })
+
+
 def lower_dom_snapshot(
     snapshot: dict[str, Any], *, settled_snapshot: dict[str, Any], screenshot: dict[str, Any],
     interaction_evidence: list[dict[str, Any]] | None = None,
@@ -1193,8 +1269,7 @@ def lower_dom_snapshot(
                 _snapshot_node_value(snapshot, nodes, "nodeName", index).lower() == row[0].lower()
                 for index, row in zip(indices, authored_events)):
             authored_event_status = "captured"
-            # Keep gestures on every element, including ones with no layout
-            # row (display: contents), so strict binding cannot lose them.
+            # Display-contents elements have no layout row but can own gestures.
             event_by_index = {index: row[1] for index, row in zip(indices, authored_events)
                               if row[1]}
         else:
@@ -1241,7 +1316,7 @@ def lower_dom_snapshot(
         elif node_type == 3 and value:
             properties["domNodeIndex"] = index
         canvas_asset = (canvas_assets.get(index)
-                        if node_type == 1 and name.lower() in {"canvas", "img"} else None)
+                        if node_type == 1 and name.lower() in {"canvas", "img", "svg"} else None)
         raw: dict[str, Any] = {
             "sourceId": f"dom-{index}",
             "kind": "image" if canvas_asset else ("text" if node_type == 3 else "view"),
@@ -1322,6 +1397,8 @@ def lower_dom_snapshot(
         source_nodes[parent]["children"].append(source_nodes[index])  # type: ignore[index]
         tree_children.setdefault(parent, []).append(index)
     _lower_layout_boxes(source_nodes, tree_children, root_index, boxes)
+    for index in included - inside_image:
+        _lower_uniform_dashed_border(source_nodes[index])
     assets = [record["asset"] for record in records.values()]
     assets.sort(key=lambda item: item["id"])
     evidence = {
@@ -1345,6 +1422,82 @@ def lower_dom_snapshot(
     _promote_page_background(root)
     root["properties"]["captureEvidence"] = evidence
     return root, assets, evidence
+
+
+def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any]]:
+    """Report visible browser content that lowered to generic native views."""
+    def button_label(node: dict[str, Any]) -> str:
+        attributes = node["properties"].get("attributes", {})
+        label = attributes.get("aria-label") or attributes.get("title")
+        if label:
+            return label.strip()[:160]
+        text = []
+        pending = [node]
+        while pending:
+            child = pending.pop()
+            if child.get("kind") == "text" and child.get("text", "").strip():
+                text.append(child["text"].strip())
+            pending.extend(reversed(child.get("children", [])))
+        return " ".join(text)[:160]
+
+    counts = {"svg": 0, "button": 0}
+    lost_box_shadows = 0
+    buttons = []
+    pending = [(root, 0, 0)]
+    while pending:
+        node, parent_x, parent_y = pending.pop()
+        properties = node.get("properties", {})
+        layout = properties.get("layout", {})
+        x, y = parent_x + layout.get("x", 0), parent_y + layout.get("y", 0)
+        pending.extend((child, x, y) for child in reversed(node.get("children", [])))
+        if node.get("kind") != "view":
+            continue
+        name = node.get("name")
+        styles = properties.get("computedStyles", {})
+        shadow = styles.get("box-shadow", "none")
+        if layout.get("width", 0) > 0 and layout.get("height", 0) > 0 and shadow != "none":
+            lost_box_shadows += len(_css_components(shadow)) - len(
+                properties.get("paint", {}).get("boxShadow", []))
+        role = properties.get("attributes", {}).get("role", "").split()
+        category = "button" if name == "button" or role[:1] == ["button"] else name
+        if category not in counts:
+            continue
+        if styles and styles.get("visibility") not in {"hidden", "collapse"}:
+            counts[category] += 1
+            if category == "button" and len(buttons) < 32:
+                detail = {"domNodeIndex": properties.get("domNodeIndex")}
+                if node.get("semanticId"):
+                    detail["semanticId"] = node["semanticId"]
+                if layout:
+                    detail["bounds"] = {**layout, "x": x, "y": y}
+                label = button_label(node)
+                if label:
+                    detail["label"] = label
+                buttons.append(detail)
+    losses = []
+    if lost_box_shadows:
+        losses.append({
+            "code": "browser-box-shadow-unmaterialized",
+            "severity": "warning",
+            "disposition": "unsupported",
+            "message": f"{lost_box_shadows} browser box shadow layers have no native paint.",
+        })
+    if counts["svg"]:
+        losses.append({
+            "code": "browser-svg-paint-unmaterialized",
+            "severity": "warning",
+            "disposition": "unsupported",
+            "message": f"{counts['svg']} visible inline SVG roots have no native SVG paint.",
+        })
+    if counts["button"]:
+        losses.append({
+            "code": "browser-button-behavior-unmaterialized",
+            "severity": "warning",
+            "disposition": "web-only",
+            "message": f"{counts['button']} visible browser buttons have no imported native button behavior.",
+            "detail": buttons,
+        })
+    return losses
 
 
 def run_chrome_scenario(
@@ -1389,18 +1542,101 @@ def run_chrome_scenario(
 CAPTURE_COMMAND_TIMEOUT = 30.0
 
 
+class _CaptureFontLinks(HTMLParser):
+    """Locate real stylesheet links without rewriting scripts or source files."""
+
+    def __init__(self, source: str):
+        super().__init__()
+        self.offsets = [0, *(match.end() for match in re.finditer("\n", source))]
+        self.links: list[tuple[int, int, set[str]]] = []
+        self.feed(source)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "link":
+            return
+        values = dict(attrs)
+        href = values.get("href") or ""
+        if (values.get("rel") != "stylesheet" or "integrity" in values or
+                not href.startswith("https://fonts.googleapis.com/css2?")):
+            return
+        query = parse_qs(href.partition("?")[2])
+        if set(query) - {"family", "display"}:
+            return
+        families = {value.partition(":")[0] for value in query.get("family", ())}
+        line, column = self.getpos()
+        start = self.offsets[line - 1] + column
+        raw = self.get_starttag_text()
+        token = html.escape(href, quote=False) if "&amp;" in raw else href
+        if raw.count(token) == 1:
+            offset = start + raw.index(token)
+            self.links.append((offset, offset + len(token), families))
+
+
+def _capture_font_resources(entry: Path, font: Path) -> dict[str, bytes]:
+    """Serve packaged native faces offline, retaining DOM indices for overlays."""
+    if not font.is_file() or entry.stat().st_size > 16 * 1024 * 1024:
+        return {}
+    data = entry.read_bytes()
+    if b"fonts.googleapis.com/css2?" not in data:
+        return {}
+    source = data.decode("utf-8")
+    links = _CaptureFontLinks(source).links
+    if not links:
+        return {}
+    # Only the packaged faces can be selected. No path comes from the document.
+    faces = {"Inter": font, "JetBrains Mono": font.with_name("JetBrainsMono-Regular.ttf")}
+    resources = {}
+    stylesheets = {}
+    chunks = []
+    cursor = 0
+    for start, end, requested in links:
+        selected = tuple(family for family, path in faces.items()
+                         if family in requested and path.is_file())
+        if not selected:
+            continue
+        if selected not in stylesheets:
+            css = b"".join(
+                f"@font-face{{font-family:'{family}';font-weight:400;src:url(data:font/ttf;base64,".encode()
+                + base64.b64encode(faces[family].read_bytes()) + b") format('truetype')}"
+                for family in selected)
+            name = "/.vellum-" + hashlib.sha256(css).hexdigest() + ".css"
+            resources[name] = css
+            stylesheets[selected] = name
+        chunks.extend((source[cursor:start], stylesheets[selected]))
+        cursor = end
+    if resources:
+        chunks.append(source[cursor:])
+        resources["entry"] = "".join(chunks).encode("utf-8")
+    return resources
+
+
 def run_chrome_interaction_capture(
     build: Path, plan: dict[str, Any], *, chrome: str | None = None,
     profile_factory: Any = tempfile.TemporaryDirectory,
     process_factory: Any = subprocess.Popen, entry: str = "index.html",
     source_metadata: dict[str, Any] | None = None,
+    capture_viewport: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Execute a bounded CDP plan and retain its live capture envelope."""
+    if capture_viewport is not None and (
+        len(capture_viewport) != 2 or
+        any(type(size) is not int or not 1 <= size <= 4096 for size in capture_viewport)
+    ):
+        raise BackendFailure("Capture viewport must contain two bounded dimensions",
+                             status="invalid_project")
     entry_path = safe_relative(build, entry, "capture entry")
     if not entry_path.is_file() or entry_path.is_symlink():
         raise BackendFailure("Capture entry is missing or not a regular file", status="invalid_project")
     entry_name = entry_path.relative_to(build.resolve()).as_posix()
     requested_viewport = plan.get("viewport")
+    if capture_viewport is not None:
+        width, height = capture_viewport
+        explicit_viewport = {"width": width, "height": height}
+        if requested_viewport is not None and requested_viewport != explicit_viewport:
+            raise BackendFailure("Capture viewport differs from the interaction plan",
+                                 status="invalid_project")
+        requested_viewport = explicit_viewport
     if source_metadata is not None:
         if not isinstance(source_metadata, dict):
             raise BackendFailure("Capture source metadata must be an object", status="invalid_project")
@@ -1411,8 +1647,31 @@ def run_chrome_interaction_capture(
             raise BackendFailure("Capture source metadata contains unknown fields", status="invalid_project")
     browser_executable = chrome or chrome_path()
     exact_browser_version = browser_version(Path(browser_executable))
+    resources = {}
+    if source_metadata and entry_path.suffix.lower() == ".html":
+        root = Path(__file__).resolve().parents[1]
+        for folder in ("assets/fonts", "sdk/share/vellum/fonts", "share/vellum/fonts"):
+            font = root / folder / "Inter-Regular.ttf"
+            if font.is_file():
+                resources = _capture_font_resources(entry_path, font)
+                break
+    if resources:
+        resources["/" + quote(entry_name, safe="/")] = resources.pop("entry")
+
+    class CaptureHandler(SimpleHTTPRequestHandler):
+        def send_head(self):
+            path = self.path.partition("?")[0]
+            if path not in resources:
+                return super().send_head()
+            data = resources[path]
+            self.send_response(200)
+            self.send_header("Content-Type", self.guess_type(path))
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            return io.BytesIO(data)
+
     server = ThreadingHTTPServer(("127.0.0.1", 0),
-                                 lambda *args, **kwargs: SimpleHTTPRequestHandler(
+                                 lambda *args, **kwargs: CaptureHandler(
                                      *args, directory=str(build), **kwargs))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -1485,6 +1744,8 @@ def run_chrome_interaction_capture(
                         capture_names = capture_nodes.get("nodeName", [])
                         canvas_indices = []
                         image_indices = []
+                        static_svg_indices = []
+                        capture_attrs = capture_nodes.get("attributes", [])
                         for node_index, node_type in enumerate(capture_types):
                             if node_type != 1 or node_index >= len(capture_names):
                                 continue
@@ -1496,6 +1757,11 @@ def run_chrome_interaction_capture(
                                 canvas_indices.append(node_index)
                             elif node_name == "img":
                                 image_indices.append(node_index)
+                            if node_name.lower() == "svg" and node_index < len(capture_attrs):
+                                names = capture_attrs[node_index][::2]
+                                if any(_snapshot_string(settled_snapshot, index, "SVG attribute")
+                                       == "data-vellum-static-art" for index in names):
+                                    static_svg_indices.append(node_index)
                         canvas_captures = _pair_canvas_captures(
                             canvas_indices, client.capture_canvas_data_urls(),
                         )
@@ -1504,6 +1770,12 @@ def run_chrome_interaction_capture(
                         canvas_captures.update(_pair_canvas_captures(
                             image_indices, client.capture_image_data_urls(),
                         ))
+                        if static_svg_indices:
+                            svg_captures = _pair_canvas_captures(
+                                static_svg_indices, client.capture_static_svg_data_urls())
+                            if len(svg_captures) != len(static_svg_indices):
+                                raise CdpClientError("Static SVG artwork capture was incomplete")
+                            canvas_captures.update(svg_captures)
                     except CdpClientError as error:
                         raise BackendFailure(
                             f"Browser capture failed: {error}", status="test_failed",
@@ -1546,7 +1818,7 @@ def run_chrome_interaction_capture(
                         "source": source,
                         "viewport": viewport,
                         "root": root,
-                        "assets": assets, "diagnostics": [],
+                        "assets": assets, "diagnostics": browser_capture_loss_diagnostics(root),
                     }
             finally:
                 if client is not None:
