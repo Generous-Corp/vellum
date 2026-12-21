@@ -19,6 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import version_at_land as val  # noqa: E402
+import check_release_policy as release_policy  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CMAKE = "cmake_minimum_required(VERSION 3.24)\nproject(Vellum\n    VERSION {v}\n    LANGUAGES CXX)\n"
@@ -667,6 +668,18 @@ class Workflow(unittest.TestCase):
         # ... and only when that commit is the bot's own, with its trailer.
         self.assertIn('"$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot"', standing)
         self.assertIn("grep -qxF 'Version-Bump: skip reason=\"the version-at-land bump itself\"'", standing)
+
+    def test_release_policy_accepts_the_quoted_main_tip_range(self) -> None:
+        quoted = self.text.replace(
+            'behind="$(git rev-list --count FETCH_HEAD..$main_tip)"',
+            'behind="$(git rev-list --count "FETCH_HEAD..$main_tip")"',
+        )
+        self.assertEqual(
+            release_policy.run_body_problems(
+                "version-at-land.yml", quoted, release_policy.RUN_ALLOWLIST
+            ),
+            [],
+        )
 
     def test_a_red_standing_bump_is_rebuilt_only_when_main_is_ahead(self) -> None:
         standing = self.step(self.plan_job, "Read the standing bump pull request")
