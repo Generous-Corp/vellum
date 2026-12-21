@@ -218,3 +218,13 @@ test('codegen audit requires material calls and ignores commented calls', () => 
         ['blur', 'blur.backdrop', 'fill', 'fill.gradient', 'stroke'],
     );
 });
+
+test('a gradient carrier does not satisfy a declared solid fill', () => {
+    const result = auditMaterials({ nodes: [{
+        node_id: 'solid-node',
+        declared: { fill: [{ type: 'SOLID', rgb: '#333333', opacity: 1, color_alpha: 1 }] },
+    }] }, {
+        root: { node_id: 'solid-node', style: {}, fillGradient: 'linear-gradient(#111,#222)' },
+    }, []);
+    assert.deepEqual(result.findings.map((finding) => finding.property), ['fill']);
+});
