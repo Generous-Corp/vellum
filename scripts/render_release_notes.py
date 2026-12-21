@@ -9,21 +9,28 @@ VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 RUN = r"[1-9][0-9]*-[1-9][0-9]*"
 MACOS_SDK_MINIMUM = "13.3"
 MACOS_CLI_MINIMUM = "15"
+PLATFORM_MINIMUMS = {
+    "macOS": f"{MACOS_SDK_MINIMUM}+ for SDK libraries, {MACOS_CLI_MINIMUM}+ for CLI and native app bundles",
+    "Windows": "Windows 10+",
+    "Linux": "glibc 2.17+",
+    "iOS device": "iOS 16+",
+    "iOS simulator": "iOS 16+",
+    "Android": "API 26+",
+    "Web/Wasm": "WebAssembly-capable browser",
+}
 PLATFORMS = (
-    ("macOS", "arm64 (Apple silicon)",
-     f"{MACOS_SDK_MINIMUM}+ for SDK libraries, {MACOS_CLI_MINIMUM}+ for CLI and native app bundles",
-     ("darwin-arm64",)),
-    ("macOS", "x86_64 (Intel)", "", ("darwin-x64", "darwin-x86_64")),
-    ("macOS", "Universal (arm64 and x86_64)", "", ("darwin-universal",)),
-    ("Windows", "x64", "", ("windows-x64",)),
-    ("Windows", "arm64", "", ("windows-arm64",)),
-    ("Linux", "x64", "", ("linux-x64", "linux-x86_64")),
-    ("Linux", "arm64", "", ("linux-arm64",)),
-    ("iOS device", "arm64", "", ("ios-device-arm64",)),
-    ("iOS simulator", "arm64", "", ("ios-simulator-arm64",)),
-    ("Android", "arm64-v8a", "", ("android-arm64-v8a",)),
-    ("Android", "x86_64", "", ("android-x86_64",)),
-    ("Web/Wasm", "wasm32", "", ("wasm32", "wasm32-simd")),
+    ("macOS", "arm64 (Apple silicon)", ("darwin-arm64",)),
+    ("macOS", "x86_64 (Intel)", ("darwin-x64", "darwin-x86_64")),
+    ("macOS", "Universal (arm64 and x86_64)", ("darwin-universal",)),
+    ("Windows", "x64", ("windows-x64",)),
+    ("Windows", "arm64", ("windows-arm64",)),
+    ("Linux", "x64", ("linux-x64", "linux-x86_64")),
+    ("Linux", "arm64", ("linux-arm64",)),
+    ("iOS device", "arm64", ("ios-device-arm64",)),
+    ("iOS simulator", "arm64", ("ios-simulator-arm64",)),
+    ("Android", "arm64-v8a", ("android-arm64-v8a",)),
+    ("Android", "x86_64", ("android-x86_64",)),
+    ("Web/Wasm", "wasm32", ("wasm32", "wasm32-simd")),
 )
 ARCHIVE_EXTENSIONS = ("tar.gz", "zip")
 PACKAGES = (
@@ -66,7 +73,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     ]
     linked_archives = set()
     available_packages = set()
-    for platform, architecture, minimum_os, targets in PLATFORMS:
+    available_families = set()
+    for platform, architecture, targets in PLATFORMS:
         cells = []
         for prefix, _, _ in PACKAGES:
             downloads = []
@@ -80,10 +88,15 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
                         downloads.append((name, extension))
             if downloads:
                 available_packages.add(prefix)
+                available_families.add(platform.split()[0])
             formats = [extension for _, extension in downloads]
             cells.append(", ".join(link(name, extension if formats.count(extension) == 1 else name)
-                                   for name, extension in downloads) or "Not in this release")
-        rows.append("| " + " | ".join([platform, architecture, minimum_os, *cells]) + " |")
+                                   for name, extension in downloads) or "—")
+        if any(cell != "—" for cell in cells):
+            rows.append("| " + " | ".join([platform, architecture, PLATFORM_MINIMUMS[platform], *cells]) + " |")
+
+    if any(name == "web-payload.json" or name.startswith("web-payload-") for name in assets):
+        available_families.add("Web/Wasm")
 
     archive_suffixes = tuple(f".{extension}" for extension in ARCHIVE_EXTENSIONS)
     auxiliary_archives = re.compile(
@@ -97,10 +110,14 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
         raise ValueError("unmapped release archives: " + ", ".join(unknown_archives))
 
     sections = [
+        "Most people want the Vellum SDK for their platform; it includes everything. "
+        "The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own.",
         "\n".join(rows),
-        "Pick the row for your target platform and architecture. "
-        "The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest.",
     ]
+    missing_families = [family for family in ("Windows", "Linux", "iOS", "Android", "Web/Wasm")
+                       if family not in available_families]
+    if missing_families:
+        sections.append("Not yet available: " + ", ".join(missing_families) + ".")
     if available_packages:
         sections.append("\n".join(f"- **{label}**: {use}" for prefix, label, use in PACKAGES
                                   if prefix in available_packages))
@@ -115,16 +132,19 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
 
     installer = []
     if "install.sh" in assets:
+        shipped_platforms = [platform for platform, _, targets in PLATFORMS
+                             if any(any(f"vellum-sdk-{tag[1:]}-{target}.{ext}" in assets
+                                        for ext in ARCHIVE_EXTENSIONS) for target in targets)]
+        install_scope = ", ".join(dict.fromkeys(shipped_platforms)) or "the shipped platform"
         installer.append(
-            f"The {link('install.sh', 'macOS installer')} installs the full Vellum SDK "
-            f"on Apple silicon with macOS {MACOS_CLI_MINIMUM} or later."
+            f"The {link('install.sh', 'installer')} installs the full Vellum SDK for {install_scope}."
         )
     if "install_core.py" in assets:
         installer.append(f"See also the {link('install_core.py', 'installer helper')}.")
     if installer:
         sections.append(" ".join(installer))
 
-    platform_suffix = "|".join(target for _, _, _, targets in PLATFORMS for target in targets)
+    platform_suffix = "|".join(target for _, _, targets in PLATFORMS for target in targets)
     checksums = [link(name, name) for name in sorted(assets) if name == "SHA256SUMS" or
                  re.fullmatch(rf"vellum-(gpu-runtime|rmlui-sdk)(-({platform_suffix}))?\.sha256", name)]
     if checksums:
