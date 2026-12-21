@@ -789,6 +789,32 @@ class VerifyBump(unittest.TestCase):
         self.repo.bot_bump("0.1.11", extra_commits=1)
         self.assertIn("is not one commit", self.verify())
 
+    def test_retired_bump_with_main_merged_proposes_the_next_version(self) -> None:
+        repo = Repo(self, version="0.2.9")
+        repo.tag("v0.2.9")
+        repo.land("fix: correct the core", {"foundation/src/core.cpp": "int y;\n"})
+        planned = repo.main
+        landing = repo.bot_bump("0.2.10")
+        bot = repo.git("rev-parse", f"{landing}^2")
+        repo.main = planned
+        main = repo.land("docs: clarify usage", {"docs/usage.md": "Usage\n"})
+        repo.git("checkout", "-q", "--detach", bot)
+        repo.git("merge", "-q", "--no-ff", "-m", "Merge main into bump", main)
+        repaired = repo.git("rev-parse", "HEAD")
+        repo.git("checkout", "-q", "--detach", main)
+        repo.git("merge", "-q", "--no-ff", "-m",
+                 "Merge pull request #1 from Generous-Corp/automation/version-bump", repaired)
+        repo.main = repo.git("rev-parse", "HEAD")
+        self.assertIn("is not one commit", val.bot_structure_problem(repo.root, repo.main))
+        record = json.loads((ROOT / val.RETIRED_TAGS).read_text())
+        result = repo.plan(record)
+        self.assertEqual((result.action, result.version), ("bump", "0.2.11"))
+        unretired = {**record, "tags": [row for row in record["tags"] if row["tag"] != "v0.2.10"]}
+        with self.assertRaisesRegex(val.VersionError, "is not one commit"):
+            repo.plan(unretired)
+        repo.bot_bump("0.2.11")
+        self.assertIsNone(val.verify_bump(repo.root, repo.main, repo.tags, record))
+
     def test_a_bump_without_the_bot_trailer_is_refused(self) -> None:
         self.repo.bot_bump("0.1.11", body="")
         self.assertIn("lacks the version-at-land trailer", self.verify())

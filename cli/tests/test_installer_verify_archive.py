@@ -79,6 +79,9 @@ class NonDarwinInstallerTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("sh") and shutil.which("tar")
                          and (shutil.which("shasum") or shutil.which("sha256sum")), "shell tools unavailable")
     def test_an_x86_64_host_requests_the_x64_archive(self) -> None:
+        # Keep this transport/target check independent of the retired project
+        # version. The current version is intentionally refused before lookup.
+        requested_version = "0.2.9"
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             fake_bin = root / "bin"
@@ -87,18 +90,21 @@ class NonDarwinInstallerTests(unittest.TestCase):
             uname.write_text('#!/bin/sh\ncase "$1" in -s) printf "Linux\\n" ;; '
                              '-m) printf "x86_64\\n" ;; *) exit 2 ;; esac\n', encoding="utf-8")
             uname.chmod(0o755)
-            release = root / f"release/v{VERSION}"
+            release = root / f"release/v{requested_version}"
             release.mkdir(parents=True)
             shutil.copy2(INSTALLER_CORE, release / "install_core.py")
             (release / "SHA256SUMS").write_text(
                 f"{_sha256(INSTALLER_CORE)}  install_core.py\n", encoding="utf-8")
             completed = _run_installer(
-                root / "prefix", "--version", VERSION,
+                root / "prefix", "--version", requested_version,
                 "--release-base-url", (root / "release").as_uri(),
                 env={**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"},
             )
             self.assertNotEqual(completed.returncode, 0)
-            self.assertIn(f"Release is missing vellum-sdk-{VERSION}-linux-x64.tar.gz.", completed.stderr)
+            self.assertIn(
+                f"Release is missing vellum-sdk-{requested_version}-linux-x64.tar.gz.",
+                completed.stderr,
+            )
 
 
 if __name__ == "__main__":
