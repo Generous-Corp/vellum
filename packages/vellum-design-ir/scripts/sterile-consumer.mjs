@@ -17,8 +17,9 @@ try {
         encoding: 'utf8',
     });
     const packResult = JSON.parse(packed.stdout);
-    assert.equal(packResult.length, 1);
-    const tarball = join(directory, packResult[0].filename);
+    const pack = Array.isArray(packResult) ? packResult[0] : packResult['@vellum/design-ir'];
+    assert.ok(pack);
+    const tarball = join(directory, pack.filename);
     const consumer = join(directory, 'consumer');
     await import('node:fs/promises').then((fs) => fs.mkdir(consumer));
     await writeFile(
@@ -29,6 +30,11 @@ try {
         cwd: consumer,
         encoding: 'utf8',
     });
+    const installedAudit = join(consumer, 'node_modules', '@vellum', 'design-ir', 'src', 'fig-file', 'material_audit.mjs');
+    const installedAuditBin = join(consumer, 'node_modules', '@vellum', 'design-ir', 'bin', 'vellum-material-audit.js');
+    const auditSource = await readFile(installedAudit, 'utf8');
+    assert.match(auditSource, /function auditMaterials\(/);
+    assert.match(await readFile(installedAuditBin, 'utf8'), /material_audit\.mjs/);
     const installedLicense = await readFile(
         join(consumer, 'node_modules', '@vellum', 'design-ir', 'LICENSE.md'),
         'utf8',
