@@ -14,7 +14,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import check_renderer_lock as drift  # noqa: E402
 
-COPIED = (drift.LOCK, *drift.READERS, *drift.RECORDS, *drift.DOCUMENTS,
+COPIED = (drift.LOCK, drift.WORKAROUNDS,
+          "framework/core/render/src/gpu_surface_dawn.cpp",
+          "gpu-runtime/src/gpu_surface_dawn.cpp",
+          *drift.READERS, *drift.RECORDS, *drift.DOCUMENTS,
           drift.evidence.PLATFORM_FILE, drift.evidence.EVIDENCE)
 
 
@@ -333,6 +336,40 @@ class RendererLockDriftTest(unittest.TestCase):
         self.edit_json(drift.LOCK, lambda lock: lock["sources"].update(dawn="1" * 40))
         self.assert_drift("third-party-lock.json: dawn source commit")
         self.assert_drift("renderer-attestation.json: dawn source commit")
+
+    def test_a_pin_change_reports_the_exact_stale_workaround_id(self) -> None:
+        for source in ("skia", "dawn"):
+            with self.subTest(source=source):
+                self.setUp()
+                new_commit = "1" * 40
+                self.edit_json(drift.LOCK, lambda lock: lock["sources"].update({source: new_commit}))
+                def update_identity(record: dict, relative: str) -> None:
+                    identities = (record["runtime_toolchain_dependencies"]["renderer"]
+                                  ["source_identities"] if relative == drift.RECORDS[0]
+                                  else record["source_identities"])
+                    identities[source] = {"commit": new_commit}
+                for relative in drift.RECORDS:
+                    self.edit_json(relative, lambda record, relative=relative:
+                                   update_identity(record, relative))
+                problems = drift.check(self.root)
+                stale = [problem for problem in problems if "stale entries after pin change" in problem]
+                self.assertEqual(stale, [
+                    "gpu-runtime/workarounds.json: stale entries after pin change: "
+                    "dawn-software-adapter-selection"
+                ], problems)
+        # All other identity records are synchronized above. Reverting the stale
+        # check would make this exact-head pin-change fixture pass.
+
+    def test_an_orphaned_workaround_entry_fails(self) -> None:
+        for relative in ("framework/core/render/src/gpu_surface_dawn.cpp",
+                         "gpu-runtime/src/gpu_surface_dawn.cpp"):
+            self.edit_text(relative, "workaround(dawn-software-adapter-selection)",
+                           "workaround removed")
+        self.assert_drift("orphaned entry dawn-software-adapter-selection")
+
+    def test_a_source_workaround_marker_requires_a_ledger_entry(self) -> None:
+        self.edit_json(drift.WORKAROUNDS, lambda ledger: ledger.update(entries=[]))
+        self.assert_drift("source marker dawn-software-adapter-selection has no ledger entry")
 
     def test_a_digest_restated_in_cmake_is_drift(self) -> None:
         self.edit_text("cmake/VellumSkiaDawn.cmake",
