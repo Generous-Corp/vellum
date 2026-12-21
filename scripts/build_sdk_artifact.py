@@ -724,39 +724,79 @@ def sync_directory(path: Path) -> None:
             os.close(descriptor)
 
 
-def recover_publication(output_dir: Path) -> None:
+def recover_publication(output_dir: Path, expected_names: set[str]) -> None:
     journal = output_dir / ".vellum-sdk-transaction.json"
     if not journal.exists():
         return
-    record = json.loads(journal.read_text())
-    rollback = output_dir / record["rollback"]
+    if journal.is_symlink() or not journal.is_file():
+        raise ArtifactError("artifact publication journal is not a regular file")
     try:
-        for name, existed in record["destinations"]:
+        record = json.loads(journal.read_text(encoding="utf-8"))
+        rollback_name = record["rollback"]
+        destinations = record["destinations"]
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+        raise ArtifactError("artifact publication journal is invalid") from error
+    if (not isinstance(rollback_name, str)
+            or rollback_name != Path(rollback_name).name
+            or not rollback_name.startswith(".vellum-sdk-rollback-")):
+        raise ArtifactError("artifact publication journal has an unsafe rollback path")
+    rollback = output_dir / rollback_name
+    if rollback.parent != output_dir or rollback.is_symlink() or not rollback.is_dir():
+        raise ArtifactError("artifact publication rollback is not a private directory")
+    if not isinstance(destinations, list) or not destinations:
+        raise ArtifactError("artifact publication journal has no destinations")
+    names: list[str] = []
+    for entry in destinations:
+        if (not isinstance(entry, (list, tuple)) or len(entry) != 2
+                or not isinstance(entry[0], str) or not isinstance(entry[1], bool)):
+            raise ArtifactError("artifact publication journal has invalid destinations")
+        name = entry[0]
+        if (not name or name != Path(name).name or name in {".", ".."}
+                or name not in expected_names or name in names):
+            raise ArtifactError("artifact publication journal has an unsafe destination")
+        names.append(name)
+    if set(names) != expected_names:
+        raise ArtifactError("artifact publication journal does not match the expected artifacts")
+    try:
+        for name, existed in destinations:
             destination = output_dir / name
             if existed:
                 backup = rollback / name
-                restore = rollback / (name + ".restore")
-                shutil.copy2(backup, restore)
-                with restore.open("rb") as stream:
-                    os.fsync(stream.fileno())
-                os.replace(restore, destination)
+                if backup.is_symlink() or not backup.is_file():
+                    raise ArtifactError(f"artifact publication backup is invalid: {name}")
+                restore_fd, restore_name = tempfile.mkstemp(
+                    prefix=f".{name}.restore-", dir=rollback
+                )
+                restore = Path(restore_name)
+                try:
+                    with os.fdopen(restore_fd, "wb") as stream, backup.open("rb") as source:
+                        shutil.copyfileobj(source, stream)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    os.chmod(restore, stat.S_IMODE(backup.stat().st_mode))
+                    os.replace(restore, destination)
+                finally:
+                    restore.unlink(missing_ok=True)
             elif destination.exists():
                 destination.unlink()
         sync_directory(output_dir)
         journal.unlink()
         sync_directory(output_dir)
     except BaseException as error:
+        if isinstance(error, ArtifactError):
+            raise
         raise ArtifactError(f"artifact publication rollback failed; recovery files retained at {rollback}") from error
     shutil.rmtree(rollback)
 
 
 def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Path) -> None:
     """Journal the previous set before replacement; recover it after interruption."""
+    expected_names = {destination.name for _, destination in artifacts}
     with publication_lock(output_dir):
-        recover_publication(output_dir)
+        recover_publication(output_dir, expected_names)
         rollback = Path(tempfile.mkdtemp(prefix=".vellum-sdk-rollback-", dir=output_dir))
         journal = output_dir / ".vellum-sdk-transaction.json"
-        prepared = output_dir / ".vellum-sdk-transaction.tmp"
+        prepared: Path | None = None
         destinations = []
         try:
             for source, destination in artifacts:
@@ -770,11 +810,15 @@ def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Pat
                 if existed:
                     backup = rollback / destination.name
                     shutil.copy2(destination, backup)
-                    with backup.open("rb") as stream:
+                    with backup.open("r+b") as stream:
                         os.fsync(stream.fileno())
                 destinations.append((destination.name, existed))
             sync_directory(rollback)
-            with prepared.open("w") as stream:
+            prepared_fd, prepared_name = tempfile.mkstemp(
+                prefix=".vellum-sdk-transaction-", suffix=".tmp", dir=output_dir
+            )
+            prepared = Path(prepared_name)
+            with os.fdopen(prepared_fd, "w", encoding="utf-8") as stream:
                 json.dump({"rollback": rollback.name, "destinations": destinations}, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -785,19 +829,20 @@ def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Pat
                     if destination.exists():
                         destination.unlink()
                 else:
-                    with source.open("rb") as stream:
+                    with source.open("r+b") as stream:
                         os.fsync(stream.fileno())
                     os.replace(source, destination)
             sync_directory(output_dir)
             journal.unlink()
             sync_directory(output_dir)
         except BaseException:
-            recover_publication(output_dir)
+            recover_publication(output_dir, expected_names)
             raise
         finally:
             if not journal.exists():
                 shutil.rmtree(rollback, ignore_errors=True)
-                prepared.unlink(missing_ok=True)
+                if prepared is not None:
+                    prepared.unlink(missing_ok=True)
 
 
 def normalize_darwin_binaries(install_tree: Path, commit: str, target: str, profile: SdkProfile) -> None:
@@ -1117,8 +1162,6 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         args.graphics == "auto" and platform.system() == "Darwin"
     )
     output_dir.mkdir(parents=True, exist_ok=True)
-    with publication_lock(output_dir):
-        recover_publication(output_dir)
     publication_dir = Path(tempfile.mkdtemp(prefix=".vellum-sdk-publish-", dir=output_dir))
     sidecar_archive: Path | None = None
 

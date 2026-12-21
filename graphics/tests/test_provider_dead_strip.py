@@ -93,7 +93,10 @@ def check(path: Path, provider_maps: list[Path] | None = None) -> list[str]:
         expected = set(run("lipo", "-archs", str(path)).split())
         actual = []
         for provider_map in provider_maps:
-            matches = re.findall(r"(?m)^# Arch: (\S+)\s*$", provider_map.read_text())
+            matches = re.findall(
+                r"(?m)^# Arch: (\S+)\s*$",
+                provider_map.read_text(encoding="utf-8", errors="replace"),
+            )
             if len(matches) != 1:
                 raise RuntimeError("provider link map has no unique architecture")
             actual.extend(matches)

@@ -277,12 +277,47 @@ class ProviderDsym(unittest.TestCase):
             self.assertEqual(len(recovery), 1)
             shutil.rmtree(recovery[0], ignore_errors=True)
 
+    def test_recovery_rejects_a_planted_journal_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "publication"
+            root.mkdir()
+            outside = root.parent / "vellum-recovery-outside"
+            outside.write_bytes(b"keep")
+            (root / ".vellum-sdk-transaction.json").write_text(json.dumps({
+                "rollback": "../vellum-recovery-outside",
+                "destinations": [["sdk.zip", True]],
+            }), encoding="utf-8")
+            with self.assertRaisesRegex(builder.ArtifactError, "unsafe rollback path"):
+                builder.recover_publication(root, {"sdk.zip"})
+            self.assertEqual(outside.read_bytes(), b"keep")
+
+    def test_recovery_does_not_follow_a_planted_restore_symlink(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "publication"
+            root.mkdir()
+            rollback = root / ".vellum-sdk-rollback-test"
+            rollback.mkdir()
+            (rollback / "sdk.zip").write_bytes(b"old")
+            outside = root.parent / "vellum-restore-outside"
+            outside.write_bytes(b"keep")
+            (rollback / "sdk.zip.restore").symlink_to(outside)
+            (root / ".vellum-sdk-transaction.json").write_text(json.dumps({
+                "rollback": rollback.name,
+                "destinations": [["sdk.zip", True]],
+            }), encoding="utf-8")
+            builder.recover_publication(root, {"sdk.zip"})
+            self.assertEqual((root / "sdk.zip").read_bytes(), b"old")
+            self.assertEqual(outside.read_bytes(), b"keep")
+
     def test_publication_interrupt_restores_the_previous_release_set(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             names = ("sdk.tar.gz", "provider.dSYM.zip")
-            for name in names:
-                (root / name).write_bytes(b"old-" + name.encode())
+            modes = (0o640, 0o604)
+            for name, mode in zip(names, modes):
+                path = root / name
+                path.write_bytes(b"old-" + name.encode())
+                path.chmod(mode)
             staged = Path(tempfile.mkdtemp(prefix=".vellum-sdk-publish-", dir=root))
             artifacts = []
             for name in names:
@@ -302,6 +337,9 @@ class ProviderDsym(unittest.TestCase):
             self.assertEqual(
                 {name: (root / name).read_bytes() for name in names},
                 {name: b"old-" + name.encode() for name in names},
+            )
+            self.assertEqual(
+                [stat.S_IMODE((root / name).stat().st_mode) for name in names], list(modes)
             )
 
     def test_publication_removes_an_obsolete_provider_sidecar(self):
@@ -567,7 +605,10 @@ builder.publish_artifacts([(root / 'stage' / name, root / name) for name in ('ol
             result = subprocess.run([sys.executable, "-c", script, str(SCRIPT_DIR), str(root)])
             self.assertEqual(result.returncode, 23)
             with self.assertRaises(builder.ArtifactError):
-                builder.publish_artifacts([(root / "missing", root / "other.zip")], root)
+                builder.publish_artifacts([
+                    (root / "missing", root / "old.zip"),
+                    (root / "missing-new", root / "new.zip"),
+                ], root)
             self.assertEqual((root / "old.zip").read_bytes(), b"old")
             self.assertFalse((root / "new.zip").exists())
 
@@ -584,7 +625,7 @@ builder.publish_artifacts([(root / 'stage' / name, root / name) for name in ('ol
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             good, empty = touch(root, "arm.map"), touch(root, "intel.map")
-            good.write_text("# Arch: arm64\n# Symbols:\n0x1000 0x20 [ 1] _retained\n")
+            good.write_bytes(b"# Arch: arm64\n# Symbols:\n0x1000 0x20 [ 1] _retained\n\xff")
             empty.write_text("# Arch: x86_64\n# Symbols:\nmalformed\n")
             with self.assertRaisesRegex(RuntimeError, "no kept symbols"):
                 module.map_kept_text_symbols([good, empty])
