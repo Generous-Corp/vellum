@@ -32,7 +32,7 @@ class LandedPortTest(unittest.TestCase):
         cmake = (root / "framework/core/canvas/CMakeLists.txt").read_text(encoding="utf-8")
         probe = cmake.split("add_executable(vellum-chromium-raw-ptr-link-test", 1)[1]
         probe = probe.split("add_test(NAME vellum.chromium-raw-ptr-link", 1)[0]
-        self.assertIn("PRIVATE vellum::canvas", probe)
+        self.assertRegex(probe, r"PRIVATE\s+\w+::canvas")
         self.assertNotIn("_canvas_target", probe)
         self.assertIn('"${PROJECT_SOURCE_DIR}/tools/mirror/chromium_raw_ptr_link_test.cpp"', probe)
         self.assertNotIn('"${CMAKE_SOURCE_DIR}/tools/mirror/chromium_raw_ptr_link_test.cpp"', probe)

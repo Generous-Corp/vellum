@@ -17,5 +17,5 @@
   ],
   "pulp_path": "core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
   "reason": "Source listed in the Windows GPU device closures.",
-  "target": "pulp-skia-chromium-raw-ptr-compat"
+  "target": "pulp-canvas"
 }
