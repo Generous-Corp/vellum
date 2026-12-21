@@ -268,3 +268,10 @@ test('codegen audit checks image carriers and individual corner radii', () => {
     assert.ok(properties.includes('fill.image'));
     assert.equal(properties.filter((property) => property === 'corner_radius').length, 4);
 });
+
+test('codegen audit ignores the stroke-only fill sentinel', () => {
+    const result = auditCodegen({ nodes: [{ node_id: 'stroke-only-node' }] }, {
+        root: { node_id: 'stroke-only-node', fill: 'none' },
+    }, "setAnchor('widget', 'figma-plugin:stroke-only-node');\n");
+    assert.equal(result.findings.some((finding) => finding.property === 'fill'), false);
+});
