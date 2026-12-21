@@ -301,6 +301,12 @@ class WebCompatPackagingTests(unittest.TestCase):
             source = (VIEW / "js" / entry["name"]).read_bytes()
             self.assertEqual(hashlib.sha256(source).hexdigest(), entry["sha256"], entry["name"])
 
+    def test_vellum_prelude_source_uses_the_installed_namespace(self):
+        source = (VIEW / "src/js_prelude_source.cpp").read_text()
+        self.assertIn("namespace vellum::view::preludes", source)
+        self.assertIn("runtime::zlib_decompress_exact", source)
+        self.assertNotIn("namespace pulp::view::preludes", source)
+
     def test_prelude_registry_matches_pulp_embed_list(self):
         """The installed prelude list is the framework's embedded list, in order."""
         module = (ROOT / "cmake/VellumWebCompat.cmake").read_text()
