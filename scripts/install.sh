@@ -395,7 +395,7 @@ if [ -n "$version" ]; then
   # This standalone bootstrap carries a literal list; the installer test
   # checks it against provenance/retired-release-tags.json.
   case "$version" in
-    0.1.7|0.1.8|0.1.9|0.2.10) printf '%s\n' "Vellum v$version is a retired release and cannot be installed; choose a published version from https://github.com/Generous-Corp/vellum/releases." >&2; exit 2 ;;
+    0.1.7|0.1.8|0.1.9|0.2.10|0.2.11) printf '%s\n' "Vellum v$version is a retired release and cannot be installed; choose a published version from https://github.com/Generous-Corp/vellum/releases." >&2; exit 2 ;;
   esac
   case "$version" in *[!0-9A-Za-z._-]*) printf '%s\n' 'Release version contains unsafe characters.' >&2; exit 2 ;; esac
   if [ -z "$release_target" ]; then
