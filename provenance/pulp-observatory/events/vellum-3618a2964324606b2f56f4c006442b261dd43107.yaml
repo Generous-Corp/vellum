@@ -1,0 +1,46 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-21T07:15:31Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-3618a2964324606b2f56f4c006442b261dd43107",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler"
+  ],
+  "mapped_paths": [
+    "packages/vellum-design-ir/bin/backend-commands.js",
+    "packages/vellum-design-ir/bin/backend-materialization.js",
+    "packages/vellum-design-ir/test/browser-button-bindings.test.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "74e7df8e2ac3737eb37393835342fe4cf4fe02f6",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "e41c94e42cb89b4190891e4d00d0bc3a13b3f8ad",
+    "to_commit": "88d6ad65f9437b16092594b65c5c106605bd707a"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/bin/backend-commands.js",
+    "packages/vellum-design-ir/bin/backend-materialization.js",
+    "packages/vellum-design-ir/test/browser-button-bindings.test.js"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "3618a2964324606b2f56f4c006442b261dd43107",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
