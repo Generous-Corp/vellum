@@ -1,6 +1,12 @@
 add_library(pulp-canvas)
 add_library(vellum::canvas ALIAS pulp-canvas)
 
+set(_chromium_raw_ptr_compat_sources)
+if((WIN32 OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND
+   CMAKE_SIZEOF_VOID_P GREATER 4)
+    list(APPEND _chromium_raw_ptr_compat_sources src/skia_chromium_raw_ptr_compat.cpp)
+endif()
+
 target_include_directories(pulp-canvas
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -73,6 +79,7 @@ target_sources(pulp-canvas PRIVATE
     src/image_codecs_tiff.cpp
     # Full-decode probe for file images; reports `unavailable` without Skia.
     src/image_probe.cpp
+    ${_chromium_raw_ptr_compat_sources}
 )
 
 # Text shaping via SkParagraph (default ON when Skia available, can be disabled)
@@ -214,6 +221,7 @@ if(PULP_HAS_SKIA)
         src/font_weight_match.cpp
         src/css_weight_font_manager.cpp
     )
+
     if(NOT MSVC)
         # It subclasses SkFontMgr, whose type info the prebuilt Skia does not
         # export.
@@ -425,6 +433,16 @@ if(PULP_HAS_SKIA)
             endif()
         endif()
     # Android: Skia bundles FreeType + HarfBuzz, no system fontconfig needed
+    endif()
+
+    if(WIN32 AND CMAKE_SIZEOF_VOID_P GREATER 4)
+        add_executable(vellum-chromium-raw-ptr-link-test
+            "${PROJECT_SOURCE_DIR}/tools/mirror/chromium_raw_ptr_link_test.cpp")
+        target_link_libraries(vellum-chromium-raw-ptr-link-test PRIVATE vellum::canvas)
+        add_test(NAME vellum.chromium-raw-ptr-link
+            COMMAND vellum-chromium-raw-ptr-link-test)
+        set_tests_properties(vellum.chromium-raw-ptr-link PROPERTIES
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
     endif()
 endif()
 

@@ -1080,7 +1080,9 @@ def assert_sdk_mismatch_wiring(test: unittest.TestCase, text: str) -> None:
     test.assertIsNotNone(paths)
     test.assertEqual([line.strip() for line in paths.group(1).splitlines()], [
         "${{ runner.temp }}/sdk-first/*.tar.gz",
+        "${{ runner.temp }}/sdk-first/*-provider.dSYM.zip",
         "${{ runner.temp }}/sdk-second/*.tar.gz",
+        "${{ runner.temp }}/sdk-second/*-provider.dSYM.zip",
     ])
     for build in ("first", "second"):
         test.assertIn(f'{build}="$RUNNER_TEMP/sdk-{build}"', proof)

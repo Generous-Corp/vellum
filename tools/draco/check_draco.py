@@ -173,7 +173,26 @@ def is_draco_encoder_symbol(symbol: str) -> bool:
         rest = rest[match.end() + length:]
 
 
-def build_errors(build: Path, expect: str) -> list[str]:
+def provider_map_symbols(provider: Path, paths: list[Path]) -> set[str]:
+    try:
+        scripts = Path(__file__).resolve().parents[2] / "scripts"
+        sys.path.insert(0, str(scripts))
+        import provider_exports as proof  # noqa: E402
+
+        architectures = proof.architectures(proof.run, provider)
+        maps = proof.maps_by_arch(paths, architectures)
+        symbols: set[str] = set()
+        for arch, link_map in maps.items():
+            output, kept, _, _ = proof.read_link_map(link_map, arch)
+            proof.match_map(link_map, output, provider, arch, len(architectures) > 1,
+                            proof.export_offsets(provider, arch), kept)
+            symbols.update(kept)
+        return symbols
+    except Exception as error:
+        raise InspectionError(f"cannot inspect provider link map: {error}") from error
+
+
+def build_errors(build: Path, expect: str, provider_maps: list[Path] | None = None) -> list[str]:
     cache = build / "CMakeCache.txt"
     if cache.exists():
         configured = re.search(rf"^{OPTION}:BOOL=(\w+)", cache.read_text(encoding="utf-8"), re.MULTILINE)
@@ -189,7 +208,8 @@ def build_errors(build: Path, expect: str) -> list[str]:
     identity = provider.name[len("libvellum-skia-dawn-provider"):]
     units = sorted(build.glob(UNIT_GLOB.replace("*.dylib", "*" + identity)))
     errors: list[str] = []
-    provider_symbols = defined_symbols(provider)
+    provider_symbols = (provider_map_symbols(provider, provider_maps)
+                        if provider_maps else set(defined_symbols(provider)))
     in_provider = sum(is_draco_symbol(s) for s in provider_symbols)
     in_units = {u.name: sum(is_draco_symbol(s) for s in defined_symbols(u)) for u in units}
     if not units:
@@ -221,9 +241,11 @@ def main(argv: list[str]) -> int:
     build.add_argument("repo", type=Path)
     build.add_argument("build_dir", type=Path)
     build.add_argument("--expect", choices=("off", "on"), required=True)
+    build.add_argument("--provider-map", type=Path, action="append", default=[])
     args = parser.parse_args(argv)
     try:
-        errors = source_errors(args.repo) if args.mode == "source" else build_errors(args.build_dir, args.expect)
+        errors = source_errors(args.repo) if args.mode == "source" else build_errors(
+            args.build_dir, args.expect, args.provider_map)
     except (InspectionError, OSError, ValueError, KeyError) as error:
         print(f"check_draco: cannot inspect: {error}", file=sys.stderr)
         return 2
