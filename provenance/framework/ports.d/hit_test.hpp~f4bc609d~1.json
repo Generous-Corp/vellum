@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": "d543c133e0ad581dac7512d43306366eb0684c13",
+  "framework_path": "framework/core/timeline_editor/include/vellum/timeline_editor/hit_test.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Vellum-owned timeline editor geometry kernel ported from Pulp timeline editor sources, preserving projection and pointer-neutral hit-test behavior.",
+  "target": null
+}

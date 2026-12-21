@@ -262,6 +262,7 @@
       "vellum.source-support-manifest",
       "vellum.swift-host-proof-unit",
       "vellum.text-layout",
+      "vellum.timeline-editor",
       "vellum.threejs-native-demo-gltf-asset",
       "vellum.threejs-native-demo-gltf-asset-cleanup",
       "vellum.threejs-native-demo-gltf-asset-cleanup-negative",
