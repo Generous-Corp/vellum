@@ -673,7 +673,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("actions: read", self.text)
         self.assertIn('actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100', standing)
         self.assertIn('select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")', standing)
-        self.assertIn('behind="$(git rev-list --count FETCH_HEAD..$main_tip)"', standing)
+        self.assertIn('behind="$(git rev-list --count "FETCH_HEAD..$main_tip")"', standing)
         decision = re.search(r'^([ ]+)if [^\n]*"\$failed_runs"[^\n]*; then\n[\s\S]*?^\1fi$',
                              standing, re.MULTILINE)
         self.assertIsNotNone(decision, "standing bump decision block is missing")
