@@ -74,7 +74,7 @@ Use this command to replay the recorded M161 inputs and compare lock bytes.
 python3 -I scripts/renderer_lock_update.py \
   --release chrome/m161-attested.3 \
   --v8-release v8-m161-16.1.169.3-5d1ba66e5a59 \
-  --upstream-commit b6e63c404d49778cae843cee5ad4ab2adc3091a4 \
+  --upstream-commit bd13a1b924c640810d08729ac3b9b54a107ae4b0 \
   --check
 ```
 

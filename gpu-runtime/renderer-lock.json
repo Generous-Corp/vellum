@@ -10,7 +10,7 @@
     "dawn": "34b40be8613254ef6e726db2c1f856707f9fbfb5"
   },
   "upstream_binding": {
-    "upstream_commit": "b6e63c404d49778cae843cee5ad4ab2adc3091a4"
+    "upstream_commit": "bd13a1b924c640810d08729ac3b9b54a107ae4b0"
   },
   "platforms": {
     "macos-arm64": {
