@@ -44,8 +44,8 @@
 // fidelity, look at pixels (thumb_parity, montage) or boxes (layout_parity).
 //
 // Usage:
-//   node tools/import-design/material_audit.mjs --dir <decode-out-dir>
-//   node tools/import-design/material_audit.mjs --fig <file.fig> --frame <name|guid>
+//   node packages/vellum-design-ir/bin/vellum-material-audit.js --dir <decode-out-dir>
+//   node packages/vellum-design-ir/bin/vellum-material-audit.js --fig <file.fig> --frame <name|guid>
 //   ... [--js <emitted.js>] [--json report.json]
 //
 // --dir reads the materials.json + scene.pulp.json that `fig_decode.mjs emit`
@@ -55,9 +55,9 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { unpackFig } from './fig/container.mjs';
-import { ByteReader, readSchema, makeDecoder } from './fig/kiwi.mjs';
-import { buildScene, findFrame, materializeFrame } from './fig/scene.mjs';
+import { unpackFig } from './container.mjs';
+import { ByteReader, readSchema, makeDecoder } from './kiwi.mjs';
+import { buildScene, findFrame, materializeFrame } from './scene.mjs';
 
 // Properties we knowingly do not lower AND cannot diagnose per-node. This is the
 // weakest of the invariant's three arms and is meant to stay near-empty: an
@@ -141,7 +141,13 @@ function indexDiagnostics(diags) {
     const id = d.node_id || d.nodeId;
     if (!id) continue;
     if (!byId.has(id)) byId.set(id, []);
-    byId.get(id).push(d.code || 'unknown');
+    const code = d.code || 'unknown';
+    if (code === 'effect-unsupported') {
+      const match = /^([A-Z_]+)\s+has no lowering/.exec(d.detail || d.message || '');
+      if (match) byId.get(id).push(`${code}:${match[1]}`);
+    } else {
+      byId.get(id).push(code);
+    }
   }
   return byId;
 }
@@ -247,22 +253,91 @@ function checkFill(decl, emitted, diagKinds) {
   if (diagKinds.includes('gradient-approximated')) return null;
   const style = (emitted && emitted.style) || {};
   const got = style.background_color || (emitted && emitted.fill);
-  if (!got || !/^#[0-9a-fA-F]{6}/.test(got)) return null;
+  if (!got) {
+    return {
+      property: 'fill.stack',
+      declared: `${solids.length} SOLID paints`,
+      emitted: 'none , no fill carrier',
+    };
+  }
+  if (!/^#[0-9a-fA-F]{6}/.test(got)) return null;
 
   const b = solids[0];
   if (!b.rgb) return null;                       // sidecar predates rgb; nothing to compare
   const bottomHex = b.rgb.toLowerCase();
   if (got.slice(0, 7).toLowerCase() !== bottomHex) return null;   // composited: not the bare bottom
 
-  // The emitted color IS the bottom paint. That is only correct if everything
-  // above it is invisible or fully transparent , otherwise the stack was dropped.
+  // The emitted color IS the bottom paint. Compare it to the rounded expected
+  // composite before calling that a drop: identical-color layers legitimately
+  // produce the bottom RGB even when the upper layer is visible.
   const above = solids.slice(1);
   const anythingAbove = above.some((p) => p.opacity * p.color_alpha > 0.004);
   if (!anythingAbove) return null;
+  const expected = compositeSolidRgb(solids);
+  const actual = parseRgb(got);
+  if (!expected || !actual || expected.every((value, i) => Math.abs(value - actual[i]) <= 1)) return null;
   return {
     property: 'fill.stack',
     declared: `${solids.length} SOLID paints; ${above.length} above the base`,
     emitted: `${got} , the bottom paint alone`,
+  };
+}
+
+function parseRgb(value) {
+  const match = /^#([0-9a-fA-F]{6})/.exec(value || '');
+  return match ? [0, 2, 4].map((offset) => parseInt(match[1].slice(offset, offset + 2), 16)) : null;
+}
+
+function compositeSolidRgb(solids) {
+  let rgb = parseRgb(solids[0].rgb);
+  if (!rgb) return null;
+  let alpha = solids[0].opacity * solids[0].color_alpha;
+  for (const paint of solids.slice(1)) {
+    const top = parseRgb(paint.rgb);
+    if (!top) return null;
+    const topAlpha = paint.opacity * paint.color_alpha;
+    const outAlpha = topAlpha + alpha * (1 - topAlpha);
+    if (outAlpha <= 0) return [0, 0, 0];
+    rgb = top.map((channel, i) => Math.round(
+      (channel * topAlpha + rgb[i] * alpha * (1 - topAlpha)) / outAlpha));
+    alpha = outAlpha;
+  }
+  return rgb;
+}
+
+function checkSingleFill(decl, emitted, diagKinds) {
+  if (decl.fill.filter((paint) => paint.type === 'SOLID').length !== 1) return null;
+  if (diagKinds.includes('gradient-approximated')) return null;
+  const style = (emitted && emitted.style) || {};
+  const carrier = style.background_color || style.color || emitted?.fill || emitted?.fillGradient;
+  if (carrier && carrier !== 'none') return null;
+  return {
+    property: 'fill',
+    declared: '1 SOLID paint',
+    emitted: 'none , no fill carrier',
+  };
+}
+
+function fillDiagnostic(diagKinds, type) {
+  if (type && type.startsWith('GRADIENT')) return diagKinds.includes('gradient-approximated');
+  if (type === 'IMAGE') return diagKinds.includes('asset-missing');
+  return false;
+}
+
+function checkNonSolidFill(paint, emitted, diagKinds) {
+  const type = paint.type || 'UNKNOWN';
+  const style = (emitted && emitted.style) || {};
+  const gradient = type.startsWith('GRADIENT');
+  const carrier = gradient
+    ? (style.background_gradient || emitted?.fillGradient)
+    : type === 'IMAGE'
+      ? (emitted?.asset_ref || style.background_image)
+      : null;
+  if (carrier || fillDiagnostic(diagKinds, type)) return null;
+  return {
+    property: `fill.${type.toLowerCase()}`,
+    declared: type,
+    emitted: 'none , no fill carrier',
   };
 }
 
@@ -303,17 +378,26 @@ function checkEffects(decl, emitted, diagKinds) {
   const shadowKinds = new Set(['DROP_SHADOW', 'INNER_SHADOW']);
   const emittedShadow = emitted && emitted.style && emitted.style.box_shadow;
   const declaredShadows = decl.effects.filter((t) => shadowKinds.has(t));
-  if (declaredShadows.length && !emittedShadow) {
-    out.push({ property: 'effects.shadow', declared: declaredShadows.join('+'), emitted: 'none' });
+  const emittedShadowLayers = emittedShadow ? splitShadowLayers(emittedShadow).length : 0;
+  if (declaredShadows.length > emittedShadowLayers) {
+    out.push({
+      property: 'effects.shadow',
+      declared: `${declaredShadows.length} shadow layer(s): ${declaredShadows.join('+')}`,
+      emitted: `${emittedShadowLayers} layer(s)`,
+    });
   }
   for (const t of decl.effects) {
     if (shadowKinds.has(t)) continue;
     if (effectSurvived(t, emitted)) continue;        // lowered for real
     if (KNOWN_UNSUPPORTED[t]) continue;              // declared, and said so
-    if (diagKinds.includes('effect-unsupported')) continue;
+    if (effectDiagnostic(diagKinds, t)) continue;
     out.push({ property: `effects.${t}`, declared: t, emitted: 'none' });
   }
   return out;
+}
+
+function effectDiagnostic(diagKinds, effect) {
+  return diagKinds.includes(`effect-unsupported:${effect}`);
 }
 
 // A blur effect survives as a real style slot: a layer blur (the schema
@@ -415,6 +499,16 @@ export function auditMaterials(materials, envelope, diagnostics) {
         const f = checkFill(d, emitted, diagKinds);
         tally('fill.stack', !f, false);
         if (f) found.push(f);
+      } else if (solids.length === 1) {
+        const f = checkSingleFill(d, emitted, diagKinds);
+        tally('fill', !f, false);
+        if (f) found.push(f);
+      }
+      for (const paint of d.fill.filter((p) => p.type !== 'SOLID')) {
+        const f = checkNonSolidFill(paint, emitted, diagKinds);
+        const property = `fill.${(paint.type || 'UNKNOWN').toLowerCase()}`;
+        tally(property, !f, fillDiagnostic(diagKinds, paint.type));
+        if (f) found.push(f);
       }
       if (d.fill.some((p) => p.blend_mode)) {
         // Never "survived" (no per-paint blend primitive); either the decoder
@@ -435,11 +529,12 @@ export function auditMaterials(materials, envelope, diagnostics) {
       if (f) found.push(f);
     }
     if (d.effects) {
+      let emittedShadowLayers = style.box_shadow ? splitShadowLayers(style.box_shadow).length : 0;
       for (const t of d.effects) {
         const isShadow = t === 'DROP_SHADOW' || t === 'INNER_SHADOW';
-        const survived = isShadow ? !!style.box_shadow : effectSurvived(t, emitted);
+        const survived = isShadow ? emittedShadowLayers-- > 0 : effectSurvived(t, emitted);
         tally(`effects.${t}`, survived,
-              !isShadow && !survived && diagKinds.includes('effect-unsupported'));
+              !isShadow && !survived && effectDiagnostic(diagKinds, t));
       }
       found.push(...checkEffects(d, emitted, diagKinds));
     }
@@ -487,11 +582,12 @@ export function auditMaterials(materials, envelope, diagnostics) {
  */
 export function parseAnchors(js) {
   const bySource = new Map();
-  const re = /\bsetAnchor\(\s*'((?:[^'\\]|\\.)*)'\s*,\s*'figma-plugin:((?:[^'\\]|\\.)*)'\s*\)/g;
-  let m;
-  while ((m = re.exec(js))) {
-    if (!bySource.has(m[2])) bySource.set(m[2], []);
-    bySource.get(m[2]).push(m[1]);
+  for (const call of scanExecutableCalls(js)) {
+    if (call.name !== 'setAnchor' || !call.args[0] || !call.args[1]
+        || !call.args[1].startsWith('figma-plugin:')) continue;
+    const source = call.args[1].slice('figma-plugin:'.length);
+    if (!bySource.has(source)) bySource.set(source, []);
+    bySource.get(source).push(call.args[0]);
   }
   return bySource;
 }
@@ -514,14 +610,59 @@ export function parseAnchors(js) {
  */
 export function parseCalls(js) {
   const byId = new Map();
-  const re = /\b((?:set|add)[A-Za-z]+)\(\s*'((?:[^'\\]|\\.)*)'/g;
-  let m;
-  while ((m = re.exec(js))) {
-    if (!byId.has(m[2])) byId.set(m[2], new Map());
-    const bag = byId.get(m[2]);
-    bag.set(m[1], (bag.get(m[1]) || 0) + 1);
+  for (const call of scanExecutableCalls(js)) {
+    if (!/^(?:set|add)[A-Za-z]+$/.test(call.name) || !call.args[0]) continue;
+    if (!byId.has(call.args[0])) byId.set(call.args[0], new Map());
+    const bag = byId.get(call.args[0]);
+    bag.set(call.name, (bag.get(call.name) || 0) + 1);
   }
   return byId;
+}
+
+function scanExecutableCalls(js) {
+  const calls = [];
+  let i = 0;
+  while (i < js.length) {
+    if (js.startsWith('//', i)) { i = js.indexOf('\n', i + 2); if (i < 0) break; continue; }
+    if (js.startsWith('/*', i)) { const end = js.indexOf('*/', i + 2); i = end < 0 ? js.length : end + 2; continue; }
+    if (js[i] === '\'' || js[i] === '"' || js[i] === '`') { i = skipString(js, i); continue; }
+    if (!/[A-Za-z_$]/.test(js[i])) { i++; continue; }
+    const start = i;
+    while (i < js.length && /[A-Za-z0-9_$]/.test(js[i])) i++;
+    const name = js.slice(start, i);
+    while (/\s/.test(js[i] || '')) i++;
+    if (js[i] !== '(') continue;
+    i++;
+    const args = [];
+    while (i < js.length && args.length < 2) {
+      while (/\s/.test(js[i] || '')) i++;
+      if (js[i] !== '\'') break;
+      const parsed = readString(js, i);
+      args.push(parsed.value);
+      i = parsed.end;
+      while (/\s/.test(js[i] || '')) i++;
+      if (js[i] === ',') i++;
+      else break;
+    }
+    calls.push({ name, args });
+  }
+  return calls;
+}
+
+function skipString(js, start) {
+  const quote = js[start];
+  let i = start + 1;
+  while (i < js.length) {
+    if (js[i] === '\\') { i += 2; continue; }
+    if (js[i] === quote) return i + 1;
+    i++;
+  }
+  return js.length;
+}
+
+function readString(js, start) {
+  const end = skipString(js, start);
+  return { value: js.slice(start + 1, end - 1), end };
 }
 
 /** Split a CSS shadow list on top-level commas , rgba(...) has commas of its own. */
@@ -559,6 +700,12 @@ const CODEGEN_CHECKS = [
     calls: ['setBackground', 'setSvgFill', 'setTextColor', 'setImageSource', 'setLabel'] },
   { property: 'fill.gradient', field: 'background_gradient',
     calls: ['setBackgroundGradient', 'setSvgFillGradient'] },
+  { property: 'fill', field: 'fill', top: true,
+    calls: ['setSvgFill', 'setImageSource', 'setLabel'] },
+  { property: 'fill.gradient', field: 'fillGradient', top: true,
+    calls: ['setSvgFillGradient'] },
+  { property: 'blur', field: 'filter', calls: ['setFilter'] },
+  { property: 'blur.backdrop', field: 'backdrop_filter', calls: ['setBackdropFilter'] },
   { property: 'blend_mode', field: 'mix_blend_mode', calls: ['setMixBlendMode'] },
   { property: 'corner_radius', field: 'border_radius', calls: ['setCornerRadius', 'setSvgPath'] },
   { property: 'opacity', field: 'opacity', calls: ['setOpacity'] },
@@ -705,7 +852,7 @@ function printFindings(findings) {
   }
 }
 
-function main() {
+export function main() {
   const opts = parseArgs(process.argv.slice(2));
   let envelope, materials, diagnostics;
   if (opts.dir) {
@@ -752,7 +899,9 @@ function main() {
       known_unsupported: KNOWN_UNSUPPORTED,
     }, null, 2));
   }
-  process.exit(allFindings.length ? 1 : 0);
+  // Let stdout flush the report before Node exits. `process.exit()` truncates
+  // the table on a failing audit, making the installed command silent again.
+  process.exitCode = allFindings.length ? 1 : 0;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) main();

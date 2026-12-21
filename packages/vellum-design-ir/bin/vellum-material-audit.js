@@ -1,2 +1,4 @@
 #!/usr/bin/env node
-import '../src/fig-file/material_audit.mjs';
+import { main } from '../src/fig-file/material_audit.mjs';
+
+main();

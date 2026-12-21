@@ -1,12 +1,166 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { auditCodegen, auditMaterials } from '../src/fig-file/material_audit.mjs';
 
 const source = fileURLToPath(new URL('../src/fig-file/material_audit.mjs', import.meta.url));
+const bin = fileURLToPath(new URL('../bin/vellum-material-audit.js', import.meta.url));
+const run = promisify(execFile);
+
+async function runAudit(directory) {
+    try {
+        return await run(process.execPath, [bin, '--dir', directory], { encoding: 'utf8' });
+    } catch (error) {
+        return error;
+    }
+}
+
+async function writeFixture(root, style) {
+    await writeFile(join(root, 'materials.json'), JSON.stringify({
+        nodes: [{
+            node_id: 'node-1',
+            name: 'Fixture node',
+            type: 'RECTANGLE',
+            declared: { blend_mode: 'MULTIPLY' },
+        }],
+    }));
+    await writeFile(join(root, 'scene.pulp.json'), JSON.stringify({
+        root: { node_id: 'node-1', name: 'Fixture node', type: 'RECTANGLE', style },
+    }));
+}
 
 test('material audit is part of the published package', async () => {
     const text = await readFile(source, 'utf8');
     assert.match(text, /function auditMaterials\(/);
     assert.match(text, /function auditCodegen\(/);
+});
+
+test('installed material audit reports silent drops and clean fixtures', async () => {
+    const root = await mkdtemp(join(fileURLToPath(new URL('..', import.meta.url)), '.material-audit-'));
+    try {
+        await writeFixture(root, {});
+        const dropped = await runAudit(root);
+        assert.equal(dropped.code, 1);
+        assert.match(dropped.stdout, /SILENT DROPS/);
+        assert.match(dropped.stdout, /blend_mode/);
+
+        await writeFixture(root, { mix_blend_mode: 'multiply' });
+        const clean = await runAudit(root);
+        assert.equal(clean.code ?? 0, 0);
+        assert.match(clean.stdout, /No silent drops/);
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
+test('material audit catches partial shadow layers and missing fill stacks', () => {
+    const result = auditMaterials({ nodes: [
+        {
+            node_id: 'shadow-node',
+            name: 'Shadow fixture',
+            type: 'RECTANGLE',
+            declared: { effects: ['DROP_SHADOW', 'DROP_SHADOW'] },
+        },
+        {
+            node_id: 'fill-node',
+            name: 'Fill fixture',
+            type: 'RECTANGLE',
+            declared: {
+                fill: [
+                    { type: 'SOLID', rgb: '#111111', opacity: 1, color_alpha: 1 },
+                    { type: 'SOLID', rgb: '#222222', opacity: 1, color_alpha: 1 },
+                ],
+            },
+        },
+        {
+            node_id: 'single-fill-node',
+            name: 'Single fill fixture',
+            type: 'RECTANGLE',
+            declared: { fill: [{ type: 'SOLID', rgb: '#333333', opacity: 1, color_alpha: 1 }] },
+        },
+        {
+            node_id: 'same-color-node',
+            name: 'Same color fixture',
+            type: 'RECTANGLE',
+            declared: { fill: [
+                { type: 'SOLID', rgb: '#333333', opacity: 1, color_alpha: 1 },
+                { type: 'SOLID', rgb: '#333333', opacity: 1, color_alpha: 1 },
+            ] },
+        },
+        {
+            node_id: 'effect-node',
+            name: 'Effects fixture',
+            type: 'RECTANGLE',
+            declared: { effects: ['NOISE', 'GRAIN'] },
+        },
+        {
+            node_id: 'gradient-node', name: 'Gradient fixture', type: 'RECTANGLE',
+            declared: { fill: [{ type: 'GRADIENT_LINEAR' }] },
+        },
+        {
+            node_id: 'image-node', name: 'Image fixture', type: 'RECTANGLE',
+            declared: { fill: [{ type: 'IMAGE' }] },
+        },
+        {
+            node_id: 'surviving-gradient-node', name: 'Surviving gradient', type: 'RECTANGLE',
+            declared: { fill: [{ type: 'GRADIENT_LINEAR' }] },
+        },
+        {
+            node_id: 'surviving-image-node', name: 'Surviving image', type: 'RECTANGLE',
+            declared: { fill: [{ type: 'IMAGE' }] },
+        },
+    ] }, {
+        root: {
+            node_id: 'root',
+            children: [
+                { node_id: 'shadow-node', style: { box_shadow: '0 0 1px #000000' } },
+                { node_id: 'fill-node', style: {} },
+                { node_id: 'single-fill-node', style: {} },
+                { node_id: 'same-color-node', style: { background_color: '#333333' } },
+                { node_id: 'effect-node', style: {} },
+                { node_id: 'gradient-node', style: {} },
+                { node_id: 'image-node', style: {} },
+                { node_id: 'surviving-gradient-node', style: { background_gradient: 'linear-gradient(#111,#222)' } },
+                { node_id: 'surviving-image-node', style: {}, asset_ref: 'asset-1' },
+            ],
+        },
+    }, [{
+        node_id: 'effect-node',
+        code: 'effect-unsupported',
+        detail: 'NOISE has no lowering in the render stack',
+    }]);
+    assert.deepEqual(
+        result.findings.map((finding) => finding.property).sort(),
+        ['effects.GRAIN', 'effects.shadow', 'fill', 'fill.gradient_linear', 'fill.image', 'fill.stack'],
+    );
+
+    const effects = auditMaterials({ nodes: [{
+        node_id: 'effect-node',
+        name: 'Effects fixture',
+        type: 'RECTANGLE',
+        declared: { effects: ['NOISE', 'GRAIN'] },
+    }] }, { root: { node_id: 'effect-node', style: {} } }, [{
+        node_id: 'effect-node',
+        code: 'effect-unsupported',
+        detail: 'NOISE has no lowering in the render stack',
+    }]);
+    assert.deepEqual(effects.findings.map((finding) => finding.property), ['effects.GRAIN']);
+});
+
+test('codegen audit requires material calls and ignores commented calls', () => {
+    const result = auditCodegen({ nodes: [{ node_id: 'path-node' }] }, {
+        root: { node_id: 'path-node', style: {
+            border: '1px solid #111111',
+            filter: 'blur(2px)',
+            backdrop_filter: 'blur(3px)',
+        }, fill: '#111111', fillGradient: 'linear-gradient(#111,#222)' },
+    }, "setAnchor('widget', 'figma-plugin:path-node');\n// setBorder('widget');\n");
+    assert.deepEqual(
+        result.findings.map((finding) => finding.property).sort(),
+        ['blur', 'blur.backdrop', 'fill', 'fill.gradient', 'stroke'],
+    );
 });

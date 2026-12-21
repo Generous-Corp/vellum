@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -9,7 +8,12 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 const packageRoot = fileURLToPath(new URL('..', import.meta.url));
 const fixtureRoot = fileURLToPath(new URL('../../../fixtures/design-ir/', import.meta.url));
-const directory = await mkdtemp(join(tmpdir(), 'vellum-design-ir-sterile-'));
+// Keep the consumer outside the checkout so its install cannot resolve an
+// undeclared dependency from an ancestor node_modules directory. The parent of
+// the checkout is writable in CI and keeps this scratch work under the fleet
+// worktree namespace for repair runs.
+const gitRoot = fileURLToPath(new URL('../../../..', import.meta.url));
+const directory = await mkdtemp(join(gitRoot, '.sterile-consumer-'));
 
 try {
     const packed = await run('npm', ['pack', '--json', '--pack-destination', directory], {
@@ -35,6 +39,26 @@ try {
     const auditSource = await readFile(installedAudit, 'utf8');
     assert.match(auditSource, /function auditMaterials\(/);
     assert.match(await readFile(installedAuditBin, 'utf8'), /material_audit\.mjs/);
+    const auditFixture = join(consumer, 'material-audit-fixture');
+    await import('node:fs/promises').then((fs) => fs.mkdir(auditFixture));
+    await writeFile(join(auditFixture, 'materials.json'), JSON.stringify({
+        nodes: [{ node_id: 'node-1', name: 'Fixture node', type: 'RECTANGLE',
+            declared: { blend_mode: 'MULTIPLY' } }],
+    }));
+    await writeFile(join(auditFixture, 'scene.pulp.json'), JSON.stringify({
+        root: { node_id: 'node-1', name: 'Fixture node', type: 'RECTANGLE', style: {} },
+    }));
+    let auditResult;
+    try {
+        await run(process.execPath, [installedAuditBin, '--dir', auditFixture], {
+            cwd: consumer, encoding: 'utf8',
+        });
+        assert.fail('installed material audit should report the silent drop');
+    } catch (error) {
+        auditResult = error;
+    }
+    assert.equal(auditResult.code, 1);
+    assert.match(auditResult.stdout, /SILENT DROPS/);
     const installedLicense = await readFile(
         join(consumer, 'node_modules', '@vellum', 'design-ir', 'LICENSE.md'),
         'utf8',
