@@ -423,7 +423,7 @@ class WorkflowConfigureTest(unittest.TestCase):
         self.assertIn("-DVELLUM_RMLUI_IOS_METAL_RUNTIME_TEST=OFF", workflow)
         self.assertIn("ios_simulator_checks.py platform --sdk iphoneos", workflow)
         self.assertIn(
-            "build-ios-device/Release-iphoneos/libvellum-rmlui-metal.a",
+            "build-ios-device/rmlui/Release-iphoneos/libvellum-rmlui-metal.a",
             workflow,
         )
 
