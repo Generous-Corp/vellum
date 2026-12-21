@@ -1442,14 +1442,20 @@ jobs:
 
       - name: Bind renderer evidence to the ARM64 build
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          source_job_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name == env.GITHUB_JOB) | .id' | head -n1)"
+          test "$source_job_id" -gt 0
+          export SOURCE_JOB_ID="$source_job_id"
           python3 - "$VELLUM_SKIA_ARCHIVE" "$GITHUB_SHA" "$RUNNER_TEMP/renderer-binding.json" <<'PY'
           import hashlib, json, os, pathlib, sys
           archive, source, output = map(pathlib.Path, sys.argv[1:])
           lock = pathlib.Path("gpu-runtime/renderer-lock.json")
           value = {"schema": "vellum.renderer-leg-binding.v1", "platform": "darwin-arm64",
                    "source_job": os.environ["GITHUB_JOB"], "source_run_id": int(os.environ["GITHUB_RUN_ID"]),
+                   "source_job_id": int(os.environ["SOURCE_JOB_ID"]), "source_run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
                    "source_commit": str(source), "renderer_archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
                    "renderer_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest()}
           output.write_text(json.dumps(value, sort_keys=True) + "\n")
@@ -2664,14 +2670,20 @@ jobs:
           bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/intel-renderer.sh"
 
       - name: Bind renderer evidence to the Intel build
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          source_job_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name == env.GITHUB_JOB) | .id' | head -n1)"
+          test "$source_job_id" -gt 0
+          export SOURCE_JOB_ID="$source_job_id"
           python3 - "$VELLUM_SKIA_ARCHIVE" "$GITHUB_SHA" "$RUNNER_TEMP/renderer-binding.json" <<'PY'
           import hashlib, json, os, pathlib, sys
           archive, source, output = map(pathlib.Path, sys.argv[1:])
           lock = pathlib.Path("gpu-runtime/renderer-lock.json")
           value = {"schema": "vellum.renderer-leg-binding.v1", "platform": "darwin-x64",
                    "source_job": os.environ["GITHUB_JOB"], "source_run_id": int(os.environ["GITHUB_RUN_ID"]),
+                   "source_job_id": int(os.environ["SOURCE_JOB_ID"]), "source_run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
                    "source_commit": str(source), "renderer_archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
                    "renderer_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest()}
           output.write_text(json.dumps(value, sort_keys=True) + "\n")
