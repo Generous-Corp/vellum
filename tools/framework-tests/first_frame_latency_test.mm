@@ -1,3 +1,4 @@
+#include "first_frame_latency_json.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
@@ -10,6 +11,7 @@
 #import <AppKit/AppKit.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -17,6 +19,7 @@
 
 namespace {
 
+using first_frame_latency::json_string;
 using vellum::view::PluginViewHost;
 using vellum::view::View;
 
@@ -30,16 +33,6 @@ public:
     }
 };
 
-std::string json_string(const std::string& value) {
-    std::string out = "\"";
-    for (char c : value) {
-        if (c == '\\' || c == '"') out.push_back('\\');
-        out.push_back(c);
-    }
-    out.push_back('"');
-    return out;
-}
-
 void write_sample(const char* output) {
     FixedScene root;
     PluginViewHost::Options options;
@@ -49,6 +42,14 @@ void write_sample(const char* output) {
     auto host = PluginViewHost::create(root, options);
     CHECK(host != nullptr);
     if (!host) return;
+    using vellum::render::GpuSurface;
+    const auto* surface = host->gpu_surface();
+    const auto info = surface ? surface->adapter_info() : GpuSurface::AdapterInfo{};
+    if (!host->is_gpu_backed() || !info.available || info.null_backend ||
+        info.backend_type == "Unknown" || info.adapter_type == GpuSurface::AdapterType::cpu) {
+        framework_test::record_failure("editor has no GPU-backed surface", __FILE__, __LINE__);
+        return;
+    }
 
     NSWindow* window = [[NSWindow alloc]
         initWithContentRect:NSMakeRect(-30000, -30000, 800, 550)
@@ -64,27 +65,32 @@ void write_sample(const char* output) {
     host->attach_to_parent((__bridge void*)window.contentView);
     const auto attach_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - started).count();
-    const auto presented_before_readback = host->presented_frame_count();
-    CHECK(presented_before_readback > 0);
-    if (presented_before_readback == 0) {
-        [window close];
-        return;
+    const auto snapshot = host->gpu_startup_snapshot();
+    const auto valid_ms = [](double ms) { return std::isfinite(ms) && ms >= 0.0; };
+    const auto adapter_device_ms = snapshot.adapter_ms + snapshot.device_ms;
+    const auto first_paint_ms = snapshot.first_gpu_paint_to_present_ms;
+    const bool presented = host->presented_frame_count() > 0 &&
+                           valid_ms(first_paint_ms) && first_paint_ms <= attach_ms;
+    CHECK(presented);
+    CHECK(valid_ms(snapshot.adapter_ms) && valid_ms(snapshot.device_ms));
+    CHECK(valid_ms(adapter_device_ms));
+    CHECK(valid_ms(snapshot.graphite_surface_creation_ms));
+
+    double capture_ms = -1.0;
+    if (framework_test::failures_in_case() == 0) {
+        const auto capture_started = std::chrono::steady_clock::now();
+        const auto png = host->capture_back_buffer_png();
+        capture_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - capture_started).count();
+        CHECK(!png.empty());
     }
 
-    const auto readback_started = std::chrono::steady_clock::now();
-    const auto png = host->capture_back_buffer_png();
-    const auto readback_ms = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - readback_started).count();
-    CHECK(!png.empty());
+    host->detach();
+    host.reset();
+    [window orderOut:nil];
+    [window close];
+    if (framework_test::failures_in_case() != 0) return;
 
-    const auto snapshot = host->gpu_startup_snapshot();
-    const auto info = host->gpu_surface() ? host->gpu_surface()->adapter_info()
-                                          : vellum::render::GpuSurface::AdapterInfo{};
-    const double startup_ms = snapshot.instance_ms + snapshot.adapter_ms +
-                              snapshot.device_ms + snapshot.surface_ms + snapshot.graphite_ms;
-    const double first_present_ms = snapshot.first_frame_ms >= startup_ms
-                                        ? snapshot.first_frame_ms - startup_ms
-                                        : 0.0;
     const char* mode = std::getenv("VELLUM_FIRST_FRAME_MODE");
     const std::string mode_name = mode && *mode ? mode : "cold";
     const bool sandboxed = std::getenv("APP_SANDBOX_CONTAINER_ID") != nullptr;
@@ -99,20 +105,15 @@ void write_sample(const char* output) {
            << "  \"device\": " << json_string(info.name) << ",\n"
            << "  \"sandboxed\": " << (sandboxed ? "true" : "false") << ",\n"
            << "  \"timings_ms\": {\n"
-           << "    \"adapter_device_creation\": " << snapshot.adapter_ms + snapshot.device_ms << ",\n"
-           << "    \"graphite_pipeline_compilation\": " << snapshot.graphite_ms << ",\n"
-           << "    \"first_present\": " << first_present_ms << ",\n"
-           << "    \"offscreen_readback\": " << readback_ms << ",\n"
+           << "    \"adapter_device_creation\": " << adapter_device_ms << ",\n"
+           << "    \"graphite_surface_creation\": " << snapshot.graphite_surface_creation_ms << ",\n"
+           << "    \"first_gpu_paint_to_present\": " << first_paint_ms << ",\n"
+           << "    \"back_buffer_png_capture\": " << capture_ms << ",\n"
            << "    \"attach\": " << attach_ms << "\n"
            << "  }\n"
            << "}\n";
     stream.close();
     CHECK(stream.good());
-
-    host->detach();
-    host.reset();
-    [window orderOut:nil];
-    [window close];
 }
 
 } // namespace

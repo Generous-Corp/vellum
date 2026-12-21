@@ -15,6 +15,14 @@ add_test(NAME vellum.framework.first-frame-latency-unit
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/test_first_frame_latency.py")
 set_tests_properties(vellum.framework.first-frame-latency-unit PROPERTIES LABELS framework)
 
+add_executable(vellum-framework-first-frame-latency-json-test first_frame_latency_json_test.cpp)
+set_target_properties(vellum-framework-first-frame-latency-json-test PROPERTIES
+    CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES first_frame_latency_json_test.cpp)
+add_test(NAME vellum.framework.first-frame-latency-json
+    COMMAND vellum-framework-first-frame-latency-json-test)
+set_tests_properties(vellum.framework.first-frame-latency-json PROPERTIES LABELS framework)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(CMAKE_OSX_ARCHITECTURES arm64)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_ARCHITECTURES)
@@ -938,6 +946,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
             "VELLUM_FIRST_FRAME_MODE=cache-disabled"
             "VELLUM_DAWN_BLOB_CACHE=0"
             "VELLUM_GPU_CACHE_DIR=off")
+        if(VELLUM_REQUIRE_GPU)
+            add_test(NAME vellum.framework.first-frame-latency-cpu-fallback
+                COMMAND "${CMAKE_COMMAND}"
+                    -DTEST_EXECUTABLE=$<TARGET_FILE:vellum-framework-first-frame-latency-test>
+                    -DTEST_ENVIRONMENT=VELLUM_TEST_PLUGIN_GPU_INIT_FAILS=1
+                    "-DEXPECTED_OUTPUT=editor has no GPU-backed surface"
+                    -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+            set_tests_properties(vellum.framework.first-frame-latency-cpu-fallback PROPERTIES
+                LABELS "framework;gui" TIMEOUT 120
+                ENVIRONMENT "VELLUM_FIRST_FRAME_SAMPLE=${CMAKE_CURRENT_BINARY_DIR}/first-frame-latency-cpu-fallback.json")
+        endif()
         # An editor that asks for no GPU paints on the CPU, and a failed GPU
         # initialization falls back to it. One window at (-30000, -30000).
         vellum_add_framework_test(plugin-view-host-cpu-paint

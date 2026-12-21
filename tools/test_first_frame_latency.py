@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
-from first_frame_latency import main, summarize
+from first_frame_latency import main, summarize, validate_sample
 
 
 def sample(mode: str, presented: bool = True) -> dict:
@@ -20,9 +20,10 @@ def sample(mode: str, presented: bool = True) -> dict:
         "sandboxed": False,
         "timings_ms": {
             "adapter_device_creation": 10.0,
-            "graphite_pipeline_compilation": 8.0,
-            "first_present": 20.0,
-            "offscreen_readback": 3.0,
+            "graphite_surface_creation": 8.0,
+            "first_gpu_paint_to_present": 20.0,
+            "back_buffer_png_capture": 3.0,
+            "attach": 22.0,
         },
     }
 
@@ -30,15 +31,52 @@ def sample(mode: str, presented: bool = True) -> dict:
 class FirstFrameLatencyTests(unittest.TestCase):
     def test_summary_reports_median_and_p90(self):
         samples = [sample(mode) for mode in ("cold", "warm", "cache-disabled")]
+        for elapsed in (10.0, 40.0):
+            entry = sample("cold")
+            entry["timings_ms"]["first_gpu_paint_to_present"] = elapsed
+            entry["timings_ms"]["attach"] = elapsed + 2
+            samples.append(entry)
         summary = summarize(samples)
-        self.assertEqual(summary["modes"]["cold"]["stages"]["first_present"]["median_ms"], 20.0)
-        self.assertEqual(summary["modes"]["warm"]["stages"]["offscreen_readback"]["p90_ms"], 3.0)
+        first_paint = summary["modes"]["cold"]["stages"]["first_gpu_paint_to_present"]
+        self.assertEqual(first_paint["median_ms"], 20.0)
+        self.assertEqual(first_paint["p90_ms"], 36.0)
 
-    def test_report_does_not_claim_unmeasured_shader_work(self):
+    def test_stage_names_match_native_sample(self):
         source = (Path(__file__).parent / "framework-tests" / "first_frame_latency_test.mm").read_text(
             encoding="utf-8"
         )
         self.assertNotIn("dawn_shader_work", source)
+        for stage, old_name in (
+            ("graphite_surface_creation", "graphite_pipeline_compilation"),
+            ("first_gpu_paint_to_present", "first_present"),
+            ("back_buffer_png_capture", "offscreen_readback"),
+        ):
+            with self.subTest(stage=stage):
+                self.assertIn(r'\"' + stage + r'\"', source)
+                self.assertNotIn(r'\"' + old_name + r'\"', source)
+                entry = sample("cold")
+                entry["timings_ms"][old_name] = entry["timings_ms"].pop(stage)
+                with self.assertRaisesRegex(ValueError, f"invalid {stage} timing"):
+                    validate_sample(entry)
+
+    def test_bad_metadata_is_rejected(self):
+        for field, value in (("backend", ""), ("device", None), ("sandboxed", 0)):
+            with self.subTest(field=field):
+                entry = sample("cold")
+                entry[field] = value
+                with self.assertRaisesRegex(ValueError, f"invalid {field}"):
+                    validate_sample(entry)
+                del entry[field]
+                with self.assertRaisesRegex(ValueError, f"invalid {field}"):
+                    validate_sample(entry)
+
+    def test_mixed_metadata_is_rejected_within_a_mode(self):
+        for field, value in (("backend", "Vulkan"), ("device", "Other GPU"), ("sandboxed", True)):
+            with self.subTest(field=field):
+                samples = [sample(mode) for mode in ("cold", "warm", "cache-disabled", "cold")]
+                samples[-1][field] = value
+                with self.assertRaisesRegex(ValueError, f"mixed {field} values in cold samples"):
+                    summarize(samples)
 
     def test_no_present_is_rejected(self):
         samples = [sample(mode) for mode in ("cold", "warm", "cache-disabled")]

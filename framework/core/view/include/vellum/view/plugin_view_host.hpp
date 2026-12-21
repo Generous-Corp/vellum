@@ -435,15 +435,15 @@ public:
     // the host.
     virtual render::GpuSurface* gpu_surface() const { return nullptr; }
 
-    /// Timings captured while this host created its GPU surface and Graphite
-    /// context. A host without GPU support returns negative values.
+    /// Timings for GPU startup and the first native present in a parent view.
+    /// A negative value means the operation has no measurement.
     struct GpuStartupSnapshot {
         double instance_ms = -1.0;
         double adapter_ms = -1.0;
         double device_ms = -1.0;
         double surface_ms = -1.0;
-        double graphite_ms = -1.0;
-        double first_frame_ms = -1.0;
+        double graphite_surface_creation_ms = -1.0;
+        double first_gpu_paint_to_present_ms = -1.0;
     };
     virtual GpuStartupSnapshot gpu_startup_snapshot() const { return {}; }
 

@@ -15,26 +15,35 @@ from typing import Any
 
 STAGES = (
     "adapter_device_creation",
-    "graphite_pipeline_compilation",
-    "first_present",
-    "offscreen_readback",
+    "graphite_surface_creation",
+    "first_gpu_paint_to_present",
+    "back_buffer_png_capture",
 )
 MODES = ("cold", "warm", "cache-disabled")
+METADATA_FIELDS = ("backend", "device", "sandboxed")
 
 
 def validate_sample(sample: dict[str, Any]) -> None:
+    if not isinstance(sample, dict):
+        raise ValueError("sample must be an object")
     if sample.get("schema") != "vellum.first-frame-latency.v1":
         raise ValueError("sample has an unknown schema")
     if sample.get("mode") not in MODES:
         raise ValueError("sample has an unknown mode")
     if sample.get("presented") is not True:
         raise ValueError("sample did not present a frame")
+    for field in ("backend", "device"):
+        value = sample.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"sample has an invalid {field}")
+    if not isinstance(sample.get("sandboxed"), bool):
+        raise ValueError("sample has an invalid sandboxed flag")
     timings = sample.get("timings_ms")
     if not isinstance(timings, dict):
         raise ValueError("sample has no timings_ms object")
     for stage in STAGES:
         value = timings.get(stage)
-        if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             raise ValueError(f"sample has an invalid {stage} timing")
 
 
@@ -61,6 +70,10 @@ def summarize(samples: list[dict[str, Any]]) -> dict[str, Any]:
         raise ValueError(f"missing samples for {missing}")
     modes: dict[str, Any] = {}
     for mode, values in grouped.items():
+        metadata = {field: values[0][field] for field in METADATA_FIELDS}
+        for field, expected in metadata.items():
+            if any(value[field] != expected for value in values[1:]):
+                raise ValueError(f"mixed {field} values in {mode} samples")
         stages: dict[str, Any] = {}
         for stage in STAGES:
             numbers = [float(value["timings_ms"][stage]) for value in values]
@@ -70,9 +83,7 @@ def summarize(samples: list[dict[str, Any]]) -> dict[str, Any]:
             }
         modes[mode] = {
             "samples": len(values),
-            "backend": values[0]["backend"],
-            "device": values[0]["device"],
-            "sandboxed": values[0]["sandboxed"],
+            **metadata,
             "stages": stages,
         }
     return {"schema": "vellum.first-frame-latency.summary.v1", "modes": modes}

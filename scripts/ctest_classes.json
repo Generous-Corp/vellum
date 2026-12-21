@@ -88,6 +88,8 @@
       "vellum.framework.fader-parity",
       "vellum.framework.file-drag",
       "vellum.framework.first-frame-latency",
+      "vellum.framework.first-frame-latency-cpu-fallback",
+      "vellum.framework.first-frame-latency-json",
       "vellum.framework.first-frame-latency-unit",
       "vellum.framework.font-container-route",
       "vellum.framework.gpu-capabilities",
