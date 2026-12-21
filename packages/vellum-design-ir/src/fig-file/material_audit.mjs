@@ -198,7 +198,9 @@ function strokeSurvivalChannel(decl, emitted) {
 
 function checkStroke(decl, emitted, diagKinds) {
   const survived = strokeSurvivalChannel(decl, emitted);
-  const spoken = diagKinds.some((k) => STROKE_DIAG_CODES.includes(k));
+  // `gradient-approximated` is attached to the node, but it only speaks for a
+  // gradient paint. It must not excuse a solid stroke in the same declaration.
+  const spoken = strokeDiagnostic(decl, diagKinds);
   const solid = decl.stroke.find((p) => p.type === 'SOLID');
   if (!solid) {
     if (survived || spoken) return null;
@@ -237,7 +239,7 @@ function checkStroke(decl, emitted, diagKinds) {
   return null;
 }
 
-function checkFill(decl, emitted, diagKinds) {
+function checkFill(decl, emitted) {
   // A stack of visible SOLID paints must composite. We cannot check the
   // composite ARITHMETIC from here , that is correctness, and out of remit (see
   // the caveat at the top). What we CAN catch is the drop that actually bit: the
@@ -250,7 +252,6 @@ function checkFill(decl, emitted, diagKinds) {
   // reports a fixed bug as broken gets switched off, and then it protects nothing.
   const solids = decl.fill.filter((p) => p.type === 'SOLID');
   if (solids.length < 2) return null;
-  if (diagKinds.includes('gradient-approximated')) return null;
   const style = (emitted && emitted.style) || {};
   const got = style.background_color || (emitted && emitted.fill);
   if (!got) {
@@ -305,9 +306,8 @@ function compositeSolidRgb(solids) {
   return rgb;
 }
 
-function checkSingleFill(decl, emitted, diagKinds) {
+function checkSingleFill(decl, emitted) {
   if (decl.fill.filter((paint) => paint.type === 'SOLID').length !== 1) return null;
-  if (diagKinds.includes('gradient-approximated')) return null;
   const style = (emitted && emitted.style) || {};
   const carrier = style.background_color || style.color || emitted?.fill || emitted?.fillGradient;
   if (carrier && carrier !== 'none') return null;
@@ -322,6 +322,12 @@ function fillDiagnostic(diagKinds, type) {
   if (type && type.startsWith('GRADIENT')) return diagKinds.includes('gradient-approximated');
   if (type === 'IMAGE') return diagKinds.includes('asset-missing');
   return false;
+}
+
+function strokeDiagnostic(decl, diagKinds) {
+  const hasSolid = decl.stroke.some((paint) => paint.type === 'SOLID');
+  return diagKinds.some((kind) => STROKE_DIAG_CODES.includes(kind)
+    && (kind !== 'gradient-approximated' || !hasSolid));
 }
 
 function checkNonSolidFill(paint, emitted, diagKinds) {
@@ -496,11 +502,11 @@ export function auditMaterials(materials, envelope, diagnostics) {
     if (d.fill) {
       const solids = d.fill.filter((p) => p.type === 'SOLID');
       if (solids.length > 1) {
-        const f = checkFill(d, emitted, diagKinds);
+        const f = checkFill(d, emitted);
         tally('fill.stack', !f, false);
         if (f) found.push(f);
       } else if (solids.length === 1) {
-        const f = checkSingleFill(d, emitted, diagKinds);
+        const f = checkSingleFill(d, emitted);
         tally('fill', !f, false);
         if (f) found.push(f);
       }
@@ -524,7 +530,7 @@ export function auditMaterials(materials, envelope, diagnostics) {
       // (strokeSurvivalChannel / STROKE_DIAG_CODES) so the summary can never
       // disagree with the findings about what survived or what was spoken.
       tally('stroke', strokeSurvivalChannel(d, emitted),
-            diagKinds.some((k) => STROKE_DIAG_CODES.includes(k)));
+            strokeDiagnostic(d, diagKinds));
       const f = checkStroke(d, emitted, diagKinds);
       if (f) found.push(f);
     }

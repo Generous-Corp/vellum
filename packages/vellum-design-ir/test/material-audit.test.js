@@ -151,6 +151,60 @@ test('material audit catches partial shadow layers and missing fill stacks', () 
     assert.deepEqual(effects.findings.map((finding) => finding.property), ['effects.GRAIN']);
 });
 
+test('gradient diagnostics do not silence solid paint audits', () => {
+    const result = auditMaterials({ nodes: [
+        {
+            node_id: 'mixed-fill-node',
+            name: 'Mixed fill fixture',
+            type: 'RECTANGLE',
+            declared: { fill: [
+                { type: 'SOLID', rgb: '#111111', opacity: 1, color_alpha: 1 },
+                { type: 'SOLID', rgb: '#222222', opacity: 1, color_alpha: 1 },
+                { type: 'GRADIENT_LINEAR' },
+            ] },
+        },
+        {
+            node_id: 'single-solid-node',
+            name: 'Single solid fixture',
+            type: 'RECTANGLE',
+            declared: { fill: [{ type: 'SOLID', rgb: '#333333', opacity: 1, color_alpha: 1 }] },
+        },
+        {
+            node_id: 'solid-stroke-node',
+            name: 'Solid stroke fixture',
+            type: 'RECTANGLE',
+            declared: { stroke: [{ type: 'SOLID', opacity: 1, color_alpha: 1 }] },
+        },
+        {
+            node_id: 'gradient-only-node',
+            name: 'Gradient only fixture',
+            type: 'RECTANGLE',
+            declared: { fill: [{ type: 'GRADIENT_LINEAR' }] },
+        },
+    ] }, {
+        root: {
+            node_id: 'root',
+            children: [
+                { node_id: 'mixed-fill-node', style: { background_color: '#111111' } },
+                { node_id: 'single-solid-node', style: {} },
+                { node_id: 'solid-stroke-node', style: {} },
+                { node_id: 'gradient-only-node', style: {} },
+            ],
+        },
+    }, [
+        { node_id: 'mixed-fill-node', code: 'gradient-approximated' },
+        { node_id: 'single-solid-node', code: 'gradient-approximated' },
+        { node_id: 'solid-stroke-node', code: 'gradient-approximated' },
+        { node_id: 'gradient-only-node', code: 'gradient-approximated' },
+    ]);
+
+    assert.deepEqual(
+        result.findings.map((finding) => finding.property).sort(),
+        ['fill', 'fill.stack', 'stroke'],
+    );
+    assert.equal(result.findings.some((finding) => finding.node_id === 'gradient-only-node'), false);
+});
+
 test('codegen audit requires material calls and ignores commented calls', () => {
     const result = auditCodegen({ nodes: [{ node_id: 'path-node' }] }, {
         root: { node_id: 'path-node', style: {
