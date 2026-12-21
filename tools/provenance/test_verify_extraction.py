@@ -4701,6 +4701,9 @@ class ReviewGeneratedPathTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         (self.root / "provenance/framework").mkdir(parents=True)
         (self.root / "framework").mkdir()
+        (self.root / review_generated_paths.PORTS_MANIFEST).write_text(
+            json.dumps({"schema": "vellum.framework-ports-d-manifest.v1", "rows": []}),
+            encoding="utf-8")
 
     def write_row(self, path: str, data: bytes, *, origin: str = "pulp", blob: str | None = None) -> None:
         target = self.root / path
@@ -4798,6 +4801,10 @@ class ReviewGeneratedPathTests(unittest.TestCase):
             review_generated_paths.verify_declared_paths(self.root),
             [".shipyard/config.toml: generated review directory has no verifier: framework/core"],
         )
+
+    def test_ports_manifest_allows_the_last_row_directory_to_be_removed(self) -> None:
+        shutil.rmtree(self.root / review_generated_paths.PORTS_ROW_DIR, ignore_errors=True)
+        self.assertEqual(review_generated_paths.ports_manifest_errors(self.root), [])
 
 
 if __name__ == "__main__":
