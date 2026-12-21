@@ -228,3 +228,30 @@ test('a gradient carrier does not satisfy a declared solid fill', () => {
     }, []);
     assert.deepEqual(result.findings.map((finding) => finding.property), ['fill']);
 });
+
+test('non-solid fill diagnostics are not emitted counts and carriers are consumed once', () => {
+    const result = auditMaterials({ nodes: [{
+        node_id: 'paint-node',
+        declared: { fill: [{ type: 'GRADIENT_LINEAR' }, { type: 'GRADIENT_LINEAR' }] },
+    }] }, {
+        root: { node_id: 'paint-node', style: { background_gradient: 'linear-gradient(#111,#222)' } },
+    }, [{ node_id: 'paint-node', code: 'gradient-approximated' }]);
+    assert.deepEqual(result.declaredCounts, { 'fill.gradient_linear': 2 });
+    assert.deepEqual(result.emittedCounts, { 'fill.gradient_linear': 1 });
+    assert.deepEqual(result.diagnosedCounts, { 'fill.gradient_linear': 1 });
+});
+
+test('codegen audit checks image carriers and individual corner radii', () => {
+    const result = auditCodegen({ nodes: [{ node_id: 'image-node' }] }, {
+        root: { node_id: 'image-node', style: {
+            background_image: 'url(asset)',
+            border_top_left_radius: 3,
+            border_top_right_radius: 4,
+            border_bottom_right_radius: 5,
+            border_bottom_left_radius: 6,
+        } },
+    }, "setAnchor('widget', 'figma-plugin:image-node');\n");
+    const properties = result.findings.map((finding) => finding.property);
+    assert.ok(properties.includes('fill.image'));
+    assert.equal(properties.filter((property) => property === 'corner_radius').length, 4);
+});

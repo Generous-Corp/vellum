@@ -331,16 +331,23 @@ function strokeDiagnostic(decl, diagKinds) {
     && (kind !== 'gradient-approximated' || !hasSolid));
 }
 
-function checkNonSolidFill(paint, emitted, diagKinds) {
+function nonSolidFillCarrier(paint, emitted) {
   const type = paint.type || 'UNKNOWN';
   const style = (emitted && emitted.style) || {};
   const gradient = type.startsWith('GRADIENT');
-  const carrier = gradient
-    ? (style.background_gradient || emitted?.fillGradient)
-    : type === 'IMAGE'
-      ? (emitted?.asset_ref || style.background_image)
-      : null;
-  if (carrier || fillDiagnostic(diagKinds, type)) return null;
+  if (gradient) {
+    const value = style.background_gradient || emitted?.fillGradient;
+    return value ? { key: 'gradient', value } : null;
+  }
+  if (type === 'IMAGE') {
+    const value = emitted?.asset_ref || style.background_image;
+    return value ? { key: 'image', value } : null;
+  }
+  return null;
+}
+
+function checkNonSolidFill(paint) {
+  const type = paint.type || 'UNKNOWN';
   return {
     property: `fill.${type.toLowerCase()}`,
     declared: type,
@@ -511,10 +518,15 @@ export function auditMaterials(materials, envelope, diagnostics) {
         tally('fill', !f, false);
         if (f) found.push(f);
       }
+      const usedNonSolidCarriers = new Set();
       for (const paint of d.fill.filter((p) => p.type !== 'SOLID')) {
-        const f = checkNonSolidFill(paint, emitted, diagKinds);
         const property = `fill.${(paint.type || 'UNKNOWN').toLowerCase()}`;
-        tally(property, !f, fillDiagnostic(diagKinds, paint.type));
+        const carrier = nonSolidFillCarrier(paint, emitted);
+        const hasCarrier = carrier && !usedNonSolidCarriers.has(carrier.key);
+        if (hasCarrier) usedNonSolidCarriers.add(carrier.key);
+        const diagnosed = fillDiagnostic(diagKinds, paint.type);
+        const f = hasCarrier || diagnosed ? null : checkNonSolidFill(paint);
+        tally(property, !!hasCarrier, diagnosed);
         if (f) found.push(f);
       }
       if (d.fill.some((p) => p.blend_mode)) {
@@ -711,10 +723,22 @@ const CODEGEN_CHECKS = [
     calls: ['setSvgFill', 'setImageSource', 'setLabel'] },
   { property: 'fill.gradient', field: 'fillGradient', top: true,
     calls: ['setSvgFillGradient'] },
+  { property: 'fill.image', field: 'background_image',
+    calls: ['setImageSource'] },
+  { property: 'fill.image', field: 'asset_ref', top: true,
+    calls: ['setImageSource'] },
   { property: 'blur', field: 'filter', calls: ['setFilter'] },
   { property: 'blur.backdrop', field: 'backdrop_filter', calls: ['setBackdropFilter'] },
   { property: 'blend_mode', field: 'mix_blend_mode', calls: ['setMixBlendMode'] },
   { property: 'corner_radius', field: 'border_radius', calls: ['setCornerRadius', 'setSvgPath'] },
+  { property: 'corner_radius', field: 'border_top_left_radius',
+    calls: ['setCornerRadius', 'setSvgPath'] },
+  { property: 'corner_radius', field: 'border_top_right_radius',
+    calls: ['setCornerRadius', 'setSvgPath'] },
+  { property: 'corner_radius', field: 'border_bottom_right_radius',
+    calls: ['setCornerRadius', 'setSvgPath'] },
+  { property: 'corner_radius', field: 'border_bottom_left_radius',
+    calls: ['setCornerRadius', 'setSvgPath'] },
   { property: 'opacity', field: 'opacity', calls: ['setOpacity'] },
 ];
 
