@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-b66239f00242a2e662a65ca335ed10ccfe9b599e",
+  "kind": "resolution",
+  "created_at": "2026-12-21T16:04:00Z",
+  "resolves": "vellum-b66239f00242a2e662a65ca335ed10ccfe9b599e",
+  "disposition": "framework-only",
+  "rationale": "The mapped Vellum paths add direct DesignIR primitive benchmark path; they are Vellum-owned framework behavior and tests with no Pulp consumer. Evidence, Pulp main 4c666abe68eb48e7b9896a766d49ec97cadb24d5 (full clone): [absent] `git -C <pulp> grep -c -w -F -e 'intrinsicFor' 4c666abe68eb48e7b9896a766d49ec97cadb24d5 -- core tools test examples apple ship inspect` = 0; [control] `git -C <pulp> grep -c -w -F -e 'SkiaSurface' 4c666abe68eb48e7b9896a766d49ec97cadb24d5 -- core` > 0, confirming the search reaches Pulp's nearest rendering instrument. Pulp's .github/vellum-ownership.json at 4c666abe68eb48e7b9896a766d49ec97cadb24d5 marks the relevant rendering/tooling slice framework-authoritative-transferred. The mapped paths are outside framework/ and mirror/, carry no schema or API delta, and are not security or P0. Nothing is port-required. Classified by the Vellum lead under the owner's 2026-11-30 delegation recorded in pulp-planning/vellum-move/DECISIONS.md; any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "b66239f00242a2e662a65ca335ed10ccfe9b599e"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}
