@@ -15,10 +15,6 @@ permissions:
   actions: read
   contents: read
 
-concurrency:
-  group: sdk-release-${{ github.event.workflow_run.head_branch }}
-  cancel-in-progress: false
-
 jobs:
   release-platforms:
     if: >-
@@ -440,6 +436,13 @@ jobs:
       (startsWith(github.event.workflow_run.head_branch, 'v') ||
         startsWith(github.event.workflow_run.head_branch, 'dry-run/v')) &&
       github.event.workflow_run.conclusion == 'success'
+    # The finalizer mutates repository-wide release state (including `latest`),
+    # so every tag must share one exclusion window from draft selection through
+    # publication and recovery. Dry-run cleanup shares this lock so a rerun
+    # cannot finalize a draft while another run deletes it.
+    concurrency:
+      group: sdk-release-finalize
+      cancel-in-progress: false
     environment: app-key
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     env:
@@ -904,7 +907,7 @@ jobs:
             gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
               "repos/$GITHUB_REPOSITORY/contents/provenance/retired-release-tags.json" \
               -f ref=refs/heads/main > "$RUNNER_TEMP/live-retired-release-tags.json"
-            python3 -I - "$RUNNER_TEMP/live-retired-release-tags.json" "$RELEASE_TAG" <<'PY'
+          if ! python3 -I - "$RUNNER_TEMP/live-retired-release-tags.json" "$RELEASE_TAG" <<'PY'; then
           import sys
           from pathlib import Path
 
@@ -917,6 +920,8 @@ jobs:
           except RetiredTagsError as error:
               raise SystemExit(str(error)) from error
           PY
+            return 1
+          fi
             cp "$protection" "$RUNNER_TEMP/release-tag-protection.json"
           }
           assets="$(python3 -I scripts/sdk_release_matrix.py assets)"
@@ -1083,6 +1088,187 @@ jobs:
             "${args[@]}" --asset "release-assets-verification.json=$RUNNER_TEMP/release-assets-verification.json" \
             --require-published --require-immutable \
             --output "$RUNNER_TEMP/release-assets-published-verification.json"
+          # Keep publication conservative until every immutable asset check has
+          # passed. Only a real, canonical, non-prerelease semver release that
+          # is newest among published releases may become latest.
+          if [ "$DRY_RUN" = false ] && [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              > "$RUNNER_TEMP/releases-for-latest.json"
+            latest_status=0
+            # The validator rejects malformed IDs, timestamps, duplicate members,
+            # and any published record that does not match the verified release.
+            # It reports: published release record does not match the verified release.
+            # It also reports non-unique IDs or tags.
+            python3 -I scripts/release_latest_validation.py scan \
+              --input "$RUNNER_TEMP/releases-for-latest.json" --expected-tag "$RELEASE_TAG" \
+              --expected-id "$release_id" --published "$RUNNER_TEMP/release-published.json" \
+              || latest_status=$?
+            if [ "$latest_status" -eq 2 ]; then
+              echo "release $RELEASE_TAG is not newest; leaving latest unchanged"
+            elif [ "$latest_status" -ne 0 ]; then
+              echo "::error::could not establish the newest published non-prerelease release"
+              exit 1
+            else
+              # The workflow is repository-wide exclusive because latest is a
+              # repository-wide mutation. Capture the previous winner so every
+              # post-PATCH failure can restore it, rather than leaving latest
+              # empty after clearing a stale promotion.
+              previous_latest_id=""
+              previous_latest_error="$RUNNER_TEMP/release-previous-latest.error"
+              if ! gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+                > "$RUNNER_TEMP/release-previous-latest.json" 2> "$previous_latest_error"; then
+                if ! grep -Eq '404|Not Found|latest release was never promoted' "$previous_latest_error"; then
+                  echo "::error::could not determine the previous latest release; refusing promotion"
+                  exit 1
+                fi
+              else
+                previous_latest_id="$(python3 - "$RUNNER_TEMP/release-previous-latest.json" <<'PY2'
+          import json
+          import sys
+          from pathlib import Path
+
+          release = json.loads(Path(sys.argv[1]).read_text())
+          release_id = release.get("id")
+          if isinstance(release_id, bool) or not isinstance(release_id, int) or release_id <= 0:
+              raise SystemExit("previous latest release has a malformed ID")
+          print(release_id)
+          PY2
+                )"
+              fi
+              restore_latest() {
+                local reason="$1" rollback_status=0 requested_latest_id="${2:-$previous_latest_id}"
+                local current_latest_id=""
+                if gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+                  > "$RUNNER_TEMP/release-current-latest.json" 2> "$RUNNER_TEMP/release-current-latest.error"; then
+                  if ! current_latest_id="$(python3 - "$RUNNER_TEMP/release-current-latest.json" <<'PY2'
+          import json
+          import sys
+          from pathlib import Path
+
+          release = json.loads(Path(sys.argv[1]).read_text())
+          release_id = release.get("id")
+          if isinstance(release_id, bool) or not isinstance(release_id, int) or release_id <= 0:
+              raise SystemExit("current latest release has a malformed ID")
+          print(release_id)
+          PY2
+                  )"; then
+                    # A successful API response can still be malformed. Keep
+                    # recovery running so the promoted release is disabled and
+                    # the previous winner is restored through the verified path.
+                    current_latest_id=""
+                  fi
+                fi
+                local expected_latest_id="$requested_latest_id"
+                # Preserve a winner another tag promoted after this run's
+                # snapshot. If this retry was already latest, keep that binding
+                # instead of clearing it before recovery.
+                if [ -n "$current_latest_id" ] && [ "$current_latest_id" != "$release_id" ]; then
+                  expected_latest_id="$current_latest_id"
+                fi
+                # When this release was already latest the block below is skipped,
+                # and the recovery check still needs the expected tag under set -u.
+                recovery_tag="$RELEASE_TAG"
+                if [ "$expected_latest_id" != "$release_id" ]; then
+                  if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+                    -f make_latest=false > /dev/null; then
+                    rollback_status=1
+                  fi
+                  if [ -n "$expected_latest_id" ]; then
+                    recovery_target="$RUNNER_TEMP/release-recovery-target.json"
+                    if ! gh api "repos/$GITHUB_REPOSITORY/releases/$expected_latest_id" > "$recovery_target" ||
+                       ! recovery_tag="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["tag_name"])' "$recovery_target")" ||
+                       ! python3 -I scripts/release_latest_validation.py recovery \
+                         --input "$recovery_target" --expected-id "$expected_latest_id" \
+                         --expected-tag "$recovery_tag" --retired "$RUNNER_TEMP/live-retired-release-tags.json"; then
+                      rollback_status=1
+                    elif ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$expected_latest_id" \
+                      -f make_latest=true > /dev/null; then
+                      rollback_status=1
+                    fi
+                  fi
+                fi
+                recovery_error="$RUNNER_TEMP/release-latest-recovery.error"
+                if [ -n "$expected_latest_id" ]; then
+                  if ! gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+                    > "$RUNNER_TEMP/release-latest-recovery.json" 2> "$recovery_error" ||
+                    ! python3 -I scripts/release_latest_validation.py recovery \
+                      --input "$RUNNER_TEMP/release-latest-recovery.json" \
+                      --expected-id "$expected_latest_id" --expected-tag "$recovery_tag" \
+                      --retired "$RUNNER_TEMP/live-retired-release-tags.json"
+                  then
+                    rollback_status=1
+                  fi
+                elif gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+                  > "$RUNNER_TEMP/release-latest-recovery.json" 2> "$recovery_error"; then
+                  rollback_status=1
+                elif ! grep -Eq '404|Not Found|latest release was never promoted' "$recovery_error"; then
+                  rollback_status=1
+                fi
+                if [ "$rollback_status" -ne 0 ]; then
+                  echo "::error::$reason; rollback failed; manual latest correction required"
+                else
+                  echo "::error::$reason; promotion reverted and latest reconciled"
+                fi
+                exit 1
+              }
+              # Re-read the live retirement record after the complete scan and
+              # immediately before the repository-wide latest mutation.
+              verify_release_guard
+              if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+                -f make_latest=true > "$RUNNER_TEMP/release-latest-promoted.json"; then
+                restore_latest "latest promotion request failed"
+              fi
+              guard_status=0
+              set +e
+              # Run the post-write guard in a command substitution with
+              # errexit enabled. Calling the function directly while the
+              # caller has `set +e` would let failed checks continue to the
+              # final `cp` and report success.
+              guard_output="$(set -e; verify_release_guard)"
+              guard_status=$?
+              set -e
+              if [ "$guard_status" -ne 0 ]; then
+                restore_latest "latest promotion guard failed"
+              fi
+              # Every operation after the mutation is part of one recovery
+              # path. A failed scan, latest read, or readback must restore the
+              # prior winner before the job exits.
+              if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                > "$RUNNER_TEMP/releases-after-latest.json"; then
+                restore_latest "latest promotion re-check could not read releases"
+              fi
+              post_latest_status=0
+              set +e
+              python3 -I scripts/release_latest_validation.py scan \
+                --input "$RUNNER_TEMP/releases-after-latest.json" --expected-tag "$RELEASE_TAG" \
+                --expected-id "$release_id" --published "$RUNNER_TEMP/release-published.json" \
+                --output "$RUNNER_TEMP/latest-winner-id"
+              post_latest_status=$?
+              set -e
+              if [ "$post_latest_status" -ne 0 ]; then
+                if [ "$post_latest_status" -eq 2 ]; then
+                  # Never promote the scanned winner here: it has not gone
+                  # through this finalizer's attestation and retirement checks.
+                  # restore_latest preserves a winner that is already live, or
+                  # restores the snapshot captured before this promotion.
+                  restore_latest "release $RELEASE_TAG was superseded during latest promotion"
+                fi
+                restore_latest "latest promotion re-check failed"
+              fi
+              if ! gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+                > "$RUNNER_TEMP/release-latest.json"; then
+                restore_latest "latest promotion latest read failed"
+              fi
+              if ! python3 -I scripts/release_latest_validation.py recovery \
+                --input "$RUNNER_TEMP/release-latest-promoted.json" --expected-id "$release_id" \
+                --expected-tag "$RELEASE_TAG" --retired "$RUNNER_TEMP/live-retired-release-tags.json" ||
+                ! python3 -I scripts/release_latest_validation.py recovery \
+                --input "$RUNNER_TEMP/release-latest.json" --expected-id "$release_id" \
+                --expected-tag "$RELEASE_TAG" --retired "$RUNNER_TEMP/live-retired-release-tags.json"; then
+                restore_latest "latest promotion readback failed"
+              fi
+            fi
+          fi
 
       - name: Retain immutable SDK release evidence
         if: always()
@@ -1117,6 +1303,9 @@ jobs:
       always() &&
       github.event.workflow_run.event == 'push' &&
       startsWith(github.event.workflow_run.head_branch, 'dry-run/v')
+    concurrency:
+      group: sdk-release-finalize
+      cancel-in-progress: false
     environment: app-key
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     steps:
