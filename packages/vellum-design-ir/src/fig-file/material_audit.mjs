@@ -794,7 +794,7 @@ export function auditCodegen(materials, envelope, js) {
     if (id && anchors.has(id)) {
       for (const chk of CODEGEN_CHECKS) {
         const value = chk.top ? node[chk.field] : style[chk.field];
-        if (value == null) continue;
+        if (value == null || (chk.top && chk.field === 'fill' && value === 'none')) continue;
         bump(declaredCounts, chk.property);
         if (callCount(id, chk.calls) > 0) { bump(emittedCounts, chk.property); continue; }
         findings.push({
