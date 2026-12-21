@@ -476,6 +476,11 @@ class Apply(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"version 0.1.10; not 0.1.100, 10.1.10 or 0.1.10.5\n")
         (self.root / "CMakeLists.txt").write_text(CMAKE.format(v="0.1.10"))
+        (self.root / "scripts/install.sh").write_text(
+            '  "framework_version": "0.1.10",\n'
+            '  "cli_version": "0.1.10",\n'
+            '    0.1.7|0.1.10) exit 2 ;;\n'
+        )
         (self.root / "scripts/install_core.py").write_text("core\n")
         (self.root / val.INSTALLER_SUMS).write_text(f"{'0' * 64}  install_core.py\n{'0' * 64}  install.sh\n")
 
@@ -491,6 +496,15 @@ class Apply(unittest.TestCase):
         expected = (f"{hashlib.sha256(b'core' + bytes([10])).hexdigest()}  install_core.py\n"
                     f"{hashlib.sha256((self.root / 'scripts/install.sh').read_bytes()).hexdigest()}  install.sh\n")
         self.assertEqual((self.root / val.INSTALLER_SUMS).read_text(), expected)
+
+    def test_installer_bump_preserves_the_retired_version(self) -> None:
+        val.apply(self.root, "0.1.11")
+        self.assertEqual(
+            (self.root / "scripts/install.sh").read_text(),
+            '  "framework_version": "0.1.11",\n'
+            '  "cli_version": "0.1.11",\n'
+            '    0.1.7|0.1.10) exit 2 ;;\n',
+        )
 
     def test_files_outside_the_surfaces_are_never_rewritten(self) -> None:
         other = self.root / "docs/history.md"
@@ -790,11 +804,17 @@ class VerifyBump(unittest.TestCase):
         self.assertIn("is not one commit", self.verify())
 
     def test_retired_bump_with_main_merged_proposes_the_next_version(self) -> None:
+        self.check_retired_bump("0.2.10", "0.2.11", historical=True)
+
+    def test_retired_v0211_bump_proposes_a_valid_successor(self) -> None:
+        self.check_retired_bump("0.2.11", "0.2.12")
+
+    def check_retired_bump(self, retired_version: str, successor: str, historical: bool = False) -> None:
         repo = Repo(self, version="0.2.9")
         repo.tag("v0.2.9")
         repo.land("fix: correct the core", {"foundation/src/core.cpp": "int y;\n"})
         planned = repo.main
-        landing = repo.bot_bump("0.2.10")
+        landing = repo.bot_bump(retired_version)
         bot = repo.git("rev-parse", f"{landing}^2")
         repo.main = planned
         main = repo.land("docs: clarify usage", {"docs/usage.md": "Usage\n"})
@@ -807,12 +827,14 @@ class VerifyBump(unittest.TestCase):
         repo.main = repo.git("rev-parse", "HEAD")
         self.assertIn("is not one commit", val.bot_structure_problem(repo.root, repo.main))
         record = json.loads((ROOT / val.RETIRED_TAGS).read_text())
+        if historical:
+            record = {**record, "tags": [row for row in record["tags"] if row["tag"] != "v0.2.11"]}
         result = repo.plan(record)
-        self.assertEqual((result.action, result.version), ("bump", "0.2.11"))
-        unretired = {**record, "tags": [row for row in record["tags"] if row["tag"] != "v0.2.10"]}
+        self.assertEqual((result.action, result.version), ("bump", successor))
+        unretired = {**record, "tags": [row for row in record["tags"] if row["tag"] != f"v{retired_version}"]}
         with self.assertRaisesRegex(val.VersionError, "is not one commit"):
             repo.plan(unretired)
-        repo.bot_bump("0.2.11")
+        repo.bot_bump(successor)
         self.assertIsNone(val.verify_bump(repo.root, repo.main, repo.tags, record))
 
     def test_a_bump_without_the_bot_trailer_is_refused(self) -> None:
