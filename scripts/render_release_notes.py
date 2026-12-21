@@ -86,7 +86,13 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
         rows.append("| " + " | ".join([platform, architecture, minimum_os, *cells]) + " |")
 
     archive_suffixes = tuple(f".{extension}" for extension in ARCHIVE_EXTENSIONS)
-    unknown_archives = sorted(name for name in assets - linked_archives if name.endswith(archive_suffixes))
+    auxiliary_archives = re.compile(
+        rf"vellum-sdk-{VERSION}-(darwin-[A-Za-z0-9_-]+)-provider\.dSYM\.zip"
+    )
+    unknown_archives = sorted(
+        name for name in assets - linked_archives
+        if name.endswith(archive_suffixes) and not auxiliary_archives.fullmatch(name)
+    )
     if unknown_archives:
         raise ValueError("unmapped release archives: " + ", ".join(unknown_archives))
 

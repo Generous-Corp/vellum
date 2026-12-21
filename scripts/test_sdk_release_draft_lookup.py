@@ -405,6 +405,7 @@ class ReleaseNotesTest(unittest.TestCase):
         "install.sh", "install_core.py", "release-assets-verification.json",
         "release-tag-protection.json", "release-trust.json", "rmlui-sdk-verification.json",
         "sdk-installed-validation.json", "sdk-verification.json", "web-payload.json",
+        "vellum-sdk-0.2.8-darwin-arm64-provider.dSYM.zip",
         "vellum-gpu-runtime-0.2.8-darwin-arm64.tar.gz", "vellum-gpu-runtime.sha256",
         "vellum-rmlui-sdk-0.2.8-darwin-arm64.tar.gz", "vellum-rmlui-sdk.sha256",
         "vellum-sdk-0.2.8-darwin-arm64.tar.gz",
