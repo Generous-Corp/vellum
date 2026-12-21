@@ -351,6 +351,17 @@ def discover_dependencies(source: Path, fingerprint: dict[str, object]) -> list[
                 if (component or runtime) and not name.startswith(".") \
                         and (Path(folder) / name) != source.resolve():
                     add_dependency(relative, _dependency_kind("", relative))
+                    if component:
+                        # Component markup renders in the entry document, so image URLs
+                        # are relative to the entry even for components in subdirectories.
+                        child = fingerprint_html(root / relative)
+                        for item in child["references"]:
+                            ref = item["reference"]
+                            if item["tag"] not in {"img", "source"} or "{{" in ref:
+                                continue
+                            image = _relative_reference(ref)
+                            if image and _dependency_kind(item["tag"], image) == "image":
+                                add_dependency(image, "image")
 
     scanned = [source]
     for dependency in list(dependencies.values()):
