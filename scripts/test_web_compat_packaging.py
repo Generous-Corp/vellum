@@ -165,6 +165,13 @@ class WebCompatPackagingTests(unittest.TestCase):
     def test_pass_only_taken_by_the_bridge_is_not_cleared_twice(self):
         self._run_pass_only("true")
 
+    def test_widget_bridge_evaluates_the_vellum_native_preludes(self):
+        bridge = (VIEW / "src/widget_bridge.cpp").read_text()
+        self.assertIn("#include <web_compat_preludes_gen.hpp>", bridge)
+        self.assertIn("eval_prelude(\"web_compat_element\"", bridge)
+        self.assertIn("eval_prelude(\"web_compat_document\"", bridge)
+        self.assertNotIn("eval_prelude(\"web_compat\"", bridge)
+
     def test_harness_bundles_are_not_native_preludes(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp)
