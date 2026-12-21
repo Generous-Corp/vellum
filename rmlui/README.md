@@ -139,3 +139,10 @@ when VellumRmlUiNative is found after it.
 
 A project that needs both, such as a test comparing the two renderers, builds
 them into separate executables.
+
+## Why RmlUi
+
+RmlUi support shows that Pulp's UI support is not tied to one engine: the same
+Pulp audio processor runs headless, with Vellum, or with RmlUi, without changing
+its audio code. The standalone RmlUi SDK adds a Metal renderer so RmlUi can be
+used without Vellum or Dawn.
