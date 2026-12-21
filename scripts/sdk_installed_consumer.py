@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Iterable
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -56,6 +57,34 @@ def run(arguments: list[str], *, cwd: Path | None = None,
             f"{completed.stdout}{completed.stderr}"
         )
     return completed
+
+
+def validate_sdk_launcher(prefix: Path) -> None:
+    launcher = prefix / "bin" / ("vellum.cmd" if os.name == "nt" else "vellum")
+    if not launcher.is_file():
+        raise ValidationError(f"SDK CLI launcher is missing: {launcher}")
+    with tempfile.TemporaryDirectory(prefix="vellum-cli-") as directory:
+        cwd = Path(directory)
+        if os.name == "nt":
+            env = {"PATH": str(Path(sys.executable).parent), "SystemRoot": os.environ["SystemRoot"]}
+            commands = [launcher]
+        else:
+            python_bin = cwd / "bin"
+            python_bin.mkdir()
+            (python_bin / "python3").symlink_to(sys.executable)
+            env = {"PATH": os.pathsep.join((str(python_bin), "/usr/bin", "/bin"))}
+
+            linked = cwd / "vellum via symlink"
+            linked.symlink_to(os.path.relpath(launcher, cwd))
+            alias = cwd / "vellum via symlink chain"
+            alias.symlink_to(linked)
+            commands = [launcher, alias]
+        for command in commands:
+            for subcommand in ([], ["import"]):
+                result = run([str(command), *subcommand, "--help"], cwd=cwd, env=env)
+                usage = " ".join(("usage:", "vellum", *subcommand))
+                if not result.stdout.startswith(usage):
+                    raise ValidationError(f"{command} did not print {usage}")
 
 
 def built_executable(build: Path, name: str) -> Path:
@@ -143,7 +172,10 @@ def validate_installed_mirror(
         "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
         "-DCMAKE_BUILD_TYPE=Release",
     ]
-    if shutil.which("ninja"):
+    ninja = shutil.which("ninja")
+    if target == "windows-x64" and not ninja:
+        raise ValidationError("Ninja is required for Windows installed-consumer dependency evidence")
+    if ninja:
         cmake_common.extend(["-G", "Ninja"])
     inertness_tool = SUPPORT_ROOT / "tools/mirror/verify_mirror_inertness.py"
     source = root / "mirror-consumer-source"
@@ -178,7 +210,7 @@ def validate_installed_mirror(
     inertness_path = root / "mirror-inertness.json"
     completed = subprocess.run([
         sys.executable, str(inertness_tool),
-        "--prefix", str(sdk_prefix), "--consumer-build", str(build),
+        "--prefix", str(sdk_prefix), "--target", target, "--consumer-build", str(build),
         "--image", str(consumer), "--output", str(inertness_path),
         *(('--view-audio-archive', str(view_audio_archive))
           if view_audio_archive is not None else ()),

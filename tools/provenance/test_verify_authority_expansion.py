@@ -1179,16 +1179,16 @@ class Tests(unittest.TestCase):
     def test_mirror_promotion_is_only_for_the_listed_tags(self) -> None:
         # v0.1.10 is the Phase 4 promotion and v0.1.11 rides the same parity
         # waiver; v0.1.9 is retired, and anything later must prove parity.
-        # v0.2.0, v0.2.1, v0.2.2, v0.2.3, v0.2.4, v0.2.5, v0.2.6 and v0.2.7 are waived too. The names near them
+        # v0.2.0, v0.2.1, v0.2.2, v0.2.3, v0.2.4, v0.2.5, v0.2.6, v0.2.7, v0.2.8 and v0.2.9 are waived too. The names near them
         # are refused, so the set cannot have become a prefix or a pattern.
         self.assertEqual(verifier.MIRROR_PROMOTION_RELEASE_TAGS, {"v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1",
                                                                   "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5", "v0.2.6",
-                                                                  "v0.2.7"})
+                                                                  "v0.2.7", "v0.2.8", "v0.2.9"})
         fixture = self.mirror_promotion_fixture()
         for tag in ("v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5", "v0.2.6",
-                    "v0.2.7"):
+                    "v0.2.7", "v0.2.8", "v0.2.9"):
             self.assertEqual(self.mirror_release_errors(fixture, fixture["data"], release_tag=tag), [], tag)
-        for tag in ("v0.1.9", "v0.1.12", "v0.2.8", "v0.2.10", "v0.2.70", "v0.2.00", "v0.2.0.1", "v0.2.7.1", "v0.2",
+        for tag in ("v0.1.9", "v0.1.12", "v0.2.10", "v0.2.90", "v0.2.00", "v0.2.0.1", "v0.2.9.1", "v0.3.0.0", "v0.2",
                     "0.2.0", "v0.3.0", "v1.0.0", None):
             errors = self.mirror_release_errors(fixture, fixture["data"], release_tag=tag)
             self.assertTrue(any("is not a mirror-promotion release" in e for e in errors),
@@ -2701,6 +2701,14 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
         self.assertIn('git/trees/$merge_base_tree?recursive=1', workflow)
         self.assertIn('git/trees/$head_tree?recursive=1', workflow)
         self.assertIn('get("truncated") is not False', collector_source)
+        # A moving pull request gets a fresh list/detail pair and a complete
+        # dependent read set before it is accepted into the snapshot.
+        self.assertIn('for pull_attempt in 1 2 3; do', workflow)
+        self.assertIn('pulls?state=open&per_page=100" > "$refreshed"', workflow)
+        self.assertIn('open-pr-pull', workflow)
+        self.assertIn('replace-open-pr', workflow)
+        self.assertIn('list/detail head changed after 3 fresh reads', workflow)
+        self.assertIn('sleep "$pull_attempt"', workflow)
         # Landability: the merge-queue entry from GraphQL and the comments a
         # counted APPROVE would be in, with each reviewer policy read from its
         # repository's checkout. A failed read writes no file (fail closed).

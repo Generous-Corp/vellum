@@ -120,6 +120,23 @@ jobs:
           ctest --test-dir build-linux --output-on-failure --no-tests=error \
             -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets)|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
 
+      - name: Test GPU pixel readback
+        run: |
+          set -euo pipefail
+          ctest --test-dir build-linux --output-on-failure --no-tests=error \
+            -R '^vellum\.gpu\.frame_readback_has_pixels$' \
+            | tee build-linux/gpu-pixel-readback-ctest.log
+          skip_status=0
+          grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' \
+            build-linux/gpu-pixel-readback-ctest.log || skip_status=$?
+          if [[ "$skip_status" -eq 0 ]]; then
+            echo "::error::the GPU pixel readback probe was skipped; this lane requires it to pass" >&2
+            exit 1
+          elif [[ "$skip_status" -ne 1 ]]; then
+            echo "::error::could not inspect the GPU pixel readback CTest log" >&2
+            exit "$skip_status"
+          fi
+
       - name: Test Linux hosts
         run: |
           set -euo pipefail
@@ -131,5 +148,99 @@ jobs:
             | tee build-linux/linux-host-ctest.log
           if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' build-linux/linux-host-ctest.log; then
             echo "::error::a Linux host test was skipped; this lane requires each to pass" >&2
+            exit 1
+          fi
+
+  linux-arm64:
+    name: Linux build (ARM64 mirror and GPU)
+    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["ubuntu-24.04-arm"]') }}
+    # This native receipt is an advisory signal while the ARM64 lane is being
+    # established. It is not part of branch protection.
+    continue-on-error: true
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux host dependencies
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dbus-x11 libasound2-dev libdbus-1-dev libdrm-dev libegl1-mesa-dev libfontconfig1-dev \
+            libfreetype-dev libpng-dev \
+            libgbm-dev libgl1-mesa-dev libglib2.0-dev libvulkan-dev libvulkan1 libwayland-dev \
+            libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev \
+            libxkbcommon-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev \
+            mesa-vulkan-drivers ninja-build wayland-protocols xauth xvfb
+
+      - name: Download and verify the locked Skia and Dawn archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          metadata=$(python3 -I - <<'PY'
+          import json, re, sys
+
+          with open("gpu-runtime/renderer-lock.json", encoding="utf-8") as stream:
+              lock = json.load(stream)
+          platform = lock["platforms"]["linux-arm64"]
+          milestone = lock["milestone"]
+          release = platform.get("release")
+          asset, sha256 = platform["asset"], platform["sha256"]
+          repository = "https://github.com/danielraffel/skia-builder"
+          if (lock["builder"]["repository"] != repository
+                  or not re.fullmatch(r"chrome/m[0-9]+", milestone)
+                  or not isinstance(release, str)
+                  or not re.fullmatch(re.escape(milestone) + r"-attested\.[0-9]+", release)
+                  or asset != "skia-build-linux-arm64-gpu-release.zip"
+                  or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
+              sys.exit("renderer lock names an unexpected Linux ARM64 Skia/Dawn asset")
+          print(f"{repository}/releases/download/{release}/{asset}", asset, sha256)
+          PY
+          )
+          read -r url asset sha256 <<< "$metadata"
+          archive="$RUNNER_TEMP/$asset"
+          curl --fail --location --silent --show-error \
+            --retry 12 --retry-max-time 180 --retry-all-errors --continue-at - \
+            "$url" --output "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-linux-arm64 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVELLUM_BUILD_TESTS=ON \
+            -DVELLUM_ENABLE_GPU=ON \
+            -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_ENABLE_GRAPHICS=ON \
+            -DVELLUM_ENABLE_AUTHORING=OFF \
+            -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
+            -DVELLUM_BUILD_SMOKE_NATIVE=OFF
+
+      - name: Build
+        run: cmake --build build-linux-arm64 --parallel 4
+
+      # The C++ suites only. The Python contract tests run in the other
+      # workflows (see scripts/ci_lanes.json).
+      - name: Test
+        run: |
+          set -euo pipefail
+          ctest --test-dir build-linux-arm64 --output-on-failure --no-tests=error \
+            -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets)|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
+
+      - name: Test Linux hosts
+        run: |
+          set -euo pipefail
+          xvfb-run -a dbus-run-session -- ctest --test-dir build-linux-arm64 \
+            -L linux-host --no-tests=error --output-on-failure \
+            | tee build-linux-arm64/linux-host-ctest.log
+          if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' build-linux-arm64/linux-host-ctest.log; then
+            echo "::error::a Linux ARM64 host test was skipped; this lane requires each to pass" >&2
             exit 1
           fi

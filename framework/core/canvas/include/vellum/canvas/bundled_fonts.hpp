@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <future>
 #include <string>
+#include <string_view>
 #include <optional>
 #include <vector>
 
@@ -38,9 +39,17 @@
 #include "include/core/SkRefCnt.h"
 class SkFontMgr;
 class SkTypeface;
+#define VELLUM_CANVAS_SKIA_ENABLED 1
 #endif
 
 namespace vellum::canvas {
+
+#ifdef VELLUM_CANVAS_SKIA_ENABLED
+/// Preserve a known Android `fonts.xml` family name on a matched typeface.
+/// Older Skia builds return the input face unchanged.
+sk_sp<SkTypeface> wrap_android_system_typeface(sk_sp<SkTypeface> typeface,
+                                               std::string_view family);
+#endif
 
 // ── Public font-registration API ─────────────────────────────────────────
 // Plugin authors bundle their own .ttf/.otf files (e.g. via the CMake
@@ -388,3 +397,7 @@ FontProbe probe_font_glyph(const std::string& family,
 #endif // PULP_HAS_SKIA
 
 } // namespace vellum::canvas
+
+#ifdef VELLUM_CANVAS_SKIA_ENABLED
+#undef VELLUM_CANVAS_SKIA_ENABLED
+#endif

@@ -511,7 +511,7 @@ endif()
 # and finds it beside itself once installed.
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set(_vellum_v8_provider_path "@rpath/libv8.dylib")
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android")
     set(_vellum_v8_provider_path "libv8.so")
 else()
     set(_vellum_v8_provider_path "v8.dll")

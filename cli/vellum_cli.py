@@ -31,7 +31,7 @@ from vellum_manifest import (
 from vellum_interaction import InteractionPlanError, validate_interaction_plan
 
 
-FRAMEWORK_VERSION = "0.2.7"
+FRAMEWORK_VERSION = "0.2.10"
 CLI_VERSION = FRAMEWORK_VERSION
 UI_VERSION = "0.1.0-experimental.0"
 CLI_API_VERSION = 1
@@ -45,7 +45,7 @@ EXIT_PROJECT = 3
 EXIT_UNAVAILABLE = 4
 EXIT_BACKEND = 5
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
-COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+COMMIT_RE = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 PUBLIC_TEMPLATES = ("blank", "imported-app", "cpp-component")
 TEMPLATE_LAYERS = {
     "basic": ("basic",),  # Compatibility alias retained for existing projects.
@@ -944,6 +944,11 @@ def locate_backend() -> Path | None:
             candidate = Path(sdk_root).expanduser() / "bin" / name
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 return candidate.resolve()
+    else:
+        root = Path(__file__).resolve().parent
+        dispatcher = root / "vellum_backend.py"
+        if (root / "metadata.json").is_file() and dispatcher.is_file():
+            return dispatcher
     for name in BACKEND_NAMES:
         located = shutil.which(name)
         if located:
@@ -1829,7 +1834,7 @@ def invoke_backend(
             }],
         )
     invocation = [
-        str(backend), command,
+        *([sys.executable] if backend.suffix == ".py" else []), str(backend), command,
         *(["--project", str(root)] if root is not None else []),
         "--json",
         "--framework-version", lock["framework"]["version"],

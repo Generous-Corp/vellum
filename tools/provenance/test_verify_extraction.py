@@ -43,6 +43,12 @@ assert ARTIFACT_SPEC and ARTIFACT_SPEC.loader
 verify_sdk_artifact = importlib.util.module_from_spec(ARTIFACT_SPEC)
 ARTIFACT_SPEC.loader.exec_module(verify_sdk_artifact)
 
+REVIEW_PATH = MODULE_PATH.with_name("review_generated_paths.py")
+REVIEW_SPEC = importlib.util.spec_from_file_location("review_generated_paths", REVIEW_PATH)
+assert REVIEW_SPEC and REVIEW_SPEC.loader
+review_generated_paths = importlib.util.module_from_spec(REVIEW_SPEC)
+REVIEW_SPEC.loader.exec_module(review_generated_paths)
+
 
 class FrameworkGitBatchTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -380,6 +386,18 @@ class FrameworkGitBatchTests(unittest.TestCase):
 
 
 class VerifyExtractionTests(unittest.TestCase):
+    def test_android_font_header_does_not_raise_framework_name_debt(self) -> None:
+        relative = "framework/core/canvas/include/vellum/canvas/bundled_fonts.hpp"
+        counts, undecodable = verify_extraction.framework_name_debt(ROOT)
+        self.assertNotIn(relative, undecodable)
+        baseline = json.loads(
+            (ROOT / verify_extraction.FRAMEWORK_NAME_DEBT).read_text(encoding="utf-8")
+        )["rules"]
+        self.assertLessEqual(
+            counts["pulp-package-or-target"].get(relative, 0),
+            baseline["pulp-package-or-target"].get(relative, 0),
+        )
+
     def test_authority_phase_is_cross_bound_to_active_lock(self) -> None:
         start = "a" * 40
         record = "b" * 40
@@ -770,6 +788,7 @@ class VerifyExtractionTests(unittest.TestCase):
             "tools/framework-tests/prelude.js": b"function on() {}\n",
             # A Pulp file that kept its names.
             "tools/framework-tests/copied_test.cpp": b"#include <pulp/view/view.hpp>\npulp::view::View v;\n",
+            "tools/framework-tests/pulp_skia_macro_test.cpp": b"#ifdef PULP_HAS_SKIA\nint skia;\n#endif\n",
             # The same legitimate test anywhere else is held to the renamed-mirror rule.
             "tools/framework-tests-extra/widget_bridge_test.cpp": b"#include <vellum/view/widget_bridge.hpp>\n",
             "graphics/widget_bridge_test.cpp": b"namespace view = vellum::view;\n",
@@ -787,10 +806,22 @@ class VerifyExtractionTests(unittest.TestCase):
             self.assertEqual({f["rule"] for f in findings},
                              {"framework-test-defines-vellum", "framework-test-file-shape",
                               "pulp-public-namespace", "renamed-mirror-namespace", "framework-test-library",
-                              "framework-test-qualified-definition"})
+                              "framework-test-qualified-definition", "pulp-package-or-target"})
             self.assertEqual({f["path"] for f in findings if f["rule"] == "renamed-mirror-namespace"},
                              {"tools/framework-tests-extra/widget_bridge_test.cpp",
                               "graphics/widget_bridge_test.cpp"})
+
+    def test_canvas_raster_parity_uses_public_gradient_and_screenshot_apis(self) -> None:
+        source = (ROOT / "tools/framework-tests/canvas_raster_parity_test.cpp").read_text(encoding="utf-8")
+        self.assertNotIn("PULP_HAS_SKIA", source)
+        self.assertNotIn("VELLUM_HAS_SKIA", source)
+        self.assertIn("set_fill_gradient_linear", source)
+        self.assertIn("render_to_rgba", source)
+
+    def test_canvas_raster_parity_does_not_link_private_skia_symbols(self) -> None:
+        source = (ROOT / "tools/framework-tests/canvas_raster_parity_test.cpp").read_text(encoding="utf-8")
+        self.assertNotIn("SkSurface", source)
+        self.assertNotIn("SkSurfaces::Raster", source)
 
     def test_framework_tests_refuse_pulp_origin_blobs(self) -> None:
         recorded = b"// recorded in the transfer\nint recorded_marker = 1;\n"
@@ -1835,7 +1866,7 @@ class VerifyExtractionTests(unittest.TestCase):
                         return {"total_count": 101, "artifacts": [expected]}
                     return original(path)
                 verify_extraction.gh_api.side_effect = api
-                verify_extraction.verify_platform_export_artifact(records, "linux-x64", record)
+                verify_extraction.verify_platform_export_artifact(root, records, "linux-x64", record)
                 self.assertIn("page=2", " ".join(c.args[0] for c in verify_extraction.gh_api.call_args_list))
 
     def test_without_github_a_platform_record_is_never_proved(self) -> None:
@@ -1978,7 +2009,7 @@ class VerifyExtractionTests(unittest.TestCase):
             self.write_platform_manifest(root, "wasm32")
             staged = platforms / "wasm32"
             errors, checks = verdict(on_main, blob)
-            self.assertEqual(errors, [])
+            self.assertTrue(any("no indexed Pulp export covers this manifest" in e for e in errors), errors)
             self.assertEqual(checks["framework_platform_records"], ["linux-x64"])
 
             (staged / "record.json").write_text("{}", encoding="utf-8")
@@ -1986,6 +2017,7 @@ class VerifyExtractionTests(unittest.TestCase):
             self.assertEqual(errors, [f"{records.ROOT}/wasm32/ is not listed in {records.INDEX}"])
 
     def test_platform_record_must_match_the_downloaded_pulp_artifact(self) -> None:
+        self.hide_ci_git_base()
         records = verify_extraction.load_platform_closures()
         with tempfile.TemporaryDirectory() as temporary:
             root, pulp = Path(temporary) / "vellum", Path(temporary) / "pulp"
@@ -2027,7 +2059,7 @@ class VerifyExtractionTests(unittest.TestCase):
                                 "workflow_run": {"id": 123456789}}]})
             with mock.patch.object(verify_extraction, "gh_api", side_effect=api), \
                     mock.patch.object(verify_extraction, "gh_download", return_value=artifact):
-                verify_extraction.verify_platform_export_artifact(records, "linux-x64", record)
+                verify_extraction.verify_platform_export_artifact(root, records, "linux-x64", record)
                 run("update-ref", "refs/remotes/origin/main", pulp_sha)
                 with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}, clear=False):
                     errors, checks = verify_extraction.framework_platform_errors(
@@ -2035,9 +2067,13 @@ class VerifyExtractionTests(unittest.TestCase):
                 self.assertEqual(errors, [])
                 self.assertIs(checks["framework_platform_artifact_proved"], True)
                 with self.assertRaisesRegex(records.RecordError, "downloaded foundation.json differs"):
-                    verify_extraction.verify_platform_export_artifact(records, "linux-x64",
+                    verify_extraction.verify_platform_export_artifact(root, records, "linux-x64",
                                                                        {**record, "units": [{**units[0],
                                                                                               "closure_sha256": "0" * 64}]})
+
+                manifest.write_bytes(manifest.read_bytes() + b" ")
+                with self.assertRaisesRegex(records.RecordError, "differs from the downloaded Pulp manifest"):
+                    verify_extraction.verify_platform_export_artifact(root, records, "linux-x64", record)
 
     def write_respell(self, root: Path, entries: list[dict]) -> None:
         path = root / verify_extraction.FRAMEWORK_RESPELL
@@ -4657,6 +4693,111 @@ class RendererPinTests(unittest.TestCase):
                                       "mirror_tree": new_tree}), encoding="utf-8")
         errors, _ = verify_extraction.mirror_renderer_pin_check(self.root, self.pulp, [older, newest])
         self.assertIn("which is not a landed receipt", errors[0])
+
+class ReviewGeneratedPathTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        (self.root / "provenance/framework").mkdir(parents=True)
+        (self.root / "framework").mkdir()
+
+    def write_row(self, path: str, data: bytes, *, origin: str = "pulp", blob: str | None = None) -> None:
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        row = {
+            "framework_path": path,
+            "change": "added",
+            "target": "pulp-target" if path.endswith(".cpp") else None,
+            "origin": origin,
+            "pulp_path": "core/example.cpp" if origin == "pulp" else None,
+            "pulp_commits": ["a" * 40] if origin == "pulp" else [],
+            "framework_blob": blob or (review_generated_paths.git_blob_sha(data) if origin == "pulp" else None),
+            "reason": "test import",
+        }
+        (self.root / "provenance/framework/ports.json").write_text(
+            json.dumps({"schema": "vellum.framework-ports.v2", "rows": [row]}), encoding="utf-8")
+
+    def declare_path(self, path: str) -> None:
+        (self.root / ".shipyard").mkdir()
+        (self.root / ".shipyard/config.toml").write_text(
+            "[review]\n[[review.generated_paths]]\npath = \"%s\"\n"
+            "proof_check = \"forbidden-deps\"\n"
+            "proof_step = \"Verify active-source quarantine and forbidden dependencies\"\n"
+            "proof_inputs = [\"tools/provenance/review_generated_paths.py\"]\n" % path,
+            encoding="utf-8")
+
+    def declare_dir(self, directory: str) -> None:
+        (self.root / ".shipyard").mkdir()
+        (self.root / ".shipyard/config.toml").write_text(
+            "[review]\n[[review.generated_paths]]\ndir = \"%s\"\n" % directory,
+            encoding="utf-8")
+
+    def test_an_exact_origin_import_is_excluded(self) -> None:
+        self.write_row("framework/exact.cpp", b"exact\n")
+        paths, errors = review_generated_paths.exact_origin_paths(self.root)
+        self.assertEqual(errors, [])
+        self.assertEqual(paths, {"framework/exact.cpp"})
+
+    def test_a_modified_byte_counts(self) -> None:
+        self.write_row("framework/exact.cpp", b"exact\n")
+        (self.root / "framework/exact.cpp").write_bytes(b"changed\n")
+        self.assertEqual(review_generated_paths.exact_origin_paths(self.root), (set(), []))
+
+    def test_a_missing_ledger_row_counts(self) -> None:
+        path = self.root / "framework/exact.cpp"
+        path.write_bytes(b"exact\n")
+        (self.root / "provenance/framework/ports.json").write_text(
+            json.dumps({"schema": "vellum.framework-ports.v2", "rows": []}), encoding="utf-8")
+        self.assertEqual(review_generated_paths.exact_origin_paths(self.root), (set(), []))
+
+    def test_a_digest_mismatch_counts(self) -> None:
+        self.write_row("framework/exact.cpp", b"exact\n", blob="0" * 40)
+        self.assertEqual(review_generated_paths.exact_origin_paths(self.root), (set(), []))
+
+    def test_a_native_file_counts(self) -> None:
+        self.write_row("framework/native.cpp", b"native\n", origin="native")
+        self.assertEqual(review_generated_paths.exact_origin_paths(self.root), (set(), []))
+
+    def test_declared_exemption_must_match_the_checked_out_blob(self) -> None:
+        self.write_row("framework/exact.cpp", b"exact\n")
+        self.declare_path("framework/exact.cpp")
+        self.assertEqual(review_generated_paths.verify_declared_paths(self.root), [])
+        (self.root / "framework/exact.cpp").write_bytes(b"changed\n")
+        self.assertEqual(
+            review_generated_paths.verify_declared_paths(self.root),
+            ["framework/exact.cpp: declared review exemption is not an exact Pulp-origin import"],
+        )
+
+    def test_framework_exemption_rejects_an_unrelated_proof(self) -> None:
+        self.write_row("framework/exact.cpp", b"exact\n")
+        self.declare_path("framework/exact.cpp")
+        config = self.root / ".shipyard/config.toml"
+        config.write_text(config.read_text(encoding="utf-8").replace(
+            'proof_check = "forbidden-deps"', 'proof_check = "unrelated"'), encoding="utf-8")
+        self.assertEqual(
+            review_generated_paths.verify_declared_paths(self.root),
+            ["framework/exact.cpp: framework exemption must use proof_check=forbidden-deps"],
+        )
+
+    def test_existing_platform_declarations_use_the_platform_verifier(self) -> None:
+        self.declare_path("provenance/framework/platforms/linux-x64/canvas.json")
+        self.assertEqual(review_generated_paths.verify_declared_paths(self.root), [])
+
+    def test_declared_paths_reject_traversal(self) -> None:
+        self.declare_path("provenance/framework/platforms/../../secrets.json")
+        self.assertEqual(
+            review_generated_paths.verify_declared_paths(self.root),
+            [".shipyard/config.toml: unsafe generated review path: provenance/framework/platforms/../../secrets.json"],
+        )
+
+    def test_framework_directories_cannot_bypass_exact_origin_checks(self) -> None:
+        self.declare_dir("framework/core")
+        self.assertEqual(
+            review_generated_paths.verify_declared_paths(self.root),
+            [".shipyard/config.toml: generated review directory has no verifier: framework/core"],
+        )
 
 
 if __name__ == "__main__":

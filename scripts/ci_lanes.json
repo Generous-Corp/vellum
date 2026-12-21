@@ -20,6 +20,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_release_latest_validation.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_release_cadence.py",
         "isolated": true
       },
@@ -105,6 +109,10 @@
         "args": [
           "check"
         ]
+      },
+      {
+        "script": "scripts/test_linux_gpu_readback_workflow.py",
+        "isolated": true
       },
       {
         "script": "scripts/test_ci_lanes.py",
@@ -277,6 +285,17 @@
       },
       {
         "script": "scripts/test_check_renderer_lock.py",
+        "isolated": true,
+        "linux_covered": {
+          "events": [
+            "pull_request",
+            "merge_group"
+          ],
+          "lane": "product-quality"
+        }
+      },
+      {
+        "script": "scripts/test_renderer_lock_update.py",
         "isolated": true,
         "linux_covered": {
           "events": [
@@ -690,6 +709,10 @@
       },
       {
         "script": "scripts/test_check_renderer_lock.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_renderer_lock_update.py",
         "isolated": true
       },
       {

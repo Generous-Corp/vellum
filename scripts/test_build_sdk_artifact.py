@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
+import shutil
 import struct
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -18,6 +21,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import build_sdk_artifact as builder  # noqa: E402
 import sdk_target_profile as builder_profile  # noqa: E402
+from install_core import extract_archive  # noqa: E402
+from sdk_installed_consumer import ValidationError, validate_sdk_launcher  # noqa: E402
 
 
 def touch(root: Path, relative: str) -> Path:
@@ -25,6 +30,63 @@ def touch(root: Path, relative: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(relative, encoding="utf-8")
     return path
+
+
+class ConfiguredVersionTests(unittest.TestCase):
+    def test_build_requires_one_exact_cmake_project_version(self):
+        entry = f"CMAKE_PROJECT_VERSION:STATIC={builder.FRAMEWORK_VERSION}"
+        cases = {
+            "exact": entry,
+            "longer patch": entry + "1",
+            "duplicate": f"{entry}\n{entry}",
+            "conflicting type": f"{entry}\nCMAKE_PROJECT_VERSION:STRING=1.2.3",
+            "comment only": f"// {entry}",
+            "missing": "",
+        }
+
+        class BuildStarted(Exception):
+            pass
+
+        for name, content in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                args = builder.parser().parse_args(["--output-dir", temporary, "--graphics", "off"])
+
+                def configure_only(command):
+                    if command[1] == "--build":
+                        raise BuildStarted
+                    self.assertEqual(command[:2], ["cmake", "-S"])
+                    build_dir = Path(command[command.index("-B") + 1])
+                    touch(build_dir, "CMakeCache.txt").write_text(content + "\n", encoding="utf-8")
+
+                with mock.patch.object(builder, "source_identity", return_value=("a" * 40, True)), \
+                     mock.patch.object(builder, "run", side_effect=configure_only):
+                    if name == "exact":
+                        with self.assertRaises(BuildStarted):
+                            builder.build(args)
+                    else:
+                        with self.assertRaisesRegex(builder.ArtifactError, "configured CMake project version"):
+                            builder.build(args)
+
+
+@unittest.skipUnless(os.name == "posix", "shell fixture requires POSIX")
+class StagedNode(unittest.TestCase):
+    def test_rejects_runtime_with_missing_neighbor_after_relocation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            installed = touch(root, "source/bin/node")
+            installed.write_text(
+                "#!/bin/sh\n"
+                'test -f "${0%/*}/runtime-dependency" || exit 1\n'
+                "printf 'v26.12.0\\n'\n",
+                encoding="utf-8",
+            )
+            installed.chmod(0o755)
+            touch(installed.parent, "runtime-dependency")
+            builder.verify_staged_node(installed, "26.12.0")
+            relocated = touch(root, "stage/node/bin/node")
+            shutil.copy2(installed, relocated)
+            with self.assertRaisesRegex(builder.ArtifactError, "staged Node runtime could not run"):
+                builder.verify_staged_node(relocated, "26.12.0")
 
 
 class NativeConfigureOptions(unittest.TestCase):
@@ -96,6 +158,25 @@ class MirrorTargets(unittest.TestCase):
             # it through the mirror's package.
             touch(tree, "lib/cmake/Vellum/VellumTargets.cmake").write_text(
                 "add_library(Vellum::MirrorView_core SHARED IMPORTED)\n", encoding="utf-8")
+            self.assertEqual(builder.missing_mirror_targets(tree), ["Vellum::MirrorView_core"])
+
+    def test_a_reference_to_mirror_view_core_does_not_export_it(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            targets = tree / builder.MIRROR_CMAKE_PACKAGE / "VellumMirrorTargets.cmake"
+            targets.parent.mkdir(parents=True)
+            targets.write_text("set(VELLUM_TARGET Vellum::MirrorView_core)\n", encoding="utf-8")
+            self.assertEqual(builder.missing_mirror_targets(tree), ["Vellum::MirrorView_core"])
+
+    def test_a_longer_exported_target_name_does_not_match(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            targets = tree / builder.MIRROR_CMAKE_PACKAGE / "VellumMirrorTargets.cmake"
+            targets.parent.mkdir(parents=True)
+            targets.write_text(
+                "add_library(Vellum::MirrorView_core_extra SHARED IMPORTED)\n",
+                encoding="utf-8",
+            )
             self.assertEqual(builder.missing_mirror_targets(tree), ["Vellum::MirrorView_core"])
 
     def test_build_refuses_an_archive_without_the_mirror_targets(self):
@@ -522,8 +603,12 @@ def signed_pe() -> bytes:
 
 def gpu_mirror_tree(tree: Path, suffix: str = ".so", directory: str = "lib", prefix: str = "lib") -> None:
     """An install tree holding what every pinned-Skia profile installs."""
-    touch(tree, "lib/cmake/Vellum/VellumTargets.cmake").write_text("Vellum::Gpu\n", encoding="utf-8")
-    touch(tree, builder.MIRROR_PACKAGE_FILES[0]).write_text("Vellum::MirrorView_core\n", encoding="utf-8")
+    touch(tree, "lib/cmake/Vellum/VellumTargets.cmake").write_text(
+        "add_library(Vellum::Gpu SHARED IMPORTED)\n", encoding="utf-8"
+    )
+    touch(tree, builder.MIRROR_PACKAGE_FILES[0]).write_text(
+        "add_library(Vellum::MirrorView_core SHARED IMPORTED)\n", encoding="utf-8"
+    )
     images = {"provider": f"{directory}/{prefix}vellum-skia-dawn-provider-abc123{suffix}",
               **{unit: f"mirror/{directory}/{prefix}vellum-mirror-{unit}-abc123{suffix}"
                  for unit in ("canvas", "foundation", "state-core")}}
@@ -541,8 +626,8 @@ class TargetProfiles(unittest.TestCase):
             "-DVELLUM_ENABLE_RMLUI=ON", "-DVELLUM_RMLUI_VELLUM_RENDERER=ON",
         ])
 
-    def test_linux_and_windows_build_the_gpu_and_mirror_without_authoring(self):
-        for target in ("linux-x64", "windows-x64"):
+    def test_gpu_mirror_targets_build_without_authoring(self):
+        for target in ("darwin-x64", "linux-x64", "windows-x64"):
             with self.subTest(target=target):
                 profile = builder.sdk_profile(target)
                 self.assertFalse(profile.application)
@@ -553,16 +638,135 @@ class TargetProfiles(unittest.TestCase):
                 ])
 
     def test_a_target_without_a_profile_is_refused(self):
-        for target in ("darwin-x64", "windows-arm64", "linux-arm64", "test"):
+        for target in ("windows-arm64", "linux-arm64", "test"):
             with self.subTest(target=target), \
                     self.assertRaisesRegex(builder.ArtifactError, "no pinned-Skia SDK profile"):
                 builder.sdk_profile(target)
+
+    def test_every_darwin_profile_normalizes_its_mach_o_binaries(self):
+        # An Intel Mac SDK is built twice and compared, so its dylibs need the
+        # same deterministic UUIDs and signatures as arm64.
+        source = inspect.getsource(builder.build)
+        self.assertIn('if profile and target.startswith("darwin-"):', source)
+        self.assertIn("normalize_darwin_binaries(install_tree, commit, target, profile)", source)
+
+    def test_a_gpu_mirror_darwin_sdk_normalizes_dylibs_but_no_executables(self):
+        with tempfile.TemporaryDirectory() as text, \
+                mock.patch.object(builder, "normalize_macho_dylibs") as dylibs, \
+                mock.patch.object(builder, "normalize_macho_executable") as executable:
+            builder.normalize_darwin_binaries(Path(text), COMMIT, "darwin-x64", builder.sdk_profile("darwin-x64"))
+        dylibs.assert_called_once_with(Path(text), COMMIT, "darwin-x64")
+        executable.assert_not_called()
+
+    def test_the_application_darwin_sdk_normalizes_dylibs_and_executables(self):
+        with tempfile.TemporaryDirectory() as text, \
+                mock.patch.object(builder, "normalize_macho_dylibs") as dylibs, \
+                mock.patch.object(builder, "normalize_macho_executable") as executable:
+            builder.normalize_darwin_binaries(Path(text), COMMIT, "darwin-arm64", builder.sdk_profile("darwin-arm64"))
+        dylibs.assert_called_once_with(Path(text), COMMIT, "darwin-arm64")
+        self.assertEqual(
+            [call.args[0] for call in executable.call_args_list],
+            builder.executables_to_normalize(Path(text) / "bin"),
+        )
+        self.assertTrue(executable.call_args_list)
 
     def test_only_the_application_profile_needs_node_and_the_ui_payload(self):
         source = inspect.getsource(builder.build)
         self.assertIn("(web_payload is not None or (profile and profile.application)) and node_binary is None",
                       source)
         self.assertIn("include_ui=bool((profile and profile.application) or web_payload)", source)
+
+
+    def test_authoring_sdk_packages_browser_capture_without_claiming_web_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory) / "install"
+            tree.mkdir()
+            payload = Path(directory) / "payload"
+            payload.mkdir()
+            with mock.patch.object(builder, "prepare_ui_payload"):
+                metadata = builder.copy_payload(
+                    builder.REPO, tree, payload, COMMIT, True, "darwin-arm64", include_ui=True,
+                )
+            for name in ("vellum_html_source.py", "vellum_web_backend.py"):
+                self.assertTrue((payload / name).is_file())
+            self.assertFalse((payload / "web").exists())
+            self.assertFalse(any(metadata["capabilities"]["targets"]["web"]["commands"].values()))
+            from install_core import derived_capabilities
+
+            contents = {entry["path"]: (payload / entry["path"]).read_bytes()
+                        for entry in metadata["files"]}
+            records = {entry["path"]: entry for entry in metadata["files"]}
+            self.assertEqual(derived_capabilities(contents, records, "darwin-arm64"),
+                             metadata["capabilities"])
+            contents["web/index.html"] = b"<html>"
+            with self.assertRaisesRegex(builder.InstallError, "web payload is partial"):
+                derived_capabilities(contents, records, "darwin-arm64")
+
+
+class InstalledSdkLauncher(unittest.TestCase):
+    def extract_sdk(self, root: Path, target: str) -> Path:
+        tree = root / "install"
+        (tree / "lib/cmake/Vellum").mkdir(parents=True)
+        touch(tree, "lib/cmake/Vellum/VellumConfig.cmake")
+        payload = root / "payload"
+        payload.mkdir()
+        builder.copy_payload(builder.REPO, tree, payload, COMMIT, True, target, include_ui=False)
+        archive = root / "vellum-sdk.tar.gz"
+        builder.write_archive(payload, archive)
+        extracted = root / "extracted sdk"
+        extracted.mkdir()
+        extract_archive(archive, extracted, builder.sha256(archive))
+        return extracted
+
+    def test_extracted_sdk_launcher_and_missing_launcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = "windows-x64" if os.name == "nt" else "test-host"
+            prefix = self.extract_sdk(root, target) / "sdk"
+            validate_sdk_launcher(prefix)
+            launcher = "vellum.cmd" if os.name == "nt" else "vellum"
+            (prefix / "bin" / launcher).unlink()
+            with self.assertRaisesRegex(ValidationError, "SDK CLI launcher is missing"):
+                validate_sdk_launcher(prefix)
+
+    def test_windows_sdk_contains_the_batch_launcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            extracted = self.extract_sdk(Path(directory), "windows-x64")
+            self.assertTrue((extracted / "sdk/bin/vellum.cmd").is_file())
+
+    @unittest.skipUnless(os.name == "posix", "requires the shell launcher")
+    def test_shell_launcher_falls_back_to_python_and_reports_missing_python(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            launcher = self.extract_sdk(root, "test-host") / "sdk/bin/vellum"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            python = bin_dir / "python"
+            python.symlink_to(sys.executable)
+            invocation = [str(launcher), "--version"]
+            env = {"PATH": str(bin_dir)}
+            result = subprocess.run(invocation, cwd=root, env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.strip(), f"vellum {builder.CLI_VERSION}")
+
+            python.unlink()
+            result = subprocess.run(invocation, cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 127)
+            self.assertIn("vellum requires Python 3.9 or newer", result.stderr)
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires the shell launcher and Node.js")
+    def test_import_from_an_extracted_sdk(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            launcher = self.extract_sdk(root, "test-host") / "sdk/bin/vellum"
+            project = root / "imported project"
+            env = {"PATH": os.environ["PATH"]}
+            subprocess.run([str(launcher), "create", "Imported Project", "--directory", str(project)],
+                           cwd=root, env=env, capture_output=True, text=True, check=True)
+            source = builder.REPO / "fixtures/design-ir/revision-a.source.json"
+            result = subprocess.run([str(launcher), "--json", "import", str(source), "--source-type", "figma"],
+                                    cwd=project, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "imported")
 
 
 class ProfileInstallChecks(unittest.TestCase):

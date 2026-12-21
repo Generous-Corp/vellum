@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(Vellum
-    VERSION 0.2.7
+    VERSION 0.2.10
     DESCRIPTION "Experimental audio-free native application kernel"
     LANGUAGES CXX)
 
@@ -207,6 +207,8 @@ endif()
 if(VELLUM_BUILD_TESTS)
     enable_testing()
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+
+    add_subdirectory(tools/gpu-diagnostics)
 
     add_executable(vellum-foundation-test
         foundation/tests/foundation_test.cpp)
@@ -919,6 +921,7 @@ if(VELLUM_BUILD_TESTS)
                 ${_vellum_gpu_runtime_prefix_arg}
                 ${_vellum_view_audio_archive_arg}
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/mirror/RunMirrorConsumer.cmake")
+        set_property(TEST vellum.mirror-install-consumer APPEND PROPERTY LABELS gui)
         # An installed consumer reaches Vellum's value model through the view
         # unit alone.
         add_test(NAME vellum.mirror-value-consumer

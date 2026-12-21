@@ -164,7 +164,7 @@ def verify(archive: Path, source_commit: str | None = None,
     require(metadata.get("version") == version and metadata.get("target") == target,
             "the metadata's version or target differs from the archive name")
     require(metadata.get("package") == "VellumRmlUiNative", "unexpected package name")
-    require(re.fullmatch(r"[0-9a-f]{40}", str(metadata.get("source_commit", ""))) is not None,
+    require(re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", str(metadata.get("source_commit", ""))) is not None,
             "the metadata names no source commit")
     require(source_commit is None or metadata["source_commit"] == source_commit,
             f"the archive was built from {metadata['source_commit']}, not {source_commit}")

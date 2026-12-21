@@ -48,7 +48,7 @@ from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests
 
 
 REPO = SCRIPT_DIR.parent
-FRAMEWORK_VERSION = "0.2.7"
+FRAMEWORK_VERSION = "0.2.10"
 CLI_VERSION = FRAMEWORK_VERSION
 CLI_API = 1
 METADATA_SCHEMA = "vellum.sdk-artifact.v1"
@@ -121,8 +121,17 @@ def verify_cli_identity(repo: Path) -> None:
 def installed_cmake_target(install_tree: Path, target: str,
                            package_dir: str = "lib/cmake/Vellum") -> bool:
     package = install_tree / package_dir
-    marker = f"Vellum::{target}"
-    return any(marker in path.read_text(encoding="utf-8") for path in package.glob("*.cmake"))
+    expected = f"Vellum::{target}"
+    declarations = re.compile(
+        r"^\s*add_library\s*\(\s*(Vellum::[^\s\)]+)(.*?)\)",
+        re.MULTILINE | re.DOTALL,
+    )
+    for path in package.glob("*.cmake"):
+        text = path.read_text(encoding="utf-8")
+        for match in declarations.finditer(text):
+            if match.group(1) == expected and re.search(r"\bIMPORTED\b", match.group(2)):
+                return True
+    return False
 
 
 def missing_mirror_targets(install_tree: Path) -> list[str]:
@@ -594,6 +603,19 @@ def normalize_macho_dylibs(install_tree: Path, commit: str, target: str) -> None
         run([codesign, "--verify", "--strict", str(path)])
 
 
+def normalize_darwin_binaries(install_tree: Path, commit: str, target: str, profile: SdkProfile) -> None:
+    """Normalize a macOS install tree: every dylib, and the native executables an application SDK installs.
+
+    A GPU + mirror SDK (darwin-x64) installs no native application executables,
+    so only its dylibs are normalized.
+    """
+
+    normalize_macho_dylibs(install_tree, commit, target)
+    if profile.application:
+        for path in executables_to_normalize(install_tree / "bin"):
+            normalize_macho_executable(path, commit, target)
+
+
 def static_archives(install_tree: Path, target: str) -> list[Path]:
     """The installed static and import libraries, which are ar archives on every target."""
 
@@ -747,6 +769,24 @@ def write_archive(payload: Path, output: Path) -> None:
     os.replace(temporary, output)
 
 
+def verify_staged_node(binary: Path, expected_version: str) -> None:
+    """Probe the same Node executable layout a relocated SDK consumer gets."""
+    environment = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith(("DYLD_", "LD_")) and key not in {"NODE_OPTIONS", "NODE_PATH"}
+    }
+    try:
+        probe = subprocess.run(
+            [str(binary), "--version"], cwd=binary.parent, env=environment,
+            text=True, capture_output=True, check=False, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ArtifactError(f"staged Node runtime could not run: {error}") from error
+    if probe.returncode or probe.stdout.strip().removeprefix("v") != expected_version:
+        detail = probe.stderr.strip() or probe.stdout.strip() or f"exit status {probe.returncode}"
+        raise ArtifactError(f"staged Node runtime could not run as {expected_version}: {detail}")
+
+
 def copy_payload(
     repo: Path,
     install_tree: Path,
@@ -782,6 +822,12 @@ def copy_payload(
     )
     shutil.copytree(repo / "templates", payload / "templates")
     shutil.copytree(install_tree, payload / "sdk")
+    bin_dir = payload / "sdk/bin"
+    bin_dir.mkdir(exist_ok=True)
+    launcher = "vellum.cmd" if target.startswith("windows-") else "vellum"
+    shutil.copy2(repo / "cli" / launcher, bin_dir / launcher)
+    if launcher == "vellum":
+        (bin_dir / launcher).chmod(0o755)
     design_ir_source = repo / "packages/vellum-design-ir"
     design_ir_payload = payload / "design-ir"
     design_ir_payload.mkdir()
@@ -797,10 +843,11 @@ def copy_payload(
         native_backend = repo / "cli/vellum_native_backend.py"
         if native_backend.is_file():
             shutil.copy2(native_backend, payload / "vellum_native_backend.py")
-    if web_payload is not None:
-        copy_web_payload(web_payload, payload / "web", commit)
+        # Native authoring imports HTML through Chromium even without a WASM target.
         shutil.copy2(repo / "cli/vellum_web_backend.py", payload / "vellum_web_backend.py")
         shutil.copy2(repo / "cli/vellum_html_source.py", payload / "vellum_html_source.py")
+    if web_payload is not None:
+        copy_web_payload(web_payload, payload / "web", commit)
     if node_binary is not None:
         if node_license is None or node_provenance is None:
             raise ArtifactError("Node payload is missing validated license or provenance")
@@ -810,6 +857,7 @@ def copy_payload(
         node_destination.parent.mkdir(parents=True)
         shutil.copy2(node_binary, node_destination)
         node_destination.chmod(0o755)
+        verify_staged_node(node_destination, node_provenance["version"])
         shutil.copy2(node_license, payload / "node/LICENSE")
         (payload / "node/provenance.json").write_text(
             json.dumps(node_provenance, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -904,7 +952,10 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         configure.extend(generator_options(target))
         run(configure)
         cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
-        if f"CMAKE_PROJECT_VERSION:STATIC={FRAMEWORK_VERSION}" not in cache:
+        versions = re.findall(
+            r"^CMAKE_PROJECT_VERSION(?::([^=\n]*))?=(.*)$", cache, re.MULTILINE
+        )
+        if versions != [("STATIC", FRAMEWORK_VERSION)]:
             raise ArtifactError(
                 "artifact framework version does not match the configured CMake project version"
             )
@@ -921,10 +972,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             normalize_static_archive(archive)
         if target.startswith(("linux-", "windows-")):
             normalize_native_binaries(install_tree, commit, target, signed_vendor_binaries(target))
-        if profile and target == "darwin-arm64":
-            normalize_macho_dylibs(install_tree, commit, target)
-            for path in executables_to_normalize(install_tree / "bin"):
-                normalize_macho_executable(path, commit, target)
+        if profile and target.startswith("darwin-"):
+            normalize_darwin_binaries(install_tree, commit, target, profile)
         if profile:
             check_profile_install(install_tree, profile, target)
         metadata = copy_payload(
@@ -989,7 +1038,7 @@ def parser() -> argparse.ArgumentParser:
         "--skia-archive",
         type=Path,
         help="compose the target's pinned-Skia profile: on darwin-arm64 the native GPU host, Authoring, "
-             "@vellum/ui and CLI payload (needs --node-binary); on linux-x64 and windows-x64 the GPU "
+             "@vellum/ui and CLI payload (needs --node-binary); on darwin-x64, linux-x64 and windows-x64 the GPU "
              "renderer and mirror units only, without Node",
     )
     value.add_argument(

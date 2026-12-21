@@ -177,7 +177,7 @@ class PulpZipSecurityTests(unittest.TestCase):
         completed = subprocess.CompletedProcess(["backend"], 0)
         with mock.patch.object(DISPATCHER.subprocess, "run", return_value=completed) as invoked:
             actual = DISPATCHER.invoke_backend_with_archive_staging(
-                Path("/installed/vellum-native-backend"),
+                ["/installed/vellum-native-backend"],
                 "capture",
                 ["--scenario", "smoke", "--output", "artifacts/proof.png"],
             )

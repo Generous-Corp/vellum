@@ -55,7 +55,7 @@
       "status": "in progress",
       "ships": "No published SDK.",
       "missing": "Window, GPU surface, input, packaged app.",
-      "evidence": ["android.yml:android-framework-arm64"]
+      "evidence": ["android.yml:android-framework"]
     }
   ]
 }

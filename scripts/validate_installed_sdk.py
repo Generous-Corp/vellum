@@ -22,6 +22,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from install_core import InstallError
 from sdk_installed_consumer import (
     CTEST, ValidationError, check_resolved_from, run, validate_gpu_mirror_sdk, validate_installed_mirror,
+    validate_sdk_launcher,
 )
 from sdk_release_matrix import assess_sdk, reject_duplicates, RECEIPTS
 from sdk_target_profile import PROFILES
@@ -971,6 +972,7 @@ def validate(
         shutil.copytree(SUPPORT_ROOT / "apps/minimal-scene", consumer_source)
         consumer_build = root / "consumer-build"
         sdk_prefix = prefix / "lib/vellum/sdk"
+        validate_sdk_launcher(sdk_prefix)
         run([
             "cmake", "-S", str(consumer_source), "-B", str(consumer_build),
             f"-DCMAKE_PREFIX_PATH={sdk_prefix}",
@@ -1464,7 +1466,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--checksums", type=Path, required=True)
     parser.add_argument(
         "--view-audio-archive", type=Path,
-        help="provenance-pinned Pulp libpulp-view-audio.a for mirror inertness proof",
+        help="provenance-pinned Pulp view-audio archive for mirror inertness (Windows x64: MSVC .lib)",
     )
     parser.add_argument(
         "--require-gpu-claims", action="store_true",

@@ -405,6 +405,34 @@ def command_open_pr_numbers(args: argparse.Namespace) -> None:
         print(number)
 
 
+def command_open_pr_pull(args: argparse.Namespace) -> None:
+    matches = [
+        pull for page in read_json(args.pulls) for pull in page
+        if pull.get("number") == args.number
+    ]
+    if len(matches) != 1:
+        raise SystemExit(
+            f"expected one open PR {args.number}, found {len(matches)}"
+        )
+    write_json(args.output, matches[0])
+
+
+def command_replace_open_pr(args: argparse.Namespace) -> None:
+    pages = read_json(args.pulls)
+    replacement = read_json(args.replacement)
+    count = 0
+    for page in pages:
+        for index, pull in enumerate(page):
+            if pull.get("number") == args.number:
+                page[index] = replacement
+                count += 1
+    if count != 1:
+        raise SystemExit(
+            f"expected one open PR {args.number} to replace, found {count}"
+        )
+    write_json(args.output, pages)
+
+
 def command_pull_coordinates(args: argparse.Namespace) -> None:
     detail = read_json(args.detail)
     print(detail["base"]["sha"], detail["head"]["sha"])
@@ -473,6 +501,23 @@ def parser() -> argparse.ArgumentParser:
     )
     command.add_argument("--pulls", type=Path, required=True)
     command.set_defaults(handler=command_open_pr_numbers)
+
+    command = commands.add_parser(
+        "open-pr-pull", help="write one pull request from slurped pulls pages"
+    )
+    command.add_argument("--pulls", type=Path, required=True)
+    command.add_argument("--number", type=int, required=True)
+    command.add_argument("--output", type=Path, required=True)
+    command.set_defaults(handler=command_open_pr_pull)
+
+    command = commands.add_parser(
+        "replace-open-pr", help="replace one pull request in slurped pulls pages"
+    )
+    command.add_argument("--pulls", type=Path, required=True)
+    command.add_argument("--number", type=int, required=True)
+    command.add_argument("--replacement", type=Path, required=True)
+    command.add_argument("--output", type=Path, required=True)
+    command.set_defaults(handler=command_replace_open_pr)
 
     command = commands.add_parser(
         "pull-coordinates", help="print '<base sha> <head sha>' of a PR detail"
