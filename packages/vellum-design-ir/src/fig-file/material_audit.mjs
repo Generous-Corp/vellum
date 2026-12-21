@@ -310,7 +310,7 @@ function compositeSolidRgb(solids) {
 function checkSingleFill(decl, emitted) {
   if (decl.fill.filter((paint) => paint.type === 'SOLID').length !== 1) return null;
   const style = (emitted && emitted.style) || {};
-  const carrier = style.background_color || style.color || emitted?.fill || emitted?.fillGradient;
+  const carrier = style.background_color || style.color || emitted?.fill;
   if (carrier && carrier !== 'none') return null;
   return {
     property: 'fill',
