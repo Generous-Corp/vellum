@@ -199,30 +199,22 @@ function strokeSurvivalChannel(decl, emitted) {
 }
 
 function checkStroke(decl, emitted, diagKinds) {
-  const survived = strokeSurvivalChannel(decl, emitted);
-  // `gradient-approximated` is attached to the node, but it only speaks for a
-  // gradient paint. It must not excuse a solid stroke in the same declaration.
-  const spoken = strokeDiagnostic(decl, diagKinds);
-  const solid = decl.stroke.find((p) => p.type === 'SOLID');
-  if (!solid) {
-    if (survived || spoken) return null;
+  const paints = decl.stroke;
+  const missing = paints.filter((paint) => !strokePaintCarrier(paint, decl, emitted)
+    && !strokePaintDiagnostic(paint, diagKinds));
+  if (missing.length) {
     return {
-      property: `stroke.${decl.stroke[0].type}`,
-      declared: decl.stroke.map((p) => p.type).join('+'),
-      emitted: 'none',
+      property: missing.length === 1 && missing[0].type !== 'SOLID'
+        ? `stroke.${(missing[0].type || 'UNKNOWN')}` : 'stroke',
+      declared: `${missing.length} paint(s) missing of ${paints.length}`,
+      emitted: 'none for the affected paint(s)',
     };
   }
-  if (!survived) {
-    if (spoken) return null;   // dropped out loud
-    return { property: 'stroke', declared: `${decl.stroke.length} paint(s)`, emitted: 'none' };
-  }
-  // Figma multiplies paint.opacity by the color's own alpha. A stroke emitted
-  // at full strength for a paint declared at 24% is a drop of the opacity, even
-  // though the stroke itself "survived" , so the count has to look past presence
-  // to the one channel that silently disappears. Only single-solid declarations
-  // are compared: the emitted color of a multi-paint stroke is a composite, and
-  // comparing it against one paint's product would cry wolf at correct output.
-  const declaredSolids = decl.stroke.filter((p) => p.type === 'SOLID');
+  const solid = paints.find((p) => p.type === 'SOLID');
+  if (!solid || !strokePaintCarrier(solid, decl, emitted)) return null;
+  // Figma multiplies paint.opacity by the color's own alpha. Only a single
+  // solid declaration has an unambiguous emitted color to compare.
+  const declaredSolids = paints.filter((p) => p.type === 'SOLID');
   if (declaredSolids.length !== 1) return null;
   const carrier = (emitted.style && emitted.style.border)
     || emitted.stroke
@@ -230,15 +222,12 @@ function checkStroke(decl, emitted, diagKinds) {
   const want = solid.opacity * solid.color_alpha;
   const m = /#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?\b/.exec(carrier);
   const got = m ? (m[1] === undefined ? 1 : parseInt(m[1], 16) / 255) : null;
-  if (got === null) return null;
-  if (Math.abs(got - want) > 1.5 / 255) {
-    return {
-      property: 'stroke.opacity',
-      declared: `${want.toFixed(3)} (paint ${solid.opacity} x alpha ${solid.color_alpha})`,
-      emitted: got.toFixed(3),
-    };
-  }
-  return null;
+  if (got === null || Math.abs(got - want) <= 1.5 / 255) return null;
+  return {
+    property: 'stroke.opacity',
+    declared: `${want.toFixed(3)} (paint ${solid.opacity} x alpha ${solid.color_alpha})`,
+    emitted: got.toFixed(3),
+  };
 }
 
 function checkFill(decl, emitted) {
@@ -307,7 +296,12 @@ function compositeSolidRgb(solids) {
     if (!top) return null;
     const topAlpha = paint.opacity * paint.color_alpha;
     const outAlpha = topAlpha + alpha * (1 - topAlpha);
-    if (outAlpha <= 0) return [0, 0, 0];
+    if (outAlpha <= 0) {
+      // Transparent intermediate paints do not terminate the stack: a later
+      // visible paint still contributes to the composite.
+      alpha = 0;
+      continue;
+    }
     rgb = top.map((channel, i) => Math.round(
       (channel * topAlpha + rgb[i] * alpha * (1 - topAlpha)) / outAlpha));
     alpha = outAlpha;
@@ -334,10 +328,28 @@ function fillDiagnostic(diagKinds, type) {
 }
 
 function strokeDiagnostic(decl, diagKinds) {
-  const hasSolid = decl.stroke.some((paint) => paint.type === 'SOLID');
-  const hasGradient = decl.stroke.some((paint) => (paint.type || '').startsWith('GRADIENT'));
+  return decl.stroke.some((paint) => strokePaintDiagnostic(paint, diagKinds));
+}
+
+function strokePaintDiagnostic(paint, diagKinds) {
+  const type = paint.type || '';
+  if (type.startsWith('GRADIENT')) return diagKinds.includes('gradient-approximated');
+  if (type === 'IMAGE') return diagKinds.includes('asset-missing');
   return diagKinds.some((kind) => STROKE_DIAG_CODES.includes(kind)
-    && (kind !== 'gradient-approximated' ? true : hasGradient && !hasSolid));
+    && kind !== 'gradient-approximated');
+}
+
+function strokePaintCarrier(paint, decl, emitted) {
+  if (!emitted) return false;
+  const style = emitted.style || {};
+  const type = paint.type || '';
+  if (type === 'SOLID') {
+    return !!(style.border || emitted.stroke
+      || (!decl.fill && emitted.path_data && emitted.fill && emitted.fill !== 'none'));
+  }
+  if (type.startsWith('GRADIENT')) return !!(emitted.strokeGradient || style.border);
+  if (type === 'IMAGE') return !!(emitted.asset_ref || style.background_image);
+  return false;
 }
 
 function nonSolidFillCarrier(paint, emitted) {
@@ -400,16 +412,22 @@ function checkEffects(decl, emitted, diagKinds) {
   const out = [];
   const shadowKinds = new Set(['DROP_SHADOW', 'INNER_SHADOW']);
   const emittedShadow = emitted && emitted.style && emitted.style.box_shadow;
-  const declaredShadows = decl.effects.filter((t) => shadowKinds.has(t));
-  const emittedShadowLayers = emittedShadow ? splitShadowLayers(emittedShadow).length : 0;
+  const shadowLayers = emittedShadow ? splitShadowLayers(emittedShadow) : [];
+  const emittedByKind = {
+    DROP_SHADOW: shadowLayers.filter((layer) => !/\binset\b/i.test(layer)).length,
+    INNER_SHADOW: shadowLayers.filter((layer) => /\binset\b/i.test(layer)).length,
+  };
   let emittedFilterBlurs = countBlurLayers(emitted && emitted.style && emitted.style.filter);
   let emittedBackdropBlurs = countBlurLayers(emitted && emitted.style && emitted.style.backdrop_filter);
-  if (declaredShadows.length > emittedShadowLayers) {
-    out.push({
-      property: 'effects.shadow',
-      declared: `${declaredShadows.length} shadow layer(s): ${declaredShadows.join('+')}`,
-      emitted: `${emittedShadowLayers} layer(s)`,
-    });
+  for (const kind of shadowKinds) {
+    const declared = decl.effects.filter((t) => t === kind).length;
+    if (declared > emittedByKind[kind]) {
+      out.push({
+        property: `effects.${kind}`,
+        declared: `${declared} shadow layer(s)`,
+        emitted: `${emittedByKind[kind]} layer(s)`,
+      });
+    }
   }
   for (const t of decl.effects) {
     if (shadowKinds.has(t)) continue;
@@ -561,19 +579,24 @@ export function auditMaterials(materials, envelope, diagnostics) {
       // The tally uses the SAME channel set as checkStroke
       // (strokeSurvivalChannel / STROKE_DIAG_CODES) so the summary can never
       // disagree with the findings about what survived or what was spoken.
-      tally('stroke', strokeSurvivalChannel(d, emitted),
-            strokeDiagnostic(d, diagKinds));
       const f = checkStroke(d, emitted, diagKinds);
+      tally('stroke', !f && strokeSurvivalChannel(d, emitted),
+            !f && strokeDiagnostic(d, diagKinds));
       if (f) found.push(f);
     }
     if (d.effects) {
-      let emittedShadowLayers = style.box_shadow ? splitShadowLayers(style.box_shadow).length : 0;
+      const shadowLayers = style.box_shadow ? splitShadowLayers(style.box_shadow) : [];
+      const emittedByKind = {
+        DROP_SHADOW: shadowLayers.filter((layer) => !/\binset\b/i.test(layer)).length,
+        INNER_SHADOW: shadowLayers.filter((layer) => /\binset\b/i.test(layer)).length,
+      };
       let emittedFilterBlurs = countBlurLayers(style.filter);
       let emittedBackdropBlurs = countBlurLayers(style.backdrop_filter);
+      const shadowSeen = { DROP_SHADOW: 0, INNER_SHADOW: 0 };
       for (const t of d.effects) {
         const isShadow = t === 'DROP_SHADOW' || t === 'INNER_SHADOW';
         let survived;
-        if (isShadow) survived = emittedShadowLayers-- > 0;
+        if (isShadow) survived = shadowSeen[t]++ < emittedByKind[t];
         else if (t === 'FOREGROUND_BLUR' || t === 'LAYER_BLUR') survived = emittedFilterBlurs-- > 0;
         else if (t === 'BACKGROUND_BLUR') survived = emittedBackdropBlurs-- > 0;
         else survived = effectSurvived(t, emitted);
@@ -589,10 +612,10 @@ export function auditMaterials(materials, envelope, diagnostics) {
         style.border_bottom_right_radius,
         style.border_bottom_left_radius,
       ];
-      tally('corner_radius', style.border_radius != null
-            || emittedCorners.every((v) => v != null),
-            diagKinds.includes('corner-radius-simplified'));
       const f = checkCornerRadius(d, emitted, diagKinds);
+      tally('corner_radius', !f && (style.border_radius != null
+            || emittedCorners.every((v) => v != null)),
+            !f && diagKinds.includes('corner-radius-simplified'));
       if (f) found.push(f);
     }
     if (d.blend_mode) {
@@ -807,7 +830,11 @@ export function auditCodegen(materials, envelope, js) {
 
   // Coverage is measured against the nodes that DECLARE material, since those
   // are the only ones this tool has an opinion about.
-  const declaring = materials.nodes.map((n) => n.node_id);
+  const envelopeIds = indexEnvelope(envelope.root || envelope);
+  // A decode-stage removal is outside this hop. Only material nodes still
+  // present at the start of codegen require an anchor here.
+  const declaring = materials.nodes.map((n) => n.node_id)
+    .filter((id) => envelopeIds.has(id));
   const anchored = declaring.filter((id) => anchors.has(id));
   const coverage = {
     declaring: declaring.length,
@@ -820,7 +847,7 @@ export function auditCodegen(materials, envelope, js) {
   // we happen to be able to join would let the tool report a clean bill over a
   // tree it never looked at , the exact failure it exists to end.
   for (const entry of materials.nodes) {
-    if (anchors.has(entry.node_id)) continue;
+    if (!envelopeIds.has(entry.node_id) || anchors.has(entry.node_id)) continue;
     findings.push({
       node_id: entry.node_id, name: entry.name, type: entry.type, stage: 'codegen',
       property: 'anchor',

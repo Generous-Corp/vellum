@@ -148,7 +148,7 @@ test('material audit catches partial shadow layers and missing fill stacks', () 
     }]);
     assert.deepEqual(
         result.findings.map((finding) => finding.property).sort(),
-        ['effects.GRAIN', 'effects.shadow', 'fill', 'fill.gradient_linear', 'fill.image', 'fill.stack'],
+        ['effects.DROP_SHADOW', 'effects.GRAIN', 'fill', 'fill.gradient_linear', 'fill.image', 'fill.stack'],
     );
 
     const effects = auditMaterials({ nodes: [{
@@ -369,4 +369,64 @@ test('codegen audit ignores the stroke-only fill sentinel', () => {
         root: { node_id: 'stroke-only-node', fill: 'none' },
     }, "setAnchor('widget', 'figma-plugin:stroke-only-node');\n");
     assert.equal(result.findings.some((finding) => finding.property === 'fill'), false);
+});
+
+
+test('mixed stroke diagnostics apply to the affected paint only', () => {
+    const result = auditMaterials({ nodes: [{
+        node_id: 'mixed-stroke-node',
+        declared: { stroke: [
+            { type: 'GRADIENT_LINEAR' },
+            { type: 'IMAGE' },
+        ] },
+    }] }, {
+        root: { node_id: 'mixed-stroke-node', style: {}, strokeGradient: 'linear-gradient(#111,#222)' },
+    }, [{ node_id: 'mixed-stroke-node', code: 'gradient-approximated' }]);
+    assert.deepEqual(result.findings.map((finding) => finding.property), ['stroke.IMAGE']);
+});
+
+test('shadow accounting keeps inner and outer layers separate', () => {
+    const result = auditMaterials({ nodes: [{
+        node_id: 'mixed-shadow-node',
+        declared: { effects: ['INNER_SHADOW', 'DROP_SHADOW'] },
+    }] }, {
+        root: { node_id: 'mixed-shadow-node', style: {
+            box_shadow: '0 0 1px #000, 0 0 2px #000',
+        } },
+    }, []);
+    assert.deepEqual(result.findings.map((finding) => finding.property), ['effects.INNER_SHADOW']);
+    assert.equal(result.declaredCounts['effects.INNER_SHADOW'], 1);
+    assert.equal(result.emittedCounts['effects.INNER_SHADOW'], undefined);
+});
+
+test('transparent intermediate fill layers do not hide a later visible paint', () => {
+    const result = auditMaterials({ nodes: [{
+        node_id: 'transparent-stack-node',
+        declared: { fill: [
+            { type: 'SOLID', rgb: '#000000', opacity: 0, color_alpha: 1 },
+            { type: 'SOLID', rgb: '#333333', opacity: 1, color_alpha: 1 },
+        ] },
+    }] }, {
+        root: { node_id: 'transparent-stack-node', style: { background_color: '#000000' } },
+    }, []);
+    assert.equal(result.findings.some((finding) => finding.property === 'fill.stack'), true);
+});
+
+test('partial radius is not counted as fully emitted', () => {
+    const result = auditMaterials({ nodes: [{
+        node_id: 'partial-radius-node',
+        declared: { corner_radius: [2, 4, 6, 8] },
+    }] }, {
+        root: { node_id: 'partial-radius-node', style: { border_radius: 2 } },
+    }, []);
+    assert.equal(result.findings[0].property, 'corner_radius.non_uniform');
+    assert.equal(result.emittedCounts.corner_radius, undefined);
+});
+
+test('codegen anchor coverage excludes nodes removed before the hop', () => {
+    const result = auditCodegen({ nodes: [{ node_id: 'removed-node' }] }, {
+        root: { node_id: 'root', children: [] },
+    }, '');
+    assert.deepEqual(result.coverage, { declaring: 0, anchored: 0, anchor_lines: 0 });
+    assert.equal(result.findings.length, 0);
 });
