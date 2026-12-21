@@ -1,0 +1,64 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "canvas-kernel",
+    "design-schema-compiler",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-21T07:27:01Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-5b7f4ada47d5eac87bb2c1fa3c962f9e29ae7d58",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "design-schema-compiler",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "cli/vellum_backend.py",
+    "graphics/tests/device_recovery_gpu_test.cpp",
+    "graphics/tests/test_dawn_bootstrap_source.py",
+    "packages/vellum-design-ir/src/svg-asset.js",
+    "packages/vellum-design-ir/test/figma-plugin.test.js",
+    "packages/vellum-design-ir/test/svg-asset-sanitize.test.js",
+    "packages/vellum-ui/README.md",
+    "packages/vellum-ui/src/design.js",
+    "packages/vellum-ui/src/index.d.ts",
+    "packages/vellum-ui/src/runtime.js",
+    "packages/vellum-ui/test/design.test.js",
+    "packages/vellum-ui/test/runtime.test.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": null,
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "e41c94e42cb89b4190891e4d00d0bc3a13b3f8ad",
+    "to_commit": "3c6b34dd41710b02451b37ddbdd522ce6c66b957"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/src/svg-asset.js",
+    "packages/vellum-design-ir/test/figma-plugin.test.js",
+    "packages/vellum-design-ir/test/svg-asset-sanitize.test.js",
+    "packages/vellum-ui/src/index.d.ts"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "5b7f4ada47d5eac87bb2c1fa3c962f9e29ae7d58",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
