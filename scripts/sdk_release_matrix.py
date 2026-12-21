@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import unicodedata
 from zipfile import BadZipFile, ZipFile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -41,6 +42,21 @@ def reject_duplicates(pairs: list[tuple[str, object]]) -> dict:
     if len(set(keys)) != len(keys):
         raise ValueError("duplicate key in the release matrix")
     return dict(pairs)
+
+
+def safe_archive_members(members: list[str]) -> None:
+    """Reject paths that can alias after platform extraction normalization."""
+    canonical: set[str] = set()
+    for member in members:
+        if not isinstance(member, str) or not member or member.startswith(("/", "\\")) or "\\" in member:
+            raise ValueError("invalid archive paths")
+        parts = member.rstrip("/").split("/")
+        if not parts or any(part in ("", ".", "..") for part in parts):
+            raise ValueError("invalid archive paths")
+        normalized = "/".join(unicodedata.normalize("NFC", part).casefold() for part in parts)
+        if normalized in canonical:
+            raise ValueError("archive paths collide after normalization")
+        canonical.add(normalized)
 
 
 def legs(matrix: str) -> list[tuple[str, str]]:
@@ -116,8 +132,70 @@ def download_validation(root: Path, platforms: list[str], repository: str, run_i
                             or any(not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.json", member)
                                    for member in members)):
                         raise ValueError(f"invalid receipt paths in {name}")
+                    safe_archive_members(members)
                     archive.extractall(staging / name)
         staging.rename(trusted)
+
+
+def download_source(root: Path, repository: str, run_id: int, name: str, platform: str,
+                    *, validated: bool) -> None:
+    endpoint = f"repos/{repository}/actions"
+    identity_name = "trusted-source-artifact.json"
+    listing = subprocess.check_output([
+        "gh", "api", "--paginate", "--slurp",
+        f"{endpoint}/runs/{run_id}/artifacts?name={name}&per_page=100",
+    ])
+    pages = json.loads(listing, object_pairs_hook=reject_duplicates)
+    if not isinstance(pages, list) or not all(
+            isinstance(page, dict) and isinstance(page.get("artifacts"), list) for page in pages):
+        raise ValueError("invalid source artifact listing")
+    rows = [row for page in pages for row in page["artifacts"]
+            if isinstance(row, dict) and row.get("expired") is not True]
+    if len(rows) != 1 or rows[0].get("expired") is not False:
+        raise ValueError(f"expected one active source artifact for {name}")
+    row = rows[0]
+    workflow_run = row.get("workflow_run")
+    if (row.get("name") != name or type(row.get("id")) is not int or row["id"] < 1
+            or not isinstance(workflow_run, dict) or type(workflow_run.get("id")) is not int
+            or workflow_run["id"] != run_id or not isinstance(row.get("digest"), str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", row["digest"])):
+        raise ValueError(f"source artifact listing is not bound to run {run_id}")
+    if validated:
+        identity = read_json(trusted_leg(root, platform) / identity_name)
+        if (identity.get("id") != row["id"] or identity.get("digest") != row["digest"]
+                or identity.get("name") != row["name"] or identity.get("source_run_id") != run_id):
+            raise ValueError(f"validated source artifact identity differs from run {run_id}")
+    else:
+        identity = {"id": row["id"], "digest": row["digest"], "name": row["name"],
+                    "source_run_id": run_id}
+
+    if (set(identity) != {"id", "digest", "name", "source_run_id"}
+            or not positive_count(identity["id"]) or not positive_count(identity["source_run_id"])
+            or identity["source_run_id"] != run_id or identity["name"] != name
+            or not isinstance(identity["digest"], str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity["digest"])):
+        raise ValueError(f"invalid source artifact identity for {name}")
+
+    target = root / "gpu"
+    if validated:
+        target /= platform
+    if target.exists() or target.is_symlink():
+        raise ValueError(f"source download directory already exists for {platform}")
+    with tempfile.TemporaryFile(dir=root) as stream:
+        subprocess.run(["gh", "api", f"{endpoint}/artifacts/{identity['id']}/zip"],
+                       stdout=stream, check=True)
+        stream.seek(0)
+        if f"sha256:{hashlib.file_digest(stream, 'sha256').hexdigest()}" != identity["digest"]:
+            raise ValueError(f"digest mismatch for {name}")
+        stream.seek(0)
+        with ZipFile(stream) as archive:
+            members = archive.namelist()
+            if not members or len(set(members)) != len(members):
+                raise ValueError(f"invalid archive paths for {name}")
+            safe_archive_members(members)
+            archive.extractall(target)
+    if not validated:
+        (root / identity_name).write_text(json.dumps(identity, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dict[str, int]:
@@ -148,7 +226,8 @@ def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dic
 def archives(version: str, platform: str) -> tuple[str, ...]:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("invalid release version")
-    return tuple(f"{kind}-{version}-{platform}.tar.gz" for kind in ARCHIVES)
+    kinds = ARCHIVES if platform != "darwin-x64" else ARCHIVES[:1]
+    return tuple(f"{kind}-{version}-{platform}.tar.gz" for kind in kinds)
 
 
 def sdk_assets(version: str, platform: str) -> tuple[str, ...]:
@@ -232,16 +311,24 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
     for name in ("release-trust.json", "immutable-release-preflight.json", "release-tag-protection.json"):
         rows[name] = root / name
     for platform in platforms:
-        rows.update({name: root / "gpu" / platform / name for name in archives(version, platform)})
+        contract = publication_contract(platform)
+        sdk, *companions = archives(version, platform)
+        rows.update({name: root / "gpu" / platform / name
+                     for name in (sdk, *(companions if contract["companions"] else ()))})
         for sidecar in sdk_assets(version, platform)[1:]:
             rows[sidecar] = root / "gpu" / platform / sidecar
         suffix = "" if platform == LEGACY_PLATFORM else f"-{platform}"
-        for name in ("sdk-verification", "sdk-installed-validation", "gpu-runtime-verification",
-                     "rmlui-sdk-verification", "web-payload"):
+        names = ["sdk-verification", "sdk-installed-validation"]
+        if contract["companions"]:
+            names.extend(("gpu-runtime-verification", "rmlui-sdk-verification"))
+        if contract["web_payload"]:
+            names.append("web-payload")
+        for name in names:
             local = name if name == "web-payload" else f"trusted-{name}"
             rows[f"{name}{suffix}.json"] = trusted_leg(root, platform) / f"{local}.json"
-        for name in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
-            rows[f"{name}{suffix}.sha256"] = trusted_leg(root, platform) / f"{name}.sha256"
+        if contract["companions"]:
+            for name in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
+                rows[f"{name}{suffix}.sha256"] = trusted_leg(root, platform) / f"{name}.sha256"
     return rows
 
 
@@ -319,6 +406,7 @@ GPU_MIRROR_CHECKS = set("""checksum_and_payload_manifest artifact_contamination_
 installed_gpu_package relocatable_cmake_package sterile_consumer_configure sterile_consumer_build
 sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_inert
 installed_mirror_single_skia_provider""".split())
+INTEL_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_x64_binaries", "installed_cli_identity"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
@@ -449,6 +537,16 @@ def application_profile(platform: str) -> bool:
     return APPLICATION_PROFILES[platform]
 
 
+def publication_contract(platform: str) -> dict[str, bool]:
+    """Return the companion assets and web evidence this target publishes.
+
+    Only the Intel macOS GPU + mirror leg omits them; every other leg keeps the
+    full asset set, whether or not it has a pinned-Skia build profile yet.
+    """
+    intel = platform == "darwin-x64"
+    return {"companions": not intel, "web_payload": not intel}
+
+
 def installed_receipt_schema(platform: str) -> str:
     """The installed-validation receipt schema the platform's SDK profile produces."""
     return RECEIPTS[1][1] if application_profile(platform) else GPU_MIRROR_SCHEMA
@@ -510,7 +608,8 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
             raise ValueError("SDK receipt claims differ from the verified artifact")
         check_mirror(record["mirror"])
         if not application:
-            if not success_checks(record.get("checks"), GPU_MIRROR_CHECKS):
+            required = INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64" else GPU_MIRROR_CHECKS
+            if not success_checks(record.get("checks"), required):
                 raise ValueError("SDK receipt has incomplete installed checks")
             return
         rmlui = record["rmlui"]
@@ -612,7 +711,8 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
         descriptor, descriptor_sha256 = check_descriptor(pin_root, PULP_REPOSITORY)
         check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"),
                                  descriptor, descriptor_sha256, view_audio_dir)
-        check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
+        if platform != "darwin-x64":
+            check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
         check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"], platform)
     except (InstallError, Mismatch, Unusable) as error:
         raise ValueError(str(error)) from error
@@ -637,27 +737,30 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     if (gpu / "SHA256SUMS").read_bytes() != "".join(sorted(lines)).encode("ascii"):
         raise ValueError(f"{platform} source checksums differ")
 
-    evidence = read_json(gpu / "web-payload.json")
-    if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "output"}:
-        raise ValueError("web payload evidence fields differ")
-    if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
-        raise ValueError("web payload evidence source differs")
+    evidence = None
+    if publication_contract(platform)["web_payload"]:
+        evidence = read_json(gpu / "web-payload.json")
+        if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "output"}:
+            raise ValueError("web payload evidence fields differ")
+        if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
+            raise ValueError("web payload evidence source differs")
     with tarfile.open(archive, "r:gz") as handle:
         verify_sdk_receipts(trusted, version, platform, commit, digest, handle, root / "release-source-pin",
                             source_fetch_receipt=gpu / "pulp-view-audio-archive.json")
-        matches = [member for member in handle.getmembers() if member.name == "web/manifest.json"]
-        if len(matches) != 1 or not matches[0].isfile():
-            raise ValueError("SDK archive web manifest coverage differs")
-        with handle.extractfile(matches[0]) as stream:
-            manifest = json.loads(stream.read().decode("utf-8"), object_pairs_hook=reject_duplicates)
-    # JSON serialization preserves boolean versus numeric values at every depth.
-    staged = {key: evidence[key] for key in evidence if key != "output"}
-    if json.dumps(staged, sort_keys=True, allow_nan=False) != json.dumps(
-        manifest, sort_keys=True, allow_nan=False
-    ):
-        raise ValueError("published web payload evidence differs from SDK archive")
-    (trusted / "web-payload.json").write_text(
-        json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+        if evidence is not None:
+            matches = [member for member in handle.getmembers() if member.name == "web/manifest.json"]
+            if len(matches) != 1 or not matches[0].isfile():
+                raise ValueError("SDK archive web manifest coverage differs")
+            with handle.extractfile(matches[0]) as stream:
+                manifest = json.loads(stream.read().decode("utf-8"), object_pairs_hook=reject_duplicates)
+            staged = {key: evidence[key] for key in evidence if key != "output"}
+            if json.dumps(staged, sort_keys=True, allow_nan=False) != json.dumps(
+                manifest, sort_keys=True, allow_nan=False
+            ):
+                raise ValueError("published web payload evidence differs from SDK archive")
+    if evidence is not None:
+        (trusted / "web-payload.json").write_text(
+            json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
 
 
 TRUST_SCHEMA = "vellum.release-trust.v1"
@@ -740,13 +843,71 @@ def bind_trust(root: Path, platforms: list[str]) -> None:
                     encoding="utf-8")
 
 
+def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: Path,
+                            jobs_path: Path, archive_path: Path, legacy_only: str) -> None:
+    if legacy_only not in ("true", "false"):
+        raise ValueError("legacy-only must be true or false")
+    root, jobs_path = Path(root), Path(jobs_path)
+    rows = list(root.rglob("renderer-binding.json"))
+    if len(rows) != 1:
+        if legacy_only == "true" and platform == "darwin-arm64" and len(rows) == 0:
+            return  # positively identified legacy ARM release
+        raise ValueError(f"{platform}: renderer binding is missing or duplicated")
+    try:
+        value = read_json(rows[0])
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{platform}: renderer binding is not a strict receipt: {error}")
+    pages = json.loads(jobs_path.read_text(), object_pairs_hook=reject_duplicates)
+    jobs = [row for page in pages for row in page.get("jobs", [])]
+    expected_name = "sdk-intel-release" if platform == "darwin-x64" else "gpu-macos-arm64"
+    matches = [row for row in jobs if row.get("name") == expected_name]
+    expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()
+    expected_archive = hashlib.sha256(Path(archive_path).read_bytes()).hexdigest()
+    if len(matches) != 1:
+        raise ValueError(f"{platform}: renderer binding requires exactly one producer job")
+    producer = matches[0]
+    if (value.get("schema") != "vellum.renderer-leg-binding.v1"
+            or value.get("platform") != platform
+            or value.get("source_job") != expected_name
+            or type(value.get("source_job_id")) is not int
+            or value["source_job_id"] <= 0
+            or value["source_job_id"] != producer.get("id")
+            or producer.get("conclusion") != "success"
+            or producer.get("head_sha") != str(source)
+            or type(value.get("source_run_attempt")) is not int
+            or value["source_run_attempt"] < 1
+            or value["source_run_attempt"] != producer.get("run_attempt")
+            or type(value.get("source_run_id")) is not int
+            or value["source_run_id"] <= 0
+            or value["source_run_id"] != int(os.environ["SOURCE_RUN_ID"])
+            or value.get("source_commit") != str(source)
+            or value.get("renderer_lock_sha256") != expected_lock
+            or value.get("renderer_archive_sha256") != expected_archive):
+        raise ValueError(f"{platform}: renderer binding does not match the tagged source")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("legs", "assets", "checksums", "verify-sdk", "bind-trust",
-                                            "materialize-pin", "download-validation", "select-validation"))
+                                            "materialize-pin", "download-validation", "select-validation",
+                                            "verify-renderer-binding", "download-source"))
+    parser.add_argument("--validated", action="store_true")
     parser.add_argument("--platform")
+    parser.add_argument("--legacy-only", choices=("true", "false"))
+    parser.add_argument("--binding-root", type=Path)
+    parser.add_argument("--source")
+    parser.add_argument("--lock", type=Path)
+    parser.add_argument("--jobs", type=Path)
+    parser.add_argument("--archive", type=Path)
     args = parser.parse_args()
     try:
+        if args.command == "verify-renderer-binding":
+            if any(value is None for value in (args.binding_root, args.platform, args.source,
+                                               args.lock, args.jobs, args.archive, args.legacy_only)):
+                raise ValueError("renderer binding verification requires all binding inputs")
+            verify_renderer_binding(args.binding_root, args.platform, args.source,
+                                    args.lock, args.jobs, args.archive, args.legacy_only)
+            return 0
         if args.command == "materialize-pin":
             from fetch_view_audio_archive import Unusable
 
@@ -764,6 +925,15 @@ def main() -> int:
         root = Path(os.environ["RUNNER_TEMP"])
         if args.command == "bind-trust":
             bind_trust(root, platforms)
+            return 0
+        if args.command == "download-source":
+            if args.platform not in platforms:
+                raise ValueError("source download platform is outside the release matrix")
+            run_id = int(os.environ["SOURCE_RUN_ID"])
+            if not positive_count(run_id):
+                raise ValueError("invalid source run ID")
+            download_source(root, os.environ["GITHUB_REPOSITORY"], run_id, dict(matrix)[args.platform],
+                            args.platform, validated=args.validated)
             return 0
         if args.command == "download-validation":
             download_validation(root, platforms, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"])

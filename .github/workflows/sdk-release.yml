@@ -25,11 +25,128 @@ jobs:
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     outputs:
       matrix: ${{ steps.platforms.outputs.matrix }}
+      legacy-only: ${{ steps.platforms.outputs.legacy-only }}
     steps:
+      - name: Check out the release matrix controls
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Select release platforms
         id: platforms
+        env:
+          SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |
-          echo 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}]}' >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || exit 1
+          source_workflow="$(git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml")"
+          # Parse the tagged workflow's jobs mapping. A missing or unreadable
+          # declaration is an error; only a structurally verified historical file
+          # may select the ARM-only matrix.
+          intel=''
+          legacy_only=false
+          if printf '%s\n' "$source_workflow" | ruby -ryaml -e '
+            text = STDIN.read
+            begin
+              stream = Psych.parse_stream(text)
+              raise "expected exactly one YAML document" unless stream.children.length == 1
+              doc = YAML.safe_load(text, aliases: false)
+            rescue StandardError => error
+              warn "tagged gpu workflow is unreadable: #{error.message}"
+              exit 2
+            end
+            # Psych does not reject duplicate mapping keys by default. Walk
+            # the parsed node tree first so a duplicate cannot change which
+            # release job is selected.
+            check_duplicates = lambda do |node|
+              if node.is_a?(Psych::Nodes::Mapping)
+                keys = []
+                node.children.each_slice(2) do |key, value|
+                  name = key.respond_to?(:value) ? key.value : nil
+                  raise "duplicate YAML key: #{name}" if keys.include?(name)
+                  keys << name
+                  check_duplicates.call(value)
+                end
+              elsif node.respond_to?(:children) && node.children
+                node.children.each { |child| check_duplicates.call(child) }
+              end
+            end
+            begin
+              check_duplicates.call(stream.children.first.root)
+            rescue StandardError => error
+              warn "tagged gpu workflow has duplicate keys: #{error.message}"
+              exit 2
+            end
+            jobs = doc.is_a?(Hash) && doc["jobs"]
+            unless jobs.is_a?(Hash) && !jobs.empty?
+              warn "tagged gpu workflow has no readable jobs mapping"
+              exit 2
+            end
+            # 3 selects a positively identified legacy workflow; all other
+            # malformed or unknown shapes fail closed.
+            unless jobs.key?("sdk-intel-release")
+              legacy = jobs["gpu-macos-arm64"]
+              runner = legacy.is_a?(Hash) && legacy["runs-on"]
+              arm_runner = ->(label) { label.is_a?(String) && label.match?(/\A(?:macos-(?:latest|[0-9]+)|\$\{\{[[:space:]]*fromJSON\(.+\)[[:space:]]*\}\})\z/) }
+              steps = legacy.is_a?(Hash) && legacy["steps"]
+              executable = lambda do |step|
+                next false unless step.is_a?(Hash)
+                keys = step.keys & %w[run uses]
+                keys.length == 1 && step[keys.first].is_a?(String) && !step[keys.first].strip.empty?
+              end
+              if arm_runner.call(runner) && (%w[name runs-on steps] - legacy.keys).empty? &&
+                 legacy["name"] == "gpu-macos-arm64" && steps.is_a?(Array) && !steps.empty? &&
+                 steps.all?(&executable) && steps.any? { |step| step.key?("uses") } &&
+                 steps.any? { |step| step.key?("run") }
+                exit 3
+              end
+              warn "tagged gpu workflow is neither Intel nor recognized legacy"
+              exit 2
+            end
+            job = jobs["sdk-intel-release"]
+            unless job.is_a?(Hash)
+              warn "tagged gpu workflow has an unreadable sdk-intel-release declaration"
+              exit 2
+            end
+            steps = job["steps"]
+            executable = lambda do |step|
+              next false unless step.is_a?(Hash)
+              keys = step.keys & %w[run uses]
+              keys.length == 1 && step[keys.first].is_a?(String) && !step[keys.first].strip.empty?
+            end
+            trusted_identity = job["name"] == "sdk-intel-release" ||
+              (job["if"].is_a?(String) && job["if"].include?("startsWith(github.ref,") &&
+               job["timeout-minutes"] == 60 && job.dig("env", "CMAKE_OSX_ARCHITECTURES") == "x86_64")
+            trusted_steps = steps.is_a?(Array) && !steps.empty? && steps.all?(&executable) &&
+              steps.any? { |step| step.key?("uses") && step["uses"].to_s.start_with?("actions/checkout@") } &&
+              steps.any? { |step| step.key?("run") && step["run"].include?("compare_sdk_archives.py") } &&
+              steps.any? { |step| step.key?("uses") && step["uses"].to_s.start_with?("actions/upload-artifact@") }
+            unless job["runs-on"] == "macos-15-" + "intel" && trusted_identity && trusted_steps
+              warn "sdk-intel-release declaration is missing its Intel runner"
+              exit 2
+            end
+          '; then
+            intel=',{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
+          else
+            status=$?
+            test "$status" = 3 || exit "$status"
+            # Last commit before the Intel release job was introduced.
+            legacy_boundary=ba6155af35c659356d557b55a5def33d598f64b6
+            git merge-base --is-ancestor "$SOURCE_COMMIT" "$legacy_boundary" || {
+              echo "ARM-only release source is outside the pinned legacy history" >&2
+              exit 2
+            }
+            git diff --quiet "$SOURCE_COMMIT" "$legacy_boundary" -- .github/workflows/gpu-macos.yml || {
+              echo "ARM-only release source does not match the pinned legacy workflow" >&2
+              exit 2
+            }
+            legacy_only=true
+          fi
+          printf 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}%s]}\n' \
+            "$intel" >> "$GITHUB_OUTPUT"
+          printf 'legacy-only=%s\n' "$legacy_only" >> "$GITHUB_OUTPUT"
 
   validate-sdk-artifacts:
     name: validate-sdk-artifacts (${{ matrix.platform }})
@@ -37,7 +154,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}
-    runs-on: ${{ fromJSON(vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
       SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
@@ -48,7 +165,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           # workflow_run binds github.sha to the default branch at the event.
-          # GitHub keeps that SHA when this run is retried.
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
@@ -70,12 +186,14 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Install the pinned Chrome browser
+        if: matrix.platform != 'darwin-x64'
         id: setup-chrome
         uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
         with:
           chrome-version: 151.0.7922.47
 
       - name: Export the pinned Chrome browser path
+        if: matrix.platform != 'darwin-x64'
         env:
           CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: |
@@ -109,9 +227,15 @@ jobs:
               "status": "completed",
               "conclusion": "success",
           }
-          for key, value in expected.items():
-              if run.get(key) != value:
-                  raise SystemExit(f"validation source run {key} differs")
+          def matches_source_run(run, expected):
+              expected_id = expected["id"]
+              if type(run.get("id")) is not int or run["id"] != expected_id:
+                  return False
+              return all(type(run.get(key)) is type(value) and run.get(key) == value
+                         for key, value in expected.items() if key != "id")
+
+          if not matches_source_run(run, expected):
+              raise SystemExit("validation source run differs")
           PY
           remote_row="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '[.object.type, .object.sha] | @tsv')"
           read -r remote_type tag_object_sha <<EOF
@@ -150,12 +274,12 @@ jobs:
           PY
 
       - name: Download the exact source-run GPU artifact
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: ${{ matrix.source_artifact }}
-          path: ${{ runner.temp }}/gpu
-          run-id: ${{ env.SOURCE_RUN_ID }}
-          github-token: ${{ github.token }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MATRIX: ${{ needs.release-platforms.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/sdk_release_matrix.py download-source --platform "$RELEASE_PLATFORM"
 
       # The pinned verifier reads the tagged commit's view-audio pin because
       # that pin was used to build the SDK archive.
@@ -184,7 +308,11 @@ jobs:
           [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::SOURCE_RUN_ID has an unexpected form"; exit 1; }
           [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; }
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
-          test -x "$VELLUM_CHROME_PATH"
+          if [ "$RELEASE_PLATFORM" = darwin-x64 ]; then
+            test "$(uname -m)" = x86_64
+          else
+            test -x "$VELLUM_CHROME_PATH"
+          fi
           input="$RUNNER_TEMP/gpu"
           python3 scripts/verify_sdk_artifact.py \
             --archive "$input/$RELEASE_ARCHIVE" \
@@ -214,21 +342,23 @@ jobs:
           mkdir "$RUNNER_TEMP/trusted-sterile"
           tar -xzf "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" \
             -C "$RUNNER_TEMP/trusted-sterile"
-          # The source run validated against the archive its proof job fetched;
-          # the release must have independently fetched the same bytes.
           view_audio="$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a"
           test "$VELLUM_VIEW_AUDIO_ARCHIVE" = "$view_audio"
-          view_audio_expected="$(
-            python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
-              "$RUNNER_TEMP/pulp-view-audio-archive.json"
-          )"
-          view_audio_source="$(
-            python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
-              "$input/pulp-view-audio-archive.json"
-          )"
-          test "$(shasum -a 256 "$view_audio" | awk '{print $1}')" = "$view_audio_expected"
-          test "$view_audio_source" = "$view_audio_expected"
-          cmp "$view_audio" "$input/pulp-view-audio/libpulp-view-audio.a"
+          if [ "$RELEASE_PLATFORM" != darwin-x64 ]; then
+            # The source run validated against the archive its proof job fetched;
+            # the release must have independently fetched the same bytes.
+            view_audio_expected="$(
+              python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
+                "$RUNNER_TEMP/pulp-view-audio-archive.json"
+            )"
+            view_audio_source="$(
+              python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
+                "$input/pulp-view-audio-archive.json"
+            )"
+            test "$(shasum -a 256 "$view_audio" | awk '{print $1}')" = "$view_audio_expected"
+            test "$view_audio_source" = "$view_audio_expected"
+            cmp "$view_audio" "$input/pulp-view-audio/libpulp-view-audio.a"
+          fi
           validator="$RUNNER_TEMP/trusted-sterile/vellum-sterile-acceptance/validate_installed_sdk.py"
           python3 "$validator" \
             --archive "$input/$RELEASE_ARCHIVE" \
@@ -269,6 +399,7 @@ jobs:
           PYTHON
 
       - name: Hold the gpu-runtime archive to the release source
+        if: matrix.platform != 'darwin-x64'
         run: |
           set -euo pipefail
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
@@ -286,6 +417,7 @@ jobs:
           git worktree remove --force "$source_root"
 
       - name: Hold the RmlUi SDK archive to the release source
+        if: matrix.platform != 'darwin-x64'
         run: |
           set -euo pipefail
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
@@ -313,6 +445,7 @@ jobs:
             ${{ runner.temp }}/trusted-sterile-bundle.json
             ${{ runner.temp }}/validation-release-trust.json
             ${{ runner.temp }}/trusted-release-source.json
+            ${{ runner.temp }}/trusted-source-artifact.json
             ${{ runner.temp }}/pulp-view-audio-archive.json
             ${{ runner.temp }}/trusted-gpu-runtime-verification.json
             ${{ runner.temp }}/trusted-rmlui-sdk-verification.json
@@ -339,6 +472,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     env:
       RELEASE_MATRIX: ${{ needs.release-platforms.outputs.matrix }}
+      LEGACY_ONLY: ${{ needs.release-platforms.outputs.legacy-only }}
     steps:
       - name: Check out trusted finalizer controls
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -470,6 +604,7 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ steps.finalizer-token.outputs.token }}
+          RELEASE_MATRIX: ${{ needs.release-platforms.outputs.matrix }}
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = Generous-Corp/vellum
@@ -496,9 +631,15 @@ jobs:
               "status": "completed",
               "conclusion": "success",
           }
-          for key, value in expected.items():
-              if run.get(key) != value:
-                  raise SystemExit(f"source run {key} differs: {run.get(key)!r}")
+          def matches_source_run(run, expected):
+              expected_id = expected["id"]
+              if type(run.get("id")) is not int or run["id"] != expected_id:
+                  return False
+              return all(type(run.get(key)) is type(value) and run.get(key) == value
+                         for key, value in expected.items() if key != "id")
+
+          if not matches_source_run(run, expected):
+              raise SystemExit("source run differs")
           pages = json.loads((root / "source-run-jobs.json").read_text())
           if not isinstance(pages, list) or not all(
               isinstance(page, dict) and isinstance(page.get("jobs"), list)
@@ -508,10 +649,18 @@ jobs:
           jobs = [row for page in pages for row in page["jobs"]]
           if not all(isinstance(row, dict) for row in jobs):
               raise SystemExit("source-run job row is malformed")
-          for name in ("gpu-macos-arm64", "sterile-consumer"):
+          required = ["gpu-macos-arm64", "sterile-consumer"]
+          matrix = json.loads(os.environ.get("RELEASE_MATRIX", "{}"))
+          if any(row.get("platform") == "darwin-x64" for row in matrix.get("include", [])):
+              required.append("sdk-intel-release")
+          for name in required:
               matches = [row for row in jobs if row.get("name") == name]
               if len(matches) != 1 or matches[0].get("conclusion") != "success" or matches[0].get("head_sha") != expected["head_sha"]:
                   raise SystemExit(f"missing exact successful source job: {name}")
+          if "sdk-intel-release" in required:
+              intel = next(row for row in jobs if row.get("name") == "sdk-intel-release")
+              if type(intel.get("id")) is not int or intel["id"] <= 0 or intel.get("head_sha") != expected["head_sha"]:
+                  raise SystemExit("Intel source job is not bound to the tagged head")
           PY
           remote_row="$(
             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" \
@@ -553,11 +702,8 @@ jobs:
             > "$RUNNER_TEMP/trusted/install_core.py"
           python3 -I scripts/sdk_release_matrix.py materialize-pin
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
-          while read -r platform artifact; do
-            gpu="$RUNNER_TEMP/gpu/$platform"
-            mkdir -p "$gpu"
-            gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-              --name "$artifact" --dir "$gpu"
+          while read -r platform _; do
+            python3 -I scripts/sdk_release_matrix.py download-source --validated --platform "$platform"
             python3 -I scripts/sdk_release_matrix.py verify-sdk --platform "$platform"
           done <<< "$legs"
           python3 -I scripts/sdk_release_matrix.py checksums
@@ -588,6 +734,7 @@ jobs:
           done
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
+            if [ "$platform" = darwin-x64 ]; then continue; fi
             trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-$platform"
             python3 -I scripts/verify_gpu_runtime_release.py finalize \
               --gpu-dir "$RUNNER_TEMP/gpu/$platform" \
@@ -603,6 +750,7 @@ jobs:
           # Write the checksum from the archive held to the validation record.
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
+            if [ "$platform" = darwin-x64 ]; then continue; fi
             trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-$platform"
             archive="vellum-rmlui-sdk-$RELEASE_VERSION-$platform.tar.gz"
             python3 -I scripts/verify_rmlui_sdk_artifact.py \
@@ -650,6 +798,8 @@ jobs:
           mkdir "$lock_root"
           git show "$SOURCE_COMMIT:provenance/third-party-lock.json" \
             > "$lock_root/third-party-lock.json"
+          git show "$SOURCE_COMMIT:gpu-runtime/renderer-lock.json" \
+            > "$lock_root/renderer-lock.json"
           git show "$SOURCE_COMMIT:provenance/renderer-attestation.json" \
             > "$lock_root/renderer-attestation.json"
           # Every asset a builder-attested record names is fetched from the
@@ -691,6 +841,14 @@ jobs:
             fi
             proof+=("--$flag" "$lock_root/renderer-$flag")
           done < "$lock_root/renderer-assets.tsv"
+          # Each selected leg must carry a renderer binding produced by its
+          # successful source job. The binding ties the renderer archive and
+          # tagged lock digest to that leg's build evidence.
+          legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
+          while read -r platform _; do
+            leg_root="$RUNNER_TEMP/gpu/$platform"
+            python3 -I scripts/sdk_release_matrix.py verify-renderer-binding --legacy-only "$LEGACY_ONLY" --binding-root "$leg_root" --platform "$platform" --source "$SOURCE_COMMIT" --lock "$lock_root/renderer-lock.json" --jobs "$RUNNER_TEMP/source-run-jobs.json" --archive "$lock_root/renderer-archive"
+          done <<< "$legs"
           python3 -I tools/provenance/verify_renderer_dependency.py \
             --lock "$lock_root/third-party-lock.json" \
             --attestation "$lock_root/renderer-attestation.json" \
