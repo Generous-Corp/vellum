@@ -1,0 +1,74 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "canvas-kernel",
+    "capture-primitives",
+    "design-schema-compiler",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-21T07:27:06Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-a2b4ba6adf7977557ba18fc53a621a0b53a038e5",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "capture-primitives",
+    "design-schema-compiler",
+    "macos-shell",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "apps/app-host/test_html_import_geometry.py",
+    "cli/vellum_backend.py",
+    "graphics/tests/device_recovery_gpu_test.cpp",
+    "graphics/tests/test_dawn_bootstrap_source.py",
+    "packages/vellum-design-ir/bin/backend-commands.js",
+    "packages/vellum-design-ir/bin/backend-protocol.js",
+    "packages/vellum-design-ir/src/svg-asset.js",
+    "packages/vellum-design-ir/test/figma-plugin.test.js",
+    "packages/vellum-design-ir/test/svg-asset-sanitize.test.js",
+    "packages/vellum-ui/README.md",
+    "packages/vellum-ui/src/design.js",
+    "packages/vellum-ui/src/index.d.ts",
+    "packages/vellum-ui/src/runtime.js",
+    "packages/vellum-ui/test/design.test.js",
+    "packages/vellum-ui/test/runtime.test.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "ae1aaed1aeba44be4f8421b1e9f31bc32de7d723",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "e41c94e42cb89b4190891e4d00d0bc3a13b3f8ad",
+    "to_commit": "a2b4ba6adf7977557ba18fc53a621a0b53a038e5"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/bin/backend-commands.js",
+    "packages/vellum-design-ir/bin/backend-protocol.js",
+    "packages/vellum-design-ir/src/svg-asset.js",
+    "packages/vellum-design-ir/test/figma-plugin.test.js",
+    "packages/vellum-design-ir/test/svg-asset-sanitize.test.js",
+    "packages/vellum-ui/src/index.d.ts"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "a2b4ba6adf7977557ba18fc53a621a0b53a038e5",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
