@@ -55,7 +55,8 @@
 // --emit js`.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { unpackFig } from './container.mjs';
 import { ByteReader, readSchema, makeDecoder } from './kiwi.mjs';
 import { buildScene, findFrame, materializeFrame } from './scene.mjs';
@@ -944,4 +945,4 @@ export function main() {
   process.exitCode = allFindings.length ? 1 : 0;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();
