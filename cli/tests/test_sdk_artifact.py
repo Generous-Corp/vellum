@@ -36,7 +36,10 @@ def current_version() -> str:
 
 
 VERSION = current_version()
-RETIRED_RELEASE_VERSIONS = {"0.1.7", "0.1.8", "0.1.9", "0.2.10"}
+sys.path.insert(0, str(REPO / "scripts"))
+import retired_release_tags  # noqa: E402
+
+RETIRED_RELEASE_VERSIONS = {tag.removeprefix("v") for tag in retired_release_tags.load()}
 
 
 @unittest.skipUnless(shutil.which("cmake") and (shutil.which("shasum") or shutil.which("sha256sum")), "CMake/checksum tools unavailable")
