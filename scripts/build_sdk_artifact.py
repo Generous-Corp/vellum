@@ -48,7 +48,7 @@ from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests
 
 
 REPO = SCRIPT_DIR.parent
-FRAMEWORK_VERSION = "0.2.9"
+FRAMEWORK_VERSION = "0.2.10"
 CLI_VERSION = FRAMEWORK_VERSION
 CLI_API = 1
 METADATA_SCHEMA = "vellum.sdk-artifact.v1"
@@ -121,8 +121,17 @@ def verify_cli_identity(repo: Path) -> None:
 def installed_cmake_target(install_tree: Path, target: str,
                            package_dir: str = "lib/cmake/Vellum") -> bool:
     package = install_tree / package_dir
-    marker = f"Vellum::{target}"
-    return any(marker in path.read_text(encoding="utf-8") for path in package.glob("*.cmake"))
+    expected = f"Vellum::{target}"
+    declarations = re.compile(
+        r"^\s*add_library\s*\(\s*(Vellum::[^\s\)]+)(.*?)\)",
+        re.MULTILINE | re.DOTALL,
+    )
+    for path in package.glob("*.cmake"):
+        text = path.read_text(encoding="utf-8")
+        for match in declarations.finditer(text):
+            if match.group(1) == expected and re.search(r"\bIMPORTED\b", match.group(2)):
+                return True
+    return False
 
 
 def missing_mirror_targets(install_tree: Path) -> list[str]:
@@ -943,7 +952,10 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         configure.extend(generator_options(target))
         run(configure)
         cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
-        if f"CMAKE_PROJECT_VERSION:STATIC={FRAMEWORK_VERSION}" not in cache:
+        versions = re.findall(
+            r"^CMAKE_PROJECT_VERSION(?::([^=\n]*))?=(.*)$", cache, re.MULTILINE
+        )
+        if versions != [("STATIC", FRAMEWORK_VERSION)]:
             raise ArtifactError(
                 "artifact framework version does not match the configured CMake project version"
             )

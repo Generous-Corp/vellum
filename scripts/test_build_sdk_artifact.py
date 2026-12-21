@@ -32,6 +32,42 @@ def touch(root: Path, relative: str) -> Path:
     return path
 
 
+class ConfiguredVersionTests(unittest.TestCase):
+    def test_build_requires_one_exact_cmake_project_version(self):
+        entry = f"CMAKE_PROJECT_VERSION:STATIC={builder.FRAMEWORK_VERSION}"
+        cases = {
+            "exact": entry,
+            "longer patch": entry + "1",
+            "duplicate": f"{entry}\n{entry}",
+            "conflicting type": f"{entry}\nCMAKE_PROJECT_VERSION:STRING=1.2.3",
+            "comment only": f"// {entry}",
+            "missing": "",
+        }
+
+        class BuildStarted(Exception):
+            pass
+
+        for name, content in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                args = builder.parser().parse_args(["--output-dir", temporary, "--graphics", "off"])
+
+                def configure_only(command):
+                    if command[1] == "--build":
+                        raise BuildStarted
+                    self.assertEqual(command[:2], ["cmake", "-S"])
+                    build_dir = Path(command[command.index("-B") + 1])
+                    touch(build_dir, "CMakeCache.txt").write_text(content + "\n", encoding="utf-8")
+
+                with mock.patch.object(builder, "source_identity", return_value=("a" * 40, True)), \
+                     mock.patch.object(builder, "run", side_effect=configure_only):
+                    if name == "exact":
+                        with self.assertRaises(BuildStarted):
+                            builder.build(args)
+                    else:
+                        with self.assertRaisesRegex(builder.ArtifactError, "configured CMake project version"):
+                            builder.build(args)
+
+
 @unittest.skipUnless(os.name == "posix", "shell fixture requires POSIX")
 class StagedNode(unittest.TestCase):
     def test_rejects_runtime_with_missing_neighbor_after_relocation(self):
@@ -122,6 +158,25 @@ class MirrorTargets(unittest.TestCase):
             # it through the mirror's package.
             touch(tree, "lib/cmake/Vellum/VellumTargets.cmake").write_text(
                 "add_library(Vellum::MirrorView_core SHARED IMPORTED)\n", encoding="utf-8")
+            self.assertEqual(builder.missing_mirror_targets(tree), ["Vellum::MirrorView_core"])
+
+    def test_a_reference_to_mirror_view_core_does_not_export_it(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            targets = tree / builder.MIRROR_CMAKE_PACKAGE / "VellumMirrorTargets.cmake"
+            targets.parent.mkdir(parents=True)
+            targets.write_text("set(VELLUM_TARGET Vellum::MirrorView_core)\n", encoding="utf-8")
+            self.assertEqual(builder.missing_mirror_targets(tree), ["Vellum::MirrorView_core"])
+
+    def test_a_longer_exported_target_name_does_not_match(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            targets = tree / builder.MIRROR_CMAKE_PACKAGE / "VellumMirrorTargets.cmake"
+            targets.parent.mkdir(parents=True)
+            targets.write_text(
+                "add_library(Vellum::MirrorView_core_extra SHARED IMPORTED)\n",
+                encoding="utf-8",
+            )
             self.assertEqual(builder.missing_mirror_targets(tree), ["Vellum::MirrorView_core"])
 
     def test_build_refuses_an_archive_without_the_mirror_targets(self):
@@ -548,8 +603,12 @@ def signed_pe() -> bytes:
 
 def gpu_mirror_tree(tree: Path, suffix: str = ".so", directory: str = "lib", prefix: str = "lib") -> None:
     """An install tree holding what every pinned-Skia profile installs."""
-    touch(tree, "lib/cmake/Vellum/VellumTargets.cmake").write_text("Vellum::Gpu\n", encoding="utf-8")
-    touch(tree, builder.MIRROR_PACKAGE_FILES[0]).write_text("Vellum::MirrorView_core\n", encoding="utf-8")
+    touch(tree, "lib/cmake/Vellum/VellumTargets.cmake").write_text(
+        "add_library(Vellum::Gpu SHARED IMPORTED)\n", encoding="utf-8"
+    )
+    touch(tree, builder.MIRROR_PACKAGE_FILES[0]).write_text(
+        "add_library(Vellum::MirrorView_core SHARED IMPORTED)\n", encoding="utf-8"
+    )
     images = {"provider": f"{directory}/{prefix}vellum-skia-dawn-provider-abc123{suffix}",
               **{unit: f"mirror/{directory}/{prefix}vellum-mirror-{unit}-abc123{suffix}"
                  for unit in ("canvas", "foundation", "state-core")}}

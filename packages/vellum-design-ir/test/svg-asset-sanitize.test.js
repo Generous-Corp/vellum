@@ -409,13 +409,18 @@ test('a use with a zero width or height on an svg or symbol draws nothing', () =
     assert.match(own, /#ff0000/, 'omitted dimensions keep the svg size');
 });
 
-test('expansion is charged by the geometry each instance emits, so reusing a large path is refused quickly', () => {
-    const path = `<path id="p" d="M0 0${' L1 1'.repeat(4095)}"/>`;
-    const svg = wrap(`<defs>${path}</defs>${'<use href="#p"/>'.repeat(19997)}`);
-    // Each attempt must still be refused for the right reason; the fastest of
-    // three keeps one slow sample on a busy machine from failing the bound.
-    const elapsed = fastest(() => assert.throws(() => importSvgAsset(svg), /path commands and points/));
-    assert.ok(elapsed < 200, `the fan-out was refused in ${elapsed.toFixed(1)} ms`);
+test('the expansion preflight costs each source element once before refusing excess geometry', () => {
+    const geometry = `M0 0${' L1 1'.repeat(4095)}`;
+    const path = `<path id="p" d="${geometry}"/>`;
+    const fanOut = 19997;
+    const svg = wrap(`<defs>${path}</defs>${'<use href="#p"/>'.repeat(fanOut)}`);
+    let work = 0;
+    const options = { [svgAssetTesting.countExpansionWork]: (units) => { work += units; } };
+    assert.throws(() => importSvgAsset(svg, options), {
+        name: 'SvgAssetRefusal', message: /path commands and points/,
+    });
+    // One visit per source element (including svg, defs and path) and one scan of the path data.
+    assert.equal(work, fanOut + 3 + geometry.length);
     const points = `<polyline id="p" points="${'1 1 '.repeat(4000)}"/>`;
     assert.throws(() => importSvgAsset(wrap(`<defs>${points}</defs>${'<use href="#p"/>'.repeat(200)}`)), /path commands and points/);
     const reuse = importSvgAsset(wrap(`<defs>${path}</defs>${'<use href="#p"/>'.repeat(25)}`), { nodeBudget: 1 });
