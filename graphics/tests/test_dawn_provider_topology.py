@@ -8,6 +8,22 @@ import sys
 from pathlib import Path
 
 
+def provider_map_symbols(provider: Path, paths: list[Path]) -> set[str]:
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    sys.path.insert(0, str(scripts))
+    import provider_exports as proof  # noqa: E402
+
+    architectures = proof.architectures(proof.run, provider)
+    maps = proof.maps_by_arch(paths, architectures)
+    symbols: set[str] = set()
+    for arch, link_map in maps.items():
+        output, kept, _, _ = proof.read_link_map(link_map, arch)
+        proof.match_map(link_map, output, provider, arch, len(architectures) > 1,
+                        proof.export_offsets(provider, arch), kept)
+        symbols.update(kept)
+    return symbols
+
+
 def defined_symbols(path: Path, *, exported: bool = False) -> set[str]:
     # Include private definitions: an export list must not hide a second copy.
     output = subprocess.run(
@@ -73,24 +89,58 @@ def require(condition: bool, message: str) -> None:
 def main() -> int:
     if len(sys.argv) < 4:
         raise SystemExit(
-            "usage: test_dawn_provider_topology.py <host> <gpu> <provider> [<image> ...]"
+            "usage: test_dawn_provider_topology.py <host> <gpu> <provider> [<image> ...] "
+            "[--provider-map MAP ...]"
         )
-    host, gpu, provider, *mirror = map(Path, sys.argv[1:])
-    symbols = {path: defined_symbols(path) for path in (host, gpu, provider, *mirror)}
+    arguments = sys.argv[1:]
+    positional: list[str] = []
+    map_paths: list[Path] = []
+    index = 0
+    while index < len(arguments):
+        value = arguments[index]
+        if value == "--provider-map":
+            if index + 1 >= len(arguments):
+                raise SystemExit("--provider-map requires a path")
+            map_paths.append(Path(arguments[index + 1]))
+            index += 2
+        elif value.startswith("--provider-map="):
+            map_paths.append(Path(value.split("=", 1)[1]))
+            index += 1
+        else:
+            positional.append(value)
+            index += 1
+    arguments = positional
+    host, gpu, provider, *mirror = map(Path, arguments)
+    symbols = {path: defined_symbols(path) for path in (host, gpu, *mirror)}
+    # Distributed Darwin SDKs do not carry the private provider link maps. The
+    # provider's export list intentionally hides these definitions, so use its
+    # public image only for the installed check and keep duplicate-owner checks
+    # on every consumer image. In-tree runs supply maps and retain full proof.
+    symbols[provider] = defined_symbols(provider, exported=not bool(map_paths))
+    if map_paths:
+        symbols[provider].update(provider_map_symbols(provider, map_paths))
     # Concrete non-inline entry points from both declaration families. The
     # definitions may remain private to the provider dylib; they must not be
     # required to cross a frontend dylib boundary.
-    for symbol in ("_dawnProcSetProcs", "_dawnProcGetVersion", "__ZN6SkFont7setSizeEf"):
-        require(symbol in symbols[provider], f"provider does not own {symbol}")
+    if map_paths:
+        for symbol in ("_dawnProcSetProcs", "_dawnProcGetVersion", "__ZN6SkFont7setSizeEf"):
+            require(symbol in symbols[provider], f"provider does not own {symbol}")
+            for path in (host, gpu, *mirror):
+                require(symbol not in symbols[path], f"{path.name} defines a second {symbol}")
+    else:
         for path in (host, gpu, *mirror):
-            require(symbol not in symbols[path], f"{path.name} defines a second {symbol}")
+            require(not any("GetProcs" in symbol for symbol in symbols[path]),
+                    f"{path.name} defines a second Dawn proc table")
+            require(not any("register_dawn_bootstrap" in symbol for symbol in symbols[path]),
+                    f"{path.name} defines a second Dawn bootstrap coordinator")
     for path, definitions in symbols.items():
         owns_native = any("GetProcs" in symbol for symbol in definitions)
-        require(owns_native == (path == provider),
-                f"{path.name} has incorrect dawn::native::GetProcs ownership")
         owns_bootstrap = any("register_dawn_bootstrap" in symbol for symbol in definitions)
-        require(owns_bootstrap == (path == provider),
-                f"{path.name} has incorrect Dawn bootstrap coordinator ownership")
+        if map_paths or path != provider:
+            require(owns_native == (path == provider),
+                    f"{path.name} has incorrect dawn::native::GetProcs ownership")
+            require(owns_bootstrap == (path == provider),
+                    f"{path.name} has incorrect Dawn bootstrap coordinator ownership")
     owners = import_owners(provider)
     require(bool(owners), f"{provider.name} reports no bound imports")
     for symbol, owner in sorted(owners.items()):
