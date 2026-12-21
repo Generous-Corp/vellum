@@ -438,6 +438,7 @@
       "vellum.macos-accessibility",
       "vellum.provider-dead-strip",
       "vellum.provider-exports-in-tree",
+      "vellum.provider-release-symbols",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
@@ -1079,6 +1080,10 @@
       "cmake/VellumSkiaDawn.cmake",
       "cmake/skia_dawn_provider.exports",
       "scripts/provider_exports.py"
+    ],
+    "vellum.provider-release-symbols": [
+      "cmake/VellumSkiaDawn.cmake",
+      "graphics/tests/test_provider_release_symbols.py"
     ],
     "vellum.rmlui.cpu-bench": [
       "rmlui/tests/cpu_bench.cpp",
