@@ -255,7 +255,7 @@ function checkFill(decl, emitted) {
   const solids = decl.fill.filter((p) => p.type === 'SOLID');
   if (solids.length < 2) return null;
   const style = (emitted && emitted.style) || {};
-  const got = style.background_color || (emitted && emitted.fill);
+  const got = style.background_color || style.color || (emitted && emitted.fill);
   if (!got) {
     return {
       property: 'fill.stack',
@@ -614,7 +614,7 @@ export function parseAnchors(js) {
         || !call.args[1].startsWith('figma-plugin:')) continue;
     const source = call.args[1].slice('figma-plugin:'.length);
     if (!bySource.has(source)) bySource.set(source, []);
-    bySource.get(source).push(call.args[0]);
+    if (!bySource.get(source).includes(call.args[0])) bySource.get(source).push(call.args[0]);
   }
   return bySource;
 }
@@ -739,7 +739,7 @@ const CODEGEN_CHECKS = [
   { property: 'stroke.gradient', field: 'strokeGradient', top: true,
     calls: ['setSvgStrokeGradient'] },
   { property: 'fill', field: 'background_color',
-    calls: ['setBackground', 'setSvgFill', 'setTextColor', 'setImageSource', 'setLabel'] },
+    calls: ['setBackground'] },
   { property: 'fill', field: 'color', calls: ['setTextColor'] },
   { property: 'fill.gradient', field: 'background_gradient',
     calls: ['setBackgroundGradient', 'setSvgFillGradient'] },

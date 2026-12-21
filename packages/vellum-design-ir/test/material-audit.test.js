@@ -255,6 +255,19 @@ test('an explicit no-fill sentinel does not satisfy a solid fill stack', () => {
     assert.deepEqual(result.findings.map((finding) => finding.property), ['fill.stack']);
 });
 
+test('a composited text color satisfies a solid fill stack', () => {
+    const result = auditMaterials({ nodes: [{
+        node_id: 'text-stack-node',
+        declared: { fill: [
+            { type: 'SOLID', rgb: '#111111', opacity: 1, color_alpha: 1 },
+            { type: 'SOLID', rgb: '#222222', opacity: 1, color_alpha: 1 },
+        ] },
+    }] }, {
+        root: { node_id: 'text-stack-node', style: { color: '#222222' } },
+    }, []);
+    assert.equal(result.findings.some((finding) => finding.property === 'fill.stack'), false);
+});
+
 test('non-solid fill diagnostics are not emitted counts and carriers are consumed once', () => {
     const result = auditMaterials({ nodes: [{
         node_id: 'paint-node',
@@ -318,6 +331,12 @@ test('codegen audit counts effective shadow layers across setters and appends', 
         "setAnchor('widget', 'figma-plugin:shadow-node');\n"
         + "setBoxShadow('widget', '0 0 1px #000');\n");
     assert.equal(missingLayer.findings.some((finding) => finding.property === 'effects.shadow.layers'), true);
+
+    const duplicateAnchor = auditCodegen(materials, envelope,
+        "setAnchor('widget', 'figma-plugin:shadow-node');\n"
+        + "setAnchor('widget', 'figma-plugin:shadow-node');\n"
+        + "setBoxShadow('widget', '0 0 1px #000');\n");
+    assert.equal(duplicateAnchor.findings.some((finding) => finding.property === 'effects.shadow.layers'), true);
 });
 
 test('codegen audit ignores the stroke-only fill sentinel', () => {
