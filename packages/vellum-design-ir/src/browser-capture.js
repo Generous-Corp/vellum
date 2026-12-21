@@ -142,6 +142,60 @@ function identifySvgEventSources(svg, sourceId) {
     };
 }
 
+// Empty SVG groups reserve paint positions without changing geometry IDs.
+function markSvgLabelPositions(geometry, labels, directLabels, sourceId) {
+    const markers = new Map();
+    const children = geometry.children.filter(Boolean);
+    if (!labels.length || directLabels.length !== labels.length) {
+        return { geometry: { ...geometry, children }, markers };
+    }
+    const ids = new Set();
+    const pending = [...children];
+    while (pending.length) {
+        const child = pending.pop();
+        ids.add(child.properties?.attributes?.id);
+        pending.push(...(child.children ?? []));
+    }
+    return {
+        markers,
+        geometry: { ...geometry, children: geometry.children.map((child, index) => {
+            if (child) return child;
+            let id = `vellum-label-position-${index}`;
+            while (ids.has(id)) id += '-';
+            markers.set(`${sourceId}:${id.length}_${id}`, directLabels[markers.size]);
+            return { kind: 'view', name: 'g', properties: { attributes: { id } }, children: [] };
+        }) },
+    };
+}
+
+// Labels already use browser viewport coordinates. Keep transforms on the
+// adjacent geometry runs and composite the SVG shadow around all of them.
+function placeSvgLabels(children, markers) {
+    const [viewport] = children;
+    if (children.length !== 1 || viewport.compositing ||
+        viewport.children.filter(child => markers.has(child.sourceId)).length !== markers.size) return null;
+    const result = [];
+    let run = [];
+    for (const child of viewport.children) {
+        const label = markers.get(child.sourceId);
+        if (!label) {
+            run.push(child);
+            continue;
+        }
+        if (run.length) {
+            const sourceId = result.length ? `${viewport.sourceId}:run-${result.length}` : viewport.sourceId;
+            result.push({ ...viewport, sourceId, children: run });
+            run = [];
+        }
+        result.push(label);
+    }
+    if (run.length) {
+        const sourceId = result.length ? `${viewport.sourceId}:run-${result.length}` : viewport.sourceId;
+        result.push({ ...viewport, sourceId, children: run });
+    }
+    return result;
+}
+
 function lowerInlineSvg(root, diagnostics) {
     const snapshot = root.properties?.captureEvidence?.settledSnapshot;
     if (!snapshot) return root;
@@ -154,18 +208,22 @@ function lowerInlineSvg(root, diagnostics) {
     const labelOverlays = [];
     function lower(node) {
         if (node.kind === 'view' && node.name === 'svg') {
+            const { domNodeIndex } = node.properties;
+            const anchor = node.semanticId;
+            const hasAnchor = typeof anchor === 'string' && /^[A-Za-z0-9._:-]{1,100}$/.test(anchor);
+            const location = hasAnchor ? { domNodeIndex, semanticId: anchor } : { domNodeIndex };
             let reasons;
             try {
-                const { geometry, labels } = extractBrowserSvgLabels(node, tagName);
+                const { geometry, labels, directLabels } = extractBrowserSvgLabels(node, tagName);
                 // The outer capture identity comes from the annotated SVG
                 // root. Its named paths must survive unrelated DOM insertions.
-                const anchor = node.semanticId;
-                const sourceId = typeof anchor === 'string' && /^[A-Za-z0-9._:-]{1,100}$/.test(anchor)
+                const sourceId = hasAnchor
                     ? `browser-svg-anchor-${anchor}`
-                    : `browser-svg-${node.properties.domNodeIndex}`;
-                const eventSources = identifySvgEventSources(geometry, sourceId);
+                    : `browser-svg-${domNodeIndex}`;
+                const marked = markSvgLabelPositions(geometry, labels, directLabels, sourceId);
+                const eventSources = identifySvgEventSources(marked.geometry, sourceId);
                 const imported = importSvgAsset(serializeBrowserSvg(eventSources.geometry, definitions, tagName), {
-                    sourceId,
+                    sourceId, retainDropShadows: true, retainLocalFilters: true,
                 });
                 // The captured wrapper retains the browser layout. These
                 // attributes have no effect on the vector path's paint.
@@ -180,11 +238,14 @@ function lowerInlineSvg(root, diagnostics) {
                     ({code, message}) => code === 'svg-raster-feature-dropped' &&
                         message.startsWith('filter needs rasterization;'),
                 )) {
-                    const { domNodeIndex } = node.properties;
-                    if (losses.length) partial.push({ domNodeIndex, reasons });
-                    if (labels.length) labelOverlays.push({ domNodeIndex, labels: labels.length });
-                    return { ...node, children: [
-                        ...imported.root.children.map(child => eventSources.restore(child)), ...labels,
+                    if (losses.length) partial.push({ ...location, reasons });
+                    const lowered = imported.root.children.map(child => eventSources.restore(child));
+                    const ordered = marked.markers.size ? placeSvgLabels(lowered, marked.markers) : null;
+                    if (labels.length && !ordered) labelOverlays.push({ ...location, labels: labels.length });
+                    const dropShadow = imported.root.properties.dropShadow;
+                    const properties = dropShadow ? { ...node.properties, dropShadow } : node.properties;
+                    return { ...node, properties, children: [
+                        ...(ordered ?? [...lowered, ...labels]),
                         ...(eventSources.hitRegion ? [eventSources.hitRegion] : []),
                     ] };
                 }
@@ -193,7 +254,7 @@ function lowerInlineSvg(root, diagnostics) {
                 if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
                 reasons = [error.message.slice(0, 512)];
             }
-            unresolved.push({ domNodeIndex: node.properties.domNodeIndex, reasons });
+            unresolved.push({ ...location, reasons });
             return node;
         }
         if (!node.children?.length) return node;

@@ -22,7 +22,31 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/sdk-release.yml"
 TAG = "v9.9.9"
 NAME = "Vellum 9.9.9 SDK"
+UNAVAILABLE = "Not in this release"
+OTHER_PLATFORM_ROWS = (
+    ("macOS", "x86_64 (Intel)"),
+    ("macOS", "Universal (arm64 and x86_64)"),
+    ("Windows", "x64"),
+    ("Windows", "arm64"),
+    ("Linux", "x64"),
+    ("Linux", "arm64"),
+    ("iOS device", "arm64"),
+    ("iOS simulator", "arm64"),
+    ("Android", "arm64-v8a"),
+    ("Android", "x86_64"),
+    ("Web/Wasm", "wasm32"),
+)
+
 NOTES = (
+    "| Platform | Architecture | Minimum OS | Vellum SDK | GPU runtime | RmlUi SDK |\n"
+    "| --- | --- | --- | --- | --- | --- |\n"
+    "| macOS | arm64 (Apple silicon) | 13.3+ for SDK libraries, 15+ for CLI and native app bundles"
+    " | Not in this release | Not in this release | Not in this release |\n"
+    + "".join(
+        f"| {platform} | {architecture} |  | " + " | ".join([UNAVAILABLE] * 3) + " |\n"
+        for platform, architecture in OTHER_PLATFORM_ROWS
+    )
+    + "\nPick the row for your target platform and architecture. "
     "The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest.\n\n"
     "Check your downloads with [SHA256SUMS](https://github.com/o/r/releases/download/v9.9.9/SHA256SUMS).\n\n"
     "[Machine-readable verification](https://github.com/o/r/releases/download/v9.9.9/"
@@ -381,52 +405,60 @@ class ReleaseNotesTest(unittest.TestCase):
         "install.sh", "install_core.py", "release-assets-verification.json",
         "release-tag-protection.json", "release-trust.json", "rmlui-sdk-verification.json",
         "sdk-installed-validation.json", "sdk-verification.json", "web-payload.json",
-        "vellum-sdk-0.2.6-darwin-arm64-provider.dSYM.zip",
-        "vellum-gpu-runtime-0.2.6-darwin-arm64.tar.gz", "vellum-gpu-runtime.sha256",
-        "vellum-rmlui-sdk-0.2.6-darwin-arm64.tar.gz", "vellum-rmlui-sdk.sha256",
-        "vellum-sdk-0.2.6-darwin-arm64.tar.gz",
+        "vellum-sdk-0.2.8-darwin-arm64-provider.dSYM.zip",
+        "vellum-gpu-runtime-0.2.8-darwin-arm64.tar.gz", "vellum-gpu-runtime.sha256",
+        "vellum-rmlui-sdk-0.2.8-darwin-arm64.tar.gz", "vellum-rmlui-sdk.sha256",
+        "vellum-sdk-0.2.8-darwin-arm64.tar.gz",
     }
 
-    DOWNLOAD_BASE = f"https://github.com/{REPOSITORY}/releases/download/v0.2.6"
+    DOWNLOAD_BASE = f"https://github.com/{REPOSITORY}/releases/download/v0.2.8"
 
     def test_six_platform_matrix_links_only_the_final_allowlist(self) -> None:
         import re
         import sdk_release_matrix as matrix
 
         platforms = ("darwin-arm64", "darwin-x64", "windows-x64", "windows-arm64", "linux-x64", "linux-arm64")
-        assets = set(matrix.asset_rows(Path("/unused"), "0.2.6", list(platforms)))
+        assets = set(matrix.asset_rows(Path("/unused"), "0.2.8", list(platforms)))
         assets.add("release-assets-verification.json")
         done = subprocess.run(
             [sys.executable, "-I", str(ROOT / "scripts/render_release_notes.py"),
-             "--repository", self.REPOSITORY, "--tag", "v0.2.6",
+             "--repository", self.REPOSITORY, "--tag", "v0.2.8",
              *(arg for name in sorted(assets) for arg in ("--allowed-asset", name))],
             capture_output=True, text=True, check=True,
         )
         notes = done.stdout
-        self.assertEqual(notes, release_notes.render(self.REPOSITORY, "v0.2.6", assets))
-        linked = re.findall(r"\]\(https://github.com/Generous-Corp/vellum/releases/download/v0\.2\.6/([^)]*)\)", notes)
+        self.assertEqual(notes, release_notes.render(self.REPOSITORY, "v0.2.8", assets))
+        links = re.findall(r"\]\(([^)]+)\)", notes)
+        references = {"https://dawn.googlesource.com/dawn", "https://mikke89.github.io/RmlUiDoc/"}
+        self.assertTrue(references <= set(links))
+        downloads = [url for url in links if url not in references]
+        self.assertTrue(all(url.startswith(self.DOWNLOAD_BASE + "/") for url in downloads))
+        linked = [url.removeprefix(self.DOWNLOAD_BASE + "/") for url in downloads]
         self.assertEqual(len(linked), len(set(linked)))
         self.assertTrue(set(linked) <= assets)
-        archives = {matrix.archives("0.2.6", platform)[0] for platform in platforms}
-        archives.update(name for platform in platforms if platform != "darwin-x64"
-                        for name in matrix.archives("0.2.6", platform)[1:])
+        archives = {name for platform in platforms for name in matrix.archives("0.2.8", platform)}
         self.assertEqual({name for name in linked if name.endswith(".tar.gz")}, archives)
-        self.assertEqual(sum(line.startswith("| ") for line in notes.splitlines()), 8)
+        self.assertEqual(sum(line.startswith("| ") for line in notes.splitlines()), 14)
         self.assertEqual({name for name in linked if name.endswith(".sha256")},
                          {name for name in assets if name.endswith(".sha256")})
         self.assertIn("release-assets-verification.json", linked)
         self.assertNotIn("experimental", notes)
 
-    def test_v026_darwin_inventory(self) -> None:
-        notes = release_notes.render(self.REPOSITORY, "v0.2.6", self.DARWIN_ASSETS)
+    def test_v028_darwin_inventory(self) -> None:
+        notes = release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS)
         base = self.DOWNLOAD_BASE
         self.assertEqual(notes, (
+            "| Platform | Architecture | Minimum OS | Vellum SDK | GPU runtime | RmlUi SDK |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            f"| macOS | arm64 (Apple silicon) | 13.3+ for SDK libraries, 15+ for CLI and native app bundles | [tar.gz]({base}/vellum-sdk-0.2.8-darwin-arm64.tar.gz)"
+            f" | [tar.gz]({base}/vellum-gpu-runtime-0.2.8-darwin-arm64.tar.gz)"
+            f" | [tar.gz]({base}/vellum-rmlui-sdk-0.2.8-darwin-arm64.tar.gz) |\n"
+            + "".join(
+                f"| {platform} | {architecture} |  | " + " | ".join([UNAVAILABLE] * 3) + " |\n"
+                for platform, architecture in OTHER_PLATFORM_ROWS
+            )
+            + "\nPick the row for your target platform and architecture. "
             "The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest.\n\n"
-            "| Platform | Vellum SDK | GPU runtime | RmlUi SDK |\n"
-            "| --- | --- | --- | --- |\n"
-            f"| macOS (Apple silicon) | [tar.gz]({base}/vellum-sdk-0.2.6-darwin-arm64.tar.gz)"
-            f" | [tar.gz]({base}/vellum-gpu-runtime-0.2.6-darwin-arm64.tar.gz)"
-            f" | [tar.gz]({base}/vellum-rmlui-sdk-0.2.6-darwin-arm64.tar.gz) |\n\n"
             "- **Vellum SDK**: the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work.\n"
             "- **GPU runtime**: Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI.\n"
             "- **RmlUi SDK**: [RmlUi](https://mikke89.github.io/RmlUiDoc/), an HTML/CSS-style UI library, with a Metal renderer of our own, so it needs neither Vellum nor Dawn. Pulp supports it as a second UI option beside Vellum.\n\n"
@@ -447,76 +479,67 @@ class ReleaseNotesTest(unittest.TestCase):
         ))
 
     def test_macos_only_body_keeps_sections_in_release_order(self) -> None:
-        body = release_notes.render(self.REPOSITORY, "v0.2.6", self.DARWIN_ASSETS)
+        body = release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS)
         sections = body.rstrip("\n").split("\n\n")
         self.assertEqual([section.splitlines()[0] for section in sections[:5]], [
-            "The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest.",
-            "| Platform | Vellum SDK | GPU runtime | RmlUi SDK |",
+            "| Platform | Architecture | Minimum OS | Vellum SDK | GPU runtime | RmlUi SDK |",
+            "Pick the row for your target platform and architecture. The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest.",
             "- **Vellum SDK**: the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work.",
             "Use the same version of all three.",
             "The Apple silicon SDK libraries target macOS 13.3 or later. The `vellum` CLI and native macOS `.app` bundles it packages require macOS 15 or later. The CLI packages static web output separately for hosting and use in a browser.",
         ])
 
-    def test_platform_rows_follow_release_order_and_link_their_own_assets(self) -> None:
-        platforms = {
-            "macOS (Apple silicon)": "darwin-arm64", "macOS (Intel)": "darwin-x64",
-            "Windows (Intel or AMD)": "windows-x64", "Windows (Arm)": "windows-arm64",
-            "Linux (Intel or AMD)": "linux-x64", "Linux (Arm)": "linux-arm64",
-            "iOS": "ios-device-arm64", "Android": "android-arm64-v8a",
-        }
-        assets = {f"{package}-0.2.6-{platform}.tar.gz"
-                  for platform in reversed(list(platforms.values()))
+    def test_apple_silicon_and_intel_archives_link_to_separate_rows(self) -> None:
+        intel = "vellum-sdk-0.2.8-darwin-x64.tar.gz"
+        notes = release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS | {intel})
+        mac_rows = [line for line in notes.splitlines() if line.startswith("| macOS |")]
+        self.assertEqual(len(mac_rows), 3)
+        self.assertIn(f"({self.DOWNLOAD_BASE}/vellum-sdk-0.2.8-darwin-arm64.tar.gz)", mac_rows[0])
+        self.assertEqual(mac_rows[1], (
+            f"| macOS | x86_64 (Intel) |  | [tar.gz]({self.DOWNLOAD_BASE}/{intel})"
+            f" | {UNAVAILABLE} | {UNAVAILABLE} |"
+        ))
+        self.assertNotIn(self.DOWNLOAD_BASE, mac_rows[2])
+
+    def test_platform_rows_link_each_archive_once(self) -> None:
+        platforms = (
+            "darwin-arm64", "darwin-x64", "darwin-universal", "windows-x64",
+            "windows-arm64", "linux-x64", "linux-arm64", "ios-device-arm64",
+            "ios-simulator-arm64", "android-arm64-v8a", "android-x86_64", "wasm32",
+        )
+        assets = {f"{package}-0.2.8-{platform}.tar.gz"
+                  for platform in platforms
                   for package in ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk")}
-        notes = release_notes.render(self.REPOSITORY, "v0.2.6", assets)
-        rows = [line for line in notes.splitlines()
-                if line.startswith("| ") and not line.startswith(("| Platform", "| ---"))]
-        self.assertEqual([row.split(" | ")[0][2:] for row in rows], list(platforms))
-        for row, platform in zip(rows, platforms.values()):
+        notes = release_notes.render(self.REPOSITORY, "v0.2.8", assets)
+        rows = [line for line in notes.splitlines()[2:] if line.startswith("| ")]
+        self.assertEqual(len(rows), len(platforms))
+        for row, platform in zip(rows, platforms):
             links = re.findall(r"\]\(([^)]+)\)", row)
             self.assertEqual(len(links), 3, row)
             for link in links:
-                self.assertTrue(link.endswith(f"-0.2.6-{platform}.tar.gz"), link)
+                self.assertTrue(link.endswith(f"-0.2.8-{platform}.tar.gz"), link)
 
-    def test_mixed_platforms_only_link_staged_assets(self) -> None:
-        staged = {
-            "vellum-sdk-0.2.6-windows-x64.zip", "vellum-gpu-runtime-0.2.6-linux-x64.tar.gz",
-            "vellum-rmlui-sdk-0.2.6-darwin-x86_64.tar.gz", "vellum-gpu-runtime-linux-x64.sha256",
-            "vellum-sdk-0.2.6-darwin-x64.tar.gz",
-            "web-payload-windows-x64.json",
-            "vellum-sdk-9.9.9-darwin-arm64.tar.gz", "vellum-sdk-0.2.6-ios-arm64.tar.gz", "other.zip",
-        }
-        notes = release_notes.render(self.REPOSITORY, "v0.2.6", staged)
-        base = self.DOWNLOAD_BASE
-        self.assertEqual(notes, (
-            "The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest.\n\n"
-            "| Platform | Vellum SDK | GPU runtime | RmlUi SDK |\n"
-            "| --- | --- | --- | --- |\n"
-            f"| macOS (Intel) | [tar.gz]({base}/vellum-sdk-0.2.6-darwin-x64.tar.gz)"
-            f" |  | [tar.gz]({base}/vellum-rmlui-sdk-0.2.6-darwin-x86_64.tar.gz) |\n"
-            f"| Windows (Intel or AMD) | [zip]({base}/vellum-sdk-0.2.6-windows-x64.zip) |  |  |\n"
-            f"| Linux (Intel or AMD) |  | [tar.gz]({base}/vellum-gpu-runtime-0.2.6-linux-x64.tar.gz) |  |\n\n"
-            "- **Vellum SDK**: the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work.\n"
-            "- **GPU runtime**: Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI.\n"
-            "- **RmlUi SDK**: [RmlUi](https://mikke89.github.io/RmlUiDoc/), an HTML/CSS-style UI library, with a Metal renderer of our own, so it needs neither Vellum nor Dawn. Pulp supports it as a second UI option beside Vellum.\n\n"
-            "Use the same version of all three.\n\n"
-            "Check your downloads with"
-            f" [vellum-gpu-runtime-linux-x64.sha256]({base}/vellum-gpu-runtime-linux-x64.sha256).\n\n"
-            "Web payload metadata describes the SDK’s browser Wasm proof"
-            f" ([web-payload-windows-x64.json]({base}/web-payload-windows-x64.json)).\n"
-        ))
+    def test_unknown_archive_stops_rendering(self) -> None:
+        for name in (
+            "vellum-sdk-0.2.8-unknown.tar.gz",
+            "vellum-gpu-runtime-9.9.9-darwin-arm64.tar.gz",
+            "vellum-rmlui-sdk-0.2.8-ios-arm64.zip",
+            "other.zip",
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, re.escape(name)):
+                release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS | {name})
 
     def test_one_package_can_offer_multiple_formats_and_platform_aliases(self) -> None:
         archives = (
-            "vellum-sdk-0.2.6-darwin-x64.tar.gz",
-            "vellum-sdk-0.2.6-darwin-x64.zip",
-            "vellum-sdk-0.2.6-darwin-x86_64.tar.gz",
+            "vellum-sdk-0.2.8-darwin-x64.tar.gz",
+            "vellum-sdk-0.2.8-darwin-x64.zip",
+            "vellum-sdk-0.2.8-darwin-x86_64.tar.gz",
         )
-        notes = release_notes.render(self.REPOSITORY, "v0.2.6", set(archives))
-        rows = [line for line in notes.splitlines() if line.startswith("| macOS")]
-        self.assertEqual(len(rows), 1)
+        notes = release_notes.render(self.REPOSITORY, "v0.2.8", set(archives))
+        row = next(line for line in notes.splitlines() if line.startswith("| macOS | x86_64 (Intel) |"))
         for name in archives:
-            self.assertIn(f"({self.DOWNLOAD_BASE}/{name})", rows[0])
-        self.assertTrue(rows[0].endswith(" |  |  |"))
+            self.assertIn(f"({self.DOWNLOAD_BASE}/{name})", row)
+        self.assertTrue(row.endswith(f" | {UNAVAILABLE} | {UNAVAILABLE} |"))
         self.assertNotIn("- **GPU runtime**", notes)
         self.assertNotIn("- **RmlUi SDK**", notes)
 
@@ -591,12 +614,8 @@ class StepExtractionTest(unittest.TestCase):
             ews.step_script(text, "finalize-sdk-release", "No such step")
         with self.assertRaises(ews.StepError):
             ews.step_script(text, "no-such-job", PUBLISH_STEP)
-        interpolated = text.replace(
-            'download-source --platform "$RELEASE_PLATFORM"',
-            'download-source --platform ${{ matrix.platform }}', 1)
-        self.assertNotEqual(text, interpolated)
-        with self.assertRaises(ews.StepError):
-            ews.step_script(interpolated, "validate-sdk-artifacts", "Download the exact source-run GPU artifact")
+        with self.assertRaises(ews.StepError):  # its run block holds an expression
+            ews.step_script(text, "validate-sdk-artifacts", "Download the exact source-run GPU artifact")
         twice = text.replace(f"- name: {PUBLISH_STEP}\n", f"- name: {PUBLISH_STEP}\n        run: |\n          :\n"
                              f"      - name: {PUBLISH_STEP}\n", 1)
         self.assertNotEqual(twice, text)

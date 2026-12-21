@@ -252,7 +252,7 @@ class InstallerTests(unittest.TestCase):
             sw_vers.chmod(0o755)
             rejected = _run_installer(
                 root / "rejected-prefix",
-                "--version", "0.2.10",
+                "--version", "0.2.9",
                 env=environment,
             )
             self.assertNotEqual(rejected.returncode, 0)
@@ -268,7 +268,7 @@ class InstallerTests(unittest.TestCase):
             )
             accepted_boundary = _run_installer(
                 root / "accepted-prefix",
-                "--version", "0.2.10",
+                "--version", "0.2.9",
                 env=environment,
             )
             self.assertNotEqual(accepted_boundary.returncode, 0)
@@ -299,6 +299,7 @@ class InstallerTests(unittest.TestCase):
                     '#!/bin/sh\ncase "$1" in -s) printf "Darwin\\n" ;; '
                     '-m) printf "arm64\\n" ;; *) exit 2 ;; esac\n'
                 ),
+                "curl": "#!/bin/sh\nprintf 'CURL_RELEASE_ACQUISITION_REACHED\\n' >&2\nexit 19\n",
                 "sw_vers": "#!/bin/sh\nprintf '15.0\\n'\n",
                 "gh": (
                     '#!/bin/sh\nif [ "$1" = "--version" ]; then '
@@ -323,18 +324,24 @@ class InstallerTests(unittest.TestCase):
             spellings = [row["tag"] for row in retired]
             spellings += [tag.removeprefix("v") for tag in spellings]
             self.assertIn("v0.1.7", spellings)
-            for spelling in spellings:
-                with self.subTest(spelling=spelling):
-                    rejected = _run_installer(
-                        root / f"prefix-{spelling}",
-                        "--version", spelling,
-                        env=environment,
-                    )
-                    self.assertEqual(rejected.returncode, 2)
-                    self.assertIn("retired release", rejected.stderr)
-                    self.assertNotIn(
-                        "GH_RELEASE_ACQUISITION_REACHED", rejected.stderr
-                    )
+            release_bases = [
+                "https://github.com/Generous-Corp/vellum/releases/download",
+                "https://github.com/Generous-Corp/vellum/releases/download/",
+                "https://github.com/generous-corp/vellum/releases/download",
+                "https://mirror.example.test/vellum",
+            ]
+            for release_base in release_bases:
+                for spelling in spellings:
+                    with self.subTest(release_base=release_base, spelling=spelling):
+                        rejected = _run_installer(
+                            root / f"prefix-{spelling}",
+                            "--version", spelling,
+                            "--release-base-url", release_base,
+                            env=environment,
+                        )
+                        self.assertEqual(rejected.returncode, 2)
+                        self.assertIn("retired release", rejected.stderr)
+                        self.assertNotIn("ACQUISITION_REACHED", rejected.stderr)
             # Control: an unretired version passes the guard and reaches the
             # (fake) release acquisition, so the refusal is version-specific.
             control = _run_installer(
@@ -371,7 +378,7 @@ class InstallerTests(unittest.TestCase):
             }
             rejected = _run_installer(
                 root / "prefix",
-                "--version", "0.2.10",
+                "--version", "0.2.9",
                 env=environment,
             )
             self.assertNotEqual(rejected.returncode, 0)

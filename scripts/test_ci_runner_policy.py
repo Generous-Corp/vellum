@@ -3376,27 +3376,42 @@ class RunnerPolicyTests(unittest.TestCase):
 
             workflow = root / ".github/workflows/gpu-macos.yml"
             workflow.parent.mkdir(parents=True)
+            boundary = "ba6155af35c659356d557b55a5def33d598f64b6"
+            git("fetch", "-q", str(ROOT), boundary)
             workflow.write_text(gpu.replace("  sdk-intel-release:\n" + producer, ""))
-            git("add", ".github")
-            git("commit", "-q", "-m", "Legacy release")
-            legacy = git("rev-parse", "HEAD")
+            output = root / "output"
+            output.write_text("")
+            subprocess.run(["bash", "-c", selector], cwd=root, check=True,
+                           env={**os.environ, "SOURCE_COMMIT": boundary, "GITHUB_OUTPUT": str(output)})
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(outputs["legacy-only"], "true")
+            self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
+                             ["darwin-arm64"])
             workflow.write_text(gpu)
             git("add", ".github")
             git("commit", "-q", "-m", "Intel release")
             new = git("rev-parse", "HEAD")
 
-            output = root / "output"
-            for source, platforms in ((legacy, ["darwin-arm64"]), (new, ["darwin-arm64", "darwin-x64"])):
-                with self.subTest(platforms=platforms):
-                    output.write_text("")
-                    subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                                   env={**os.environ, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output)})
-                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
-                    self.assertEqual(outputs["legacy-only"], "true" if source == legacy else "false")
-                    matrix = json.loads(outputs["matrix"])
-                    self.assertEqual([leg["platform"] for leg in matrix["include"]], platforms)
-                    if source == new:
-                        self.assertEqual(matrix["include"][1]["source_artifact"], "vellum-gpu-macos-intel-evidence")
+            output.write_text("")
+            subprocess.run(["bash", "-c", selector], cwd=root, check=True,
+                           env={**os.environ, "SOURCE_COMMIT": new, "GITHUB_OUTPUT": str(output)})
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(outputs["legacy-only"], "false")
+            matrix = json.loads(outputs["matrix"])
+            self.assertEqual([leg["platform"] for leg in matrix["include"]],
+                             ["darwin-arm64", "darwin-x64"])
+            self.assertEqual(matrix["include"][1]["source_artifact"],
+                             "vellum-gpu-macos-intel-evidence")
+            workflow.write_text(gpu.replace("  sdk-intel-release:\n" + producer, ""))
+            git("add", ".github")
+            git("commit", "-q", "-m", "Intel job removed")
+            missing_intel = git("rev-parse", "HEAD")
+            output.write_text("")
+            result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True, text=True,
+                                    env={**os.environ, "SOURCE_COMMIT": missing_intel, "GITHUB_OUTPUT": str(output)})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("outside the pinned legacy history", result.stderr)
+            self.assertEqual(output.read_text(), "")
             output.write_text("")
             result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True,
                                     env={**os.environ, "SOURCE_COMMIT": "0" * 40, "GITHUB_OUTPUT": str(output)})
