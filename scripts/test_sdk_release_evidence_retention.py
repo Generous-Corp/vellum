@@ -666,6 +666,39 @@ class PlatformSelectorTest(unittest.TestCase):
                     else:
                         self.assertEqual(output.read_text(), "")
 
+    def test_legacy_requires_the_pinned_workflow_content(self) -> None:
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["release-platforms"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "platforms"]
+        pin = "ba6155af35c659356d557b55a5def33d598f64b6"
+        legacy = ("jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n"
+                  "    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo fixture\n")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=root, text=True,
+                                               stderr=subprocess.PIPE).strip()
+            git("init", "-q")
+            git("config", "user.name", "Selector Test")
+            git("config", "user.email", "selector@example.invalid")
+            tagged = root / ".github/workflows/gpu-macos.yml"
+            tagged.parent.mkdir(parents=True)
+            tagged.write_text(legacy)
+            git("add", ".github")
+            git("commit", "-qm", "legacy")
+            boundary = git("rev-parse", "HEAD")
+            tagged.write_text(legacy.replace("echo fixture", "echo changed"))
+            git("add", ".github")
+            git("commit", "-qm", "changed legacy workflow")
+            source = git("rev-parse", "HEAD")
+            output = root / "output"
+            output.write_text("")
+            result = subprocess.run(
+                ["bash", "-c", body.replace(pin, boundary)], cwd=root, text=True,
+                capture_output=True, timeout=10,
+                env={**os.environ, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output)})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("does not match the pinned legacy workflow", result.stderr)
+
     def test_duplicate_yaml_key_is_rejected(self) -> None:
         workflow = yaml.safe_load(WORKFLOW.read_text())
         steps = workflow["jobs"]["release-platforms"]["steps"]

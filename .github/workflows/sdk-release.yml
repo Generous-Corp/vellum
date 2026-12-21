@@ -138,6 +138,10 @@ jobs:
               echo "ARM-only release source is outside the pinned legacy history" >&2
               exit 2
             }
+            git diff --quiet "$SOURCE_COMMIT" "$legacy_boundary" -- .github/workflows/gpu-macos.yml || {
+              echo "ARM-only release source does not match the pinned legacy workflow" >&2
+              exit 2
+            }
             legacy_only=true
           fi
           printf 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}%s]}\n' \

@@ -216,7 +216,8 @@ def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dic
 def archives(version: str, platform: str) -> tuple[str, ...]:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("invalid release version")
-    return tuple(f"{kind}-{version}-{platform}.tar.gz" for kind in ARCHIVES)
+    kinds = ARCHIVES if platform != "darwin-x64" else ARCHIVES[:1]
+    return tuple(f"{kind}-{version}-{platform}.tar.gz" for kind in kinds)
 
 
 def sdk_assets(version: str, platform: str) -> tuple[str, ...]:
