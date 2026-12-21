@@ -242,6 +242,19 @@ test('a gradient carrier does not satisfy a declared solid fill', () => {
     assert.deepEqual(result.findings.map((finding) => finding.property), ['fill']);
 });
 
+test('an explicit no-fill sentinel does not satisfy a solid fill stack', () => {
+    const result = auditMaterials({ nodes: [{
+        node_id: 'solid-stack-node',
+        declared: { fill: [
+            { type: 'SOLID', rgb: '#111111', opacity: 1, color_alpha: 1 },
+            { type: 'SOLID', rgb: '#222222', opacity: 1, color_alpha: 1 },
+        ] },
+    }] }, {
+        root: { node_id: 'solid-stack-node', style: {}, fill: 'none' },
+    }, []);
+    assert.deepEqual(result.findings.map((finding) => finding.property), ['fill.stack']);
+});
+
 test('non-solid fill diagnostics are not emitted counts and carriers are consumed once', () => {
     const result = auditMaterials({ nodes: [{
         node_id: 'paint-node',
@@ -267,6 +280,44 @@ test('codegen audit checks image carriers and individual corner radii', () => {
     const properties = result.findings.map((finding) => finding.property);
     assert.ok(properties.includes('fill.image'));
     assert.equal(properties.filter((property) => property === 'corner_radius').length, 4);
+});
+
+test('codegen audit checks text color carriers', () => {
+    const missing = auditCodegen({ nodes: [{ node_id: 'text-node' }] }, {
+        root: { node_id: 'text-node', style: { color: '#123456' } },
+    }, "setAnchor('widget', 'figma-plugin:text-node');\n");
+    assert.deepEqual(missing.findings.map((finding) => finding.property), ['fill']);
+
+    const present = auditCodegen({ nodes: [{ node_id: 'text-node' }] }, {
+        root: { node_id: 'text-node', style: { color: '#123456' } },
+    }, "setAnchor('widget', 'figma-plugin:text-node');\nsetTextColor('widget', '#123456');\n");
+    assert.equal(present.findings.some((finding) => finding.property === 'fill'), false);
+});
+
+test('codegen audit counts effective shadow layers across setters and appends', () => {
+    const envelope = {
+        root: {
+            node_id: 'shadow-node',
+            style: { box_shadow: '0 0 1px #000, 0 0 2px #000' },
+        },
+    };
+    const materials = { nodes: [{ node_id: 'shadow-node' }] };
+    const repeatedSetter = auditCodegen(materials, envelope,
+        "setAnchor('widget', 'figma-plugin:shadow-node');\n"
+        + "setBoxShadow('widget', '0 0 1px #000');\n"
+        + "setBoxShadow('widget', '0 0 2px #000');\n");
+    assert.equal(repeatedSetter.findings.some((finding) => finding.property === 'effects.shadow.layers'), true);
+
+    const setterAndAppend = auditCodegen(materials, envelope,
+        "setAnchor('widget', 'figma-plugin:shadow-node');\n"
+        + "setBoxShadow('widget', '0 0 1px #000');\n"
+        + "addBoxShadow('widget', '0 0 2px #000');\n");
+    assert.equal(setterAndAppend.findings.some((finding) => finding.property === 'effects.shadow.layers'), false);
+
+    const missingLayer = auditCodegen(materials, envelope,
+        "setAnchor('widget', 'figma-plugin:shadow-node');\n"
+        + "setBoxShadow('widget', '0 0 1px #000');\n");
+    assert.equal(missingLayer.findings.some((finding) => finding.property === 'effects.shadow.layers'), true);
 });
 
 test('codegen audit ignores the stroke-only fill sentinel', () => {
