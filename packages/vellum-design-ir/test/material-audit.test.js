@@ -28,7 +28,7 @@ async function writeFixture(root, style) {
             declared: { blend_mode: 'MULTIPLY' },
         }],
     }));
-    await writeFile(join(root, 'scene.pulp.json'), JSON.stringify({
+    await writeFile(join(root, 'scene.vellum.json'), JSON.stringify({
         root: { node_id: 'node-1', name: 'Fixture node', type: 'RECTANGLE', style },
     }));
 }

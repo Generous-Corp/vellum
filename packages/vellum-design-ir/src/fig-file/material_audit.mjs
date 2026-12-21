@@ -18,10 +18,10 @@
 //
 // TWO STAGES, AND EACH MODE WATCHES EXACTLY ONE. The import is a chain:
 //
-//     .fig  --decode-->  envelope (scene.pulp.json)  --codegen-->  JS  --> render
+//     .fig  --decode-->  envelope (scene.vellum.json)  --codegen-->  JS  --> render
 //
 // * ENVELOPE mode (--dir / --fig) watches decode. It reads the sidecar against
-//   scene.pulp.json, so it catches a property the decoder never carried.
+//   scene.vellum.json, so it catches a property the decoder never carried.
 //   It CANNOT see a codegen drop: the envelope is a waypoint, not the render,
 //   and a property that reaches it can still die before the JS. This blind spot
 //   is not hypothetical , it shipped. On the reference 1004x672 frame, nodes
@@ -48,12 +48,13 @@
 //   node packages/vellum-design-ir/bin/vellum-material-audit.js --fig <file.fig> --frame <name|guid>
 //   ... [--js <emitted.js>] [--json report.json]
 //
-// --dir reads the materials.json + scene.pulp.json that `fig_decode.mjs emit`
-// already wrote. --fig decodes in-process, so no temp dir is needed. --js adds
+// --dir reads the materials.json + scene.vellum.json that `fig_decode.mjs emit`
+// writes. It also accepts the historical scene.pulp.json name. --fig decodes
+// in-process, so no temp dir is needed. --js adds
 // the codegen stage on top of either, against JS from `pulp-import-design
 // --emit js`.
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { unpackFig } from './container.mjs';
 import { ByteReader, readSchema, makeDecoder } from './kiwi.mjs';
@@ -858,11 +859,20 @@ function printFindings(findings) {
   }
 }
 
+function readDirectoryEnvelope(directory) {
+  const filename = ['scene.vellum.json', 'scene.pulp.json']
+    .find((candidate) => existsSync(join(directory, candidate)));
+  if (!filename) {
+    fail(`missing scene.vellum.json in ${directory}`);
+  }
+  return JSON.parse(readFileSync(join(directory, filename), 'utf8'));
+}
+
 export function main() {
   const opts = parseArgs(process.argv.slice(2));
   let envelope, materials, diagnostics;
   if (opts.dir) {
-    envelope = JSON.parse(readFileSync(join(opts.dir, 'scene.pulp.json'), 'utf8'));
+    envelope = readDirectoryEnvelope(opts.dir);
     materials = JSON.parse(readFileSync(join(opts.dir, 'materials.json'), 'utf8'));
     diagnostics = envelope.diagnostics || [];
   } else if (opts.fig) {
