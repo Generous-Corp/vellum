@@ -39,6 +39,7 @@ def main() -> int:
     repo = args.repo
     lines = [
         f'set(VELLUM_MIRROR_RECEIPT "provenance/mirror/receipts/index.json")',
+        f'set(VELLUM_MIRROR_PROBE_PLATFORM "{args.system}|{args.processor}|{args.apple_sdk or ""}")',
         'set(VELLUM_MIRROR_CLOSURES "")',
         f'set(VELLUM_MIRROR_SOURCE_DIR "{repo}/framework")',
         'set(VELLUM_MIRROR_ROOT_NAMESPACE "vellum")',

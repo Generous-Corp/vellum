@@ -31,7 +31,7 @@ from vellum_manifest import (
 from vellum_interaction import InteractionPlanError, validate_interaction_plan
 
 
-FRAMEWORK_VERSION = "0.2.7"
+FRAMEWORK_VERSION = "0.2.10"
 CLI_VERSION = FRAMEWORK_VERSION
 UI_VERSION = "0.1.0-experimental.0"
 CLI_API_VERSION = 1
@@ -45,7 +45,7 @@ EXIT_PROJECT = 3
 EXIT_UNAVAILABLE = 4
 EXIT_BACKEND = 5
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
-COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+COMMIT_RE = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 PUBLIC_TEMPLATES = ("blank", "imported-app", "cpp-component")
 TEMPLATE_LAYERS = {
     "basic": ("basic",),  # Compatibility alias retained for existing projects.
@@ -603,6 +603,7 @@ def invoke_import_backend(
     command: str = "import",
     fail_on_unbound_buttons: bool = False,
     fail_on_unbound_interactions: bool = False,
+    fail_on_unresolved_svg: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Capture HTML once, then hand the immutable staged source to the backend."""
     if source_type not in {"html", "claude-design"}:
@@ -661,6 +662,8 @@ def invoke_import_backend(
                 arguments.append("--fail-on-unbound-buttons")
             if fail_on_unbound_interactions:
                 arguments.append("--fail-on-unbound-interactions")
+            if fail_on_unresolved_svg:
+                arguments.append("--fail-on-unresolved-svg")
             return invoke(command, root, lock, arguments)
     except (HTMLSourceError, BackendFailure, OSError, ValueError) as error:
         raise CliFailure(str(error), status="invalid_html_source", exit_code=EXIT_PROJECT) from error
@@ -941,6 +944,11 @@ def locate_backend() -> Path | None:
             candidate = Path(sdk_root).expanduser() / "bin" / name
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 return candidate.resolve()
+    else:
+        root = Path(__file__).resolve().parent
+        dispatcher = root / "vellum_backend.py"
+        if (root / "metadata.json").is_file() and dispatcher.is_file():
+            return dispatcher
     for name in BACKEND_NAMES:
         located = shutil.which(name)
         if located:
@@ -1343,6 +1351,7 @@ def backend_command(args: argparse.Namespace, forwarded: list[str]) -> dict[str,
             args.interaction_plan, invoke_backend,
             fail_on_unbound_buttons=args.fail_on_unbound_buttons,
             fail_on_unbound_interactions=args.fail_on_unbound_interactions,
+            fail_on_unresolved_svg=args.fail_on_unresolved_svg,
         )
     elif args.command == "reimport":
         source_path = Path(args.source).expanduser().resolve()
@@ -1825,7 +1834,7 @@ def invoke_backend(
             }],
         )
     invocation = [
-        str(backend), command,
+        *([sys.executable] if backend.suffix == ".py" else []), str(backend), command,
         *(["--project", str(root)] if root is not None else []),
         "--json",
         "--framework-version", lock["framework"]["version"],
@@ -1996,6 +2005,8 @@ def parser() -> argparse.ArgumentParser:
             ("--source-type", {"choices": ["fig", "figma", "figma-plugin", "design-ir", "html", "claude-design", "pencil", "designmd", "v0", "stitch", "jsx", "preconverted-svg"]}),
             ("--as", {"dest": "source_key", "default": "main"}),
             ("--interaction-plan", {}),
+            ("--fail-on-unresolved-svg", {"action": "store_true",
+                "help": "refuse a browser import with unresolved SVG paint, filters or label order"}),
             ("--frame", {"help": "select a Figma frame by GUID or name"}),
             ("--outline", {"action": "store_true", "help": "list pages and frames in a local .fig file"}),
             ("--out", {"dest": "output", "metavar": "SVG"}),
@@ -2447,7 +2458,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             if detecting:
                 detection_forbidden = {
                     "--as", "--emit", "--file", "--frame", "--interaction-plan",
-                    "--fail-on-unbound-buttons", "--fail-on-unbound-interactions",
+                    "--fail-on-unbound-buttons", "--fail-on-unbound-interactions", "--fail-on-unresolved-svg",
                     "--manifest", "--mode", "--out", "--output", "--page",
                     "--project", "--provenance", "--source-out", "--source-type",
                     "--strict-fidelity", "--timeout", "--validate-only", "--dry-run",
@@ -2465,10 +2476,11 @@ def main(argv: Iterable[str] | None = None) -> int:
                         "--detect-only takes one file or directory and no import options.",
                         status="invalid_arguments", exit_code=EXIT_USAGE,
                     )
-            elif (args.fail_on_unbound_buttons or args.fail_on_unbound_interactions) and (
+            elif (args.fail_on_unbound_buttons or args.fail_on_unbound_interactions or
+                  args.fail_on_unresolved_svg) and (
                     args.source_type not in {"html", "claude-design"} or args.emit != "js"):
                 raise CliFailure(
-                    "Strict interaction checks require a browser HTML import.",
+                    "Strict browser checks require a browser HTML import.",
                     status="invalid_arguments", exit_code=EXIT_USAGE,
                 )
             elif args.emit not in BAKED_EMITS and (args.dry_run or args.strict_fidelity):

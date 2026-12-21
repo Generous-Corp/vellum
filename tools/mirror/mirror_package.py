@@ -63,6 +63,11 @@ import gpu_surface_guard  # noqa: E402
 import platform_closures  # noqa: E402
 
 
+def write_utf8_lf(path: Path, text: str) -> None:
+    """Write UTF-8 text with explicit LF endings on Python 3.9."""
+    path.write_bytes(text.encode("utf-8"))
+
+
 RECEIPT_SCHEMA = "pulp.vellum.export-receipt.v2"
 CLOSURE_SCHEMA = "pulp.vellum.closure.v1"
 INDEX_SCHEMA = "vellum.mirror-receipt-index.v1"
@@ -165,6 +170,7 @@ DEFINITION_RESPELLINGS = {
     "PULP_HAS_DAWN": "VELLUM_HAS_DAWN",
     "PULP_HAS_SKIA": "VELLUM_HAS_SKIA",
     "PULP_HAS_WEBGPU": "VELLUM_HAS_WEBGPU",
+    "PULP_DAWN_PROCS_HOST_OWNED": "VELLUM_DAWN_PROCS_HOST_OWNED",
     "PULP_VIEW_HAS_GPU_CAPTURE": "VELLUM_VIEW_HAS_GPU_CAPTURE",
 }
 
@@ -187,7 +193,7 @@ def with_respelled_definitions(definitions) -> list[str]:
         if name in DEFINITION_RESPELLINGS:
             result.add(DEFINITION_RESPELLINGS[name] + separator + value)
     return sorted(result)
-SHA40 = re.compile(r"[0-9a-f]{40}\Z")
+SHA40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 # A Visual Studio generator adds this utility target as a dependency of every
 # target it builds, so a platform record exported on Windows names it in each
@@ -352,10 +358,13 @@ BUILD_INFO_INPUTS = {
 # header carries that commit's SDK version, not the receipt's. The closure
 # digest proves each entry: a wrong version fails the digest check.
 PLATFORM_BUILD_INFO_VERSIONS = {
+    "5634b008db55543aa9a1e6812317198356ed88da": "1.300.0",
     "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
     "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
     "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6": "1.294.6",
     "988e9e695747c9f73643becae6269f01e02af212": "1.299.0",
+    "5f4faf4d03d91e7c6f99989c49330a5f411eb877": "1.299.0",
+    "b6e63c404d49778cae843cee5ad4ab2adc3091a4": "1.300.0",
 }
 
 # Pulp's CHOC standards patch, re-expressed: the JSON number parser accepts a
@@ -550,7 +559,11 @@ def load_closures(repo: Path, receipt: dict[str, Any]) -> list[tuple[str, dict[s
     units = []
     for unit in receipt.get("units", []):
         relative = unit.get("closure_manifest")
-        path = repo / str(relative)
+        if not platform_closures.safe_relative_path(relative):
+            raise PlanError(f"closure manifest path is unsafe: {relative!r}")
+        path = (repo / relative).resolve()
+        if not path.is_relative_to(repo.resolve()):
+            raise PlanError(f"closure manifest path escapes the checkout: {relative}")
         if not path.is_file():
             raise PlanError(f"closure manifest is missing: {relative}")
         if sha256_file(path) != unit.get("closure_sha256"):
@@ -580,7 +593,8 @@ def mirror_cmake_files(repo: Path) -> dict[str, str]:
 def source_compile_options_for(repo: Path, receipt: dict[str, Any],
                                units: list[tuple[str, dict[str, Any]]],
                                platform: str = RECEIPT_PLATFORM,
-                               ledger: tuple[dict[str, dict[str, Any]], dict[str, frozenset[str]]] | None = None
+                               ledger: tuple[dict[str, dict[str, Any]], dict[str, frozenset[str]]] | None = None,
+                               selected_record: dict[str, Any] | None = None
                                ) -> dict[str, list[str]]:
     """Exported source -> the per-source COMPILE_OPTIONS Pulp's CMake applies to it
     under the closures' configure (tools/mirror/source_compile_options.py).
@@ -595,10 +609,11 @@ def source_compile_options_for(repo: Path, receipt: dict[str, Any],
     if not isinstance(options, dict):
         raise PlanError("the landed closures record no configure options")
     # The selected platform closures, rather than the Darwin receipt, define
-    # the source set for a non-macOS plan. A platform record may carry sources
-    # absent from the macOS export, and those sources still need their CMake
-    # per-source options evaluated. Keep the receipt file set for macOS so
-    # exported files that are not compiled by a closure still fail closed.
+    # the source set whenever a platform record is selected. A platform record
+    # may carry sources absent from the historical receipt, and those sources
+    # still need their CMake per-source options evaluated. Keep the receipt
+    # file set only for the macOS fallback with no indexed record, so exported
+    # files that are not compiled by a closure still fail closed.
     # The CMake files in framework/ retain their transfer-time paths, while a
     # platform closure can name a source after Pulp moved its directory.  Keep
     # the closure spelling for the plan's target attachment, but evaluate the
@@ -614,7 +629,7 @@ def source_compile_options_for(repo: Path, receipt: dict[str, Any],
             raise PlanError(f"relocated sources {previous!r} and {source!r} resolve to {normalized!r}")
         return normalized
 
-    if platform == RECEIPT_PLATFORM:
+    if platform == RECEIPT_PLATFORM and selected_record is None:
         exported = {str(row.get("mirror_path", "")).removeprefix(f"{MIRROR_DIR}/")
                     for row in receipt.get("files", [])}
         exported = {framework_source(path) for path in exported}
@@ -821,7 +836,7 @@ def apply_choc_v8_patch(root: Path) -> None:
     text = text.replace(CHOC_V8_ITERATE_BEFORE, CHOC_V8_ITERATE_AFTER, 1)
     if text == original or "Utf8LengthV2 (isolate)" not in text or CHOC_V8_ITERATE_AFTER not in text:
         raise PlanError("choc V8 compatibility patch did not match reviewed source")
-    header.write_text(text, encoding="utf-8", newline="\n")
+    write_utf8_lf(header, text)
 
 
 # Pulp's CHOC file watcher lifetime patch (pulp_patch_choc_file_watcher):
@@ -865,7 +880,7 @@ def apply_choc_file_watcher_patch(root: Path) -> None:
             raise PlanError("choc file watcher lifetime patch no longer matches the expected source")
         text = text.replace(before, after)
     if text != original:
-        header.write_text(text, encoding="utf-8", newline="\n")
+        write_utf8_lf(header, text)
 
 
 # An unresolvable import makes choc's loadStaticModule return an empty
@@ -961,7 +976,7 @@ def apply_choc_v8_module_patch(root: Path) -> None:
             raise PlanError("choc V8 module resolution patch no longer matches the expected source")
         text = text.replace(before, after)
     if text != original:
-        header.write_text(text, encoding="utf-8", newline="\n")
+        write_utf8_lf(header, text)
 
 
 # These configure-time edits are replayed when the closure pins the edited
@@ -1069,7 +1084,7 @@ def apply_patch(name: str, patch: str, root: Path) -> None:
         return
     if text.count(CHOC_JSON_BEFORE) != 1:
         raise PlanError("choc JSON exponent parser no longer matches the expected source")
-    header.write_text(text.replace(CHOC_JSON_BEFORE, CHOC_JSON_AFTER), encoding="utf-8", newline="\n")
+    write_utf8_lf(header, text.replace(CHOC_JSON_BEFORE, CHOC_JSON_AFTER))
 
 
 def dependency_source_dir(name: str, root: Path) -> Path:
@@ -1701,7 +1716,7 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
                 target = build_info_dir / ("vellum" if transferred(repo) else "pulp") / "runtime/build_info.hpp"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if not target.is_file() or target.read_text(encoding="utf-8") != rendered:
-                    target.write_text(rendered, encoding="utf-8", newline="\n")
+                    write_utf8_lf(target, rendered)
             elif prelude:
                 producer = mirrored(repo, "core/view/cmake/PulpViewJsPreludes.cmake")
                 cmake = read_producer(repo, "core/view/cmake/PulpViewJsPreludes.cmake")
@@ -1724,7 +1739,7 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
 
                 def generate(destination: Path) -> bytes:
                     if suffix == "hpp":
-                        destination.write_text(render_prelude_header(cmake, js_paths), encoding="utf-8", newline="\n")
+                        write_utf8_lf(destination, render_prelude_header(cmake, js_paths))
                     else:
                         completed = subprocess.run([sys.executable, str(embedder), str(destination),
                                                     *(str(js) for js in js_files)],
@@ -2081,7 +2096,11 @@ def plan_declared_targets(repo: Path, declared: list[dict[str, Any]], units: lis
 
 
 def platform_build_receipt(receipt: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
-    """The receipt a platform's build-info header is rendered from: its record's commit and SDK version."""
+    """Render from a record whose Pulp commit has a ``PLATFORM_BUILD_INFO_VERSIONS`` entry.
+
+    Publishing an indexed platform record requires that version-table entry. A
+    missing entry intentionally keeps the historical receipt SDK version.
+    """
     build_receipt = {**receipt, "pulp_sha": record["pulp_sha"]}
     version = PLATFORM_BUILD_INFO_VERSIONS.get(record["pulp_sha"])
     if version is not None:
@@ -2096,15 +2115,17 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
     repo = repo.resolve()
     if platform not in framework_ports.PLATFORMS:
         raise PlanError(f"unknown platform {platform!r}; known: {list(framework_ports.PLATFORMS)}")
-    # Every platform but the receipt's needs a record; refuse before any other work.
-    if platform != RECEIPT_PLATFORM:
-        try:
-            listed = platform_closures.index(repo)
-        except platform_closures.RecordError as error:
-            raise PlanError(str(error)) from error
-        if platform not in listed:
-            raise PlanError(f"no verified closure for platform {platform}: the landed closures describe "
-                            f"{RECEIPT_PLATFORM}, and {platform_closures.INDEX} lists no record for it")
+    try:
+        listed = platform_closures.index(repo)
+    except platform_closures.RecordError as error:
+        raise PlanError(str(error)) from error
+    if platform != RECEIPT_PLATFORM and platform not in listed:
+        raise PlanError(f"no verified closure for platform {platform}: the landed closures describe "
+                        f"{RECEIPT_PLATFORM}, and {platform_closures.INDEX} lists no record for it")
+    if platform == RECEIPT_PLATFORM and platform not in listed \
+            and platform_closures.record_present(repo, platform):
+        raise PlanError(f"{platform_closures.ROOT}/{platform}/record.json exists but "
+                        f"{platform_closures.INDEX} lists no record for it")
     receipt_path, receipt = newest_receipt(repo)
     file_count = (verify_framework_identity(repo, receipt_path, receipt) if transferred(repo)
                   else verify_mirror_identity(repo, receipt))
@@ -2114,28 +2135,54 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                                  else ([], []))
     if declared_errors:
         raise PlanError(declared_errors[0])
-    record: dict[str, Any] | None = None
-    if platform == RECEIPT_PLATFORM:
-        units = load_closures(repo, receipt)
-        build_receipt = receipt
-    else:
+    def units_for(target_platform: str) -> tuple[dict[str, Any] | None, list[tuple[str, dict[str, Any]]]]:
+        """Select an indexed closure, or the receipt fallback when no record exists."""
+        if target_platform == RECEIPT_PLATFORM and target_platform not in listed:
+            if platform_closures.record_present(repo, target_platform):
+                raise PlanError(f"{platform_closures.ROOT}/{target_platform}/record.json exists but "
+                                f"{platform_closures.INDEX} lists no record for it")
+            return None, load_closures(repo, receipt)
         try:
-            record, units = platform_closures.load_record(repo, platform)
-            units = dependency_order(units)
+            record, target_units = platform_closures.load_record(repo, target_platform)
         except platform_closures.RecordError as error:
             raise PlanError(str(error)) from error
-        if skia_asset_sha256 is not None and record["renderer_asset"]["sha256"] != skia_asset_sha256:
-            raise PlanError(f"the {platform} record links renderer asset {record['renderer_asset']['sha256']}, "
+        return record, dependency_order(target_units)
+
+    selected_record, units = units_for(platform)
+    if selected_record is None:
+        build_receipt = receipt
+    else:
+        if skia_asset_sha256 is not None and selected_record["renderer_asset"]["sha256"] != skia_asset_sha256:
+            raise PlanError(f"the {platform} record links renderer asset {selected_record['renderer_asset']['sha256']}, "
                             f"but Vellum locks {skia_asset_sha256}")
         # The build-info header Pulp generated names the commit the platform was exported at.
-        build_receipt = platform_build_receipt(receipt, record)
+        build_receipt = platform_build_receipt(receipt, selected_record)
     # Every compiled row names a target some closure builds or units.json
     # declares, whatever its scope: a row scoped away from this platform is
     # still checked here, since no other lane builds it yet.
     known_targets = ({target["name"] for _, closure in units for target in closure.get("targets", [])}
                      | {target["name"] for target in declared})
-    unknown = sorted(f"{path} (target {row['target']})" for path, row in ports_added.items()
-                     if row["target"] is not None and row["target"] not in known_targets)
+    unknown_rows = {path: row["target"] for path, row in ports_added.items()
+                    if row["target"] is not None and row["target"] not in known_targets}
+    other_targets: dict[str, set[str]] = {}
+    if unknown_rows:
+        try:
+            indexed = platform_closures.index(repo)
+            other_platforms = set().union(*(scopes[path] for path in unknown_rows)) - {platform}
+            for other in sorted(other_platforms):
+                if other not in indexed and other != RECEIPT_PLATFORM:
+                    continue
+                _, other_units = units_for(other)
+                other_targets[other] = {target["name"] for _, closure in other_units
+                                        for target in closure.get("targets", [])
+                                        if target.get("type") == "STATIC_LIBRARY"}
+        except platform_closures.RecordError as error:
+            raise PlanError(str(error)) from error
+    unknown = sorted(f"{path} (target {target})" for path, target in unknown_rows.items()
+                     if platform in scopes[path]
+                     or not (recorded := scopes[path] - {platform})
+                     or not recorded.issubset(other_targets)
+                     or not all(target in other_targets[other] for other in recorded))
     if unknown:
         raise PlanError("the ports ledger adds sources to targets no closure builds and "
                         f"{framework_ports.UNITS} does not declare: {unknown[:5]}")
@@ -2145,7 +2192,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
     ports_added = {path: row for path, row in ports_added.items()
                    if not framework_ports.compiled(path) or framework_ports.compiled_on(scopes, path, platform)}
     declared = [target for target in declared if platform in framework_ports.platforms_of(target)]
-    source_options = source_compile_options_for(repo, receipt, units, platform, ledger)
+    source_options = source_compile_options_for(repo, receipt, units, platform, ledger,
+                                                selected_record=selected_record)
     attached: set[str] = set()
     ported_targets: set[str] = set()
     deps = external_dependencies(units)
@@ -2187,7 +2235,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                 raise PlanError(f"{unit}/{name}: only static mirrored targets are packaged")
             sources = []
             for source in target.get("sources", []):
-                candidate = mirrored(repo, source, confined=platform != RECEIPT_PLATFORM)
+                candidate = mirrored(repo, source, confined=selected_record is not None)
                 generated_source = None
                 if source == "@build/core/view/web_compat_preludes_gen.cpp":
                     generated_source = generated["prelude_dir"] / "web_compat_preludes_gen.cpp"
@@ -2267,7 +2315,7 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
             for source in target.get("sources", []):
                 if source in source_options:
                     if not ledger_removed(repo, source, ports_removed):
-                        option_sources.append({"source": str(mirrored(repo, source, confined=platform != RECEIPT_PLATFORM)),
+                        option_sources.append({"source": str(mirrored(repo, source, confined=selected_record is not None)),
                                                "options": source_options[source]})
                     attached.add(source)
             for path in ported:
@@ -2351,8 +2399,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
         "framework_ports": {"added": sorted(ports_added), "removed": sorted(ports_removed)},
         "framework_units": [target["name"] for target in declared],
         "native_preludes": generated["native_preludes"],
-        "closures": ([unit["closure_manifest"] for unit in receipt["units"]] if record is None
-                     else [unit["closure_manifest"] for unit in record["units"]]),
+        "closures": ([unit["closure_manifest"] for unit in receipt["units"]] if selected_record is None
+                     else [unit["closure_manifest"] for unit in selected_record["units"]]),
         "dependencies": {name: {"pin": entry["pin"], "source": entry["source"],
                                  "files_verified": len(entry["files"])}
                           for name, entry in sorted({**deps, **declared_deps}.items())},
@@ -2372,9 +2420,9 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
         "executables": executables,
         "gpu_guard": gpu_guard,
         # Only a platform with its own record names it, so the receipt platform's plan is unchanged.
-        **({} if record is None else {"platform": platform,
+        **({} if selected_record is None else {"platform": platform,
                                       "platform_record": f"{platform_closures.ROOT}/{platform}/record.json",
-                                      "platform_pulp_sha": record["pulp_sha"]}),
+                                      "platform_pulp_sha": selected_record["pulp_sha"]}),
     }
 
 
@@ -2502,7 +2550,7 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     text = "\n".join(lines) + "\n"
     if not output.is_file() or output.read_text(encoding="utf-8") != text:
-        output.write_text(text, encoding="utf-8", newline="\n")
+        write_utf8_lf(output, text)
 
 
 def main(argv: list[str] | None = None) -> int:

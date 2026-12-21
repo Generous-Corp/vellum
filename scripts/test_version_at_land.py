@@ -584,7 +584,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.text.count("environment:"), 1)
         self.assertIn("\n    environment: app-key\n", self.push_job)
         self.assertNotIn("environment:", self.plan_job)
-        self.assertIn("permissions:\n  contents: read\n  pull-requests: read\n", self.text)
+        self.assertIn("permissions:\n  contents: read\n  actions: read\n  pull-requests: read\n", self.text)
         self.assertIn(f"BUMP_BRANCH: {val.BUMP_BRANCH}\n", self.text)
 
     def test_the_plan_job_holds_no_secret_and_the_push_job_runs_no_python(self) -> None:
@@ -667,6 +667,26 @@ class Workflow(unittest.TestCase):
         # ... and only when that commit is the bot's own, with its trailer.
         self.assertIn('"$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot"', standing)
         self.assertIn("grep -qxF 'Version-Bump: skip reason=\"the version-at-land bump itself\"'", standing)
+
+    def test_a_red_standing_bump_is_rebuilt_only_when_main_is_ahead(self) -> None:
+        standing = self.step(self.plan_job, "Read the standing bump pull request")
+        self.assertIn("actions: read", self.text)
+        self.assertIn('actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100', standing)
+        self.assertIn('select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")', standing)
+        self.assertIn('behind="$(git rev-list --count FETCH_HEAD..$main_tip)"', standing)
+        decision = re.search(r'^([ ]+)if [^\n]*"\$failed_runs"[^\n]*; then\n[\s\S]*?^\1fi$',
+                             standing, re.MULTILINE)
+        self.assertIsNotNone(decision, "standing bump decision block is missing")
+        keep = "::notice::#42 already proposes this bump"
+        rebuild = "::notice::#42 has failed workflow runs (test) and is behind main; rebuilding the bump"
+        for failed_runs, behind, notice in (("test", "2", rebuild), ("", "2", keep), ("test", "0", keep)):
+            with self.subTest(failed_runs=failed_runs, behind=behind):
+                result = subprocess.run(
+                    ["/bin/bash", "--noprofile", "--norc", "-c", decision.group(0)],
+                    env={"PATH": "", "failed_runs": failed_runs, "behind": behind, "number": "42"},
+                    check=True, capture_output=True, text=True,
+                )
+                self.assertEqual(result.stdout.splitlines(), [notice])
 
     def test_a_moved_main_ends_the_push_cleanly(self) -> None:
         push = self.step(self.push_job, "Push the bump branch and open its pull request")

@@ -1,5 +1,8 @@
 # Import and reimport
 
+For an extracted SDK, add its `sdk/bin` directory to `PATH` before running
+`vellum import`.
+
 The installed DesignIR backend connects the Python `vellum` CLI to
 `@vellum/design-ir`. The [source support manifest](../../product/source-support.yaml)
 records which routes are supported, experimental or unavailable. Check
@@ -90,8 +93,7 @@ For DESIGN.md, the SDK also exposes token exporters next to the importer
 properties named `--<prefix>-<group>-<name>`, for example `--ds-color-primary`,
 `--ds-spacing-base` and `--ds-typography-body-fontFamily`. Output is sorted by
 name, and characters outside `[A-Za-z0-9_-]` in a token name become `-`. No CLI
-command calls the exporters yet. The color lint flags a `color-mix()` whose
-weight is not an explicit percentage, as DESIGN.md 0.4.0 does.
+command calls the exporters yet. The importer supports DESIGN.md 0.5.0, including grouped tokens, interleaved YAML blocks, motion tokens, Voice & Content Strategy prose, and contained external references. The color lint flags a `color-mix()` whose weight is not an explicit percentage, as DESIGN.md 0.5.0 does.
 
 The v0 route uses the static JSX parser for host elements, inline styles and
 supported Tailwind layout classes. It preserves class strings and reports

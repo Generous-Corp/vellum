@@ -202,8 +202,10 @@ accepts exactly one of two closed shapes:
   (2026-12-02) under the owner's 2026-11-30 delegation. `v0.2.6` ships the same way by the owner's decision
   (2026-12-06: the c4a lead recommended "waive v0.2.6" among the owner's pending decisions, and the owner replied
   "i agree with your recommendations"). `v0.2.7` ships the same way by the owner's decision (2026-12-15: the drain
-  lead recommended waiving `v0.2.7`, and the owner replied "go with recommendation"). The list is exact tag names;
-  every later release needs `parity-completion-1.json`.
+  lead recommended waiving `v0.2.7`, and the owner replied "go with recommendation"). `v0.2.8` ships the same way
+  by a Vellum lead ruling (2026-12-19) under the owner's delegation of release rulings to the drain lead, and `v0.2.9`
+  by the same delegation (2026-12-20). The list is
+  exact tag names; every later release needs `parity-completion-1.json`.
   It binds:
   - the promoted commit and tree;
   - the exact-boundary acknowledgement;

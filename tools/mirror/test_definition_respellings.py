@@ -535,6 +535,10 @@ class RespelledDefinitionsTest(unittest.TestCase):
         self.assertEqual(mp.with_respelled_definitions(["PULP_HAS_SKIA_EXTRA=1"]), ["PULP_HAS_SKIA_EXTRA=1"])
         self.assertEqual(mp.with_respelled_definitions([]), [])
 
+    def test_dawn_host_ownership_is_preserved(self) -> None:
+        self.assertIn("VELLUM_DAWN_PROCS_HOST_OWNED=1",
+                      mp.with_respelled_definitions(["PULP_DAWN_PROCS_HOST_OWNED=1"]))
+
     def test_every_respelling_maps_a_pulp_name_to_its_vellum_name(self) -> None:
         for pulp, vellum in mp.DEFINITION_RESPELLINGS.items():
             self.assertTrue(pulp.startswith("PULP_"), pulp)
@@ -558,10 +562,12 @@ class TestedMacrosAreDefinedTest(unittest.TestCase):
         self.assertEqual(never_defined_violations(REPO, mp.NEVER_DEFINED_SWITCHES, mp.DEFINITION_RESPELLINGS), [])
 
     def test_the_selected_closures_cover_the_recorded_platforms(self) -> None:
-        # Control: the real build records the reference platform and both landed platforms,
+        # Control: the real build records the reference platform and the landed platforms,
         # and every manifest it names is read.
         selected = selected_closures(REPO)
-        self.assertEqual(set(selected), {REFERENCE_PLATFORM, "linux-x64", "windows-x64"})
+        self.assertEqual(set(selected), {REFERENCE_PLATFORM, "linux-arm64", "linux-x64", "windows-arm64", "windows-x64",
+                                         "ios-device-arm64", "ios-simulator-arm64", "android-arm64-v8a",
+                                         "android-x86_64"})
         self.assertTrue(all(selected.values()))
         self.assertTrue(closure_definitions(REPO))
 

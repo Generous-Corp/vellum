@@ -1,0 +1,57 @@
+"""Require the complete source port and its ledger coverage."""
+
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import mirror_package as mirror
+
+
+class LandedPortTest(unittest.TestCase):
+    def test_sources_and_ledger_rows_are_present(self):
+        root = Path(__file__).resolve().parents[2]
+        expected, added, _, scopes = mirror.framework_file_set_scoped(root)
+        sources = (
+            "framework/core/render/include/vellum/render/gpu_proc_installer.hpp",
+            "framework/core/render/src/gpu_proc_installer.cpp",
+            "framework/core/render/src/gpu_proc_installer_native.cpp",
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                self.assertTrue((root / source).is_file(), source)
+                self.assertIn(source, expected)
+                self.assertIn(source, added)
+                if source.endswith(".cpp"):
+                    self.assertIn("linux-x64", scopes[source])
+                    self.assertIn("windows-x64", scopes[source])
+
+    def test_runtime_mode_source_compiles_without_alias_collisions(self):
+        """The runtime alias must not leave duplicate Vellum definitions."""
+        root = Path(__file__).resolve().parents[2]
+        compiler = shutil.which("c++") or shutil.which("clang++")
+        if compiler is None:
+            self.skipTest("no C++ compiler available")
+        with tempfile.TemporaryDirectory(prefix="vellum-gpu-proc-runtime-") as tmp:
+            result = subprocess.run(
+                [
+                    compiler,
+                    "-std=c++20",
+                    "-DVELLUM_GPU_RUNTIME=1",
+                    "-fsyntax-only",
+                    "-I",
+                    str(root / "framework/core/render/include"),
+                    "-I",
+                    str(root / "gpu-runtime/include"),
+                    str(root / "framework/core/render/src/gpu_proc_installer.cpp"),
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

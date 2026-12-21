@@ -41,6 +41,16 @@ using SkInterpolation = SkGradient::Interpolation;
 using SkInterpolation = SkGradientShader::Interpolation;
 #endif
 
+inline SkInterpolation css_rec2020_interpolation() {
+    using Space = SkInterpolation::ColorSpace;
+    using Hue = SkInterpolation::HueMethod;
+    SkInterpolation interpolation;
+    interpolation.fInPremul = SkInterpolation::InPremul::kYes;
+    interpolation.fColorSpace = Space::kRec2020;
+    interpolation.fHueMethod = Hue::kShorter;
+    return interpolation;
+}
+
 inline SkInterpolation css_interpolation(canvas::GradientInterpolation method = {}) {
     using Space = SkInterpolation::ColorSpace;
     using Hue = SkInterpolation::HueMethod;
@@ -63,7 +73,7 @@ inline SkInterpolation css_interpolation(canvas::GradientInterpolation method = 
         interp.fColorSpace = Space::kProphotoRGB;
         break;
     case canvas::GradientColorSpace::rec2020:
-        interp.fColorSpace = Space::kRec2020;
+        interp = css_rec2020_interpolation();
         break;
     case canvas::GradientColorSpace::lab:
         interp.fColorSpace = Space::kLab;

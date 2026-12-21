@@ -148,7 +148,7 @@ class SdkArtifactTests(unittest.TestCase):
                 name: native for name in ("build", "run", "test", "capture", "package")}}}}
 
         self.assertEqual(refused("darwin-arm64", claims(True, True)), [])
-        for target in ("linux-x64", "windows-x64"):
+        for target in ("darwin-x64", "linux-x64", "windows-x64"):
             with self.subTest(target=target):
                 self.assertEqual(refused(target, claims(True, False)), [])
                 self.assertEqual(refused(target, claims(True, True)), ["native_application"])
@@ -452,7 +452,8 @@ class SdkArtifactTests(unittest.TestCase):
             package = install_tree / "lib/cmake/Vellum"
             package.mkdir(parents=True)
             (package / "VellumConfig.cmake").write_text(
-                "# Vellum::Gpu Vellum::Authoring\n", encoding="utf-8"
+                "add_library(Vellum::Gpu SHARED IMPORTED)\n"
+                "add_library(Vellum::Authoring SHARED IMPORTED)\n", encoding="utf-8"
             )
             images = {
                 "provider": "lib/libvellum-skia-dawn-provider-a1b2c3d4e5f6.dylib",

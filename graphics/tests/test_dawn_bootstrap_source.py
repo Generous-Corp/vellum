@@ -21,6 +21,8 @@ ALLOWED = {
     # turns on Pulp's host-owned proc-table switch, which compiles no setter
     # into it (tools/mirror/VellumMirror.cmake).
     ROOT / "mirror" / "core" / "render" / "src" / "gpu_proc_installer_native.cpp",
+    # The framework port keeps the native default for non-mirror builds.
+    ROOT / "framework" / "core" / "render" / "src" / "gpu_proc_installer_native.cpp",
 }
 
 

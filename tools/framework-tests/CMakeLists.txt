@@ -6,6 +6,9 @@
 
 # Set the default before creating targets so the helper and standalone tests
 # use the same slices as the configured macOS build.
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    gpu_diagnostics_test.cpp)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(CMAKE_OSX_ARCHITECTURES arm64)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_ARCHITECTURES)
@@ -47,6 +50,19 @@ function(vellum_add_framework_test name)
         set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES "${_source}")
     endforeach()
 endfunction()
+
+# Compile the compute interface without creating a device or running an app.
+add_executable(vellum-framework-gpu-compute-header-test
+    gpu_compute_header_test.cpp)
+target_include_directories(vellum-framework-gpu-compute-header-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/render/include")
+set_target_properties(vellum-framework-gpu-compute-header-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    gpu_compute_header_test.cpp)
+add_test(NAME vellum.framework.gpu-compute-header COMMAND vellum-framework-gpu-compute-header-test)
+set_tests_properties(vellum.framework.gpu-compute-header PROPERTIES LABELS framework)
 
 # Keep a public-header consumer independent from the mirrored implementation
 # targets so missing standard-library includes fail at the package boundary.
@@ -350,6 +366,11 @@ add_executable(vellum-framework-font-container-route-test font_container_route_t
 target_include_directories(vellum-framework-font-container-route-test PRIVATE
     "${PROJECT_SOURCE_DIR}/framework/core/view/include"
     "${PROJECT_SOURCE_DIR}/framework/core/canvas/include")
+if(ANDROID)
+    target_link_libraries(vellum-framework-font-container-route-test PRIVATE Vellum::MirrorCanvas)
+    set_target_properties(vellum-framework-font-container-route-test PROPERTIES
+        CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+endif()
 add_test(NAME vellum.framework.font-container-route
     COMMAND vellum-framework-font-container-route-test)
 set_tests_properties(vellum.framework.font-container-route PROPERTIES LABELS framework)
@@ -437,6 +458,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         ARGS "${PROJECT_SOURCE_DIR}/fixtures/canvas/pulp-raster-parity.pam")
     target_include_directories(vellum-framework-canvas-raster-parity-test PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/render/src")
+    # Keep this parity fixture on the public Canvas/screenshot seam; provider
+    # archives do not export private Skia raster symbols to test executables.
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES canvas_raster_parity_test.cpp)
 endif()
@@ -790,6 +813,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
     vellum_add_framework_test(headless-surface-gpu
         SOURCES headless_surface_gpu_test.cpp
         UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES LABELS "framework;gui")
     target_include_directories(vellum-framework-headless-surface-gpu-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     # In the GPU lane (VELLUM_REQUIRE_GPU=ON) a missing or broken device is a
@@ -803,7 +827,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
                 -DEXPECTED_OUTPUT=FAIL
                 -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
         set_tests_properties(vellum.framework.headless-surface-gpu-required-failure
-            PROPERTIES LABELS framework)
+            PROPERTIES LABELS "framework;gui")
     else()
         set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES SKIP_RETURN_CODE 77)
     endif()
@@ -1518,7 +1542,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-plugin-view-host-text-input-frameworks-test PRIVATE
         "-framework AppKit")
-    set_tests_properties(vellum.framework.plugin-view-host-text-input-frameworks PROPERTIES TIMEOUT 60)
+    set_tests_properties(vellum.framework.plugin-view-host-text-input-frameworks PROPERTIES
+        TIMEOUT 60 LABELS "framework;gui")
 
     # The keyboard contract a plug-in editor keeps with its DAW, ported from the
     # cases Pulp's own plug-in host is held to; the window is never ordered in.

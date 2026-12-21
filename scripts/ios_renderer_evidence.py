@@ -4,6 +4,7 @@ from __future__ import annotations
 from enum import Enum
 import io
 import json
+import re
 from pathlib import Path
 import struct
 import sys
@@ -13,6 +14,9 @@ import zipfile
 sys.path.append(str(Path(__file__).resolve().parents[1] / "tools/provenance"))
 import verify_renderer_dependency as verifier
 from macho_reader import load_commands
+
+# Skia and Dawn are upstream SHA-1 repositories, so their revisions stay 40 hex.
+IOS_COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
 class IosTarget(Enum):
@@ -45,7 +49,7 @@ def verify_and_select(target: IosTarget, repository: str, release: str,
     """Authenticate and inventory both simulator architectures before selection."""
     require = verifier.require
     require(isinstance(target, IosTarget), "unsupported iOS platform or architecture")
-    require(isinstance(commit, str) and verifier.HEX_40.fullmatch(commit)
+    require(isinstance(commit, str) and IOS_COMMIT.fullmatch(commit)
             and commit != "0" * 40, "invalid iOS builder source revision")
     require(asset == target.asset, "iOS asset is swapped or unsupported")
     manifest = json.loads(manifest_bytes)
@@ -57,7 +61,7 @@ def verify_and_select(target: IosTarget, repository: str, release: str,
         require(isinstance(row, dict), f"iOS source revision is missing: {name}")
         for field in ("commit", "expected"):
             value = row.get(field)
-            require(isinstance(value, str) and verifier.HEX_40.fullmatch(value)
+            require(isinstance(value, str) and IOS_COMMIT.fullmatch(value)
                     and value != "0" * 40, f"invalid iOS source revision: {name}.{field}")
         identities[name] = {"commit": (source_expectations or {}).get(name, row["expected"])}
     digest = verifier.sha256_bytes(archive_bytes)

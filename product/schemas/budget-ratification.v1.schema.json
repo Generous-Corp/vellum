@@ -14,7 +14,7 @@
       "additionalProperties": false,
       "required": ["evidenceCommit", "environment", "timings", "ratifiedValues"],
       "properties": {
-        "evidenceCommit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"},
+        "evidenceCommit": {"type": ["string", "null"], "pattern": "^(?:[0-9a-f]{64}|[0-9a-f]{40})$"},
         "environment": {"type": ["string", "null"]},
         "timings": {"type": ["string", "null"]},
         "ratifiedValues": {"type": ["object", "null"]}

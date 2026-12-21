@@ -16,7 +16,7 @@ import shutil
 import subprocess
 from typing import Any
 
-SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA1_RE = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 # Which artifact an implementation's observations come from. Parity is only a
 # claim between two implementations of the same authority; a join across
