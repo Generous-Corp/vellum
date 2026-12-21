@@ -223,21 +223,24 @@ class RendererLockUpdateTest(unittest.TestCase):
                     return metadata, update.M158_V8_DIGESTS[0]
                 return archive, update.M158_V8_DIGESTS[1]
 
-        builder_ref = update.M158_V8_BUILDER_COMMIT
-        with patch.object(update, "tag_commit", return_value=builder_ref):
+        builder_ref = update.M158_V8_PIN["builder_commit"]
+        tag_lookup = Mock(return_value=builder_ref)
+        with patch.object(update, "tag_commit", tag_lookup):
             result = update.verify_v8(
                 LegacyRelease(), "chrome/m158",
                 {"skia": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
                  "dawn": "1716e88cc9e58398fab5d4473f7f2e858667b677"})
         self.assertEqual(result["builder_ref"], builder_ref)
+        tag_lookup.assert_called_once_with(update.V8, update.M158_V8)
 
-        with patch.object(update, "tag_commit", return_value="0" * 40):
+        with patch.object(update, "tag_commit", return_value="0" * 40) as tag_lookup:
             with self.assertRaisesRegex(update.proof.VerificationError,
                                         "recorded M158 V8 builder commit differs"):
                 update.verify_v8(
                     LegacyRelease(), "chrome/m158",
                     {"skia": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
                      "dawn": "1716e88cc9e58398fab5d4473f7f2e858667b677"})
+            tag_lookup.assert_called_once_with(update.V8, update.M158_V8)
 
     def test_signed_replay_refuses_a_consumed_v8_pin_changed_in_the_lock(self):
         lock_path = self.scratch / "third-party-lock.json"

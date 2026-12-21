@@ -113,7 +113,7 @@ pin, dependency records and docs agree.
 ## Where it is checked
 
 - `provenance.yml` runs the contract tests, including the real Sigstore tests
-  against the published chrome/m161 bundle (`VELLUM_REQUIRE_REAL_SIGSTORE=1`
+  against the published chrome/m161-attested.3 bundle (`VELLUM_REQUIRE_REAL_SIGSTORE=1`
   makes them mandatory), and, when the lock is eligible, downloads the
   builder's records and runs `--require-release-eligible` on every commit.
 - `sdk-release.yml` runs `--require-release-eligible` against the lock and
