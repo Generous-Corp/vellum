@@ -24,6 +24,7 @@
       "vellum.authoring-ui-bundle",
       "vellum.blend-mode",
       "vellum.capture-stats",
+      "vellum.chromium-raw-ptr-link",
       "vellum.ci-runner-policy",
       "vellum.cli-design-debug",
       "vellum.cli-design-emit",
