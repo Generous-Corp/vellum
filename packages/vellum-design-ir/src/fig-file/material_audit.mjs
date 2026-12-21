@@ -263,6 +263,13 @@ function checkFill(decl, emitted) {
       emitted: 'none , no fill carrier',
     };
   }
+  if (got === 'none') {
+    return {
+      property: 'fill.stack',
+      declared: `${solids.length} SOLID paints`,
+      emitted: 'none , explicit no-fill sentinel',
+    };
+  }
   if (!/^#[0-9a-fA-F]{6}/.test(got)) return null;
 
   const b = solids[0];
@@ -639,6 +646,21 @@ export function parseCalls(js) {
   return byId;
 }
 
+// A setter replaces the current shadow stack; an add call appends one layer.
+// Counting raw calls would credit repeated setters as distinct layers even
+// though only the last setter survives on the rendered element.
+function parseEffectiveShadowLayers(js) {
+  const byId = new Map();
+  for (const call of scanExecutableCalls(js)) {
+    if (!call.args[0]) continue;
+    if (call.name === 'setBoxShadow') byId.set(call.args[0], 1);
+    else if (call.name === 'addBoxShadow') {
+      byId.set(call.args[0], (byId.get(call.args[0]) || 0) + 1);
+    }
+  }
+  return byId;
+}
+
 function scanExecutableCalls(js) {
   const calls = [];
   let i = 0;
@@ -718,6 +740,7 @@ const CODEGEN_CHECKS = [
     calls: ['setSvgStrokeGradient'] },
   { property: 'fill', field: 'background_color',
     calls: ['setBackground', 'setSvgFill', 'setTextColor', 'setImageSource', 'setLabel'] },
+  { property: 'fill', field: 'color', calls: ['setTextColor'] },
   { property: 'fill.gradient', field: 'background_gradient',
     calls: ['setBackgroundGradient', 'setSvgFillGradient'] },
   { property: 'fill', field: 'fill', top: true,
@@ -750,6 +773,7 @@ const CODEGEN_CHECKS = [
 export function auditCodegen(materials, envelope, js) {
   const anchors = parseAnchors(js);
   const calls = parseCalls(js);
+  const effectiveShadowLayers = parseEffectiveShadowLayers(js);
   const findings = [];
   const declaredCounts = {};
   const emittedCounts = {};
@@ -812,7 +836,9 @@ export function auditCodegen(materials, envelope, js) {
       // --js exists, and it is what found that drop.
       if (style.box_shadow) {
         const want = splitShadowLayers(style.box_shadow).length;
-        const got = callCount(id, ['setBoxShadow', 'addBoxShadow']);
+        const got = (anchors.get(id) || []).reduce(
+          (total, jsId) => total + (effectiveShadowLayers.get(jsId) || 0), 0,
+        );
         bump(declaredCounts, 'effects.shadow.layers', want);
         bump(emittedCounts, 'effects.shadow.layers', Math.min(got, want));
         if (got < want) {
