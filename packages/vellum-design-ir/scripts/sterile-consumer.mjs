@@ -45,7 +45,7 @@ try {
         nodes: [{ node_id: 'node-1', name: 'Fixture node', type: 'RECTANGLE',
             declared: { blend_mode: 'MULTIPLY' } }],
     }));
-    await writeFile(join(auditFixture, 'scene.pulp.json'), JSON.stringify({
+    await writeFile(join(auditFixture, 'scene.vellum.json'), JSON.stringify({
         root: { node_id: 'node-1', name: 'Fixture node', type: 'RECTANGLE', style: {} },
     }));
     let auditResult;
