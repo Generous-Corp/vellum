@@ -564,7 +564,9 @@ def publication_contract(platform: str) -> dict[str, bool]:
     """
     intel = platform == "darwin-x64"
     if platform == UNIVERSAL_PLATFORM:
-        return {"companions": True, "web_payload": False}
+        # Intel has no companion legs, so universal publication contains only
+        # the merged main SDK and its dedicated assembly receipt.
+        return {"companions": False, "web_payload": False}
     return {"companions": not intel, "web_payload": not intel}
 
 

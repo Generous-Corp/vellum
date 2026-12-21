@@ -85,6 +85,8 @@ class UniversalAssemblyTest(unittest.TestCase):
         self.assertEqual(matrix.archives("1.2.3", "darwin-x64"),
                          ("vellum-sdk-1.2.3-darwin-x64.tar.gz",))
         self.assertFalse(matrix.publication_contract("darwin-x64")["companions"])
+        self.assertFalse(matrix.publication_contract("darwin-universal")["companions"])
+        self.assertNotIn("vellum-gpu-runtime-1.2.3-darwin-universal.tar.gz", rows)
 
     def test_universal_slice_validation_covers_non_sdk_images(self):
         archive_path = self.root / "universal.tar.gz"
