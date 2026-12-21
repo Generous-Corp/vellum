@@ -43,7 +43,7 @@ jobs:
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || exit 1
           source_workflow="$(git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml")"
           # Parse the tagged workflow's jobs mapping. A missing or unreadable
-          # declaration is an error; only a structurally verified legacy file
+          # declaration is an error; only a structurally verified historical file
           # may select the ARM-only matrix.
           intel=''
           legacy_only=false
@@ -132,6 +132,12 @@ jobs:
           else
             status=$?
             test "$status" = 3 || exit "$status"
+            # Last commit before the Intel release job was introduced.
+            legacy_boundary=ba6155af35c659356d557b55a5def33d598f64b6
+            git merge-base --is-ancestor "$SOURCE_COMMIT" "$legacy_boundary" || {
+              echo "ARM-only release source is outside the pinned legacy history" >&2
+              exit 2
+            }
             legacy_only=true
           fi
           printf 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}%s]}\n' \

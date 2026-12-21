@@ -852,10 +852,11 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
     matches = [row for row in jobs if row.get("name") == expected_name]
     expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()
     expected_archive = hashlib.sha256(Path(archive_path).read_bytes()).hexdigest()
+    if len(matches) != 1:
+        raise ValueError(f"{platform}: renderer binding requires exactly one producer job")
     producer = matches[0]
     if (value.get("schema") != "vellum.renderer-leg-binding.v1"
             or value.get("platform") != platform
-            or len(matches) != 1
             or value.get("source_job") != expected_name
             or type(value.get("source_job_id")) is not int
             or value["source_job_id"] <= 0

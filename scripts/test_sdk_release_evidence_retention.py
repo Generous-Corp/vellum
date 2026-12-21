@@ -464,6 +464,18 @@ class RendererBindingTest(unittest.TestCase):
                         else:
                             self.assertNotEqual(done.returncode, 0, done.stderr)
                             self.assertIn("renderer binding does not match", done.stderr)
+                (root / "renderer-binding.json").write_text(json.dumps(binding))
+                jobs_path = root / "source-run-jobs.json"
+                original_jobs = jobs_path.read_text()
+                producer = json.loads(original_jobs)[0]["jobs"][0]
+                for jobs in ([], [producer, producer]):
+                    jobs_path.write_text(json.dumps([{"jobs": jobs}]))
+                    done = subprocess.run(["bash", "-euo", "pipefail", "-c", command],
+                                          env=env, capture_output=True, text=True, timeout=10)
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertIn("requires exactly one producer job", done.stderr)
+                    self.assertNotIn("IndexError", done.stderr)
+                jobs_path.write_text(original_jobs)
                 for bad_run_id in (42.0, True, 0, -1):
                     (root / "renderer-binding.json").write_text(json.dumps(
                         binding | {"source_run_id": bad_run_id}))
@@ -564,6 +576,8 @@ class PlatformSelectorTest(unittest.TestCase):
         source = 'git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml"'
         self.assertIn(source, body)
         body = body.replace(source, 'cat "$TAGGED_WORKFLOW"')
+        # Grammar fixtures isolate YAML parsing; the ancestry test uses real Git history.
+        body = body.replace('git merge-base --is-ancestor "$SOURCE_COMMIT" "$legacy_boundary"', 'true')
         legacy = ("jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n"
                   "    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo fixture\n")
         cases = [
@@ -606,6 +620,51 @@ class PlatformSelectorTest(unittest.TestCase):
                         self.assertEqual(matrix["include"][0]["platform"], "darwin-arm64")
                         if count == 2:
                             self.assertEqual(matrix["include"][1]["platform"], "darwin-x64")
+
+    def test_legacy_requires_pinned_ancestry(self) -> None:
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["release-platforms"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "platforms"]
+        pin = "ba6155af35c659356d557b55a5def33d598f64b6"
+        self.assertIn("legacy_boundary=" + pin, body)
+        legacy = ("jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n"
+                  "    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo fixture\n")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=root, text=True,
+                                               stderr=subprocess.PIPE).strip()
+            git("init", "-q")
+            git("config", "user.name", "Selector Test")
+            git("config", "user.email", "selector@example.invalid")
+            tagged = root / ".github/workflows/gpu-macos.yml"
+            tagged.parent.mkdir(parents=True)
+            commits = []
+            def commit(text: str) -> str:
+                tagged.write_text(text)
+                git("add", ".github")
+                git("commit", "-qm", f"fixture {len(commits)}", "--allow-empty")
+                commits.append(text)
+                return git("rev-parse", "HEAD")
+            ancestor = commit(legacy)
+            boundary = commit(legacy)
+            deleted = commit(legacy)
+            renamed = commit(legacy + "  renamed-intel: {}\n")
+            git("checkout", "--orphan", "unrelated")
+            unrelated = commit(legacy)
+            body = body.replace(pin, boundary)
+            for source, succeeds in ((ancestor, True), (boundary, True), (deleted, False),
+                                      (renamed, False), (unrelated, False), ("a" * 40, False)):
+                with self.subTest(source=source):
+                    output = root / "output"
+                    output.write_text("")
+                    result = subprocess.run(["bash", "-c", body], cwd=root, text=True,
+                        capture_output=True, timeout=10,
+                        env={**os.environ, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output)})
+                    self.assertEqual(result.returncode == 0, succeeds, result.stderr)
+                    if succeeds:
+                        self.assertIn("legacy-only=true", output.read_text())
+                    else:
+                        self.assertEqual(output.read_text(), "")
 
     def test_duplicate_yaml_key_is_rejected(self) -> None:
         workflow = yaml.safe_load(WORKFLOW.read_text())
