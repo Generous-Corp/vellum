@@ -49,6 +49,8 @@ jobs:
 
       - name: Load the finalizer's release matrix
         id: platforms
+        env:
+          SOURCE_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
           python3 -I scripts/extract_workflow_step.py \
