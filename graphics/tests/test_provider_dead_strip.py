@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import argparse
+import re
 from pathlib import Path
 
 # Symbol families that must be stripped, by demangled prefix. Each is present
@@ -57,9 +59,52 @@ def has_section(path: Path, segment: str, section: str) -> bool:
     return False
 
 
-def check(path: Path) -> list[str]:
+def map_kept_text_symbols(paths: list[Path]) -> list[str]:
+    names: list[str] = []
+    for path in paths:
+        start = len(names)
+        in_kept = False
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line == "# Symbols:":
+                in_kept = True
+                continue
+            if line == "# Dead Stripped Symbols:":
+                in_kept = False
+                continue
+            if not in_kept or line.startswith("#"):
+                continue
+            match = re.match(
+                r"^(?:0x[0-9A-Fa-f]+)\s+0x[0-9A-Fa-f]+\s+\[\s*\d+\]\s+(\S.*)$",
+                line,
+            )
+            if match:
+                names.append(match.group(1))
+        if len(names) == start:
+            raise RuntimeError(f"provider link map has no kept symbols: {path.name}")
+    return subprocess.run(
+        ["c++filt"], input="\n".join(names), check=True,
+        capture_output=True, text=True,
+    ).stdout.splitlines()
+
+
+def check(path: Path, provider_maps: list[Path] | None = None) -> list[str]:
     problems: list[str] = []
-    every = demangled_text_symbols(path, exported=False)
+    if provider_maps:
+        expected = set(run("lipo", "-archs", str(path)).split())
+        actual = []
+        for provider_map in provider_maps:
+            matches = re.findall(
+                r"(?m)^# Arch: (\S+)\s*$",
+                provider_map.read_text(encoding="utf-8", errors="replace"),
+            )
+            if len(matches) != 1:
+                raise RuntimeError("provider link map has no unique architecture")
+            actual.extend(matches)
+        if not expected or set(actual) != expected or len(actual) != len(expected):
+            raise RuntimeError("provider link maps do not cover every architecture")
+    every = demangled_text_symbols(path, exported=False) if not provider_maps else [
+        ("", name) for name in map_kept_text_symbols(provider_maps)
+    ]
     for family in UNREACHABLE_FAMILIES:
         kept = [d for _, d in every if d.startswith(family)]
         if kept:
@@ -88,10 +133,11 @@ def check(path: Path) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print(__doc__, file=sys.stderr)
-        return 2
-    problems = check(Path(argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("provider", type=Path)
+    parser.add_argument("--provider-map", type=Path, action="append", default=[])
+    args = parser.parse_args(argv[1:])
+    problems = check(args.provider, args.provider_map)
     for problem in problems:
         print(f"provider dead-strip: {problem}", file=sys.stderr)
     if not problems:

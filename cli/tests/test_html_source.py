@@ -247,6 +247,16 @@ class ComponentBundleTests(unittest.TestCase):
             self.assertEqual(self.paths(source), {
                 "Instrument.dc.html", "sub/Deep.dc.html", "_runtime/support.js"})
 
+    def test_component_images_are_staged_from_the_entry_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.project(root)
+            (root / "sub" / "Deep.dc.html").write_text(
+                '<img src="plate.svg"><img src="{{model.image}}">', encoding="utf-8")
+            (root / "plate.svg").write_text("<svg/>", encoding="utf-8")
+            self.assertIn("plate.svg", self.paths(source))
+            self.assertNotIn("secret.txt", self.paths(source))
+
     def test_without_a_component_import_nothing_extra_is_staged(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = self.project(Path(temporary), entry="<p>plain</p>")

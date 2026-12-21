@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/render/src/gpu_compute_pool.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Adapt the pinned Pulp source to the Vellum framework spellings required by the name-debt ratchet.",
+  "target": null
+}
