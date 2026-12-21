@@ -146,6 +146,7 @@ POLICY_FILES = (
     "/scripts/verify_release_attestation.py",
     "/scripts/verify_release_tag.py",
     "/scripts/version_at_land.py",
+    "/scripts/version_at_land_standing_current.sh",
     "/tools/provenance/collect_release_evidence.py",
     "/tools/provenance/content_scan_policy.py",
     "/tools/provenance/framework_trusted_verify.py",
@@ -175,6 +176,8 @@ SECRET_ISOLATED = (SIGNING_WORKFLOW, VERSION_WORKFLOW)
 # a file named after one (`immutable-releases.json`) is not a read.
 ADMIN_ENDPOINT = re.compile(r"repos/[^\s\"']*?/(?:branches/main/protection|rules/branches/|rulesets|immutable-releases)")
 STEP_TOKEN = re.compile(r"\$\{\{\s*steps\.(?P<id>[A-Za-z0-9_-]+)\.outputs\.token\s*\}\}")
+# GitHub action repositories use SHA-1 object ids, so a 64-hex `uses:` ref is a
+# branch or tag name (movable), never a commit pin. Keep these 40-hex only.
 APP_TOKEN_ACTION = re.compile(r"actions/create-github-app-token@[0-9a-f]{40}")
 PYTHON_CALL = re.compile(r"\bpython3?\b(?P<flags>(?:\s+-[A-Za-z]+)*)")
 RENDERER_VERIFIER_CALL = re.compile(
@@ -693,7 +696,7 @@ CREDENTIAL_EXPRESSION = re.compile(
     r"(?i)secrets|token|tojson|\[|\*|\bgithub\b(?!\s*\.\s*[a-z_][a-z0-9_]*)")
 # Actions a credential-holding job may use: pinned to a full commit, never a
 # local path or a container image, which could run unreviewed code in the job.
-PINNED_ACTION = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
+PINNED_ACTION = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")  # 40-hex only; see APP_TOKEN_ACTION
 # Job keys that would run the reviewed steps somewhere else.
 UNSUPPORTED_CREDENTIAL_JOB_KEYS = frozenset({"container", "services"})
 ACTIONS_TOKEN = "${{ github.token }}"
@@ -2110,6 +2113,7 @@ fi
                     'workflow_dispatch': '',
                 },
                 'permissions': {
+                    'actions': 'read',
                     'contents': 'read',
                     'pull-requests': 'read',
                 },
@@ -2212,6 +2216,7 @@ number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
 [[ -z "$number" || "$number" =~ ^[0-9]+$ ]]
 current=false
 if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRANCH"; then
+  main_tip="$(git rev-parse origin/main)"
   ours="$(git -c core.hooksPath=/dev/null patch-id --stable < "$RUNNER_TEMP/bump/bump.patch" | cut -d' ' -f1)"
   theirs="$(git -c core.hooksPath=/dev/null show FETCH_HEAD | git patch-id --stable | cut -d' ' -f1)"
   bot="$(printf '%s\n%s\n%s\n%s' vellum-version-at-land vellum-version-at-land@users.noreply.github.com \
@@ -2220,8 +2225,16 @@ if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRAN
     && [ "$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot" ] \
     && git log -1 --format=%B FETCH_HEAD \
       | grep -qxF 'Version-Bump: skip reason="the version-at-land bump itself"'; then
-    current=true
-    echo "::notice::#$number already proposes this bump"
+    failed_runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100" \
+      --jq '.workflow_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
+      | paste -sd ', ' -)"
+    behind="$(git rev-list --count FETCH_HEAD..$main_tip)"
+    if [ -n "$failed_runs" ] && [ "$behind" -gt 0 ]; then
+      echo "::notice::#$number has failed workflow runs ($failed_runs) and is behind main; rebuilding the bump"
+    else
+      current=true
+      echo "::notice::#$number already proposes this bump"
+    fi
   fi
 fi
 printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
@@ -2236,7 +2249,113 @@ printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
                 'if-no-files-found': 'error',
             },
         },
-    ]],
+    ], [{'workflow': {'on': {'push': {'branches': ['main']}, 'schedule': [{'cron': '41 */6 * * *'}], 'workflow_dispatch': ''},
+               'permissions': {'contents': 'read', 'actions': 'read', 'pull-requests': 'read'},
+               'concurrency': {'group': 'version-at-land', 'cancel-in-progress': 'false'},
+               'env': {'BUMP_BRANCH': 'automation/version-bump'}},
+  'job': {'runs-on': 'ubuntu-latest',
+          'timeout-minutes': '15',
+          'outputs': {'action': '${{ steps.plan.outputs.action }}',
+                      'version': '${{ steps.plan.outputs.version }}',
+                      'main': '${{ steps.plan.outputs.main }}',
+                      'number': '${{ steps.standing.outputs.number }}',
+                      'current': '${{ steps.standing.outputs.current }}'}}},
+ {'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+  'with': {'ref': 'main', 'fetch-depth': '0', 'persist-credentials': 'false'}},
+ {'id': 'plan',
+  'run': 'set -euo pipefail\n'
+         'test "$GITHUB_REPOSITORY" = Generous-Corp/vellum\n'
+         'main="$(git rev-parse HEAD)"\n'
+         'if ! python3 -I scripts/version_at_land.py plan --commit "$main" --remote origin \\\n'
+         '  > "$RUNNER_TEMP/plan.txt" 2> "$RUNNER_TEMP/plan-reason.txt"; then\n'
+         '  echo "::error::$(head -n 1 "$RUNNER_TEMP/plan-reason.txt")"\n'
+         '  exit 1\n'
+         'fi\n'
+         'action="$(sed -n \'s/^action=//p\' "$RUNNER_TEMP/plan.txt")"\n'
+         'version="$(sed -n \'s/^version=//p\' "$RUNNER_TEMP/plan.txt")"\n'
+         'case "$action" in\n'
+         '  bump) [[ "$version" =~ ^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$ ]] ;;\n'
+         '  none|pending) test -z "$version" ;;\n'
+         '  *) false ;;\n'
+         'esac\n'
+         '[[ "$main" =~ ^[0-9a-f]{40}$ ]]\n'
+         'printf \'action=%s\\nversion=%s\\nmain=%s\\n\' "$action" "$version" "$main" >> "$GITHUB_OUTPUT"\n'
+         '{ echo \'### Version at land\'; echo; cat "$RUNNER_TEMP/plan-reason.txt"; } >> "$GITHUB_STEP_SUMMARY"'},
+ {'if': "steps.plan.outputs.action == 'bump'",
+  'env': {'VERSION': '${{ steps.plan.outputs.version }}'},
+  'run': 'set -euo pipefail\n'
+         'git switch -C "$BUMP_BRANCH"\n'
+         'python3 -I scripts/version_at_land.py apply --to "$VERSION" > "$RUNNER_TEMP/surfaces.txt"\n'
+         'xargs git add -- < "$RUNNER_TEMP/surfaces.txt"\n'
+         '{\n'
+         '  echo "chore(release): bump version to $VERSION"\n'
+         '  echo\n'
+         '  echo "Landing this pull request releases v$VERSION: release-tag.yml tags the"\n'
+         '  echo "observatory reconcile that covers it."\n'
+         '  echo\n'
+         '  sed -n \'1,$p\' "$RUNNER_TEMP/plan-reason.txt"\n'
+         '  echo\n'
+         '  echo \'Version-Bump: skip reason="the version-at-land bump itself"\'\n'
+         '} > "$RUNNER_TEMP/message.txt"\n'
+         'git -c user.name=vellum-version-at-land \\\n'
+         '  -c user.email=vellum-version-at-land@users.noreply.github.com \\\n'
+         '  commit --quiet --file "$RUNNER_TEMP/message.txt"\n'
+         'mkdir -p "$RUNNER_TEMP/bump"\n'
+         'git format-patch -1 --stdout HEAD > "$RUNNER_TEMP/bump/bump.patch"\n'
+         '{\n'
+         '  echo "Automated version bump from \\`version-at-land.yml\\`: **$VERSION**."\n'
+         '  echo\n'
+         '  echo "Landing it releases \\`v$VERSION\\`. release-tag.yml tags it only if this pull request is still '
+         'exactly"\n'
+         '  echo "the bump version-at-land derives. Lands by merge commit; never squash or rebase."\n'
+         '  echo\n'
+         "  echo '```'\n"
+         '  cat "$RUNNER_TEMP/plan-reason.txt"\n'
+         "  echo '```'\n"
+         '} > "$RUNNER_TEMP/bump/body.md"'},
+ {'id': 'standing',
+  'if': "steps.plan.outputs.action == 'bump'",
+  'env': {'GH_TOKEN': '${{ github.token }}'},
+  'run': (
+         'set -euo pipefail\n'
+         'test "$GITHUB_REPOSITORY" = Generous-Corp/vellum\n'
+         'standing="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base=main \\\n'
+         '  -f head="$GITHUB_REPOSITORY_OWNER:$BUMP_BRANCH" -f per_page=100)"\n'
+         'standing="$(printf \'%s\' "$standing" | jq \'[.[] | select(.head.repo.full_name == \"Generous-Corp/vellum\")]\')"\n'
+         '[ "$(printf \'%s\' "$standing" | jq \'length\')" -le 1 ]\n'
+         'number="$(printf \'%s\' "$standing" | jq -r \'.[0].number // ""\')"\n'
+         'pr_head="$(printf \'%s\' "$standing" | jq -r \'.[0].head.sha // ""\')"\n'
+         '[[ -z "$number" || "$number" =~ ^[0-9]+$ ]]\n'
+         'current=false\n'
+         'if [ -n "$number" ] && git fetch --quiet --no-tags origin "refs/heads/$BUMP_BRANCH"; then\n'
+         '  main_tip="$(git rev-parse origin/main)"\n'
+         '  bot="$(printf \'%s\\n%s\\n%s\\n%s\' vellum-version-at-land vellum-version-at-land@users.noreply.github.com \\\n'
+         '    vellum-version-at-land vellum-version-at-land@users.noreply.github.com)"\n'
+         '  if [ "$pr_head" = "$(git rev-parse --verify --quiet FETCH_HEAD^{commit})" ] \\\n'
+         '    && scripts/version_at_land_standing_current.sh HEAD FETCH_HEAD "$main_tip" \\\n'
+         '    && [ "$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot" ] \\\n'
+         '    && git log -1 --format=%B FETCH_HEAD \\\n'
+         '      | grep -qxF \'Version-Bump: skip reason="the version-at-land bump itself"\'; then\n'
+         '    failed_runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100" \\\n'
+         '      --jq \'.workflow_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name\' \\\n'
+         '      | paste -sd \', \' -)"\n'
+         '    behind="$(git rev-list --count "FETCH_HEAD..$main_tip")"\n'
+         '    if [ -n "$failed_runs" ] && [ "$behind" -gt 0 ]; then\n'
+         '      echo "::notice::#$number has failed workflow runs ($failed_runs) and is behind main; rebuilding the bump"\n'
+         '    else\n'
+         '      current=true\n'
+         '      echo "::notice::#$number already proposes this bump"\n'
+         '    fi\n'
+         '  fi\n'
+         'fi\n'
+         'printf \'number=%s\\ncurrent=%s\\n\' "$number" "$current" >> "$GITHUB_OUTPUT"'
+        )},
+ {'if': "steps.plan.outputs.action == 'bump' && steps.standing.outputs.current != 'true'",
+  'uses': 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a',
+  'with': {'name': 'version-bump',
+           'path': '${{ runner.temp }}/bump/',
+           'retention-days': '3',
+           'if-no-files-found': 'error'}}]],
     ('version-at-land.yml', 'push'): [[
         {
             'workflow': {
@@ -2254,6 +2373,7 @@ printf 'number=%s\ncurrent=%s\n' "$number" "$current" >> "$GITHUB_OUTPUT"'''),
                     'workflow_dispatch': '',
                 },
                 'permissions': {
+                    'actions': 'read',
                     'contents': 'read',
                     'pull-requests': 'read',
                 },
@@ -2369,7 +2489,96 @@ else
     --title "$title" --body-file "$RUNNER_TEMP/bump/body.md" >> "$GITHUB_STEP_SUMMARY"
 fi'''),
         },
-    ]],
+    ], [{'workflow': {'on': {'push': {'branches': ['main']}, 'schedule': [{'cron': '41 */6 * * *'}], 'workflow_dispatch': ''},
+               'permissions': {'contents': 'read', 'actions': 'read', 'pull-requests': 'read'},
+               'concurrency': {'group': 'version-at-land', 'cancel-in-progress': 'false'},
+               'env': {'BUMP_BRANCH': 'automation/version-bump'}},
+  'job': {'needs': 'plan',
+          'if': "needs.plan.outputs.action == 'bump' && needs.plan.outputs.current != 'true'",
+          'environment': 'app-key',
+          'runs-on': 'ubuntu-latest',
+          'timeout-minutes': '10'}},
+ {'uses': 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+  'with': {'ref': '${{ needs.plan.outputs.main }}', 'persist-credentials': 'false'}},
+ {'uses': 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c',
+  'with': {'name': 'version-bump', 'path': '${{ runner.temp }}/bump'}},
+ {'env': {'MAIN': '${{ needs.plan.outputs.main }}'},
+  'run': 'set -euo pipefail\n'
+         '[[ "$MAIN" =~ ^[0-9a-f]{40}$ ]]\n'
+         'test "$(git rev-parse HEAD)" = "$MAIN"\n'
+         'allowed=(\n'
+         '  CMakeLists.txt\n'
+         '  README.md\n'
+         '  cli/tests/test_agent_instructions_artifact.py\n'
+         '  cli/tests/test_cli.py\n'
+         '  cli/tests/test_contamination_scanner.py\n'
+         '  cli/tests/test_dev.py\n'
+         '  cli/tests/test_installer.py\n'
+         '  cli/vellum_cli.py\n'
+         '  docs/cli/contract.md\n'
+         '  docs/cli/install-artifact.md\n'
+         '  scripts/build_sdk_artifact.py\n'
+         '  scripts/install.ps1\n'
+         '  scripts/install.sh\n'
+         '  scripts/verify_sdk_artifact.py\n'
+         '  scripts/INSTALLER_SHA256SUMS\n'
+         ')\n'
+         'patch="$RUNNER_TEMP/bump/bump.patch"\n'
+         'git -c core.hooksPath=/dev/null -c user.name=vellum-version-at-land \\\n'
+         '  -c user.email=vellum-version-at-land@users.noreply.github.com am --quiet "$patch"\n'
+         'test "$(git rev-parse HEAD^)" = "$MAIN"\n'
+         'paths="$RUNNER_TEMP/bump/paths"\n'
+         'git -c core.hooksPath=/dev/null diff --name-only -z --no-renames --ignore-submodules=none "$MAIN" HEAD > '
+         '"$paths"\n'
+         "while IFS= read -r -d '' path; do\n"
+         '  ok=false\n'
+         '  for entry in "${allowed[@]}"; do [ "$path" = "$entry" ] && ok=true; done\n'
+         '  if [ "$ok" != true ]; then\n'
+         '    echo "::error::the planned bump touches $path, which is not a version surface"\n'
+         '    exit 1\n'
+         '  fi\n'
+         'done < "$paths"'},
+ {'id': 'bump-token',
+  'uses': 'actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3',
+  'with': {'app-id': '${{ secrets.SHIPYARD_APP_ID }}',
+           'private-key': '${{ secrets.SHIPYARD_APP_PRIVATE_KEY }}',
+           'owner': 'Generous-Corp',
+           'repositories': 'vellum',
+           'permission-contents': 'write',
+           'permission-pull-requests': 'write'}},
+ {'env': {'GH_TOKEN': '${{ steps.bump-token.outputs.token }}',
+          'MAIN': '${{ needs.plan.outputs.main }}',
+          'VERSION': '${{ needs.plan.outputs.version }}',
+          'NUMBER': '${{ needs.plan.outputs.number }}'},
+  'run': (
+         'set -euo pipefail\n'
+         '[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$ ]]\n'
+         '[[ -z "$NUMBER" || "$NUMBER" =~ ^[0-9]+$ ]]\n'
+         'clean() { /usr/bin/env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" GH_TOKEN="$GH_TOKEN" GIT_CONFIG_NOSYSTEM=1 "$@"; }\n'
+         'auth="http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf \'x-access-token:%s\' "$GH_TOKEN" | base64 -w0)"\n'
+         'remote="https://github.com/$GITHUB_REPOSITORY"\n'
+         'live="$(clean git -c core.hooksPath=/dev/null -c "$auth" ls-remote "$remote" refs/heads/main | cut -f1)"\n'
+         'if [ "$live" != "$MAIN" ]; then\n'
+         '  echo "::notice::main moved from $MAIN to $live while the bump was planned; the next run proposes it"\n'
+         '  exit 0\n'
+         'fi\n'
+         'lease="$(clean git -c core.hooksPath=/dev/null -c "$auth" ls-remote "$remote" "refs/heads/$BUMP_BRANCH" | cut -f1)"\n'
+         'clean git -c core.hooksPath=/dev/null -c "$auth" push \\\n'
+         '  --force-with-lease="refs/heads/$BUMP_BRANCH:$lease" "$remote" "HEAD:refs/heads/$BUMP_BRANCH"\n'
+         'title="chore(release): bump version to $VERSION"\n'
+         'if [ -n "$NUMBER" ]; then\n'
+         '  identity="$(clean /usr/bin/gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json number,state,baseRefName,headRefName,headRefOid,headRepository)"\n'
+         '  printf \'%s\' "$identity" | jq -e --arg number "$NUMBER" --arg branch "$BUMP_BRANCH" --arg head "$(git rev-parse --verify --quiet HEAD^{commit})" \\\n'
+         '    \'.number == ($number | tonumber) and .state == "OPEN" and .baseRefName == "main" and .headRefName == $branch and .headRefOid == $head and .headRepository.nameWithOwner == \"Generous-Corp/vellum\"\' > /dev/null\n'
+         '  clean /usr/bin/gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" -f title="$title" \\\n'
+         '    -F body=@"$RUNNER_TEMP/bump/body.md" > /dev/null\n'
+         '  echo "updated #$NUMBER to propose $VERSION" >> "$GITHUB_STEP_SUMMARY"\n'
+         'else\n'
+         '  clean /usr/bin/gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BUMP_BRANCH" \\\n'
+         '    --title "$title" --body-file "$RUNNER_TEMP/bump/body.md" >> "$GITHUB_STEP_SUMMARY"\n'
+         'fi'
+        )}]],
+
 }
 
 

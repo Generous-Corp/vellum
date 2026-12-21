@@ -46,6 +46,7 @@ export {
     BROWSER_CAPTURE_ENVELOPE_SCHEMA,
     lowerBrowserCaptureToDesignIR,
     validateBrowserCaptureEnvelope,
+    collectBrowserInteractionCoverage,
 } from './browser-capture.js';
 export { applyAuthoredOverlay, emptyAuthoredOverlay, resolveReference } from './overlay.js';
 export { reimportDesign } from './reimport.js';

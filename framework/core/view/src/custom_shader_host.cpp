@@ -5,9 +5,10 @@
 namespace vellum::view {
 
 void CustomShaderHost::set_custom_shader(std::string sksl) {
+    const bool uses_time = canvas::Canvas::sksl_declares_uniform(sksl, "time");
     custom_sksl_ = std::move(sksl);
-    shader_uses_time_ =
-        canvas::Canvas::sksl_declares_uniform(custom_sksl_, "time");
+    shader_uses_time_ = uses_time;
+    shader_draw_failure_logged_ = false;
 }
 
 void CustomShaderHost::clear_custom_shader() {

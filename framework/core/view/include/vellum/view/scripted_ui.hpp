@@ -195,11 +195,14 @@ class ScriptedUiSession : public ScriptedEditorSession {
     /// created in.
     bool poll(std::string* error = nullptr) override;
 
-    // Explicitly reload the current script in place: rebuilds the widget bridge
-    // under the SAME root + GPU surface, preserving widget state, and probes the
-    // new code first so a bad reload keeps the last-good UI. The on-demand
-    // counterpart to enable_hot_reload's file-watched poll() — for a host/editor
-    // that wants to reload a just-edited bundle without a file watcher.
+    /// Evaluate one candidate under the current viewport and host bindings,
+    /// preserving the live tree until validation succeeds. Reentrant reloads
+    /// return false; reentrant poll calls defer work until this call unwinds.
+    /// Candidate parameter writes coalesce to the final value per handle at
+    /// acceptance. ParamWritePreview supplies host-specific quantization.
+    /// Embedded font registration queues native work until acceptance; its
+    /// candidate result acknowledges the queue, and parser failures are logged.
+    /// Native menus and capability effects reject candidate execution.
     bool reload(std::string* error = nullptr);
     // Repoint at a different script file and reload it (e.g. swap to another
     // design bundle's ui.js). Updates script_path()/theme_path(); same in-place,
@@ -242,8 +245,12 @@ class ScriptedUiSession : public ScriptedEditorSession {
     /// attachment; call detach_native_message_handler() before either expires.
     /// Owner/UI thread only. Throws std::invalid_argument for an empty name or
     /// handler.
+    /// validation_query is an explicitly read-only implementation for candidate
+    /// evaluation. It must not mutate host state. Without it, a candidate call
+    /// rejects reload; the ordinary live handler remains unrestricted.
     void attach_native_message_handler(std::string handler_name,
-                                       NativeMessageHandler handler);
+                                       NativeMessageHandler handler,
+                                       NativeMessageHandler validation_query = {});
     /// Remove a named native message endpoint from this and future realms. A
     /// live realm keeps the global symbol but replaces it with a fail-closed
     /// detached response so cached JS call sites cannot reach an expired
@@ -303,15 +310,10 @@ class ScriptedUiSession : public ScriptedEditorSession {
         double total_ms = 0.0;     ///< end-to-end
     };
     const ReloadMetrics& last_reload_metrics() const { return last_reload_metrics_; }
-    /// How many times this session evaluated a script on a throwaway probe
-    /// realm. A reload probes so a broken script cannot take down the live
-    /// editor; the first load has nothing to protect and never probes, so an
-    /// editor open evaluates its document exactly once. Exposed so tests and
-    /// editor-open budgets can assert that by count rather than by wall time.
-    /// Writes a reload probe tried to make to a model-built session's model,
-    /// and dropped: values, plain values and gesture begins. Zero for a store
-    /// session, whose probe writes to its own copy of the store.
+    /// Writes discarded by the bounded inspector-recovery probe. Ordinary
+    /// reload uses a single candidate transaction and does not increment this.
     std::uint64_t probe_dropped_writes() const noexcept { return probe_dropped_writes_; }
+    /// Number of throwaway evaluations used by bounded inspector recovery.
     std::uint64_t probe_realm_evaluations() const noexcept {
         return probe_realm_evaluations_;
     }
@@ -354,8 +356,14 @@ class ScriptedUiSession : public ScriptedEditorSession {
     bool theme_reload_enabled() const { return theme_reload_enabled_; }
 
 private:
+    struct NativeValidation {
+        bool active = true;
+        bool allow_queries = true;
+        std::string error;
+    };
     struct NativeMessageAttachment {
         NativeMessageHandler handler;
+        NativeMessageHandler validation_query;
     };
 
     ScriptedUiSession(View& root, state::StateStore* store, value::ParamModel* params,
@@ -394,6 +402,7 @@ private:
     std::size_t js_memory_limit_bytes_ = kDefaultJsMemoryLimitBytes;
     ValueChannelAccess value_channel_access_;
 
+    bool rebuilding_ = false;
     std::unique_ptr<ScriptEngine> engine_;
     std::unique_ptr<WidgetBridge> bridge_;
     struct RetiredRuntimeRealm {
@@ -468,8 +477,13 @@ private:
             return;
         // The grant precedes the engine so the port never reports an
         // evaluable realm it has not yet been told about.
-        inspector_port_->set_realm_capabilities(granted_capabilities_);
-        inspector_port_->attach(engine);
+        try {
+            inspector_port_->set_realm_capabilities(granted_capabilities_);
+            inspector_port_->attach(engine);
+        } catch (...) {
+            inspector_port_->detach();
+            throw;
+        }
     }
     void detach_inspector_port() {
         if (inspector_port_)
@@ -478,11 +492,11 @@ private:
     std::string reset_after_runtime_evaluation(ScriptInspectorPort::EvaluationDeadline deadline);
     LogCallback engine_log_callback();
     void install_native_message_handlers(ScriptEngine& engine,
-                                         bool validation_realm) const;
+                                         std::shared_ptr<NativeValidation> validation) const;
     static void install_native_message_handler(
         ScriptEngine& engine, const std::string& name,
         std::shared_ptr<NativeMessageAttachment> attachment,
-        bool validation_realm);
+        std::shared_ptr<NativeValidation> validation);
     void dispatch_log(std::string_view level, std::string_view message);
 
     static std::string read_text_file(const std::filesystem::path& path);

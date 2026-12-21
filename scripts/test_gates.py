@@ -204,7 +204,7 @@ class GatesTest(unittest.TestCase):
         self.assertIn("observatory.py reconcile", result.stdout)
         self.assertIn(f"--vellum-target {head}", result.stdout)
         self.assertIn("--write --events-only", result.stdout)
-        self.assertRegex(result.stdout, r"--pulp-target [0-9a-f]{40}")
+        self.assertRegex(result.stdout, r"--pulp-target (?:[0-9a-f]{64}|[0-9a-f]{40})")
         self.assertIn("LAST change before the final push", result.stdout)
         self.assertIn("merge origin/main first", result.stdout)
         # Read-only: the check wrote no event and left the tree clean.
@@ -270,6 +270,29 @@ class GatesTest(unittest.TestCase):
         result = self.gates()
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("uncommitted", result.stderr)
+
+    def test_shallow_clone_skips_with_a_history_message(self) -> None:
+        self.commit("docs/new.md", "A plain sentence with nothing to flag.\n")
+        shallow = Path(self.tmp.name) / "shallow"
+        subprocess.run(
+            ["git", "clone", "--depth", "1", self.repo.as_uri(), str(shallow)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        worktrees = shallow / ".worktrees"
+        env = {**os.environ, "PULP_WORKTREES_ROOT": str(worktrees)}
+        result = subprocess.run(
+            ["bash", "scripts/gates.sh", "origin/main"],
+            cwd=shallow,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 77, result.stdout + result.stderr)
+        self.assertIn("checkout lacks history these gates need", result.stderr)
+        self.assertIn("git fetch --unshallow", result.stderr)
 
     def test_upstream_refresh_failure_is_not_ignored(self) -> None:
         source = (SCRIPTS / "gates.sh").read_text(encoding="utf-8")

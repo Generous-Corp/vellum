@@ -29,6 +29,9 @@ repository, workflow, ref and commit by tools/provenance/verify_renderer_depende
 for the ZIP and for its legal manifest against that platform's own bundle. The
 shared attestation's statement is read as published and its signature is not
 verified here.
+iOS derivation also verifies the complete ZIP and legal inventory before selecting a
+supported archive root. Derive and verify cover every platform; repeat --platform to select some.
+Derivation never changes lock rows.
 
 Usage:
   renderer_platform_evidence.py derive --release chrome/m158-attested.2 --out <file>
@@ -50,6 +53,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "scripts"))  # Keep sibling imports available under python -I.
 EVIDENCE = "provenance/renderer-platform-evidence.json"
 SCHEMA = "gpu-runtime.renderer-platform-evidence.v1"
 PLATFORM_FILE = "cmake/VellumSkiaDawnPlatform.cmake"
@@ -60,7 +64,7 @@ HEX_64 = re.compile(r"[0-9a-f]{64}")
 def is_digest(value: object) -> bool:
     """A SHA-256 string; a JSON number of 64 digits is not one."""
     return isinstance(value, str) and HEX_64.fullmatch(value) is not None
-HEX_40 = re.compile(r"[0-9a-f]{40}")
+HEX_40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 ATTESTED = re.compile(r"chrome/m[0-9]+-attested\.[0-9]+")
 BUILD_WORKFLOW = ".github/workflows/build-skia.yml"
 # The skia-builder asset each lock key is published as. A row naming another
@@ -74,7 +78,11 @@ PLATFORM_ASSETS = {
     "windows-arm64": "skia-build-win-arm64-gpu-release.zip",
     "android-arm64-v8a": "skia-build-android-arm64-v8a-gpu-release.zip",
     "android-x86_64": "skia-build-android-x86_64-gpu-release.zip",
+    "wasm32": "skia-build-wasm-wasm32-gpu-release.zip",
+    "wasm32-simd": "skia-build-wasm-wasm32-gpu-simd-release.zip",
 }
+
+TOOLCHAIN_PLATFORMS = frozenset({"wasm32", "wasm32-simd"})
 
 # A release may carry a separate iOS statement. All other platforms share one.
 SEPARATE_ATTESTATION_PLATFORMS = frozenset({"ios-device-arm64", "ios-simulator-arm64"})
@@ -135,6 +143,13 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
     if not isinstance(manifest, dict) or not is_digest(manifest.get("sha256")) \
             or manifest.get("name") != f"{stem}.legal-manifest.sha256-{manifest.get('sha256')}.json":
         problems.append(f"{label} legal manifest name does not carry its own digest")
+    toolchain = record.get("toolchain_manifest")
+    if key in TOOLCHAIN_PLATFORMS:
+        if not isinstance(toolchain, dict) or not is_digest(toolchain.get("sha256")) \
+                or toolchain.get("name") != f"{stem}.emsdk-toolchain.sha256-{toolchain.get('sha256')}.json":
+            problems.append(f"{label} emsdk toolchain manifest name does not carry its own digest")
+    elif "toolchain_manifest" in record:
+        problems.append(f"{label} must not declare an emsdk toolchain manifest")
     if record.get("configuration") != "Release":
         problems.append(f"{label} configuration is {record.get('configuration')!r}, not Release")
     root = record.get("archive_root")
@@ -262,8 +277,12 @@ def statement_of(bundle: bytes) -> dict:
 
 
 def derive(repository: str, release: str, fetcher: Fetcher,
-           keys: dict[str, str] | None = None) -> dict:
-    keys = keys or PLATFORM_ASSETS
+           keys: dict[str, str] | None = None,
+           source_expectations: dict[str, str] | None = None) -> dict:
+    keys = PLATFORM_ASSETS if keys is None else keys
+    for key, asset in keys.items():
+        if key not in PLATFORM_ASSETS or asset != PLATFORM_ASSETS[key]:
+            raise DeriveError(f"unsupported platform or swapped asset: {key}: {asset}")
     published = fetcher.assets(repository, release)
     platforms: dict[str, dict] = {}
     builder_commits: set[str] = set()
@@ -276,9 +295,12 @@ def derive(repository: str, release: str, fetcher: Fetcher,
         attestation_names = [n for n in published
                              if n.startswith(f"{stem}.provenance-attestation.sha256-")]
         manifest_names = [n for n in published if n.startswith(f"{stem}.legal-manifest.sha256-")]
-        if len(attestation_names) != 1 or len(manifest_names) != 1:
+        toolchain_names = [n for n in published if n.startswith(f"{stem}.emsdk-toolchain.sha256-")]
+        expected_toolchains = 1 if key in TOOLCHAIN_PLATFORMS else 0
+        if len(attestation_names) != 1 or len(manifest_names) != 1 or len(toolchain_names) != expected_toolchains:
             raise DeriveError(f"{asset}: expected one attestation and one legal manifest, found "
-                              f"{len(attestation_names)} and {len(manifest_names)}")
+                              f"{len(attestation_names)} and {len(manifest_names)} plus "
+                              f"{len(toolchain_names)} emsdk toolchain manifests")
         attestation_name, manifest_name = attestation_names[0], manifest_names[0]
         attestation = fetcher.get(repository, release, attestation_name)
         attestation_digest = sha256_hex(attestation)
@@ -300,13 +322,24 @@ def derive(repository: str, release: str, fetcher: Fetcher,
         builder_commits |= commits
         attestations[key] = attestation_digest
         manifest_digest = manifest_name.rsplit(".sha256-", 1)[1].removesuffix(".json")
+        toolchain_name = toolchain_names[0] if toolchain_names else None
+        toolchain_digest = (toolchain_name.rsplit(".sha256-", 1)[1].removesuffix(".json")
+                            if toolchain_name else None)
         if subjects.get(asset) != zip_digest or subjects.get(manifest_name) != manifest_digest \
-                or published.get(manifest_name) != manifest_digest:
+                or published.get(manifest_name) != manifest_digest \
+                or (toolchain_name and (subjects.get(toolchain_name) != toolchain_digest
+                                         or published.get(toolchain_name) != toolchain_digest)):
             raise DeriveError(f"{asset}: the build statement, the release and the legal "
                               "manifest name disagree about the digests")
         manifest_bytes = fetcher.get(repository, release, manifest_name)
         if sha256_hex(manifest_bytes) != manifest_digest:
             raise DeriveError(f"{manifest_name}: bytes do not match its digest")
+        toolchain_record = None
+        if toolchain_name:
+            toolchain_bytes = fetcher.get(repository, release, toolchain_name)
+            if sha256_hex(toolchain_bytes) != toolchain_digest:
+                raise DeriveError(f"{toolchain_name}: bytes do not match its digest")
+            toolchain_record = {"name": toolchain_name, "sha256": toolchain_digest}
         manifest = json.loads(manifest_bytes)
         if manifest.get("archive", {}).get("name") != asset or \
                 manifest["archive"].get("sha256") != zip_digest:
@@ -318,11 +351,22 @@ def derive(repository: str, release: str, fetcher: Fetcher,
             arm64_root = "build/ios-gpu/lib/Release/simulator-arm64"
             members = [m for m in members if m["name"].rsplit("/", 1)[0] == arm64_root]
         roots = {m["name"].rsplit("/", 1)[0] for m in members}
+        if key.startswith("ios-"):
+            from ios_renderer_evidence import IosTarget, verify_and_select, verifier
+            try:
+                selected_root, members = verify_and_select(
+                    IosTarget(key), repository, release, asset,
+                    fetcher.get(repository, release, asset), manifest_name,
+                    manifest_bytes, attestation, statement, next(iter(commits)), source_expectations)
+            except verifier.VerificationError as error:
+                raise DeriveError(f"{manifest_name}: {error}") from error
+            roots = {selected_root}
         if not members or len(roots) != 1:
             raise DeriveError(f"{manifest_name}: static libraries are not in one directory: {roots}")
         platforms[key] = {
             "asset": asset, "sha256": zip_digest,
             "legal_manifest": {"name": manifest_name, "sha256": manifest_digest},
+            **({"toolchain_manifest": toolchain_record} if toolchain_record else {}),
             "configuration": configuration, "archive_root": next(iter(roots)),
             "archives": {m["name"].rsplit("/", 1)[1]: m["sha256"] for m in
                          sorted(members, key=lambda m: m["name"])},
@@ -330,15 +374,16 @@ def derive(repository: str, release: str, fetcher: Fetcher,
     if len(builder_commits) != 1:
         raise DeriveError(f"the release's statements name different builder commits: {builder_commits}")
     common = {digest for key, digest in attestations.items() if key not in SEPARATE_ATTESTATION_PLATFORMS}
-    if len(common) != 1:
+    if len(common) > 1 or (not common and any(key not in SEPARATE_ATTESTATION_PLATFORMS
+                                               for key in attestations)):
         raise DeriveError("the release must have one shared attestation for its non-iOS platforms")
-    (attestation_digest,) = common
+    attestation_digest = next(iter(common), None)  # None: only iOS platforms were selected
     for key, digest in attestations.items():
         if key in SEPARATE_ATTESTATION_PLATFORMS or digest != attestation_digest:
             platforms[key]["attestation"] = {"sha256": digest}
     return {"schema": SCHEMA, "release": release,
             "builder": {"repository": repository, "commit": next(iter(builder_commits))},
-            "attestation": {"sha256": attestation_digest},
+            **({"attestation": {"sha256": attestation_digest}} if attestation_digest else {}),
             "platforms": platforms}
 
 
@@ -411,12 +456,17 @@ def main(argv: list[str] | None = None, fetcher: Fetcher | None = None,
         p.add_argument("--release", required=True)
         p.add_argument("--repository", default="https://github.com/danielraffel/skia-builder")
         p.add_argument("--root", type=Path, default=ROOT)
+        p.add_argument("--platform", action="append", choices=sorted(PLATFORM_ASSETS),
+                       help="explicit platform selection; iOS evidence remains inactive")
     sub.choices["derive"].add_argument("--out", type=Path, required=True)
     sub.choices["verify"].add_argument("--evidence", type=Path)
     args = parser.parse_args(argv)
     fetcher = fetcher or HttpFetcher()
     try:
-        evidence = derive(args.repository, args.release, fetcher)
+        keys = {key: PLATFORM_ASSETS[key] for key in args.platform} if args.platform else None
+        lock_path = args.root / "gpu-runtime/renderer-lock.json"
+        sources = json.loads(lock_path.read_text())["sources"] if lock_path.exists() else None
+        evidence = derive(args.repository, args.release, fetcher, keys, sources)
     except (DeriveError, OSError, ValueError, KeyError) as error:
         print(f"renderer platform evidence: {error}", file=sys.stderr)
         return 2

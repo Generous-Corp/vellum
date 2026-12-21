@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 import {
     applyAuthoredOverlay,
+    collectBrowserInteractionCoverage,
     parseAuthoredOverlay,
     parseDesignIR,
     reimportDesign,
@@ -241,6 +242,49 @@ function validateRegeneratedSource(loaded, lockedSource, provenance) {
     }
 }
 
+export function requireBrowserButtonBindings(applied) {
+    const bound = new Set(applied.resolvedBindings
+        .filter(({ event }) => event === 'press')
+        .map(({ resolvedNodeId }) => resolvedNodeId));
+    const missing = [];
+    const pending = [applied.materialized.root];
+    while (pending.length) {
+        const node = pending.pop();
+        for (const child of node.children ?? []) pending.push(child);
+        const { attributes, computedStyles, layout, tagName } = node.properties ?? {};
+        const role = attributes?.role?.trim().split(/\s+/)[0];
+        if ((tagName !== 'button' && role !== 'button') || bound.has(node.id) ||
+            ['hidden', 'collapse'].includes(computedStyles?.visibility) ||
+            computedStyles?.display === 'none' || layout?.display === 'none') continue;
+        missing.push(node.id);
+    }
+    if (missing.length) {
+        fail('unbound_browser_buttons', `${missing.length} browser buttons have no resolved press binding`, {
+            diagnostics: missing.slice(0, 32).map(id => ({
+                code: 'browser-button-behavior-unmaterialized', level: 'error',
+                message: `Missing press binding for '${id}'`,
+            })),
+        });
+    }
+}
+
+function requireBrowserInteractionBindings(applied) {
+    const coverage = collectBrowserInteractionCoverage(applied.materialized, applied.resolvedBindings);
+    if (coverage.status === 'missing-evidence') {
+        fail('browser_interaction_evidence_missing', 'Browser capture did not match authored events to the DOM');
+    }
+    const { missing } = coverage;
+    if (missing.length) {
+        fail('unbound_browser_interactions', `${missing.length} browser gestures lack a resolved native binding`, {
+            diagnostics: missing.slice(0, 64).map(({ domNodeIndex, type, owners }) => ({
+                code: 'browser-interaction-unbound', level: 'error',
+                message: `DOM node ${domNodeIndex}: ${type} has ${owners.length === 1
+                    ? `no binding on '${owners[0]}'` : `${owners.length} native targets`}`,
+            })),
+        });
+    }
+}
+
 async function importDesign(project, args) {
     const sourcePath = requiredSource(args);
     const sourceKey = requestedSourceKey(args);
@@ -272,6 +316,31 @@ async function importDesign(project, args) {
         fail('authored_overlay_conflict', 'The authored overlay does not resolve against this import', {
             diagnostics: conflictsAsDiagnostics(applied.conflicts),
         });
+    }
+    if (args['fail-on-unbound-buttons'] || args['fail-on-unbound-interactions']) {
+        if (!['html', 'claude-design'].includes(sourceType) || !loaded.captureBytes) {
+            fail('invalid_arguments', 'Strict interaction checks require a browser capture import');
+        }
+        if (args['fail-on-unbound-interactions']) requireBrowserInteractionBindings(applied);
+        if (args['fail-on-unbound-buttons']) requireBrowserButtonBindings(applied);
+    }
+    if (args['fail-on-unresolved-svg']) {
+        if (!['html', 'claude-design'].includes(sourceType) || !loaded.captureBytes) {
+            fail('invalid_arguments', 'Strict SVG checks require a browser capture import');
+        }
+        const losses = loaded.document.lossReport.losses.filter(({ code }) =>
+            code === 'browser-svg-paint-unmaterialized' ||
+            code === 'browser-svg-filter-unmaterialized' ||
+            code === 'browser-svg-label-paint-order-approximated');
+        if (losses.length) {
+            fail('unresolved_browser_svg', 'Browser SVG paint could not be materialized faithfully', {
+                diagnostics: losses.flatMap(({ code, message, detail }) =>
+                    detail.map(({ domNodeIndex, semanticId, reasons }) => ({
+                        code, level: 'error',
+                        message: `${semanticId ?? `DOM node ${domNodeIndex}`}: ${reasons?.join('; ') ?? message}`,
+                    }))),
+            });
+        }
     }
     const assets = await planAssets(sourcePath, loaded, paths);
     const files = generatedFiles({

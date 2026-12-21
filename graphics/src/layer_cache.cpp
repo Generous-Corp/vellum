@@ -20,7 +20,7 @@ static_assert(sizeof(PaintCommand) == 512,
               "PaintCommand changed: update paint_commands_equal and hash_command");
 static_assert(sizeof(TextStyle) == 56 && sizeof(TextRun) == 88,
               "TextStyle or TextRun changed: update same_style, same_runs and hash_command");
-static_assert(sizeof(BoxShadow) == 32, "BoxShadow changed: update same_shadows and hash_command");
+static_assert(sizeof(BoxShadow) == 36, "BoxShadow changed: update same_shadows and hash_command");
 static_assert(sizeof(LinearGradient) == 104 && sizeof(GradientStop) == 20,
               "LinearGradient changed: update same_gradients and hash_gradient");
 static_assert(sizeof(NodeEffect) == 160 && sizeof(MaterialValue) == 48,
@@ -103,6 +103,7 @@ bool same_shadows(const std::vector<BoxShadow>& a, const std::vector<BoxShadow>&
             !same_float(left.offset_y, right.offset_y) ||
             !same_float(left.blur_radius, right.blur_radius) ||
             !same_float(left.spread_radius, right.spread_radius) ||
+            left.inset != right.inset ||
             !same_color(left.color, right.color)) {
             return false;
         }
@@ -303,6 +304,7 @@ std::uint64_t hash_command(const PaintCommand& command) {
         hash.real(shadow.offset_y);
         hash.real(shadow.blur_radius);
         hash.real(shadow.spread_radius);
+        hash.number(shadow.inset);
         hash.color(shadow.color);
     }
     hash.real(command.border_width);

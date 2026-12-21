@@ -11,6 +11,13 @@ import tempfile
 import unittest
 
 
+try:
+    from .scratch_dir import scratch_dir
+except ImportError:  # Direct script execution.
+    import sys
+    sys.path.append(str(Path(__file__).resolve().parent))  # -I drops the script dir; append keeps the standard library first
+    from scratch_dir import scratch_dir
+
 SCRIPT = Path(__file__).with_name("verify_current_state_docs.py")
 SPEC = importlib.util.spec_from_file_location("verify_current_state_docs", SCRIPT)
 assert SPEC and SPEC.loader
@@ -55,7 +62,7 @@ class Tests(unittest.TestCase):
         verifier.verify_documents(ROOT)
 
     def test_stale_active_claim_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with scratch_dir() as temporary:
             root = Path(temporary)
             required = {
                 *verifier.ACTIVE_REQUIRED,
@@ -105,7 +112,7 @@ class Tests(unittest.TestCase):
             "Once `v0.1.9` is published, the checkout installer installs it.",
             "./scripts/install.sh --version 0.1.9",
         ):
-            with self.subTest(stale=stale), tempfile.TemporaryDirectory() as temporary:
+            with self.subTest(stale=stale), scratch_dir() as temporary:
                 root = Path(temporary)
                 self.copy_document_set(root)
                 verifier.verify_documents(root)
@@ -120,7 +127,7 @@ class Tests(unittest.TestCase):
                     verifier.verify_documents(root)
 
     def test_missing_retirement_statement_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with scratch_dir() as temporary:
             root = Path(temporary)
             self.copy_document_set(root)
             guide = root / "docs/cli/install-artifact.md"
@@ -137,7 +144,7 @@ class Tests(unittest.TestCase):
 
     def test_missing_superseded_release_statement_is_rejected(self) -> None:
         for relative in ("docs/cli/install-artifact.md",):
-            with self.subTest(relative=relative), tempfile.TemporaryDirectory() as temporary:
+            with self.subTest(relative=relative), scratch_dir() as temporary:
                 root = Path(temporary)
                 self.copy_document_set(root)
                 verifier.verify_documents(root)
@@ -154,7 +161,7 @@ class Tests(unittest.TestCase):
                     verifier.verify_documents(root)
 
     def test_readme_without_its_extraction_statement_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with scratch_dir() as temporary:
             root = Path(temporary)
             self.copy_document_set(root)
             readme = root / "README.md"
@@ -176,7 +183,7 @@ class Tests(unittest.TestCase):
                 ("label kept, wrong destination", f" {target}](docs/elsewhere.md)"),
             ):
                 with self.subTest(target=target, case=label), \
-                        tempfile.TemporaryDirectory() as temporary:
+                        scratch_dir() as temporary:
                     root = Path(temporary)
                     self.copy_document_set(root)
                     verifier.verify_documents(root)
@@ -207,7 +214,7 @@ class Tests(unittest.TestCase):
                 f"![alt text {link}](image.png)",
             ):
                 with self.subTest(target=target, hidden=hidden), \
-                        tempfile.TemporaryDirectory() as temporary:
+                        scratch_dir() as temporary:
                     root = Path(temporary)
                     self.copy_document_set(root)
                     verifier.verify_documents(root)
@@ -276,7 +283,7 @@ class Tests(unittest.TestCase):
             ('<img src="missing.png" alt=""> Guide', True),
         )
         for target in ("docs/ownership.md", "docs/cli/install-artifact.md"):
-            with tempfile.TemporaryDirectory() as temporary:
+            with scratch_dir() as temporary:
                 root = Path(temporary)
                 self.copy_document_set(root)
                 (root / image).parent.mkdir(parents=True)
@@ -297,7 +304,7 @@ class Tests(unittest.TestCase):
                                 verifier.verify_documents(root)
 
     def test_coordinate_disagreement_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with scratch_dir() as temporary:
             root = Path(temporary)
             for relative in (
                 "provenance/ownership-map.yaml",

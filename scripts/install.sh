@@ -229,7 +229,7 @@ copy_payload() {
     } > "$library/bin/vellum-native-backend"
     chmod 755 "$library/bin/vellum-native-backend"
   fi
-  if [ -f "$payload/vellum_web_backend.py" ]; then
+  if [ -f "$payload/vellum_web_backend.py" ] && [ -f "$payload/web/manifest.json" ]; then
     {
       printf '%s\n' '#!/bin/sh' 'set -eu'
       printf '%s\n' 'bindir=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)'
@@ -344,8 +344,8 @@ if [ -n "$local_root" ]; then
   cat > "$temporary/metadata.json" <<'JSON'
 {
   "schema": "vellum.sdk-artifact.v1",
-  "framework_version": "0.2.7",
-  "cli_version": "0.2.7",
+  "framework_version": "0.2.10",
+  "cli_version": "0.2.10",
   "cli_api": 1,
   "source_commit": null,
   "target": "local-development",
@@ -373,7 +373,7 @@ JSON
   "verified": false,
   "artifact": null,
   "artifact_sha256": null,
-  "framework_version": "0.2.7",
+  "framework_version": "0.2.10",
   "target": "local-development",
   "source_commit": null
 }
@@ -409,7 +409,8 @@ if [ -n "$version" ]; then
     esac
     case "$(uname -m)" in
       arm64|aarch64) release_arch=arm64 ;;
-      x86_64|amd64) release_arch=x86_64 ;;
+      # Release archives name an x86-64 platform x64, as the renderer lock does.
+      x86_64|amd64) release_arch=x64 ;;
       *) printf 'Unsupported release architecture: %s\n' "$(uname -m)" >&2; exit 1 ;;
     esac
     release_target="$release_os-$release_arch"

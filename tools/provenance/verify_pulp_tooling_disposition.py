@@ -45,7 +45,7 @@ EXPECTED_STATUS = {
     "pulp_adoption": False,
     "pulp_remains_owner": True,
 }
-HEX40 = re.compile(r"^[0-9a-f]{40}$")
+HEX40 = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 GIT_MODES = {"100644", "100755", "120000"}
 

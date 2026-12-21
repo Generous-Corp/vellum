@@ -49,7 +49,7 @@ from typing import Callable
 ROOT = Path(__file__).resolve().parents[2]
 LOCK_PATH = ROOT / "provenance/third-party-lock.json"
 ATTESTATION_PATH = ROOT / "provenance/renderer-attestation.json"
-HEX_40 = re.compile(r"[0-9a-f]{40}")
+HEX_40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})")
 HEX_64 = re.compile(r"[0-9a-f]{64}")
 PLATFORMS = {1: "macos", 2: "ios", 3: "tvos", 4: "watchos", 6: "maccatalyst"}
 
@@ -889,12 +889,15 @@ def fat_slice_name(cputype: int, cpusubtype: int) -> str:
     return NAMED_SUBTYPES.get((name, subtype), f"{name}-subtype{subtype}")
 
 
-def static_archive_contents(data: bytes) -> dict[str, dict[str, list]]:
+def static_archive_contents(
+    data: bytes, inspect_member: Callable[[str, str, bytes], None] | None = None,
+) -> dict[str, dict[str, list]]:
     """Slice -> {"members": [(name, SHA-256)], "symbol_tables": [SHA-256]}.
 
     Independent of the builder's own parser. The symbol table is content: the
     linker resolves members through it. A fat file with two slices of the
-    same CPU type and subtype is refused.
+    same CPU type and subtype is refused. The optional inspector receives every
+    object body after archive names and symbol tables have been decoded.
     """
     pieces: list[tuple[str, bytes]] = []
     magic = int.from_bytes(data[:4], "big") if len(data) >= 4 else 0
@@ -942,6 +945,8 @@ def static_archive_contents(data: bytes) -> dict[str, dict[str, list]]:
             if name.startswith("__.SYMDEF") or name in ("/", "/SYM64/"):
                 tables.append(sha256_bytes(body))
                 continue
+            if inspect_member is not None:
+                inspect_member(arch, name, body)
             members.append((name, sha256_bytes(body)))
         result[arch] = {"members": members, "symbol_tables": tables}
     return result

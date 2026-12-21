@@ -6,13 +6,14 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
-    createApp, Design, jsx, materializeDesign, mount, Path, Text, TextRun, View,
+    createApp, Design, jsx, materializeDesign, mount, Path, Text, TextRun, useState, View,
 } from '../src/index.js';
 import {
     BLEND_MODES,
     decodeFigmaPluginExport,
     normalizeImport,
     resolveTokenLayers,
+    svgAssetToDesignIR,
 } from '../../vellum-design-ir/src/index.js';
 
 const protocol = 'vellum.authoring-host.v1';
@@ -76,6 +77,29 @@ test('materializes imported design with stable ids, tokens, viewport, and behavi
     }))).tree;
     assert.equal(tree.children[0].id, 'main/create');
     assert.equal(JSON.parse(bridge.snapshotStateJSON()).state.model.presses, 1);
+});
+
+test('Design dispatches imported pointer and keyboard lifecycle bindings', () => {
+    const document = fixture();
+    document.source = { key: 'main', revision: 'revision-a' };
+    const events = ['drag', 'release', 'cancel', 'keyUp'];
+    const bindings = {
+        schema: 'vellum.generated-bindings.v1',
+        sourceKey: 'main',
+        revision: 'revision-a',
+        bindings: events.map(event => ({ event, action: event, resolvedNodeId: 'main/create' })),
+    };
+    const bridge = mount(createApp({
+        initialState: { seen: [] },
+        actions: Object.fromEntries(events.map(event => [event, ({ seen }) => ({ seen: [...seen, event] })])),
+        render: () => Design({
+            document, bindings, actions: Object.fromEntries(events.map(event => [event, event])),
+        }),
+    }));
+    const { tree } = JSON.parse(bridge.renderJSON());
+    for (const event of events)
+        bridge.dispatchJSON(JSON.stringify({ protocol, action: tree.children[0].events[event] }));
+    assert.deepEqual(JSON.parse(bridge.snapshotStateJSON()).state.model.seen, events);
 });
 
 test('Design preserves imported root, text, and nested flex dimensions', () => {
@@ -515,6 +539,34 @@ test('Design refuses path fields it would otherwise drop', () => {
         /design path zig path\.winding is not supported/);
 });
 
+test('Design rejects duplicate path paint sources and effects on text runs', () => {
+    const duplicate = {
+        root: { id: 'root', kind: 'view', children: [{
+            id: 'path', kind: 'path', children: [],
+            properties: {
+                path: { d: 'M0 0 L1 1', fill: '#fff' },
+                paint: { fill: '#000' },
+            },
+        }] },
+    };
+    assert.throws(() => materializeDesign(duplicate), /supplies fill in both path and paint/);
+    const duplicateStroke = structuredClone(duplicate);
+    duplicateStroke.root.children[0].properties.path = { d: 'M0 0 L1 1', stroke: '#fff' };
+    duplicateStroke.root.children[0].properties.paint = { stroke: '#000' };
+    assert.throws(() => materializeDesign(duplicateStroke), /supplies stroke in both path and paint/);
+    const duplicateStrokeWidth = structuredClone(duplicate);
+    duplicateStrokeWidth.root.children[0].properties.path = { d: 'M0 0 L1 1', strokeWidth: 2 };
+    duplicateStrokeWidth.root.children[0].properties.paint = { strokeWidth: 3 };
+    assert.throws(() => materializeDesign(duplicateStrokeWidth), /supplies strokeWidth in both path and paint/);
+    const runEffect = {
+        root: { id: 'root', kind: 'text', children: [{
+            id: 'run', kind: 'text-run', text: 'x', children: [],
+            properties: { text: {}, dropShadow: { color: '#000000' } },
+        }] },
+    };
+    assert.throws(() => materializeDesign(runEffect), /text-run run does not support dropShadow/);
+});
+
 test('Design produces a receipt for every token slot', () => {
     const tree = renderTree(slotDocument());
     const nodes = flatten(tree);
@@ -580,6 +632,15 @@ test('Design forwards a border object', () => {
     const border = { width: 3, style: 'solid', color: '#123456' };
     document.root.properties.paint.border = border;
     assert.deepEqual(renderTree(document).style.border, border);
+});
+
+test('Design preserves the inset marker on a box shadow', () => {
+    const document = fixture();
+    const shadow = { inset: true, offsetY: 4, blurRadius: 5, color: '#00000080' };
+    document.root.properties.paint.boxShadow = shadow;
+    assert.deepEqual(renderTree(document).style.boxShadow, shadow);
+    document.root.properties.paint.boxShadow = { ...shadow, inset: 'true' };
+    assert.throws(() => renderTree(document), /inset must be a boolean/);
 });
 
 test('Design rejects a color token on a later shadow', () => {
@@ -987,4 +1048,135 @@ test('DesignIR plot bindings normalize, materialize and render as a plot node', 
     const bound = (candidate) => (candidate.plot !== undefined ? candidate : candidate.children.map(bound).find(Boolean));
     bound(parented.root).children = [{ id: 'main/inner', kind: 'view', children: [] }];
     assert.throws(() => materializeDesign(parented), /binds a plot and cannot have children/);
+});
+
+test('retains an imported SVG path shadow through the application bridge', () => {
+    const source = { key: 'shadow', adapter: 'svg', adapterVersion: '1', formatVersion: '1.1',
+        revision: 'test' };
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+        <path d="M 4 4 L 32 4 L 32 32 Z"
+            style="filter: drop-shadow(1px 2px 3px rgba(255, 160, 0, 0.5))"/>
+    </svg>`;
+    const { document } = svgAssetToDesignIR(svg, { source, retainDropShadows: true });
+    const app = createApp({
+        id: 'svg-shadow',
+        stateVersion: '1',
+        initialState: {},
+        render: () => materializeDesign(document),
+    });
+    const { tree } = JSON.parse(mount(app).renderJSON());
+    const collect = (node) => [
+        ...(node.style?.dropShadow ? [node.style.dropShadow] : []),
+        ...node.children.flatMap(collect),
+    ];
+    assert.deepEqual(collect(tree), [{ color: '#ffa00080', offsetX: 1, offsetY: 2, sigma: 3 }]);
+});
+
+test('retains root and symbol shadows across CSS spellings and clips their reach', () => {
+    const source = { key: 'shadow-forms', adapter: 'svg', adapterVersion: '1', formatVersion: '1.1', revision: 'test' };
+    const svg = `<svg width="40" height="40" style="filter: drop-shadow(50PX\n 3PX currentColor)">
+      <defs><symbol id="s" viewBox="0 0 10 10" style="filter:drop-shadow(1px 2px #12345678)">
+        <rect x="9" y="9" width="1" height="1"/></symbol></defs>
+      <use href="#s" width="20" height="20"/>
+    </svg>`;
+    const { document } = svgAssetToDesignIR(svg, { source, retainDropShadows: true });
+    const shadows = [];
+    const visit = (node) => {
+        if (node.properties?.dropShadow) shadows.push(node.properties.dropShadow);
+        node.children.forEach(visit);
+    };
+    visit(document.root);
+    assert.deepEqual(shadows, [
+        { color: '#000000', offsetX: 50, offsetY: 3, sigma: 0 },
+        { color: '#12345678', offsetX: 1, offsetY: 2, sigma: 0 },
+    ]);
+    assert.equal(document.root.properties.paint.overflow, 'hidden');
+    const compiled = svgAssetToDesignIR(
+        '<svg width="40" height="40"><path d="M0 0L10 0L10 10Z" style="filter:drop-shadow(1px 2px 3px #0008)"/></svg>',
+        { source, retainDropShadows: true, nodeBudget: 1 },
+    );
+    assert.equal(compiled.mode, 'compiled');
+    assert.match(compiled.document.lossReport.losses[0].message, /cannot carry CSS drop shadows/);
+});
+
+test('retained imported leaves respect source, actions, mutation and duplicate ids', () => {
+    const path = Object.freeze({
+        id: 'stroke', kind: 'path', children: Object.freeze([]),
+        identity: Object.freeze({ strategy: 'provider', sourceId: 'line' }),
+        properties: Object.freeze({ path: Object.freeze({ d: 'M0 0L1 1' }) }),
+    });
+    const doc = { source: { adapter: 'svg' },
+        root: { id: 'panel', kind: 'view', properties: {}, children: [path] } };
+    const element = () => materializeDesign(doc).props.children[0];
+    const first = element();
+    assert.equal(first, element());
+    assert.equal(renderTree(doc).children[0].anchor, 'svg:line');
+    doc.source.adapter = 'other';
+    assert.equal(renderTree(doc).children[0].anchor, 'other:line');
+    assert.ok(renderTree(doc, { actions: { stroke: () => {} } }).children[0].events.press);
+    assert.equal(renderTree(doc).children[0].events, undefined);
+    doc.root.children.push(path);
+    assert.throws(() => renderTree(doc), /duplicate/);
+    doc.root.children.pop();
+    const geometry = { d: 'M0 0L5 5' };
+    doc.root.children[0] = Object.freeze({ ...path, properties: Object.freeze({ path: geometry }) });
+    assert.equal(renderTree(doc).children[0].d, geometry.d);
+    geometry.d = 'M0 0L9 9';
+    assert.equal(renderTree(doc).children[0].d, geometry.d);
+    doc.root.children[0] = Object.freeze({ ...path,
+        properties: Object.freeze({ path: Object.freeze({ d: 7 }) }) });
+    for (let i = 0; i < 2; i++) assert.throws(() => renderTree(doc), /SVG path data/);
+});
+
+test('a retained text element can become a root without leaking root dimensions', () => {
+    const child = Object.freeze({ id: 'title', kind: 'text', text: 'Studio',
+        properties: Object.freeze({}), children: Object.freeze([]) });
+    const doc = { root: { id: 'panel', kind: 'view', properties: {}, children: [child] } };
+    const retained = materializeDesign(doc).props.children[0];
+    const app = mount(() => retained);
+    assert.equal(JSON.parse(app.renderJSON()).tree.style.width, 800);
+    assert.equal(JSON.parse(app.renderJSON()).tree.style.height, 600);
+    assert.equal(renderTree(doc).children[0].style.width, undefined);
+    assert.throws(() => mount(() => View({ children: [retained, retained] })).renderJSON(), /duplicate/);
+});
+
+test('restores a legacy imported layout with stateless primitive frames', () => {
+    let legacy = true;
+    let unrelated = false;
+    function Unrelated() {
+        return jsx('view', { id: 'unrelated' });
+    }
+    function Application() {
+        const [label, setLabel] = useState('Initial');
+        const root = {
+            kind: 'view', id: 'main/root', children: [
+                { kind: 'text', id: 'main/label', text: label, children: [] },
+            ],
+        };
+        const onPress = () => setLabel('Edited');
+        return jsx(Imported, { root, label, onPress });
+    }
+    function Imported({ root, label, onPress }) {
+        if (!legacy) return Design({ document: { root }, actions: { 'main/root': onPress } });
+        const children = [jsx(Text, { id: 'main/label', text: label }, 'main/label')];
+        if (unrelated) children.push(jsx(Unrelated, {}, 'unrelated'));
+        return jsx(View, { id: 'main/root', onPress, children });
+    }
+    const old = mount(createApp(Application));
+    const action = JSON.parse(old.renderJSON()).tree.events.press;
+    old.dispatchJSON(JSON.stringify({ protocol, action }));
+    const legacySnapshot = old.snapshotStateJSON();
+    unrelated = true;
+    old.renderJSON();
+    const unrelatedSnapshot = old.snapshotStateJSON();
+
+    legacy = false;
+    const current = mount(createApp(Application));
+    assert.equal(JSON.parse(current.renderJSON()).tree.children[0].text, 'Initial');
+    assert.throws(() => current.restoreStateJSON(unrelatedSnapshot), /incompatible/);
+    // The historical Design wrapper existed in both releases.
+    const migrated = JSON.parse(current.restoreStateJSON(legacySnapshot));
+    assert.equal(migrated.tree.children[0].text, 'Edited');
+    const restored = JSON.parse(current.snapshotStateJSON());
+    assert.ok(restored.state.frames.every((frame) => !frame.id.includes('/key:')));
 });

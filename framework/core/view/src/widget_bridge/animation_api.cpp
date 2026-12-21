@@ -64,7 +64,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
         auto id = args.get<std::string>(0, "");
         auto dur = static_cast<float>(args.get<double>(1, 0.15));
         // Store transition duration on the view's theme as a dimension token.
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (v) {
             auto theme = v->theme();
             theme.dimensions["transition.duration"] = dur;
@@ -79,7 +79,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
     register_bridge_function(api, "setTransition", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto css = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (!v) return choc::value::Value();
         if (css.empty() || css == "none") {
             v->clear_transitions();
@@ -97,7 +97,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
     register_bridge_function(api, "setTransitionProperty", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto props = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.style_target(id);
+        auto* v = id.empty() ? &self.root_view() : self.style_target(id);
         if (!v) return choc::value::Value();
         std::vector<TransitionSpec> ts;
         std::string acc;
@@ -126,7 +126,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
     register_bridge_function(api, "setTransitionTimingFunction", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto easing_str = args.get<std::string>(1, "ease");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         auto current = v->transitions();
         for (auto& t : current) {
@@ -140,7 +140,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
     register_bridge_function(api, "setTransitionDelay", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto delay = static_cast<float>(args.get<double>(1, 0.0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
         auto current = v->transitions();
         for (auto& t : current) t.delay_seconds = delay;
@@ -153,7 +153,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
         auto id = args.get<std::string>(0, "");
         auto x = static_cast<float>(args.get<double>(1, 0));
         auto y = static_cast<float>(args.get<double>(2, 0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_translate(x, y);
         return choc::value::Value();
     });
@@ -162,7 +162,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
     register_bridge_function(api, "setRotation", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto deg = static_cast<float>(args.get<double>(1, 0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_rotation(deg);
         return choc::value::Value();
     });
@@ -181,7 +181,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
         auto d = static_cast<float>(args.get<double>(4, 1.0));
         auto e = static_cast<float>(args.get<double>(5, 0.0));
         auto f = static_cast<float>(args.get<double>(6, 0.0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_transform_matrix(a, b, c, d, e, f);
         return choc::value::Value();
     });
@@ -191,7 +191,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
     // the inline `transform` property in CSS.
     register_bridge_function(api, "clearTransform", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->clear_transform_matrix();
         return choc::value::Value();
     });
@@ -201,7 +201,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
         auto id = args.get<std::string>(0, "");
         auto x = static_cast<float>(args.get<double>(1, 0.5));
         auto y = static_cast<float>(args.get<double>(2, 0.5));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_transform_origin(x, y);
         return choc::value::Value();
     });
@@ -275,7 +275,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
     register_bridge_function(api, "setAnimation", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto arg1 = args.get<std::string>(1, "");
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (!v) return choc::value::Value();
 
         // Legacy control-token dispatch.
@@ -365,7 +365,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
     register_bridge_function(api, "setScale", [&self](choc::javascript::ArgumentList args) {
         auto id = args.get<std::string>(0, "");
         auto s = static_cast<float>(args.get<double>(1, 1.0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_scale(s);
         return choc::value::Value();
     });
@@ -382,7 +382,7 @@ void BridgeRegistrars::register_animation_style_api(WidgetBridge& self) {
         auto id = args.get<std::string>(0, "");
         auto x = static_cast<float>(args.get<double>(1, 0.0));
         auto y = static_cast<float>(args.get<double>(2, 0.0));
-        auto* v = id.empty() ? &self.root_ : self.widget(id);
+        auto* v = id.empty() ? &self.root_view() : self.widget(id);
         if (v) v->set_skew(x, y);
         return choc::value::Value();
     });

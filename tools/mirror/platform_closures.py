@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Platform closure records: what each platform other than macOS compiles.
+"""Platform closure records: what each indexed platform compiles.
 
 The export receipt's closures describe one configuration, Darwin arm64 with
 Skia. Every other platform's build graph comes from Pulp's own configure for
@@ -23,7 +23,7 @@ record; it runs no git. The mirror
 build (tools/mirror/mirror_package.py) plans a platform only from a record
 that passes, and the provenance lane checks every record.
 
-macOS needs no record: the receipt's closures are its closures.
+macOS uses the receipt's closures only when it has no indexed record.
 """
 
 from __future__ import annotations
@@ -48,11 +48,15 @@ RECORD_KEYS = {"schema", "platform", "pulp_repository", "pulp_sha", "tool", "con
 EXPORT_RUN = re.compile(r"https://github\.com/Generous-Corp/pulp/actions/runs/[1-9][0-9]*\Z")
 PULP_REPOSITORY = "Generous-Corp/pulp"
 EXPORTER = "tools/scripts/vellum_closure.py"
-SHA40 = re.compile(r"[0-9a-f]{40}\Z")
+SHA40 = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{40})\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 UNIT_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
-# The platform the export receipt's closures describe; it has no record.
+# The platform the historical export receipt's closures describe.
 RECEIPT_PLATFORM = "macos-arm64"
+# Pulp builds its view-audio target for macOS only. Membership is read from the
+# recorded closure (the targets it carries and links), never from file names:
+# pulp-view-core itself owns sources such as midi_learn_menu.cpp.
+VIEW_AUDIO_TARGET = "pulp-view-audio"
 # Each platform key and the configure identity its closures must carry
 # (CMake's CMAKE_SYSTEM_NAME and CMAKE_SYSTEM_PROCESSOR, as Pulp's exporter
 # records them).
@@ -78,7 +82,7 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def verify_export_artifact(key: str, record: dict[str, Any], archive: bytes) -> None:
+def verify_export_artifact(repo: Path, key: str, record: dict[str, Any], archive: bytes) -> None:
     """Prove a downloaded Pulp closure artifact is the one named by ``record``.
 
     The record is Vellum-controlled, so its hashes are not evidence by
@@ -118,7 +122,6 @@ def verify_export_artifact(key: str, record: dict[str, Any], archive: bytes) -> 
         if not isinstance(export_meta, dict) or any(export_meta.get(name) != value
                                                     for name, value in expected_meta.items()):
             raise RecordError(f"{ROOT}/{key}/record.json: downloaded export.json does not match the record")
-        units = []
         downloaded_units = []
         for unit in record["units"]:
             name = f"{unit['name']}.json"
@@ -130,7 +133,8 @@ def verify_export_artifact(key: str, record: dict[str, Any], archive: bytes) -> 
                 json.loads(data)
             except (UnicodeDecodeError, ValueError) as exc:
                 raise RecordError(f"{ROOT}/{key}/record.json: downloaded {name} is not JSON: {exc}") from exc
-            units.append(unit)
+            if data != (repo / unit["closure_manifest"]).read_bytes():
+                raise RecordError(f"{unit['closure_manifest']}: differs from the downloaded Pulp manifest")
             downloaded_units.append({"name": unit["name"], "closure_sha256": digest})
         downloaded_binding = manifest_binding_sha256(export["artifact_sha256"], downloaded_units)
         if export["manifest_sha256"] != downloaded_binding:
@@ -190,13 +194,23 @@ def index(repo: Path) -> dict[str, str]:
             raise RecordError(f"{ancestor.as_posix()}: platform index ancestor must not be a symlink")
     if not (repo / INDEX).exists() and not (repo / INDEX).is_symlink():
         return {}
-    document = _load_json(repo, INDEX, "the platform index")
+    return parse_index(_load_json(repo, INDEX, "the platform index"))
+
+
+def record_present(repo: Path, key: str) -> bool:
+    """Whether a platform directory carries a record, including invalid symlinks."""
+    directory = repo / ROOT / key
+    record = directory / "record.json"
+    return directory.is_symlink() or record.is_symlink() or record.exists()
+
+
+def parse_index(document: Any) -> dict[str, str]:
     if not isinstance(document, dict) or set(document) != {"schema", "platforms"} \
             or document["schema"] != INDEX_SCHEMA or not isinstance(document["platforms"], dict):
         raise RecordError(f"{INDEX}: must be an object with schema {INDEX_SCHEMA} and a platforms object")
     out = {}
     for key, relative in sorted(document["platforms"].items()):
-        if key not in IDENTITIES or key == RECEIPT_PLATFORM:
+        if key not in IDENTITIES:
             raise RecordError(f"{INDEX}: {key!r} is not a platform that takes a record")
         if relative != f"{ROOT}/{key}/record.json":
             raise RecordError(f"{INDEX}: the record of {key} is {ROOT}/{key}/record.json, not {relative!r}")
@@ -377,6 +391,13 @@ def _check_identity(at: str, key: str, identity: Any) -> None:
         raise RecordError(f"{at}: configure identity must describe the Release GPU Skia build")
 
 
+def carries_view_audio(closure: dict[str, Any]) -> bool:
+    """Whether a recorded closure builds or links Pulp's view-audio target."""
+    targets = [target for target in closure.get("targets", []) if isinstance(target, dict)]
+    return any(target.get("name") == VIEW_AUDIO_TARGET or VIEW_AUDIO_TARGET in target.get("link_targets", [])
+               for target in targets)
+
+
 def _load_closure(repo: Path, manifest: str, key: str, name: str) -> dict[str, Any]:
     closure = _load_json(repo, manifest, "the closure manifest")
     if not isinstance(closure, dict) or closure.get("schema") not in CLOSURE_SCHEMAS:
@@ -394,6 +415,9 @@ def _load_closure(repo: Path, manifest: str, key: str, name: str) -> dict[str, A
     _check_options_platform(manifest, key, options)
     _check_options_claims(manifest, options)
     _check_graph_shape(manifest, closure, key)
+    if key != RECEIPT_PLATFORM and carries_view_audio(closure):
+        raise RecordError(f"{manifest}: non-macOS platform closure carries {VIEW_AUDIO_TARGET}, "
+                          "which Pulp builds for macOS only")
     return closure
 
 
@@ -526,8 +550,7 @@ def errors(repo: Path) -> list[str]:
                 found.append(f"{ROOT}/{child.name}: platform entry must not be a symlink")
             elif child.is_dir():
                 record = child / "record.json"
-                if child.name in IDENTITIES and child.name != RECEIPT_PLATFORM \
-                        and not record.is_symlink() and not record.exists():
+                if child.name in IDENTITIES and not record_present(repo, child.name):
                     found.extend(_staging_errors(repo, child))
                     continue
                 found.append(f"{ROOT}/{child.name}/ is not listed in {INDEX}")

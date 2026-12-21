@@ -4,6 +4,7 @@ import {
     mkdirSync,
     mkdtempSync,
     readFileSync,
+    rmSync,
     writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -43,6 +44,11 @@ function prepareFixture() {
     mount(App);
 `);
     return fixture;
+}
+
+// prepareFixture() returns <tmp>/vellum-source-map-fixture-XXXX/app.
+function removeFixture(fixture) {
+    rmSync(dirname(fixture), { recursive: true, force: true });
 }
 
 function buildFixture(format) {
@@ -91,75 +97,87 @@ test('native IIFE maps the Phase 3 TSX exception to its exact source location', 
         readFileSync(phase3Entry, 'utf8').split('\n')[39],
         "        throw new Error('phase3-source-map-proof');",
     );
-    const { output } = buildFixture('iife');
-    const context = vm.createContext({
-        clearTimeout() {},
-        setTimeout() { return 1; },
-    });
-    vm.runInContext(readFileSync(output, 'utf8'), context, { filename: output });
-    const action = mappedAction(context.__vellum);
-    let thrown;
+    const { fixture, output } = buildFixture('iife');
     try {
-        context.__vellum.dispatchJSON(JSON.stringify({
-            protocol: context.__vellum.protocol, action, payload: null,
-        }));
-    } catch (error) {
-        thrown = error;
+        const context = vm.createContext({
+            clearTimeout() {},
+            setTimeout() { return 1; },
+        });
+        vm.runInContext(readFileSync(output, 'utf8'), context, { filename: output });
+        const action = mappedAction(context.__vellum);
+        let thrown;
+        try {
+            context.__vellum.dispatchJSON(JSON.stringify({
+                protocol: context.__vellum.protocol, action, payload: null,
+            }));
+        } catch (error) {
+            thrown = error;
+        }
+        assert.ok(thrown);
+        assertDiagnostic(JSON.parse(context.__vellumMapExceptionJSON(thrown)));
+        assert.ok(
+            readFileSync(`${output}.map`, 'utf8').includes('vellum://app/src/App.tsx'),
+        );
+    } finally {
+        removeFixture(fixture);
     }
-    assert.ok(thrown);
-    assertDiagnostic(JSON.parse(context.__vellumMapExceptionJSON(thrown)));
-    assert.ok(
-        readFileSync(`${output}.map`, 'utf8').includes('vellum://app/src/App.tsx'),
-    );
 });
 
 test('browser ESM maps the same Phase 3 TSX exception', () => {
     const { fixture, output } = buildFixture('esm');
-    const runner = join(fixture, 'run-mapped-error.mjs');
-    writeFileSync(runner, `
-      globalThis.setTimeout = () => 1;
-      globalThis.clearTimeout = () => {};
-      await import(${JSON.stringify(new URL(`file://${output}`).href)});
-      const pending = [JSON.parse(globalThis.__vellum.renderJSON()).tree];
-      let action = null;
-      while (pending.length) {
-        const node = pending.pop();
-        if (node.id === 'mapped-error') { action = node.events.press; break; }
-        pending.push(...(node.children || []));
-      }
-      try {
-        globalThis.__vellum.dispatchJSON(JSON.stringify({
-          protocol: globalThis.__vellum.protocol, action, payload: null,
-        }));
-      } catch (error) {
-        process.stdout.write(globalThis.__vellumMapExceptionJSON(error));
-      }
-    `);
-    const run = spawnSync(process.execPath, [runner], { encoding: 'utf8' });
-    assert.equal(run.status, 0, run.stderr);
-    assertDiagnostic(JSON.parse(run.stdout));
+    try {
+        const runner = join(fixture, 'run-mapped-error.mjs');
+        writeFileSync(runner, `
+          globalThis.setTimeout = () => 1;
+          globalThis.clearTimeout = () => {};
+          await import(${JSON.stringify(new URL(`file://${output}`).href)});
+          const pending = [JSON.parse(globalThis.__vellum.renderJSON()).tree];
+          let action = null;
+          while (pending.length) {
+            const node = pending.pop();
+            if (node.id === 'mapped-error') { action = node.events.press; break; }
+            pending.push(...(node.children || []));
+          }
+          try {
+            globalThis.__vellum.dispatchJSON(JSON.stringify({
+              protocol: globalThis.__vellum.protocol, action, payload: null,
+            }));
+          } catch (error) {
+            process.stdout.write(globalThis.__vellumMapExceptionJSON(error));
+          }
+        `);
+        const run = spawnSync(process.execPath, [runner], { encoding: 'utf8' });
+        assert.equal(run.status, 0, run.stderr);
+        assertDiagnostic(JSON.parse(run.stdout));
+    } finally {
+        removeFixture(fixture);
+    }
 });
 
 test('source-map loading fails closed for missing and malformed maps', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'vellum-source-map-invalid-'));
-    const bundlePath = join(directory, 'app.js');
-    writeFileSync(bundlePath, 'void 0;');
-    await assert.rejects(
-        finalizeBundleSourceMap({ bundlePath, projectRoot: directory, packageRoot }),
-        /VELLUM_SOURCE_MAP_MISSING_OR_MALFORMED/,
-    );
-    writeFileSync(`${bundlePath}.map`, '{"version":3,"sources":[]}');
-    await assert.rejects(
-        finalizeBundleSourceMap({ bundlePath, projectRoot: directory, packageRoot }),
-        /malformed source map/,
-    );
-    assert.throws(
-        () => normalizeSourceMap({
-            version: 3, sources: ['app.ts'], sourcesContent: [''],
-            names: [], mappings: '!',
-        }, { mapPath: `${bundlePath}.map`, projectRoot: directory, packageRoot }),
-        /invalid base64 VLQ/,
-    );
+    try {
+        const bundlePath = join(directory, 'app.js');
+        writeFileSync(bundlePath, 'void 0;');
+        await assert.rejects(
+            finalizeBundleSourceMap({ bundlePath, projectRoot: directory, packageRoot }),
+            /VELLUM_SOURCE_MAP_MISSING_OR_MALFORMED/,
+        );
+        writeFileSync(`${bundlePath}.map`, '{"version":3,"sources":[]}');
+        await assert.rejects(
+            finalizeBundleSourceMap({ bundlePath, projectRoot: directory, packageRoot }),
+            /malformed source map/,
+        );
+        assert.throws(
+            () => normalizeSourceMap({
+                version: 3, sources: ['app.ts'], sourcesContent: [''],
+                names: [], mappings: '!',
+            }, { mapPath: `${bundlePath}.map`, projectRoot: directory, packageRoot }),
+            /invalid base64 VLQ/,
+        );
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
 });
 
 test('blanking SDK install-path comments preserves generated line geometry', () => {
@@ -204,33 +222,37 @@ test('blanking SDK install-path comments keeps CRLF bundles line-aligned', () =>
 
 test('finalizing a bundle blanks SDK install-path comments in the written output', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'vellum-source-map-relocatable-'));
-    const bundlePath = join(directory, 'app.js');
-    writeFileSync(bundlePath, [
-        '// ../lib/vellum-installs/0.1.0-test-abc/ui/src/runtime.js',
-        'var runtime = 1;',
-        '// src/App.tsx',
-        'var app = runtime;',
-        '//# sourceMappingURL=app.js.map',
-        '',
-    ].join('\n'));
-    writeFileSync(`${bundlePath}.map`, JSON.stringify({
-        version: 3,
-        sources: ['src/App.tsx'],
-        sourcesContent: ['export const app = 1;\n'],
-        names: [],
-        mappings: 'AAAA',
-    }));
+    try {
+        const bundlePath = join(directory, 'app.js');
+        writeFileSync(bundlePath, [
+            '// ../lib/vellum-installs/0.1.0-test-abc/ui/src/runtime.js',
+            'var runtime = 1;',
+            '// src/App.tsx',
+            'var app = runtime;',
+            '//# sourceMappingURL=app.js.map',
+            '',
+        ].join('\n'));
+        writeFileSync(`${bundlePath}.map`, JSON.stringify({
+            version: 3,
+            sources: ['src/App.tsx'],
+            sourcesContent: ['export const app = 1;\n'],
+            names: [],
+            mappings: 'AAAA',
+        }));
 
-    await finalizeBundleSourceMap({ bundlePath, projectRoot: directory, packageRoot });
+        await finalizeBundleSourceMap({ bundlePath, projectRoot: directory, packageRoot });
 
-    const written = readFileSync(bundlePath, 'utf8');
-    assert.equal(written.includes('vellum-installs'), false);
-    assert.deepEqual(written.split('\n').slice(0, 4), [
-        '',
-        'var runtime = 1;',
-        '// src/App.tsx',
-        'var app = runtime;',
-    ]);
+        const written = readFileSync(bundlePath, 'utf8');
+        assert.equal(written.includes('vellum-installs'), false);
+        assert.deepEqual(written.split('\n').slice(0, 4), [
+            '',
+            'var runtime = 1;',
+            '// src/App.tsx',
+            'var app = runtime;',
+        ]);
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
 });
 
 test('blanking covers indented labels and every line separator', () => {
@@ -257,32 +279,38 @@ test('blanking covers indented labels and every line separator', () => {
 for (const format of ['iife', 'esm']) {
     test(`a real ${format} bundle built from an install prefix names no install path`, () => {
         const prefix = mkdtempSync(join(tmpdir(), 'vellum-installed-sdk-'));
-        const installed = join(prefix, 'lib/vellum-installs/0.1.0-test-abc/ui');
-        mkdirSync(dirname(installed), { recursive: true });
-        cpSync(packageRoot, installed, { recursive: true });
+        let fixture;
+        try {
+            const installed = join(prefix, 'lib/vellum-installs/0.1.0-test-abc/ui');
+            mkdirSync(dirname(installed), { recursive: true });
+            cpSync(packageRoot, installed, { recursive: true });
 
-        const fixture = prepareFixture();
-        const extension = format === 'esm' ? 'mjs' : 'js';
-        const output = join(fixture, `build/installed.${extension}`);
-        const built = spawnSync(
-            process.execPath,
-            [join(installed, 'scripts/build-project.mjs'),
-                join(fixture, 'src/App.tsx'), output],
-            {
-                cwd: fixture,
-                encoding: 'utf8',
-                env: { ...process.env, VELLUM_BUILD_FORMAT: format },
-            },
-        );
-        assert.equal(built.status, 0, built.stderr);
-
-        for (const artifact of [output, `${output}.map`]) {
-            const text = readFileSync(artifact, 'utf8');
-            assert.equal(
-                text.includes('vellum-installs'), false,
-                `${artifact} leaked the SDK install path`,
+            fixture = prepareFixture();
+            const extension = format === 'esm' ? 'mjs' : 'js';
+            const output = join(fixture, `build/installed.${extension}`);
+            const built = spawnSync(
+                process.execPath,
+                [join(installed, 'scripts/build-project.mjs'),
+                    join(fixture, 'src/App.tsx'), output],
+                {
+                    cwd: fixture,
+                    encoding: 'utf8',
+                    env: { ...process.env, VELLUM_BUILD_FORMAT: format },
+                },
             );
-            assert.equal(text.includes(prefix), false, `${artifact} leaked ${prefix}`);
+            assert.equal(built.status, 0, built.stderr);
+
+            for (const artifact of [output, `${output}.map`]) {
+                const text = readFileSync(artifact, 'utf8');
+                assert.equal(
+                    text.includes('vellum-installs'), false,
+                    `${artifact} leaked the SDK install path`,
+                );
+                assert.equal(text.includes(prefix), false, `${artifact} leaked ${prefix}`);
+            }
+        } finally {
+            rmSync(prefix, { recursive: true, force: true });
+            if (fixture) removeFixture(fixture);
         }
     });
 }

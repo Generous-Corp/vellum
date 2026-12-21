@@ -51,6 +51,19 @@ class BrowserProvenanceTests(unittest.TestCase):
             with self.assertRaises(BrowserProvenanceError):
                 validate_record(record, browser)
 
+    def test_a_64_hex_source_action_is_not_a_pin(self) -> None:
+        # Action repositories use SHA-1, so a 64-hex ref names a movable branch or tag. HOLD 1310-r1-f1.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            browser = self.make_browser(root)
+            record = self.make_record(root, browser)
+            self.assertEqual(validate_record(record, browser)["version"], "151.0.7922.47")
+            data = json.loads(record.read_text(encoding="utf-8"))
+            data["source_action"] = "browser-actions/setup-chrome@" + "2e" * 32
+            record.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaisesRegex(BrowserProvenanceError, "invalid source action ref"):
+                validate_record(record, browser)
+
     def test_unrecorded_browser_is_reported_unverified(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             browser = self.make_browser(Path(temporary))

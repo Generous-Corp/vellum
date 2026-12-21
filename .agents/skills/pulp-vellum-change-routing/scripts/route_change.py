@@ -25,7 +25,7 @@ from routing_evidence import (  # noqa: E402
     validate_emergency as _validate_emergency,
 )
 
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA_RE = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 OWNER_RE = re.compile(
     r"^@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})"
     r"(?:/[A-Za-z0-9](?:[A-Za-z0-9_-]{0,99}))?$"

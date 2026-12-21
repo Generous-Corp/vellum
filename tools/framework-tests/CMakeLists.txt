@@ -6,6 +6,9 @@
 
 # Set the default before creating targets so the helper and standalone tests
 # use the same slices as the configured macOS build.
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    gpu_diagnostics_test.cpp)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(CMAKE_OSX_ARCHITECTURES arm64)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_ARCHITECTURES)
@@ -48,6 +51,19 @@ function(vellum_add_framework_test name)
     endforeach()
 endfunction()
 
+# Compile the compute interface without creating a device or running an app.
+add_executable(vellum-framework-gpu-compute-header-test
+    gpu_compute_header_test.cpp)
+target_include_directories(vellum-framework-gpu-compute-header-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/render/include")
+set_target_properties(vellum-framework-gpu-compute-header-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    gpu_compute_header_test.cpp)
+add_test(NAME vellum.framework.gpu-compute-header COMMAND vellum-framework-gpu-compute-header-test)
+set_tests_properties(vellum.framework.gpu-compute-header PROPERTIES LABELS framework)
+
 # Keep a public-header consumer independent from the mirrored implementation
 # targets so missing standard-library includes fail at the package boundary.
 add_executable(vellum-framework-web-view-header-consumer-test
@@ -79,6 +95,206 @@ set_tests_properties(vellum.framework.runtime-log-header-consumer PROPERTIES LAB
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     runtime_log_header_consumer_test.cpp)
 
+# vellum_add_direct_framework_test(<name> SOURCE <test> FRAMEWORK_SOURCES <framework/core/...>...
+#                                  [LIBS <lib>...] [TIMEOUT <seconds>])
+# A test that compiles framework sources itself, for code the mirror closures do
+# not build on every host. It links vellum-tracing when that target exists, so a
+# tracing build compiles those sources with the trace switch like every other
+# framework object, and CMAKE_DL_LIBS for the dynamic loader.
+function(vellum_add_direct_framework_test name)
+    cmake_parse_arguments(PARSE_ARGV 1 _direct "" "SOURCE;TIMEOUT" "FRAMEWORK_SOURCES;LIBS")
+    set(_target "vellum-framework-${name}-test")
+    set(_sources "${_direct_SOURCE}")
+    foreach(_framework_source IN LISTS _direct_FRAMEWORK_SOURCES)
+        list(APPEND _sources "${PROJECT_SOURCE_DIR}/${_framework_source}")
+    endforeach()
+    add_executable(${_target} ${_sources})
+    target_include_directories(${_target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${PROJECT_SOURCE_DIR}/framework/core/platform/include"
+        "${PROJECT_SOURCE_DIR}/framework/core/events/include"
+        "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
+        "${VELLUM_MIRROR_CHOC_ROOT}")
+    set_target_properties(${_target} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(${_target} PRIVATE ${CMAKE_DL_LIBS} ${_direct_LIBS})
+    if(TARGET vellum-tracing)
+        target_link_libraries(${_target} PRIVATE vellum-tracing)
+    endif()
+    add_test(NAME vellum.framework.${name} COMMAND ${_target})
+    set_tests_properties(vellum.framework.${name} PROPERTIES LABELS framework)
+    if(_direct_TIMEOUT)
+        set_tests_properties(vellum.framework.${name} PROPERTIES TIMEOUT ${_direct_TIMEOUT})
+    endif()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES "${_direct_SOURCE}")
+endfunction()
+
+# The binary-unique name is mirrored only for the Linux and Windows platform
+# closures, so this test compiles it directly and runs on every host.
+vellum_add_direct_framework_test(binary-unique-name
+    SOURCE binary_unique_name_test.cpp
+    FRAMEWORK_SOURCES framework/core/platform/src/binary_unique_name.cpp)
+
+# Popup placement and focus decisions are pure arithmetic in popup_window.cpp.
+vellum_add_direct_framework_test(popup-placement
+    SOURCE popup_placement_test.cpp
+    FRAMEWORK_SOURCES framework/core/platform/src/popup_window.cpp)
+
+# The no-backend contracts of the non-Apple event stubs.
+vellum_add_direct_framework_test(event-stubs-contract
+    SOURCE event_stubs_contract_test.cpp
+    FRAMEWORK_SOURCES framework/core/events/src/message_loop_pump_stub.cpp
+                      framework/core/events/src/plugin_main_thread_stub.cpp)
+
+# The no-popup stub needs a main-thread scope, which only the Apple backend
+# provides in this tree.
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    vellum_add_direct_framework_test(popup-window-stub
+        SOURCE popup_window_stub_test.cpp
+        FRAMEWORK_SOURCES framework/core/platform/src/popup_window_stub.cpp
+                          framework/core/platform/src/main_thread.cpp
+        LIBS "-framework CoreFoundation"
+        TIMEOUT 30)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES popup_window_stub_test.cpp)
+endif()
+
+# File-drag validation and recorder delivery need a main-thread scope, which
+# only the Apple backend provides in this tree; the stub drag backend stands in
+# for the system drag.
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    vellum_add_direct_framework_test(file-drag
+        SOURCE file_drag_test.mm
+        FRAMEWORK_SOURCES framework/core/platform/src/file_drag.cpp
+                          framework/core/platform/src/file_drag_stub.cpp
+                          framework/core/platform/src/main_thread.cpp
+        LIBS "-framework CoreFoundation"
+        TIMEOUT 30)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES file_drag_test.mm)
+endif()
+# MIDI controller decoding, learn classification and takeover: pure functions
+# over raw bytes, from the state headers the foundation unit carries.
+vellum_add_framework_test(midi-learn-decode
+    SOURCES midi_learn_decode_test.cpp
+    UNITS Vellum::MirrorFoundation)
+
+# The preset program map is pure data. Its source is mirrored only for the
+# Linux and Windows state closures, so this test compiles it directly and runs
+# on every host.
+add_executable(vellum-framework-preset-program-map-test
+    preset_program_map_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/state/src/preset_program_map.cpp")
+target_include_directories(vellum-framework-preset-program-map-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/state/include"
+    "${VELLUM_MIRROR_CHOC_ROOT}")
+# It compiles a framework source, so a tracing build compiles it with the trace
+# switch like every other framework object.
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-preset-program-map-test PRIVATE vellum-tracing)
+endif()
+set_target_properties(vellum-framework-preset-program-map-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.preset-program-map
+    COMMAND vellum-framework-preset-program-map-test)
+set_tests_properties(vellum.framework.preset-program-map PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    preset_program_map_test.cpp)
+
+# The preset metadata store merges edits made by other instances of the same
+# file. It compiles here directly: the macOS unit library does not carry it.
+add_executable(vellum-framework-preset-metadata-store-test
+    preset_metadata_store_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/state/src/preset_metadata_store.cpp")
+target_include_directories(vellum-framework-preset-metadata-store-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/state/include"
+    "${VELLUM_MIRROR_CHOC_ROOT}")
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-preset-metadata-store-test PRIVATE vellum-tracing)
+endif()
+set_target_properties(vellum-framework-preset-metadata-store-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.preset-metadata-store
+    COMMAND vellum-framework-preset-metadata-store-test)
+set_tests_properties(vellum.framework.preset-metadata-store PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    preset_metadata_store_test.cpp)
+
+# The XML properties file compiles here directly, with the durable file
+# replacement and the vendored parser it reads through.
+add_executable(vellum-framework-xml-properties-file-backup-test
+    xml_properties_file_backup_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/state/src/xml_properties_file.cpp"
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/src/durable_file_replacement.cpp"
+    "${PROJECT_SOURCE_DIR}/framework/external/pugixml/pugixml.cpp")
+target_include_directories(vellum-framework-xml-properties-file-backup-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/state/include"
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
+    "${PROJECT_SOURCE_DIR}/framework/external/pugixml")
+set_target_properties(vellum-framework-xml-properties-file-backup-test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON)
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-xml-properties-file-backup-test PRIVATE vellum-tracing)
+endif()
+add_test(NAME vellum.framework.xml-properties-file-backup
+    COMMAND vellum-framework-xml-properties-file-backup-test)
+set_tests_properties(vellum.framework.xml-properties-file-backup PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    xml_properties_file_backup_test.cpp)
+
+# The scripted-UI capability model and the autocap scanner over the runtime
+# headers the foundation unit carries.
+vellum_add_framework_test(reload-capabilities
+    SOURCES reload_capabilities_test.cpp
+    UNITS Vellum::MirrorFoundation)
+vellum_add_framework_test(reload-autocaps
+    SOURCES reload_autocaps_test.cpp
+    UNITS Vellum::MirrorFoundation)
+
+# The plug-in instance hook registry compiles its own source: it is mirrored
+# only for the Linux and Windows closures.
+add_executable(vellum-framework-plugin-instance-hooks-test
+    plugin_instance_hooks_test.cpp
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/src/plugin_instance_hooks.cpp")
+target_include_directories(vellum-framework-plugin-instance-hooks-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/include"
+    "${PROJECT_SOURCE_DIR}/framework/core/runtime/src")
+set_target_properties(vellum-framework-plugin-instance-hooks-test PROPERTIES
+    CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+if(TARGET vellum-tracing)
+    target_link_libraries(vellum-framework-plugin-instance-hooks-test PRIVATE vellum-tracing)
+endif()
+add_test(NAME vellum.framework.plugin-instance-hooks
+    COMMAND vellum-framework-plugin-instance-hooks-test)
+set_tests_properties(vellum.framework.plugin-instance-hooks PROPERTIES LABELS framework)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES plugin_instance_hooks_test.cpp)
+
+# The offscreen switch's header is dependency-free; this test also proves ctest
+# sets VELLUM_TEST_OFFSCREEN for every registered test.
+add_executable(vellum-framework-test-visibility-test test_visibility_test.cpp)
+target_include_directories(vellum-framework-test-visibility-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/framework/core/platform/include")
+set_target_properties(vellum-framework-test-visibility-test PROPERTIES
+    CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+add_test(NAME vellum.framework.test-visibility COMMAND vellum-framework-test-visibility-test)
+set_tests_properties(vellum.framework.test-visibility PROPERTIES
+    LABELS framework SKIP_RETURN_CODE 77)
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES test_visibility_test.cpp)
+
+
+# The interaction tracker and router, over the runtime headers the foundation
+# unit carries.
+vellum_add_framework_test(interaction-router
+    SOURCES interaction_router_test.cpp
+    UNITS Vellum::MirrorFoundation)
+
 # Exercise the non-macOS stub on every test host without linking the native
 # view library, whose detector would otherwise mask a missing stub symbol.
 add_executable(vellum-framework-web-view-backend-stub-test
@@ -100,11 +316,61 @@ set_tests_properties(vellum.framework.web-view-backend-stub PROPERTIES LABELS fr
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     web_view_backend_stub_test.cpp)
 
+# MIDI-learn persistence is pure data. Its source ships in the Linux and Windows
+# state-core library, so there the test links the library and holds no copy of
+# the source: it fails to link if the library drops the codec. macOS mirrors no
+# such source, so the test compiles the codec directly and runs on every host.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    add_executable(vellum-framework-midi-learn-persistence-test
+        midi_learn_persistence_test.cpp
+        "${PROJECT_SOURCE_DIR}/framework/core/state/src/midi_learn_persistence.cpp")
+    target_include_directories(vellum-framework-midi-learn-persistence-test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${PROJECT_SOURCE_DIR}/framework/core/state/include"
+        "${VELLUM_MIRROR_CHOC_ROOT}")
+    # It compiles a framework source, so a tracing build compiles it with the trace
+    # switch like every other framework object.
+    if(TARGET vellum-tracing)
+        target_link_libraries(vellum-framework-midi-learn-persistence-test PRIVATE vellum-tracing)
+    endif()
+    set_target_properties(vellum-framework-midi-learn-persistence-test PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON)
+    add_test(NAME vellum.framework.midi-learn-persistence
+        COMMAND vellum-framework-midi-learn-persistence-test)
+    set_tests_properties(vellum.framework.midi-learn-persistence PROPERTIES LABELS framework)
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        midi_learn_persistence_test.cpp)
+else()
+    vellum_add_framework_test(midi-learn-persistence
+        SOURCES midi_learn_persistence_test.cpp
+        UNITS Vellum::MirrorState_core)
+    # The library must define the codec and the test must leave it undefined, so
+    # the link above is what supplies it. Without nm (an MSVC toolchain) the link
+    # itself is the check.
+    if(CMAKE_NM)
+        add_test(NAME vellum.framework.midi-learn-persistence-linkage
+            COMMAND "${CMAKE_COMMAND}"
+                "-DNM=${CMAKE_NM}"
+                "-DLIBRARY=$<TARGET_FILE:Vellum::MirrorState_core>"
+                "-DCONSUMER=$<TARGET_FILE:vellum-framework-midi-learn-persistence-test>"
+                "-DSYMBOL=parse_midi_mappings"
+                -P "${PROJECT_SOURCE_DIR}/cmake/CheckLibraryCarriesSymbol.cmake")
+        set_tests_properties(vellum.framework.midi-learn-persistence-linkage
+            PROPERTIES LABELS framework)
+    endif()
+endif()
+
 # The routing policy test supplies parser operations without linking a canvas library.
 add_executable(vellum-framework-font-container-route-test font_container_route_test.cpp)
 target_include_directories(vellum-framework-font-container-route-test PRIVATE
     "${PROJECT_SOURCE_DIR}/framework/core/view/include"
     "${PROJECT_SOURCE_DIR}/framework/core/canvas/include")
+if(ANDROID)
+    target_link_libraries(vellum-framework-font-container-route-test PRIVATE Vellum::MirrorCanvas)
+    set_target_properties(vellum-framework-font-container-route-test PROPERTIES
+        CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+endif()
 add_test(NAME vellum.framework.font-container-route
     COMMAND vellum-framework-font-container-route-test)
 set_tests_properties(vellum.framework.font-container-route PROPERTIES LABELS framework)
@@ -157,13 +423,24 @@ vellum_add_framework_test(render-surface-logic
 target_include_directories(vellum-framework-render-surface-logic-test PRIVATE
     "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 
+vellum_add_direct_framework_test(graphite-image-cache-key
+    SOURCE graphite_image_cache_key_test.cpp)
+target_include_directories(vellum-framework-graphite-image-cache-key-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/render/src")
+
 # The render unit's runtime hooks name the GPU device layer's environment
 # variables with Vellum's prefix.
-vellum_add_framework_test(gpu-environment-variables
-    SOURCES gpu_environment_variables_test.cpp
-    UNITS Vellum::MirrorRender_2d)
-target_include_directories(vellum-framework-gpu-environment-variables-test PRIVATE
-    "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+# It calls gpu_runtime::runtime_options(), which only the gpu-runtime device
+# layer (macOS) defines. APPLE is also true on iOS, so the guard names Darwin.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    vellum_add_framework_test(gpu-environment-variables
+        SOURCES gpu_environment_variables_test.cpp
+        UNITS Vellum::MirrorRender_2d)
+    target_include_directories(vellum-framework-gpu-environment-variables-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES gpu_environment_variables_test.cpp)
+endif()
 
 # SkpFrameCapture records a frame and serializes a .skp without a GPU.
 vellum_add_framework_test(skp-capture
@@ -181,6 +458,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         ARGS "${PROJECT_SOURCE_DIR}/fixtures/canvas/pulp-raster-parity.pam")
     target_include_directories(vellum-framework-canvas-raster-parity-test PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/render/src")
+    # Keep this parity fixture on the public Canvas/screenshot seam; provider
+    # archives do not export private Skia raster symbols to test executables.
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES canvas_raster_parity_test.cpp)
 endif()
@@ -194,6 +473,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "-framework ImageIO" "-framework CoreGraphics" "-framework Foundation")
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES screenshot_orientation_test.mm)
+endif()
+
+# The built-in Skia raster backend (screenshot_skia.cpp) is compiled on Linux and
+# Windows; macOS has the CoreGraphics backend covered by screenshot-orientation.
+# The test takes its target definitions from the view-core unit it links, so it
+# fails when the closure leaves the backend out.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
+    set(_screenshot_skia_args)
+    if(NOT WIN32)
+        list(APPEND _screenshot_skia_args ARGS "${CMAKE_CURRENT_BINARY_DIR}/screenshot-skia-fixtures")
+    endif()
+    vellum_add_framework_test(screenshot-skia
+        SOURCES screenshot_skia_test.cpp
+        UNITS Vellum::MirrorView_core
+        ${_screenshot_skia_args})
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES screenshot_skia_test.cpp)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
@@ -330,16 +626,25 @@ vellum_add_framework_test(design-import-designmd
 # The race cases that need an atomic exchange run as their own entry, which
 # exits 77 (skipped) where the filesystem has none, so a skip there never
 # reports the deterministic cases as skipped.
-set(_design_ir_assets_exchange_cases
-    "a_directory_swapped_for_an_outward_symlink_is_never_read_through,renaming_the_design_directory_during_a_read_never_reads_outside,a_directory_moved_out_of_the_design_mid_read_is_never_read_through")
-vellum_add_framework_test(design-ir-assets
-    SOURCES design_ir_assets_test.cpp
-    UNITS Vellum::MirrorDesign_import
-    ARGS --except "${_design_ir_assets_exchange_cases}")
-add_test(NAME vellum.framework.design-ir-assets-exchange
-    COMMAND vellum-framework-design-ir-assets-test --cases "${_design_ir_assets_exchange_cases}")
-set_tests_properties(vellum.framework.design-ir-assets-exchange PROPERTIES
-    LABELS framework SKIP_RETURN_CODE 77)
+# The test reads designs through openat-style descriptors and names POSIX
+# headers (sys/stat.h, unistd.h), so it builds where the contained reader does.
+if(NOT WIN32)
+    set(_design_ir_assets_exchange_cases
+        "a_directory_swapped_for_an_outward_symlink_is_never_read_through,renaming_the_design_directory_during_a_read_never_reads_outside,a_directory_moved_out_of_the_design_mid_read_is_never_read_through")
+    vellum_add_framework_test(design-ir-assets
+        SOURCES design_ir_assets_test.cpp
+        UNITS Vellum::MirrorDesign_import
+        ARGS --except "${_design_ir_assets_exchange_cases}")
+    add_test(NAME vellum.framework.design-ir-assets-exchange
+        COMMAND vellum-framework-design-ir-assets-test --cases "${_design_ir_assets_exchange_cases}")
+    set_tests_properties(vellum.framework.design-ir-assets-exchange PROPERTIES
+        LABELS framework SKIP_RETURN_CODE 77)
+else()
+    # Where it does not build (Windows), its source still counts as registered
+    # for the check at the end of this file.
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        design_ir_assets_test.cpp)
+endif()
 
 # The contained asset reader compiled a second time, with its test seam, so a
 # test can change the tree at an exact point inside one read. Only this test
@@ -412,6 +717,11 @@ if(TARGET pulp-design-import AND (APPLE OR UNIX))
             -P "${PROJECT_SOURCE_DIR}/cmake/CheckContainmentSeamAbsent.cmake")
     set_tests_properties(vellum.framework.design-asset-containment-seam-absent
         PROPERTIES LABELS framework)
+else()
+    # Where the seam test does not build (Windows), its source still counts as
+    # registered for the check at the end of this file.
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        design_asset_containment_seam_test.cpp)
 endif()
 
 vellum_add_framework_test(native-materializer-part3
@@ -464,7 +774,12 @@ endif()
 # adapter). The provider exports the gpu_runtime surface ABI, so these tests
 # use Vellum::Gpu and keep the provider's Dawn copy process-wide. They need the
 # GPU backend; each exits 77 and is skipped when no adapter is available.
-if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
+# Pulp forwards the device layer to gpu-runtime on macOS only (tools/cmake/
+# PulpGpuRuntime.cmake sets the gpu-runtime switch there), which is what makes
+# vellum::render::GpuSurface the same type as gpu_runtime::GpuSurface. Linux
+# and Windows compile Pulp's own device layer, so these tests, which hand a
+# gpu_runtime surface to the framework, build only where the two are one type.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     vellum_add_framework_test(webgpu-error-scopes
         SOURCES webgpu_error_scopes_test.cpp
         UNITS Vellum::MirrorView_script Vellum::MirrorRender_2d Vellum::DawnHeaders
@@ -498,6 +813,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     vellum_add_framework_test(headless-surface-gpu
         SOURCES headless_surface_gpu_test.cpp
         UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
+    set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES LABELS "framework;gui")
     target_include_directories(vellum-framework-headless-surface-gpu-test PRIVATE
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     # In the GPU lane (VELLUM_REQUIRE_GPU=ON) a missing or broken device is a
@@ -511,7 +827,7 @@ if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
                 -DEXPECTED_OUTPUT=FAIL
                 -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
         set_tests_properties(vellum.framework.headless-surface-gpu-required-failure
-            PROPERTIES LABELS framework)
+            PROPERTIES LABELS "framework;gui")
     else()
         set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES SKIP_RETURN_CODE 77)
     endif()
@@ -847,7 +1163,7 @@ vellum_add_framework_test(gpu-capabilities
 # real Dawn adapter. The test uses Vellum::Gpu so the headless surface and the
 # mirrored renderer share the provider's Dawn image, and exits 77 (skipped)
 # without a rendering adapter.
-if(TARGET vellum-dawn-headers AND TARGET vellum-gpu)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     vellum_add_framework_test(webgpu-multi-draw
         SOURCES webgpu_multi_draw_test.cpp
         UNITS Vellum::MirrorView_script Vellum::MirrorRender_2d Vellum::DawnHeaders
@@ -883,6 +1199,11 @@ target_include_directories(vellum-wgsl-validate PRIVATE
 target_compile_definitions(vellum-wgsl-validate PRIVATE
     "$<TARGET_PROPERTY:vellum-mirror-render-2d,INTERFACE_COMPILE_DEFINITIONS>")
 target_link_libraries(vellum-wgsl-validate PRIVATE VellumGpuRuntime::Device VellumGpuRuntime::Dawn)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET Vellum::MirrorGpu_device_api)
+    # Linux and Windows compile Pulp's own device layer, which defines
+    # vellum::render::GpuSurface::create_dawn() that the tool calls.
+    target_link_libraries(vellum-wgsl-validate PRIVATE Vellum::MirrorGpu_device_api)
+endif()
 if(TARGET vellum-tracing)
     target_link_libraries(vellum-wgsl-validate PRIVATE vellum-tracing)
 endif()
@@ -1024,6 +1345,16 @@ else()
         windows_accessibility_test.cpp)
 endif()
 
+# The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
+# <windows.h>, so these run on every platform rather than only on Windows.
+vellum_add_framework_test(win-plugin-input-router
+    SOURCES win_plugin_input_router_test.cpp
+    UNITS Vellum::MirrorView_core)
+
+vellum_add_framework_test(win-pointer-input
+    SOURCES win_pointer_input_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 vellum_add_framework_test(scripted-ui-param-model
     SOURCES scripted_ui_param_model_test.cpp
     UNITS Vellum::MirrorView_script Vellum::Value)
@@ -1041,6 +1372,20 @@ vellum_add_framework_test(design-frame-host-param
 vellum_add_framework_test(singleton-across-images
     SOURCES singleton_across_images_test.cpp
     UNITS Vellum::MirrorView_core Vellum::MirrorState_core Vellum::Value)
+
+# The preset library is a Linux and Windows port: the macOS unit library is
+# built from Pulp and does not carry it. Where the state unit is built from
+# the framework sources, this test links the ported preset_library.cpp (with
+# the metadata store, program map and preset manager it sits on), so the port
+# must compile, link and behave.
+if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32) AND TARGET Vellum::MirrorState_core)
+    vellum_add_framework_test(preset-library
+        SOURCES preset_library_test.cpp
+        UNITS Vellum::MirrorState_core)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+        preset_library_test.cpp)
+endif()
 
 vellum_add_framework_test(host-param-surface-model
     SOURCES host_param_surface_model_test.cpp
@@ -1098,6 +1443,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         UNITS Vellum::MirrorFoundation)
     target_link_libraries(vellum-framework-main-thread-timer-test PRIVATE "-framework CoreFoundation")
     set_tests_properties(vellum.framework.main-thread-timer PROPERTIES TIMEOUT 20)
+
+    vellum_add_framework_test(main-thread-shared-source
+        SOURCES main_thread_shared_source_test.mm
+        UNITS Vellum::MirrorFoundation)
+    target_link_libraries(vellum-framework-main-thread-shared-source-test PRIVATE "-framework CoreFoundation")
+    set_tests_properties(vellum.framework.main-thread-shared-source PROPERTIES TIMEOUT 60)
+
+    vellum_add_framework_test(main-thread-period-grid
+        SOURCES main_thread_period_grid_test.mm
+        UNITS Vellum::MirrorFoundation)
+    target_link_libraries(vellum-framework-main-thread-period-grid-test PRIVATE "-framework CoreFoundation")
+    set_tests_properties(vellum.framework.main-thread-period-grid PROPERTIES TIMEOUT 60)
 
     vellum_add_framework_test(native-dialog-delivery
         SOURCES native_dialog_delivery_test.cpp
@@ -1185,7 +1542,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-plugin-view-host-text-input-frameworks-test PRIVATE
         "-framework AppKit")
-    set_tests_properties(vellum.framework.plugin-view-host-text-input-frameworks PROPERTIES TIMEOUT 60)
+    set_tests_properties(vellum.framework.plugin-view-host-text-input-frameworks PROPERTIES
+        TIMEOUT 60 LABELS "framework;gui")
 
     # The keyboard contract a plug-in editor keeps with its DAW, ported from the
     # cases Pulp's own plug-in host is held to; the window is never ordered in.
@@ -1227,8 +1585,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set_tests_properties(vellum.framework.plugin-view-host-stationary-hover PROPERTIES TIMEOUT 60)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        main_thread_timer_test.mm native_dialog_delivery_test.cpp
-        durable_file_replacement_test.cpp
+        main_thread_timer_test.mm main_thread_shared_source_test.mm
+        main_thread_period_grid_test.mm native_dialog_delivery_test.cpp
+        durable_file_replacement_test.cpp child_process_input_session_test.cpp
+        macos_view_accessibility_install_test.mm
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
@@ -1261,6 +1621,39 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set_tests_properties(vellum.framework.accessibility-geometry PROPERTIES LABELS framework)
 endif()
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES accessibility_geometry_test.mm)
+
+# MainThreadScope and MainThreadTimer through a host's run loop, the path every
+# non-Apple platform takes (main_thread_host.cpp). The mirror compiles that file
+# for Linux, so the test runs there.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorFoundation)
+    vellum_add_framework_test(host-run-loop
+        SOURCES host_run_loop_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    set_tests_properties(vellum.framework.host-run-loop PROPERTIES TIMEOUT 60)
+else()
+    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES host_run_loop_test.cpp)
+endif()
+
+# The Windows Bonjour backend loads dnssd.dll at run time. The test source is
+# named on every platform so the registration check below holds; it builds only
+# where the mirror compiles the backend.
+# The DNS-SD seam test drives the same backend through a fake dnssd.dll.
+set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
+    windows_bonjour_backend_test.cpp windows_bonjour_dnssd_test.cpp)
+if(WIN32 AND TARGET Vellum::MirrorFoundation)
+    vellum_add_framework_test(windows-bonjour-backend
+        SOURCES windows_bonjour_backend_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    target_include_directories(vellum-framework-windows-bonjour-backend-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/events/platform/win")
+    set_tests_properties(vellum.framework.windows-bonjour-backend PROPERTIES TIMEOUT 60)
+    vellum_add_framework_test(windows-bonjour-dnssd
+        SOURCES windows_bonjour_dnssd_test.cpp
+        UNITS Vellum::MirrorFoundation)
+    target_include_directories(vellum-framework-windows-bonjour-dnssd-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/events/platform/win")
+    set_tests_properties(vellum.framework.windows-bonjour-dnssd PROPERTIES TIMEOUT 60)
+endif()
 
 # Every test file here must be registered above. A test file that no
 # vellum_add_framework_test() names would build nothing and run nothing while

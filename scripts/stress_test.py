@@ -153,7 +153,31 @@ def main(argv: list[str] | None = None) -> int:
                     os.killpg(run.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                stdout, stderr = run.communicate()
+                except OSError:
+                    # A restricted host can reject killing the process group.
+                    # Kill the ctest process directly before reaping it.
+                    try:
+                        run.kill()
+                    except ProcessLookupError:
+                        pass
+                    except OSError:
+                        pass
+                try:
+                    stdout, stderr = run.communicate()
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    # A pipe can close or time out while the process is being
+                    # reaped. Preserve any output already collected and wait
+                    # for the child so every timed-out run is accounted for.
+                    stdout = getattr(error, "stdout", None) or ""
+                    stderr = getattr(error, "stderr", None) or ""
+                    if isinstance(stdout, bytes):
+                        stdout = stdout.decode(errors="replace")
+                    if isinstance(stderr, bytes):
+                        stderr = stderr.decode(errors="replace")
+                    try:
+                        run.wait()
+                    except OSError:
+                        pass
                 run_took = time.monotonic() - run_started
                 # A run the budget cut short is discarded only if it had not yet
                 # run implausibly long; one that outlasted HANG_FACTOR times the

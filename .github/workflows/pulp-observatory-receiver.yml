@@ -118,7 +118,7 @@ jobs:
               )
           )
           main = scope.get("frozen_pulp_commit")
-          if not isinstance(main, str) or re.fullmatch(r"[0-9a-f]{40}", main) is None:
+          if not isinstance(main, str) or re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", main) is None:
               raise SystemExit("frozen Pulp observation boundary is invalid")
           if os.system(f"git -C .receiver-pulp cat-file -e {main}^{{commit}}") != 0:
               raise SystemExit("frozen Pulp observation boundary is unavailable")
@@ -144,7 +144,7 @@ jobs:
           else:
               lower = os.environ["INPUT_PULP_COMMIT"]
               payload_argument = ""
-          if not isinstance(lower, str) or re.fullmatch(r"[0-9a-f]{40}", lower) is None:
+          if not isinstance(lower, str) or re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", lower) is None:
               raise SystemExit("delivery lower bound must be a full lowercase SHA")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write(f"main={main}\n")

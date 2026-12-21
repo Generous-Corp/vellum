@@ -6,6 +6,8 @@ reads back the target properties the module generated. Nothing is compiled.
 """
 from __future__ import annotations
 
+import concurrent.futures
+import itertools
 import json
 import os
 import re
@@ -14,6 +16,11 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+if __package__:
+    from . import platform_closures
+else:
+    import platform_closures
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -24,27 +31,40 @@ CXX = shutil.which("clang++") or shutil.which("c++")
 
 # The platforms the tests below probe. A declared platform missing from this
 # set fails test_every_declared_platform_is_probed instead of going unprobed.
-PROBED_PLATFORMS = {("Linux", "x86_64"), ("Windows", "AMD64")}
+# The SDK is part of an iOS probe identity: device and simulator closures
+# share a system and processor but have different packaging rules.
+LINUX_PROCESSORS = ("aarch64", "x86_64")
+ANDROID_PROCESSORS = ("aarch64", "x86_64")
+PROBED_PLATFORMS = {("Linux", processor, "") for processor in LINUX_PROCESSORS} | {
+    ("Windows", processor, "") for processor in ("AMD64", "ARM64")
+} | {
+    ("Android", processor, "") for processor in ANDROID_PROCESSORS
+} | {
+    ("iOS", "arm64", "iphoneos"),
+    ("iOS", "arm64", "iphonesimulator"),
+}
 
 
-def declared_non_darwin(record_root: Path | None = None) -> set[tuple[str, str]]:
-    """The non-Darwin platforms VellumMirrorPlatform.cmake declares."""
+def declared_non_darwin(record_root: Path | None = None) -> set[tuple[str, str, str]]:
+    """The non-Darwin platform and SDK identities the mirror declares."""
     override = f'set(VELLUM_MIRROR_PLATFORM_RECORD_ROOT "{record_root}")\n' if record_root else ""
     with tempfile.TemporaryDirectory() as tmp:
         script = Path(tmp) / "declared.cmake"
         script.write_text(
             'cmake_minimum_required(VERSION 3.24)\n'
             f'include("{HERE / "VellumMirrorPlatform.cmake"}")\n{override}'
-            'vellum_mirror_declared_platforms(_p)\nforeach(_x IN LISTS _p)\n'
-            '    message(STATUS "DECLARED ${_x}")\nendforeach()\n', encoding="utf-8")
+            'vellum_mirror_declared_platforms(_identities IDENTITIES)\n'
+            'foreach(_identity IN LISTS _identities)\n'
+            '    message(STATUS "DECLARED ${_identity}")\n'
+            'endforeach()\n', encoding="utf-8")
         result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     found = set()
     for line in (result.stdout + result.stderr).splitlines():
         if "DECLARED " in line:
-            system, processor = line.split("DECLARED ", 1)[1].strip().split("|")
+            system, processor, sdk = line.split("DECLARED ", 1)[1].strip().split("|")
             if system != "Darwin":
-                found.add((system, processor))
+                found.add((system, processor, sdk))
     return found
 
 
@@ -64,7 +84,7 @@ def make_root(tmp: Path) -> Path:
     V8 resolver are the probe's stand-ins."""
     root = tmp / "root"
     root.mkdir()
-    for name in ("provenance", "gpu-runtime"):
+    for name in ("cmake", "provenance", "gpu-runtime"):
         (root / name).symlink_to(REPO / name)
     link_tree(HERE, root / "tools/mirror", {"mirror_package.py": PROBE / "stub_mirror_package.py"})
     framework = root / "framework"
@@ -81,29 +101,41 @@ def make_root(tmp: Path) -> Path:
     return root
 
 
-def toolchain(system: str, processor: str, path: Path) -> None:
+def toolchain(system: str, processor: str, path: Path, apple_sdk: str = "") -> None:
     # Windows-Clang enables RC during configure, even without resource sources.
     # This probe never compiles resources and must not need a Windows SDK.
     resource_compiler = ('set(CMAKE_RC_COMPILER "${CMAKE_COMMAND}")\n'
                          if system == "Windows" else "")
+    apple = (f'set(CMAKE_OSX_SYSROOT "{apple_sdk}")\n'
+             f'set(CMAKE_OSX_ARCHITECTURES "{processor}")\n'
+             if system == "iOS" else "")
+    # CMake's Android platform module insists on an NDK before project() runs.
+    # The probe only needs the target identity and generated properties, so
+    # bootstrap that configure as Linux (which supports shared libraries and
+    # the link features used by the mirror) and restore Android after project().
+    cmake_system = "Linux" if system == "Android" else system
     path.write_text(
-        f'set(CMAKE_SYSTEM_NAME {system})\n'
+        f'set(CMAKE_SYSTEM_NAME {cmake_system})\n'
         f'set(CMAKE_SYSTEM_PROCESSOR {processor})\n'
         f'set(CMAKE_C_COMPILER "{CC}")\nset(CMAKE_CXX_COMPILER "{CXX}")\n'
         'set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\n'
+        f'{apple}'
         f'{resource_compiler}', encoding="utf-8")
 
 
-def probe(tmp: Path, system: str, processor: str, v8: bool) -> dict[tuple[str, str], str]:
+def probe(tmp: Path, system: str, processor: str, v8: bool,
+          apple_sdk: str = "") -> dict[tuple[str, str], str]:
     root = make_root(tmp)
     report = tmp / "report.txt"
     command = ["cmake", "-S", str(PROBE), "-B", str(tmp / "build"),
                f"-DPROBE_ROOT={root}", f"-DPROBE_REPORT={report}",
+               f"-DPROBE_TARGET_SYSTEM={system}",
+               f"-DPROBE_TARGET_PROCESSOR={processor}",
                f"-DPROBE_V8={'ON' if v8 else 'OFF'}", "-DCMAKE_BUILD_TYPE=Release"]
     if system == "Darwin":
         command.append(f"-DCMAKE_OSX_ARCHITECTURES={processor}")
     else:
-        toolchain(system, processor, tmp / "toolchain.cmake")
+        toolchain(system, processor, tmp / "toolchain.cmake", apple_sdk)
         command.append(f"-DCMAKE_TOOLCHAIN_FILE={tmp / 'toolchain.cmake'}")
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != 0:
@@ -112,6 +144,10 @@ def probe(tmp: Path, system: str, processor: str, v8: bool) -> dict[tuple[str, s
     for line in report.read_text(encoding="utf-8").splitlines():
         target, prop, value = line.split("|", 2)
         properties[(target, prop)] = value
+    # What the generate step wrote: the runtime image manifest and the install
+    # rules that place the files it names.
+    properties[("runtime-images.json", "")] = (tmp / "build/runtime-images.json").read_text(encoding="utf-8")
+    properties[("cmake_install.cmake", "")] = (tmp / "build/cmake_install.cmake").read_text(encoding="utf-8")
     return properties
 
 
@@ -126,62 +162,95 @@ def v8_provider_path(props) -> str:
 @unittest.skipIf(os.name == "nt", "the probe root is assembled from symlinks")
 @unittest.skipUnless(CC and CXX, "the probe needs a C and C++ compiler to identify")
 class MirrorPlatformTargetTests(unittest.TestCase):
-    def run_platform(self, system: str, processor: str, v8: bool = True):
+    def run_platform(self, system: str, processor: str, v8: bool = True,
+                     apple_sdk: str = ""):
         with tempfile.TemporaryDirectory() as tmp:
-            return probe(Path(tmp), system, processor, v8)
+            return probe(Path(tmp), system, processor, v8, apple_sdk)
 
     def test_every_declared_platform_is_probed(self) -> None:
-        self.assertEqual(declared_non_darwin(), PROBED_PLATFORMS)
+        declared = declared_non_darwin()
+        self.assertEqual(declared - PROBED_PLATFORMS, set())
+        self.assertLessEqual(PROBED_PLATFORMS - declared, {("Android", "x86_64", "")})
 
     def test_a_declared_platform_that_is_not_probed_is_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "platforms"
-            for key in ("linux-x64", "windows-x64"):
+            keys = ("android-arm64-v8a", "linux-x64", "windows-x64")
+            for key in keys:
                 shutil.copytree(REPO / "provenance/framework/platforms" / key, root / key)
-            extra = root / "linux-arm64"
-            extra.mkdir()
-            text = (root / "linux-x64/record.json").read_text(encoding="utf-8")
-            text = text.replace('"platform": "linux-x64"', '"platform": "linux-arm64"')
-            text = text.replace('"processor": "x86_64"', '"processor": "aarch64"')
-            (extra / "record.json").write_text(text, encoding="utf-8")
             index = {"schema": "vellum.framework-platform-index.v1", "platforms": {
-                key: f"provenance/framework/platforms/{key}/record.json"
-                for key in ("linux-x64", "windows-x64", "linux-arm64")}}
+                key: f"provenance/framework/platforms/{key}/record.json" for key in keys}}
             (root / "index.json").write_text(json.dumps(index), encoding="utf-8")
             declared = declared_non_darwin(root)
-        self.assertIn(("Linux", "aarch64"), declared)
-        self.assertNotEqual(declared, PROBED_PLATFORMS)
+        unprobed = {("Android", "aarch64", "")}
+        self.assertEqual(declared - (PROBED_PLATFORMS - unprobed), unprobed)
+
+    def test_windows_arm64_refuses_tampered_and_missing_manifest(self) -> None:
+        root = REPO / platform_closures.ROOT
+        record, units = platform_closures.load_record(REPO, "windows-arm64")
+        self.assertEqual(len(units), 9)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            staged = repo / platform_closures.ROOT
+            staged.mkdir(parents=True)
+            shutil.copyfile(root / "index.json", staged / "index.json")
+            shutil.copytree(root / "windows-arm64", staged / "windows-arm64")
+            manifest = repo / record["units"][0]["closure_manifest"]
+
+            manifest.write_bytes(manifest.read_bytes() + b"\n")
+            with self.assertRaisesRegex(platform_closures.RecordError, "does not match the record's digest"):
+                platform_closures.load_record(repo, "windows-arm64")
+
+            manifest.unlink()
+            with self.assertRaisesRegex(platform_closures.RecordError, "is missing"):
+                platform_closures.load_record(repo, "windows-arm64")
 
     def test_linux_generates_origin_rpath_x11_host_and_so_provider(self) -> None:
-        props = self.run_platform("Linux", "x86_64")
-        for unit in ("view-core", "view-script", "canvas"):
-            rpath = props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")]
-            self.assertIn("$ORIGIN", rpath)
-            self.assertNotIn("@loader_path", rpath)
-            self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
-            self.assertNotIn("exported_symbols_list",
-                             props[(f"vellum-mirror-{unit}", "LINK_OPTIONS")])
-        self.assertEqual(v8_provider_path(props), "libv8.so")
-        sources = props[("pulp-view-core", "SOURCES")]
-        self.assertIn("gpu_plugin_editor_host_x11.cpp", sources)
-        self.assertIn("plugin_view_host.cpp", sources)
-        self.assertNotIn("gpu_plugin_editor_host_win.cpp", sources)
-        self.assertIn("X11::X11", props[("pulp-view-core", "LINK_LIBRARIES")])
-        self.assertIn("Vellum::SkiaDawnProvider",
-                      props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
-        self.assertIn("vellum-v8", props[("vellum-skia-dawn-provider", "LINK_LIBRARIES")])
+        for processor in LINUX_PROCESSORS:
+            with self.subTest(processor=processor):
+                props = self.run_platform("Linux", processor)
+                for unit in ("view-core", "view-script", "canvas"):
+                    rpath = props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")]
+                    self.assertIn("$ORIGIN", rpath)
+                    self.assertNotIn("@loader_path", rpath)
+                    self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
+                    self.assertNotIn("exported_symbols_list",
+                                     props[(f"vellum-mirror-{unit}", "LINK_OPTIONS")])
+                self.assertEqual(v8_provider_path(props), "libv8.so")
+                sources = props[("pulp-view-core", "SOURCES")]
+                self.assertIn("gpu_plugin_editor_host_x11.cpp", sources)
+                self.assertIn("plugin_view_host.cpp", sources)
+                self.assertNotIn("gpu_plugin_editor_host_win.cpp", sources)
+                self.assertIn("X11::X11", props[("pulp-view-core", "LINK_LIBRARIES")])
+                self.assertIn("Vellum::SkiaDawnProvider",
+                              props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
+                self.assertIn("vellum-v8", props[("vellum-skia-dawn-provider", "LINK_LIBRARIES")])
 
     def test_windows_generates_win32_host_and_dll_provider(self) -> None:
-        props = self.run_platform("Windows", "AMD64")
-        for unit in ("view-core", "view-script", "canvas"):
-            self.assertEqual(props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")], "")
-            self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
-        self.assertEqual(v8_provider_path(props), "v8.dll")
-        sources = props[("pulp-view-core", "SOURCES")]
-        self.assertIn("gpu_plugin_editor_host_win.cpp", sources)
-        self.assertNotIn("gpu_plugin_editor_host_x11.cpp", sources)
-        self.assertIn("Vellum::SkiaDawnProvider",
-                      props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
+        for processor in ("AMD64", "ARM64"):
+            with self.subTest(processor=processor):
+                props = self.run_platform("Windows", processor)
+                for unit in ("view-core", "view-script", "canvas"):
+                    self.assertEqual(props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")], "")
+                    self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
+                self.assertEqual(v8_provider_path(props), "v8.dll")
+                sources = props[("pulp-view-core", "SOURCES")]
+                self.assertIn("gpu_plugin_editor_host_win.cpp", sources)
+                self.assertNotIn("gpu_plugin_editor_host_x11.cpp", sources)
+                self.assertIn("Vellum::SkiaDawnProvider",
+                              props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
+
+    def test_ios_device_and_simulator_probe_their_declared_sdk(self) -> None:
+        for sdk in ("iphoneos", "iphonesimulator"):
+            with self.subTest(sdk=sdk):
+                props = self.run_platform("iOS", "arm64", apple_sdk=sdk)
+                identity = props[("platform", "identity")].split("|", 2)
+                self.assertEqual(identity[:2], ["iOS", "arm64"])
+                self.assertTrue(Path(identity[2]).name.lower().startswith(sdk))
+                self.assertIn("ios_accessibility_bridge.mm",
+                              props[("pulp-view-core", "SOURCES")])
+                self.assertNotIn("gpu_plugin_editor_host_mac.mm",
+                                 props[("pulp-view-core", "SOURCES")])
 
     def test_darwin_keeps_loader_path_arm64_and_dylib_provider(self) -> None:
         if os.uname().sysname != "Darwin":
@@ -203,6 +272,55 @@ class MirrorPlatformTargetTests(unittest.TestCase):
         self.assertIn("reexport_library",
                       props[("vellum-mirror-canvas-image", "LINK_OPTIONS")])
 
+    def test_android_generates_hostless_runtime_and_so_provider(self) -> None:
+        for processor in ANDROID_PROCESSORS:
+            with self.subTest(processor=processor):
+                props = self.run_platform("Android", processor)
+                self.assertEqual(props[("platform", "identity")], f"Android|{processor}|")
+                for unit in ("view-core", "view-script", "canvas"):
+                    self.assertEqual(props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")], "")
+                    self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
+                self.assertEqual(v8_provider_path(props), "libv8.so")
+                sources = props[("pulp-view-core", "SOURCES")]
+                self.assertNotIn("gpu_plugin_editor_host_x11.cpp", sources)
+                self.assertNotIn("gpu_plugin_editor_host_win.cpp", sources)
+                self.assertIn("Vellum::SkiaDawnProvider",
+                              props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
+
+    def runtime_images_as_installed(self, props, target: str) -> dict[str, str]:
+        """The manifest the module generated, read by the installer that ships with it."""
+        import runpy
+        install_core = runpy.run_path(str(REPO / "scripts/install_core.py"))
+        return install_core["runtime_images"](
+            props[("runtime-images.json", "")].encode("utf-8"), target)
+
+    def test_windows_dlls_install_to_bin_where_the_manifest_names_them(self) -> None:
+        props = self.run_platform("Windows", "AMD64")
+        images = self.runtime_images_as_installed(props, "windows-x64")
+        self.assertRegex(images["provider"], r"\Abin/vellum-skia-dawn-provider-[0-9a-f]+\.dll\Z")
+        for unit in ("canvas", "foundation", "state-core"):
+            self.assertRegex(images[unit], rf"\Amirror/bin/vellum-mirror-{unit}-[0-9a-f]+\.dll\Z")
+        rules = props[("cmake_install.cmake", "")]
+        self.assertRegex(rules, r'DESTINATION "\$\{CMAKE_INSTALL_PREFIX\}/mirror/bin" TYPE SHARED_LIBRARY')
+
+    def test_linux_shared_objects_install_to_lib_where_the_manifest_names_them(self) -> None:
+        props = self.run_platform("Linux", "x86_64")
+        images = self.runtime_images_as_installed(props, "linux-x64")
+        self.assertRegex(images["provider"], r"\Alib/libvellum-skia-dawn-provider-[0-9a-f]+\.so\Z")
+        for unit in ("canvas", "foundation", "state-core"):
+            self.assertRegex(images[unit], rf"\Amirror/lib/libvellum-mirror-{unit}-[0-9a-f]+\.so\Z")
+        self.assertNotIn("/mirror/bin", props[("cmake_install.cmake", "")])
+
+    def test_darwin_runtime_images_stay_in_lib(self) -> None:
+        if os.uname().sysname != "Darwin":
+            self.skipTest("the Darwin control needs a macOS host")
+        props = self.run_platform("Darwin", "arm64")
+        images = self.runtime_images_as_installed(props, "darwin-arm64")
+        self.assertRegex(images["provider"], r"\Alib/libvellum-skia-dawn-provider-[0-9a-f]+\.dylib\Z")
+        for unit in ("canvas", "foundation", "state-core"):
+            self.assertRegex(images[unit], rf"\Amirror/lib/libvellum-mirror-{unit}-[0-9a-f]+\.dylib\Z")
+        self.assertNotIn("/mirror/bin", props[("cmake_install.cmake", "")])
+
     def test_an_undeclared_system_is_refused_by_the_module(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(AssertionError) as raised:
@@ -215,6 +333,265 @@ class MirrorPlatformTargetTests(unittest.TestCase):
         props = self.run_platform("Darwin", "x86_64", v8=False)
         for unit in ("view-core", "view-script", "canvas"):
             self.assertEqual(props[(f"vellum-mirror-{unit}-image", "OSX_ARCHITECTURES")], "x86_64")
+
+
+FRAMEWORK_TESTS = HERE.parent / "framework-tests"
+PROBE_SYSTEMS = ("Windows", "Linux", "Darwin")
+# The configuration switches the framework-tests file branches on. Every
+# combination is configured: tracing (VELLUM_ENABLE_TRACING and its targets),
+# V8, the GPU targets, the design importer target and Draco.
+PROBE_SWITCHES = ("tracing", "v8", "gpu", "design", "draco")
+PROBE_CONFIGURATIONS = list(itertools.product((False, True), repeat=len(PROBE_SWITCHES)))
+PROBE_COMMANDS = ("add_executable add_test set_tests_properties set_target_properties "
+                  "target_link_libraries target_include_directories target_compile_definitions "
+                  "target_compile_options target_sources find_package find_program")
+PROBE_TOP = """cmake_minimum_required(VERSION 3.24)
+set(CMAKE_SYSTEM_NAME @SYSTEM@)
+project(framework_tests_probe NONE)
+# The file under test only declares targets, so its target commands do nothing
+# here. Everything else, including set_property(), foreach(), if() and the
+# registration check at its end, is CMake's own.
+foreach(_command @COMMANDS@)
+    cmake_language(EVAL CODE "function(${_command})\\nendfunction()")
+endforeach()
+set(CMAKE_NM nm)
+foreach(_target Vellum::MirrorFoundation Vellum::MirrorView_core Vellum::MirrorView_script
+        Vellum::MirrorCanvas Vellum::MirrorRender_2d Vellum::MirrorGpu_device_api Vellum::Value
+        Vellum::DawnHeaders Vellum::Gpu vellum-skia-dawn-provider)
+    add_library(${_target} INTERFACE IMPORTED)
+endforeach()
+if(PROBE_TRACING)
+    add_library(vellum-tracing INTERFACE)
+    add_library(vellum-scene-capture-harness INTERFACE)
+endif()
+if(PROBE_GPU)
+    add_library(vellum-dawn-headers INTERFACE)
+    add_library(vellum-gpu INTERFACE)
+endif()
+if(PROBE_DESIGN)
+    add_library(pulp-design-import INTERFACE)
+endif()
+add_subdirectory(tests)
+"""
+UNREGISTERED = re.compile(r"no vellum_add_framework_test\(\) registers\s+(.*?)(?:\n\s*\n|\Z)", re.S)
+
+
+def configure_framework_tests(text: str, present: list[str], system: str, configuration: tuple[bool, ...]) -> list[str]:
+    """Configure `text` as tools/framework-tests/CMakeLists.txt would be on one platform and configuration.
+
+    Returns the test sources CMake itself reports as unregistered, [] when its
+    registration check passes. Any other configure failure is an error here.
+    """
+    tracing, v8, gpu, design, draco = (int(flag) for flag in configuration)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "tests").mkdir()
+        (root / "CMakeLists.txt").write_text(
+            PROBE_TOP.replace("@SYSTEM@", system).replace("@COMMANDS@", PROBE_COMMANDS), encoding="utf-8")
+        (root / "tests/CMakeLists.txt").write_text(text, encoding="utf-8")
+        for name in present:
+            (root / "tests" / name).write_text("", encoding="utf-8")
+        result = subprocess.run(
+            ["cmake", "-S", str(root), "-B", str(root / "build"),
+             f"-DPROBE_TRACING={tracing}", f"-DVELLUM_ENABLE_TRACING={tracing}",
+             f"-DVELLUM_ENABLE_V8={v8}", f"-DPROBE_GPU={gpu}", f"-DPROBE_DESIGN={design}",
+             f"-DVELLUM_ENABLE_DRACO={draco}"],
+            capture_output=True, text=True)
+    if result.returncode == 0:
+        return []
+    found = UNREGISTERED.search(result.stderr)
+    if not found:
+        raise AssertionError(f"{system} {configuration}: configure failed for another reason\n{result.stderr}")
+    return re.split(r"[\s;]+", found.group(1).strip())
+
+
+@unittest.skipUnless(shutil.which("cmake"), "no cmake")
+class FrameworkTestsRegisterOnEveryPlatformTest(unittest.TestCase):
+    """CMake's own registration check passes on every platform and configuration.
+
+    tools/framework-tests/CMakeLists.txt ends by refusing a configure when a
+    *_test.cpp / *_test.mm is named by no vellum_add_framework_test() or
+    VELLUM_FRAMEWORK_TEST_SOURCES write that the configure ran. A source
+    registered only on some platforms or configurations must be recorded on the
+    rest. This test configures the real file under each system and each
+    combination of the switches it branches on, so the answer is CMake's.
+    """
+
+    def setUp(self) -> None:
+        self.text = (FRAMEWORK_TESTS / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.present = sorted(path.name for pattern in ("*_test.cpp", "*_test.mm")
+                              for path in FRAMEWORK_TESTS.glob(pattern))
+
+    def unregistered(self, text: str, system: str, **switches: bool) -> list[str]:
+        configuration = tuple(switches.get(name, False) for name in PROBE_SWITCHES)
+        return configure_framework_tests(text, self.present, system, configuration)
+
+    def mutate(self, old: str, new: str) -> str:
+        self.assertEqual(self.text.count(old), 1, f"the control's anchor changed: {old!r}")
+        return self.text.replace(old, new)
+
+    def test_every_test_source_is_registered_on_every_platform_and_configuration(self) -> None:
+        jobs = [(system, configuration) for system in PROBE_SYSTEMS for configuration in PROBE_CONFIGURATIONS]
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            results = list(pool.map(
+                lambda job: configure_framework_tests(self.text, self.present, *job), jobs))
+        for (system, configuration), missing in zip(jobs, results):
+            with self.subTest(system=system, **dict(zip(PROBE_SWITCHES, configuration))):
+                self.assertEqual(missing, [])
+
+    def test_the_containment_seam_source_is_recorded_on_windows(self) -> None:
+        text = self.mutate("    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
+                           "        design_asset_containment_seam_test.cpp)\n", "")
+        self.assertEqual(self.unregistered(text, "Windows", design=True),
+                         ["design_asset_containment_seam_test.cpp"])
+        self.assertEqual(self.unregistered(self.text, "Windows", design=True), [])
+
+    def test_controls_a_tracing_disabled_fallback_is_checked_apart_from_the_enabled_branch(self) -> None:
+        text = self.mutate('    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n'
+                           '        "native_trace_test.cpp")\n', "")
+        self.assertEqual(self.unregistered(text, "Linux", tracing=True), [])
+        self.assertEqual(self.unregistered(text, "Linux", tracing=False), ["native_trace_test.cpp"])
+
+    def test_controls_an_executable_alone_is_not_a_registration(self) -> None:
+        text = self.mutate("set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
+                           "    web_view_header_consumer_test.cpp)\n", "")
+        self.assertIn("add_executable(vellum-framework-web-view-header-consumer-test", text)
+        for system in PROBE_SYSTEMS:
+            self.assertEqual(self.unregistered(text, system), ["web_view_header_consumer_test.cpp"], system)
+
+    def test_controls_each_foreach_item_registers_its_own_source(self) -> None:
+        text = self.mutate("foreach(_vellum_threejs_name IN ITEMS scene render)",
+                           "foreach(_vellum_threejs_name IN ITEMS scene)")
+        self.assertEqual(self.unregistered(text, "Linux", v8=True, gpu=True), ["threejs_render_test.cpp"])
+        self.assertEqual(self.unregistered(text, "Linux", v8=True, gpu=False), [])
+
+    def test_controls_a_bracket_comment_registers_nothing(self) -> None:
+        seam = ("    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
+                "        design_asset_containment_seam_test.cpp)\n")
+        for opener, closer in (("#[[", "]]"), ("#[==[", "]==]")):
+            text = self.mutate(seam, f"    {opener}\n{seam}    {closer}\n")
+            self.assertEqual(self.unregistered(text, "Windows"), ["design_asset_containment_seam_test.cpp"], opener)
+        line_comment = self.mutate(seam, "    # set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
+                                         "    #     design_asset_containment_seam_test.cpp)\n")
+        self.assertEqual(self.unregistered(line_comment, "Windows"), ["design_asset_containment_seam_test.cpp"])
+
+    def test_controls_a_fallback_removed_from_the_other_platforms_is_caught(self) -> None:
+        text = self.mutate("else()\n    set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES\n"
+                           "        windows_accessibility_test.cpp)\nendif()\n", "endif()\n")
+        self.assertEqual(self.unregistered(text, "Windows"), [])
+        self.assertEqual(self.unregistered(text, "Linux"), ["windows_accessibility_test.cpp"])
+        self.assertEqual(self.unregistered(text, "Darwin"), ["windows_accessibility_test.cpp"])
+
+def evaluate_guard(condition: str, system: str) -> bool:
+    """A CMake `if()` made only of AND terms: STREQUAL on CMAKE_SYSTEM_NAME, NOT, and TARGET (taken as present).
+
+    Anything else (an OR, parentheses, another variable) is refused, so a guard
+    that also enables another platform cannot slip past the check.
+    """
+    result = True
+    for term in condition.split(" AND "):
+        words = term.split()
+        negate = words[:1] == ["NOT"]
+        if negate:
+            words = words[1:]
+        if len(words) == 3 and words[:2] == ["CMAKE_SYSTEM_NAME", "STREQUAL"] and words[2].startswith('"'):
+            value = system == words[2].strip('"')
+        elif len(words) == 2 and words[0] == "TARGET":
+            value = True
+        else:
+            raise AssertionError(f"guard term {term!r} is not a plain platform or TARGET test: {condition!r}")
+        result = result and (value != negate)
+    return result
+
+
+def display_missing_cases(source: str) -> list[str]:
+    """Cases that open an X display without skipping when none opens."""
+    bad = []
+    for match in re.finditer(r"FRAMEWORK_TEST\((\w+)\) \{(.*?)\n\}\n", source, re.S):
+        body = match.group(2)
+        if "XOpenDisplay" in body and not re.search(
+                r"if \(!display\) \{\s*framework_test::skip_case\(", body):
+            bad.append(match.group(1))
+    return bad
+
+
+class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
+    """Tests that use a gpu_runtime type need PULP_GPU_RUNTIME, which only macOS has."""
+
+    def test_every_test_naming_a_gpu_runtime_type_is_registered_on_apple_only(self) -> None:
+        tests = HERE.parent / "framework-tests"
+        text = (tests / "CMakeLists.txt").read_text(encoding="utf-8")
+        # wgsl_validate_test.cpp is a build tool that links the device layer itself.
+        names = [path.name for path in sorted(tests.glob("*_test.cpp"))
+                 if "gpu_runtime::" in path.read_text(encoding="utf-8") and path.name != "wgsl_validate_test.cpp"]
+        self.assertGreaterEqual(len(names), 8)
+        unguarded = []
+        for name in names:
+            at = text.index(f"SOURCES {name}")
+            guard = text.rindex("\nif(", 0, at)
+            open_guard = text[guard:at]
+            condition = re.match(r"\nif\((.*)\)\n", open_guard)
+            if (not condition or "\nendif()" in open_guard
+                    or not evaluate_guard(condition.group(1), "Darwin")
+                    or any(evaluate_guard(condition.group(1), system)
+                           for system in ("Linux", "Windows", "iOS", "Android"))):
+                unguarded.append(name)
+        self.assertEqual(unguarded, [])
+
+    def test_the_x11_host_test_skips_when_no_display_opens(self) -> None:
+        tests = HERE.parent / "framework-tests"
+        source = (tests / "linux_plugin_view_host_x11_test.cpp").read_text(encoding="utf-8")
+        self.assertEqual(display_missing_cases(source), [])
+        self.assertIn("FRAMEWORK_TEST(x11_stale_resize_echo_is_not_reported)", source)
+        # ctest reports exit 77 as a skip only for a test that says so.
+        cmake = (tests / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertRegex(cmake, r"ITEMS linux-atspi-tree[\s\S]*?linux-plugin-view-host-x11\)\s*"
+                                r"set_tests_properties\(vellum\.framework\.\$\{_linux_host_test\} PROPERTIES\s*"
+                                r"SKIP_RETURN_CODE 77")
+
+    def test_the_skip_check_refuses_a_case_that_fails_without_a_display(self) -> None:
+        # Control: the form the hold named, CHECK on a null display, is flagged.
+        old = ("FRAMEWORK_TEST(a) {\n    Display* display = XOpenDisplay(nullptr);\n"
+               "    CHECK(display != nullptr);\n    if (!display) return;\n}\n")
+        self.assertEqual(display_missing_cases(old), ["a"])
+
+    def test_the_guard_check_refuses_a_guard_that_also_enables_linux(self) -> None:
+        # Control: an OR branch, or a bare APPLE, is not a Darwin-only guard.
+        with self.assertRaises(AssertionError):
+            evaluate_guard('CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR UNIX', "Linux")
+        with self.assertRaises(AssertionError):
+            evaluate_guard("APPLE AND TARGET vellum-gpu", "Linux")
+        self.assertTrue(evaluate_guard('CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Darwin"))
+        self.assertFalse(evaluate_guard('CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Linux"))
+        self.assertTrue(evaluate_guard('NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Linux"))
+        self.assertFalse(evaluate_guard('NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Darwin"))
+
+    def test_no_gpu_runtime_guard_names_bare_apple(self) -> None:
+        # APPLE is also true on iOS, where the macOS-only device layer is not built.
+        text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
+        guards = [line.strip() for line in text.splitlines()
+                  if re.match(r"\s*if\(.*(vellum-dawn-headers|MirrorGpu_device_api)", line)]
+        guards.append(text[text.rindex("\nif(", 0, text.index("SOURCES gpu_environment_variables_test.cpp")):].splitlines()[1])
+        self.assertGreaterEqual(len(guards), 3)
+        conditions = [re.match(r"if\((.*)\)$", g).group(1) for g in guards
+                      if "Darwin" in g or "TARGET Vellum::MirrorGpu_device_api" in g]
+        # The device-layer link is the exact inverse of the Darwin-only tests.
+        link = [c for c in conditions if "MirrorGpu_device_api" in c]
+        self.assertEqual(len(link), 1)
+        for system in ("Darwin", "Linux", "Windows", "iOS"):
+            self.assertEqual(evaluate_guard(link[0], system), system != "Darwin", system)
+        self.assertEqual([g for g in guards if re.search(r"\bAPPLE\b", g)], [])
+
+    def test_every_framework_test_that_registers_cases_has_a_main(self) -> None:
+        missing = [path.name for path in sorted((HERE.parent / "framework-tests").glob("*_test.cpp"))
+                   if "FRAMEWORK_TEST(" in path.read_text(encoding="utf-8")
+                   and not re.search(r"\bint main\(", path.read_text(encoding="utf-8"))]
+        self.assertEqual(missing, [])
+
+    def test_only_the_wgsl_validate_tool_links_the_gpu_runtime_device_layer(self) -> None:
+        text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
+        linkers = re.findall(r"target_link_libraries\(([\w-]+)[^)]*VellumGpuRuntime::", text)
+        self.assertEqual(sorted(set(linkers)), ["vellum-wgsl-validate"])
 
 
 if __name__ == "__main__":

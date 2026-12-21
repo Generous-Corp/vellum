@@ -53,6 +53,9 @@ class _SlowScreenshotClient:
     def settle_idle(self):
         return {}
 
+    def capture_authored_events(self):
+        return []
+
     def capture_screenshot(self):
         if self.timeout < 3:
             raise CdpClientError(
@@ -80,7 +83,7 @@ class CaptureTimeoutTests(unittest.TestCase):
                  mock.patch.object(backend, "stop_browser"):
                 with self.assertRaises(backend.BackendFailure) as raised:
                     backend.run_chrome_interaction_capture(
-                        build, {"name": "plan"}, chrome="/bin/true",
+                        build, {"name": "plan", "steps": []}, chrome="/bin/true",
                         process_factory=lambda *a, **k: _Process(),
                     )
         return raised.exception, _SlowScreenshotClient.created[-1]

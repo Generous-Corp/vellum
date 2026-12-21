@@ -19,6 +19,25 @@ assert_platform("Windows" "AMD64" "" "windows-x64")
 assert_platform("Windows" "ARM64" "" "windows-arm64")
 assert_platform("Android" "aarch64" "arm64-v8a" "android-arm64-v8a")
 assert_platform("Android" "x86_64" "x86_64" "android-x86_64")
+set(VELLUM_SKIA_WASM_SIMD OFF)
+assert_platform("Emscripten" "wasm32" "" "wasm32")
+set(VELLUM_SKIA_WASM_SIMD ON)
+assert_platform("Emscripten" "wasm32" "" "wasm32-simd")
+unset(VELLUM_SKIA_WASM_SIMD)
+
+set(CMAKE_OSX_SYSROOT iphonesimulator)
+set(CMAKE_OSX_ARCHITECTURES arm64)
+assert_platform("iOS" "" "" "ios-simulator-arm64")
+set(CMAKE_OSX_SYSROOT /SDKs/iPhoneOS18.5.sdk)
+unset(CMAKE_OSX_ARCHITECTURES)
+assert_platform("iOS" "arm64" "" "ios-device-arm64")
+set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64")
+vellum_skia_dawn_platform_key("iOS" "arm64" "" _ios_universal QUIET)
+if(_ios_universal)
+    message(FATAL_ERROR "Selected an arm64 renderer for a universal iOS build")
+endif()
+unset(CMAKE_OSX_ARCHITECTURES)
+unset(CMAKE_OSX_SYSROOT)
 
 # QUIET: an unlisted platform yields an empty key instead of an error, so an
 # optional-GPU configure on it still succeeds.
@@ -330,12 +349,8 @@ file(MAKE_DIRECTORY "${_ios}/cmake" "${_ios}/gpu-runtime")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/../gpu-runtime/cmake" DESTINATION "${_ios}/gpu-runtime")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/../cmake/VellumSkiaDawn.cmake"
     "${CMAKE_CURRENT_LIST_DIR}/../cmake/skia_dawn_provider.exports" DESTINATION "${_ios}/cmake")
-# Inject the deferred iOS row to test the provider without declaring it in the live selector.
-file(WRITE "${_ios}/cmake/VellumSkiaDawnPlatform.cmake" [=[
-function(vellum_skia_dawn_platform_key system processor android_abi output)
-    set(${output} ios-simulator-arm64 PARENT_SCOPE)
-endfunction()
-]=])
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/../cmake/VellumSkiaDawnPlatform.cmake"
+    DESTINATION "${_ios}/cmake")
 set(_ios_key ios-simulator-arm64)
 set(_ios_root build/ios-gpu/lib/Release/simulator-arm64)
 _lock("${_ios}/gpu-runtime/renderer-lock.json" KEY "${_ios_key}" ROOT "${_ios_root}"
@@ -367,6 +382,9 @@ set(CMAKE_SYSTEM_PROCESSOR "")
 set(CMAKE_OSX_SYSROOT iphonesimulator)
 set(CMAKE_OSX_ARCHITECTURES arm64)
 set(APPLE TRUE)
+# A Windows host cross-configuring iOS still has WIN32 set; mirror that here so the
+# Windows-only provider steps are proven to stay off for a non-Windows target.
+set(WIN32 TRUE)
 set(VELLUM_REQUIRE_GPU ON)
 set(VELLUM_SKIA_DIR "${CMAKE_SOURCE_DIR}/asset")
 set(VELLUM_MACOS_DEPLOYMENT_TARGET 13.3)
@@ -410,6 +428,44 @@ if(NOT _ios_result EQUAL 0)
 endif()
 if(NOT _ios_output MATCHES "locked Skia Graphite [+] Dawn for ios-simulator-arm64")
     message(FATAL_ERROR "iOS renderer status did not name its selected row: ${_ios_output}")
+endif()
+
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    execute_process(COMMAND xcrun --sdk iphonesimulator --show-sdk-path
+        RESULT_VARIABLE _sim_sdk_result OUTPUT_QUIET ERROR_QUIET)
+    if(_sim_sdk_result EQUAL 0)
+        file(COPY "${CMAKE_CURRENT_LIST_DIR}/../gpu-runtime/"
+            DESTINATION "${_ios}/gpu-runtime" PATTERN "renderer-lock.json" EXCLUDE)
+        file(WRITE "${_ios}/device/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.25)
+project(ios_device_link LANGUAGES CXX OBJCXX)
+set(Vellum_VERSION 0.1.0)
+set(GPU_RUNTIME_SKIA_DIR "${CMAKE_CURRENT_LIST_DIR}/../asset")
+set(GPU_RUNTIME_BUILD_PROVIDER ON)
+set(GPU_RUNTIME_REQUIRE_DEVICE ON)
+add_subdirectory(../gpu-runtime gpu-runtime)
+foreach(target IN ITEMS gpu-runtime-device gpu-runtime-device-provider)
+    get_target_property(links "${target}" LINK_LIBRARIES)
+    foreach(framework IN ITEMS UIKit Metal QuartzCore)
+        if(NOT "-framework ${framework}" IN_LIST links)
+            message(FATAL_ERROR "${target} is missing ${framework}: ${links}")
+        endif()
+    endforeach()
+    if("-framework Cocoa" IN_LIST links)
+        message(FATAL_ERROR "${target} links Cocoa on iOS")
+    endif()
+endforeach()
+]=])
+        execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_ios}/device" -B "${_ios}/device-build"
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
+            RESULT_VARIABLE _device_result OUTPUT_VARIABLE _device_output ERROR_VARIABLE _device_error)
+        if(NOT _device_result EQUAL 0)
+            message(FATAL_ERROR "iOS device target configure failed:
+${_device_output}${_device_error}")
+        endif()
+    endif()
 endif()
 
 file(REMOVE_RECURSE "${_work}")

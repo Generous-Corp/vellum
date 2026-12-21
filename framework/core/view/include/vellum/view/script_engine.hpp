@@ -2,6 +2,7 @@
 
 #include <vellum/view/js_engine.hpp>
 #include <string>
+#include <utility>
 #include <string_view>
 #include <functional>
 #include <optional>
@@ -53,6 +54,9 @@ public:
 
     // Register a C++ function callable from JS.
     // Accepts both the new NativeFunction signature and CHOC's ArgumentList signature.
+    // Copied into functions registered until the guard is replaced. The guard
+    // runs before the native handler, including calls from cached JS globals.
+    void set_registration_guard(std::function<void()> guard) { registration_guard_ = std::move(guard); }
     void register_function(const std::string& name, NativeFunction fn);
     void register_function(const std::string& name, choc::javascript::Context::NativeFunction fn);
     void register_promise_function(const std::string& name, NativePromiseFunction fn);
@@ -124,6 +128,7 @@ public:
     std::weak_ptr<const void> liveness_token() const noexcept { return alive_; }
 
 private:
+    std::function<void()> registration_guard_;
     std::unique_ptr<JsEngine> engine_;
     std::shared_ptr<const void> alive_ = std::make_shared<const char>('\0');
     std::shared_ptr<std::atomic<std::uint64_t>> bridge_call_counter_;

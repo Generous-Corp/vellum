@@ -35,6 +35,7 @@ export const SVG_ASSET_LIMITS = Object.freeze({
 });
 export const DEFAULT_SVG_NODE_BUDGET = 512;
 export const DEFAULT_SVG_PATH_DATA_BUDGET = 64 * 1024;
+const countExpansionWork = Symbol('countExpansionWork');
 
 export class SvgAssetRefusal extends TypeError {
     constructor(reason) {
@@ -576,16 +577,13 @@ function referencesOf(node, ids) {
     return found;
 }
 
-// One iterative walk over the document's children and references refuses a
-// reference cycle and bounds what expansion can cost before any is done: the
-// nodes every reference kind copies in and how deep they nest, each element
-// costed once.
 // The geometry an element emits each time it is drawn: a path's commands
 // and coordinate pairs, or a polyline's points, counted in one pass without
 // parsing.
-function geometryWeight(node) {
+function geometryWeight(node, countWork) {
     const data = node.name === 'path' ? node.attributes.d
         : node.name === 'polyline' || node.name === 'polygon' ? node.attributes.points : undefined;
+    countWork?.(1 + (data?.length ?? 0));
     if (typeof data !== 'string') return 0;
     let commands = 0;
     let numbers = 0;
@@ -603,7 +601,8 @@ function geometryWeight(node) {
     return commands + Math.ceil(numbers / 2);
 }
 
-function checkExpansion(root, ids) {
+// Cache each element's cost across all references to it.
+function checkExpansion(root, ids, countWork) {
     const sizes = new Map();
     const geometry = new Map();
     const depths = new Map();
@@ -629,7 +628,7 @@ function checkExpansion(root, ids) {
             continue;
         }
         let total = 1;
-        let weight = geometryWeight(node);
+        let weight = geometryWeight(node, countWork);
         let depth = 1;
         for (const [target, expands] of edges) {
             if (!expands) continue;
@@ -654,7 +653,7 @@ function checkExpansion(root, ids) {
     }
 }
 
-function checkHostility(root) {
+function checkHostility(root, countWork) {
     const ids = new Map();
     const visit = (node) => {
         const where = `<${node.name}>`;
@@ -681,7 +680,13 @@ function checkHostility(root) {
             if (name === 'style') {
                 for (const [property, declared] of Object.entries(styleDeclarations(value, where))) {
                     urlReferences(declared, `${where} style ${property}`);
-                    if (!COLOR_ATTRIBUTES.has(property)) checkNumbers(declared, `${where} style ${property}`);
+                    if (!COLOR_ATTRIBUTES.has(property)) {
+                        // Hex colours inside CSS filters are not geometry. Mask
+                        // them before the generic scanner checks numeric bounds.
+                        const scanned = property === 'filter'
+                            ? declared.replace(/#[0-9a-f]{3,8}\b/ig, '') : declared;
+                        checkNumbers(scanned, `${where} style ${property}`);
+                    }
                 }
                 continue;
             }
@@ -699,7 +704,7 @@ function checkHostility(root) {
         for (const child of node.children) visit(child);
     };
     visit(root);
-    checkExpansion(root, ids);
+    checkExpansion(root, ids, countWork);
     return ids;
 }
 
@@ -792,7 +797,52 @@ function parseNumber(value) {
 function parseLength(value) {
     if (value === undefined) return undefined;
     const text = value.trim();
-    return text.endsWith('px') ? exactNumber(text, 'px') : exactNumber(text);
+    const lower = text.toLowerCase();
+    return lower.endsWith('px') ? exactNumber(lower, 'px') : exactNumber(text);
+}
+
+function parseDropShadow(value, inheritedColor = 'black') {
+    const match = /^drop-shadow\(([\s\S]*)\)$/i.exec(value);
+    if (!match) return null;
+    const parts = match[1].trim().match(/(?:[\w-]+\([^()]*\)|[^\s()]+)/g) ?? [];
+    let color;
+    let colorPosition;
+    const lengths = [];
+    const lengthPositions = [];
+    // Reconstruct the arguments to avoid accepting stray punctuation or a filter chain.
+    if (parts.join(' ').replace(/\s+/g, ' ') !== match[1].trim().replace(/\s+/g, ' ')) return null;
+    for (const [position, part] of parts.entries()) {
+        const length = parseLength(part);
+        if (length !== null && (length === 0 || part.toLowerCase().endsWith('px'))) {
+            lengths.push(length);
+            lengthPositions.push(position);
+        }
+        else {
+            if (color) return null;
+            colorPosition = position;
+            color = /^currentcolor$/i.test(part)
+                ? parseColor(inheritedColor) : parseColor(part);
+            if (!color) return null;
+        }
+    }
+    const [offsetX, offsetY, sigma = 0] = lengths;
+    if (!color) color = parseColor(inheritedColor);
+    const firstLength = lengthPositions[0];
+    const lastLength = lengthPositions.at(-1);
+    const contiguous = lengths.length >= 2 && lengths.length <= 3 &&
+        lastLength - firstLength + 1 === lengthPositions.length;
+    const colorAtEdge = colorPosition === undefined || colorPosition === firstLength - 1 ||
+        colorPosition === lastLength + 1;
+    if (!color || !contiguous || !colorAtEdge ||
+        Math.abs(offsetX) > 4096 || Math.abs(offsetY) > 4096 || sigma < 0 || sigma > 128) return null;
+    return { offsetX, offsetY, sigma, color: hexString(color) };
+}
+
+function retainedDropShadow(options, values, inheritedColor) {
+    if (!options.retainDropShadows || values.filter === undefined || values.filter === 'none') {
+        return null;
+    }
+    return parseDropShadow(values.filter, inheritedColor);
 }
 
 function parseFraction(value, fallback) {
@@ -1519,7 +1569,7 @@ class Importer {
         this.expanded = 0;
         this.nesting = 0;
         this.root = parseXml(svg);
-        this.ids = checkHostility(this.root);
+        this.ids = checkHostility(this.root, options[countExpansionWork]);
         this.parents = new Map();
         this.states = new Map();
         const link = (node) => node.children.forEach((child) => {
@@ -1590,9 +1640,14 @@ class Importer {
                 this.report('svg-root-reference-dropped', this.rootId, `${name} on the root <svg> was dropped`);
             }
         }
+        const rootState = this.inherit(INITIAL, svg);
+        const rootDropShadow = values.display === 'none' ? null
+            : retainedDropShadow(this.options, values, rootState.color);
         // A root with display none draws nothing, so its filter needs no
-        // rasterizer.
-        if (values.filter !== undefined && values.filter !== 'none' && values.display !== 'none') {
+        // rasterizer. A supported single drop-shadow is retained like any
+        // other element filter.
+        if (values.filter !== undefined && values.filter !== 'none' && !rootDropShadow &&
+            values.display !== 'none') {
             this.rasterOnly.push({ path: this.rootId, reason: 'filter needs rasterization' });
         }
         this.dropUnknownAttributes(svg, this.rootId);
@@ -1611,11 +1666,11 @@ class Importer {
         }
         // A root with display none draws nothing, whatever it contains.
         const children = values.display === 'none' ? []
-            : this.children(svg, this.rootId, this.inherit(INITIAL, svg), new Set());
+            : this.children(svg, this.rootId, rootState, new Set());
         // ".viewport" follows the root id; an authored id always enters
         // after a ":" with its length, so id="viewport" cannot collide with it.
         return { kind: 'group', id: `${this.rootId}.viewport`, transform: viewport, opacity,
-            children, name: this.title(svg) };
+            children, name: this.title(svg), ...(rootDropShadow ? { dropShadow: rootDropShadow } : {}) };
     }
 
     viewBoxTransform(box, width, height, aspect = 'xMidYMid meet', path) {
@@ -1711,6 +1766,7 @@ class Importer {
     // Every element lowered, through any reference, counts against the same
     // limits the expansion preflight applies.
     element(node, path, state, active, scoped = false) {
+        this.options[countExpansionWork]?.(1);
         if (++this.expanded > SVG_ASSET_LIMITS.maxExpandedNodes) {
             refuse(`references expand to more than ${SVG_ASSET_LIMITS.maxExpandedNodes} nodes`);
         }
@@ -1743,8 +1799,10 @@ class Importer {
         if (values.display === 'none') return null;
         const inner = this.inherit(state, node);
         this.dropUnknownAttributes(node, path);
+        const dropShadow = retainedDropShadow(this.options, values, inner.color);
         for (const name of ['filter', 'marker-start', 'marker-mid', 'marker-end']) {
-            if (values[name] !== undefined && values[name] !== 'none') {
+            if (values[name] !== undefined && values[name] !== 'none' &&
+                !(name === 'filter' && dropShadow)) {
                 this.rasterOnly.push({ path, reason: `${name} needs rasterization` });
             }
         }
@@ -1766,6 +1824,9 @@ class Importer {
         }
         const group = { kind: 'group', id: sourceId, transform, opacity, children: [],
             name: this.title(node) };
+        if (dropShadow) {
+            group.dropShadow = dropShadow;
+        }
         if (node.name === 'use') {
             const targetId = localReference(node.attributes.href ?? node.attributes['xlink:href'] ?? '');
             const target = targetId === null ? null : this.ids.get(targetId);
@@ -1892,6 +1953,7 @@ class Importer {
             if (!shape) return null;
             if (isIdentity(transform) && opacity === 1 && values['clip-path'] === undefined &&
                 values.mask === undefined) {
+                if (dropShadow) shape.dropShadow = dropShadow;
                 return shape;
             }
             shape.id = `${sourceId}:shape`;
@@ -1933,8 +1995,13 @@ class Importer {
             if (parsed === null) this.report('svg-opacity-dropped', path, '<symbol> has a malformed opacity');
             else group.opacity = Math.min(1, Math.max(0, parsed));
         }
-        if (values.filter !== undefined && values.filter !== 'none') {
+        const targetState = this.inherit(inner, target, path);
+        const dropShadow = retainedDropShadow(this.options, values, targetState.color);
+        if (values.filter !== undefined && values.filter !== 'none' && !dropShadow) {
             this.rasterOnly.push({ path, reason: 'a symbol filter needs rasterization' });
+        }
+        if (dropShadow) {
+            group.dropShadow = dropShadow;
         }
         this.clipAndMask(group, values, path, inner, active);
         return group;
@@ -2402,6 +2469,7 @@ class SubtreeLowering {
             children: [],
         };
         if (shape.name) node.name = shape.name;
+        if (shape.dropShadow) node.properties.dropShadow = shape.dropShadow;
         return node;
     }
 
@@ -2421,6 +2489,7 @@ class SubtreeLowering {
             children: [],
         };
         if (group.name) node.name = group.name;
+        if (group.dropShadow) node.properties.dropShadow = group.dropShadow;
         const content = [];
         for (const child of group.children) {
             const lowered = this.lower(child, tokens);
@@ -2638,6 +2707,21 @@ function countTree(item) {
     return { nodes, bytes };
 }
 
+function hasRetainedShadow(item) {
+    if (item.kind === 'raster-only') return false;
+    if (item.kind === 'shape') return item.dropShadow !== undefined;
+    const hasDrawableChild = item.children.some((child) =>
+        child.kind === 'shape' || (child.kind !== 'raster-only' && hasDrawableContent(child)));
+    return (item.dropShadow !== undefined && hasDrawableChild) ||
+        item.children.some(hasRetainedShadow);
+}
+
+function hasDrawableContent(item) {
+    if (item.kind === 'shape') return true;
+    if (item.kind === 'raster-only') return false;
+    return item.children.some(hasDrawableContent);
+}
+
 // The box the drawable tree can paint in the asset's viewport coordinates,
 // strokes included; null when it paints nothing. Clips only shrink it, so it
 // ignores them.
@@ -2653,12 +2737,14 @@ function paintBounds(item, matrix = IDENTITY) {
         const corners = [[x - outset, y - outset], [x + width + outset, y - outset],
             [x - outset, y + height + outset], [x + width + outset, y + height + outset]]
             .map(([px, py]) => apply(matrix, px, py));
-        return {
+        let box = {
             left: Math.min(...corners.map((corner) => corner[0])),
             top: Math.min(...corners.map((corner) => corner[1])),
             right: Math.max(...corners.map((corner) => corner[0])),
             bottom: Math.max(...corners.map((corner) => corner[1])),
         };
+        if (item.dropShadow) box = shadowBounds(box, item.dropShadow, matrix);
+        return box;
     }
     const inner = multiply(matrix, item.transform);
     if (inner.some((value) => !Number.isFinite(value) || Math.abs(value) > SVG_ASSET_LIMITS.maxMatrixEntry)) {
@@ -2680,7 +2766,21 @@ function paintBounds(item, matrix = IDENTITY) {
         box = box ? { left: Math.min(box.left, next.left), top: Math.min(box.top, next.top),
             right: Math.max(box.right, next.right), bottom: Math.max(box.bottom, next.bottom) } : next;
     }
+    if (box && item.dropShadow) box = shadowBounds(box, item.dropShadow, inner);
     return box;
+}
+
+function shadowBounds(box, shadow, matrix) {
+    const dx = matrix[0] * shadow.offsetX + matrix[2] * shadow.offsetY;
+    const dy = matrix[1] * shadow.offsetX + matrix[3] * shadow.offsetY;
+    const blurX = shadow.sigma * 3 * Math.max(Math.hypot(matrix[0], matrix[2]), 1);
+    const blurY = shadow.sigma * 3 * Math.max(Math.hypot(matrix[1], matrix[3]), 1);
+    return {
+        left: Math.min(box.left, box.left + dx - blurX),
+        top: Math.min(box.top, box.top + dy - blurY),
+        right: Math.max(box.right, box.right + dx + blurX),
+        bottom: Math.max(box.bottom, box.bottom + dy + blurY),
+    };
 }
 
 function sourceTreeDepth(root) {
@@ -2791,6 +2891,7 @@ export function importSvgAsset(svg, options = {}) {
     }
 
     const compiled = new CompiledLowering(importer);
+    if (hasRetainedShadow(tree)) importer.compiledLimits.push('CSS drop shadows');
     compiled.lower(tree);
     let depth = 0;
     let deepest = 0;
@@ -2848,7 +2949,7 @@ export function svgAssetToDesignIR(svg, { source, tokens, ...options } = {}) {
 }
 
 export const svgAssetTesting = Object.freeze({
-    parsePathData, pathBounds, serializePath, parseColor, parseTransform, sha256,
+    parsePathData, pathBounds, serializePath, parseColor, parseTransform, sha256, countExpansionWork,
     // Every scanner that reads text from the asset, for the linear-time test.
     scanners: Object.freeze({
         numberEnd: (text) => numberEnd(text, 0), readUrl: (text) => readUrl(text, 0), leadingUrl,

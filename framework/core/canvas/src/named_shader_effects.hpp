@@ -12,7 +12,7 @@
 // and CanvasWidget::paint).
 //
 // The effect library follows the repo's SkSL convention (single source of
-// truth for the shader string; compile-once + process-lifetime cache via
+// truth for the shader string; bounded cache via
 // RuntimeEffectCache). Unknown names and compile failures both return
 // nullptr — callers treat that as "skip the effect", never a hard error.
 //

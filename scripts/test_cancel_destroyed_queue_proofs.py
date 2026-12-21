@@ -77,6 +77,17 @@ class CancelTests(unittest.TestCase):
                 queue_run(405, status="requested")]
         self.assertEqual(run(runs), [401, 402, 403, 404, 405])
 
+    def test_cancels_older_groups_of_a_sha256_repository(self) -> None:
+        wide_a, wide_b = "a" * 64, "b" * 64
+        runs = [
+            queue_run(CURRENT, head_branch=f"gh-readonly-queue/main/pr-460-{wide_b}"),
+            queue_run(430, head_branch=f"gh-readonly-queue/main/pr-460-{wide_a}"),
+            queue_run(431, head_branch=f"gh-readonly-queue/main/pr-460-{wide_a[:63]}"),
+            queue_run(432, head_branch=f"gh-readonly-queue/main/pr-460-{wide_a}0"),
+            queue_run(433, head_branch=f"gh-readonly-queue/main/pr-461-{wide_a}"),
+        ]
+        self.assertEqual(run(runs, ref=f"refs/heads/gh-readonly-queue/main/pr-460-{wide_b}"), [430])
+
     def test_leaves_every_run_that_is_not_an_older_group_of_this_entry(self) -> None:
         runs = [
             queue_run(CURRENT),                                   # this run

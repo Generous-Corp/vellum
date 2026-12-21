@@ -19,6 +19,13 @@ from pathlib import Path
 from unittest import mock
 
 try:
+    from .scratch_dir import scratch_dir
+except ImportError:  # Direct script execution.
+    import sys
+    sys.path.append(str(Path(__file__).resolve().parent))  # -I drops the script dir; append keeps the standard library first
+    from scratch_dir import scratch_dir
+
+try:
     from .git_test_environment import disable_auto_maintenance
 except ImportError:  # Direct script execution.
     import sys
@@ -78,7 +85,7 @@ class Tests(unittest.TestCase):
             )
 
     def _partial_clone_fixture(self) -> Path:
-        temporary_directory = tempfile.TemporaryDirectory(
+        temporary_directory = scratch_dir(
             prefix="authority-partial-clone-", dir=ROOT.parent
         )
         self.addCleanup(temporary_directory.cleanup)
@@ -114,7 +121,7 @@ class Tests(unittest.TestCase):
         return root
 
     def test_full_clone_is_not_partial(self) -> None:
-        with tempfile.TemporaryDirectory(
+        with scratch_dir(
             prefix="authority-full-clone-", dir=ROOT.parent
         ) as directory:
             root = Path(directory)
@@ -532,7 +539,7 @@ class Tests(unittest.TestCase):
         self.assertIn('test "$conclusion" = success', workflow)
 
     def copy(self) -> tuple[tempfile.TemporaryDirectory[str], Path, Path]:
-        temporary = tempfile.TemporaryDirectory()
+        temporary = scratch_dir()
         root = Path(temporary.name)
         target = root / verifier.PROPOSAL_PATH
         target.parent.mkdir(parents=True)
@@ -852,7 +859,7 @@ class Tests(unittest.TestCase):
         authority_commit, authority_tree = self.init_git_repo(
             root, remote="https://github.com/Generous-Corp/vellum.git"
         )
-        delivery_temporary = tempfile.TemporaryDirectory()
+        delivery_temporary = scratch_dir()
         self.addCleanup(delivery_temporary.cleanup)
         delivery_root = Path(delivery_temporary.name) / "vellum"
         subprocess.run(
@@ -1018,7 +1025,7 @@ class Tests(unittest.TestCase):
         commit, tree = self.init_git_repo(
             root, remote="https://github.com/Generous-Corp/vellum.git"
         )
-        delivery_temporary = tempfile.TemporaryDirectory()
+        delivery_temporary = scratch_dir()
         self.addCleanup(delivery_temporary.cleanup)
         delivery_root = Path(delivery_temporary.name) / "vellum"
         subprocess.run(["git", "clone", "-q", str(root), str(delivery_root)], check=True)
@@ -1172,15 +1179,17 @@ class Tests(unittest.TestCase):
     def test_mirror_promotion_is_only_for_the_listed_tags(self) -> None:
         # v0.1.10 is the Phase 4 promotion and v0.1.11 rides the same parity
         # waiver; v0.1.9 is retired, and anything later must prove parity.
-        # v0.2.0, v0.2.1, v0.2.2, v0.2.3, v0.2.4, v0.2.5 and v0.2.6 are waived too. The names near them are refused, so
-        # the set cannot have become a prefix or a pattern.
+        # v0.2.0, v0.2.1, v0.2.2, v0.2.3, v0.2.4, v0.2.5, v0.2.6, v0.2.7, v0.2.8 and v0.2.9 are waived too. The names near them
+        # are refused, so the set cannot have become a prefix or a pattern.
         self.assertEqual(verifier.MIRROR_PROMOTION_RELEASE_TAGS, {"v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1",
-                                                                  "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5", "v0.2.6"})
+                                                                  "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5", "v0.2.6",
+                                                                  "v0.2.7", "v0.2.8", "v0.2.9"})
         fixture = self.mirror_promotion_fixture()
-        for tag in ("v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5", "v0.2.6"):
+        for tag in ("v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.2.5", "v0.2.6",
+                    "v0.2.7", "v0.2.8", "v0.2.9"):
             self.assertEqual(self.mirror_release_errors(fixture, fixture["data"], release_tag=tag), [], tag)
-        for tag in ("v0.1.9", "v0.1.12", "v0.2.7", "v0.2.10", "v0.2.00", "v0.2.0.1", "v0.2.6.1", "v0.2", "0.2.0", "v0.3.0",
-                    "v1.0.0", None):
+        for tag in ("v0.1.9", "v0.1.12", "v0.2.10", "v0.2.90", "v0.2.00", "v0.2.0.1", "v0.2.9.1", "v0.3.0.0", "v0.2",
+                    "0.2.0", "v0.3.0", "v1.0.0", None):
             errors = self.mirror_release_errors(fixture, fixture["data"], release_tag=tag)
             self.assertTrue(any("is not a mirror-promotion release" in e for e in errors),
                             (tag, errors))
@@ -1297,7 +1306,7 @@ class Tests(unittest.TestCase):
         self, acknowledgement: dict
     ) -> tuple[Path, str, str, Path, str]:
         """Build a Pulp checkout whose landed acceptance binds ``acknowledgement``."""
-        pulp_temporary = tempfile.TemporaryDirectory()
+        pulp_temporary = scratch_dir()
         self.addCleanup(pulp_temporary.cleanup)
         pulp_root = Path(pulp_temporary.name)
         (pulp_root / "README.md").write_text("Pulp fixture\n")
@@ -1544,7 +1553,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
         self.assertTrue(any("refreshed overlap audit commit" in error for error in errors))
 
     def test_exact_acknowledgement_rejects_unmerged_vellum_amendment(self) -> None:
-        temporary = tempfile.TemporaryDirectory()
+        temporary = scratch_dir()
         self.addCleanup(temporary.cleanup)
         vellum_root = Path(temporary.name) / "vellum"
         subprocess.run(["git", "clone", "-q", str(ROOT), str(vellum_root)], check=True)
@@ -2126,7 +2135,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
             self.assertEqual(
                 verifier.validate_delivery_repository_retirement(root), (True, [])
             )
-        foreign = tempfile.TemporaryDirectory()
+        foreign = scratch_dir()
         self.addCleanup(foreign.cleanup)
         foreign_root = Path(foreign.name)
         (foreign_root / "foreign.txt").write_text("not authority history\n")
@@ -2177,7 +2186,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
         authority_commit, authority_tree = self.init_git_repo(
             root, remote="https://github.com/Generous-Corp/vellum.git"
         )
-        foreign = tempfile.TemporaryDirectory()
+        foreign = scratch_dir()
         self.addCleanup(foreign.cleanup)
         delivery_root = Path(foreign.name)
         (delivery_root / "foreign.txt").write_text("not authority history\n")
@@ -2267,7 +2276,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
 
     def retired_authority_clone(self) -> tuple[Path, str, str]:
         """A full-history clone of this checkout carrying the working-tree artifacts."""
-        temporary = tempfile.TemporaryDirectory()
+        temporary = scratch_dir()
         self.addCleanup(temporary.cleanup)
         clone = Path(temporary.name) / "vellum"
         subprocess.run(["git", "clone", "-q", str(ROOT), str(clone)], check=True)
@@ -2582,7 +2591,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
         (root / "second.txt").write_text("second\n")
         subprocess.run(["git", "-C", str(root), "add", "."], check=True)
         subprocess.run(["git", "-C", str(root), "commit", "-qm", "second"], check=True)
-        temporary = tempfile.TemporaryDirectory()
+        temporary = scratch_dir()
         self.addCleanup(temporary.cleanup)
         shallow = Path(temporary.name) / "shallow"
         subprocess.run(
@@ -2602,7 +2611,7 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
     def test_symlinked_retirement_record_is_rejected(self) -> None:
         root, _ = self.retired_fixture()
         record = root / verifier.DELIVERY_RETIREMENT_PATH
-        elsewhere = tempfile.TemporaryDirectory()
+        elsewhere = scratch_dir()
         self.addCleanup(elsewhere.cleanup)
         target = Path(elsewhere.name) / "record.json"
         shutil.copy2(ROOT / verifier.DELIVERY_RETIREMENT_PATH, target)
@@ -2692,6 +2701,14 @@ def route(authority, *, source_repo, paths, intent, **kwargs):
         self.assertIn('git/trees/$merge_base_tree?recursive=1', workflow)
         self.assertIn('git/trees/$head_tree?recursive=1', workflow)
         self.assertIn('get("truncated") is not False', collector_source)
+        # A moving pull request gets a fresh list/detail pair and a complete
+        # dependent read set before it is accepted into the snapshot.
+        self.assertIn('for pull_attempt in 1 2 3; do', workflow)
+        self.assertIn('pulls?state=open&per_page=100" > "$refreshed"', workflow)
+        self.assertIn('open-pr-pull', workflow)
+        self.assertIn('replace-open-pr', workflow)
+        self.assertIn('list/detail head changed after 3 fresh reads', workflow)
+        self.assertIn('sleep "$pull_attempt"', workflow)
         # Landability: the merge-queue entry from GraphQL and the comments a
         # counted APPROVE would be in, with each reviewer policy read from its
         # repository's checkout. A failed read writes no file (fail closed).

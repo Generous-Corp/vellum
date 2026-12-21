@@ -1000,8 +1000,59 @@ def _computed_gradient(layer: str) -> dict[str, Any] | None:
         previous = index
     for stop, position in zip(stops, positions):
         stop["position"] = position / 100
+    # CSS interpolates alpha-premultiplied colors. For a single-color fade,
+    # keep the RGB constant across transparent stops so a straight-alpha
+    # shader produces the same ramp instead of darkening toward black.
+    visible_rgb = {stop["color"][:7] for stop in stops
+                   if len(stop["color"]) == 7 or not stop["color"].endswith("00")}
+    if len(visible_rgb) == 1:
+        rgb = visible_rgb.pop()
+        for stop in stops:
+            if len(stop["color"]) == 9 and stop["color"].endswith("00"):
+                stop["color"] = rgb + "00"
     gradient["stops"] = stops
     return gradient
+
+
+def _computed_repeating_linear_gradient(layer: str) -> dict[str, Any] | None:
+    """Preserve an explicit pixel-length band using the native repeat shader."""
+    match = re.fullmatch(r"repeating-linear-gradient\((.*)\)", layer)
+    if not match:
+        return None
+    parts = _css_components(match[1])
+    if not parts:
+        return None
+    directions = {"to top": 0, "to right": 90, "to bottom": 180, "to left": 270}
+    angle = directions.get(parts[0], _computed_length(parts[0], "deg"))
+    if angle is not None:
+        parts.pop(0)
+    if not 2 <= len(parts) <= 64:
+        return None
+    positions = []
+    colors = []
+    for part in parts:
+        color_match = _CSS_RGB.match(part)
+        if not color_match:
+            return None
+        color = _computed_color(color_match[0])
+        position = _computed_length(part[color_match.end():].strip())
+        if color is None or position is None or position < 0:
+            return None
+        if positions and position < positions[-1]:
+            return None
+        positions.append(position)
+        colors.append(color)
+    period = positions[-1]
+    if positions[0] != 0 or period <= 0:
+        return None
+    return {
+        "kind": "linear",
+        "angle": 180 if angle is None else angle % 360,
+        "repeating": True,
+        "repeatLength": period,
+        "stops": [{"position": position / period, "color": color}
+                  for position, color in zip(positions, colors)],
+    }
 
 
 def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
@@ -1030,7 +1081,7 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         layers = _css_components(computed.get("background-image", "none"))
         gradients = []
         for layer in reversed(layers):
-            gradient = _computed_gradient(layer)
+            gradient = _computed_gradient(layer) or _computed_repeating_linear_gradient(layer)
             if gradient is None:
                 if re.match(r"(?:repeating-)?(?:linear|radial|conic)-gradient\(", layer):
                     raise BackendFailure(
@@ -1110,6 +1161,7 @@ def lower_dom_snapshot(
     snapshot: dict[str, Any], *, settled_snapshot: dict[str, Any], screenshot: dict[str, Any],
     interaction_evidence: list[dict[str, Any]] | None = None,
     canvas_captures: dict[int, dict[str, Any]] | None = None,
+    authored_events: list[list[Any]] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
     """Lower Chrome's bounded DOMSnapshot into the browser capture source model."""
     documents = snapshot.get("documents")
@@ -1133,6 +1185,20 @@ def lower_dom_snapshot(
         {index for index in layout_indices if isinstance(index, int)}
         if isinstance(layout_indices, list) else set()
     )
+    event_by_index: dict[int, list[str]] = {}
+    authored_event_status = "not-captured"
+    if authored_events is not None:
+        indices = [index for index, kind in enumerate(node_types) if kind == 1]
+        if len(indices) == len(authored_events) and all(
+                _snapshot_node_value(snapshot, nodes, "nodeName", index).lower() == row[0].lower()
+                for index, row in zip(indices, authored_events)):
+            authored_event_status = "captured"
+            # Keep gestures on every element, including ones with no layout
+            # row (display: contents), so strict binding cannot lose them.
+            event_by_index = {index: row[1] for index, row in zip(indices, authored_events)
+                              if row[1]}
+        else:
+            authored_event_status = "unmatched-dom"
     source_nodes: list[dict[str, Any] | None] = [None] * len(node_types)
     included: set[int] = set()
     for index, node_type in enumerate(node_types):
@@ -1168,6 +1234,8 @@ def lower_dom_snapshot(
                 attr_map[key] = replaced
                 refs.extend(found)
             properties["attributes"] = attr_map
+            if index in event_by_index:
+                properties["authoredEvents"] = event_by_index[index]
             if refs:
                 properties["assetRefs"] = sorted(set(refs))
         elif node_type == 3 and value:
@@ -1259,6 +1327,10 @@ def lower_dom_snapshot(
     evidence = {
         "schema": "vellum.browser-capture-evidence.v1",
         "interactionEvidence": interaction_evidence or [],
+        "authoredEventStatus": authored_event_status,
+        "authoredEventCandidates": [
+            {"domNodeIndex": index, "events": events} for index, events in event_by_index.items()
+        ],
         "domNodeCount": len(included),
         "observedDataUrls": observed_urls,
         "localizedAssets": [
@@ -1328,6 +1400,7 @@ def run_chrome_interaction_capture(
     if not entry_path.is_file() or entry_path.is_symlink():
         raise BackendFailure("Capture entry is missing or not a regular file", status="invalid_project")
     entry_name = entry_path.relative_to(build.resolve()).as_posix()
+    requested_viewport = plan.get("viewport")
     if source_metadata is not None:
         if not isinstance(source_metadata, dict):
             raise BackendFailure("Capture source metadata must be an object", status="invalid_project")
@@ -1343,6 +1416,7 @@ def run_chrome_interaction_capture(
                                      *args, directory=str(build), **kwargs))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    entry_url = f"http://127.0.0.1:{server.server_port}/{quote(entry_name, safe='/')}"
     try:
         with profile_factory(prefix="vellum-web-capture-") as profile:
             if Path(profile).is_dir():
@@ -1354,7 +1428,7 @@ def run_chrome_interaction_capture(
                 *CdpAdmission.chrome_launch_arguments(),
                 "--window-size=1280,720",
                 f"--user-data-dir={profile}",
-                f"http://127.0.0.1:{server.server_port}/{quote(entry_name, safe='/')}",
+                "about:blank" if requested_viewport is not None else entry_url,
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
                 start_new_session=os.name == "posix")
             process_group = (
@@ -1389,9 +1463,18 @@ def run_chrome_interaction_capture(
                     # VM can take longer than that with the browser healthy.
                     client.set_timeout(CAPTURE_COMMAND_TIMEOUT)
                     try:
+                        if requested_viewport is not None:
+                            client.command("Emulation.setDeviceMetricsOverride", {
+                                **requested_viewport, "deviceScaleFactor": 1, "mobile": False,
+                            })
+                            client.navigate(entry_url)
                         client.wait_for_dom()
+                        if any(step["action"] in {"assert-text", "click", "drag", "focus", "input", "key"}
+                               for step in plan["steps"]):
+                            client.settle_idle()
                         evidence = client.execute_interaction_plan(plan)
                         settled_snapshot = client.settle_idle()
+                        authored_events = client.capture_authored_events()
                         screenshot = client.capture_screenshot()
                         viewport = client.viewport()
                         canvas_captures = {}
@@ -1431,6 +1514,7 @@ def run_chrome_interaction_capture(
                         screenshot=screenshot,
                         interaction_evidence=evidence,
                         canvas_captures=canvas_captures,
+                        authored_events=authored_events,
                     )
                     browser = discovery.get("Browser")
                     if not isinstance(browser, str) or not browser:

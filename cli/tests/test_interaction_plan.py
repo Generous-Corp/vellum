@@ -20,6 +20,15 @@ class InteractionPlanTests(unittest.TestCase):
         value = validate_interaction_plan(plan({"action": "snapshot"}))
         self.assertEqual(value["steps"][0]["computedStyles"], ["display", "visibility", "color", "font-size"])
 
+    def test_validation_accepts_bounded_viewport_dimensions(self) -> None:
+        base = plan({"action": "snapshot"})
+        viewport = {"width": 1280, "height": 800}
+        self.assertEqual(validate_interaction_plan({**base, "viewport": viewport})["viewport"], viewport)
+        for invalid in (None, [1280, 800], {"width": 1280}, {**viewport, "height": 4097},
+                        {**viewport, "width": True}, {**viewport, "height": 0}):
+            with self.assertRaises(InteractionPlanError):
+                validate_interaction_plan({**base, "viewport": invalid})
+
     def test_validation_accepts_only_numeric_loopback_navigation(self) -> None:
         value = validate_interaction_plan(plan({"action": "navigate", "url": "http://127.0.0.1:8000/"}))
         self.assertEqual(value["steps"][0]["url"], "http://127.0.0.1:8000/")
@@ -35,6 +44,68 @@ class InteractionPlanTests(unittest.TestCase):
         ):
             with self.assertRaises(InteractionPlanError):
                 validate_interaction_plan(plan(step))
+
+    def test_assert_text_validates_and_checks_visible_rendered_text(self) -> None:
+        visible_snapshot = {
+            "strings": ["Visible", "visible", "1"],
+            "documents": [{
+                "nodes": {"parentIndex": [-1, 0, 1]},
+                "layout": {
+                    "nodeIndex": [0, 1, 2], "text": [-1, -1, 0],
+                    "styles": [[1, 2], [1, 2], []],
+                },
+            }],
+        }
+        hidden_snapshot = {
+            "strings": ["Hidden", "visible", "1", "0"],
+            "documents": [{
+                "nodes": {"parentIndex": [-1, 0, 1]},
+                "layout": {
+                    "nodeIndex": [0, 1, 2], "text": [-1, -1, 0],
+                    "styles": [[1, 2], [1, 3], []],
+                },
+            }],
+        }
+        client = object.__new__(CdpClient)
+        client.capture_dom_snapshot = lambda _styles: visible_snapshot
+        self.assertEqual(
+            validate_interaction_plan(plan({"action": "assert-text", "text": "Visible"}))["steps"],
+            [{"action": "assert-text", "text": "Visible"}],
+        )
+        client.assert_rendered_text("Visible")
+        evidence = client.execute_interaction_plan(plan({"action": "assert-text", "text": "Visible"}))
+        self.assertEqual(evidence["steps"][0]["result"], {"text": "Visible"})
+        with self.assertRaisesRegex(CdpClientError, "expected rendered text"):
+            client.assert_rendered_text("Missing")
+
+        client.capture_dom_snapshot = lambda _styles: hidden_snapshot
+        with self.assertRaisesRegex(CdpClientError, "expected rendered text"):
+            client.assert_rendered_text("Hidden")
+        for value in ("", "x" * 513, "bad\x00text", None):
+            with self.assertRaises(InteractionPlanError):
+                validate_interaction_plan(plan({"action": "assert-text", "text": value}))
+
+    def test_drag_dispatches_pressed_moves_and_release(self) -> None:
+        client = object.__new__(CdpClient)
+        client._target_point = lambda _target, u, v: (200 * u, 200 * v)
+        events = []
+        client.command = lambda method, params: events.append((method, params))
+        step = {"action": "drag", "target": "#knob", "dx": 0, "dy": -40}
+        client.execute_interaction_plan(plan(step))
+        self.assertEqual([event[1]["type"] for event in events],
+                         ["mousePressed"] + ["mouseMoved"] * 4 + ["mouseReleased"])
+        self.assertEqual([event[1]["y"] for event in events], [100, 90, 80, 70, 60, 60])
+        events.clear()
+        client.execute_interaction_plan(plan({**step, "startX": 0.75, "startY": 0.4}))
+        self.assertEqual(events[0][1]["x"], 150)
+        self.assertEqual(events[0][1]["y"], 80)
+        for offset in (0, True, -1025, 3.5):
+            with self.assertRaises(InteractionPlanError):
+                validate_interaction_plan(plan({**step, "dy": offset}))
+
+        for value in (-0.1, True, 1.0, 1.1, float("nan")):
+            with self.assertRaises(InteractionPlanError):
+                validate_interaction_plan(plan({**step, "startX": value, "startY": 0.5}))
 
     def test_execution_is_limited_to_fixed_cdp_operations(self) -> None:
         client = object.__new__(CdpClient)

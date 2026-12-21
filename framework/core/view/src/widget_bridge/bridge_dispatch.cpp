@@ -387,7 +387,7 @@ void BridgeCallbackState::retire_dispatch() noexcept {
     alive.store(false, std::memory_order_release);
     // A callback closure can outlive its bridge. Drop the root so a late
     // dispatch raises no gate on a tree this bridge no longer serves.
-    dispatch_root_ = nullptr;
+    dispatch_root_.store(nullptr, std::memory_order_release);
 }
 
 BridgeCallbackScope::BridgeCallbackScope(

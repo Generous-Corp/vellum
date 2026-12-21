@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -111,6 +112,257 @@ class SymbolInspection(unittest.TestCase):
             ct.framework_compiles(ninja),
             [("framework/core/render/src/frame_trace_adapter.cpp", "-DPULP_TRACING_ENABLED=1")],
         )
+
+    def test_untraced_compiles_reads_generated_definitions_not_cmake_text(self):
+        def edge(name, defines):
+            return (
+                f"\nbuild CMakeFiles/t.dir/framework/core/{name}.cpp.o: "
+                f"CXX_COMPILER__t_unscanned_ framework/core/{name}.cpp\n"
+                f"  DEFINES = {defines}\n\n"
+            )
+        ninja = edge("traced", "-DPULP_TRACING_ENABLED=1") + edge("bare", "-DOTHER=1")
+        compiles = ct.framework_compiles(ninja)
+        self.assertEqual(ct.untraced_compiles(compiles), ["framework/core/bare.cpp"])
+        control = ct.framework_compiles(edge("traced", "-DPULP_TRACING_ENABLED=1"))
+        self.assertEqual(ct.untraced_compiles(control), [])
+
+    def test_flags_after_defines_override_the_trace_macro(self):
+        def edge(name, defines, flags):
+            return (
+                f"\nbuild CMakeFiles/t.dir/framework/core/{name}.cpp.o: "
+                f"CXX_COMPILER__t_unscanned_ framework/core/{name}.cpp\n"
+                f"  DEFINES = {defines}\n  FLAGS = {flags}\n\n"
+            )
+        on = "-DPULP_TRACING_ENABLED=1"
+        ninja = (edge("kept", on, "-O2") + edge("undefined", on, "-O2 -UPULP_TRACING_ENABLED")
+                 + edge("zeroed", on, "-DPULP_TRACING_ENABLED=0")
+                 + edge("redefined", on, "-UPULP_TRACING_ENABLED -DPULP_TRACING_ENABLED=1"))
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(ninja)),
+                         ["framework/core/undefined.cpp", "framework/core/zeroed.cpp"])
+        off = (edge("clean", "-DOTHER=1", "-O2")
+               + edge("flag_only", "-DOTHER=1", "-O2 -DPULP_TRACING_ENABLED=1")
+               + edge("native_flag", "", "-D VELLUM_NATIVE_TRACING=1")
+               + edge("cancelled", on, "-UPULP_TRACING_ENABLED"))
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(off)),
+                         ["framework/core/flag_only.cpp", "framework/core/native_flag.cpp"])
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(edge("clean", "-DOTHER=1", "-O2"))), [])
+
+    def test_malformed_compile_arguments_fail_closed_in_both_modes(self):
+        def edge(name, defines, flags=""):
+            return (
+                f"\nbuild CMakeFiles/t.dir/framework/core/{name}.cpp.o: "
+                f"CXX_COMPILER__t_unscanned_ framework/core/{name}.cpp\n"
+                f"  DEFINES = {defines}\n  FLAGS = {flags}\n\n"
+            )
+        on = "-DPULP_TRACING_ENABLED=1"
+        bad = edge("bad", on, '-O2 "-Dunterminated')
+        with self.assertRaises(ValueError):
+            ct.macro_state(on + ' "-Dunterminated', "PULP_TRACING_ENABLED")
+        # Tracing on: a valid define followed by an unterminated quote is not accepted.
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(bad)), ["framework/core/bad.cpp"])
+        # Tracing off: arguments that cannot be read are not accepted as clean.
+        off_bad = edge("bad", "-DOTHER=1", "'-Dunterminated")
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(off_bad)), ["framework/core/bad.cpp"])
+        # Controls: the same shapes with balanced quoting.
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(edge("ok", on, '-O2 "-DX=1"'))), [])
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(edge("ok", "-DOTHER=1", "'-DX=1'"))), [])
+
+    def test_wrapped_ninja_variables_are_read_whole(self):
+        def edge(name, variables):
+            return (
+                f"\nbuild CMakeFiles/t.dir/framework/core/{name}.cpp.o: "
+                f"CXX_COMPILER__t_unscanned_ framework/core/{name}.cpp\n{variables}\n"
+            )
+        # The tracing define sits on a continuation line of DEFINES.
+        wrapped_on = edge("wrapped", "  DEFINES = -DOTHER=1 $\n      -DPULP_TRACING_ENABLED=1\n")
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(wrapped_on)), [])
+        # An override sits on a continuation line of FLAGS.
+        wrapped_off = edge("override", "  DEFINES = -DPULP_TRACING_ENABLED=1\n"
+                                       "  FLAGS = -O2 $\n      -UPULP_TRACING_ENABLED\n")
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(wrapped_off)),
+                         ["framework/core/override.cpp"])
+        # Tracing off: a switch on a continuation line is a leak, not invisible.
+        leak = edge("leak", "  DEFINES = -DOTHER=1 $\n      -DVELLUM_NATIVE_TRACING=1\n")
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(leak)), ["framework/core/leak.cpp"])
+        # Controls: the single-line forms, and a line ending in `$$` (a literal
+        # dollar) that does not continue.
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(
+            edge("clean", "  DEFINES = -DOTHER=1\n"))), [])
+        literal = edge("literal", "  DEFINES = -DPRICE=\\\"1$$\\\"\n  FLAGS = -DVELLUM_NATIVE_TRACING=1\n")
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(literal)),
+                         ["framework/core/literal.cpp"])
+
+    def test_wrapped_includes_reach_the_adapter_check(self):
+        ninja = ("\nbuild CMakeFiles/t.dir/framework/core/frame_trace_adapter.cpp.o: "
+                 "CXX_COMPILER__t_unscanned_ framework/core/frame_trace_adapter.cpp\n"
+                 "  INCLUDES = -Iframework/core/include $\n      -Igraphics/include\n")
+        with mock.patch.object(ct, "undefined_symbols", return_value=[]):
+            errors = ct.adapter_errors(ninja, Path("/nonexistent"))
+        self.assertTrue(any("renderer's include directory" in e for e in errors), errors)
+
+    def test_incomplete_define_and_undefine_options_fail_closed(self):
+        def edge(name, defines, flags=""):
+            return (
+                f"\nbuild CMakeFiles/t.dir/framework/core/{name}.cpp.o: "
+                f"CXX_COMPILER__t_unscanned_ framework/core/{name}.cpp\n"
+                f"  DEFINES = {defines}\n  FLAGS = {flags}\n\n"
+            )
+        on = "-DPULP_TRACING_ENABLED=1"
+        for option in ("-D", "-U"):
+            with self.assertRaises(ValueError):
+                ct.macro_state(f"{on} {option}", "PULP_TRACING_ENABLED")
+            # Tracing on: a trailing -D or -U is not accepted as a readable edge.
+            self.assertEqual(ct.untraced_compiles(ct.framework_compiles(edge("bad", on, f"-O2 {option}"))),
+                             ["framework/core/bad.cpp"])
+            # Tracing off: nor is it accepted as clean.
+            self.assertEqual(ct.traced_compiles(ct.framework_compiles(edge("bad", "-DOTHER=1", option))),
+                             ["framework/core/bad.cpp"])
+        # Controls: the same options with their names, spaced or joined.
+        self.assertEqual(ct.macro_state(f"{on} -U PULP_TRACING_ENABLED", "PULP_TRACING_ENABLED"), None)
+        self.assertEqual(ct.macro_state("-D PULP_TRACING_ENABLED=1", "PULP_TRACING_ENABLED"), "1")
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(edge("ok", on, "-O2 -DX"))), [])
+
+    def test_a_separated_define_followed_by_an_option_fails_closed(self):
+        def edge(flags):
+            return ("\nbuild CMakeFiles/t.dir/framework/core/x.cpp.o: "
+                    "CXX_COMPILER__t_unscanned_ framework/core/x.cpp\n"
+                    f"  DEFINES = -DPULP_TRACING_ENABLED=1\n  FLAGS = {flags}\n\n")
+        for flags in ("-D -O2", "-U -O2", "-D", "-D =1", "-U NAME=1"):
+            with self.subTest(flags=flags):
+                self.assertEqual(ct.untraced_compiles(ct.framework_compiles(edge(flags))),
+                                 ["framework/core/x.cpp"])
+                self.assertEqual(ct.traced_compiles(ct.framework_compiles(edge(flags))),
+                                 ["framework/core/x.cpp"])
+        # Controls: a separated option with a real macro name stays readable.
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(edge("-D X=1 -O2"))), [])
+        self.assertEqual(ct.untraced_compiles(ct.framework_compiles(edge("-U OTHER"))), [])
+
+    def test_an_unterminated_ninja_continuation_fails_closed(self):
+        def edge(variables, tail="\n"):
+            return ("\nbuild CMakeFiles/t.dir/framework/core/x.cpp.o: "
+                    "CXX_COMPILER__t_unscanned_ framework/core/x.cpp\n" + variables + tail)
+        for variables in ("  DEFINES = -DPULP_TRACING_ENABLED=1 $\n",
+                          "  DEFINES = -DPULP_TRACING_ENABLED=1\n  FLAGS = -O2 $\n",
+                          "  DEFINES = -DPULP_TRACING_ENABLED=1 $\n\n"):
+            with self.subTest(variables=variables):
+                found = ct.framework_compiles(edge(variables))
+                self.assertEqual(ct.untraced_compiles(found), ["framework/core/x.cpp"])
+                self.assertEqual(ct.traced_compiles(found), ["framework/core/x.cpp"])
+        # Controls: a continuation that is there, and a literal `$$` at the end.
+        ok = ct.framework_compiles(edge("  DEFINES = -DPULP_TRACING_ENABLED=1 $\n      -DX=1\n"))
+        self.assertEqual(ct.untraced_compiles(ok), [])
+        literal = ct.framework_compiles(edge("  DEFINES = -DPULP_TRACING_ENABLED=1\n  FLAGS = -O2 $$\n"))
+        self.assertEqual(ct.untraced_compiles(literal), [])
+
+    # The checker's contract is a closed grammar (check_tracing.parse_arguments
+    # and edge_bindings): anything outside it is refused, in both modes and in
+    # the adapter check. One table holds every malformed shape found so far.
+    MALFORMED_EDGES = {
+        # round 1 and earlier
+        "unbalanced quote": "  DEFINES = -DOTHER=1\n  FLAGS = '-Dunterminated\n",
+        "trailing -D": "  DEFINES = -DOTHER=1\n  FLAGS = -O2 -D\n",
+        "trailing -U": "  DEFINES = -DOTHER=1\n  FLAGS = -O2 -U\n",
+        # round 2
+        "-D then an option": "  DEFINES = -DOTHER=1\n  FLAGS = -D -O2\n",
+        "-U then an option": "  DEFINES = -DOTHER=1\n  FLAGS = -U -O2\n",
+        "-D with an empty name": "  DEFINES = -DOTHER=1\n  FLAGS = -D =1\n",
+        "-U with a value": "  DEFINES = -DOTHER=1\n  FLAGS = -U NAME=1\n",
+        "cut-off continuation": "  DEFINES = -DOTHER=1 $\n",
+        "cut-off continuation before a blank": "  DEFINES = -DOTHER=1 $\n\n",
+        "cut-off FLAGS continuation": "  DEFINES = -DOTHER=1\n  FLAGS = -O2 $\n",
+        # round 3
+        "unterminated function-like -D, separated": "  DEFINES = -DOTHER=1\n  FLAGS = -D X(a\n",
+        "function-like -D, joined": "  DEFINES = -DOTHER=1\n  FLAGS = '-DX(a)=1'\n",
+        "function-like trace switch": "  DEFINES = -DOTHER=1\n  FLAGS = '-DVELLUM_NATIVE_TRACING(a)=1'\n",
+        "joined -D with no name": "  DEFINES = -DOTHER=1\n  FLAGS = -D=1\n",
+        "marker folded into an operand": "  DEFINES = -DOTHER=1\n  FLAGS = -D $\n",
+        "variable reference": "  DEFINES = -DOTHER=1\n  FLAGS = $EXTRA_FLAGS\n",
+        "braced variable reference": "  DEFINES = -DOTHER=1\n  FLAGS = ${EXTRA}\n",
+        "response file": "  DEFINES = -DOTHER=1\n  FLAGS = @flags.rsp\n",
+        "forwarded preprocessor option": "  DEFINES = -DOTHER=1\n  FLAGS = -Wp,-DPULP_TRACING_ENABLED=1\n",
+        "-Xclang": "  DEFINES = -DOTHER=1\n  FLAGS = -Xclang -DX\n",
+        "-Xpreprocessor": "  DEFINES = -DOTHER=1\n  FLAGS = -Xpreprocessor -DX\n",
+        "forced include": "  DEFINES = -DOTHER=1\n  FLAGS = -include trace.h\n",
+        "macro file": "  DEFINES = -DOTHER=1\n  FLAGS = -imacros trace.h\n",
+        "-undef": "  DEFINES = -DOTHER=1\n  FLAGS = -undef\n",
+        "a name bound twice": "  DEFINES = -DOTHER=1\n  DEFINES = -DPULP_TRACING_ENABLED=1\n",
+    }
+    WELL_FORMED_EDGES = {
+        "joined and separated -D/-U": "  DEFINES = -DOTHER=1 -D VALUE=2\n  FLAGS = -O2 -U OLD -UOLDER\n",
+        "spacing around =": "  DEFINES   =   -DOTHER=1\n  FLAGS=-O2\n",
+        "a wrapped value": "  DEFINES = -DOTHER=1 $\n      -DMORE=1\n  FLAGS = -O2\n",
+        "a literal dollar": "  DEFINES = -DOTHER=1\n  FLAGS = -O2 $$\n",
+        "quoted value": "  DEFINES = '-DNAME=\"two words\"'\n  FLAGS = -std=c++20 -arch arm64\n",
+    }
+
+    @staticmethod
+    def _edge(variables, name="x", tail="\n"):
+        return ("\nbuild CMakeFiles/t.dir/framework/core/" + name + ".cpp.o: "
+                "CXX_COMPILER__t_unscanned_ framework/core/" + name + ".cpp\n" + variables + tail)
+
+    def test_every_malformed_edge_is_refused_in_both_modes(self):
+        for label, variables in self.MALFORMED_EDGES.items():
+            with self.subTest(case=label):
+                found = ct.framework_compiles(self._edge(variables))
+                self.assertEqual(len(found), 1)
+                self.assertEqual(ct.untraced_compiles(found), ["framework/core/x.cpp"], "tracing-on mode")
+                self.assertEqual(ct.traced_compiles(found), ["framework/core/x.cpp"], "tracing-off mode")
+
+    def test_control_well_formed_edges_are_read(self):
+        for label, variables in self.WELL_FORMED_EDGES.items():
+            with self.subTest(case=label):
+                clean = ct.framework_compiles(self._edge(variables))
+                # Readable and without the switch: clean when tracing is off,
+                # untraced when it is on.
+                self.assertEqual(ct.traced_compiles(clean), [])
+                self.assertEqual(ct.untraced_compiles(clean), ["framework/core/x.cpp"])
+                # The same edge with the switch defined is traced, and readable.
+                on = re.sub(r"(DEFINES\s*=\s*)", r"\1-DPULP_TRACING_ENABLED=1 ", variables, count=1)
+                traced = ct.framework_compiles(self._edge(on))
+                self.assertEqual(ct.untraced_compiles(traced), [])
+                self.assertEqual(ct.traced_compiles(traced), ["framework/core/x.cpp"])
+
+    def test_a_malformed_edge_does_not_hide_behind_a_clean_one(self):
+        ninja = (self._edge(self.WELL_FORMED_EDGES["spacing around ="], "ok")
+                 + self._edge(self.MALFORMED_EDGES["-D then an option"], "bad"))
+        self.assertEqual(ct.traced_compiles(ct.framework_compiles(ninja)), ["framework/core/bad.cpp"])
+
+    def test_adapter_includes_are_read_from_every_argument_variable(self):
+        def edge(variables):
+            return ("\nbuild CMakeFiles/t.dir/framework/core/frame_trace_adapter.cpp.o: "
+                    "CXX_COMPILER__t_unscanned_ framework/core/frame_trace_adapter.cpp\n" + variables + "\n")
+        def errors(variables):
+            with mock.patch.object(ct, "undefined_symbols", return_value=[]):
+                return ct.adapter_errors(edge(variables), Path("/nonexistent"))
+        renderer = "renderer's include directory"
+        for label, variables in {
+            "INCLUDES": "  INCLUDES = -Igraphics/include\n",
+            "redundant path": "  INCLUDES = -I/b/graphics/./x/../include\n",
+            "FLAGS -I": "  INCLUDES = -Iframework/core/include\n  FLAGS = -O2 -Igraphics/include\n",
+            "separated -I": "  INCLUDES = -I graphics/include\n",
+            "-isystem": "  FLAGS = -isystem graphics/include\n",
+            "joined -isystem": "  FLAGS = -isystemgraphics/include\n",
+            "-iquote": "  FLAGS = -iquote graphics/include\n",
+            "joined -iquote": "  FLAGS = -iquotegraphics/include\n",
+            "-idirafter": "  FLAGS = -idirafter graphics/include\n",
+            "joined -idirafter": "  FLAGS = -idiraftergraphics/include\n",
+            "wrapped": "  INCLUDES = -Ia $\n      -Igraphics/include\n",
+        }.items():
+            with self.subTest(case=label):
+                self.assertTrue(any(renderer in e for e in errors(variables)), errors(variables))
+        for label, variables in self.MALFORMED_EDGES.items():
+            with self.subTest(case=f"unreadable: {label}"):
+                self.assertTrue(any("cannot read" in e for e in errors(variables.replace("DEFINES", "INCLUDES", 1))
+                                    + errors(variables)), label)
+        # Controls: no renderer path, and a path that only looks similar.
+        self.assertEqual(errors("  INCLUDES = -Iframework/core/include -Igraphics/include_not\n"), [])
+        self.assertEqual(errors("  INCLUDES = -Iframework/core/include\n  FLAGS = -O2\n"), [])
+        for form in ("-isystemframework/core/include", "-iquoteframework/core/include",
+                     "-idirafterframework/core/include", "-isystem framework/core/include"):
+            with self.subTest(control=form):
+                self.assertEqual(errors(f"  FLAGS = {form}\n"), [])
+        # -isystem-after is a different option, not -isystem with a directory named -after.
+        self.assertTrue(any("cannot read" in e for e in errors("  FLAGS = -isystem-after graphics/include\n")))
 
 
 PIN = {"version": "v57.2", "sha256": "c" * 64}

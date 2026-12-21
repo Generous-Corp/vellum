@@ -3,7 +3,10 @@
 # that treat the GPU as optional keep their "no device library" path.
 function(vellum_skia_dawn_platform_key system processor android_abi output)
     cmake_parse_arguments(PARSE_ARGV 4 ARG "QUIET" "" "")
-    if(system STREQUAL "Darwin" AND processor MATCHES "^(arm64|x86_64)$")
+    set(_key "")
+    if(system STREQUAL "iOS")
+        vellum_skia_dawn_ios_key("${processor}" _key)
+    elseif(system STREQUAL "Darwin" AND processor MATCHES "^(arm64|x86_64)$")
         # The macOS lock row pins a universal archive with both slices.
         set(_key "macos-arm64")
     elseif(system STREQUAL "Linux" AND processor MATCHES "^(x86_64|AMD64)$")
@@ -18,17 +21,21 @@ function(vellum_skia_dawn_platform_key system processor android_abi output)
         set(_key "android-arm64-v8a")
     elseif(system STREQUAL "Android" AND android_abi STREQUAL "x86_64")
         set(_key "android-x86_64")
-    elseif(ARG_QUIET)
-        set(_key "")
-    else()
+    elseif(system STREQUAL "Emscripten" AND processor STREQUAL "wasm32")
+        if(VELLUM_SKIA_WASM_SIMD)
+            set(_key "wasm32-simd")
+        else()
+            set(_key "wasm32")
+        endif()
+    endif()
+    if(NOT _key AND NOT ARG_QUIET)
         message(FATAL_ERROR
             "Vellum: unsupported GPU platform ${system}/${processor}/${android_abi}")
     endif()
     set(${output} "${_key}" PARENT_SCOPE)
 endfunction()
 
-# Resolve an iOS SDK for closure lookup. Renderer selection stays deferred
-# until the production lock and evidence include the matching rows.
+# Resolve the device or simulator row for an arm64 iOS build.
 function(vellum_skia_dawn_ios_key processor output)
     set(_ios_key "")
     if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR

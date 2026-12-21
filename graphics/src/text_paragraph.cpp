@@ -27,6 +27,14 @@
 
 #if !defined(_WIN32)
 #include <dlfcn.h>
+#else
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 #include <algorithm>
@@ -36,6 +44,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <utility>
 
@@ -64,6 +73,36 @@ std::filesystem::path font_directory(std::string_view requested) {
         if (std::filesystem::is_directory(build_tree)) return build_tree;
     }
 #else
+    // Windows has no dladdr and tests run from any working directory, so the
+    // fonts are found from the running image: beside it, or in a `share`
+    // directory of one of its parents (the build tree and the install layout).
+    HMODULE module = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&font_directory), &module) != 0) {
+        std::wstring image(MAX_PATH, L'\0');
+        for (;;) {
+            const DWORD length = GetModuleFileNameW(module, image.data(),
+                                                    static_cast<DWORD>(image.size()));
+            if (length == 0) {
+                image.clear();
+                break;
+            }
+            if (length < image.size()) {
+                image.resize(length);
+                break;
+            }
+            image.resize(image.size() * 2U);
+        }
+        if (!image.empty()) {
+            auto directory = std::filesystem::path(image).parent_path();
+            for (int depth = 0; depth < 5 && !directory.empty(); ++depth) {
+                const auto fonts = directory / "share" / "vellum" / "fonts";
+                if (std::filesystem::is_directory(fonts)) return fonts;
+                directory = directory.parent_path();
+            }
+        }
+    }
     const auto installed = std::filesystem::current_path() /
         VELLUM_DATADIR_FROM_LIBDIR / "vellum" / "fonts";
     if (std::filesystem::is_directory(installed)) return installed;
