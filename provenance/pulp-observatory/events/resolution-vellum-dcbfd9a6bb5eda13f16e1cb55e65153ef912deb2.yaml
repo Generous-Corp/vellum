@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-dcbfd9a6bb5eda13f16e1cb55e65153ef912deb2",
+  "kind": "resolution",
+  "created_at": "2026-12-21T13:37:52Z",
+  "resolves": "vellum-dcbfd9a6bb5eda13f16e1cb55e65153ef912deb2",
+  "disposition": "framework-only",
+  "rationale": "Uses SkTypeface_win.h for the existing DirectWrite factory calls in graphics/src/skia_dawn_surface.cpp and graphics/src/text_paragraph.cpp, the event's whole mapped scope. Pulp has no graphics/ tree. Evidence, Pulp main 53406ccf91fbc67378844ed338c3b201131c9f48: [absent] `git -C <pulp> grep -c -w -F -e 'SkFontMgr_directwrite.h' 53406ccf91fbc67378844ed338c3b201131c9f48` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'skia_windows_ports_headers' 53406ccf91fbc67378844ed338c3b201131c9f48` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'PORTS_LIST' 53406ccf91fbc67378844ed338c3b201131c9f48` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'PORTS_INCLUDE' 53406ccf91fbc67378844ed338c3b201131c9f48` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'windows_ports_includes' 53406ccf91fbc67378844ed338c3b201131c9f48` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'test_the_recorded_header_list_is_for_the_locked_windows_archive' 53406ccf91fbc67378844ed338c3b201131c9f48` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'test_windows_graphics_sources_include_only_ports_headers_the_archive_ships' 53406ccf91fbc67378844ed338c3b201131c9f48` = 0 (whole tree); [absent] `git -C <pulp> grep -c -w -F -e 'test_the_ports_check_names_a_header_the_archive_lacks' 53406ccf91fbc67378844ed338c3b201131c9f48` = 0 (whole tree); [present] `git -C <pulp> grep -c -w -F -e 'SkTypeface_win.h' 53406ccf91fbc67378844ed338c3b201131c9f48` = 9 (whole tree); [present] `git -C <pulp> grep -c -w -F -e 'SkFontMgr_New_DirectWrite' 53406ccf91fbc67378844ed338c3b201131c9f48` = 4 (whole tree); [control] `git -C <pulp> grep -c -w -F -e 'SkiaSurface' 53406ccf91fbc67378844ed338c3b201131c9f48` = 386 (whole tree); [control] `git -C <pulp> grep -c -w -F -e 'SkiaCanvas' 53406ccf91fbc67378844ed338c3b201131c9f48` = 664 (whole tree). Pulp's core/canvas/src/bundled_fonts.cpp already includes SkTypeface_win.h in its Windows branch and calls the same DirectWrite factory. The header introduced in the Vellum files is shared Skia vocabulary. The Vellum archive manifest and source check are under tools/mirror/ and outside the mapped scope. Pulp's .github/vellum-ownership.json at 53406ccf91fbc67378844ed338c3b201131c9f48 marks the canvas-kernel slice framework-authoritative-transferred. The mapped changes need no Pulp port. Authority: this rests on the Vellum lead's ruling authority under the owner's 2026-11-30 delegation (pulp-planning vellum-move/DECISIONS.md). Any later resolution overrides this one.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "dcbfd9a6bb5eda13f16e1cb55e65153ef912deb2"
+  ],
+  "linked_pull_requests": [
+    "Generous-Corp/vellum#1188"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 5
+}
