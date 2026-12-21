@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import {
     BROWSER_CAPTURE_ENVELOPE_SCHEMA,
@@ -26,6 +32,54 @@ function envelope(overrides = {}) {
         ...overrides,
     };
 }
+
+test('strict SVG import rejects missing filter paint before writing a revision', async (t) => {
+    const project = await mkdtemp(join(tmpdir(), 'vellum-svg-import-'));
+    t.after(() => rm(project, { recursive: true, force: true }));
+    const source = join(project, 'fixture.html');
+    const capture = join(project, 'capture.json');
+    const backend = fileURLToPath(new URL('../bin/vellum-backend.js', import.meta.url));
+    await writeFile(join(project, 'framework.lock'), '{"schema":"vellum.project-lock.v1"}');
+    await writeFile(source, '<html><body></body></html>');
+    const fixture = envelope();
+    const filterLoss = {
+        code: 'browser-svg-filter-unmaterialized', disposition: 'unsupported',
+        severity: 'warning', message: 'Missing filter paint',
+        detail: [{ domNodeIndex: 8, semanticId: 'stage', reasons: ['Unsupported SVG filter'] }],
+    };
+    fixture.diagnostics.push(filterLoss);
+    await writeFile(capture, JSON.stringify(fixture));
+    const run = () => promisify(execFile)(process.execPath, [
+        backend, 'import', '--project', project, '--source-type', 'html',
+        '--capture-envelope', capture, '--fail-on-unresolved-svg', '--json', source,
+    ]);
+    await assert.rejects(run(), (error) => {
+        assert.equal(error.code, 1, error.stdout);
+        const report = JSON.parse(error.stdout);
+        assert.equal(report.status, 'unresolved_browser_svg');
+        assert.equal(report.diagnostics[0].message, 'stage: Unsupported SVG filter');
+        return true;
+    });
+    await assert.rejects(access(join(project, 'sources', 'imported')), { code: 'ENOENT' });
+
+    fixture.diagnostics = [{
+        ...filterLoss, code: 'browser-svg-label-paint-order-approximated',
+        detail: [{ domNodeIndex: 8, semanticId: 'keyboard', labels: 5 }],
+    }];
+    await writeFile(capture, JSON.stringify(fixture));
+    await assert.rejects(run(), (error) => {
+        const report = JSON.parse(error.stdout);
+        assert.equal(report.status, 'unresolved_browser_svg');
+        assert.equal(report.diagnostics[0].code, 'browser-svg-label-paint-order-approximated');
+        return true;
+    });
+    await assert.rejects(access(join(project, 'design', 'import.lock.json')), { code: 'ENOENT' });
+
+    fixture.diagnostics = [];
+    await writeFile(capture, JSON.stringify(fixture));
+    const { stdout } = await run();
+    assert.equal(JSON.parse(stdout).status, 'imported');
+});
 
 test('browser capture envelope lowers deterministically to canonical DesignIR', () => {
     const first = lowerBrowserCaptureToDesignIR(envelope());
@@ -152,6 +206,7 @@ test('browser DesignIR lowers shared SVG paint and reports unsupported SVGs', ()
         node(11, 'svg', size, [node(12, 'rect',
             {width: '40', height: '20', fill: 'red', style: 'filter: brightness(0.5)'})]),
     ]);
+    root.children[4].semanticId = 'instrument-stage';
     root.properties.captureEvidence = {settledSnapshot: {
         strings: ['#document', 'svg', 'linearGradient', 'stop', 'rect'],
         documents: [{nodes: {nodeName: [0, 1, 2, 3, 3, 1, 4, 1, 4, 1, 4, 1, 4]}}],
@@ -165,10 +220,12 @@ test('browser DesignIR lowers shared SVG paint and reports unsupported SVGs', ()
     assert.match(JSON.stringify(lowered.children), /#ff0000/i);
     assert.equal(document.root.children[2].children[0].kind, 'view');
     assert.match(JSON.stringify(document.root.children[3].children), /"kind":"path"/);
-    assert.doesNotMatch(JSON.stringify(document.root.children[3].children), /"dropShadow"/);
+    assert.match(JSON.stringify(document.root.children[3].children),
+        /"dropShadow":\{"color":"#ff0000","offsetX":0,"offsetY":0,"sigma":4\}/);
     assert.equal(document.lossReport.lossCount, 2);
     const partial = document.diagnostics.find(({ code }) => code === 'browser-svg-filter-unmaterialized');
-    assert.deepEqual(partial.detail.map(({ domNodeIndex }) => domNodeIndex), [9, 11]);
+    assert.equal(partial.detail[0].domNodeIndex, 11);
+    assert.equal(partial.detail[0].semanticId, 'instrument-stage');
     const unresolved = document.diagnostics.find(({ code }) => code === 'browser-svg-paint-unmaterialized');
     assert.match(unresolved.message, /inline SVG roots could not be lowered/);
     const failure = unresolved.detail.find(({domNodeIndex}) => domNodeIndex === 7);
@@ -200,7 +257,18 @@ test('browser SVG lowering retains authored gesture owners without copying handl
     assert.equal(target.properties.domNodeIndex, 2);
     assert.deepEqual(target.properties.authoredEvents, ['pointerdown', 'pointerup']);
     assert.doesNotMatch(JSON.stringify(target), /clickHandler/);
-
+    document.root.properties.captureEvidence.authoredEventStatus = 'captured';
+    document.root.properties.captureEvidence.authoredEventCandidates = [
+        {domNodeIndex: 2, events: pad.properties.authoredEvents},
+    ];
+    const press = {resolvedNodeId: target.id, event: 'press'};
+    assert.deepEqual(collectBrowserInteractionCoverage(document, [press]), {
+        status: 'unbound', required: 2,
+        missing: [{domNodeIndex: 2, type: 'release', owners: [target.id]}],
+    });
+    assert.equal(collectBrowserInteractionCoverage(document, [
+        press, {resolvedNodeId: target.id, event: 'release'},
+    ]).status, 'bound');
 });
 
 test('a topmost transparent SVG pointer rectangle retains its captured hit box', () => {
@@ -228,7 +296,7 @@ test('a topmost transparent SVG pointer rectangle retains its captured hit box',
     assert.deepEqual(target.properties.authoredEvents, hit.properties.authoredEvents);
 });
 
-test('browser SVG fits the CSS viewport and retains simple labels as native text', () => {
+test('browser SVG fits the viewport and retains one shadow around geometry and labels', () => {
     const node = (index, name, attributes, layout, children = []) => ({
         kind: 'view', name, sourceId: `dom-${index}`,
         properties: { domNodeIndex: index, attributes, layout }, children,
@@ -241,23 +309,33 @@ test('browser SVG fits the CSS viewport and retains simple labels as native text
             }]),
         ]);
     const root = node(0, 'document', {}, {}, [
-        node(1, 'svg', { width: '200', height: '100', viewBox: '0 0 200 100' },
+        node(1, 'svg', { width: '200', height: '100', viewBox: '0 0 200 100',
+            style: 'filter:drop-shadow(rgba(0, 0, 0, 0.45) 0px 8px 14px)' },
             { width: 100, height: 100 }, [
                 node(2, 'rect', { width: '200', height: '100', fill: '#eeeeee' }, {}),
                 label,
+                node(6, 'rect', { width: '10', height: '10', fill: '#ff0000' }, {}),
             ]),
     ]);
     root.properties.captureEvidence = { settledSnapshot: {
         strings: ['#document', 'svg', 'rect', 'text', 'tspan', '#text'],
-        documents: [{ nodes: { nodeName: [0, 1, 2, 3, 4, 5] } }],
+        documents: [{ nodes: { nodeName: [0, 1, 2, 3, 4, 5, 2] } }],
     } };
     const document = lowerBrowserCaptureToDesignIR(envelope({ root }));
-    const [geometry, text] = document.root.children[0].children;
+    const wrapper = document.root.children[0];
+    assert.deepEqual(wrapper.properties.dropShadow, { color: '#00000073', offsetX: 0, offsetY: 8, sigma: 14 });
+    assert.ok(!document.lossReport.losses.some(({code}) => code === 'browser-svg-filter-unmaterialized'));
+    assert.deepEqual(wrapper.children.map(child => child.kind), ['view', 'text', 'view']);
+    const [geometry, text, foreground] = wrapper.children;
+    assert.equal(foreground.properties.paint.transform, geometry.properties.paint.transform);
+    assert.equal(foreground.children[0].properties.path.fill, '#ff0000');
+    assert.equal(geometry.properties.dropShadow, undefined);
+    assert.equal(text.properties.dropShadow, undefined);
     assert.equal(geometry.properties.paint.transform, 'matrix(0.5, 0, 0, 0.5, 0, 25)');
     assert.equal(text.text, 'C2');
     assert.deepEqual(text.properties.layout, { x: 5, y: 40, width: 16, height: 10 });
     assert.equal(text.properties.text.color, '#8e8e93');
-    assert.ok(document.diagnostics.some(diagnostic =>
+    assert.ok(!document.diagnostics.some(diagnostic =>
         diagnostic.code === 'browser-svg-label-paint-order-approximated'));
 
     label.properties.attributes.fill = 'url(#pattern)';
