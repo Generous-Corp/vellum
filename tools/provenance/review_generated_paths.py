@@ -84,11 +84,17 @@ def ports_manifest_errors(root: Path) -> list[str]:
     if schema != "vellum.framework-ports-d-manifest.v1" or not isinstance(rows, list):
         return [f"{PORTS_MANIFEST}: invalid manifest schema"]
 
-    expected = sorted(
-        path.relative_to(root).as_posix()
-        for path in (root / PORTS_ROW_DIR).iterdir()
-        if path.is_file() and not path.is_symlink()
-    )
+    row_dir = root / PORTS_ROW_DIR
+    if not row_dir.exists():
+        expected = []
+    elif not row_dir.is_dir() or row_dir.is_symlink():
+        return [f"{PORTS_ROW_DIR}: manifest inventory is not a regular directory"]
+    else:
+        expected = sorted(
+            path.relative_to(root).as_posix()
+            for path in row_dir.iterdir()
+            if path.is_file() and not path.is_symlink()
+        )
     listed: list[str] = []
     errors: list[str] = []
     for row in rows:
