@@ -614,8 +614,13 @@ class StepExtractionTest(unittest.TestCase):
             ews.step_script(text, "finalize-sdk-release", "No such step")
         with self.assertRaises(ews.StepError):
             ews.step_script(text, "no-such-job", PUBLISH_STEP)
-        with self.assertRaises(ews.StepError):  # its run block holds an expression
-            ews.step_script(text, "validate-sdk-artifacts", "Download the exact source-run GPU artifact")
+        expression = text.replace(
+            'python3 -I scripts/sdk_release_matrix.py download-source --platform "$RELEASE_PLATFORM"',
+            'python3 -I scripts/sdk_release_matrix.py download-source --platform "${{ matrix.platform }}"',
+            1,
+        )
+        with self.assertRaises(ews.StepError):
+            ews.step_script(expression, "validate-sdk-artifacts", "Download the exact source-run GPU artifact")
         twice = text.replace(f"- name: {PUBLISH_STEP}\n", f"- name: {PUBLISH_STEP}\n        run: |\n          :\n"
                              f"      - name: {PUBLISH_STEP}\n", 1)
         self.assertNotEqual(twice, text)
