@@ -19,11 +19,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from retrying_download import DownloadError, download_with_retry
 
 LOCK = json.loads(Path(__file__).with_name('noto-input.json').read_text())
-TARGET = 'pulp-bundled-noto-color-emoji'
+TARGET = 'vellum-bundled-noto-color-emoji'
+PRODUCER_TARGET = 'pulp-bundled-noto-color-emoji'
 LOGICAL = 'external/fonts/NotoColorEmoji.ttf'
 VAR = 'NotoColorEmoji_ttf'
-NAMESPACE = 'pulp_bundled_noto_color_emoji'
-PREFIX = '@build/core/canvas/' + TARGET + '_data'
+NAMESPACE = 'vellum_bundled_noto_color_emoji'
+PRODUCER_NAMESPACE = 'pulp_bundled_noto_color_emoji'
+PREFIX = '@build/core/canvas/' + PRODUCER_TARGET + '_data'
 
 
 class InputError(ValueError):
@@ -105,7 +107,7 @@ def select(platform: str, receipt: dict, units: list, specs: dict) -> bool:
     rows = [row for _, closure in units for row in closure.get('generated_inputs', [])
             if row.get('path', '').startswith(PREFIX)]
     targets = [target for _, closure in units for target in closure.get('targets', [])]
-    enabled = any(t.get('name') == TARGET for t in targets)
+    enabled = any(t.get('name') == PRODUCER_TARGET for t in targets)
     if not rows and not enabled:
         return False
     expected = {PREFIX + '.hpp': LOCK['header_sha256'],
@@ -124,7 +126,7 @@ def select(platform: str, receipt: dict, units: list, specs: dict) -> bool:
                 'PULP_BUNDLE_NOTO_COLOR_EMOJI') == 'ON' for c in canvas)
             or not any(t.get('name') == 'pulp-canvas'
                        and 'core/canvas/src/noto_color_emoji.cpp' in t.get('sources', [])
-                       and TARGET in t.get('link_targets', []) for t in targets)):
+                       and PRODUCER_TARGET in t.get('link_targets', []) for t in targets)):
         raise InputError('Noto closure/feature/target/source binding differs from the shared Linux lock')
     return True
 
@@ -161,7 +163,7 @@ def generate(repo: Path, deps: Path, output: Path) -> None:
             raise InputError('Noto generated source differs from the authenticated closure')
         declaration = root / (TARGET + '_data.hpp')
         declaration.write_bytes(header())
-        if hashlib.sha256(declaration.read_bytes()).hexdigest() != LOCK['header_sha256']:
+        if not package.generated_matches(repo, declaration.read_bytes(), LOCK['header_sha256']):
             raise InputError('Noto generated header differs from the authenticated closure')
         for staged in (generated, declaration):
             destination = output / staged.name

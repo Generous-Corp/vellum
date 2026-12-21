@@ -1,12 +1,12 @@
-// noto_color_emoji.cpp — register the embedded Noto Color Emoji typeface
+// noto_color_emoji.cpp - register the embedded Noto Color Emoji typeface
 // with the shared `TextFontContext`.
 //
-// This TU is only compiled when `PULP_BUNDLE_NOTO_COLOR_EMOJI` is ON. The
-// font bytes are linked in via `pulp-bundled-noto-color-emoji`, a
-// dedicated static library produced by `pulp_add_binary_data` in
+// This TU is only compiled when `VELLUM_BUNDLE_NOTO_COLOR_EMOJI` is ON. The
+// font bytes are linked in via `vellum-bundled-noto-color-emoji`, a
+// dedicated static library produced by `vellum_add_binary_data` in
 // core/canvas/CMakeLists.txt. Keeping the bytes in their own library lets
 // macOS / Windows release builds drop the ~5 MB payload by configuring
-// `-DPULP_BUNDLE_NOTO_COLOR_EMOJI=OFF`.
+// `-DVELLUM_BUNDLE_NOTO_COLOR_EMOJI=OFF`.
 //
 // When the option is OFF, a sibling translation unit
 // (`noto_color_emoji_stub.cpp`) provides the same symbol with a `false`
@@ -16,14 +16,14 @@
 #include <vellum/canvas/bundled_fonts.hpp>
 #include <vellum/canvas/text_font_context.hpp>
 
-#ifdef PULP_HAS_SKIA
+#ifdef VELLUM_HAS_SKIA
 
 #include "include/core/SkData.h"
 #include "include/core/SkFontMgr.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTypeface.h"
 
-#include "pulp-bundled-noto-color-emoji_data.hpp"
+#include "vellum-bundled-noto-color-emoji_data.hpp"
 
 #include <mutex>
 
@@ -38,12 +38,12 @@ bool register_bundled_noto_color_emoji() {
     if (tried) return registered_ok;
     tried = true;
 
-    auto* data_ptr = pulp_bundled_noto_color_emoji::NotoColorEmoji_ttf;
-    std::size_t data_size = pulp_bundled_noto_color_emoji::NotoColorEmoji_ttf_size;
+    auto* data_ptr = vellum_bundled_noto_color_emoji::NotoColorEmoji_ttf;
+    std::size_t data_size = vellum_bundled_noto_color_emoji::NotoColorEmoji_ttf_size;
     if (!data_ptr || data_size == 0) return false;
 
     // The emoji face is materialised through the same process-wide manager the
-    // rest of the canvas resolves against — `makeFromData` is all this needs,
+    // rest of the canvas resolves against. `makeFromData` is all this needs,
     // and sharing the manager keeps the OS switch in one place.
     auto mgr = platform_font_manager();
     if (!mgr) return false;
@@ -59,4 +59,4 @@ bool register_bundled_noto_color_emoji() {
 
 } // namespace vellum::canvas
 
-#endif // PULP_HAS_SKIA
+#endif // VELLUM_HAS_SKIA

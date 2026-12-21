@@ -305,7 +305,7 @@ function(_vellum_mirror_add_binary_data name)
     endforeach()
     # The producer writes next to CMAKE_CURRENT_BINARY_DIR; give it its own.
     set(CMAKE_CURRENT_BINARY_DIR "${VELLUM_MIRROR_BINARY_DATA_DIR}")
-    cmake_language(CALL "pulp_add_binary_data" "${name}"
+    cmake_language(CALL "vellum_add_binary_data" "${name}"
         SOURCES ${_sources}
         NAMESPACE "${VELLUM_MIRROR_BINARY_${_key}_NAMESPACE}")
     file(SHA256 "${VELLUM_MIRROR_BINARY_DATA_DIR}/${name}_data.hpp" _digest)

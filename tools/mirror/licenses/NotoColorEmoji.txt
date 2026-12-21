@@ -13,7 +13,7 @@ terms of the SIL OFL 1.1; see the Inter entry above for the full license
 text shared by all bundled fonts. The COLRv1 build sourced from
 https://github.com/googlefonts/noto-emoji is bundled at
 `external/fonts/NotoColorEmoji.ttf` and gated on the
-`PULP_BUNDLE_NOTO_COLOR_EMOJI` CMake option (defaults ON for Linux,
+`VELLUM_BUNDLE_NOTO_COLOR_EMOJI` CMake option (defaults ON for Linux,
 Android, headless, and CI builds; OFF for macOS and Windows release
 builds, which delegate to the platform color-emoji typeface).
 

@@ -1606,7 +1606,7 @@ def binary_data_targets(repo: Path) -> dict[str, dict[str, Any]]:
     """Read the mirrored canvas CMake for each binary-data target's inputs."""
     text = read_producer(repo, "core/canvas/CMakeLists.txt")
     targets: dict[str, dict[str, Any]] = {}
-    for match in re.finditer(r"pulp_add_binary_data\(\s*([A-Za-z0-9-]+)\s+SOURCES\s+(.*?)\s+NAMESPACE\s+([A-Za-z0-9_]+)\s*\)", text, re.S):
+    for match in re.finditer(r"(?:pulp|vellum)_add_binary_data\(\s*([A-Za-z0-9-]+)\s+SOURCES\s+(.*?)\s+NAMESPACE\s+([A-Za-z0-9_]+)\s*\)", text, re.S):
         sources = [
             re.sub(r"^\$\{[A-Z_]+\}/", "", item)
             for item in match.group(2).split()
@@ -1764,6 +1764,8 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
                     native_preludes[out.name] = sha256_bytes(produced)
             elif data:
                 name = data.group("target")
+                if name == noto_input.PRODUCER_TARGET:
+                    name = noto_input.TARGET
                 if name not in binary_targets:
                     raise PlanError(f"{path} names binary-data target {name}, which the mirrored canvas CMake does not declare")
                 spec = used_binary.setdefault(name, {**binary_targets[name], "header_sha256": None, "sources_sha256": {}})

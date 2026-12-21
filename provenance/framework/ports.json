@@ -2042,13 +2042,11 @@
       "framework_path": "framework/core/canvas/src/noto_color_emoji.cpp",
       "change": "added",
       "target": "pulp-canvas",
-      "origin": "pulp",
-      "pulp_path": "core/canvas/src/noto_color_emoji.cpp",
-      "pulp_commits": [
-        "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d"
-      ],
-      "framework_blob": "558cb910c3c0fa7fc3456cbf12d8e239760c44e3",
-      "reason": "Register the authenticated embedded Noto Color Emoji input on Linux.",
+      "origin": "native",
+      "pulp_path": null,
+      "pulp_commits": [],
+      "framework_blob": null,
+      "reason": "Vellum-owned Noto Color Emoji registration uses Vellum target, option, header and namespace spellings while preserving the authenticated font bytes.",
       "platforms": [
         "linux-x64",
         "linux-arm64"

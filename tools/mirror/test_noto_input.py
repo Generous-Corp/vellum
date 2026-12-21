@@ -257,7 +257,7 @@ class ReceiptTest(unittest.TestCase):
                 if fault == 'digest':
                     next(row for row in canvas['generated_inputs'] if row['path'].startswith(noto.PREFIX))['sha256'] = '0' * 64
                 elif fault == 'target':
-                    next(t for t in canvas['targets'] if t['name'] == noto.TARGET)['name'] = 'wrong'
+                    next(t for t in canvas['targets'] if t['name'] == noto.PRODUCER_TARGET)['name'] = 'wrong'
                 elif fault == 'feature':
                     canvas['configure']['options']['PULP_BUNDLE_NOTO_COLOR_EMOJI'] = 'OFF'
                 elif fault == 'pin':
@@ -359,7 +359,7 @@ endfunction()
 set(Python3_EXECUTABLE "{sys.executable}")
 set(PROJECT_SOURCE_DIR "{REPO}")
 set(VELLUM_MIRROR_BINARY_DATA_DIR "{root}/out")
-set(VELLUM_MIRROR_BINARY_PULP_BUNDLED_NOTO_COLOR_EMOJI_NOTO_DEPS "{Path(deps_env).resolve()}")
+set(VELLUM_MIRROR_BINARY_{noto.TARGET.upper().replace('-', '_')}_NOTO_DEPS "{Path(deps_env).resolve()}")
 {function}
 _vellum_mirror_add_binary_data({noto.TARGET})
 """)
