@@ -573,11 +573,8 @@ class PlatformSelectorTest(unittest.TestCase):
         workflow = yaml.safe_load(WORKFLOW.read_text())
         steps = workflow["jobs"]["release-platforms"]["steps"]
         body, = [step["run"] for step in steps if step.get("id") == "platforms"]
-        source = 'git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml"'
-        self.assertIn(source, body)
-        body = body.replace(source, 'cat "$TAGGED_WORKFLOW"')
-        # Grammar fixtures isolate YAML parsing; the ancestry test uses real Git history.
-        body = body.replace('git merge-base --is-ancestor "$SOURCE_COMMIT" "$legacy_boundary"', 'true')
+        pin = "ba6155af35c659356d557b55a5def33d598f64b6"
+        self.assertIn("legacy_boundary=" + pin, body)
         legacy = ("jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n"
                   "    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo fixture\n")
         cases = [
@@ -600,14 +597,32 @@ class PlatformSelectorTest(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            tagged, output = root / "workflow.yml", root / "output"
+            def git(*args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=root, text=True,
+                                               stderr=subprocess.PIPE).strip()
+            git("init", "-q")
+            git("config", "user.name", "Selector Test")
+            git("config", "user.email", "selector@example.invalid")
+            tagged = root / ".github/workflows/gpu-macos.yml"
+            tagged.parent.mkdir(parents=True)
+            tagged.write_text(legacy)
+            git("add", ".github")
+            git("commit", "-qm", "legacy source")
+            legacy_source = git("rev-parse", "HEAD")
+            git("commit", "-qm", "legacy boundary", "--allow-empty")
+            boundary = git("rev-parse", "HEAD")
+            body = body.replace(pin, boundary)
+            output = root / "output"
             for name, text, status, count in cases:
                 with self.subTest(case=name):
                     tagged.write_text(text)
+                    git("add", ".github")
+                    git("commit", "-qm", "workflow fixture", "--allow-empty")
+                    source = legacy_source if name == "legacy" else git("rev-parse", "HEAD")
                     output.write_text("")
-                    env = {**os.environ, "SOURCE_COMMIT": "a" * 40,
-                           "TAGGED_WORKFLOW": str(tagged), "GITHUB_OUTPUT": str(output)}
-                    done = subprocess.run(["bash", "-euo", "pipefail", "-c", body],
+                    env = {**os.environ, "SOURCE_COMMIT": source,
+                           "GITHUB_OUTPUT": str(output)}
+                    done = subprocess.run(["bash", "-euo", "pipefail", "-c", body], cwd=root,
                                           env=env, capture_output=True, text=True, timeout=10)
                     self.assertEqual(done.returncode, status, done.stderr)
                     if count is None:
@@ -685,11 +700,12 @@ class PlatformSelectorTest(unittest.TestCase):
             tagged.write_text(legacy)
             git("add", ".github")
             git("commit", "-qm", "legacy")
-            boundary = git("rev-parse", "HEAD")
+            source = git("rev-parse", "HEAD")
             tagged.write_text(legacy.replace("echo fixture", "echo changed"))
             git("add", ".github")
             git("commit", "-qm", "changed legacy workflow")
-            source = git("rev-parse", "HEAD")
+            boundary = git("rev-parse", "HEAD")
+            git("merge-base", "--is-ancestor", source, boundary)
             output = root / "output"
             output.write_text("")
             result = subprocess.run(
@@ -698,6 +714,7 @@ class PlatformSelectorTest(unittest.TestCase):
                 env={**os.environ, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output)})
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("does not match the pinned legacy workflow", result.stderr)
+            self.assertEqual(output.read_text(), "")
 
     def test_duplicate_yaml_key_is_rejected(self) -> None:
         workflow = yaml.safe_load(WORKFLOW.read_text())
