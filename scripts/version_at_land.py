@@ -599,7 +599,17 @@ def rewrite(read: Any, new: str) -> dict[str, bytes]:
         data = read(relative)
         if data is None:
             raise VersionError(f"version surface {relative} cannot be read")
-        updated, count = pattern.subn(new, data.decode("utf-8"))
+        text = data.decode("utf-8")
+        if relative == "scripts/install.sh":
+            # The installer also names retired versions in its release guard.
+            declarations = re.compile(
+                r'(^[ \t]*"(?:framework_version|cli_version)"[ \t]*:[ \t]*")'
+                + re.escape(old) + r'(?=")',
+                re.MULTILINE,
+            )
+            updated, count = declarations.subn(r"\g<1>" + new, text)
+        else:
+            updated, count = pattern.subn(new, text)
         if count == 0:
             raise VersionError(f"version surface {relative} does not state the current version {old}; "
                                "update VERSION_SURFACES")

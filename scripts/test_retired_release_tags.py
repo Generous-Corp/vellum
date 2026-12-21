@@ -24,7 +24,9 @@ VERIFY = runpy.run_path(str(ROOT / "scripts/verify_release_tag.py"))
 
 class RetiredReleaseTagTests(unittest.TestCase):
     def test_the_record_retires_every_unpublished_or_lost_tag(self) -> None:
-        self.assertEqual(record.load(), {"v0.1.7", "v0.1.8", "v0.1.9", "v0.2.10"})
+        self.assertEqual(
+            record.load(), {"v0.1.7", "v0.1.8", "v0.1.9", "v0.2.10", "v0.2.11"}
+        )
 
     def test_every_release_path_reads_the_same_set(self) -> None:
         payload = json.loads(record.PATH.read_text(encoding="utf-8"))
