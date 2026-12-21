@@ -23,6 +23,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import build_sdk_artifact as builder  # noqa: E402
+import sdk_installed_consumer as consumer  # noqa: E402
 import sdk_target_profile as builder_profile  # noqa: E402
 from install_core import extract_archive  # noqa: E402
 from sdk_installed_consumer import ValidationError, validate_sdk_launcher  # noqa: E402
@@ -1423,6 +1424,53 @@ class InstalledSdkLauncher(unittest.TestCase):
                                     cwd=project, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(json.loads(result.stdout)["status"], "imported")
+
+
+class IntelInstalledConsumerProbes(unittest.TestCase):
+    def test_architecture_and_launcher_failures_refuse_a_receipt(self):
+        from contextlib import ExitStack
+        from sdk_release_matrix import NATIVE_RELEASE_COMMANDS
+
+        for failure in (None, "architecture", "launcher"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                root = Path(directory)
+                prefix = root / "extracted/sdk"
+                def extract(*args):
+                    touch(prefix, "lib/cmake/Vellum/VellumConfig.cmake").write_text("Vellum::Gpu")
+                    touch(prefix, consumer.RUNTIME_IMAGES_MANIFEST)
+                    touch(prefix, "lib/libgpu.dylib")
+                    touch(prefix, "lib/libmirror.a")
+                commands = []
+                def run(command, **kwargs):
+                    commands.append(command)
+                    if failure == "architecture" and command[:3] == ["lipo", "-verify_arch", "x86_64"]:
+                        raise ValidationError("architecture probe failed")
+                stack.enter_context(mock.patch.object(consumer, "extract_archive", side_effect=extract))
+                stack.enter_context(mock.patch.object(consumer, "runtime_images", return_value={"gpu": "lib/libgpu.dylib"}))
+                stack.enter_context(mock.patch.object(consumer, "run", side_effect=run))
+                launcher = stack.enter_context(mock.patch.object(consumer, "validate_sdk_launcher",
+                    side_effect=ValidationError("launcher probe failed") if failure == "launcher" else None))
+                stack.enter_context(mock.patch.object(consumer.shutil, "copytree"))
+                stack.enter_context(mock.patch.object(consumer, "check_resolved_from"))
+                stack.enter_context(mock.patch.object(consumer, "runtime_search_environment", return_value={}))
+                stack.enter_context(mock.patch.object(consumer, "validate_installed_mirror", return_value={
+                    "consumer_ran": True, "inertness": {"inert": True}, "two_providers_refused": True}))
+                verification = dict(artifact="sdk.tar.gz", sha256="a" * 64, framework_version="1.2.3",
+                    cli_version="1.2.3", source_commit="b" * 40, source_tree_clean=True,
+                    target="darwin-x64", contamination_free=True, claims={"gpu_renderer": True,
+                    "targets": {target: {"commands": dict.fromkeys(NATIVE_RELEASE_COMMANDS, False)}
+                                for target in ("macos", "web")}})
+                if failure:
+                    with self.assertRaisesRegex(ValidationError, failure + " probe failed"):
+                        consumer.validate_gpu_mirror_sdk(verification, root / "sdk.tar.gz", root)
+                else:
+                    receipt = consumer.validate_gpu_mirror_sdk(verification, root / "sdk.tar.gz", root)
+                    self.assertTrue(receipt["checks"]["installed_x64_binaries"])
+                    self.assertTrue(receipt["checks"]["installed_cli_identity"])
+                    self.assertEqual([command for command in commands if command[0] == "lipo"], [
+                        ["lipo", "-verify_arch", "x86_64", str(prefix / "lib/libgpu.dylib")],
+                        ["lipo", "-verify_arch", "x86_64", str(prefix / "lib/libmirror.a")]])
+                    launcher.assert_called_once_with(prefix)
 
 
 class ProfileInstallChecks(unittest.TestCase):
