@@ -174,6 +174,8 @@ STERILE_RUNS_ON = (
 # run a proof, so they are not held to the GPU selector.
 GPU_HOSTED_JOBS = {
     "sdk-intel-release": "runs-on: macos-15-intel",
+    "sdk-ios-device-release": "runs-on: macos-15",
+    "sdk-ios-simulator-release": "runs-on: macos-15",
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
     "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,

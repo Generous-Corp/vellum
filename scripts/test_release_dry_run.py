@@ -1539,3 +1539,39 @@ class Wiring(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class IOSSdkReleaseContract(unittest.TestCase):
+    def test_profiles_and_release_assets_cover_both_ios_families(self) -> None:
+        import sdk_target_profile
+        for platform in matrix.IOS_PLATFORMS:
+            with self.subTest(platform=platform):
+                self.assertIn(platform, sdk_target_profile.PROFILES)
+                self.assertEqual(matrix.archives("0.2.11", platform), (
+                    f"vellum-sdk-0.2.11-{platform}.tar.gz",
+                    f"vellum-gpu-runtime-0.2.11-{platform}.tar.gz",
+                    f"vellum-rmlui-sdk-0.2.11-{platform}.tar.gz",
+                ))
+
+    def test_release_matrix_refuses_a_single_ios_leg(self) -> None:
+        complete = release_matrix("darwin-arm64", *matrix.IOS_PLATFORMS)
+        self.assertEqual([platform for platform, _ in matrix.legs(complete)][-2:], list(matrix.IOS_PLATFORMS))
+        missing = release_matrix("darwin-arm64", "ios-device-arm64")
+        with self.assertRaisesRegex(ValueError, "both iOS SDK legs"):
+            matrix.legs(missing)
+
+    def test_tagged_source_selects_both_ios_legs(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+        self.assertIn("sdk-ios-device-release:", workflow)
+        self.assertIn("sdk-ios-simulator-release:", workflow)
+        self.assertIn("vellum-gpu-ios-device-arm64-evidence", workflow)
+        self.assertIn("vellum-gpu-ios-simulator-arm64-evidence", workflow)
+        selector = step_script("sdk-release.yml", "Select release platforms")
+        self.assertIn("sdk-ios-device-release", selector)
+        self.assertIn("sdk-ios-simulator-release", selector)
+        self.assertIn("ios-device-arm64", selector)
+        self.assertIn("ios-simulator-arm64", selector)
+
+    def test_renderer_binding_uses_the_family_specific_source_jobs(self) -> None:
+        source = (ROOT / "scripts/sdk_release_matrix.py").read_text()
+        self.assertIn('"ios-device-arm64": "sdk-ios-device-release"', source)
+        self.assertIn('"ios-simulator-arm64": "sdk-ios-simulator-release"', source)

@@ -898,6 +898,8 @@ def generator_options(target: str) -> list[str]:
 
     if target.startswith("windows-"):
         return ["-A", {"x64": "x64", "arm64": "ARM64"}[target_architecture(target)]]
+    if target.startswith("ios-"):
+        return ["-G", "Xcode"]
     return ["-G", "Ninja"] if shutil.which("ninja") else []
 
 
@@ -1183,6 +1185,12 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 "-DVELLUM_BUILD_SMOKE_NATIVE=OFF",
                 f"-DVELLUM_ENABLE_GRAPHICS={'ON' if graphics else 'OFF'}",
             ]
+            if target.startswith("ios-"):
+                configure.extend([
+                    "-DCMAKE_SYSTEM_NAME=iOS",
+                    "-DCMAKE_OSX_SYSROOT=" + ("iphoneos" if target == "ios-device-arm64" else "iphonesimulator"),
+                    "-DCMAKE_OSX_ARCHITECTURES=arm64",
+                ])
             for name, value in deterministic_build_flags(target, temporary, canonical_root).items():
                 configure.append(f"-D{name}={value}")
             if profile:
@@ -1317,7 +1325,7 @@ def parser() -> argparse.ArgumentParser:
         type=Path,
         help="compose the target's pinned-Skia profile: on darwin-arm64 the native GPU host, Authoring, "
              "@vellum/ui and CLI payload (needs --node-binary); on darwin-x64, linux-x64 and windows-x64 the GPU "
-             "renderer and mirror units only, without Node",
+             "renderer and mirror units only, without Node, including ios-device-arm64 and ios-simulator-arm64",
     )
     value.add_argument(
         "--web-payload", type=Path,

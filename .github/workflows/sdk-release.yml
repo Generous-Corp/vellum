@@ -144,8 +144,20 @@ jobs:
             }
             legacy_only=true
           fi
-          printf 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}%s]}\n' \
-            "$intel" >> "$GITHUB_OUTPUT"
+          ios=''
+          ios_jobs="$(printf '%s\n' "$source_workflow" | ruby -ryaml -e '
+            value = YAML.safe_load(STDIN.read, aliases: false)
+            jobs = value.is_a?(Hash) && value["jobs"]
+            names = %w[sdk-ios-device-release sdk-ios-simulator-release]
+            present = names.select { |name| jobs.is_a?(Hash) && jobs[name].is_a?(Hash) }
+            abort "iOS release jobs must be declared together" if present.length == 1
+            puts present.length == names.length ? "both" : "none"
+          ')"
+          if [ "$ios_jobs" = both ]; then
+            ios=',{"platform":"ios-device-arm64","source_artifact":"vellum-gpu-ios-device-arm64-evidence"},{"platform":"ios-simulator-arm64","source_artifact":"vellum-gpu-ios-simulator-arm64-evidence"}'
+          fi
+          printf 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}%s%s]}\n' \
+            "$intel" "$ios" >> "$GITHUB_OUTPUT"
           printf 'legacy-only=%s\n' "$legacy_only" >> "$GITHUB_OUTPUT"
 
   validate-sdk-artifacts:
@@ -653,6 +665,9 @@ jobs:
           matrix = json.loads(os.environ.get("RELEASE_MATRIX", "{}"))
           if any(row.get("platform") == "darwin-x64" for row in matrix.get("include", [])):
               required.append("sdk-intel-release")
+          for platform in ("ios-device-arm64", "ios-simulator-arm64"):
+              if any(row.get("platform") == platform for row in matrix.get("include", [])):
+                  required.append("sdk-ios-device-release" if platform == "ios-device-arm64" else "sdk-ios-simulator-release")
           for name in required:
               matches = [row for row in jobs if row.get("name") == name]
               if len(matches) != 1 or matches[0].get("conclusion") != "success" or matches[0].get("head_sha") != expected["head_sha"]:

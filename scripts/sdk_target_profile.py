@@ -71,6 +71,8 @@ PROFILES = {
     "darwin-x64": GPU_MIRROR,
     "linux-x64": GPU_MIRROR,
     "windows-x64": GPU_MIRROR,
+    "ios-device-arm64": GPU_MIRROR,
+    "ios-simulator-arm64": GPU_MIRROR,
 }
 
 

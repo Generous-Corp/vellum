@@ -2740,6 +2740,120 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+
+  # iOS release legs reuse the device/simulator proof and publish one SDK per
+  # Apple SDK family. The release finalizer requires both artifacts together.
+  sdk-ios-device-release:
+    name: sdk-ios-device-release
+    if: >-
+      github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download the locked iOS renderer archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py \
+            --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
+            --step "Download and verify the locked Skia and Dawn archive" \
+            --output "$RUNNER_TEMP/ios-renderer-download.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/ios-renderer-download.sh"
+
+      - name: Prove the iPhoneOS device closure
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun --sdk iphoneos --show-sdk-path
+          cmake -DWORK_DIR="$RUNNER_TEMP" -P scripts/test_skia_dawn_platform_selection.cmake
+          cmake -S tools/mirror/consumer/ios-auv3 -B build-ios-device -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DVELLUM_RMLUI_IOS_METAL_RUNTIME_TEST=OFF
+          cmake --build build-ios-device --config Release --parallel 4 --target \
+            vellum-ios-auv3-integration vellum-ios-auv3-proof vellum-rmlui-metal-ios-compile
+          python3 -I scripts/ios_simulator_checks.py platform --sdk iphoneos \
+            build-ios-device/Release-iphoneos/libvellum-ios-auv3-proof.a \
+            build-ios-device/Release-iphoneos/libvellum-ios-auv3-integration.a
+      - name: Build the device SDK release artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$VELLUM_SKIA_ARCHIVE"
+          python3 scripts/build_sdk_artifact.py --target ios-device-arm64 \
+            --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk-ios-device"
+          cp scripts/install.sh scripts/install_core.py "$RUNNER_TEMP/sdk-ios-device/"
+          (cd "$RUNNER_TEMP/sdk-ios-device" && shasum -a 256 * | LC_ALL=C sort > SHA256SUMS)
+      - name: Retain the device SDK release evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-ios-device-arm64-evidence
+          path: ${{ runner.temp }}/sdk-ios-device/*
+          if-no-files-found: error
+          retention-days: 90
+
+  sdk-ios-simulator-release:
+    name: sdk-ios-simulator-release
+    if: >-
+      github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download the locked iOS renderer archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py \
+            --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
+            --step "Download and verify the locked Skia and Dawn archive" \
+            --output "$RUNNER_TEMP/ios-renderer-download.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/ios-renderer-download.sh"
+
+      - name: Prove the iPhoneSimulator device closure
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun --sdk iphonesimulator --show-sdk-path
+          python3 -I scripts/ios_simulator_checks.py preflight
+          cmake -DWORK_DIR="$RUNNER_TEMP" -P scripts/test_skia_dawn_platform_selection.cmake
+          cmake -S tools/mirror/consumer/ios-auv3 -B build-ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0
+          cmake --build build-ios --config Release --parallel 4 --target \
+            vellum-ios-auv3-integration vellum-ios-auv3-proof vellum-rmlui-metal-ios-compile
+          python3 -I scripts/ios_simulator_checks.py platform \
+            build-ios/Release-iphonesimulator/libvellum-ios-auv3-proof.a \
+            build-ios/Release-iphonesimulator/libvellum-ios-auv3-integration.a
+      - name: Build the simulator SDK release artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$VELLUM_SKIA_ARCHIVE"
+          python3 scripts/build_sdk_artifact.py --target ios-simulator-arm64 \
+            --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk-ios-simulator"
+          cp scripts/install.sh scripts/install_core.py "$RUNNER_TEMP/sdk-ios-simulator/"
+          (cd "$RUNNER_TEMP/sdk-ios-simulator" && shasum -a 256 * | LC_ALL=C sort > SHA256SUMS)
+      - name: Retain the simulator SDK release evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-ios-simulator-arm64-evidence
+          path: ${{ runner.temp }}/sdk-ios-simulator/*
+          if-no-files-found: error
+          retention-days: 90
+
   sterile-consumer:
     name: sterile-consumer
     needs: gpu-macos-arm64

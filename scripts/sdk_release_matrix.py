@@ -71,12 +71,13 @@ def legs(matrix: str) -> list[tuple[str, str]]:
     for entry in entries:
         platform, artifact = entry["platform"], entry["source_artifact"]
         if (not isinstance(platform, str) or not isinstance(artifact, str)
-                or not re.fullmatch(r"[a-z0-9]+-[a-z0-9_]+", platform)
+                or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9_]+)+", platform)
                 or not re.fullmatch(r"vellum-gpu-[a-z0-9_-]+-evidence", artifact)):
             raise ValueError("invalid release matrix entry")
         result.append((platform, artifact))
     if any(len(set(column)) != len(result) for column in zip(*result)):
         raise ValueError("duplicate release platform or source artifact")
+    validate_platform_pair([platform for platform, _ in result])
     return result
 
 
@@ -527,7 +528,24 @@ def check_mirror(mirror: object) -> None:
 # Whether each target's SDK is the native application SDK (True) or the GPU +
 # mirror SDK (False): sdk_target_profile.PROFILES, which a policy file may not
 # import; cli/tests/test_gpu_mirror_validation.py holds the two equal.
-APPLICATION_PROFILES = {"darwin-arm64": True, "darwin-x64": False, "linux-x64": False, "windows-x64": False}
+APPLICATION_PROFILES = {
+    "darwin-arm64": True,
+    "darwin-x64": False,
+    "linux-x64": False,
+    "windows-x64": False,
+    "ios-device-arm64": False,
+    "ios-simulator-arm64": False,
+}
+
+
+IOS_PLATFORMS = ("ios-device-arm64", "ios-simulator-arm64")
+
+
+def validate_platform_pair(platforms: list[str]) -> None:
+    """Require the device and simulator SDK legs whenever either is selected."""
+    selected = set(platforms)
+    if selected & set(IOS_PLATFORMS) and not set(IOS_PLATFORMS) <= selected:
+        raise ValueError("release matrix must include both iOS SDK legs")
 
 
 def application_profile(platform: str) -> bool:
@@ -859,7 +877,11 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
         raise ValueError(f"{platform}: renderer binding is not a strict receipt: {error}")
     pages = json.loads(jobs_path.read_text(), object_pairs_hook=reject_duplicates)
     jobs = [row for page in pages for row in page.get("jobs", [])]
-    expected_name = "sdk-intel-release" if platform == "darwin-x64" else "gpu-macos-arm64"
+    expected_name = {
+        "darwin-x64": "sdk-intel-release",
+        "ios-device-arm64": "sdk-ios-device-release",
+        "ios-simulator-arm64": "sdk-ios-simulator-release",
+    }.get(platform, "gpu-macos-arm64")
     matches = [row for row in jobs if row.get("name") == expected_name]
     expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()
     expected_archive = hashlib.sha256(Path(archive_path).read_bytes()).hexdigest()

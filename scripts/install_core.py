@@ -619,6 +619,7 @@ RUNTIME_COMPILE_DEFINITIONS = frozenset({RUNTIME_LOG_SHARED_STATE})
 # GPU claim is judged by its CMake package alone.
 RUNTIME_IMAGE_LAYOUTS = {
     "darwin": ("lib", "lib", ".dylib", True),
+    "ios": ("lib", "lib", ".dylib", True),
     "linux": ("lib", "lib", ".so", False),
     "windows": ("bin", "", ".dll", False),
 }
