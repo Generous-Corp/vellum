@@ -1370,6 +1370,9 @@ def backend_command(args: argparse.Namespace, forwarded: list[str]) -> dict[str,
             backend_payload, return_code = invoke_import_backend(
                 root, lock, "html", source_path, args.source_key,
                 args.interaction_plan, invoke_backend, command="reimport",
+                fail_on_unbound_buttons=args.fail_on_unbound_buttons,
+                fail_on_unbound_interactions=args.fail_on_unbound_interactions,
+                fail_on_unresolved_svg=args.fail_on_unresolved_svg,
             )
         else:
             backend_payload, return_code = invoke_backend(args.command, root, lock, forwarded)
@@ -2027,6 +2030,12 @@ def parser() -> argparse.ArgumentParser:
             ("--file", {"action": "append", "help": "add an ordered Figma plugin JSON export"}),
             ("--as", {"dest": "source_key", "default": "main"}),
             ("--interaction-plan", {}),
+            ("--fail-on-unbound-buttons", {"action": "store_true",
+                "help": "refuse a browser import with button targets lacking resolved press bindings"}),
+            ("--fail-on-unbound-interactions", {"action": "store_true",
+                "help": "refuse a browser import with authored gestures lacking resolved native bindings"}),
+            ("--fail-on-unresolved-svg", {"action": "store_true",
+                "help": "refuse a browser import with unresolved SVG paint, filters or label order"}),
         ],
         "build": [("--target", {"default": "macos"})],
         "run": [
