@@ -1532,9 +1532,11 @@ class RunAllowlist(unittest.TestCase):
 
     def test_standing_plan_runtime(self) -> None:
         import os
-        for variant in policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "plan")][1:]:
+        variants = policy.RUN_ALLOWLIST[(policy.VERSION_WORKFLOW, "plan")]
+        policy_only_variant = variants[1]
+        for variant in variants[1:]:
             body = next(step["run"] for step in variant if step.get("id") == "standing")
-            if '.head.repo.full_name' not in body:
+            if variant == policy_only_variant:
                 continue
             self.assertIn('-f head="$GITHUB_REPOSITORY_OWNER:$BUMP_BRANCH"', body)
             self.assertIn('.head.repo.full_name == "Generous-Corp/vellum"', body)
