@@ -335,8 +335,9 @@ function fillDiagnostic(diagKinds, type) {
 
 function strokeDiagnostic(decl, diagKinds) {
   const hasSolid = decl.stroke.some((paint) => paint.type === 'SOLID');
+  const hasGradient = decl.stroke.some((paint) => (paint.type || '').startsWith('GRADIENT'));
   return diagKinds.some((kind) => STROKE_DIAG_CODES.includes(kind)
-    && (kind !== 'gradient-approximated' || !hasSolid));
+    && (kind !== 'gradient-approximated' ? true : hasGradient && !hasSolid));
 }
 
 function nonSolidFillCarrier(paint, emitted) {
@@ -401,6 +402,8 @@ function checkEffects(decl, emitted, diagKinds) {
   const emittedShadow = emitted && emitted.style && emitted.style.box_shadow;
   const declaredShadows = decl.effects.filter((t) => shadowKinds.has(t));
   const emittedShadowLayers = emittedShadow ? splitShadowLayers(emittedShadow).length : 0;
+  let emittedFilterBlurs = countBlurLayers(emitted && emitted.style && emitted.style.filter);
+  let emittedBackdropBlurs = countBlurLayers(emitted && emitted.style && emitted.style.backdrop_filter);
   if (declaredShadows.length > emittedShadowLayers) {
     out.push({
       property: 'effects.shadow',
@@ -410,12 +413,20 @@ function checkEffects(decl, emitted, diagKinds) {
   }
   for (const t of decl.effects) {
     if (shadowKinds.has(t)) continue;
-    if (effectSurvived(t, emitted)) continue;        // lowered for real
+    let survived;
+    if (t === 'FOREGROUND_BLUR' || t === 'LAYER_BLUR') survived = emittedFilterBlurs-- > 0;
+    else if (t === 'BACKGROUND_BLUR') survived = emittedBackdropBlurs-- > 0;
+    else survived = effectSurvived(t, emitted);
+    if (survived) continue;        // lowered for real
     if (KNOWN_UNSUPPORTED[t]) continue;              // declared, and said so
     if (effectDiagnostic(diagKinds, t)) continue;
     out.push({ property: `effects.${t}`, declared: t, emitted: 'none' });
   }
   return out;
+}
+
+function countBlurLayers(value) {
+  return String(value || '').match(/\bblur\s*\(/g)?.length || 0;
 }
 
 function effectDiagnostic(diagKinds, effect) {
@@ -557,9 +568,15 @@ export function auditMaterials(materials, envelope, diagnostics) {
     }
     if (d.effects) {
       let emittedShadowLayers = style.box_shadow ? splitShadowLayers(style.box_shadow).length : 0;
+      let emittedFilterBlurs = countBlurLayers(style.filter);
+      let emittedBackdropBlurs = countBlurLayers(style.backdrop_filter);
       for (const t of d.effects) {
         const isShadow = t === 'DROP_SHADOW' || t === 'INNER_SHADOW';
-        const survived = isShadow ? emittedShadowLayers-- > 0 : effectSurvived(t, emitted);
+        let survived;
+        if (isShadow) survived = emittedShadowLayers-- > 0;
+        else if (t === 'FOREGROUND_BLUR' || t === 'LAYER_BLUR') survived = emittedFilterBlurs-- > 0;
+        else if (t === 'BACKGROUND_BLUR') survived = emittedBackdropBlurs-- > 0;
+        else survived = effectSurvived(t, emitted);
         tally(`effects.${t}`, survived,
               !isShadow && !survived && effectDiagnostic(diagKinds, t));
       }
@@ -678,7 +695,7 @@ function scanExecutableCalls(js) {
     const args = [];
     while (i < js.length && args.length < 2) {
       while (/\s/.test(js[i] || '')) i++;
-      if (js[i] !== '\'') break;
+      if (js[i] !== '\'' && js[i] !== '"') break;
       const parsed = readString(js, i);
       args.push(parsed.value);
       i = parsed.end;

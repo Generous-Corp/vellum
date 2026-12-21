@@ -268,6 +268,26 @@ test('a composited text color satisfies a solid fill stack', () => {
     assert.equal(result.findings.some((finding) => finding.property === 'fill.stack'), false);
 });
 
+test('repeated blur effects require repeated emitted blur layers', () => {
+    const result = auditMaterials({ nodes: [{
+        node_id: 'blur-node',
+        declared: { effects: ['FOREGROUND_BLUR', 'FOREGROUND_BLUR'] },
+    }] }, {
+        root: { node_id: 'blur-node', style: { filter: 'blur(2px)' } },
+    }, []);
+    assert.deepEqual(result.findings.map((finding) => finding.property), ['effects.FOREGROUND_BLUR']);
+});
+
+test('gradient diagnostics do not excuse unrelated non-gradient strokes', () => {
+    const result = auditMaterials({ nodes: [{
+        node_id: 'image-stroke-node',
+        declared: { stroke: [{ type: 'IMAGE' }] },
+    }] }, {
+        root: { node_id: 'image-stroke-node', style: {} },
+    }, [{ node_id: 'image-stroke-node', code: 'gradient-approximated' }]);
+    assert.deepEqual(result.findings.map((finding) => finding.property), ['stroke.IMAGE']);
+});
+
 test('non-solid fill diagnostics are not emitted counts and carriers are consumed once', () => {
     const result = auditMaterials({ nodes: [{
         node_id: 'paint-node',
@@ -305,6 +325,11 @@ test('codegen audit checks text color carriers', () => {
         root: { node_id: 'text-node', style: { color: '#123456' } },
     }, "setAnchor('widget', 'figma-plugin:text-node');\nsetTextColor('widget', '#123456');\n");
     assert.equal(present.findings.some((finding) => finding.property === 'fill'), false);
+
+    const doubleQuoted = auditCodegen({ nodes: [{ node_id: 'text-node' }] }, {
+        root: { node_id: 'text-node', style: { color: '#123456' } },
+    }, 'setAnchor("widget", "figma-plugin:text-node");\nsetTextColor("widget", "#123456");\n');
+    assert.equal(doubleQuoted.findings.some((finding) => finding.property === 'fill'), false);
 });
 
 test('codegen audit counts effective shadow layers across setters and appends', () => {
