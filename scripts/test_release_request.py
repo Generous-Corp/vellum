@@ -750,6 +750,11 @@ class History:
         for surface in val.VERSION_SURFACES:
             self.write(surface, "version 0.1.9\n")
         self.write(rr.CMAKELISTS, CMAKE.replace("0.1.10", "0.1.9"))
+        self.write(
+            "scripts/install.sh",
+            '  "framework_version": "0.1.9",\n'
+            '  "cli_version": "0.1.9",\n',
+        )
         self.write("scripts/install_core.py", "core\n")
         self.write(val.INSTALLER_SUMS, f"{'0' * 64}  install_core.py\n{'0' * 64}  install.sh\n")
         self.write(rr.RETIRED_TAGS, json.dumps(RETIRED) + "\n")

@@ -476,6 +476,11 @@ class Apply(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"version 0.1.10; not 0.1.100, 10.1.10 or 0.1.10.5\n")
         (self.root / "CMakeLists.txt").write_text(CMAKE.format(v="0.1.10"))
+        (self.root / "scripts/install.sh").write_text(
+            '  "framework_version": "0.1.10",\n'
+            '  "cli_version": "0.1.10",\n'
+            '    0.1.7|0.1.10) exit 2 ;;\n'
+        )
         (self.root / "scripts/install_core.py").write_text("core\n")
         (self.root / val.INSTALLER_SUMS).write_text(f"{'0' * 64}  install_core.py\n{'0' * 64}  install.sh\n")
 
@@ -491,6 +496,15 @@ class Apply(unittest.TestCase):
         expected = (f"{hashlib.sha256(b'core' + bytes([10])).hexdigest()}  install_core.py\n"
                     f"{hashlib.sha256((self.root / 'scripts/install.sh').read_bytes()).hexdigest()}  install.sh\n")
         self.assertEqual((self.root / val.INSTALLER_SUMS).read_text(), expected)
+
+    def test_installer_bump_preserves_the_retired_version(self) -> None:
+        val.apply(self.root, "0.1.11")
+        self.assertEqual(
+            (self.root / "scripts/install.sh").read_text(),
+            '  "framework_version": "0.1.11",\n'
+            '  "cli_version": "0.1.11",\n'
+            '    0.1.7|0.1.10) exit 2 ;;\n',
+        )
 
     def test_files_outside_the_surfaces_are_never_rewritten(self) -> None:
         other = self.root / "docs/history.md"
