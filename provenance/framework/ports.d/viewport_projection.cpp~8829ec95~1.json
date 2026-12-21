@@ -1,10 +1,10 @@
 {
   "change": "added",
-  "framework_blob": "86f44255cb05d5009c0e011627dc0d5f49d2087d",
+  "framework_blob": null,
   "framework_path": "framework/core/timeline_editor/src/viewport_projection.cpp",
   "origin": "native",
   "pulp_commits": [],
   "pulp_path": null,
   "reason": "Vellum-owned timeline editor geometry kernel ported from Pulp timeline editor sources, preserving projection and pointer-neutral hit-test behavior.",
-  "target": null
+  "target": "vellum-timeline-editor"
 }

@@ -1,6 +1,6 @@
 {
   "change": "added",
-  "framework_blob": "761fdb7f5970989110a0231386308a527cabb6e5",
+  "framework_blob": null,
   "framework_path": "framework/core/timeline_editor/include/vellum/timeline_editor/viewport_projection.hpp",
   "origin": "native",
   "pulp_commits": [],

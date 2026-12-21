@@ -1,6 +1,6 @@
 {
   "change": "added",
-  "framework_blob": "e78352b9803f7f013641886bc72bff93637bef26",
+  "framework_blob": null,
   "framework_path": "framework/core/timeline_editor/include/vellum/timeline/types.hpp",
   "origin": "native",
   "pulp_commits": [],

@@ -1,6 +1,6 @@
 {
   "change": "added",
-  "framework_blob": "612df3bce7386c2365a1845e98596f618e47dcb5",
+  "framework_blob": null,
   "framework_path": "framework/core/timeline_editor/CMakeLists.txt",
   "origin": "native",
   "pulp_commits": [],
