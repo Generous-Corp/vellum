@@ -669,24 +669,24 @@ class Workflow(unittest.TestCase):
         self.assertIn('"$(git log -1 --format=%an%n%ae%n%cn%n%ce FETCH_HEAD)" = "$bot"', standing)
         self.assertIn("grep -qxF 'Version-Bump: skip reason=\"the version-at-land bump itself\"'", standing)
 
-    def test_release_policy_accepts_the_quoted_main_tip_range(self) -> None:
-        quoted = self.text.replace(
-            'behind="$(git rev-list --count FETCH_HEAD..$main_tip)"',
-            'behind="$(git rev-list --count "FETCH_HEAD..$main_tip")"',
+    def test_release_policy_requires_the_quoted_main_tip_range(self) -> None:
+        name = "version-at-land.yml"
+        self.assertEqual(release_policy.run_body_problems(name, self.text), [])
+        unquoted = self.text.replace(
+            'git rev-list --count "FETCH_HEAD..$main_tip"',
+            'git rev-list --count FETCH_HEAD..$main_tip',
         )
-        self.assertEqual(
-            release_policy.run_body_problems(
-                "version-at-land.yml", quoted, release_policy.RUN_ALLOWLIST
-            ),
-            [],
-        )
+        problems = release_policy.run_body_problems(name, unquoted)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("Read the standing bump pull request of job plan", problems[0])
+        self.assertIn("unsupported run body", problems[0])
 
     def test_a_red_standing_bump_is_rebuilt_only_when_main_is_ahead(self) -> None:
         standing = self.step(self.plan_job, "Read the standing bump pull request")
         self.assertIn("actions: read", self.text)
         self.assertIn('actions/runs?head_sha=$(git rev-parse FETCH_HEAD)&event=pull_request&per_page=100', standing)
         self.assertIn('select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")', standing)
-        self.assertIn('behind="$(git rev-list --count FETCH_HEAD..$main_tip)"', standing)
+        self.assertIn('behind="$(git rev-list --count "FETCH_HEAD..$main_tip")"', standing)
         decision = re.search(r'^([ ]+)if [^\n]*"\$failed_runs"[^\n]*; then\n[\s\S]*?^\1fi$',
                              standing, re.MULTILINE)
         self.assertIsNotNone(decision, "standing bump decision block is missing")
