@@ -52,6 +52,7 @@ class FirstFrameLatencyTests(unittest.TestCase):
             harness = root / "harness"
             summary_path = root / "summary.json"
             report_path = root / "report.md"
+            cold_cache_paths = []
 
             def run_fixture(command, *, check, env):
                 self.assertEqual(command, [str(harness)])
@@ -65,6 +66,8 @@ class FirstFrameLatencyTests(unittest.TestCase):
                 else:
                     self.assertIsNone(env.get("VELLUM_DAWN_BLOB_CACHE"))
                     cache = Path(cache_path)
+                    if mode == "cold":
+                        cold_cache_paths.append(cache)
                     blob = cache / "fixture.bin"
                     if mode == "cold" or output.name == ".warm-prime.json":
                         self.assertEqual(list(cache.iterdir()), [])
@@ -84,7 +87,8 @@ class FirstFrameLatencyTests(unittest.TestCase):
             self.assertEqual({mode: data["samples"] for mode, data in modes.items()},
                              {"cold": 2, "warm": 2, "cache-disabled": 2})
             cache_root = root / "output" / ".dawn-cache"
-            self.assertEqual(len(list((cache_root / "cold").iterdir())), 2)
+            self.assertTrue((cache_root / "cold").is_dir())
+            self.assertEqual(len(set(cold_cache_paths)), 1)
             self.assertTrue((cache_root / "warm").is_dir())
             self.assertNotIn("dawn_shader_work", report_path.read_text(encoding="utf-8"))
 

@@ -100,6 +100,8 @@ def run_samples(harness: Path, output_dir: Path, repetitions: int) -> list[dict[
     samples: list[dict[str, Any]] = []
     cache_root = output_dir / ".dawn-cache"
     shutil.rmtree(cache_root, ignore_errors=True)
+    cold_cache = cache_root / "cold"
+    warm_cache = cache_root / "warm"
 
     def run_once(mode: str, output: Path, cache_dir: Path | None) -> None:
         environment = os.environ.copy()
@@ -114,18 +116,23 @@ def run_samples(harness: Path, output_dir: Path, repetitions: int) -> list[dict[
         subprocess.run([str(harness)], check=True, env=environment)
         validate_sample(json.loads(output.read_text(encoding="utf-8")))
 
+    warm_cache.mkdir(parents=True)
+    run_once("warm", output_dir / ".warm-prime.json", warm_cache)
+    if not any(warm_cache.rglob("*.bin")):
+        raise RuntimeError("warm cache prime produced no Dawn cache entries")
+
     for mode in MODES:
         if mode == "warm":
-            warm_cache = cache_root / "warm"
-            warm_cache.mkdir(parents=True)
-            run_once(mode, output_dir / ".warm-prime.json", warm_cache)
+            cache_dir = warm_cache
+        elif mode == "cold":
+            cache_dir = cold_cache
+        else:
+            cache_dir = None
         for index in range(repetitions):
             output = output_dir / f"{mode}-{index + 1}.json"
-            cache_dir = cache_root / mode / str(index + 1) if mode == "cold" else (
-                cache_root / "warm" if mode == "warm" else None
-            )
-            if cache_dir is not None:
-                cache_dir.mkdir(parents=True, exist_ok=True)
+            if mode == "cold":
+                shutil.rmtree(cold_cache, ignore_errors=True)
+                cold_cache.mkdir(parents=True)
             run_once(mode, output, cache_dir)
             sample = json.loads(output.read_text(encoding="utf-8"))
             samples.append(sample)
