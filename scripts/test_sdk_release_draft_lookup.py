@@ -37,21 +37,7 @@ OTHER_PLATFORM_ROWS = (
     ("Web/Wasm", "wasm32"),
 )
 
-NOTES = (
-    "| Platform | Architecture | Minimum OS | Vellum SDK | GPU runtime | RmlUi SDK |\n"
-    "| --- | --- | --- | --- | --- | --- |\n"
-    "| macOS | arm64 (Apple silicon) | 13.3+ for SDK libraries, 15+ for CLI and native app bundles"
-    " | Not in this release | Not in this release | Not in this release |\n"
-    + "".join(
-        f"| {platform} | {architecture} |  | " + " | ".join([UNAVAILABLE] * 3) + " |\n"
-        for platform, architecture in OTHER_PLATFORM_ROWS
-    )
-    + "\nPick the row for your target platform and architecture. "
-    "The **Vellum SDK** has everything. The other two downloads are smaller pieces for using one part without the rest.\n\n"
-    "Check your downloads with [SHA256SUMS](https://github.com/o/r/releases/download/v9.9.9/SHA256SUMS).\n\n"
-    "[Machine-readable verification](https://github.com/o/r/releases/download/v9.9.9/"
-    "release-assets-verification.json) records the files checked before publication.\n"
-)
+NOTES = None
 
 LEGACY_NAME = "Vellum 9.9.9 experimental SDK"
 LEGACY_NOTES = (
@@ -396,7 +382,9 @@ import sys
 sys.path.insert(0, str(ROOT / "scripts"))
 import extract_workflow_step as ews  # noqa: E402
 import render_release_notes as release_notes  # noqa: E402
+import sdk_release_matrix as release_matrix  # noqa: E402
 
+NOTES = release_notes.render("o/r", TAG, {"SHA256SUMS", "release-assets-verification.json"})
 
 class ReleaseNotesTest(unittest.TestCase):
     REPOSITORY = "Generous-Corp/vellum"
