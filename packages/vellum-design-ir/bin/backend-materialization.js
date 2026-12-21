@@ -10,6 +10,27 @@ import {
     jsonBytes,
 } from './backend-protocol.js';
 
+export function collectBrowserButtonCoverage(applied) {
+    const bound = new Set(applied.resolvedBindings
+        .filter(({ event }) => event === 'press')
+        .map(({ resolvedNodeId }) => resolvedNodeId));
+    const missing = [];
+    let visible = 0;
+    const pending = [applied.materialized.root];
+    while (pending.length) {
+        const node = pending.pop();
+        for (const child of node.children ?? []) pending.push(child);
+        const { attributes, computedStyles, layout, tagName } = node.properties ?? {};
+        const role = attributes?.role?.trim().split(/\s+/)[0];
+        if ((tagName !== 'button' && role !== 'button') ||
+            ['hidden', 'collapse'].includes(computedStyles?.visibility) ||
+            computedStyles?.display === 'none' || layout?.display === 'none') continue;
+        visible++;
+        if (!bound.has(node.id)) missing.push(node.id);
+    }
+    return { visible, bound: visible - missing.length, missing: missing.sort() };
+}
+
 export function generatedFiles(context) {
     const {
         applied,
@@ -79,6 +100,9 @@ export function generatedFiles(context) {
             resolvedTokenLayers: relative(project, paths.resolvedTokenLayers),
         },
         lossReport: document.lossReport,
+        ...(captureEnvelope === undefined ? {} : {
+            materializedButtonCoverage: collectBrowserButtonCoverage(applied),
+        }),
         revision: document.source.revision,
         schema: IMPORT_REPORT_SCHEMA,
         source: {
