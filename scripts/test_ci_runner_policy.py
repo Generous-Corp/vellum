@@ -4969,6 +4969,8 @@ class ReleaseShapeTests(unittest.TestCase):
         script = "set -euo pipefail\n" + script + ")\n"
         first = self.root / "first"
         first.mkdir()
+        sidecar = f"vellum-sdk-{self.version}-{self.platform}-provider.dSYM.zip"
+        (first / sidecar).write_bytes(b"provider dsym")
         self.manifest = {"schema": "vellum.web-payload.v1", "source_commit": self.commit,
                          "compiler": "emcc", "backend": "wasm",
                          "files": {"index.html": {"sha256": "0" * 64, "size": 1}}}
@@ -4978,7 +4980,8 @@ class ReleaseShapeTests(unittest.TestCase):
         subprocess.run(
             ["bash", "-c", script], cwd=self.repo, check=True, capture_output=True,
             env={**os.environ, "first": str(first), "archive": self.ARCHIVE,
-                 "RUNNER_TEMP": str(self.gpu_output)})
+                 "RUNNER_TEMP": str(self.gpu_output), "sidecar": sidecar,
+                 "sidecar_present": "true"})
         if not intel:
             (self.gpu_output / "web-payload.json").write_text(
                 json.dumps({**self.manifest, "output": "/runner/web-payload"}))
@@ -5060,6 +5063,12 @@ class ReleaseShapeTests(unittest.TestCase):
             if self.receipt_repeat:
                 text = text[:-1] + ', "ok": true}'
             (trusted / name).write_text(text)
+        sidecar = self.gpu_output / f"vellum-sdk-{self.version}-{self.platform}-provider.dSYM.zip"
+        (trusted / "trusted-provider-debug.json").write_text(json.dumps({
+            "schema": "vellum.provider-debug.v1", "sidecar": sidecar.name,
+            "sdk_sha256": hashlib.sha256((self.gpu_output / self.ARCHIVE).read_bytes()).hexdigest(),
+            "sha256": hashlib.sha256(sidecar.read_bytes()).hexdigest(),
+        }))
         (trusted / "pulp-view-audio-archive.json").write_text(json.dumps(self.fetch_receipt))
         trust = self.trust_text if self.trust_text is not None else json.dumps({
             "schema": "vellum.release-trust.v1", "repository": "Generous-Corp/vellum",
@@ -5188,6 +5197,23 @@ class ReleaseShapeTests(unittest.TestCase):
                     assess(1)
                 with self.assertRaisesRegex(ValueError, "incomplete installed checks"):
                     matrix.verify_sdk(self.runner, self.version, self.platform, self.commit)
+
+    def test_finalizer_rejects_replaced_or_missing_provider_sidecar(self) -> None:
+        import sdk_release_matrix as matrix
+        result = self.run_finalizer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        gpu = self.runner / "gpu/darwin-arm64"
+        sidecar = gpu / f"vellum-sdk-{self.version}-{self.platform}-provider.dSYM.zip"
+        sidecar.write_bytes(b"replacement debug data")
+        lines = [matrix.checksum_line(gpu / self.ARCHIVE)]
+        lines += [matrix.checksum_line(gpu / name) for name in matrix.INSTALLERS]
+        (gpu / "SHA256SUMS").write_text("".join(sorted(lines + [matrix.checksum_line(sidecar)])))
+        with self.assertRaisesRegex(ValueError, "provider debug receipt differs"):
+            matrix.verify_sdk(self.runner, self.version, "darwin-arm64", self.commit)
+        sidecar.unlink()
+        (gpu / "SHA256SUMS").write_text("".join(sorted(lines)))
+        with self.assertRaises(FileNotFoundError):
+            matrix.verify_sdk(self.runner, self.version, "darwin-arm64", self.commit)
 
     def test_finalizer_binds_both_receipt_versions_to_the_release(self) -> None:
         import sdk_release_matrix as matrix
@@ -5530,10 +5556,12 @@ class ReleaseShapeTests(unittest.TestCase):
 
     def test_trusted_checksums_match_the_gpu_run_byte_for_byte(self) -> None:
         source = (self.gpu_output / "SHA256SUMS").read_bytes()
-        # The GPU run covers the archive and both installer files.
+        # The GPU run covers the archive, provider sidecar, and both installer files.
         self.assertEqual(
             sorted(line.split("  ", 1)[1] for line in source.decode("ascii").splitlines()),
-            sorted([self.ARCHIVE, "install.sh", "install_core.py"]))
+            sorted([self.ARCHIVE,
+                    f"vellum-sdk-{self.version}-{self.platform}-provider.dSYM.zip",
+                    "install.sh", "install_core.py"]))
         result = self.run_finalizer()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.runner / "trusted/SHA256SUMS").read_bytes(), source)

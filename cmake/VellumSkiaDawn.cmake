@@ -205,6 +205,8 @@ add_library(vellum-skia-dawn-provider SHARED
     "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.cpp")
 add_library(Vellum::SkiaDawnProvider ALIAS vellum-skia-dawn-provider)
 if(APPLE)
+    target_compile_options(vellum-skia-dawn-provider PRIVATE
+        "$<$<CONFIG:Release>:-g>")
     set(_vellum_provider_exports_source "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.exports")
     set(_vellum_provider_export_rules_file "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.rules")
     set(_vellum_provider_exports "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider.exports")
@@ -247,7 +249,8 @@ if(APPLE)
     endif()
     target_link_options(vellum-skia-dawn-provider PRIVATE
         "LINKER:-exported_symbols_list,${_vellum_provider_exports}"
-        "LINKER:-dead_strip")
+        "LINKER:-dead_strip"
+        "$<$<CONFIG:Release>:LINKER:-x>")
     set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY LINK_DEPENDS
         "${_vellum_provider_export_rules_file}"
         "${CMAKE_CURRENT_LIST_DIR}/../scripts/provider_exports.py"

@@ -94,7 +94,9 @@ class SdkReproInputsTests(unittest.TestCase):
         self.assertIn('[ "$repro_verdict" = not-required ]', arm)
         # The comparison runs whenever the SDK was built twice.
         self.assertIn('if [ "$single_build" != true ]; then\n            python3 scripts/compare_sdk_archives.py', step)
-        self.assertIn('cmp "$first/SHA256SUMS" "$second/SHA256SUMS"', step)
+        for asset in ("sdk", "sidecar"):
+            self.assertIn(f'test "$first_{asset}_sum" = "$second_{asset}_sum"', step)
+        self.assertIn('test -n "$first_sdk_sum"', step)
         # The rollback is a repository variable, passed through the environment.
         self.assertIn("SDK_REPRO_PER_CHANGE: ${{ vars.VELLUM_SDK_REPRO_PER_CHANGE }}", step)
         self.assertIn('if [ "${SDK_REPRO_PER_CHANGE:-}" = on ]; then', arm)

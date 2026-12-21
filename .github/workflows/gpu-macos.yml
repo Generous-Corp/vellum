@@ -1354,24 +1354,40 @@ jobs:
           test "$(python3 cli/vellum_cli.py --version)" = \
             "vellum $VELLUM_RELEASE_VERSION"
           archive="$VELLUM_RELEASE_ARCHIVE"
+          sidecar="vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64-provider.dSYM.zip"
           test "$archive" = \
             "vellum-sdk-$VELLUM_RELEASE_VERSION-darwin-arm64.tar.gz"
+          test -f "$first/$sidecar"
+          if [ "$single_build" = true ]; then
+            sidecar_present=true
+          else
+            test -f "$second/$sidecar"
+            sidecar_present=true
+          fi
           if [ "$single_build" != true ]; then
             python3 scripts/compare_sdk_archives.py "$first/$archive" "$second/$archive"
-            cmp "$first/SHA256SUMS" "$second/SHA256SUMS"
+            first_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$first/SHA256SUMS")"
+            second_sdk_sum="$(awk -v name="$archive" '$2 == name {print}' "$second/SHA256SUMS")"
+            test -n "$first_sdk_sum"
+            test "$first_sdk_sum" = "$second_sdk_sum"
+            if [ "$sidecar_present" = true ]; then
+              test -f "$second/$sidecar"
+              first_sidecar_sum="$(shasum -a 256 "$first/$sidecar" | awk '{print $1}')"
+              second_sidecar_sum="$(shasum -a 256 "$second/$sidecar" | awk '{print $1}')"
+              test "$first_sidecar_sum" = "$second_sidecar_sum"
+            fi
           fi
           (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
           shasum -a 256 "$first/$archive" > "$RUNNER_TEMP/vellum-sdk.sha256"
           cp "$first/$archive" "$RUNNER_TEMP/$archive"
+          if [ "$sidecar_present" = true ]; then cp "$first/$sidecar" "$RUNNER_TEMP/$sidecar"; fi
           cp scripts/install.sh "$RUNNER_TEMP/install.sh"
           cp scripts/install_core.py "$RUNNER_TEMP/install_core.py"
+          checksum_inputs=("$archive" install.sh install_core.py)
+          if [ "$sidecar_present" = true ]; then checksum_inputs+=("$sidecar"); fi
           (
             cd "$RUNNER_TEMP"
-            shasum -a 256 \
-              "$archive" \
-              install.sh \
-              install_core.py \
-              | LC_ALL=C sort > SHA256SUMS
+            shasum -a 256 "${checksum_inputs[@]}" | LC_ALL=C sort > SHA256SUMS
             shasum -a 256 -c SHA256SUMS
           )
           python3 scripts/verify_sdk_artifact.py \
@@ -1392,7 +1408,9 @@ jobs:
           name: vellum-sdk-reproducibility-mismatch
           path: |
             ${{ runner.temp }}/sdk-first/*.tar.gz
+            ${{ runner.temp }}/sdk-first/*-provider.dSYM.zip
             ${{ runner.temp }}/sdk-second/*.tar.gz
+            ${{ runner.temp }}/sdk-second/*-provider.dSYM.zip
           if-no-files-found: ignore
           retention-days: 7
 
@@ -2389,6 +2407,7 @@ jobs:
             ${{ runner.temp }}/html-import*.json.stderr
             ${{ runner.temp }}/cdp-timings.jsonl
             ${{ runner.temp }}/${{ env.VELLUM_RELEASE_ARCHIVE }}
+            ${{ runner.temp }}/vellum-sdk-${{ env.VELLUM_RELEASE_VERSION }}-darwin-arm64-provider.dSYM.zip
             ${{ runner.temp }}/install.sh
             ${{ runner.temp }}/install_core.py
             ${{ runner.temp }}/SHA256SUMS
@@ -2685,13 +2704,16 @@ jobs:
           archives=("$input"/vellum-sdk-*-darwin-x64.tar.gz)
           test "${#archives[@]}" = 1
           archive="${archives[0]##*/}"
+          sidecar="${archive%.tar.gz}-provider.dSYM.zip"
+          test -s "$input/$sidecar"
+          test -s "$second/$sidecar"
           python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive"
           cmp "$input/SHA256SUMS" "$second/SHA256SUMS"
           (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
           cp scripts/install.sh scripts/install_core.py "$input/"
           (
             cd "$input"
-            shasum -a 256 "$archive" install.sh install_core.py | LC_ALL=C sort > SHA256SUMS
+            shasum -a 256 "$archive" "$sidecar" install.sh install_core.py | LC_ALL=C sort > SHA256SUMS
           )
           python3 -I scripts/scan_sdk_builder_paths.py --archive "$input/$archive" \
             --builder-roots-from-env --output "$input/sdk-builder-paths.json"
@@ -2708,6 +2730,7 @@ jobs:
           name: vellum-gpu-macos-intel-evidence
           path: |
             ${{ runner.temp }}/vellum-sdk-*-darwin-x64.tar.gz
+            ${{ runner.temp }}/vellum-sdk-*-darwin-x64-provider.dSYM.zip
             ${{ runner.temp }}/SHA256SUMS
             ${{ runner.temp }}/install.sh
             ${{ runner.temp }}/install_core.py
@@ -3192,7 +3215,7 @@ jobs:
           set -euo pipefail
           package="$RUNNER_TEMP/gpu-package"
           [[ "$ARCHIVE" =~ ^vellum-sdk-[0-9]+\.[0-9]+\.[0-9]+-darwin-arm64\.tar\.gz$ ]] || { echo "::error::archive has an unexpected form"; exit 1; }
-          for file in "$ARCHIVE" SHA256SUMS install.sh install_core.py \
+          for file in "$ARCHIVE" "${ARCHIVE%.tar.gz}-provider.dSYM.zip" SHA256SUMS install.sh install_core.py \
               vellum-sdk.sha256 sdk-verification.json node-provenance.json \
               vellum-sterile-acceptance.tar.gz sterile-acceptance-bundle.json \
               sdk-builder-paths.json web-payload.json phase3-browser-evidence.json \

@@ -314,6 +314,7 @@ class PublishStep(unittest.TestCase):
         self.assertEqual({asset["name"] for asset in release["assets"]
                           if "darwin-x64" in asset["name"]}, {
             "vellum-sdk-0.1.10-darwin-x64.tar.gz",
+            "vellum-sdk-0.1.10-darwin-x64-provider.dSYM.zip",
             "sdk-verification-darwin-x64.json",
             "sdk-installed-validation-darwin-x64.json",
         })
@@ -339,6 +340,8 @@ class PublishStep(unittest.TestCase):
             companions = () if intel else ("vellum-gpu-runtime", "vellum-rmlui-sdk")
             for kind in ("vellum-sdk", *companions):
                 (gpu / f"{kind}-{version}-{platform}.tar.gz").write_bytes(f"{kind} {platform}".encode())
+            if platform.startswith("darwin-"):
+                (gpu / f"vellum-sdk-{version}-{platform}-provider.dSYM.zip").write_bytes(b"provider dsym")
             evidence = () if intel else ("web-payload", "trusted-gpu-runtime-verification",
                                          "trusted-rmlui-sdk-verification")
             for name in ("trusted-sdk-verification", "trusted-sdk-installed-validation", *evidence):
@@ -373,7 +376,8 @@ class PublishStep(unittest.TestCase):
         self.assertIn("--draft", next(call for call in calls if call[:2] == ["release", "create"]))
         uploaded = sorted(asset["name"] for asset in github.current()["releases"][0]["assets"])
         self.assertEqual(uploaded, sorted([
-            "vellum-sdk-0.1.10-darwin-arm64.tar.gz", "install.sh", "install_core.py", "SHA256SUMS",
+            "vellum-sdk-0.1.10-darwin-arm64.tar.gz", "vellum-sdk-0.1.10-darwin-arm64-provider.dSYM.zip",
+            "install.sh", "install_core.py", "SHA256SUMS",
             "sdk-verification.json", "sdk-installed-validation.json", "web-payload.json", "release-trust.json",
             "immutable-release-preflight.json", "release-tag-protection.json", "release-assets-verification.json",
             "vellum-gpu-runtime-0.1.10-darwin-arm64.tar.gz", "vellum-gpu-runtime.sha256",
@@ -399,6 +403,9 @@ class PublishStep(unittest.TestCase):
                 self.assertIn(name, uploaded)
                 if kind == "vellum-sdk":
                     lines.append(f"{hashlib.sha256(f'{kind} {platform}'.encode()).hexdigest()}  {name}")
+            if platform.startswith("darwin-"):
+                sidecar = f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip"
+                lines.append(f"{hashlib.sha256((root / 'gpu' / platform / sidecar).read_bytes()).hexdigest()}  {sidecar}")
             suffix = "" if platform == "darwin-arm64" else f"-{platform}"
             for name in ("sdk-verification", "sdk-installed-validation", "web-payload",
                          "gpu-runtime-verification", "rmlui-sdk-verification"):
@@ -450,10 +457,17 @@ class PublishStep(unittest.TestCase):
                                         f"vellum-gpu-runtime{suffix}.sha256",
                                         f"vellum-rmlui-sdk{suffix}.sha256"})
             expected_assets.update({f"sdk-verification{suffix}.json", f"sdk-installed-validation{suffix}.json"})
+            if platform.startswith("darwin-"):
+                expected_assets.add(f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip")
             if platform != "darwin-x64":
                 expected_assets.add(f"web-payload{suffix}.json")
         expected_assets.add("release-assets-verification.json")
         self.assertEqual(len(release["assets"]), len(expected_assets))
+        self.assertEqual(len(release["assets"]), 62)
+        for platform in ("darwin-arm64", "darwin-x64"):
+            self.assertIn(f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip",
+                          {asset["name"] for asset in release["assets"]})
+        self.assertEqual({asset["name"] for asset in release["assets"]}, expected_assets)
         before = len(github.calls())
         second, _ = self.run_publish("publish-rehearsal", tag=tag, github=github, platforms=platforms)
         self.assertEqual(second.returncode, 0, second.stderr[-2000:])
@@ -479,7 +493,7 @@ class PublishStep(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-1500:])
         self.assertIn("did not verify the newest frozen tag", done.stdout + done.stderr)
         self.assertEqual(github.current()["published"], [])
-        self.assertEqual(len(github.current()["releases"][0]["assets"]), 17)
+        self.assertEqual(len(github.current()["releases"][0]["assets"]), 18)
 
     def test_an_unset_or_unexpected_flag_never_publishes(self) -> None:
         for value in (None, "", "yes", "TRUE"):
@@ -656,7 +670,7 @@ class PublishStep(unittest.TestCase):
                 calls = github.calls()
                 self.assertFalse(any(call[:2] == ["release", "create"] for call in calls))
                 if draft:
-                    self.assertEqual(len(state["releases"][0]["assets"]), 17)
+                    self.assertEqual(len(state["releases"][0]["assets"]), 18)
                 else:
                     self.assertFalse(any(call[:2] == ["release", "upload"] or
                                          "PATCH" in call or "DELETE" in call for call in calls))
