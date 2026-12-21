@@ -435,6 +435,18 @@ public:
     // the host.
     virtual render::GpuSurface* gpu_surface() const { return nullptr; }
 
+    /// Timings captured while this host created its GPU surface and Graphite
+    /// context. A host without GPU support returns negative values.
+    struct GpuStartupSnapshot {
+        double instance_ms = -1.0;
+        double adapter_ms = -1.0;
+        double device_ms = -1.0;
+        double surface_ms = -1.0;
+        double graphite_ms = -1.0;
+        double first_frame_ms = -1.0;
+    };
+    virtual GpuStartupSnapshot gpu_startup_snapshot() const { return {}; }
+
     /// Bytes held by this host's GPU resource caches: `budgeted` against
     /// Skia's budget, `purgeable` what a trim can return. Zero on a host with
     /// no GPU surface yet, or a CPU host.

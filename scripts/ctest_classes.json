@@ -86,6 +86,8 @@
       "vellum.framework.event-stubs-contract",
       "vellum.framework.fader-parity",
       "vellum.framework.file-drag",
+      "vellum.framework.first-frame-latency",
+      "vellum.framework.first-frame-latency-unit",
       "vellum.framework.font-container-route",
       "vellum.framework.gpu-capabilities",
       "vellum.framework.gpu-compute-header",

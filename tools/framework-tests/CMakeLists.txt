@@ -9,6 +9,13 @@
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
     gpu_diagnostics_test.cpp)
 
+# The Python fixture test at tools/test_first_frame_latency.py runs with the
+# framework test suite so aggregation stays covered on every platform.
+add_test(NAME vellum.framework.first-frame-latency-unit
+    COMMAND ${Python3_EXECUTABLE} -m unittest
+            "${PROJECT_SOURCE_DIR}/tools/test_first_frame_latency.py")
+set_tests_properties(vellum.framework.first-frame-latency-unit PROPERTIES LABELS framework)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(CMAKE_OSX_ARCHITECTURES arm64)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_ARCHITECTURES)
@@ -1520,6 +1527,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-plugin-view-host-prewarm-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-prewarm PROPERTIES TIMEOUT 60)
+
+    vellum_add_framework_test(first-frame-latency
+        SOURCES first_frame_latency_test.mm
+        UNITS Vellum::MirrorView_core Vellum::MirrorCanvas)
+    target_link_libraries(vellum-framework-first-frame-latency-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.first-frame-latency PROPERTIES
+        LABELS "framework;gui" TIMEOUT 120 SKIP_RETURN_CODE 77)
 
     # The plug-in view host leaves the keyboard to the DAW unless a text field
     # needs it; the window is never ordered in.

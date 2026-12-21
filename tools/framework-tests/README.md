@@ -27,6 +27,29 @@ always, and any blob of the Pulp checkout the provenance lane reads. Nothing
 here ships: an `install()` in this directory, or one elsewhere that names it,
 is refused, and the SDK builder configures with tests off.
 
+## First-frame latency
+
+The macOS GPU test uses an 800 x 550 window and a fixed two-shape scene. It
+records adapter and device startup, Dawn shader work, Graphite creation, first
+present and a readback after presentation. The existing Dawn blob cache is
+reused. The test fails when the host presents no frame, even if readback works.
+
+Run the measurement on a GitHub macOS GPU runner from the build directory:
+
+```sh
+python3 tools/first_frame_latency.py \
+  --harness build-gpu/tools/framework-tests/vellum-framework-first-frame-latency-test \
+  --samples 5 \
+  --output-dir artifacts/first-frame-samples \
+  --json artifacts/first-frame-summary.json \
+  --report artifacts/first-frame-report.md
+```
+
+The summary reports medians and p90 values for cold, warm and cache-disabled
+runs. A later comparison PR can feed the same summary shape from a
+react-native-skia baseline. Compare the same window, scene, backend, device,
+sandbox state and sample count before interpreting a latency difference.
+
 ## Linux host tests
 
 `linux_sdl_window_x11_test.cpp` (the SDL window host on an X server: create,
