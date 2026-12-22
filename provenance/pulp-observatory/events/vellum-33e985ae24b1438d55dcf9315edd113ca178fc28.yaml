@@ -1,0 +1,44 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-22T12:07:48Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-33e985ae24b1438d55dcf9315edd113ca178fc28",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler"
+  ],
+  "mapped_paths": [
+    "packages/vellum-design-ir/src/recognition-resolver.js",
+    "packages/vellum-design-ir/test/recognition-resolver.test.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "be07d4a7dc4ea967349236323d4204b9827245f8",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "2625e8347cc920147ccb0a050e942b67704000bf",
+    "to_commit": "33e985ae24b1438d55dcf9315edd113ca178fc28"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/src/recognition-resolver.js",
+    "packages/vellum-design-ir/test/recognition-resolver.test.js"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "33e985ae24b1438d55dcf9315edd113ca178fc28",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
