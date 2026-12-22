@@ -1,0 +1,14 @@
+{
+  "framework_path": "framework/core/view/platform/linux/text_accessibility_linux.cpp",
+  "change": "scoped",
+  "target": "pulp-view-core",
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "platforms": [
+    "linux-arm64",
+    "linux-x64"
+  ],
+  "reason": "The linux-arm64 closure compiles this Linux platform source alongside linux-x64."
+}

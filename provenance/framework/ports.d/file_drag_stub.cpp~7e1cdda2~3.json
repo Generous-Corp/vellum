@@ -1,0 +1,18 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/platform/src/file_drag_stub.cpp",
+  "origin": "pulp",
+  "platforms": [
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64",
+    "windows-x64"
+  ],
+  "pulp_commits": [
+    "d565c09e0444b9c97398792ce0e16ad8420c8834"
+  ],
+  "pulp_path": "core/platform/src/file_drag_stub.cpp",
+  "reason": "The linux-arm64 closure compiles this platform source; its Linux MainThreadScope backend is present.",
+  "target": "pulp-platform"
+}
