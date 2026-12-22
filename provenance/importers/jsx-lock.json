@@ -1,0 +1,30 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "jsx-lock",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "5cc41e9a242fc6253a040d8f84ad3ec83d7b80ba",
+  "license": "MIT",
+  "policy": "Vellum-owned JavaScript port of anchored literal edits in authored JSX and TSX.",
+  "files": [
+    {
+      "pulp_path": "core/view/src/jsx_lock.cpp",
+      "pulp_sha256": "1ae83f64c5512a639713669ed774fcaf44b9f46635e830889f6d1d2f0b8039a4",
+      "vellum_path": "packages/vellum-design-ir/src/jsx-lock.js"
+    },
+    {
+      "pulp_path": "core/view/include/pulp/view/jsx_lock.hpp",
+      "pulp_sha256": "acfe7b51b35f9a6ee61b96925a527a3b24e24f8bd55497b84acdef4090b92fcf",
+      "vellum_path": "packages/vellum-design-ir/src/jsx-lock.js"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "5cc41e9a242fc6253a040d8f84ad3ec83d7b80ba",
+    "files": [
+      {
+        "pulp_path": "test/test_jsx_lock.cpp",
+        "pulp_sha256": "9eb3540059a4648cfea4b57fbb6f4bbe930274a596b4018307fcaf1add48304f",
+        "vellum_path": "packages/vellum-design-ir/test/jsx-lock.test.js"
+      }
+    ]
+  }
+}
