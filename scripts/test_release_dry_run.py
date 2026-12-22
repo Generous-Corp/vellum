@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import textwrap
 import unittest
@@ -1491,7 +1492,7 @@ class Wiring(unittest.TestCase):
                            env={**os.environ, "GITHUB_OUTPUT": str(output), "SOURCE_COMMIT": source}, check=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(json.loads(outputs["matrix"]),
-                             json.loads(release_matrix("darwin-arm64", "darwin-x64")))
+                             json.loads(release_matrix("darwin-arm64", "darwin-x64", *matrix.IOS_PLATFORMS)))
             self.assertEqual(outputs["legacy-only"], "false")
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
@@ -1535,6 +1536,349 @@ class Wiring(unittest.TestCase):
         provenance = (WORKFLOWS / "provenance.yml").read_text()
         self.assertIn('release_readiness+=(--release-tag "${BASH_REMATCH[1]}" --dry-run-tag "$GITHUB_REF_NAME")',
                       provenance)
+
+
+class IOSSdkReleaseContract(unittest.TestCase):
+    def test_publication_companion_gate_matches_each_platform_contract(self) -> None:
+        for platform in ("darwin-x64", *matrix.IOS_PLATFORMS, "darwin-arm64"):
+            with self.subTest(platform=platform):
+                done = subprocess.run(
+                    [sys.executable, "-I", "scripts/sdk_release_matrix.py", "publication-companions",
+                     "--platform", platform], cwd=ROOT, capture_output=True, text=True, check=True)
+                expected = "true" if matrix.publication_contract(platform)["companions"] else "false"
+                self.assertEqual(done.stdout.strip(), expected)
+
+    def test_release_validation_and_finalization_skip_sdk_only_legs(self) -> None:
+        workflow = (WORKFLOWS / "sdk-release.yml").read_text()
+        validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
+        finalizer = job_text("sdk-release.yml", "finalize-sdk-release")
+        gpu_hold = step_script("sdk-release.yml", "Hold the gpu-runtime archive to the release source")
+        rmlui_hold = step_script("sdk-release.yml", "Hold the RmlUi SDK archive to the release source")
+        self.assertIn("publication-companions --platform \"$RELEASE_PLATFORM\"", validation)
+        self.assertIn("publication-companions --platform \"$RELEASE_PLATFORM\"", gpu_hold)
+        self.assertIn("publication-companions --platform \"$RELEASE_PLATFORM\"", rmlui_hold)
+        self.assertIn("publication-companions --platform \"$platform\"", finalizer)
+        self.assertNotIn("if: matrix.platform != 'darwin-x64'", gpu_hold)
+        self.assertNotIn("if: matrix.platform != 'darwin-x64'", rmlui_hold)
+        self.assertNotIn("[ \"$platform\" = darwin-x64 ]", finalizer)
+        self.assertIn("if [ \"$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform \"$RELEASE_PLATFORM\")\" != true ]; then", workflow)
+        guard = 'publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then'
+        for text in (gpu_hold, rmlui_hold):
+            start = text.index(guard)
+            self.assertLess(text.index("exit 0", start), text.index("fi", start))
+        finalizer_guard = 'publication-companions --platform "$platform")" != true ]; then'
+        start = finalizer.index(finalizer_guard)
+        self.assertLess(finalizer.index("continue", start), finalizer.index("fi", start))
+
+    def test_sdk_source_receipt_preserves_desktop_checks_and_ios_checks(self) -> None:
+        import fetch_view_audio_archive as fetch
+
+        descriptor = {
+            "source_sha": "a" * 40,
+            "archive": {"name": "view-audio.tar.gz", "sha256": "b" * 64},
+            "manifest": {"name": "manifest.json"},
+            "workflow_run_id": 7,
+            "export_receipt": "export.json",
+        }
+        descriptor_digest = "c" * 64
+        for platform in ("darwin-universal", "darwin-arm64", "linux-x64", "windows-x64",
+                         "darwin-x64", *matrix.IOS_PLATFORMS):
+            required = platform != "darwin-x64"
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                trusted = root / "trusted"
+                trusted.mkdir()
+                for name, _, _ in matrix.RECEIPTS:
+                    (trusted / name).write_text(json.dumps({"mirror": {}}))
+                receipt = fetch.fetch_receipt(descriptor, descriptor_digest, root / "pulp-view-audio")
+                (trusted / "pulp-view-audio-archive.json").write_text(json.dumps(receipt))
+                source = root / "source-fetch.json"
+
+                def verify() -> None:
+                    matrix.verify_sdk_receipts(
+                        trusted, "0.2.11", platform, "a" * 40, "d" * 64, mock.sentinel.archive,
+                        root, source_fetch_receipt=source)
+
+                with mock.patch.object(matrix, "assess_sdk"), \
+                        mock.patch.object(fetch, "check_descriptor", return_value=(descriptor, descriptor_digest)), \
+                        mock.patch.object(matrix, "check_mirror_install"):
+                    source.write_text(json.dumps(receipt))
+                    verify()
+                    source.write_text(json.dumps({**receipt, "archive_sha256": "e" * 64}))
+                    if required:
+                        with self.assertRaisesRegex(ValueError, "differs from the release source descriptor"):
+                            verify()
+                    else:
+                        verify()
+                    source.unlink()
+                    if required:
+                        with self.assertRaises(FileNotFoundError):
+                            verify()
+                    else:
+                        verify()
+
+    def test_ios_renderer_downloads_use_target_specific_lock_entries(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+        reader = step_script("gpu-macos.yml", "Download and verify the locked Skia and Dawn archive")
+        self.assertIn("platform_name = os.environ.get(\"VELLUM_RENDERER_PLATFORM\", \"macos-arm64\")", reader)
+        self.assertIn("platform = lock[\"platforms\"][platform_name]", reader)
+        self.assertIn("VELLUM_RENDERER_PLATFORM=ios-device-arm64 bash", workflow)
+        self.assertIn("VELLUM_RENDERER_PLATFORM=ios-simulator-arm64 bash", workflow)
+        for platform in matrix.IOS_PLATFORMS:
+            self.assertRegex(
+                workflow,
+                rf'VELLUM_RENDERER_PLATFORM={re.escape(platform)} bash[^\n]*\n',
+            )
+        self.assertNotIn(
+            'VELLUM_RENDERER_PLATFORM=macos-arm64 bash',
+            workflow,
+            "iOS release legs must not bind the macOS renderer archive",
+        )
+
+    def test_ios_renderer_lock_contains_both_release_platforms(self) -> None:
+        lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text())
+        for platform in matrix.IOS_PLATFORMS:
+            with self.subTest(platform=platform):
+                self.assertIn(platform, lock["platforms"])
+
+    def test_ios_validate_command_accepts_each_matrix_leg(self) -> None:
+        previous = sys.argv
+        try:
+            for platform in matrix.IOS_PLATFORMS:
+                with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                    os.environ.update({
+                        "RELEASE_MATRIX": release_matrix("darwin-arm64", *matrix.IOS_PLATFORMS),
+                        "RUNNER_TEMP": temp,
+                        "RELEASE_VERSION": "0.2.11",
+                        "SOURCE_COMMIT": "a" * 40,
+                    })
+                    sys.argv = ["sdk_release_matrix.py", "verify-sdk", "--platform", platform]
+                    with mock.patch.object(matrix, "verify_sdk") as verify:
+                        self.assertEqual(matrix.main(), 0)
+                        verify.assert_called_once_with(Path(temp), "0.2.11", platform, "a" * 40)
+        finally:
+            sys.argv = previous
+
+    def test_universal_cli_guards_remain_bound_to_their_commands(self) -> None:
+        previous = sys.argv
+        environment = {
+            "RELEASE_MATRIX": release_matrix("darwin-arm64", "darwin-x64"),
+            "RUNNER_TEMP": tempfile.gettempdir(),
+            "RELEASE_VERSION": "0.2.11",
+            "SOURCE_COMMIT": "a" * 40,
+            "SOURCE_RUN_ID": "7",
+            "GITHUB_REPOSITORY": REPOSITORY,
+        }
+        try:
+            with mock.patch.dict(os.environ, environment, clear=False), \
+                    mock.patch.object(matrix, "verify_sdk") as verify_sdk:
+                sys.argv = ["sdk_release_matrix.py", "verify-sdk", "--platform", "darwin-universal"]
+                self.assertEqual(matrix.main(), 0)
+                verify_sdk.assert_called_once_with(
+                    Path(environment["RUNNER_TEMP"]), "0.2.11", "darwin-universal", "a" * 40)
+
+            with mock.patch.dict(os.environ, environment, clear=False), \
+                    mock.patch.object(matrix, "download_source") as download_source:
+                sys.argv = ["sdk_release_matrix.py", "download-source", "--platform", "darwin-universal"]
+                self.assertEqual(matrix.main(), 1)
+                download_source.assert_not_called()
+        finally:
+            sys.argv = previous
+
+    def test_profiles_and_release_assets_cover_both_ios_families(self) -> None:
+        import sdk_target_profile
+        for platform in matrix.IOS_PLATFORMS:
+            with self.subTest(platform=platform):
+                self.assertIn(platform, sdk_target_profile.PROFILES)
+                self.assertEqual(matrix.archives("0.2.11", platform), (
+                    f"vellum-sdk-0.2.11-{platform}.tar.gz",
+                ))
+        self.assertTrue(matrix.application_profile("darwin-universal"))
+
+    def test_ios_publication_has_only_sdk_assets_and_receipts(self) -> None:
+        for platform in matrix.IOS_PLATFORMS:
+            with self.subTest(platform=platform):
+                self.assertEqual(matrix.publication_contract(platform),
+                                 {"companions": False, "web_payload": False})
+                rows = matrix.asset_rows(Path("unused"), "0.2.11", [platform])
+                self.assertEqual(set(rows), {
+                    "install.sh", "install_core.py", "SHA256SUMS", "release-trust.json",
+                    "immutable-release-preflight.json", "release-tag-protection.json",
+                    f"vellum-sdk-0.2.11-{platform}.tar.gz",
+                    f"sdk-verification-{platform}.json", f"sdk-installed-validation-{platform}.json",
+                })
+
+    def test_ios_workflow_checksums_pass_sdk_verification(self) -> None:
+        for family in ("device", "simulator"):
+            with self.subTest(family=family), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                platform = f"ios-{family}-arm64"
+                gpu = root / "gpu" / platform
+                gpu.mkdir(parents=True)
+                (root / f"sdk-ios-{family}").symlink_to(gpu, target_is_directory=True)
+                trusted = root / "trusted"
+                trusted.mkdir()
+                for name in matrix.INSTALLERS:
+                    shutil.copyfile(ROOT / "scripts" / name, trusted / name)
+                    shutil.copyfile(trusted / name, gpu / name)
+                archive = gpu / f"vellum-sdk-0.2.11-{platform}.tar.gz"
+                with tarfile.open(archive, "w:gz"):
+                    pass
+                for name in ("SHA256SUMS", "provider.dSYM.zip", "sdk-builder-paths.json"):
+                    (gpu / name).write_text("unrelated output\n")
+                script = step_script("gpu-macos.yml", f"Build the {family} SDK release artifact")
+                checksum = next(line for line in script.splitlines()
+                                if "sort > SHA256SUMS" in line)
+                subprocess.run(["bash", "-euo", "pipefail", "-c", checksum], check=True,
+                               env={**os.environ, "RUNNER_TEMP": str(root)})
+                expected = "".join(sorted(matrix.checksum_line(gpu / name) for name in
+                                          (*matrix.INSTALLERS, archive.name)))
+                self.assertEqual((gpu / "SHA256SUMS").read_text(), expected)
+                # Receipt contents are checked separately; exercise the producer asset boundary here.
+                with mock.patch.object(matrix, "verify_sdk_receipts") as receipts:
+                    matrix.verify_sdk(root, "0.2.11", platform, "a" * 40)
+                    receipts.assert_called_once()
+                    (gpu / "SHA256SUMS").write_text(expected + matrix.checksum_line(gpu / "provider.dSYM.zip"))
+                    with self.assertRaisesRegex(ValueError, "source checksums differ"):
+                        matrix.verify_sdk(root, "0.2.11", platform, "a" * 40)
+
+    def test_release_matrix_refuses_a_single_ios_leg(self) -> None:
+        complete = release_matrix("darwin-arm64", *matrix.IOS_PLATFORMS)
+        self.assertEqual([platform for platform, _ in matrix.legs(complete)][-2:], list(matrix.IOS_PLATFORMS))
+        missing = release_matrix("darwin-arm64", "ios-device-arm64")
+        with self.assertRaisesRegex(ValueError, "both iOS SDK legs"):
+            matrix.legs(missing)
+
+    def test_tagged_source_selects_both_ios_legs(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+        self.assertIn("sdk-ios-device-release:", workflow)
+        self.assertIn("sdk-ios-simulator-release:", workflow)
+        self.assertIn("vellum-gpu-ios-device-arm64-evidence", workflow)
+        self.assertIn("vellum-gpu-ios-simulator-arm64-evidence", workflow)
+        selector = step_script("sdk-release.yml", "Select release platforms")
+        self.assertIn("sdk-ios-device-release", selector)
+        self.assertIn("sdk-ios-simulator-release", selector)
+        self.assertIn("ios-device-arm64", selector)
+        self.assertIn("ios-simulator-arm64", selector)
+
+    def test_ios_view_audio_fetch_creates_output_directory_before_redirect(self) -> None:
+        for family in ("device", "simulator"):
+            with self.subTest(family=family), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                fake_bin = root / "bin"
+                fake_bin.mkdir()
+                fake_python = fake_bin / "python3"
+                fake_python.write_text("#!/bin/sh\nprintf '{}\n'")
+                fake_python.chmod(0o755)
+                job = f"sdk-ios-{family}-release"
+                section = re.split(r"\n  [A-Za-z0-9_-]+:\n",
+                                   (WORKFLOWS / "gpu-macos.yml").read_text().split(f"  {job}:\n", 1)[1],
+                                   maxsplit=1)[0]
+                lines = section.splitlines()
+                start = next(i for i, line in enumerate(lines)
+                             if line.strip() == "- name: Fetch and verify the pinned Pulp view-audio archive")
+                run = next(i for i in range(start, len(lines)) if lines[i].strip() == "run: |")
+                body = []
+                for line in lines[run + 1:]:
+                    if line.strip() and len(line) - len(line.lstrip()) < 10:
+                        break
+                    body.append(line[10:] if line.strip() else "")
+                script = "\n".join(body) + "\n"
+                done = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", script], cwd=ROOT,
+                    env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                         "RUNNER_TEMP": str(root), "GITHUB_WORKSPACE": str(ROOT), "GH_TOKEN": "test"},
+                    capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertTrue((root / f"sdk-ios-{family}" / "pulp-view-audio-archive.json").is_file())
+
+    def test_ios_release_legs_retain_complete_release_evidence(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+        for job, platform, label in (("sdk-ios-device-release", "ios-device-arm64", "iOS device"),
+                                     ("sdk-ios-simulator-release", "ios-simulator-arm64", "iOS simulator")):
+            with self.subTest(job=job):
+                section = re.split(r"\n  [A-Za-z0-9_-]+:\n", workflow.split(f"  {job}:\n", 1)[1], maxsplit=1)[0]
+                self.assertIn(f"Bind renderer evidence to the {label} build", section)
+                self.assertIn(f'"platform": "{platform}"', section)
+                self.assertIn("scan_sdk_builder_paths.py", section)
+                self.assertIn("sdk-builder-paths.json", section)
+                self.assertIn("build_sterile_acceptance_bundle.py", section)
+                self.assertIn("vellum-sterile-acceptance.tar.gz", section)
+                self.assertIn("shasum -a 256 -c INSTALLER_SHA256SUMS", section)
+                self.assertIn("renderer-binding.json", section)
+                self.assertIn("fetch_view_audio_archive.py", section)
+                self.assertIn("pulp-view-audio-archive.json", section)
+                output_dir = "sdk-ios-device" if platform == "ios-device-arm64" else "sdk-ios-simulator"
+                self.assertIn(f'--output-dir "$RUNNER_TEMP/{output_dir}/pulp-view-audio"', section)
+
+    def test_finalizer_checks_platform_renderer_bindings(self) -> None:
+        finalizer = step_script("sdk-release.yml", "Require renderer release eligibility at the release source")
+        command = next(line.strip() for line in finalizer.splitlines()
+                       if " verify-renderer-binding " in line)
+        lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            lock_root = root / "lock"
+            lock_root.mkdir()
+            lock_path = lock_root / "renderer-lock.json"
+            archive = lock_root / "renderer-archive"
+            archive.write_bytes(b"attested desktop renderer")
+            desktop_digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            source = "a" * 40
+            for platform, job in (("darwin-arm64", "gpu-macos-arm64"),
+                                  ("darwin-x64", "sdk-intel-release"),
+                                  ("ios-device-arm64", "sdk-ios-device-release"),
+                                  ("ios-simulator-arm64", "sdk-ios-simulator-release")):
+                with self.subTest(platform=platform):
+                    leg = root / "gpu" / platform
+                    leg.mkdir(parents=True)
+                    binding_path = leg / "renderer-binding.json"
+                    lock_path.write_text(json.dumps(lock))
+                    expected = (lock["platforms"][platform]["sha256"]
+                                if platform in matrix.IOS_PLATFORMS else desktop_digest)
+                    binding = {"schema": "vellum.renderer-leg-binding.v1", "platform": platform,
+                               "source_job": job, "source_run_id": 41, "source_job_id": 52,
+                               "source_run_attempt": 1, "source_commit": source,
+                               "renderer_archive_sha256": expected,
+                               "renderer_lock_sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest()}
+                    jobs = [{"jobs": [{"name": job, "id": 52, "run_attempt": 1,
+                                       "head_sha": source, "conclusion": "success"}]}]
+                    (root / "source-run-jobs.json").write_text(json.dumps(jobs))
+                    env = dict(os.environ, RUNNER_TEMP=temp, SOURCE_COMMIT=source,
+                               SOURCE_RUN_ID="41", LEGACY_ONLY="false", platform=platform,
+                               leg_root=str(leg), lock_root=str(lock_root))
+
+                    def verify(value: dict) -> subprocess.CompletedProcess:
+                        binding_path.write_text(json.dumps(value))
+                        return subprocess.run(["bash", "-euo", "pipefail", "-c", command],
+                                              cwd=ROOT, env=env, capture_output=True, text=True)
+
+                    done = verify(binding)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    wrong_digests = {"0" * 64, desktop_digest,
+                                     *(lock["platforms"][p]["sha256"] for p in matrix.IOS_PLATFORMS)}
+                    for digest in wrong_digests - {expected}:
+                        done = verify({**binding, "renderer_archive_sha256": digest})
+                        self.assertNotEqual(done.returncode, 0)
+                        self.assertIn("does not match the tagged source", done.stderr)
+                    for field, wrong in (("source_commit", "b" * 40), ("source_job_id", 53),
+                                         ("source_run_id", 42), ("source_run_attempt", 2),
+                                         ("renderer_lock_sha256", "0" * 64)):
+                        done = verify({**binding, field: wrong})
+                        self.assertNotEqual(done.returncode, 0)
+                    if platform in matrix.IOS_PLATFORMS:
+                        for row in (None, {}, {"sha256": None}, {"sha256": "bad"}):
+                            bad_lock = {**lock, "platforms": {**lock["platforms"], platform: row}}
+                            lock_path.write_text(json.dumps(bad_lock))
+                            done = verify({**binding, "renderer_lock_sha256":
+                                           hashlib.sha256(lock_path.read_bytes()).hexdigest()})
+                            self.assertNotEqual(done.returncode, 0)
+                            self.assertIn("lacks a valid platform archive digest", done.stderr)
+
+    def test_renderer_binding_uses_the_family_specific_source_jobs(self) -> None:
+        source = (ROOT / "scripts/sdk_release_matrix.py").read_text()
+        self.assertIn('"ios-device-arm64": "sdk-ios-device-release"', source)
+        self.assertIn('"ios-simulator-arm64": "sdk-ios-simulator-release"', source)
 
 
 if __name__ == "__main__":

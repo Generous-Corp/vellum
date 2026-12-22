@@ -174,7 +174,15 @@ jobs:
               legacy_only=true
             fi
           fi
-          matrix="$(INTEL_LEG="$intel" ANDROID_LEG="$android" python3 - <<'PY'
+          ios_jobs="$(printf '%s\n' "$source_workflow" | ruby -ryaml -e '
+            value = YAML.safe_load(STDIN.read, aliases: false)
+            jobs = value.is_a?(Hash) && value["jobs"]
+            names = %w[sdk-ios-device-release sdk-ios-simulator-release]
+            present = names.select { |name| jobs.is_a?(Hash) && jobs[name].is_a?(Hash) }
+            abort "iOS release jobs must be declared together" if present.length == 1
+            puts present.length == names.length ? "both" : "none"
+          ')"
+          matrix="$(INTEL_LEG="$intel" ANDROID_LEG="$android" IOS_LEG="$ios_jobs" python3 - <<'PY'
           import json
           import os
 
@@ -187,6 +195,11 @@ jobs:
               entries.extend([
                   {"platform": "android-arm64-v8a", "source_artifact": "vellum-gpu-android-arm64-v8a-evidence"},
                   {"platform": "android-x86_64", "source_artifact": "vellum-gpu-android-x86_64-evidence"},
+              ])
+          if os.environ["IOS_LEG"] == "both":
+              entries.extend([
+                  {"platform": "ios-device-arm64", "source_artifact": "vellum-gpu-ios-device-arm64-evidence"},
+                  {"platform": "ios-simulator-arm64", "source_artifact": "vellum-gpu-ios-simulator-arm64-evidence"},
               ])
           print(json.dumps({"include": entries}, separators=(",", ":")))
           PY
@@ -393,7 +406,7 @@ jobs:
             -C "$RUNNER_TEMP/trusted-sterile"
           view_audio="$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a"
           test "$VELLUM_VIEW_AUDIO_ARCHIVE" = "$view_audio"
-          if [ "$RELEASE_PLATFORM" != darwin-x64 ]; then
+          if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" = true ]; then
             # The source run validated against the archive its proof job fetched;
             # the release must have independently fetched the same bytes.
             view_audio_expected="$(
@@ -448,9 +461,11 @@ jobs:
           PYTHON
 
       - name: Hold the gpu-runtime archive to the release source
-        if: matrix.platform != 'darwin-x64'
         run: |
           set -euo pipefail
+          if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then
+            exit 0
+          fi
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
           # The gpu-runtime archive ships beside the SDK under the same version.
           # main's verifiers hold it to a detached checkout of the release
@@ -466,9 +481,11 @@ jobs:
           git worktree remove --force "$source_root"
 
       - name: Hold the RmlUi SDK archive to the release source
-        if: matrix.platform != 'darwin-x64'
         run: |
           set -euo pipefail
+          if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then
+            exit 0
+          fi
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
           # The optional RmlUi SDK ships beside the SDK under the same version.
           # main's verifier holds it to the release commit and version: its
@@ -764,6 +781,9 @@ jobs:
           matrix = json.loads(os.environ.get("RELEASE_MATRIX", "{}"))
           if any(row.get("platform") == "darwin-x64" for row in matrix.get("include", [])):
               required.append("sdk-intel-release")
+          for platform in ("ios-device-arm64", "ios-simulator-arm64"):
+              if any(row.get("platform") == platform for row in matrix.get("include", [])):
+                  required.append("sdk-ios-device-release" if platform == "ios-device-arm64" else "sdk-ios-simulator-release")
           if any(str(row.get("platform", "")).startswith("android-") for row in matrix.get("include", [])):
               required.append("sdk-android-release")
           for name in required:
@@ -864,7 +884,9 @@ jobs:
           done
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
-            if [ "$platform" = darwin-x64 ]; then continue; fi
+            if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$platform")" != true ]; then
+              continue
+            fi
             trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-$platform"
             python3 -I scripts/verify_gpu_runtime_release.py finalize \
               --gpu-dir "$RUNNER_TEMP/gpu/$platform" \
@@ -880,7 +902,9 @@ jobs:
           # Write the checksum from the archive held to the validation record.
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
-            if [ "$platform" = darwin-x64 ]; then continue; fi
+            if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$platform")" != true ]; then
+              continue
+            fi
             trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-$platform"
             archive="vellum-rmlui-sdk-$RELEASE_VERSION-$platform.tar.gz"
             python3 -I scripts/verify_rmlui_sdk_artifact.py \
@@ -971,9 +995,39 @@ jobs:
             fi
             proof+=("--$flag" "$lock_root/renderer-$flag")
           done < "$lock_root/renderer-assets.tsv"
+          # iOS archives have separate builder attestations. Verify each selected
+          # platform's archive and legal manifest against its own Sigstore bundle.
+          # Read both release and digest from the same source lock row consumed by
+          # the binding verifier, so the signed archive cannot drift from the
+          # digest accepted below.
+          while read -r platform _; do
+            case "$platform" in
+              ios-device-arm64|ios-simulator-arm64)
+                IFS=$'\t' read -r platform_release platform_digest < <(python3 -I - "$lock_root/renderer-lock.json" "$platform" <<'PY'
+          import json, re, sys
+          lock = json.load(open(sys.argv[1]))
+          platform = lock.get("platforms", {}).get(sys.argv[2])
+          if not isinstance(platform, dict):
+              raise SystemExit(f"renderer lock has no {sys.argv[2]} row")
+          release = platform.get("release", lock.get("milestone"))
+          digest = platform.get("sha256")
+          if not re.fullmatch(r"chrome/m[0-9]+(-attested\.[0-9]+)?", str(release)):
+              raise SystemExit(f"renderer lock has an invalid release for {sys.argv[2]}")
+          if not re.fullmatch(r"[0-9a-f]{64}", str(digest)):
+              raise SystemExit(f"renderer lock has an invalid digest for {sys.argv[2]}")
+          print(f"{release}\t{digest}")
+          PY
+                )
+                python3 -I scripts/renderer_platform_evidence.py verify \
+                  --release "$platform_release" --platform "$platform" \
+                  --expected-digest "$platform_digest"
+                ;;
+            esac
+          done <<< "$(python3 -I scripts/sdk_release_matrix.py legs)"
           # Each selected leg must carry a renderer binding produced by its
           # successful source job. The binding ties the renderer archive and
-          # tagged lock digest to that leg's build evidence.
+          # tagged lock digest to that leg's build evidence. iOS bindings use
+          # their platform's locked digest; desktop bindings use the archive below.
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
             leg_root="$RUNNER_TEMP/gpu/$platform"
