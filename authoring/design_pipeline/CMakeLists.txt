@@ -241,13 +241,15 @@ if(VELLUM_BUILD_TESTS)
     set_tests_properties(vellum.cli-design-emit PROPERTIES
         ENVIRONMENT "VELLUM_DESIGN_EMIT=$<TARGET_FILE:vellum-design-emit>")
 
-    find_program(VELLUM_DESIGN_EMIT_NODE NAMES node REQUIRED)
-    add_test(NAME vellum.design-cpp-package
-        COMMAND "${VELLUM_DESIGN_EMIT_NODE}" --test
-            packages/vellum-design-ir/test/generate-cpp.test.js
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
-    set_tests_properties(vellum.design-cpp-package PROPERTIES
-        ENVIRONMENT "VELLUM_DESIGN_EMIT=$<TARGET_FILE:vellum-design-emit>")
+    find_program(VELLUM_NODE_EXECUTABLE NAMES node)
+    if(VELLUM_NODE_EXECUTABLE)
+        add_test(NAME vellum.design-cpp-package
+            COMMAND "${VELLUM_NODE_EXECUTABLE}" --test
+                packages/vellum-design-ir/test/generate-cpp.test.js
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+        set_tests_properties(vellum.design-cpp-package PROPERTIES
+            ENVIRONMENT "VELLUM_DESIGN_EMIT=$<TARGET_FILE:vellum-design-emit>")
+    endif()
 
     # Compile and run what the emitter writes for a Figma plugin export, so a
     # generated pair that no longer builds against the framework fails here.
