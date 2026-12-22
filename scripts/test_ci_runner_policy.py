@@ -174,6 +174,8 @@ STERILE_RUNS_ON = (
 # run a proof, so they are not held to the GPU selector.
 GPU_HOSTED_JOBS = {
     "sdk-intel-release": "runs-on: macos-15-intel",
+    "sdk-ios-device-release": "runs-on: macos-15",
+    "sdk-ios-simulator-release": "runs-on: macos-15",
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
     "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
@@ -492,6 +494,38 @@ PULP_VIEW_AUDIO_FETCHES = {
     PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH,
     "sdk-release.yml": PULP_VIEW_AUDIO_RELEASE_FETCH,
 }
+# The iOS release legs run as independent jobs, so each materializes the same
+# attested archive in its own output directory. Keep both forms byte-for-byte
+# reviewed just like the shared fetch above.
+PULP_VIEW_AUDIO_IOS_FETCHES = {
+    "sdk-ios-device-release": '''      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sdk-ios-device"
+          python3 tools/mirror/fetch_view_audio_archive.py \\
+            --root "$GITHUB_WORKSPACE" \\
+            --repository Generous-Corp/pulp \\
+            --output-dir "$RUNNER_TEMP/sdk-ios-device/pulp-view-audio" \\
+            --json > "$RUNNER_TEMP/sdk-ios-device/pulp-view-audio-archive.json"''',
+    "sdk-ios-simulator-release": '''      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sdk-ios-simulator"
+          python3 tools/mirror/fetch_view_audio_archive.py \\
+            --root "$GITHUB_WORKSPACE" \\
+            --repository Generous-Corp/pulp \\
+            --output-dir "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio" \\
+            --json > "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio-archive.json"''',
+}
+PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW = {
+    PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_IOS_FETCHES,
+}
 # The single use of the pinned repository outside the fetch step.
 PINNED_PULP_GIT_DIR_USE = f"            --mirror-edge-pulp-root {PINNED_PULP_GIT_DIR} \\"
 # The one step that names Pulp only to read GitHub metadata and the
@@ -793,6 +827,7 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
             problems.append(f"line {number} uses the pinned Pulp repository outside a step")
     pulp_checkout_steps = 0
     archive_fetches = 0
+    archive_fetch_forms: dict[str, int] = {}
     for step in steps:
         code = "\n".join(line for line in step["lines"] if line.strip())
         name = step["name"]
@@ -806,8 +841,13 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
         if name == PULP_VIEW_AUDIO_FETCH_NAME:
             archive_fetches += 1
             reaching += 1
-            if step_text(step) != PULP_VIEW_AUDIO_FETCHES.get(workflow):
+            form = step_text(step)
+            allowed = {PULP_VIEW_AUDIO_FETCHES.get(workflow)}
+            allowed.update(PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
+            if form not in allowed:
                 problems.append(f"{label} is not the canonical view-audio archive fetch")
+            else:
+                archive_fetch_forms[form] = archive_fetch_forms.get(form, 0) + 1
             continue
         uses = [line for line in step["lines"] if re.search(r"mirror-edge-pulp", line, re.I)]
         if uses and uses != [PINNED_PULP_GIT_DIR_USE]:
@@ -861,8 +901,13 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
         problems.append(f"{label} reaches Pulp outside actions/checkout or the pinned fetch")
     if fetches > 1:
         problems.append("more than one pinned Pulp fetch step")
-    if archive_fetches > 1:
-        problems.append("more than one view-audio archive fetch step")
+    expected_forms = [PULP_VIEW_AUDIO_FETCHES.get(workflow)]
+    expected_forms.extend(PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
+    for form in expected_forms:
+        if form is not None and archive_fetch_forms.get(form, 0) != 1:
+            problems.append("missing or repeated view-audio archive fetch step")
+    if archive_fetches != len([form for form in expected_forms if form is not None]):
+        problems.append("more than one or an unexpected view-audio archive fetch step")
     if pulp_checkout_steps != len(pulp_checkouts(text)):
         problems.append("a Pulp checkout is not visible to the checkout pin rule")
     return problems, reaching
@@ -2044,6 +2089,11 @@ class RunnerPolicyTests(unittest.TestCase):
         for needle in ("renderer-binding.json", "renderer_lock_sha256",
                        "renderer_archive_sha256", "renderer binding does not match the tagged source"):
             self.assertIn(needle, verifier)
+        self.assertIn("python3 -I scripts/renderer_platform_evidence.py verify", eligibility)
+        self.assertIn('--release "$platform_release" --platform "$platform"', eligibility)
+        self.assertIn('--expected-digest "$platform_digest"', eligibility)
+        self.assertIn('renderer-lock.json" "$platform"', eligibility)
+        self.assertIn("ios-device-arm64|ios-simulator-arm64", eligibility)
         # Negative control: the leg-binding loop is required in addition to the
         # one global renderer attestation, so a global-only verifier fails this test.
         self.assertEqual(eligibility.count("verify-renderer-binding"), 1)
@@ -2135,6 +2185,11 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn('{builder}/releases/download/{tag}/{name}', eligibility_step)
         self.assertNotIn('asset["url"]', eligibility_step)
         self.assertIn("python3 -I tools/provenance/verify_renderer_dependency.py", eligibility_step)
+        self.assertIn("python3 -I scripts/renderer_platform_evidence.py verify", eligibility_step)
+        self.assertIn('--release "$platform_release" --platform "$platform"', eligibility_step)
+        self.assertIn('--expected-digest "$platform_digest"', eligibility_step)
+        self.assertIn('renderer-lock.json" "$platform"', eligibility_step)
+        self.assertIn("ios-device-arm64|ios-simulator-arm64", eligibility_step)
         # The release JSON comes from the authenticated API, not plain curl.
         self.assertIn('gh api "${url#api:}"', eligibility_step)
         # Only builder records vouch for the renderer: no owner signature is read.
@@ -3460,7 +3515,7 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertEqual(outputs["legacy-only"], "false")
             matrix = json.loads(outputs["matrix"])
             self.assertEqual([leg["platform"] for leg in matrix["include"]],
-                             ["darwin-arm64", "darwin-x64"])
+                             ["darwin-arm64", "darwin-x64", "ios-device-arm64", "ios-simulator-arm64"])
             self.assertEqual(matrix["include"][1]["source_artifact"],
                              "vellum-gpu-macos-intel-evidence")
             android_stub = """\n  sdk-android-release:\n    name: sdk-android-release\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo android producer\n      - uses: actions/upload-artifact@v4\n"""
@@ -3474,7 +3529,8 @@ class RunnerPolicyTests(unittest.TestCase):
                                 "GITHUB_WORKSPACE": str(ROOT)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
-                             ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64"])
+                             ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64",
+                              "ios-device-arm64", "ios-simulator-arm64"])
             workflow.write_text(gpu.replace("  sdk-intel-release:\n" + producer, ""))
             git("add", ".github")
             git("commit", "-q", "-m", "Intel job removed")
@@ -3579,7 +3635,8 @@ class RunnerPolicyTests(unittest.TestCase):
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
         self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
-                                        "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release", "sterile-consumer"])
+                                        "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release",
+                                        "sdk-ios-device-release", "sdk-ios-simulator-release", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
         # needs only decide, and runs whatever it concluded.
@@ -3629,6 +3686,8 @@ class RunnerPolicyTests(unittest.TestCase):
             "Prove the RmlUi SDK archive is reproducible and consumable",
             "Build matching universal application payload",
             "Build the Intel SDK twice and compare the archives",
+            "Build the device SDK release artifact",
+            "Build the simulator SDK release artifact",
         ])
         disable = '          CCACHE_DISABLE: "1"\n'
         launcher = '            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \\\n'

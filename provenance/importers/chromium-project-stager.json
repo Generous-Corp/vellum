@@ -1,0 +1,35 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "chromium-project-stager",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "39547cc63baacac08da2f82e13bcba272779eb01",
+  "license": "MIT",
+  "policy": "Vellum-owned JavaScript port of Pulp's contained HTML dependency staging and browser capture path checks.",
+  "files": [
+    {
+      "pulp_path": "tools/import-design/browser_capture/security.mjs",
+      "pulp_sha256": "015493c71b803472c9ac9316be129268029ca52670a8703b6d8ba0e1422ba44b",
+      "vellum_path": "authoring/chromium/containment.js"
+    },
+    {
+      "pulp_path": "tools/import-design/html_project_stager.cpp",
+      "pulp_sha256": "97730b405510601805b4adac05abab69a39101b28dea37985374d19fce8d20dd",
+      "vellum_path": "authoring/chromium/project-stager.js"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "39547cc63baacac08da2f82e13bcba272779eb01",
+    "files": [
+      {
+        "pulp_path": "test/test_html_project_stager.cpp",
+        "pulp_sha256": "c1cc454e0318f9e163b131019ac6ffb1872c714c290e7c9138338e08865b652e",
+        "vellum_path": "authoring/chromium/project-stager.test.js"
+      },
+      {
+        "pulp_path": "tools/import-design/browser_capture/security.mjs",
+        "pulp_sha256": "015493c71b803472c9ac9316be129268029ca52670a8703b6d8ba0e1422ba44b",
+        "vellum_path": "authoring/chromium/containment.test.js"
+      }
+    ]
+  }
+}
