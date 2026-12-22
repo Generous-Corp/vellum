@@ -2,7 +2,11 @@
 
 #include "native_trace_bridge.hpp"
 
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -22,6 +26,14 @@ namespace vellum::graphics {
 namespace {
 
 std::mutex retired_mutex;
+
+long current_process_id() {
+#if defined(_WIN32)
+    return static_cast<long>(_getpid());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
 
 std::vector<std::unique_ptr<FrameTraceSink>>& retired_sinks() {
     static auto* sinks = new std::vector<std::unique_ptr<FrameTraceSink>>();
@@ -218,7 +230,7 @@ std::size_t FrameTraceRecorder::dropped_events() const {
 
 std::string FrameTraceRecorder::to_json() const {
     std::lock_guard lock(state_->mutex);
-    const auto process = std::to_string(static_cast<long>(::getpid()));
+    const auto process = std::to_string(current_process_id());
     std::string out = "{\"traceEvents\":[\n{\"ph\":\"M\",\"name\":\"process_name\",\"pid\":" +
         process + ",\"args\":{\"name\":\"vellum\"}}";
     const auto format = [](double value, int precision, bool fixed) {
