@@ -3103,6 +3103,22 @@ def validate_boundary_amendment_successor(data: Any, predecessor: Any) -> list[s
     errors: list[str] = []
     if not isinstance(data, dict) or not isinstance(predecessor, dict):
         return ["boundary amendment successor: expected object records"]
+
+    def validate_key_sets(candidate: Any, reference: Any, where: str) -> None:
+        if isinstance(reference, dict):
+            if not exact_keys(candidate, set(reference), where, errors):
+                return
+            for key in reference:
+                validate_key_sets(candidate[key], reference[key], f"{where}.{key}")
+        elif isinstance(reference, list) and isinstance(candidate, list):
+            for index, (candidate_item, reference_item) in enumerate(
+                zip(candidate, reference)
+            ):
+                validate_key_sets(
+                    candidate_item, reference_item, f"{where}[{index}]"
+                )
+
+    validate_key_sets(data, predecessor, "boundary amendment successor")
     if data.get("kind") != predecessor.get("kind"):
         errors.append("boundary amendment successor.kind: differs from predecessor")
     if data.get("proposal_id") != predecessor.get("proposal_id"):

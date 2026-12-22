@@ -678,6 +678,24 @@ class Tests(unittest.TestCase):
 
     def test_font_authority_successor_uses_canonical_locked_assets(self) -> None:
         predecessor = json.loads((ROOT / verifier.BOUNDARY_AMENDMENT_PATH).read_text())
+        successor = self._successor_fixture(predecessor)
+        self.assertEqual(
+            verifier.validate_boundary_amendment_successor(successor, predecessor), []
+        )
+        self.assertEqual(
+            successor["exact_path_expansions"][0]["exact_paths"],
+            [
+                "assets/fonts/Inter-Regular.ttf",
+                "assets/fonts/Jost-Bold.ttf",
+                "assets/fonts/Jost-Medium.ttf",
+                "assets/fonts/Jost-Regular.ttf",
+                "assets/fonts/Jost-SemiBold.ttf",
+                "assets/fonts/NotoSansArabic[wdth,wght].ttf",
+                "assets/fonts/NotoSansJP[wght].ttf",
+            ],
+        )
+
+    def _successor_fixture(self, predecessor: dict) -> dict:
         successor = copy.deepcopy(predecessor)
         successor.update(
             amendment_id="full-design-import-render-v1-exact-boundary-amendment-2",
@@ -706,20 +724,66 @@ class Tests(unittest.TestCase):
                 }
             ],
         )
-        self.assertEqual(
-            verifier.validate_boundary_amendment_successor(successor, predecessor), []
+        return successor
+
+    def test_successor_rejects_unknown_keys_and_invalid_routes(self) -> None:
+        predecessor = json.loads((ROOT / verifier.BOUNDARY_AMENDMENT_PATH).read_text())
+        mutations = (
+            ("top_level", lambda value: value.update(injected_acknowledgement=True)),
+            (
+                "repository_roles",
+                lambda value: value["repository_roles"].update(injected_role=True),
+            ),
+            (
+                "expansion",
+                lambda value: value["exact_path_expansions"][0].update(
+                    injected_path_role=True
+                ),
+            ),
+            ("amendment_id", lambda value: value.update(amendment_id="wrong")),
+            ("state", lambda value: value.update(state="active")),
+            (
+                "roles_drift",
+                lambda value: value["repository_roles"].update(
+                    transfer_or_exact_mirror_required_before_parity_release=False
+                ),
+            ),
+            (
+                "paths_drift",
+                lambda value: value["exact_path_expansions"][0]["exact_paths"].__setitem__(
+                    0, "assets/fonts/Inter-Regular.ttf/extra"
+                ),
+            ),
         )
-        self.assertEqual(
-            successor["exact_path_expansions"][0]["exact_paths"],
-            [
-                "assets/fonts/Inter-Regular.ttf",
-                "assets/fonts/Jost-Bold.ttf",
-                "assets/fonts/Jost-Medium.ttf",
-                "assets/fonts/Jost-Regular.ttf",
-                "assets/fonts/Jost-SemiBold.ttf",
-                "assets/fonts/NotoSansArabic[wdth,wght].ttf",
-                "assets/fonts/NotoSansJP[wght].ttf",
-            ],
+        for name, mutate in mutations:
+            with self.subTest(name=name):
+                successor = self._successor_fixture(predecessor)
+                mutate(successor)
+                self.assertTrue(
+                    verifier.validate_boundary_amendment_successor(
+                        successor, predecessor
+                    ),
+                    name,
+                )
+
+        errors = []
+        verifier.exact_route_path(
+            "assets/fonts/NotoSansArabic[unexpected].ttf", "test", errors
+        )
+        self.assertTrue(errors)
+
+    def test_verify_runs_successor_validator_when_optional_file_is_present(self) -> None:
+        temporary, root, _ = self.copy()
+        self.addCleanup(temporary.cleanup)
+        predecessor = json.loads((ROOT / verifier.BOUNDARY_AMENDMENT_PATH).read_text())
+        successor = self._successor_fixture(predecessor)
+        successor["injected_acknowledgement"] = True
+        path = root / verifier.SUCCESSOR_BOUNDARY_AMENDMENT_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(successor, indent=2) + "\n")
+        report = verifier.verify(root, repository_checks=False)
+        self.assertTrue(
+            any("boundary amendment successor" in error for error in report["errors"])
         )
 
     def test_boundary_amendment_authority_and_route_drift_fail(self) -> None:
