@@ -18,8 +18,11 @@ refused. Never hard-code a version in a workflow.
    the tag push runs `gpu-macos.yml` and then `sdk-release.yml`. See
    `docs/provenance/release-signing.md`.
 
-The release publishes `vellum-gpu-runtime-<version>-darwin-arm64.tar.gz`
-beside the SDK archive, with `vellum-gpu-runtime.sha256` and
+The release publishes three macOS SDK targets, `darwin-arm64`, `darwin-x64`
+and `darwin-universal`. The universal archives are assembled from the two
+verified per-architecture legs with `lipo`, never rebuilt. Each target publishes
+`vellum-gpu-runtime-<version>-<target>.tar.gz` beside the SDK archive, with
+`vellum-gpu-runtime.sha256` and
 `gpu-runtime-verification.json`. `sdk-release.yml` does not take the GPU run's
 word for it: `scripts/verify_gpu_runtime_release.py validate` uses main's
 verifiers against a checkout of the tagged commit to check every file, rebuild

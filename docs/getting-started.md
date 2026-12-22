@@ -91,6 +91,9 @@ export PATH="$vellum_install_dir/bin:$PATH" &&
 Installation requires a published, immutable SDK release with a
 `vMAJOR.MINOR.PATCH` tag and the required assets (`install.sh`, `install_core.py`,
 `SHA256SUMS`, and the target SDK archive). The bootstrap runs after verification.
+macOS releases provide `darwin-arm64`, `darwin-x64` and `darwin-universal`.
+The installer defaults to the host architecture and accepts `--target` to select
+one explicitly.
 `vellum create` builds and smoke-tests the app before `vellum run` opens it.
 To choose a release yourself, follow the
 [exact-version install instructions](cli/install-artifact.md#tagged-release-installation).

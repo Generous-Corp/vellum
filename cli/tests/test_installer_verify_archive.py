@@ -106,6 +106,23 @@ class NonDarwinInstallerTests(unittest.TestCase):
                 completed.stderr,
             )
 
+    @unittest.skipUnless(shutil.which("sh") and shutil.which("tar")
+                         and (shutil.which("shasum") or shutil.which("sha256sum")), "shell tools unavailable")
+    def test_release_target_matrix_accepts_explicit_linux_target(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            release = root / "release/v0.2.9"
+            release.mkdir(parents=True)
+            shutil.copy2(INSTALLER_CORE, release / "install_core.py")
+            (release / "SHA256SUMS").write_text(
+                f"{_sha256(INSTALLER_CORE)}  install_core.py\n", encoding="utf-8")
+            completed = _run_installer(
+                root / "prefix", "--version", "0.2.9", "--target", "linux-x64",
+                "--release-base-url", (root / "release").as_uri(),
+            )
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("Release is missing vellum-sdk-0.2.9-linux-x64.tar.gz.", completed.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
