@@ -220,8 +220,9 @@ jobs:
             --target linux-arm64 \
             --skia-archive "$VELLUM_SKIA_ARCHIVE" \
             --graphics on
-          archive="$sdk_dir/vellum-sdk-0.2.12-linux-arm64.tar.gz"
-          test -f "$archive"
+          archives=("$sdk_dir"/vellum-sdk-*-linux-arm64.tar.gz)
+          test "${#archives[@]}" -eq 1 && test -f "${archives[0]}"
+          archive="${archives[0]}"
           python3 scripts/verify_sdk_artifact.py \
             --archive "$archive" --checksums "$sdk_dir/SHA256SUMS" --json \
             > "$RUNNER_TEMP/linux-arm64-sdk-verification.json"
