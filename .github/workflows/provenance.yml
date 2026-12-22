@@ -163,6 +163,7 @@ jobs:
         run: |
           python3 -I tools/provenance/test_verify_extraction.py
           python3 -I tools/provenance/test_verify_mirror_export.py
+          python3 -I tools/provenance/test_verify_import_receipts.py
 
       - name: Verify active-source quarantine and forbidden dependencies
         if: steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''
@@ -176,6 +177,8 @@ jobs:
           python3 -I tools/provenance/verify_extraction.py \
             ${MIRROR_PULP_ROOT:+--pulp-root "$MIRROR_PULP_ROOT"} \
             --output "$RUNNER_TEMP/forbidden-deps-report.json"
+          python3 -I tools/provenance/verify_import_receipts.py \
+            --pulp-root "$MIRROR_PULP_ROOT"
           python3 -I tools/provenance/review_generated_paths.py
 
       - name: Retain forbidden-dependency evidence
