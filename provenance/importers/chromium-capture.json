@@ -1,0 +1,29 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "chromium-capture",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "4c666abe68eb48e7b9896a766d49ec97cadb24d5",
+  "license": "MIT",
+  "policy": "Vellum-owned port. Future edits are made in Vellum.",
+  "files": [
+    {
+      "pulp_path": "tools/import-design/browser_capture/capture.mjs",
+      "pulp_sha256": "f4d8c16c67697ab913e9ba9d702ce270f480874244c99ed9a1ee4302f97c57dc",
+      "vellum_path": "authoring/chromium/capture.mjs",
+      "source_commit": "fde1f9b4e76bfe010cb4c3eba8598d65612a4622"
+    },
+    {
+      "pulp_path": "tools/import-design/browser_capture/capture.integration.test.mjs",
+      "pulp_sha256": "7ff15468ab984fc823a52851022077762758384f38735877511ab0ebcd1dc8fd",
+      "vellum_path": "authoring/chromium/capture.integration.test.mjs",
+      "source_commit": "c9556ae4ea62a18b65aa5590d0dc2253e2014856"
+    },
+    {
+      "pulp_path": "tools/import-design/browser_capture/capture_integration_support.mjs",
+      "pulp_sha256": "ae809292dc749aa3f0c1b5b939f38bcb5d50314a12f414a17415f505406d0421",
+      "vellum_path": "authoring/chromium/capture_integration_support.mjs",
+      "source_commit": "c9556ae4ea62a18b65aa5590d0dc2253e2014856"
+    }
+  ],
+  "notes": "Behavior-equivalent Chromium capture implementation and integration proof. The proof skips when Chrome for Testing is unavailable and requires a host CI lane with Chrome for Testing. Browser execution is intentionally not performed in this lane."
+}
