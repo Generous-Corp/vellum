@@ -969,8 +969,17 @@ class VerifyExtractionTests(unittest.TestCase):
                     census.update(re.findall(rf"namespace\s+{spelling}\s*\{{\s*namespace\s+(\w+)", text))
         census |= {p.name for p in units.glob("core/*/include/*/*")
                    if p.is_dir() and p.parent.name in {"pulp", "vellum"}}
-        native = {p.name for top in ("foundation", "runtime", "graphics", "authoring")
-                  for p in (ROOT / top / "include/vellum").glob("*") if p.is_dir()}
+        include_roots = list(ROOT.glob("*/include/vellum"))
+        framework_units = json.loads(
+            (ROOT / "provenance/framework/units.json").read_text(encoding="utf-8"))
+        include_roots.extend(
+            ROOT / "framework" / include_dir / "vellum"
+            for target in framework_units["targets"]
+            for include_dir in target["include_dirs"]
+            if include_dir.startswith("core/")
+            and (ROOT / "framework" / include_dir / "vellum").is_dir())
+        native = {p.name for include_root in include_roots
+                  for p in include_root.glob("*") if p.is_dir()}
         self.assertIn("android", census)
         self.assertEqual(refused, census - native)
 
