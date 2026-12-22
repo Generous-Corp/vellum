@@ -17,9 +17,17 @@ spec.loader.exec_module(mirror_package)
 WINDOWS_EXPORT_SHA = "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"  # Pulp closure run 49550815072
 ANDROID_EXPORT_SHA = "5f4faf4d03d91e7c6f99989c49330a5f411eb877"
 ANDROID_X86_EXPORT_SHA = "b6e63c404d49778cae843cee5ad4ab2adc3091a4"
+MACOS_EXPORT_SHA = "ca7a55caccbf5db38cf9c1c041a2ae12a09cf929"
 
 
 class PlatformBuildInfoVersionsTest(unittest.TestCase):
+    def test_macos_arm64_build_info_uses_the_m161_export_commit_and_sdk_version(self) -> None:
+        record, units = mirror_package.platform_closures.load_record(HERE.parent.parent, "macos-arm64")
+        self.assertEqual(len(units), 9)
+        self.assertEqual(record["pulp_sha"], MACOS_EXPORT_SHA)
+        receipt = mirror_package.platform_build_receipt({"build_info_version": "0.0.0"}, record)
+        self.assertEqual(receipt, {"pulp_sha": MACOS_EXPORT_SHA, "build_info_version": "1.303.0"})
+
     def test_the_windows_x64_export_commit_has_its_sdk_version(self) -> None:
         self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(WINDOWS_EXPORT_SHA), "1.294.6")
 

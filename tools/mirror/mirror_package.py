@@ -358,6 +358,8 @@ BUILD_INFO_INPUTS = {
 # header carries that commit's SDK version, not the receipt's. The closure
 # digest proves each entry: a wrong version fails the digest check.
 PLATFORM_BUILD_INFO_VERSIONS = {
+    # Darwin arm64 m161 export: Pulp ca7a55caccbf and its 1.303.0 SDK.
+    "ca7a55caccbf5db38cf9c1c041a2ae12a09cf929": "1.303.0",
     "5634b008db55543aa9a1e6812317198356ed88da": "1.300.0",
     "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
     "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
