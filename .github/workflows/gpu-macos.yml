@@ -1916,6 +1916,8 @@ jobs:
 
       - name: Execute every declared parity proof
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && hashFiles('provenance/authority/expansions/full-design-import-render-v1/parity-completion-1.json') != ''
+        env:
+          VELLUM_DESIGN_EMIT: ${{ github.workspace }}/build-gpu/authoring/design_pipeline/vellum-design-emit
         run: |
           python3 scripts/run_parity_proofs.py \
             --completion provenance/authority/expansions/full-design-import-render-v1/parity-completion-1.json \
