@@ -275,6 +275,7 @@
       "vellum.threejs-native-demo-v8-identity",
       "vellum.threejs-payload",
       "vellum.threejs-payload-unit",
+      "vellum.timeline-editor",
       "vellum.token-receipts",
       "vellum.tracing-build-state",
       "vellum.tracing-check-unit",
