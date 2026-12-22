@@ -1,0 +1,48 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-22T11:15:43Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-51f4dcd9635aad1746c63e3bc603c29b331df5a6",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler"
+  ],
+  "mapped_paths": [
+    "packages/vellum-design-ir/src/pulp-v1.js",
+    "packages/vellum-design-ir/src/token-lock.js",
+    "packages/vellum-design-ir/test/pulp-v1.test.js",
+    "packages/vellum-design-ir/test/token-lock.test.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "9920af53ab26e10d001341ac7b28bbf2ba80b58b",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "8264dbbb9934bb815186b02cfe908338c57b980a",
+    "to_commit": "51f4dcd9635aad1746c63e3bc603c29b331df5a6"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/src/pulp-v1.js",
+    "packages/vellum-design-ir/src/token-lock.js",
+    "packages/vellum-design-ir/test/pulp-v1.test.js",
+    "packages/vellum-design-ir/test/token-lock.test.js"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "51f4dcd9635aad1746c63e3bc603c29b331df5a6",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
