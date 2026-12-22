@@ -61,6 +61,27 @@ class FidelityReportTests(unittest.TestCase):
             self.assertIn("(1,1)", output.getvalue())
             self.assertTrue(report.is_file())
 
+    def test_report_draws_panel_labels_and_numeric_scores(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "reference.png"
+            rendered = root / "rendered.png"
+            report = root / "report.png"
+            write_image(reference, [[(0, 0, 0)] * 256 for _ in range(64)])
+            write_image(rendered, [[(120, 120, 120)] * 256 for _ in range(64)])
+            with redirect_stdout(StringIO()):
+                result = import_fidelity.main([
+                    str(reference), str(rendered), "--out", str(report), "--grid", "2x1"
+                ])
+            self.assertEqual(result, 1)
+            image = open_image(report, "RGB")
+            pixels = image.getdata()
+            white = (255, 255, 255)
+            self.assertEqual(pixels[6 * image.width + 10], white)  # First stroke of R.
+            grid_x, grid_y = 260, 68
+            self.assertEqual(pixels[(grid_y + 36) * image.width + grid_x + 10], white)
+            self.assertEqual(pixels[(grid_y + 36) * image.width + grid_x + 6], (215, 35, 35))
+
     def test_missing_input_is_an_error(self) -> None:
         with redirect_stdout(StringIO()):
             result = import_fidelity.main(["missing-reference.png", "missing-render.png"])

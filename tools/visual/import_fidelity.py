@@ -27,6 +27,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fidelity"))
+from bitmap_font import draw_text  # noqa: E402
 from fidelity_image import Image, open_image  # noqa: E402
 from vellum_png import write_png  # noqa: E402
 
@@ -35,11 +36,21 @@ RgbImage = list[list[tuple[int, int, int]]]
 DeltaImage = list[list[int]]
 
 
+def rgb_rows(pixels: list[tuple[int, ...]], width: int) -> RgbImage:
+    return [pixels[start:start + width] for start in range(0, len(pixels), width)]
+
+
+def rgba_canvas(pixels: list[tuple[int, ...]], width: int, height: int) -> bytearray:
+    return bytearray(Image(width, height, pixels, "RGB").to_rgba().pixels)
+
+
+def canvas_rows(canvas: bytearray, width: int) -> RgbImage:
+    return rgb_rows(list(zip(canvas[0::4], canvas[1::4], canvas[2::4])), width)
+
+
 def load_rgb(path: Path) -> RgbImage:
     image = open_image(path, "RGB")
-    width, height = image.size
-    pixels = image.getdata()
-    return [pixels[row * width:(row + 1) * width] for row in range(height)]
+    return rgb_rows(image.getdata(), image.width)
 
 
 def fit_to(arr: RgbImage, target_hw: tuple[int, int]) -> RgbImage:
@@ -47,8 +58,7 @@ def fit_to(arr: RgbImage, target_hw: tuple[int, int]) -> RgbImage:
     height, width = target_hw
     source = Image(len(arr[0]), len(arr), [pixel for row in arr for pixel in row], "RGB")
     resized = source.resize_lanczos((width, height))
-    pixels = resized.getdata()
-    return [pixels[row * width:(row + 1) * width] for row in range(height)]
+    return rgb_rows(resized.getdata(), width)
 
 
 def pixel_delta(a: RgbImage, b: RgbImage) -> DeltaImage:
@@ -114,7 +124,12 @@ def annotate_grid(base: RgbImage, scores: list[list[float]], grid: tuple[int, in
                         (old[channel] * (255 - alpha) + (255 if channel == 0 else 0) * alpha) // 255
                         for channel in range(3)
                     )
-    return [pixels[row * width:(row + 1) * width] for row in range(height)]
+    canvas = rgba_canvas(pixels, width, height)
+    for r in range(rows):
+        for c in range(cols):
+            draw_text(canvas, width, height, c * w // cols + 6, r * h // rows + 4,
+                      f"{scores[r][c]:.0f}", (255, 255, 255), 2)
+    return canvas_rows(canvas, width)
 
 
 def compose_quadrants(panels: list[RgbImage]) -> RgbImage:
@@ -139,7 +154,9 @@ def label_panel(arr: RgbImage, text: str) -> RgbImage:
         for x in range(width):
             old = pixels[y * width + x]
             pixels[y * width + x] = tuple(value // 5 for value in old)
-    return [pixels[row * width:(row + 1) * width] for row in range(height)]
+    canvas = rgba_canvas(pixels, width, height)
+    draw_text(canvas, width, height, 10, 6, text, (255, 255, 255), 3)
+    return canvas_rows(canvas, width)
 
 
 def parse_grid(s: str) -> tuple[int, int]:
@@ -181,8 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     ref = load_rgb(args.reference)
     rnd = load_rgb(args.render)
 
-    # Normalize both to the SMALLER of the two - downscaling preserves. crisp-writing: ok
-    # alignment better than upscaling and avoids interpolation halos.
+    # Downscale to preserve alignment and avoid interpolation halos.
     target_h = min(len(ref), len(rnd))
     target_w = min(len(ref[0]), len(rnd[0]))
     ref_n = fit_to(ref, (target_h, target_w))
