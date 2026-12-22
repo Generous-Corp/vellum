@@ -209,6 +209,49 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
+      - name: Build and validate the installed Linux ARM64 SDK smoke
+        env:
+          CCACHE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          sdk_dir="$RUNNER_TEMP/vellum-sdk-linux-arm64"
+          python3 scripts/build_sdk_artifact.py \
+            --repo "$GITHUB_WORKSPACE" \
+            --output-dir "$sdk_dir" \
+            --source-commit "$GITHUB_SHA" \
+            --target linux-arm64 \
+            --skia-archive "$VELLUM_SKIA_ARCHIVE" \
+            --graphics on
+          archives=("$sdk_dir"/vellum-sdk-*-linux-arm64.tar.gz)
+          test "${#archives[@]}" -eq 1 && test -f "${archives[0]}"
+          archive="${archives[0]}"
+          python3 scripts/verify_sdk_artifact.py \
+            --archive "$archive" --checksums "$sdk_dir/SHA256SUMS" --json \
+            > "$RUNNER_TEMP/linux-arm64-sdk-verification.json"
+          python3 - "$archive" "$RUNNER_TEMP/linux-arm64-sdk-verification.json" "$RUNNER_TEMP" "$GITHUB_WORKSPACE" <<'PY'
+          import json
+          import platform
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import sdk_installed_consumer
+
+          archive = Path(sys.argv[1])
+          verification = json.loads(Path(sys.argv[2]).read_text())
+          if platform.machine() != "aarch64":
+              raise SystemExit("Linux ARM64 SDK smoke ran on a non-aarch64 host")
+          if verification["target"] != "linux-arm64":
+              raise SystemExit("SDK verification target is not linux-arm64")
+          if verification["claims"]["gpu_renderer"] is not True:
+              raise SystemExit("Linux ARM64 SDK does not claim its GPU renderer")
+          root = Path(sys.argv[3]) / "linux-arm64-installed-consumer"
+          root.mkdir()
+          sdk_installed_consumer.validate_gpu_mirror_sdk(
+              verification, archive, root, forbid_path=Path(sys.argv[4]),
+              require_release_claims=False,
+          )
+          PY
+
       - name: Configure
         run: |
           set -euo pipefail
@@ -242,5 +285,14 @@ jobs:
             | tee build-linux-arm64/linux-host-ctest.log
           if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' build-linux-arm64/linux-host-ctest.log; then
             echo "::error::a Linux ARM64 host test was skipped; this lane requires each to pass" >&2
+            exit 1
+          fi
+
+      - name: Test native Vulkan pixel readback
+        run: |
+          set -euo pipefail
+          ./build-linux-arm64/vellum-gpu-frame-readback-test 2>&1 | tee build-linux-arm64/vulkan-pixel-readback.log
+          if grep -Eiq 'software|llvmpipe|lavapipe|swiftshader' build-linux-arm64/vulkan-pixel-readback.log; then
+            echo "::error::software Vulkan adapter was used for the Linux ARM64 pixel proof" >&2
             exit 1
           fi

@@ -71,6 +71,7 @@ PROFILES = {
     "darwin-x64": GPU_MIRROR,
     "darwin-universal": NATIVE_APPLICATION,
     "linux-x64": GPU_MIRROR,
+    "linux-arm64": GPU_MIRROR,
     "windows-x64": GPU_MIRROR,
     "android-arm64-v8a": GPU_MIRROR,
     "android-x86_64": GPU_MIRROR,
