@@ -1476,6 +1476,7 @@ class IntelInstalledConsumerProbes(unittest.TestCase):
 class ProfileInstallChecks(unittest.TestCase):
     def test_a_gpu_mirror_tree_is_complete_without_authoring_or_rmlui(self):
         for target, layout in (("linux-x64", (".so", "lib", "lib")),
+                               ("linux-arm64", (".so", "lib", "lib")),
                                ("windows-x64", (".dll", "bin", ""))):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
                 gpu_mirror_tree(Path(text), *layout)
