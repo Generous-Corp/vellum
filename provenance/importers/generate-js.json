@@ -1,0 +1,40 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "generate-js",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "13c409bb655d5ae1da61121ea6c4f51b6ad78dcb",
+  "license": "MIT",
+  "policy": "Vellum-owned JavaScript port of Pulp's DesignIR live JavaScript emitter for canonical DesignIR.",
+  "files": [
+    {
+      "pulp_path": "core/view/src/design_codegen.cpp",
+      "pulp_sha256": "2e04383e10b2e862c496b4749bfc8f2cf6cccf5e",
+      "vellum_path": "packages/vellum-design-ir/src/generate-js.js"
+    },
+    {
+      "pulp_path": "tools/import-design/pulp_import_design.cpp",
+      "pulp_sha256": "debcc109c4fc4140964c24d72b9daacca82d5f53",
+      "vellum_path": "packages/vellum-design-ir/src/generate-js.js"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "0b467324b6d4dbd91ff8b6eee9fab7e5c69c052d",
+    "files": [
+      {
+        "pulp_path": "test/test_design_import_codegen.cpp",
+        "pulp_sha256": "15c43f53dfde2ddf5bd21c1b16562c86aee0b39b",
+        "vellum_path": "packages/vellum-design-ir/test/generate-js.test.js"
+      },
+      {
+        "pulp_path": "tools/import-validation/figma-roundtrip.sh",
+        "pulp_sha256": "edac8c80ea91d1408c50240a17a8dc3792b44cea4",
+        "vellum_path": "packages/vellum-design-ir/test/generate-js.test.js"
+      },
+      {
+        "pulp_path": "tools/import-validation/v0-roundtrip.sh",
+        "pulp_sha256": "dfc1eb84a58f784105198bff25cb602fc4b6ebd6",
+        "vellum_path": "packages/vellum-design-ir/test/generate-js.test.js"
+      }
+    ]
+  }
+}
