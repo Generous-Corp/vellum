@@ -1492,7 +1492,8 @@ class Wiring(unittest.TestCase):
                            env={**os.environ, "GITHUB_OUTPUT": str(output), "SOURCE_COMMIT": source}, check=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(json.loads(outputs["matrix"]),
-                             json.loads(release_matrix("darwin-arm64", "darwin-x64", *matrix.IOS_PLATFORMS)))
+                             json.loads(release_matrix("darwin-arm64", "darwin-x64",
+                                                        *matrix.ANDROID_PLATFORMS, *matrix.IOS_PLATFORMS)))
             self.assertEqual(outputs["legacy-only"], "false")
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
