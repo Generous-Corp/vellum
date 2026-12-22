@@ -92,7 +92,7 @@ class SkiaArchiveHelp(unittest.TestCase):
         self.assertIn("on darwin-arm64 the native GPU host, Authoring, @vellum/ui and CLI payload "
                       "(needs --node-binary)", text)
         self.assertIn("on darwin-x64, linux-x64, linux-arm64 and windows-x64 the GPU renderer and mirror units only, "
-                      "without Node", text)
+                      "without Node, including ios-device-arm64 and ios-simulator-arm64", text)
 
 
 if __name__ == "__main__":

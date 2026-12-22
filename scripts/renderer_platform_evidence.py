@@ -36,6 +36,7 @@ Derivation never changes lock rows.
 Usage:
   renderer_platform_evidence.py derive --release chrome/m158-attested.2 --out <file>
   renderer_platform_evidence.py verify --release chrome/m158-attested.2 [--evidence <file>]
+                                   [--expected-digest <sha256>] --platform <platform>
 """
 from __future__ import annotations
 
@@ -487,6 +488,8 @@ def main(argv: list[str] | None = None, fetcher: Fetcher | None = None,
                        help="explicit platform selection; iOS evidence remains inactive")
     sub.choices["derive"].add_argument("--out", type=Path, required=True)
     sub.choices["verify"].add_argument("--evidence", type=Path)
+    sub.choices["verify"].add_argument("--expected-digest",
+                                       help="require the selected platform archive digest")
     args = parser.parse_args(argv)
     fetcher = fetcher or HttpFetcher()
     try:
@@ -501,8 +504,39 @@ def main(argv: list[str] | None = None, fetcher: Fetcher | None = None,
         args.out.write_text(render(evidence), encoding="utf-8")
         print(f"wrote {args.out}")
         return 0
+    if args.expected_digest is not None:
+        if not is_digest(args.expected_digest):
+            print("renderer platform evidence: --expected-digest is not a SHA-256 digest",
+                  file=sys.stderr)
+            return 2
+        if len(args.platform or []) != 1:
+            print("renderer platform evidence: --expected-digest requires one --platform",
+                  file=sys.stderr)
+            return 2
+        platform = args.platform[0]
+        actual = evidence["platforms"].get(platform, {}).get("sha256")
+        if actual != args.expected_digest:
+            print(f"renderer platform evidence: {platform} archive digest {actual} does not "
+                  f"match the expected lock digest {args.expected_digest}", file=sys.stderr)
+            return 1
     path = args.evidence or args.root / EVIDENCE
-    if path.read_text(encoding="utf-8") != render(evidence):
+    pinned_text = path.read_text(encoding="utf-8")
+    try:
+        pinned = json.loads(pinned_text)
+    except (TypeError, ValueError) as error:
+        print(f"renderer platform evidence: {path} is not valid JSON: {error}", file=sys.stderr)
+        return 1
+    if args.platform:
+        selected = {key: pinned.get("platforms", {}).get(key)
+                    for key in args.platform}
+        expected = {key: evidence["platforms"].get(key) for key in args.platform}
+        metadata = ("schema", "release", "builder")
+        if (any(pinned.get(key) != evidence.get(key) for key in metadata)
+                or selected != expected):
+            print(f"renderer platform evidence: {path} differs from what {args.release} publishes",
+                  file=sys.stderr)
+            return 1
+    elif pinned_text != render(evidence):
         print(f"renderer platform evidence: {path} differs from what {args.release} publishes",
               file=sys.stderr)
         return 1
