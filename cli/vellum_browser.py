@@ -94,7 +94,7 @@ def browser_kind(path: Path | str) -> str:
 
 
 def headless_mode_arguments(path: Path | str) -> list[str]:
-    """The flag that makes `path` headless.
+    """Launch design captures headlessly and without speaker output.
 
     chrome-headless-shell is headless by construction and rejects the full
     browser's ``--headless=new``.
@@ -106,8 +106,8 @@ def headless_mode_arguments(path: Path | str) -> list[str]:
     the keychain, and does nothing on other platforms.
     """
     if browser_kind(path) == "headless-shell":
-        return []
-    return ["--headless=new", "--use-mock-keychain"]
+        return ["--mute-audio"]
+    return ["--headless=new", "--use-mock-keychain", "--mute-audio"]
 
 
 def sibling_headless_shell(chrome: Path) -> Path | None:
