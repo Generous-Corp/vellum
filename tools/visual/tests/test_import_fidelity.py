@@ -9,19 +9,19 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from PIL import Image
-
 ROOT = Path(__file__).resolve().parents[3]
 import sys
+sys.path.insert(0, str(ROOT / "tools" / "fidelity"))
 sys.path.insert(0, str(ROOT / "tools" / "visual"))
+from fidelity_image import Image, open_image  # noqa: E402
+from vellum_png import write_png  # noqa: E402
 
 import import_fidelity  # noqa: E402
 
 
 def write_image(path: Path, pixels: list[list[tuple[int, int, int]]]) -> None:
-    image = Image.new("RGB", (len(pixels[0]), len(pixels)))
-    image.putdata([pixel for row in pixels for pixel in row])
-    image.save(path)
+    image = Image(len(pixels[0]), len(pixels), [pixel for row in pixels for pixel in row], "RGB")
+    write_png(path, image.to_rgba())
 
 
 class FidelityReportTests(unittest.TestCase):
@@ -39,8 +39,7 @@ class FidelityReportTests(unittest.TestCase):
                     str(reference), str(rendered), "--out", str(report), "--grid", "2x2"
                 ])
             self.assertEqual(result, 0)
-            with Image.open(report) as image:
-                self.assertEqual(image.size, (12, 12))
+            self.assertEqual(open_image(report).size, (12, 12))
 
     def test_changed_pixel_fails_and_reports_the_top_region(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

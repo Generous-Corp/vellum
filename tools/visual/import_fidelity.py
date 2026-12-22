@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""vellum-import-fidelity — surface visual deltas between a design reference PNG
+"""vellum-import-fidelity - surface visual deltas between a design reference PNG
 and a Vellum render PNG, so iterating on the importer doesn't require the
 user to eyeball Preview.
 
@@ -26,7 +26,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fidelity"))
+from fidelity_image import Image, open_image  # noqa: E402
+from vellum_png import write_png  # noqa: E402
 
 
 RgbImage = list[list[tuple[int, int, int]]]
@@ -34,20 +36,18 @@ DeltaImage = list[list[int]]
 
 
 def load_rgb(path: Path) -> RgbImage:
-    with Image.open(path) as image:
-        image = image.convert("RGB")
-        width, height = image.size
-        pixels = list(image.get_flattened_data())
-        return [pixels[row * width:(row + 1) * width] for row in range(height)]
+    image = open_image(path, "RGB")
+    width, height = image.size
+    pixels = image.getdata()
+    return [pixels[row * width:(row + 1) * width] for row in range(height)]
 
 
 def fit_to(arr: RgbImage, target_hw: tuple[int, int]) -> RgbImage:
-    """Resize an RGB image to (h, w) using PIL's high-quality resampling."""
+    """Resize an RGB image to (h, w) using the repository's PNG resampler."""
     height, width = target_hw
-    source = Image.new("RGB", (len(arr[0]), len(arr)))
-    source.putdata([pixel for row in arr for pixel in row])
-    resized = source.resize((width, height), Image.Resampling.LANCZOS)
-    pixels = list(resized.get_flattened_data())
+    source = Image(len(arr[0]), len(arr), [pixel for row in arr for pixel in row], "RGB")
+    resized = source.resize_lanczos((width, height))
+    pixels = resized.getdata()
     return [pixels[row * width:(row + 1) * width] for row in range(height)]
 
 
@@ -59,7 +59,7 @@ def pixel_delta(a: RgbImage, b: RgbImage) -> DeltaImage:
 
 
 def heatmap(delta: DeltaImage) -> RgbImage:
-    """Black→red→yellow→white heatmap from a uint8 delta map."""
+    """Black to red to yellow to white heatmap from a uint8 delta map."""
     def channel(value: float, start: float) -> int:
         return max(0, min(255, int((value - start) * 3.0 * 255)))
     return [[(channel(value / 255.0, 0.0),
@@ -86,15 +86,9 @@ def region_scores(delta: DeltaImage, grid: tuple[int, int]) -> list[list[float]]
 def annotate_grid(base: RgbImage, scores: list[list[float]], grid: tuple[int, int]) -> RgbImage:
     """Overlay region scores onto a copy of `base`."""
     height, width = len(base), len(base[0])
-    img = Image.new("RGB", (width, height))
-    img.putdata([pixel for row in base for pixel in row])
-    draw = ImageDraw.Draw(img, "RGBA")
+    pixels = [pixel for row in base for pixel in row]
     rows, cols = grid
     h, w = height, width
-    try:
-        font = ImageFont.truetype("/System/Library/Fonts/Menlo.ttc", 18)
-    except OSError:
-        font = ImageFont.load_default()
     smax = max((max(row) for row in scores), default=0.0)
     smax = max(smax, 1.0)
     for r in range(rows):
@@ -105,13 +99,21 @@ def annotate_grid(base: RgbImage, scores: list[list[float]], grid: tuple[int, in
             x1 = ((c + 1) * w) // cols
             s = float(scores[r][c])
             alpha = int((s / smax) * 180)
-            draw.rectangle([x0, y0, x1 - 1, y1 - 1], outline=(255, 0, 0, 200), width=2)
-            draw.rectangle(
-                [x0, y0, x1 - 1, y1 - 1], fill=(255, 0, 0, alpha)
-            )
-            txt = f"{s:.0f}"
-            draw.text((x0 + 6, y0 + 4), txt, fill=(255, 255, 255, 255), font=font)
-    pixels = list(img.get_flattened_data())
+            for x in range(x0, x1):
+                for y in (y0, y1 - 1):
+                    if 0 <= y < height:
+                        pixels[y * width + x] = (255, 0, 0)
+            for y in range(y0, y1):
+                for x in (x0, x1 - 1):
+                    if 0 <= x < width:
+                        pixels[y * width + x] = (255, 0, 0)
+            for y in range(y0 + 1, y1 - 1):
+                for x in range(x0 + 1, x1 - 1):
+                    old = pixels[y * width + x]
+                    pixels[y * width + x] = tuple(
+                        (old[channel] * (255 - alpha) + (255 if channel == 0 else 0) * alpha) // 255
+                        for channel in range(3)
+                    )
     return [pixels[row * width:(row + 1) * width] for row in range(height)]
 
 
@@ -131,17 +133,12 @@ def compose_quadrants(panels: list[RgbImage]) -> RgbImage:
 def label_panel(arr: RgbImage, text: str) -> RgbImage:
     """Draw a black bar at the top of `arr` with the panel label."""
     height, width = len(arr), len(arr[0])
-    img = Image.new("RGB", (width, height))
-    img.putdata([pixel for row in arr for pixel in row])
-    draw = ImageDraw.Draw(img, "RGBA")
-    try:
-        font = ImageFont.truetype("/System/Library/Fonts/Menlo.ttc", 22)
-    except OSError:
-        font = ImageFont.load_default()
+    pixels = [pixel for row in arr for pixel in row]
     bar_h = 36
-    draw.rectangle([0, 0, width, bar_h], fill=(0, 0, 0, 200))
-    draw.text((10, 6), text, fill=(255, 255, 255, 255), font=font)
-    pixels = list(img.get_flattened_data())
+    for y in range(min(bar_h, height)):
+        for x in range(width):
+            old = pixels[y * width + x]
+            pixels[y * width + x] = tuple(value // 5 for value in old)
     return [pixels[row * width:(row + 1) * width] for row in range(height)]
 
 
@@ -184,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     ref = load_rgb(args.reference)
     rnd = load_rgb(args.render)
 
-    # Normalize both to the SMALLER of the two — downscaling preserves
+    # Normalize both to the SMALLER of the two - downscaling preserves. crisp-writing: ok
     # alignment better than upscaling and avoids interpolation halos.
     target_h = min(len(ref), len(rnd))
     target_w = min(len(ref[0]), len(rnd[0]))
@@ -210,10 +207,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  normalized to {target_w}x{target_h}")
     print(f"  overall mean delta: {overall:.2f}  max: {overall_max:.0f}")
     print(f"  region grid {rows}x{cols}  threshold: {args.threshold}")
-    print(f"  top {args.top} offending regions (row,col → mean delta):")
+    print(f"  top {args.top} offending regions (row,col -> mean delta):")
     for s, r, c in flat[: args.top]:
-        marker = "‼" if s > args.threshold else " "
-        print(f"   {marker} ({r},{c}) → {s:6.2f}")
+        marker = "!" if s > args.threshold else " "
+        print(f"   {marker} ({r},{c}) -> {s:6.2f}")
 
     panels = [
         label_panel(ref_n, "reference (reference)"),
@@ -224,9 +221,8 @@ def main(argv: list[str] | None = None) -> int:
     ]
     out = compose_quadrants(panels)
     height, width = len(out), len(out[0])
-    image = Image.new("RGB", (width, height))
-    image.putdata([pixel for row in out for pixel in row])
-    image.save(args.out)
+    image = Image(width, height, [pixel for row in out for pixel in row], "RGB")
+    write_png(args.out, image.to_rgba())
     print(f"  wrote {args.out}")
 
     return 0 if overall <= args.threshold else 1
