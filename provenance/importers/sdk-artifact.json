@@ -1,0 +1,30 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "sdk-artifact",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "dfdca7266afafd77d7ee0c6f6a93bd70dbb7f9f9",
+  "license": "MIT",
+  "policy": "Vellum's macOS arm64 producer uses the existing deterministic archive writer and installer format.",
+  "files": [
+    {
+      "pulp_path": ".github/workflows/release-cli.yml",
+      "pulp_sha256": "2ba1824f8d059a79da9408029cea4d289a5f85eb0deb465bd71e30a43cac64c8",
+      "vellum_path": "scripts/build-sdk-artifact.sh"
+    },
+    {
+      "pulp_path": "tools/scripts/archive_sdk.py",
+      "pulp_sha256": "e28815f8d36f885c373fdd203f2eb630d636b4797fbf4e38103fd48ff373c1c2",
+      "vellum_path": "scripts/build_sdk_artifact.py"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "dfdca7266afafd77d7ee0c6f6a93bd70dbb7f9f9",
+    "files": [
+      {
+        "pulp_path": "tools/scripts/test_archive_sdk.py",
+        "pulp_sha256": "42a7ce0357f61870d71c46857d5721d278611be7987251a585e04e82e61ca793",
+        "vellum_path": "scripts/test_build_sdk_artifact.py"
+      }
+    ]
+  }
+}
