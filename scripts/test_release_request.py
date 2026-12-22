@@ -631,6 +631,12 @@ class Attestation(unittest.TestCase):
                                                                 "needs a parity completion record"):
                 rr.attestation(root, head, "2026-10-31T12:00:00Z", tag)
 
+    def test_v0212_requires_parity_completion_before_signing(self) -> None:
+        root, head = self.fixture()
+        with self.assertRaisesRegex(rr.ReleaseRequestError,
+                                    "v0.2.12 needs a parity completion record"):
+            rr.attestation(root, head, "2026-10-31T12:00:00Z", "v0.2.12")
+
     def test_without_a_mirror_receipt_the_attestation_refuses(self) -> None:
         root, _ = self.fixture()
         subprocess.run(["git", "-C", str(root), "rm", "-q", "-r", "provenance/mirror"], check=True)
