@@ -625,6 +625,45 @@ class DeriveTest(unittest.TestCase):
             path.write_text(evidence.render(data))
             self.assertEqual(evidence.main(args, fetcher=fake), 1)
 
+    def test_verify_binds_the_selected_ios_archive_to_release_and_lock_digest(self) -> None:
+        fake = IosRelease()
+        signed = SignedSubjectsTest()
+        signed.setUp()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pinned = root / evidence.EVIDENCE
+            pinned.parent.mkdir(parents=True)
+            pinned.write_text(evidence.render(signed.derived), encoding="utf-8")
+            actual_args = ["verify", "--release", signed.fake.release,
+                           "--repository", signed.fake.repository,
+                           "--platform", signed.fake.target.value,
+                           "--expected-digest", signed.fake.digests[signed.fake.target.asset],
+                           "--root", str(root)]
+            with patch.object(ios.verifier, "verify_subject_with_sigstore"):
+                self.assertEqual(evidence.main(actual_args, fetcher=signed.fake,
+                                               runner=signed.runner()), 0)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "evidence.json"
+            with patch.object(ios.verifier, "verify_subject_with_sigstore"):
+                derived = evidence.derive(fake.repository, fake.release, fake, fake.keys)
+            path.write_text(evidence.render(derived), encoding="utf-8")
+            base = ["verify", "--repository", fake.repository, "--evidence", str(path),
+                    "--platform", fake.target.value, "--root", temporary]
+            correct = [*base, "--release", fake.release, "--expected-digest",
+                       fake.digests[fake.target.asset]]
+            with patch.object(ios.verifier, "verify_subject_with_sigstore"):
+                wrong_digest = [*base, "--release", fake.release, "--expected-digest",
+                                "0" * 64]
+                self.assertEqual(evidence.main(wrong_digest, fetcher=fake), 1)
+                wrong_release = [*base, "--release", "chrome/m158-attested.3",
+                                 "--expected-digest", fake.digests[fake.target.asset]]
+                self.assertEqual(evidence.main(wrong_release, fetcher=fake), 1)
+            def unattested_runner(args):
+                return subprocess.CompletedProcess(args, 1, "", "unattested")
+            with patch.object(ios.verifier, "verify_subject_with_sigstore"):
+                self.assertEqual(evidence.main(correct, fetcher=fake,
+                                               runner=unattested_runner), 2)
+
     def test_the_committed_fixture_is_a_release_derivation_shape(self) -> None:
         pinned = json.loads((ROOT / evidence.EVIDENCE).read_text(encoding="utf-8"))
         self.assertEqual(sorted(pinned["platforms"]), sorted(
