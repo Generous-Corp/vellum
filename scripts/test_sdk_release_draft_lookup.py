@@ -37,8 +37,6 @@ OTHER_PLATFORM_ROWS = (
     ("Web/Wasm", "wasm32"),
 )
 
-NOTES = None
-
 LEGACY_NAME = "Vellum 9.9.9 experimental SDK"
 LEGACY_NOTES = (
     "Private experimental Vellum SDK with converged native rendering and attributed text.\n\n"
@@ -382,7 +380,6 @@ import sys
 sys.path.insert(0, str(ROOT / "scripts"))
 import extract_workflow_step as ews  # noqa: E402
 import render_release_notes as release_notes  # noqa: E402
-import sdk_release_matrix as release_matrix  # noqa: E402
 
 NOTES = release_notes.render("o/r", TAG, {"SHA256SUMS", "release-assets-verification.json"})
 
@@ -396,6 +393,37 @@ class ReleaseNotesTest(unittest.TestCase):
         "vellum-sdk-0.2.8-darwin-arm64.tar.gz",
     }
     DOWNLOAD_BASE = f"https://github.com/{REPOSITORY}/releases/download/v0.2.8"
+
+    def test_six_platform_matrix_links_only_the_final_allowlist(self) -> None:
+        import sdk_release_matrix as matrix
+
+        platforms = ("darwin-arm64", "darwin-x64", "windows-x64", "windows-arm64",
+                     "linux-x64", "linux-arm64")
+        assets = set(matrix.asset_rows(Path("/unused"), "0.2.8", list(platforms)))
+        assets.add("release-assets-verification.json")
+        done = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "scripts/render_release_notes.py"),
+             "--repository", self.REPOSITORY, "--tag", "v0.2.8",
+             *(arg for name in sorted(assets) for arg in ("--allowed-asset", name))],
+            capture_output=True, text=True, check=True,
+        )
+        notes = done.stdout
+        self.assertEqual(notes, release_notes.render(self.REPOSITORY, "v0.2.8", assets))
+        links = re.findall(r"\]\(([^)]+)\)", notes)
+        references = {"https://dawn.googlesource.com/dawn", "https://mikke89.github.io/RmlUiDoc/"}
+        self.assertTrue(references <= set(links))
+        downloads = [url for url in links if url not in references]
+        self.assertTrue(all(url.startswith(self.DOWNLOAD_BASE + "/") for url in downloads))
+        linked = [url.removeprefix(self.DOWNLOAD_BASE + "/") for url in downloads]
+        self.assertEqual(len(linked), len(set(linked)))
+        self.assertTrue(set(linked) <= assets)
+        archives = {name for platform in platforms for name in matrix.archives("0.2.8", platform)}
+        self.assertEqual({name for name in linked if name.endswith(".tar.gz")}, archives)
+        self.assertEqual(sum(line.startswith("| ") for line in notes.splitlines()), len(platforms) + 2)
+        self.assertEqual({name for name in linked if name.endswith(".sha256")},
+                         {name for name in assets if name.endswith(".sha256")})
+        self.assertIn("release-assets-verification.json", linked)
+        self.assertNotIn("experimental", notes)
 
     def test_only_shipping_platforms_get_rows_and_missing_families_have_one_line(self) -> None:
         notes = release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS)
@@ -433,9 +461,28 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertIn("Windows 10+", row)
 
     def test_unknown_archive_stops_rendering(self) -> None:
-        with self.assertRaisesRegex(ValueError, "vellum-sdk-0.2.8-unknown.tar.gz"):
-            release_notes.render(self.REPOSITORY, "v0.2.8",
-                                 self.DARWIN_ASSETS | {"vellum-sdk-0.2.8-unknown.tar.gz"})
+        for name in (
+            "vellum-sdk-0.2.8-unknown.tar.gz",
+            "vellum-gpu-runtime-9.9.9-darwin-arm64.tar.gz",
+            "vellum-rmlui-sdk-0.2.8-ios-arm64.zip",
+            "other.zip",
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, re.escape(name)):
+                release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS | {name})
+
+    def test_one_package_can_offer_multiple_formats_and_platform_aliases(self) -> None:
+        archives = (
+            "vellum-sdk-0.2.8-darwin-x64.tar.gz",
+            "vellum-sdk-0.2.8-darwin-x64.zip",
+            "vellum-sdk-0.2.8-darwin-x86_64.tar.gz",
+        )
+        notes = release_notes.render(self.REPOSITORY, "v0.2.8", set(archives))
+        row = next(line for line in notes.splitlines() if line.startswith("| macOS | x86_64 (Intel) |"))
+        for name in archives:
+            self.assertIn(f"({self.DOWNLOAD_BASE}/{name})", row)
+        self.assertTrue(row.endswith(" | — | — |"))
+        self.assertNotIn("- **GPU runtime**", notes)
+        self.assertNotIn("- **RmlUi SDK**", notes)
 
     def test_nonproduction_tags_have_no_links_even_with_real_asset_names(self) -> None:
         for tag, expected in (
