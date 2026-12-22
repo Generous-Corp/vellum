@@ -870,6 +870,78 @@ class WebCaptureArtifactTests(unittest.TestCase):
         self.assertEqual(tuple(image.pixels[:4]), (14, 101, 199, 255))
 
 
+class BrowserReimportTests(unittest.TestCase):
+    def test_strict_reimport_checks_new_source_and_overlay_only_changes(self) -> None:
+        skip = live_browser.live_browser_skip_reason()
+        if skip:
+            self.skipTest(skip)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = root / "app"
+            source = root / "index.html"
+            html = (
+                '<!doctype html><meta charset="utf-8">'
+                "<button data-vellum-id='gesture' onclick='this.textContent=1'>Press</button>"
+            )
+            source.write_text(html, encoding="utf-8")
+            environment = {
+                **os.environ,
+                "VELLUM_BACKEND": str(REPO / "packages/vellum-design-ir/bin/vellum-backend.js"),
+            }
+
+            def cli(*arguments):
+                command = subprocess.run(
+                    [str(REPO / "cli/vellum"), "--json", *arguments],
+                    env=environment, capture_output=True, text=True, timeout=60,
+                )
+                return command.returncode, json.loads(command.stdout)
+
+            code, created = cli("create", "Browser reimport", "--directory", str(project))
+            self.assertEqual(code, 0, created)
+            overlay = project / "design/overlays/main.authored.json"
+            overlay.parent.mkdir(parents=True, exist_ok=True)
+            press = {"nodeId": "main/gesture", "event": "press", "action": "pressGesture"}
+            authored = {
+                "$schema": "https://vellum.dev/schemas/design-ir/authored-overlay/v1",
+                "schemaVersion": 1, "sourceKey": "main", "bindings": [press],
+                "aliases": {}, "overrides": [], "semanticTokens": {}, "themeOverrides": {},
+            }
+            overlay.write_text(json.dumps(authored), encoding="utf-8")
+            strict = ["--project", str(project), "--fail-on-unbound-interactions"]
+            code, imported = cli("import", str(source), "--source-type", "html", *strict)
+            self.assertEqual(code, 0, imported)
+            outputs = [project / path for path in (
+                "design/import.lock.json", "ui/generated/main.materialized.json",
+                "ui/generated/main.bindings.json",
+            )]
+            original = [path.read_bytes() for path in outputs]
+            reimport = ["reimport", "--source", str(source), *strict]
+            authored["bindings"] = []
+            overlay.write_text(json.dumps(authored), encoding="utf-8")
+            code, rejected = cli(*reimport)
+            self.assertNotEqual(code, 0)
+            self.assertEqual(rejected["status"], "unbound_browser_interactions")
+            self.assertEqual([path.read_bytes() for path in outputs], original)
+
+            authored["bindings"] = [press]
+            overlay.write_text(json.dumps(authored), encoding="utf-8")
+            source.write_text(html.replace("onclick=", 'onpointermove="this.dataset.moved=1" onclick='),
+                              encoding="utf-8")
+            code, rejected = cli(*reimport)
+            self.assertNotEqual(code, 0)
+            self.assertEqual(rejected["status"], "unbound_browser_interactions")
+            self.assertIn("drag has no binding", rejected["diagnostics"][0]["message"])
+            self.assertEqual([path.read_bytes() for path in outputs], original)
+
+            authored["bindings"].append(
+                {"nodeId": "main/gesture", "event": "drag", "action": "dragGesture"},
+            )
+            overlay.write_text(json.dumps(authored), encoding="utf-8")
+            code, accepted = cli(*reimport)
+            self.assertEqual(code, 0, accepted)
+            self.assertEqual(accepted["status"], "reimported")
+
+
 class WebNoBuildFreshnessTests(unittest.TestCase):
     """`--no-build` drives only a build whose recorded source digest matches."""
 
