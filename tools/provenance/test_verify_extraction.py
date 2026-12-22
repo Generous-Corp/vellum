@@ -2796,6 +2796,24 @@ class VerifyExtractionTests(unittest.TestCase):
             errors, checks = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
             self.assertEqual(checks["framework_residual_pulp_spellings"], [self.PORTED])
 
+    def test_an_exact_pulp_import_may_keep_its_source_spellings(self) -> None:
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = b"#if PULP_HAS_DAWN\nnamespace pulp::render { int n; }\n#endif\n"
+            self.framework_fixture(root, {self.PORTED: source})
+            self.write_ports(root, [self.ports_row(
+                self.PORTED, commits=["a" * 40], pulp_path="core/render/src/gpu_compute.cpp",
+                blob=verify_extraction.git_blob_sha(source))])
+
+            self.assertEqual(verify_extraction.exact_origin_import_paths(root), {self.PORTED})
+            self.assertFalse(any("name debt" in error or "still spells" in error
+                                 for error in verify_extraction.verify_framework(
+                                     root, None, "origin/main", defer_identity=True)[0]))
+
+            (root / self.PORTED).write_bytes(source.replace(b"pulp", b"vellum"))
+            self.assertEqual(verify_extraction.exact_origin_import_paths(root), set())
+
     def test_a_gitlink_under_framework_is_an_unrecorded_entry(self) -> None:
         self.hide_ci_git_base()
         with tempfile.TemporaryDirectory() as temporary:

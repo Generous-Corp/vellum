@@ -1329,12 +1329,32 @@ def framework_debt_baseline_at_base(root: Path) -> tuple[dict | None, list[str]]
         return None, [f"{FRAMEWORK_NAME_DEBT}: unreadable at {base}: {exc}"]
 
 
-def framework_debt_errors(root: Path) -> tuple[list[str], dict[str, int]]:
+def exact_origin_import_paths(root: Path) -> set[str]:
+    """Return active Pulp rows whose files still match the recorded bytes."""
+    ports = load_framework_ports()
+    entries, row_errors = ports.load_entries(root)
+    if row_errors:
+        return set()
+    rows = [row for _, row in entries]
+    active = framework_active_additions(rows)
+    exact: set[str] = set()
+    for path, index in active.items():
+        row = rows[index]
+        if row.get("origin") != "pulp" or not row.get("framework_blob"):
+            continue
+        file = root / path
+        if file.is_file() and not file.is_symlink() and git_blob_sha(file.read_bytes()) == row["framework_blob"]:
+            exact.add(path)
+    return exact
+
+
+def framework_debt_errors(root: Path, exempt_paths: set[str] | None = None) -> tuple[list[str], dict[str, int]]:
     """The ratchet: no (rule, file) count may rise above the committed baseline,
     and the committed baseline may not rise above its value at the history base."""
     current, undecodable = framework_name_debt(root)
     totals = {rule: sum(files.values()) for rule, files in current.items()}
     errors = [f"framework name debt: {path} is not UTF-8, so the ratchet cannot count it" for path in undecodable]
+    exempt_paths = exempt_paths or set()
     try:
         baseline = json.loads((root / FRAMEWORK_NAME_DEBT).read_text(encoding="utf-8"))["rules"]
     except (OSError, ValueError, KeyError) as exc:
@@ -1342,6 +1362,8 @@ def framework_debt_errors(root: Path) -> tuple[list[str], dict[str, int]]:
     for rule, files in current.items():
         known = baseline.get(rule, {})
         for path, n in sorted(files.items()):
+            if path in exempt_paths:
+                continue
             if n > known.get(path, 0):
                 errors.append(f"framework name debt rose: {rule} in {path} is {n}, baseline {known.get(path, 0)}")
     base_rules, base_errors = framework_debt_baseline_at_base(root)
@@ -2685,15 +2707,17 @@ def verify_framework(root: Path, pulp_root: Path | None, pulp_main_ref: str,
     if edges:
         errors.append(f"framework/ has {len(edges)} audio, plug-in, host, or product edges")
     # 2. No old spelling left anywhere in it.
+    exact_imports = exact_origin_import_paths(root)
     residual = []
     for path in active_files(root, (FRAMEWORK_ROOT.rstrip("/"),)):
-        if FRAMEWORK_RESIDUAL_PULP.search(path.read_bytes()):
-            residual.append(path.relative_to(root).as_posix())
+        relative = path.relative_to(root).as_posix()
+        if relative not in exact_imports and FRAMEWORK_RESIDUAL_PULP.search(path.read_bytes()):
+            residual.append(relative)
     checks["framework_residual_pulp_spellings"] = residual
     if residual:
         errors.append(f"framework/ still spells pulp::, namespace pulp or <pulp/ in {len(residual)} files")
     # 3. The ratchet on the native name rules.
-    debt_errors, totals = framework_debt_errors(root)
+    debt_errors, totals = framework_debt_errors(root, exact_imports)
     checks["framework_name_debt"] = totals
     errors.extend(debt_errors)
     # 4. The transfer proof: the recorded framework tree is a pure rename of
