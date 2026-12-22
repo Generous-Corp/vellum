@@ -8,8 +8,17 @@
     "9afcaf948342b8705fa53caf9dfe38ea828c3e7c"
   ],
   "framework_blob": null,
-  "reason": "The indexed platform closures compile this source.",
+  "reason": "The macOS and Linux arm64 closures compile this source in pulp-wgsl; the Linux x64 and Windows closures still compile it in pulp-render.",
   "platforms": [
-    "macos-arm64"
-  ]
+    "macos-arm64",
+    "linux-arm64",
+    "linux-x64",
+    "windows-arm64",
+    "windows-x64"
+  ],
+  "platform_targets": {
+    "linux-x64": "pulp-render",
+    "windows-arm64": "pulp-render",
+    "windows-x64": "pulp-render"
+  }
 }

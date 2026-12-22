@@ -56,8 +56,6 @@ find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 # Every build checks it again; targets that carry the identity wait for that
 # check through vellum_runtime_source_checked() (VellumRuntimeSource.cmake).
 include("${CMAKE_CURRENT_LIST_DIR}/VellumRuntimeSource.cmake")
-# The mirror compiles Graphite-backed render sources under the Vellum spelling.
-add_compile_definitions(VELLUM_CANVAS_GRAPHITE)
 vellum_runtime_source_track("${PROJECT_SOURCE_DIR}" "${Python3_EXECUTABLE}" _vellum_runtime_source)
 file(SHA256 "${PROJECT_SOURCE_DIR}/gpu-runtime/renderer-lock.json" _vellum_runtime_renderer_pin)
 file(SHA256 "${PROJECT_SOURCE_DIR}/provenance/third-party-lock.json" _vellum_runtime_dependency_pin)
@@ -380,9 +378,6 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         # framework adapter, while the source remains a no-op when tracing is
         # disabled.
         if(_vellum_mirror_target STREQUAL "pulp-gpu-device" AND APPLE)
-            target_compile_definitions("${_vellum_mirror_target}" PRIVATE
-                VELLUM_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}
-                PULP_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX})
             target_sources("${_vellum_mirror_target}" PRIVATE
                 "${PROJECT_SOURCE_DIR}/framework/core/render/src/frame_trace_adapter.cpp")
             target_include_directories("${_vellum_mirror_target}" PRIVATE

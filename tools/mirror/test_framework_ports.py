@@ -643,28 +643,75 @@ class PlatformScopeTest(unittest.TestCase):
         expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"})
         for directory, sources in (
             ("platform", ("dialog_session", "open_url", "platform_dialogs_stub")),
-            ("render", ("gpu_capabilities",)),
+            ("render", ("gpu_capabilities", "wgsl_compile", "wgsl_diagnostics")),
         ):
             for source in sources:
                 path = f"framework/core/{directory}/src/{source}.cpp"
                 with self.subTest(path=path):
                     self.assertEqual(scopes.get(path), expected)
 
-    def test_wgsl_sources_use_macos_closure_and_preserve_other_platform_target(self) -> None:
+    def test_wgsl_sources_compile_in_the_target_each_closure_uses(self) -> None:
+        repo = HERE.parents[1]
+        rows, errors = fp.load(repo)
+        self.assertEqual(errors, [])
+        added, _, scopes, _ = fp.replay_scoped(rows, set())
+        overrides = fp.platform_targets(rows)
+        for source in ("wgsl_compile", "wgsl_diagnostics"):
+            path = f"framework/core/render/src/{source}.cpp"
+            built = {}
+            for platform in scopes[path]:
+                _, units = platform_closures.load_record(repo, platform)
+                built[platform] = [t["name"] for _, closure in units for t in closure.get("targets", [])
+                                   if any(str(s).endswith(f"/{source}.cpp") for s in t.get("sources", []))]
+            with self.subTest(source=source):
+                self.assertEqual({platform: [fp.target_on(overrides, path, added[path], platform)]
+                                  for platform in scopes[path]}, built)
+
+    def test_no_source_loses_a_platform_an_earlier_row_gave_it(self) -> None:
+        # A removal and a new adding row do not reset this: the file would
+        # silently stop compiling on the platform.
         rows, errors = fp.load(HERE.parents[1])
         self.assertEqual(errors, [])
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        for source in ("wgsl_compile", "wgsl_diagnostics"):
-            path = f"framework/core/render/src/{source}.cpp"
-            with self.subTest(source=source):
-                self.assertEqual(scopes.get(path), frozenset({"macos-arm64"}))
-                history = [row for row in rows if row["framework_path"] == path]
-                self.assertEqual(history[-1]["target"], "pulp-wgsl")
-                prior = [row for row in history[:-1] if row["change"] == "scoped"]
-                self.assertTrue(any(row["target"] == "pulp-render" and
-                                    {"linux-arm64", "linux-x64", "windows-arm64", "windows-x64"} <= set(row["platforms"])
-                                    for row in prior))
+        self.assertEqual(self.lost_platforms(rows, scopes), {})
+        # Control: the same check sees a narrowing across a removal.
+        history = [row(platforms=["macos-arm64", "linux-x64"]),
+                   row(change="removed", target=None, framework_blob=None), row(platforms=["macos-arm64"])]
+        _, _, narrowed, errors = fp.replay_scoped(history, set())
+        self.assertEqual(errors, [])
+        self.assertEqual(self.lost_platforms(history, narrowed), {history[0]["framework_path"]: ["linux-x64"]})
+
+    @staticmethod
+    def lost_platforms(rows: list, scopes: dict) -> dict:
+        ever: dict[str, set[str]] = {}
+        for entry in rows:
+            if entry["change"] in ("added", "scoped") and entry["framework_path"] in scopes:
+                ever.setdefault(entry["framework_path"], set()).update(fp.platforms_of(entry))
+        return {path: sorted(seen - scopes[path]) for path, seen in ever.items() if seen - scopes[path]}
+
+    def test_platform_targets_follow_the_newest_row(self) -> None:
+        scope = ["linux-x64", "macos-arm64"]
+        adding = row(platforms=scope)
+        path = adding["framework_path"]
+        moved = self.scoped(scope, platform_targets={"linux-x64": "pulp-other"})
+        self.assertEqual(fp.row_errors(moved, "row"), [])
+        self.assertEqual(fp.replay_scoped([adding, moved], set())[3], [])
+        overrides = fp.platform_targets([adding, moved])
+        self.assertEqual(fp.target_on(overrides, path, adding, "linux-x64"), "pulp-other")
+        self.assertEqual(fp.target_on(overrides, path, adding, "macos-arm64"), adding["target"])
+        self.assertEqual(fp.platform_targets([adding, moved, self.scoped(scope)]), {})
+
+    def test_malformed_platform_targets_are_refused(self) -> None:
+        for value, fragment in (({}, "non-empty map"), ([], "non-empty map"),
+                                ({"windows-x64": "pulp-other"}, "not in the row's platforms"),
+                                ({"linux-x64": "bad name"}, "must name a mirrored target"),
+                                ({"linux-x64": row()["target"]}, "repeats the row's target")):
+            with self.subTest(value=value):
+                errors = fp.row_errors(self.scoped(["linux-x64", "macos-arm64"], platform_targets=value), "row")
+                self.assertTrue(any(fragment in e for e in errors), errors)
+        errors = fp.row_errors(row(platforms=["linux-x64"], platform_targets={"linux-x64": "pulp-other"}), "row")
+        self.assertTrue(any("only a scoped row" in e for e in errors), errors)
 
     def test_dialog_sources_are_scoped_to_every_platform(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
@@ -773,21 +820,6 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"),
                                  frozenset({"macos-arm64", "linux-x64", "windows-x64"}))
-
-    def test_scope_narrowing_requires_an_explicit_reason(self) -> None:
-        rows, errors = fp.load(HERE.parents[1])
-        self.assertEqual(errors, [])
-        active: dict[str, set[str]] = {}
-        for row in rows:
-            if row["change"] not in {"added", "scoped"} or "platforms" not in row:
-                continue
-            path = row["framework_path"]
-            current = set(row["platforms"])
-            prior = active.get(path)
-            if prior is not None and current < prior:
-                reason = row.get("reason", "")
-                self.assertTrue(reason.strip(), f"scope narrowed without a reason: {path}")
-            active[path] = current
 
     def test_platform_extensions_preserve_prior_scope_rows(self) -> None:
         rows, errors = fp.load(HERE.parents[1])
@@ -944,11 +976,19 @@ def unplannable_rows(rows: list, scope: dict, closure_targets: dict, declared: l
     targets scoped to it; a target another platform builds does not count.
     """
     missing = []
+    active: dict = {}
+    for r in rows:
+        if r["change"] == "added":
+            active[r["framework_path"]] = r
+        elif r["change"] == "removed":
+            active.pop(r["framework_path"], None)
+    overrides = fp.platform_targets(rows)
     for platform, built in sorted(closure_targets.items()):
         known = set(built) | {t["name"] for t in declared if platform in fp.platforms_of(t)}
-        missing.extend(f"{platform}: {r['framework_path']} -> {r['target']}" for r in rows
-                       if r["change"] == "added" and fp.compiled_on(scope, r["framework_path"], platform)
-                       and r["target"] is not None and r["target"] not in known)
+        for path, r in active.items():
+            target = fp.target_on(overrides, path, r, platform)
+            if fp.compiled_on(scope, path, platform) and target is not None and target not in known:
+                missing.append(f"{platform}: {path} -> {target}")
     return missing
 
 

@@ -172,7 +172,6 @@ DEFINITION_RESPELLINGS = {
     "PULP_HAS_WEBGPU": "VELLUM_HAS_WEBGPU",
     "PULP_DAWN_PROCS_HOST_OWNED": "VELLUM_DAWN_PROCS_HOST_OWNED",
     "PULP_VIEW_HAS_GPU_CAPTURE": "VELLUM_VIEW_HAS_GPU_CAPTURE",
-    "PULP_VIEW_OBJC_SUFFIX": "VELLUM_VIEW_OBJC_SUFFIX",
 }
 
 
@@ -2150,6 +2149,11 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                                  else ([], []))
     if declared_errors:
         raise PlanError(declared_errors[0])
+    # The ledger replayed without errors above, so these rows are well formed.
+    target_overrides = (framework_ports.platform_targets(framework_ports.load(repo)[0]) if transferred(repo) else {})
+    adding_rows = ports_added
+    ports_added = {path: {**row, "target": framework_ports.target_on(target_overrides, path, row, platform)}
+                   for path, row in ports_added.items()}
     def units_for(target_platform: str) -> tuple[dict[str, Any] | None, list[tuple[str, dict[str, Any]]]]:
         """Select an indexed closure, or the receipt fallback when no record exists."""
         if target_platform == RECEIPT_PLATFORM and target_platform not in listed:
@@ -2197,7 +2201,8 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
                      if platform in scopes[path]
                      or not (recorded := scopes[path] - {platform})
                      or not recorded.issubset(other_targets)
-                     or not all(target in other_targets[other] for other in recorded))
+                     or not all(framework_ports.target_on(target_overrides, path, adding_rows[path], other)
+                                in other_targets[other] for other in recorded))
     if unknown:
         raise PlanError("the ports ledger adds sources to targets no closure builds and "
                         f"{framework_ports.UNITS} does not declare: {unknown[:5]}")

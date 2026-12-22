@@ -46,6 +46,8 @@ class GrDirectContext;
 #else
 #define PULP_CANVAS_GRAPHITE 0
 #endif
+// Sources imported under Vellum's spelling test this name.
+#define VELLUM_CANVAS_GRAPHITE PULP_CANVAS_GRAPHITE
 #if defined(SK_GANESH)
 #define PULP_CANVAS_GANESH 1
 #else

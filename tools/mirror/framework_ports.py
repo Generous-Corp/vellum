@@ -47,6 +47,11 @@ ledger already adds, to the same target, so the scope can widen or narrow
 without editing a landed row. A declared target in the unit manifest carries
 the same optional list, and each of its sources' scopes must cover it. A v1
 document may hold neither `platforms` nor `scoped` rows.
+
+Platform targets. The closures may compile one source in different targets on
+different platforms. A `scoped` row may carry `platform_targets`, a map from
+platforms in its own scope to the target that compiles the source there; every
+other platform uses the row's target.
 """
 
 from __future__ import annotations
@@ -139,8 +144,8 @@ def platforms_of(entry: dict[str, Any]) -> frozenset[str]:
 
 def row_errors(row: Any, where: str) -> list[str]:
     """What is wrong with one row's shape; empty when it is well formed."""
-    if not isinstance(row, dict) or set(row) - {"platforms"} != ROW_KEYS:
-        return [f"{where}: must have exactly {sorted(ROW_KEYS)}, and optionally platforms"]
+    if not isinstance(row, dict) or set(row) - {"platforms", "platform_targets"} != ROW_KEYS:
+        return [f"{where}: must have exactly {sorted(ROW_KEYS)}, and optionally platforms and platform_targets"]
     errors: list[str] = []
     path, change, origin = row["framework_path"], row["change"], row["origin"]
     if not safe_relative(path) or not path.startswith(FRAMEWORK_PREFIX):
@@ -174,6 +179,22 @@ def row_errors(row: Any, where: str) -> list[str]:
             errors.extend(platform_list_errors(row["platforms"], where))
     elif "platforms" in row:
         errors.append(f"{where}: platforms scope only a compilable source a row adds or scopes")
+    if "platform_targets" in row:
+        overrides = row["platform_targets"]
+        if not scoped:
+            errors.append(f"{where}: only a scoped row names platform_targets")
+        elif not isinstance(overrides, dict) or not overrides:
+            errors.append(f"{where}: platform_targets must be a non-empty map from platform to target")
+        else:
+            scope = row.get("platforms")
+            scope = scope if isinstance(scope, list) else []
+            for platform, name in sorted(overrides.items()):
+                if platform not in scope:
+                    errors.append(f"{where}: platform_targets names {platform}, which is not in the row's platforms")
+                if not isinstance(name, str) or not TARGET_NAME.match(name):
+                    errors.append(f"{where}: platform_targets[{platform}] must name a mirrored target")
+                elif name == row["target"]:
+                    errors.append(f"{where}: platform_targets[{platform}] repeats the row's target")
     if scoped and not compiled(path):
         errors.append(f"{where}: only a compilable source can be scoped")
     if change == "added" and origin == "pulp":
@@ -616,6 +637,25 @@ def scopes(repo: Path, transferred: set[str]) -> tuple[dict[str, frozenset[str]]
     """
     _, _, _, scoped, errors = file_set_scoped(repo, transferred)
     return scoped, errors
+
+
+def platform_targets(rows: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """The per-platform targets in force, by path, for rows that replayed without errors.
+
+    The newest scoped row decides, as it does for the platform scope; adding or
+    removing a path clears what earlier rows named.
+    """
+    found: dict[str, dict[str, str]] = {}
+    for row in rows:
+        found.pop(row["framework_path"], None)
+        if row["change"] == "scoped" and "platform_targets" in row:
+            found[row["framework_path"]] = dict(row["platform_targets"])
+    return found
+
+
+def target_on(overrides: dict[str, dict[str, str]], path: str, row: dict[str, Any], platform: str) -> str | None:
+    """The target that compiles the ledger-added source at path on platform."""
+    return overrides.get(path, {}).get(platform, row["target"])
 
 
 def compiled_on(scope: dict[str, frozenset[str]], path: str, platform: str) -> bool:
