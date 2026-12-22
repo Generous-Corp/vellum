@@ -34,6 +34,7 @@ from verify_mirror_inertness import (  # noqa: E402
 ARCHIVES = ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk")
 INSTALLERS = ("install.sh", "install_core.py")
 LEGACY_PLATFORM = "darwin-arm64"
+UNIVERSAL_PLATFORM = "darwin-universal"
 PULP_REPOSITORY = "Generous-Corp/pulp"
 ANDROID_RELEASE_LEGS = (
     ("android-arm64-v8a", "vellum-gpu-android-arm64-v8a-evidence"),
@@ -224,6 +225,23 @@ def download_source(root: Path, repository: str, run_id: int, name: str, platfor
         (root / identity_name).write_text(json.dumps(identity, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def download_universal(root: Path, repository: str, run_id: int, run_attempt: int) -> None:
+    """Use the newest retained universal validation from this workflow run."""
+    pages = json.loads(subprocess.check_output([
+        "gh", "api", "--paginate", "--slurp", f"repos/{repository}/actions/runs/{run_id}/artifacts",
+    ]), object_pairs_hook=reject_duplicates)
+    attempts = []
+    for page in pages:
+        for row in page["artifacts"]:
+            match = re.fullmatch(r"vellum-universal-sdk-attempt-([1-9][0-9]*)", row["name"])
+            if match and row["expired"] is False and int(match[1]) <= run_attempt:
+                attempts.append(int(match[1]))
+    if not attempts:
+        raise ValueError("no retained universal SDK validation for this attempt")
+    download_source(root, repository, run_id, f"vellum-universal-sdk-attempt-{max(attempts)}",
+                    UNIVERSAL_PLATFORM, validated=False)
+
+
 def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dict[str, int]:
     """Bind each leg to the newest validation bundle uploaded by this run.
 
@@ -252,7 +270,7 @@ def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dic
 def archives(version: str, platform: str) -> tuple[str, ...]:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("invalid release version")
-    kinds = ARCHIVES if platform != "darwin-x64" else ARCHIVES[:1]
+    kinds = ARCHIVES if platform not in ("darwin-x64", UNIVERSAL_PLATFORM) else ARCHIVES[:1]
     return tuple(f"{kind}-{version}-{platform}.tar.gz" for kind in kinds)
 
 
@@ -336,7 +354,10 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
     rows = {name: trusted / name for name in (*INSTALLERS, "SHA256SUMS")}
     for name in ("release-trust.json", "immutable-release-preflight.json", "release-tag-protection.json"):
         rows[name] = root / name
-    for platform in platforms:
+    release_platforms = [*platforms]
+    if {"darwin-arm64", "darwin-x64"}.issubset(platforms) and (root / "gpu" / UNIVERSAL_PLATFORM).is_dir():
+        release_platforms.append(UNIVERSAL_PLATFORM)
+    for platform in release_platforms:
         contract = publication_contract(platform)
         sdk, *companions = archives(version, platform)
         rows.update({name: root / "gpu" / platform / name
@@ -344,6 +365,11 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
         for sidecar in sdk_assets(version, platform)[1:]:
             rows[sidecar] = root / "gpu" / platform / sidecar
         suffix = "" if platform == LEGACY_PLATFORM else f"-{platform}"
+        if platform == UNIVERSAL_PLATFORM:
+            # Keep the assembly receipt under its own schema/name. It is not a
+            # substitute for per-platform SDK or installed-validation receipts.
+            rows["universal-assembly-verification.json"] = (
+                root / "gpu" / platform / "universal-assembly-verification.json")
         names = ["sdk-verification", "sdk-installed-validation"]
         if contract["companions"]:
             names.extend(("gpu-runtime-verification", "rmlui-sdk-verification"))
@@ -368,8 +394,12 @@ def checksum_line(path: Path) -> str:
 
 def write_checksums(root: Path, version: str, platforms: list[str]) -> None:
     lines = [checksum_line(root / "trusted" / name) for name in INSTALLERS]
-    for platform in platforms:
-        for name in sdk_assets(version, platform):
+    release_platforms = [*platforms]
+    if {"darwin-arm64", "darwin-x64"}.issubset(platforms) and (root / "gpu" / UNIVERSAL_PLATFORM).is_dir():
+        release_platforms.append(UNIVERSAL_PLATFORM)
+    for platform in release_platforms:
+        names = sdk_assets(version, platform)
+        for name in names:
             lines.append(checksum_line(root / "gpu" / platform / name))
     (root / "trusted/SHA256SUMS").write_bytes("".join(sorted(lines)).encode("ascii"))
 
@@ -556,6 +586,7 @@ def check_mirror(mirror: object) -> None:
 APPLICATION_PROFILES = {
     "darwin-arm64": True,
     "darwin-x64": False,
+    "darwin-universal": True,
     "linux-x64": False,
     "windows-x64": False,
     "android-arm64-v8a": False,
@@ -577,6 +608,9 @@ def publication_contract(platform: str) -> dict[str, bool]:
     full asset set, whether or not it has a pinned-Skia build profile yet.
     """
     intel = platform == "darwin-x64"
+    if platform == UNIVERSAL_PLATFORM:
+        # Only the main SDK has matching application-profile build legs.
+        return {"companions": False, "web_payload": False}
     return {"companions": not intel, "web_payload": not intel}
 
 
@@ -992,7 +1026,8 @@ def main() -> int:
         elif args.command == "checksums":
             write_checksums(root, version, platforms)
         else:
-            if args.platform not in platforms:
+            if args.platform not in platforms and not (args.platform == UNIVERSAL_PLATFORM
+                    and {"darwin-arm64", "darwin-x64"}.issubset(platforms)):
                 raise ValueError("SDK verification platform is outside the release matrix")
             verify_sdk(root, version, args.platform, os.environ["SOURCE_COMMIT"])
     except (KeyError, OSError, TypeError, ValueError,
