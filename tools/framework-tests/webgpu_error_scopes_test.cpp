@@ -11,10 +11,10 @@
 // timing-stress-exempt: the clock is a 3 s deadline for Dawn to deliver an
 // error scope's result; the checks are about which errors were caught.
 
+#include "framework_dawn.hpp"
 #include "framework_test.hpp"
 
-#include <gpu_runtime/dawn_native_bootstrap.hpp>
-#include <gpu_runtime/gpu_surface.hpp>
+#include <vellum/render/gpu_surface.hpp>
 #include <vellum/state/store.hpp>
 #include <vellum/view/script_engine.hpp>
 #include <vellum/view/view.hpp>
@@ -31,7 +31,7 @@ namespace {
 
 namespace view = vellum::view;
 
-std::unique_ptr<gpu_runtime::GpuSurface> g_surface;
+std::unique_ptr<vellum::render::GpuSurface> g_surface;
 
 constexpr const char* kValidWgsl = R"WGSL(
 @vertex fn vs(@builtin(vertex_index) i : u32) -> @builtin(position) vec4f {
@@ -232,16 +232,16 @@ int main() {
     // The device library leaves Dawn's proc table to the host; this executable
     // is the host, so it registers the library's own native table.
     std::string bootstrap_error;
-    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error)) {
+    if (!framework_test::register_framework_dawn("framework-test", &bootstrap_error)) {
         std::printf("SKIP Dawn bootstrap unavailable: %s\n", bootstrap_error.c_str());
         return 77;
     }
-    g_surface = gpu_runtime::GpuSurface::create_dawn();
-    gpu_runtime::GpuSurface::Config config;
+    g_surface = vellum::render::GpuSurface::create_dawn();
+    vellum::render::GpuSurface::Config config;
     config.width = 64;
     config.height = 64;
     config.vsync = false;
-    config.backend_preference = gpu_runtime::GpuSurface::AdapterBackendPreference::null_backend;
+    config.backend_preference = vellum::render::GpuSurface::AdapterBackendPreference::null_backend;
     if (!g_surface || !g_surface->initialize(config) || !g_surface->adapter_info().native_bridge) {
         std::printf("SKIP no Dawn adapter available\n");
         return 77;

@@ -7,10 +7,10 @@
 // Runs on the default script engine. Exits 77 (skipped) when the host has no
 // rendering adapter.
 
+#include "framework_dawn.hpp"
 #include "framework_test.hpp"
 
-#include <gpu_runtime/dawn_native_bootstrap.hpp>
-#include <gpu_runtime/gpu_surface.hpp>
+#include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/state/store.hpp>
 #include <vellum/view/canvas_widget.hpp>
@@ -31,17 +31,17 @@ namespace view = vellum::view;
 constexpr uint32_t kWidth = 64;
 constexpr uint32_t kHeight = 32;
 
-std::unique_ptr<gpu_runtime::GpuSurface> g_surface;
+std::unique_ptr<vellum::render::GpuSurface> g_surface;
 
 // Sets up g_surface on a real adapter and returns 0, or returns 77 (skipped).
 int open_surface() {
     std::string bootstrap_error;
-    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error)) {
+    if (!framework_test::register_framework_dawn("framework-test", &bootstrap_error)) {
         std::printf("SKIP Dawn bootstrap unavailable: %s\n", bootstrap_error.c_str());
         return 77;
     }
-    auto candidate = gpu_runtime::GpuSurface::create_dawn();
-    gpu_runtime::GpuSurface::Config config;
+    auto candidate = vellum::render::GpuSurface::create_dawn();
+    vellum::render::GpuSurface::Config config;
     config.width = kWidth;
     config.height = kHeight;
     config.vsync = false;

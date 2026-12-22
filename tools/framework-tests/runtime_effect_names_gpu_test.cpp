@@ -17,11 +17,11 @@
 // editor. Offscreen only; the executable exits 77 (skipped) when there is no
 // Dawn adapter or the adapter composites no shader output.
 
+#include "framework_dawn.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
-#include <gpu_runtime/dawn_native_bootstrap.hpp>
-#include <gpu_runtime/gpu_surface.hpp>
+#include <vellum/render/gpu_surface.hpp>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/render/skia_surface.hpp>
 
@@ -35,7 +35,7 @@
 
 namespace {
 
-using gpu_runtime::GpuSurface;
+using vellum::render::GpuSurface;
 using vellum::render::SkiaSurface;
 namespace canvas = vellum::canvas;
 
@@ -338,7 +338,7 @@ int main() {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
-    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
+    if (!framework_test::register_framework_dawn("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     auto probe = make_fixture(static_cast<uint32_t>(kCell), kCell);
     if (!probe.gpu || !probe.skia || !probe.skia->is_available())

@@ -3,10 +3,10 @@
 // Skia, which is the path CanvasWidget::paint takes in a live view.
 #pragma once
 
+#include "framework_dawn.hpp"
 #include "threejs_harness.hpp"
 
-#include <gpu_runtime/dawn_native_bootstrap.hpp>
-#include <gpu_runtime/gpu_surface.hpp>
+#include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/view/canvas_widget.hpp>
 
@@ -26,14 +26,14 @@ enum class AdapterNeed {
     validation,
 };
 
-inline std::unique_ptr<gpu_runtime::GpuSurface>& surface() {
-    static std::unique_ptr<gpu_runtime::GpuSurface> instance;
+inline std::unique_ptr<vellum::render::GpuSurface>& surface() {
+    static std::unique_ptr<vellum::render::GpuSurface> instance;
     return instance;
 }
 
-inline std::unique_ptr<gpu_runtime::GpuSurface> try_surface(gpu_runtime::GpuSurface::AdapterBackendPreference backend) {
-    auto candidate = gpu_runtime::GpuSurface::create_dawn();
-    gpu_runtime::GpuSurface::Config config;
+inline std::unique_ptr<vellum::render::GpuSurface> try_surface(vellum::render::GpuSurface::AdapterBackendPreference backend) {
+    auto candidate = vellum::render::GpuSurface::create_dawn();
+    vellum::render::GpuSurface::Config config;
     config.width = 320;
     config.height = 220;
     config.vsync = false;
@@ -47,11 +47,11 @@ inline int open_surface(AdapterNeed need) {
     // The device library leaves Dawn's proc table to the host; this executable
     // is the host, so it registers the library's own native table.
     std::string bootstrap_error;
-    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error)) {
+    if (!framework_test::register_framework_dawn("framework-test", &bootstrap_error)) {
         std::printf("SKIP Dawn bootstrap unavailable: %s\n", bootstrap_error.c_str());
         return 77;
     }
-    using Backend = gpu_runtime::GpuSurface::AdapterBackendPreference;
+    using Backend = vellum::render::GpuSurface::AdapterBackendPreference;
     // VELLUM_THREEJS_TEST_ADAPTER=null runs as a host with no real adapter.
     const char* forced = std::getenv("VELLUM_THREEJS_TEST_ADAPTER");
     const bool null_only = forced != nullptr && std::string(forced) == "null";

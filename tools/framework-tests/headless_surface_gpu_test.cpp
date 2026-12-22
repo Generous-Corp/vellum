@@ -7,9 +7,9 @@
 //
 // timing-stress-exempt: the clock only makes a unique temporary directory name.
 
+#include "framework_dawn.hpp"
 #include "framework_test.hpp"
 
-#include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/render/headless_surface.hpp>
 
@@ -311,7 +311,7 @@ std::unique_ptr<HeadlessSurface> create_probe(std::string& error) {
 
 int main() {
     std::string bootstrap_error;
-    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error)) {
+    if (!framework_test::register_framework_dawn("framework-test", &bootstrap_error)) {
         std::printf("%s Dawn bootstrap unavailable: %s\n", kNoGpuExit == 77 ? "SKIP" : "FAIL",
                     bootstrap_error.c_str());
         return kNoGpuExit;

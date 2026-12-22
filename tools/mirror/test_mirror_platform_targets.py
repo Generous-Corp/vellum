@@ -515,15 +515,20 @@ def display_missing_cases(source: str) -> list[str]:
     return bad
 
 
-class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
-    """Tests that use a gpu_runtime type need PULP_GPU_RUNTIME, which only macOS has."""
+class GpuRuntimePlatformGuardsTest(unittest.TestCase):
+    """Keep the macOS GPU framework tests in their declared lane."""
 
-    def test_every_test_naming_a_gpu_runtime_type_is_registered_on_apple_only(self) -> None:
+    def test_gpu_bootstrap_cpp_tests_are_registered_on_macos_only(self) -> None:
         tests = HERE.parent / "framework-tests"
         text = (tests / "CMakeLists.txt").read_text(encoding="utf-8")
         # wgsl_validate_test.cpp is a build tool that links the device layer itself.
-        names = [path.name for path in sorted(tests.glob("*_test.cpp"))
-                 if "gpu_runtime::" in path.read_text(encoding="utf-8") and path.name != "wgsl_validate_test.cpp"]
+        names = []
+        for path in sorted(tests.glob("*_test.cpp")):
+            if path.name == "wgsl_validate_test.cpp":
+                continue
+            source = path.read_text(encoding="utf-8")
+            if "gpu_runtime::" in source or "framework_test::register_framework_dawn" in source:
+                names.append(path.name)
         self.assertGreaterEqual(len(names), 8)
         unguarded = []
         for name in names:

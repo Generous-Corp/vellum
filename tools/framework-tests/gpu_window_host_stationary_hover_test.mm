@@ -18,10 +18,10 @@
 // timing-stress-exempt: the clock only bounds how long each run-loop pass
 // waits; every check is about which frame showed hover, not when.
 
+#include "framework_dawn.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
-#include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/view.hpp>
 #include <vellum/view/window_host.hpp>
@@ -347,7 +347,7 @@ int main() {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
-    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
+    if (!framework_test::register_framework_dawn("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     @autoreleasepool {
         return framework_test::run_all();

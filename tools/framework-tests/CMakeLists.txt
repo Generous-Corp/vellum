@@ -784,15 +784,8 @@ else()
     target_compile_definitions(vellum-framework-draco-decoder-test PRIVATE VELLUM_TEST_EXPECT_DRACO=0)
 endif()
 
-# The scripted WebGPU binding against a headless Dawn device (the Null
-# adapter). The provider exports the gpu_runtime surface ABI, so these tests
-# use Vellum::Gpu and keep the provider's Dawn copy process-wide. They need the
-# GPU backend; each exits 77 and is skipped when no adapter is available.
-# Pulp forwards the device layer to gpu-runtime on macOS only (tools/cmake/
-# PulpGpuRuntime.cmake sets the gpu-runtime switch there), which is what makes
-# vellum::render::GpuSurface the same type as gpu_runtime::GpuSurface. Linux
-# and Windows compile Pulp's own device layer, so these tests, which hand a
-# gpu_runtime surface to the framework, build only where the two are one type.
+# The scripted WebGPU binding runs on Dawn's Null adapter. The macOS tests
+# use Vellum::Gpu so the framework shares the provider's Dawn proc table.
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET vellum-gpu)
     vellum_add_framework_test(webgpu-error-scopes
         SOURCES webgpu_error_scopes_test.cpp
@@ -1225,10 +1218,8 @@ vellum_add_framework_test(render-pass
 
 # The WGSL validator behind vellum_add_wgsl_shaders(): it compiles each shader
 # on Dawn's Null adapter. It compiles the render unit's WGSL helper and
-# diagnostics itself and links the device layer directly, as the gpu-runtime
-# device test does, so it never loads a second copy of the render unit. Nothing
-# here installs it. It is a test-side executable, so its source carries the
-# test file name and is recorded as registered for the check below.
+# diagnostics itself. On macOS the device and WebGPU calls use the same
+# shared provider so Dawn has one proc table.
 add_executable(vellum-wgsl-validate wgsl_validate_test.cpp
     "${PROJECT_SOURCE_DIR}/framework/core/render/src/wgsl_compile.cpp"
     "${PROJECT_SOURCE_DIR}/framework/core/render/src/wgsl_diagnostics.cpp")
@@ -1240,7 +1231,11 @@ target_include_directories(vellum-wgsl-validate PRIVATE
 # helper sources compiled here see the same device layer.
 target_compile_definitions(vellum-wgsl-validate PRIVATE
     "$<TARGET_PROPERTY:vellum-mirror-render-2d,INTERFACE_COMPILE_DEFINITIONS>")
-target_link_libraries(vellum-wgsl-validate PRIVATE VellumGpuRuntime::Device VellumGpuRuntime::Dawn)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    target_link_libraries(vellum-wgsl-validate PRIVATE Vellum::DawnHeaders)
+else()
+    target_link_libraries(vellum-wgsl-validate PRIVATE VellumGpuRuntime::Device VellumGpuRuntime::Dawn)
+endif()
 if(TARGET Vellum::MirrorGpu_device_api)
     # The framework-port ledger supplies the device layer on every platform
     # where this target is available, including the macOS M161 closure.
