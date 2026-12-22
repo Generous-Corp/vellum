@@ -33,7 +33,12 @@ timeline::TickPosition TickProjection::tick_at(float x) const noexcept {
                            static_cast<double>(pixels_.extent);
     const auto clamped = std::clamp(normalized, 0.0, 1.0);
     const auto offset = static_cast<double>(visible_duration_.value) * clamped;
-    return {visible_start_.value + static_cast<std::int64_t>(std::llround(offset))};
+    const auto duration = static_cast<double>(visible_duration_.value);
+    if (offset >= duration)
+        return visible_end();
+    const auto rounded = std::llround(offset);
+    const auto bounded = std::min<std::int64_t>(rounded, visible_duration_.value);
+    return {visible_start_.value + bounded};
 }
 
 runtime::Result<PitchProjection, ViewportProjectionError>

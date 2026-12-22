@@ -23,6 +23,7 @@ int main() {
         {std::numeric_limits<std::int64_t>::max()}, {0.0f, 1.0f});
     assert(extreme_time);
     assert(std::abs(extreme_time->x_at({std::numeric_limits<std::int64_t>::max()}) - 2.0f) < 0.001f);
+    assert(extreme_time->tick_at(1.0f).value == -1);
 
     auto pitch = PitchProjection::create(36, 60, {4.0f, 250.0f});
     assert(pitch);
