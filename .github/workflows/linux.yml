@@ -210,6 +210,8 @@ jobs:
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
       - name: Build and validate the installed Linux ARM64 SDK smoke
+        env:
+          CCACHE_DISABLE: "1"
         run: |
           set -euo pipefail
           sdk_dir="$RUNNER_TEMP/vellum-sdk-linux-arm64"
