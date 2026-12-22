@@ -52,3 +52,8 @@ test('keeps Pulp source metadata in a deterministic source provenance record', (
     const document = pulpV1ToDesignIR({ ...input, source: 'new-source', imported_at: '2026-12-22T00:00:00Z' });
     assert.deepEqual(document.source.provenance, { source: 'unknown', importedAt: '2026-12-22T00:00:00Z' });
 });
+
+test('does not treat unrelated top-level objects as tokens when tokens are absent', () => {
+    const document = pulpV1ToDesignIR({ ...input, tokens: undefined, asset_manifest: undefined });
+    assert.deepEqual(document.tokens, {});
+});

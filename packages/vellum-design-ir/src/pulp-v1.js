@@ -112,7 +112,7 @@ function mapAssets(value) {
 }
 
 function mapTokens(value, key) {
-    const tokens = value?.tokens ?? value?.tokens_v1 ?? value;
+    const tokens = value?.tokens ?? value?.tokens_v1;
     if (!tokens || typeof tokens !== 'object') return undefined;
     const output = {};
     for (const [group, values] of Object.entries(tokens)) {
@@ -153,7 +153,7 @@ export function pulpV1ToDesignIR(input, options = {}) {
     const diagnostics = Array.isArray(value.diagnostics)
         ? value.diagnostics.map(mapDiagnostic) : [];
     const root = value.root ?? value;
-    const tokens = mapTokens(value.tokens ?? value, key);
+    const tokens = mapTokens(value, key);
     return normalizeImport({ source, root: mapNode(root, '$.root'), tokens,
         assets: mapAssets(value), diagnostics }, options);
 }

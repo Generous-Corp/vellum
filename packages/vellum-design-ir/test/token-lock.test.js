@@ -67,3 +67,18 @@ test('preserves single-quoted values and escapes apostrophes', () => {
     assert.equal(result.ok, true);
     assert.match(result.updatedMarkdown, /primary: 'Alice''s patch'/);
 });
+
+test('preserves CRLF on the rewritten source line', () => {
+    const md = '---\r\nspacing:\r\n  md: 24px\r\n---\r\n';
+    const result = lockTokenInDesignMd(md, '', 'spacing.md', '18px');
+    assert.equal(result.ok, true);
+    assert.equal(result.updatedMarkdown, '---\r\nspacing:\r\n  md: 18px\r\n---\r\n');
+});
+
+test('rejects YAML syntax in unquoted replacements', () => {
+    for (const value of ['bad\nnext: line', 'bad # comment', '"quoted"', "'quoted'"]) {
+        const result = lockTokenInDesignMd(fixture, '', 'spacing.md', value);
+        assert.equal(result.ok, false);
+        assert.equal(result.updatedMarkdown, fixture);
+    }
+});

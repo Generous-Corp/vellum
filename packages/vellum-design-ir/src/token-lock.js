@@ -7,7 +7,7 @@ function frontmatter(markdown) {
     const opening = markdown.match(/^---(?:\r?\n)/)[0].length;
     const match = /(?:^|\n)---[ \t]*(?:\r?\n|$)/.exec(markdown.slice(opening));
     if (!match) return null;
-    return { yaml: markdown.slice(opening, opening + match.index), firstLine: 2 };
+    return { yaml: markdown.slice(opening, opening + match.index).replace(/\r$/, ''), firstLine: 2 };
 }
 
 function stripComment(value) {
@@ -116,16 +116,21 @@ export function lockTokenInDesignMd(markdown, targetOrAnchor, propertyPathOrValu
     const absoluteLine = fm.firstLine + leaf.line;
     if (absoluteLine < 1 || absoluteLine > allLines.length) return failure(markdown, 'could not locate the token source line');
     const lineIndex = absoluteLine - 1;
+    const hadCarriageReturn = allLines[lineIndex].endsWith('\r');
     const line = allLines[lineIndex].replace(/\r$/, '');
     const keyPattern = new RegExp(`^(\\s*)${leaf.key.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&')}(\\s*):(\\s*)(.*)$`);
     const match = keyPattern.exec(line);
     if (!match) return failure(markdown, `could not unambiguously locate token \`${target.group}.${target.name}\` in DESIGN.md source`);
     const raw = stripComment(match[4]).trim();
+    const rawQuote = raw[0] === '"' || raw[0] === "'" ? raw[0] : '';
+    if (!rawQuote && (newValue.includes('\n') || /\s#/.test(newValue) || newValue.startsWith('"') || newValue.startsWith("'"))) {
+        return failure(markdown, 'unquoted token values cannot contain YAML syntax');
+    }
     const prefix = `${match[1]}${leaf.key}${match[2]}:${match[3]}`;
     const rawOffset = match[4].indexOf(raw);
     const suffix = rawOffset < 0 ? '' : match[4].slice(rawOffset + raw.length);
-    const updated = `${prefix}${render(newValue, raw[0] === '"' || raw[0] === "'" ? raw[0] : '')}${suffix}`;
-    allLines[lineIndex] = updated;
+    const updated = `${prefix}${render(newValue, rawQuote)}${suffix}`;
+    allLines[lineIndex] = `${updated}${hadCarriageReturn ? '\r' : ''}`;
     return { ok: true, error: '', updatedMarkdown: allLines.join('\n'), previousValue: String(leaf.value), line: absoluteLine };
 }
 
