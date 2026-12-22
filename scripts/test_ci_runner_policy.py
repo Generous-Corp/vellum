@@ -173,6 +173,7 @@ STERILE_RUNS_ON = (
 # Helper jobs in gpu-macos.yml, by name, with their exact runner. They never
 # run a proof, so they are not held to the GPU selector.
 GPU_HOSTED_JOBS = {
+    "sdk-android-release": "runs-on: ubuntu-latest",
     "sdk-intel-release": "runs-on: macos-15-intel",
     "sdk-ios-device-release": "runs-on: macos-15",
     "sdk-ios-simulator-release": "runs-on: macos-15",
@@ -3469,6 +3470,36 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("vellum.provider-exports-in-tree", checks)
         self.assertIn("vellum.framework.modifier-keys", checks)
 
+    def test_android_release_produces_both_abi_artifacts(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
+        jobs = workflow_jobs(gpu)
+        self.assertIn("sdk-android-release", list(jobs))
+        producer = jobs["sdk-android-release"]
+        for line in ("    name: sdk-android-release", "    runs-on: ubuntu-latest"):
+            self.assertIn(line, producer.splitlines())
+        self.assertIn("github.event_name == 'push'", producer)
+        for ref in ("refs/tags/v", "refs/tags/dry-run/v"):
+            self.assertIn(f"startsWith(github.ref, '{ref}')", producer)
+        for forbidden in ("    strategy:", "    environment:", "continue-on-error:", "secrets."):
+            self.assertNotIn(forbidden, producer)
+        self.assertIn("persist-credentials: false", producer)
+        self.assertIn("ANDROID_NDK_VERSION: 30.0.14904198", producer)
+        steps = job_step_blocks(producer)
+        build = steps["Build both Android SDKs"]
+        for required in ("for abi in arm64-v8a x86_64", "--target", "--android-ndk",
+                         "build_sdk_artifact.py", "compare_sdk_archives.py",
+                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py"):
+            self.assertIn(required, build)
+        binding = steps["Bind renderer evidence to the Android build"]
+        self.assertIn("len(jobs) != 1", binding)
+        self.assertIn('"source_run_attempt"', binding)
+        for abi in ("arm64-v8a", "x86_64"):
+            upload = steps[f"Retain the Android {abi} SDK"]
+            self.assertIn(f"name: vellum-gpu-android-{abi}-evidence", upload)
+            self.assertIn(f"path: ${{{{ runner.temp }}}}/sdk-android-{abi}/*", upload)
+            self.assertIn("if-no-files-found: error", upload)
+            self.assertIn("retention-days: 90", upload)
+
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
         finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
         selector = run_block(finalizer, "Select release platforms")
@@ -3503,7 +3534,8 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertEqual(outputs["legacy-only"], "true")
             self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
                              ["darwin-arm64"])
-            workflow.write_text(gpu)
+            android_producer = workflow_jobs(gpu)["sdk-android-release"]
+            workflow.write_text(gpu.replace("  sdk-android-release:\n" + android_producer, ""))
             git("add", ".github")
             git("commit", "-q", "-m", "Intel release")
             new = git("rev-parse", "HEAD")
@@ -3518,8 +3550,7 @@ class RunnerPolicyTests(unittest.TestCase):
                              ["darwin-arm64", "darwin-x64", "ios-device-arm64", "ios-simulator-arm64"])
             self.assertEqual(matrix["include"][1]["source_artifact"],
                              "vellum-gpu-macos-intel-evidence")
-            android_stub = """\n  sdk-android-release:\n    name: sdk-android-release\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo android producer\n      - uses: actions/upload-artifact@v4\n"""
-            workflow.write_text(gpu + android_stub)
+            workflow.write_text(gpu)
             git("add", ".github")
             git("commit", "-q", "-m", "Android release producer")
             android_source = git("rev-parse", "HEAD")
@@ -3635,7 +3666,7 @@ class RunnerPolicyTests(unittest.TestCase):
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
         self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
-                                        "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release",
+                                        "gpu-macos-arm64", "gpu-package-offslot", "sdk-android-release", "sdk-intel-release",
                                         "sdk-ios-device-release", "sdk-ios-simulator-release", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job

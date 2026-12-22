@@ -36,6 +36,48 @@ def touch(root: Path, relative: str) -> Path:
     return path
 
 
+class AndroidToolchainTests(unittest.TestCase):
+    def test_build_uses_the_selected_ndk_and_abi(self):
+        class Configured(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as temporary:
+            ndk = Path(temporary) / "ndk"
+            toolchain = touch(ndk, "build/cmake/android.toolchain.cmake")
+            for abi in ("arm64-v8a", "x86_64"):
+                args = builder.parser().parse_args([
+                    "--output-dir", temporary, "--graphics", "off",
+                    "--target", f"android-{abi}", "--android-ndk", str(ndk)])
+
+                def configure_only(command):
+                    self.assertIn(f"-DCMAKE_TOOLCHAIN_FILE={toolchain.resolve()}", command)
+                    self.assertIn(f"-DANDROID_ABI={abi}", command)
+                    self.assertIn("-DANDROID_PLATFORM=android-26", command)
+                    raise Configured
+
+                with mock.patch.object(builder, "source_identity", return_value=("a" * 40, True)), \
+                     mock.patch.object(builder, "run", side_effect=configure_only):
+                    with self.assertRaises(Configured):
+                        builder.build(args)
+
+    def test_missing_toolchain_and_unknown_abi_fail_before_configure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for target, ndk in (("android-arm64-v8a", None),
+                                ("android-x86_64", Path(temporary)),
+                                ("android-mips", Path(temporary)),
+                                ("linux-x64", Path(temporary))):
+                with self.subTest(target=target, ndk=ndk):
+                    argv = ["--output-dir", temporary, "--graphics", "off", "--target", target]
+                    if ndk is not None:
+                        argv += ["--android-ndk", str(ndk)]
+                    args = builder.parser().parse_args(argv)
+                    with mock.patch.object(builder, "source_identity", return_value=("a" * 40, True)), \
+                         mock.patch.object(builder, "run") as run:
+                        with self.assertRaises(builder.ArtifactError):
+                            builder.build(args)
+                        run.assert_not_called()
+
+
 class ConfiguredVersionTests(unittest.TestCase):
     def test_build_requires_one_exact_cmake_project_version(self):
         entry = f"CMAKE_PROJECT_VERSION:STATIC={builder.FRAMEWORK_VERSION}"
