@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -278,6 +279,34 @@ class ValidationRetentionTest(unittest.TestCase):
             self.assertEqual((matrix.trusted_leg(root, self.PLATFORM) /
                               "trusted-sdk-verification.json").read_text(), "attempt-1")
 
+    def test_download_validation_accepts_hyphenated_android_platform(self) -> None:
+        import sdk_release_matrix as matrix
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "android.zip"
+            with ZipFile(archive, "w") as output:
+                output.writestr("trusted-sdk-verification.json", "android")
+            payload = archive.read_bytes()
+            digest = "sha256:" + hashlib.sha256(payload).hexdigest()
+            listing = json.dumps([{"artifacts": [{
+                "id": 17,
+                "name": "vellum-trusted-sdk-validation-android-arm64-v8a-attempt-1",
+                "expired": False,
+                "digest": digest,
+            }]}])
+            with mock.patch.object(matrix.subprocess, "check_output", return_value=listing.encode()), \
+                 mock.patch.object(matrix.subprocess, "run", side_effect=lambda args, **kwargs: (
+                     kwargs["stdout"].write(payload),
+                     type("Result", (), {"returncode": 0})(),
+                 )[1]):
+                matrix.download_validation(root, ["android-arm64-v8a"], "o/r", "42")
+            self.assertEqual(
+                (root / "trusted" / "vellum-trusted-sdk-validation-android-arm64-v8a-attempt-1" /
+                 "trusted-sdk-verification.json").read_text(),
+                "android",
+            )
+
     def test_the_finalizer_selects_before_it_reads_any_bundle(self) -> None:
         steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["finalize-sdk-release"]["steps"]
         names = [step.get("name") for step in steps]
@@ -442,7 +471,8 @@ class RendererBindingTest(unittest.TestCase):
             (root / "renderer-archive").write_bytes(b"fetched renderer archive")
             digest = hashlib.sha256((root / "renderer-archive").read_bytes()).hexdigest()
             for platform, job in (("darwin-arm64", "gpu-macos-arm64"),
-                                  ("darwin-x64", "sdk-intel-release")):
+                                  ("darwin-x64", "sdk-intel-release"),
+                                  ("android-arm64-v8a", "sdk-android-release")):
                 (root / "source-run-jobs.json").write_text(json.dumps([{"jobs": [{"name": job, "id": 99,
                     "conclusion": "success", "head_sha": "a" * 40, "run_attempt": 1}]}]))
                 binding = {"schema": "vellum.renderer-leg-binding.v1", "platform": platform,
