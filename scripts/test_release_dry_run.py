@@ -1537,9 +1537,6 @@ class Wiring(unittest.TestCase):
                       provenance)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class IOSSdkReleaseContract(unittest.TestCase):
     def test_profiles_and_release_assets_cover_both_ios_families(self) -> None:
         import sdk_target_profile
@@ -1571,7 +1568,26 @@ class IOSSdkReleaseContract(unittest.TestCase):
         self.assertIn("ios-device-arm64", selector)
         self.assertIn("ios-simulator-arm64", selector)
 
+    def test_ios_release_legs_retain_complete_release_evidence(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+        for job, platform, label in (("sdk-ios-device-release", "ios-device-arm64", "iOS device"),
+                                     ("sdk-ios-simulator-release", "ios-simulator-arm64", "iOS simulator")):
+            with self.subTest(job=job):
+                section = re.split(r"\n  [A-Za-z0-9_-]+:\n", workflow.split(f"  {job}:\n", 1)[1], maxsplit=1)[0]
+                self.assertIn(f"Bind renderer evidence to the {label} build", section)
+                self.assertIn(f'"platform": "{platform}"', section)
+                self.assertIn("scan_sdk_builder_paths.py", section)
+                self.assertIn("sdk-builder-paths.json", section)
+                self.assertIn("build_sterile_acceptance_bundle.py", section)
+                self.assertIn("vellum-sterile-acceptance.tar.gz", section)
+                self.assertIn("shasum -a 256 -c INSTALLER_SHA256SUMS", section)
+                self.assertIn("renderer-binding.json", section)
+
     def test_renderer_binding_uses_the_family_specific_source_jobs(self) -> None:
         source = (ROOT / "scripts/sdk_release_matrix.py").read_text()
         self.assertIn('"ios-device-arm64": "sdk-ios-device-release"', source)
         self.assertIn('"ios-simulator-arm64": "sdk-ios-simulator-release"', source)
+
+
+if __name__ == "__main__":
+    unittest.main()

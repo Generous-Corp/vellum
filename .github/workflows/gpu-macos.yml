@@ -2792,7 +2792,37 @@ jobs:
           python3 scripts/build_sdk_artifact.py --target ios-device-arm64 \
             --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk-ios-device"
           cp scripts/install.sh scripts/install_core.py "$RUNNER_TEMP/sdk-ios-device/"
+          (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
           (cd "$RUNNER_TEMP/sdk-ios-device" && shasum -a 256 * | LC_ALL=C sort > SHA256SUMS)
+          archive=("$RUNNER_TEMP/sdk-ios-device"/vellum-sdk-*-ios-device-arm64.tar.gz)
+          test "${#archive[@]}" = 1
+          python3 -I scripts/scan_sdk_builder_paths.py \
+            --archive "${archive[0]}" --builder-roots-from-env \
+            --output "$RUNNER_TEMP/sdk-ios-device/sdk-builder-paths.json"
+          python3 -I scripts/build_sterile_acceptance_bundle.py \
+            --output "$RUNNER_TEMP/sdk-ios-device/vellum-sterile-acceptance.tar.gz" \
+            --json > "$RUNNER_TEMP/sdk-ios-device/sterile-acceptance-bundle.json"
+      - name: Bind renderer evidence to the iOS device build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source_job_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name == env.GITHUB_JOB) | .id' | head -n1)"
+          test "$source_job_id" -gt 0
+          export SOURCE_JOB_ID="$source_job_id"
+          archive=("$RUNNER_TEMP/sdk-ios-device"/vellum-sdk-*-ios-device-arm64.tar.gz)
+          test "${#archive[@]}" = 1
+          python3 - "$VELLUM_SKIA_ARCHIVE" "$GITHUB_SHA" "${archive[0]}" "$RUNNER_TEMP/sdk-ios-device/renderer-binding.json" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          renderer, source, archive, output = map(pathlib.Path, sys.argv[1:])
+          lock = pathlib.Path("gpu-runtime/renderer-lock.json")
+          value = {"schema": "vellum.renderer-leg-binding.v1", "platform": "ios-device-arm64",
+                   "source_job": os.environ["GITHUB_JOB"], "source_run_id": int(os.environ["GITHUB_RUN_ID"]),
+                   "source_job_id": int(os.environ["SOURCE_JOB_ID"]), "source_run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                   "source_commit": str(source), "renderer_archive_sha256": hashlib.sha256(renderer.read_bytes()).hexdigest(),
+                   "renderer_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest()}
+          output.write_text(json.dumps(value, sort_keys=True) + "\n")
+          PY
       - name: Retain the device SDK release evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -2851,7 +2881,37 @@ jobs:
           python3 scripts/build_sdk_artifact.py --target ios-simulator-arm64 \
             --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk-ios-simulator"
           cp scripts/install.sh scripts/install_core.py "$RUNNER_TEMP/sdk-ios-simulator/"
+          (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
           (cd "$RUNNER_TEMP/sdk-ios-simulator" && shasum -a 256 * | LC_ALL=C sort > SHA256SUMS)
+          archive=("$RUNNER_TEMP/sdk-ios-simulator"/vellum-sdk-*-ios-simulator-arm64.tar.gz)
+          test "${#archive[@]}" = 1
+          python3 -I scripts/scan_sdk_builder_paths.py \
+            --archive "${archive[0]}" --builder-roots-from-env \
+            --output "$RUNNER_TEMP/sdk-ios-simulator/sdk-builder-paths.json"
+          python3 -I scripts/build_sterile_acceptance_bundle.py \
+            --output "$RUNNER_TEMP/sdk-ios-simulator/vellum-sterile-acceptance.tar.gz" \
+            --json > "$RUNNER_TEMP/sdk-ios-simulator/sterile-acceptance-bundle.json"
+      - name: Bind renderer evidence to the iOS simulator build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source_job_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name == env.GITHUB_JOB) | .id' | head -n1)"
+          test "$source_job_id" -gt 0
+          export SOURCE_JOB_ID="$source_job_id"
+          archive=("$RUNNER_TEMP/sdk-ios-simulator"/vellum-sdk-*-ios-simulator-arm64.tar.gz)
+          test "${#archive[@]}" = 1
+          python3 - "$VELLUM_SKIA_ARCHIVE" "$GITHUB_SHA" "${archive[0]}" "$RUNNER_TEMP/sdk-ios-simulator/renderer-binding.json" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          renderer, source, archive, output = map(pathlib.Path, sys.argv[1:])
+          lock = pathlib.Path("gpu-runtime/renderer-lock.json")
+          value = {"schema": "vellum.renderer-leg-binding.v1", "platform": "ios-simulator-arm64",
+                   "source_job": os.environ["GITHUB_JOB"], "source_run_id": int(os.environ["GITHUB_RUN_ID"]),
+                   "source_job_id": int(os.environ["SOURCE_JOB_ID"]), "source_run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                   "source_commit": str(source), "renderer_archive_sha256": hashlib.sha256(renderer.read_bytes()).hexdigest(),
+                   "renderer_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest()}
+          output.write_text(json.dumps(value, sort_keys=True) + "\n")
+          PY
       - name: Retain the simulator SDK release evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
