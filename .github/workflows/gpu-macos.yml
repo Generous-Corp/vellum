@@ -2390,10 +2390,15 @@ jobs:
       - name: Build matching universal application payload
         env:
           CCACHE_DISABLE: "1"
-        if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
           set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            refs/tags/dry-run/v*) ;;
+            *) exit 0 ;;
+          esac
           version=20.19.0
           case "$(uname -m)" in
             arm64) arch=arm64 ;;
