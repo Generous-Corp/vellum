@@ -995,19 +995,32 @@ jobs:
             fi
             proof+=("--$flag" "$lock_root/renderer-$flag")
           done < "$lock_root/renderer-assets.tsv"
-          renderer_release="$(python3 -I - "$lock_root/renderer-attestation.json" <<'PY'
-          import json, sys
-          print(json.load(open(sys.argv[1]))["artifact"]["release_tag"])
-          PY
-          )"
           # iOS archives have separate builder attestations. Verify each selected
-          # platform's archive and legal manifest against its own Sigstore bundle;
-          # the shared proof above still verifies the toolchain receipt.
+          # platform's archive and legal manifest against its own Sigstore bundle.
+          # Read both release and digest from the same source lock row consumed by
+          # the binding verifier, so the signed archive cannot drift from the
+          # digest accepted below.
           while read -r platform _; do
             case "$platform" in
               ios-device-arm64|ios-simulator-arm64)
+                IFS=$'\t' read -r platform_release platform_digest < <(python3 -I - "$lock_root/renderer-lock.json" "$platform" <<'PY'
+          import json, re, sys
+          lock = json.load(open(sys.argv[1]))
+          platform = lock.get("platforms", {}).get(sys.argv[2])
+          if not isinstance(platform, dict):
+              raise SystemExit(f"renderer lock has no {sys.argv[2]} row")
+          release = platform.get("release", lock.get("milestone"))
+          digest = platform.get("sha256")
+          if not re.fullmatch(r"chrome/m[0-9]+(-attested\.[0-9]+)?", str(release)):
+              raise SystemExit(f"renderer lock has an invalid release for {sys.argv[2]}")
+          if not re.fullmatch(r"[0-9a-f]{64}", str(digest)):
+              raise SystemExit(f"renderer lock has an invalid digest for {sys.argv[2]}")
+          print(f"{release}\t{digest}")
+          PY
+                )
                 python3 -I scripts/renderer_platform_evidence.py verify \
-                  --release "$renderer_release" --platform "$platform"
+                  --release "$platform_release" --platform "$platform" \
+                  --expected-digest "$platform_digest"
                 ;;
             esac
           done <<< "$(python3 -I scripts/sdk_release_matrix.py legs)"

@@ -2827,6 +2827,17 @@ jobs:
             --step "Download and verify the locked Skia and Dawn archive" \
             --output "$RUNNER_TEMP/ios-renderer-download.sh"
           VELLUM_RENDERER_PLATFORM=ios-device-arm64 bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/ios-renderer-download.sh"
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/mirror/fetch_view_audio_archive.py \
+            --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp \
+            --output-dir "$RUNNER_TEMP/sdk-ios-device/pulp-view-audio" \
+            --json > "$RUNNER_TEMP/sdk-ios-device/pulp-view-audio-archive.json"
 
       - name: Prove the iPhoneOS device closure
         shell: bash
@@ -2915,6 +2926,17 @@ jobs:
             --step "Download and verify the locked Skia and Dawn archive" \
             --output "$RUNNER_TEMP/ios-renderer-download.sh"
           VELLUM_RENDERER_PLATFORM=ios-simulator-arm64 bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/ios-renderer-download.sh"
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/mirror/fetch_view_audio_archive.py \
+            --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp \
+            --output-dir "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio" \
+            --json > "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio-archive.json"
 
       - name: Prove the iPhoneSimulator device closure
         shell: bash

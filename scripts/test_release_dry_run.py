@@ -1775,6 +1775,10 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 self.assertIn("vellum-sterile-acceptance.tar.gz", section)
                 self.assertIn("shasum -a 256 -c INSTALLER_SHA256SUMS", section)
                 self.assertIn("renderer-binding.json", section)
+                self.assertIn("fetch_view_audio_archive.py", section)
+                self.assertIn("pulp-view-audio-archive.json", section)
+                output_dir = "sdk-ios-device" if platform == "ios-device-arm64" else "sdk-ios-simulator"
+                self.assertIn(f'--output-dir "$RUNNER_TEMP/{output_dir}/pulp-view-audio"', section)
 
     def test_finalizer_checks_platform_renderer_bindings(self) -> None:
         finalizer = step_script("sdk-release.yml", "Require renderer release eligibility at the release source")
