@@ -675,6 +675,26 @@ class Tests(unittest.TestCase):
             ]
         )
 
+    def test_font_authority_successor_uses_canonical_locked_assets(self) -> None:
+        predecessor = json.loads((ROOT / verifier.BOUNDARY_AMENDMENT_PATH).read_text())
+        successor_path = ROOT / verifier.SUCCESSOR_BOUNDARY_AMENDMENT_PATH
+        successor = json.loads(successor_path.read_text())
+        self.assertEqual(
+            verifier.validate_boundary_amendment_successor(successor, predecessor), []
+        )
+        self.assertEqual(
+            successor["exact_path_expansions"][0]["exact_paths"],
+            [
+                "assets/fonts/Inter-Regular.ttf",
+                "assets/fonts/Jost-Bold.ttf",
+                "assets/fonts/Jost-Medium.ttf",
+                "assets/fonts/Jost-Regular.ttf",
+                "assets/fonts/Jost-SemiBold.ttf",
+                "assets/fonts/NotoSansArabic[wdth,wght].ttf",
+                "assets/fonts/NotoSansJP[wght].ttf",
+            ],
+        )
+
     def test_boundary_amendment_authority_and_route_drift_fail(self) -> None:
         report = self.mutate_boundary_amendment(
             lambda data: data.update(authority_effect="transferred")
