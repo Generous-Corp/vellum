@@ -1096,6 +1096,14 @@ vellum_apply_test_offscreen()
 # The system and architectures the installed binaries are built for. The
 # package config reports "not found" to a consumer that targets others.
 set(VELLUM_PACKAGE_SYSTEM_NAME "${CMAKE_SYSTEM_NAME}")
+set(VELLUM_PACKAGE_IOS_PLATFORM "")
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    include(cmake/VellumSkiaDawnPlatform.cmake)
+    vellum_skia_dawn_ios_key("${CMAKE_SYSTEM_PROCESSOR}" VELLUM_PACKAGE_IOS_PLATFORM)
+    if(NOT VELLUM_PACKAGE_IOS_PLATFORM)
+        message(FATAL_ERROR "Vellum: unknown iOS SDK family for installed package")
+    endif()
+endif()
 if(APPLE AND CMAKE_OSX_ARCHITECTURES)
     set(VELLUM_PACKAGE_ARCHITECTURES "${CMAKE_OSX_ARCHITECTURES}")
 else()
@@ -1139,6 +1147,7 @@ install(EXPORT VellumTargets
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfigVersion.cmake"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/VellumSkiaDawnPlatform.cmake"
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum")
 include(cmake/VellumWebCompat.cmake)
 # Consumer helper that embeds build-time QuickJS bytecode. The generator source

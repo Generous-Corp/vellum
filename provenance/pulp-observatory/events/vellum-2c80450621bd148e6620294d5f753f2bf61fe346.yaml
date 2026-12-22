@@ -1,0 +1,51 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "canvas-kernel"
+  ],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-22T14:01:26Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-2c80450621bd148e6620294d5f753f2bf61fe346",
+  "include_dependency_deltas": [
+    "graphics/CMakeLists.txt",
+    "graphics/include/vellum/graphics/skia_raster_surface.hpp",
+    "graphics/src/skia_raster_paint.hpp",
+    "graphics/tests/CMakeLists.txt"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel"
+  ],
+  "mapped_paths": [
+    "graphics/CMakeLists.txt",
+    "graphics/include/vellum/graphics/skia_raster_surface.hpp",
+    "graphics/src/skia_dawn_surface.cpp",
+    "graphics/src/skia_raster_paint.hpp",
+    "graphics/src/skia_raster_surface.cpp",
+    "graphics/tests/CMakeLists.txt",
+    "graphics/tests/skia_raster_surface_test.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "848d3afdc657bdbf36214594f5f7fa8f71eec5ef",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "67ff6a578eb060faa10efacc62ee252e5557074e",
+    "to_commit": "2c80450621bd148e6620294d5f753f2bf61fe346"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "2c80450621bd148e6620294d5f753f2bf61fe346",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
