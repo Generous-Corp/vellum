@@ -1,0 +1,20 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "pulp-v1-design-ir",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "1fc24ae888b56fd4ca9601dce510809aaf251d12",
+  "license": "MIT",
+  "policy": "Vellum-owned JavaScript adapter from Pulp DesignIR v1 into canonical DesignIR v1.",
+  "files": [
+    {"pulp_path": "core/view/include/pulp/view/design_ir.hpp", "pulp_sha256": "b76770a9493825bb7d467605c81c8d85f0fdd99208b8afd9f915328f87fbce21", "vellum_path": "packages/vellum-design-ir/src/pulp-v1.js"},
+    {"pulp_path": "core/view/src/design_ir_json.cpp", "pulp_sha256": "4b89471853d32c98ec774c6d76047338ae5a36e8ba3d5b44eb3ea5504c7541e1", "vellum_path": "packages/vellum-design-ir/src/pulp-v1.js"},
+    {"pulp_path": "packages/pulp-import-ir/src/types.ts", "pulp_sha256": "22806c564c347cb90c3361384af2c32a9951431301d035fb07ee4b5e89f5b253", "vellum_path": "packages/vellum-design-ir/src/pulp-v1.js"}
+  ],
+  "test_port": {
+    "origin_commit": "c909056d7919810202da89697a7ecbc6eae33c78",
+    "files": [
+      {"pulp_path": "test/test_design_ir_normalize.cpp", "pulp_sha256": "1897dca4278e18f950c05f0938c52aa7723092df7432041e025fe1765c99d845", "vellum_path": "packages/vellum-design-ir/test/pulp-v1.test.js"},
+      {"pulp_path": "packages/pulp-import-ir/test/build-output.test.ts", "pulp_sha256": "ea135e9a3e0e4591ee366d3f800716c9cc2a2d393867a1ea2997598d22ecd46e", "vellum_path": "packages/vellum-design-ir/test/pulp-v1.test.js"}
+    ]
+  }
+}
