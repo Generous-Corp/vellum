@@ -1020,8 +1020,7 @@ def main() -> int:
             bind_trust(root, platforms)
             return 0
         if args.command == "download-source":
-            if args.platform not in platforms and not (args.platform == UNIVERSAL_PLATFORM
-                    and {"darwin-arm64", "darwin-x64"}.issubset(platforms)):
+            if args.platform not in platforms:
                 raise ValueError("source download platform is outside the release matrix")
             run_id = int(os.environ["SOURCE_RUN_ID"])
             if not positive_count(run_id):
@@ -1043,7 +1042,8 @@ def main() -> int:
         elif args.command == "checksums":
             write_checksums(root, version, platforms)
         else:
-            if args.platform not in platforms:
+            if args.platform not in platforms and not (args.platform == UNIVERSAL_PLATFORM
+                    and {"darwin-arm64", "darwin-x64"}.issubset(platforms)):
                 raise ValueError("SDK verification platform is outside the release matrix")
             verify_sdk(root, version, args.platform, os.environ["SOURCE_COMMIT"])
     except (KeyError, OSError, TypeError, ValueError,

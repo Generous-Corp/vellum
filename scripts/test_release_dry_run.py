@@ -1617,6 +1617,32 @@ class IOSSdkReleaseContract(unittest.TestCase):
         finally:
             sys.argv = previous
 
+    def test_universal_cli_guards_remain_bound_to_their_commands(self) -> None:
+        previous = sys.argv
+        environment = {
+            "RELEASE_MATRIX": release_matrix("darwin-arm64", "darwin-x64"),
+            "RUNNER_TEMP": tempfile.gettempdir(),
+            "RELEASE_VERSION": "0.2.11",
+            "SOURCE_COMMIT": "a" * 40,
+            "SOURCE_RUN_ID": "7",
+            "GITHUB_REPOSITORY": REPOSITORY,
+        }
+        try:
+            with mock.patch.dict(os.environ, environment, clear=False), \
+                    mock.patch.object(matrix, "verify_sdk") as verify_sdk:
+                sys.argv = ["sdk_release_matrix.py", "verify-sdk", "--platform", "darwin-universal"]
+                self.assertEqual(matrix.main(), 0)
+                verify_sdk.assert_called_once_with(
+                    Path(environment["RUNNER_TEMP"]), "0.2.11", "darwin-universal", "a" * 40)
+
+            with mock.patch.dict(os.environ, environment, clear=False), \
+                    mock.patch.object(matrix, "download_source") as download_source:
+                sys.argv = ["sdk_release_matrix.py", "download-source", "--platform", "darwin-universal"]
+                self.assertEqual(matrix.main(), 1)
+                download_source.assert_not_called()
+        finally:
+            sys.argv = previous
+
     def test_profiles_and_release_assets_cover_both_ios_families(self) -> None:
         import sdk_target_profile
         for platform in matrix.IOS_PLATFORMS:
