@@ -1,0 +1,40 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "chromium-lower",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "39547cc63baacac08da2f82e13bcba272779eb01",
+  "license": "MIT",
+  "policy": "Vellum-owned JavaScript port of Pulp's browser-capture IR lowering and prop-applier contract. Future edits are made in Vellum and do not synchronize back to Pulp.",
+  "files": [
+    {
+      "pulp_path": "packages/pulp-import-ir/src/lower-via-prop-applier.ts",
+      "pulp_sha256": "feb6f4139bd15fa68f33cf41aa868b91087fbb3bde22b8eeb47b2d9066308044",
+      "vellum_path": "authoring/chromium/lower.js"
+    },
+    {
+      "pulp_path": "core/view/src/design_js_capture_lowering.cpp",
+      "pulp_sha256": "2d4c327ee3b33231e891912925c8292a933d9f7c8ba111a87c9f29dde1928320",
+      "vellum_path": "authoring/chromium/lower.js"
+    },
+    {
+      "pulp_path": "packages/pulp-import-ir/src/adapters/claude-design-html/lower.ts",
+      "pulp_sha256": "212eee671a091bb9e49cb7d103565323d9ee77786a7ba6dd998ec04b93c6d98f",
+      "vellum_path": "authoring/chromium/lower.js"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "345e1f6c9aedab14bad77179c4dbc615d45a10d2",
+    "files": [
+      {
+        "pulp_path": "packages/pulp-import-ir/test/lower.test.ts",
+        "pulp_sha256": "e4f9450cc4ad6a1860a94239e8808a5ddec9db6811c490881f603647a420b8c4",
+        "vellum_path": "authoring/chromium/lower.test.js"
+      },
+      {
+        "pulp_path": "test/test_design_import_native_materializer.cpp",
+        "pulp_sha256": "0334cb95e43c115cfbfc566489fbfdae7cd219370e9902c8a1ff9934f92089d7",
+        "vellum_path": "authoring/chromium/lower.test.js"
+      }
+    ]
+  }
+}
