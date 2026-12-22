@@ -442,6 +442,12 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertNotIn("vellum-rmlui-sdk-0.2.8-darwin-x64", intel)
         self.assertIn("Windows, Linux, iOS, Android", notes)
 
+    def test_unrecognized_web_payload_does_not_claim_web_support(self) -> None:
+        assets = (self.DARWIN_ASSETS - {"web-payload.json"}) | {"web-payload-bad.json"}
+        notes = release_notes.render(self.REPOSITORY, "v0.2.8", assets)
+        self.assertIn("Not yet available: Windows, Linux, iOS, Android, Web/Wasm.", notes)
+        self.assertNotIn("web-payload-bad.json", notes)
+
     def test_all_shipping_families_remove_not_yet_available_line(self) -> None:
         platforms = ("darwin-arm64", "windows-x64", "linux-x64", "ios-device-arm64",
                      "android-arm64-v8a", "wasm32")

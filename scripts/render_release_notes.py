@@ -95,7 +95,9 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
         if any(cell != "—" for cell in cells):
             rows.append("| " + " | ".join([platform, architecture, PLATFORM_MINIMUMS[platform], *cells]) + " |")
 
-    if any(name == "web-payload.json" or name.startswith("web-payload-") for name in assets):
+    platform_suffix = "|".join(target for _, _, targets in PLATFORMS for target in targets)
+    web_payload_pattern = re.compile(rf"web-payload(-({platform_suffix}))?\.json")
+    if any(web_payload_pattern.fullmatch(name) for name in assets):
         available_families.add("Web/Wasm")
 
     archive_suffixes = tuple(f".{extension}" for extension in ARCHIVE_EXTENSIONS)
@@ -144,7 +146,6 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     if installer:
         sections.append(" ".join(installer))
 
-    platform_suffix = "|".join(target for _, _, targets in PLATFORMS for target in targets)
     checksums = [link(name, name) for name in sorted(assets) if name == "SHA256SUMS" or
                  re.fullmatch(rf"vellum-(gpu-runtime|rmlui-sdk)(-({platform_suffix}))?\.sha256", name)]
     if checksums:
@@ -154,8 +155,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     if "release-assets-verification.json" in assets:
         evidence.append(link("release-assets-verification.json", "Machine-readable verification")
                         + " records the files checked before publication.")
-    web = [link(name, name) for name in sorted(assets)
-           if re.fullmatch(rf"web-payload(-({platform_suffix}))?\.json", name)]
+    web = [link(name, name) for name in sorted(assets) if web_payload_pattern.fullmatch(name)]
     if web:
         evidence.append("Web payload metadata describes the SDK’s browser Wasm proof (" + ", ".join(web) + ").")
     if evidence:
