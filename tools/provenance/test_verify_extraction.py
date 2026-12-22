@@ -2818,6 +2818,20 @@ class VerifyExtractionTests(unittest.TestCase):
             self.assertEqual(checks["framework_residual_pulp_spellings"], [self.PORTED])
             self.assertTrue(any("framework name debt rose" in error for error in errors), errors)
 
+    def test_an_exact_pulp_import_still_rejects_audio_sdk_names(self) -> None:
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = b"#include <AudioUnit/AudioUnit.h>\n"
+            self.framework_fixture(root, {self.PORTED: source})
+            self.write_ports(root, [self.ports_row(
+                self.PORTED, commits=["a" * 40], pulp_path="core/render/src/gpu_compute.cpp",
+                blob=verify_extraction.git_blob_sha(source))])
+            self.assertEqual(verify_extraction.exact_origin_import_paths(root), {self.PORTED})
+            errors, _ = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
+            self.assertTrue(any("framework name debt rose: audio-plugin-sdk" in error
+                                for error in errors), errors)
+
     def test_a_gitlink_under_framework_is_an_unrecorded_entry(self) -> None:
         self.hide_ci_git_base()
         with tempfile.TemporaryDirectory() as temporary:

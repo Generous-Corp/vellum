@@ -1362,7 +1362,7 @@ def framework_debt_errors(root: Path, exempt_paths: set[str] | None = None) -> t
     for rule, files in current.items():
         known = baseline.get(rule, {})
         for path, n in sorted(files.items()):
-            if path in exempt_paths:
+            if path in exempt_paths and rule in ("pulp-package-or-target", "pulp-public-namespace"):
                 continue
             if n > known.get(path, 0):
                 errors.append(f"framework name debt rose: {rule} in {path} is {n}, baseline {known.get(path, 0)}")
