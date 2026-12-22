@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {adaptV0} from './v0.js';
+test('accepts constrained v0 TSX',()=>assert.equal(adaptV0("import React from 'react'; export default function App(){return <button>Go</button>}").ok,true));test('rejects network and Next APIs',()=>assert.equal(adaptV0("import React from 'react'; import x from 'next/link'; fetch('/x'); return <div/>").ok,false));

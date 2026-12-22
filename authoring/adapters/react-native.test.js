@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {adaptReactNative} from './react-native.js';
+test('accepts constrained RN component',()=>assert.equal(adaptReactNative("import {View,Text} from 'react-native'; export default ()=> <View><Text>x</Text></View>").ok,true));test('rejects navigation and native APIs',()=>assert.equal(adaptReactNative("import {View} from 'react-native'; import {Navigation} from 'react-navigation'").ok,false));

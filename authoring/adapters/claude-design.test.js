@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {adaptClaudeDesign} from './claude-design.js';
+test('accepts bundled Claude template and keeps HTML intact',()=>{const html='<script type="__bundler/template">x</script>';const r=adaptClaudeDesign(html);assert.equal(r.ok,true);assert.equal(r.payload.html,html);});test('rejects ordinary HTML',()=>assert.equal(adaptClaudeDesign('<main/>').ok,false));
