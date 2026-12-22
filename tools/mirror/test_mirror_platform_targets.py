@@ -84,7 +84,7 @@ def make_root(tmp: Path) -> Path:
     V8 resolver are the probe's stand-ins."""
     root = tmp / "root"
     root.mkdir()
-    for name in ("cmake", "provenance", "gpu-runtime"):
+    for name in ("cmake", "provenance", "gpu-runtime", "integrations"):
         (root / name).symlink_to(REPO / name)
     link_tree(HERE, root / "tools/mirror", {"mirror_package.py": PROBE / "stub_mirror_package.py"})
     framework = root / "framework"
@@ -244,6 +244,9 @@ class MirrorPlatformTargetTests(unittest.TestCase):
         for sdk in ("iphoneos", "iphonesimulator"):
             with self.subTest(sdk=sdk):
                 props = self.run_platform("iOS", "arm64", apple_sdk=sdk)
+                self.assertEqual(props[("vellum-ios-auv3", "TYPE")], "STATIC_LIBRARY")
+                self.assertIn("Vellum::MirrorView_core", props[("vellum-ios-auv3", "LINK_LIBRARIES")])
+                self.assertIn("ios_au_editor_controller.mm", props[("vellum-ios-auv3", "SOURCES")])
                 identity = props[("platform", "identity")].split("|", 2)
                 self.assertEqual(identity[:2], ["iOS", "arm64"])
                 self.assertTrue(Path(identity[2]).name.lower().startswith(sdk))

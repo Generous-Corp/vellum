@@ -427,6 +427,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_ios_installed_package.py",
+        "isolated": true
+      },
+      {
         "script": "tools/mirror/consumer/ios-auv3/test_metal_ios_runtime_contract.py",
         "isolated": true
       },
