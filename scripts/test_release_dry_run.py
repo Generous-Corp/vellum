@@ -1570,10 +1570,52 @@ class IOSSdkReleaseContract(unittest.TestCase):
         start = finalizer.index(finalizer_guard)
         self.assertLess(finalizer.index("continue", start), finalizer.index("fi", start))
 
-    def test_sdk_receipt_source_comparison_uses_companion_contract(self) -> None:
-        source = (ROOT / "scripts/sdk_release_matrix.py").read_text()
-        self.assertIn('if publication_contract(platform)["companions"]:', source)
-        self.assertNotIn('if platform != "darwin-x64":\n            check_view_audio_receipt', source)
+    def test_sdk_source_receipt_preserves_desktop_checks_and_ios_exclusions(self) -> None:
+        import fetch_view_audio_archive as fetch
+
+        descriptor = {
+            "source_sha": "a" * 40,
+            "archive": {"name": "view-audio.tar.gz", "sha256": "b" * 64},
+            "manifest": {"name": "manifest.json"},
+            "workflow_run_id": 7,
+            "export_receipt": "export.json",
+        }
+        descriptor_digest = "c" * 64
+        for platform in ("darwin-universal", "darwin-arm64", "linux-x64", "windows-x64",
+                         "darwin-x64", *matrix.IOS_PLATFORMS):
+            required = platform not in ("darwin-x64", *matrix.IOS_PLATFORMS)
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                trusted = root / "trusted"
+                trusted.mkdir()
+                for name, _, _ in matrix.RECEIPTS:
+                    (trusted / name).write_text(json.dumps({"mirror": {}}))
+                receipt = fetch.fetch_receipt(descriptor, descriptor_digest, root / "pulp-view-audio")
+                (trusted / "pulp-view-audio-archive.json").write_text(json.dumps(receipt))
+                source = root / "source-fetch.json"
+
+                def verify() -> None:
+                    matrix.verify_sdk_receipts(
+                        trusted, "0.2.11", platform, "a" * 40, "d" * 64, mock.sentinel.archive,
+                        root, source_fetch_receipt=source)
+
+                with mock.patch.object(matrix, "assess_sdk"), \
+                        mock.patch.object(fetch, "check_descriptor", return_value=(descriptor, descriptor_digest)), \
+                        mock.patch.object(matrix, "check_mirror_install"):
+                    source.write_text(json.dumps(receipt))
+                    verify()
+                    source.write_text(json.dumps({**receipt, "archive_sha256": "e" * 64}))
+                    if required:
+                        with self.assertRaisesRegex(ValueError, "differs from the release source descriptor"):
+                            verify()
+                    else:
+                        verify()
+                    source.unlink()
+                    if required:
+                        with self.assertRaises(FileNotFoundError):
+                            verify()
+                    else:
+                        verify()
 
     def test_ios_renderer_downloads_use_target_specific_lock_entries(self) -> None:
         workflow = (WORKFLOWS / "gpu-macos.yml").read_text()

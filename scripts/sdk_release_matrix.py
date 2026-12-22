@@ -787,7 +787,7 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
         descriptor, descriptor_sha256 = check_descriptor(pin_root, PULP_REPOSITORY)
         check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"),
                                  descriptor, descriptor_sha256, view_audio_dir)
-        if publication_contract(platform)["companions"]:
+        if platform != "darwin-x64" and platform not in IOS_PLATFORMS:
             check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
         check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"], platform)
     except (InstallError, Mismatch, Unusable) as error:
