@@ -4,7 +4,7 @@
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/runtime/log.hpp>
 
-#if PULP_GPU_PASS_HAS_DAWN
+#if VELLUM_GPU_PASS_HAS_DAWN
 #include <vellum/canvas/skia_canvas.hpp>
 
 #include "gpu_readback.hpp"
@@ -207,7 +207,7 @@ std::array<std::uint8_t, 4> GpuPixels::rgba8_at(std::uint32_t x, std::uint32_t y
     }
 }
 
-#if PULP_GPU_PASS_HAS_DAWN
+#if VELLUM_GPU_PASS_HAS_DAWN
 
 // ── Dawn-backed implementation ───────────────────────────────────────────
 
@@ -993,7 +993,7 @@ GpuResult<GpuTarget> GpuDevice::create_target(const GpuTargetDesc& desc) const {
     color_desc.usage =
         GpuTextureUsage::render_target | GpuTextureUsage::sampled | GpuTextureUsage::copy_src;
     color_desc.label =
-        desc.label.empty() ? std::string("Pulp GpuTarget color") : desc.label + " color";
+        desc.label.empty() ? std::string("Vellum GpuTarget color") : desc.label + " color";
     auto color = create_texture(color_desc);
     if (!color)
         return Err(color.error());
@@ -1011,7 +1011,7 @@ GpuResult<GpuTarget> GpuDevice::create_target(const GpuTargetDesc& desc) const {
         depth_desc.format = *desc.depth_format;
         depth_desc.usage = GpuTextureUsage::render_target;
         depth_desc.label =
-            desc.label.empty() ? std::string("Pulp GpuTarget depth") : desc.label + " depth";
+            desc.label.empty() ? std::string("Vellum GpuTarget depth") : desc.label + " depth";
         auto depth = create_texture(depth_desc);
         if (!depth)
             return Err(depth.error());
@@ -1064,7 +1064,7 @@ GpuResult<GpuPixels> GpuTarget::read_pixels(std::chrono::milliseconds timeout) c
     wgpu::Buffer readback;
     auto status = run_scoped(*device, [&] {
         wgpu::BufferDescriptor bd{};
-        bd.label = "Pulp GpuTarget readback";
+        bd.label = "Vellum GpuTarget readback";
         bd.size = layout.buffer_size;
         bd.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
         readback = device->device.CreateBuffer(&bd);
@@ -1629,7 +1629,7 @@ GpuStatus draw_gpu_texture(canvas::Canvas& canvas, const GpuTexture& texture, fl
         return Err(make_error(GpuError::Kind::invalid_argument,
                               "an unsubmitted GpuFrame writes this texture; submit it first"));
 
-#if PULP_CANVAS_GRAPHITE
+#if VELLUM_CANVAS_GRAPHITE
     auto* skia = dynamic_cast<canvas::SkiaCanvas*>(&canvas);
     if (skia == nullptr)
         return Err(make_error(GpuError::Kind::unavailable,
@@ -1652,7 +1652,7 @@ GpuStatus draw_gpu_texture(canvas::Canvas& canvas, const GpuTexture& texture, fl
 #endif
 }
 
-#else // !PULP_GPU_PASS_HAS_DAWN
+#else // !VELLUM_GPU_PASS_HAS_DAWN
 
 // ── Builds without Dawn: everything reports `unavailable` ────────────────
 
@@ -1775,6 +1775,6 @@ GpuStatus draw_gpu_texture(canvas::Canvas&, const GpuTexture&, float, float, flo
     return Err(no_dawn());
 }
 
-#endif // PULP_GPU_PASS_HAS_DAWN
+#endif // VELLUM_GPU_PASS_HAS_DAWN
 
 } // namespace vellum::render

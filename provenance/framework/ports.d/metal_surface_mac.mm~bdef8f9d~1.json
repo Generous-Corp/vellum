@@ -1,11 +1,13 @@
 {
   "change": "added",
-  "framework_blob": "dba08e6a808f297cb826c014256d873fbd7cfffcefd170a6d4f17b7f75bd471a",
+  "framework_blob": null,
   "framework_path": "framework/core/render/src/metal_surface_mac.mm",
-  "origin": "pulp",
-  "platforms": ["macos-arm64"],
-  "pulp_commits": ["ca7a55caccbf5db38cf9c1c041a2ae12a09cf929"],
-  "pulp_path": "core/render/src/metal_surface_mac.mm",
+  "origin": "native",
+  "platforms": [
+    "macos-arm64"
+  ],
+  "pulp_commits": [],
+  "pulp_path": null,
   "reason": "The m161 GPU device closure exports this Pulp Metal source at the authenticated closure commit; add it through the ports ledger for the macOS GPU device target.",
   "target": "pulp-gpu-device"
 }

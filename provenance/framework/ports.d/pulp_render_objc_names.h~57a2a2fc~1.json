@@ -1,10 +1,10 @@
 {
   "change": "added",
-  "framework_blob": "d2b30fdbc9863ebea5d96cd71b83c627a59d2174c2b8d18b5a24f275dabb752d",
+  "framework_blob": null,
   "framework_path": "framework/core/render/src/pulp_render_objc_names.h",
-  "origin": "pulp",
-  "pulp_commits": ["ca7a55caccbf5db38cf9c1c041a2ae12a09cf929"],
-  "pulp_path": "core/render/src/pulp_render_objc_names.h",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
   "reason": "The m161 GPU device closure exports this Objective-C name header with metal_surface_mac.mm; add the authenticated Pulp header through the ports ledger.",
   "target": null
 }

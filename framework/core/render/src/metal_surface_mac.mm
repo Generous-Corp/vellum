@@ -1,5 +1,5 @@
 // Per-binary-unique ObjC class names (see header).
-#include "pulp_render_objc_names.h"
+#include "vellum_render_objc_names.h"
 // macOS Metal surface — provides a CAMetalLayer-backed NSView for GPU presentation.
 //
 // Ownership:
@@ -16,13 +16,13 @@
 
 #include <vellum/runtime/log.hpp>
 
-// ── PulpMetalSurfaceView: NSView backed by CAMetalLayer ─────────────────────────────
+// ── VellumMetalSurfaceView: NSView backed by CAMetalLayer ─────────────────────────────
 
-@interface PulpMetalSurfaceView : NSView
+@interface VellumMetalSurfaceView : NSView
 @property (nonatomic, readonly) CAMetalLayer* metalLayer;
 @end
 
-@implementation PulpMetalSurfaceView
+@implementation VellumMetalSurfaceView
 
 - (instancetype)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
@@ -72,12 +72,12 @@
 namespace vellum::render::mac {
 
 struct MacMetalSurface {
-    PulpMetalSurfaceView* view = nil;
+    VellumMetalSurfaceView* view = nil;
 
     bool create(float width, float height) {
         @autoreleasepool {
             NSRect frame = NSMakeRect(0, 0, width, height);
-            view = [[PulpMetalSurfaceView alloc] initWithFrame:frame];
+            view = [[VellumMetalSurfaceView alloc] initWithFrame:frame];
             if (!view || !view.metalLayer || !view.metalLayer.device) {
                 runtime::log_error("MacMetalSurface: failed to create Metal-backed view");
                 return false;
