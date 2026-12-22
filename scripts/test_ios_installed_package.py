@@ -1,0 +1,130 @@
+"""Exercise the installed CMake package's iOS SDK family guard without a compiler."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+import importlib.util
+
+spec = importlib.util.spec_from_file_location("ios_consumer", Path(__file__).with_name("ios_installed_consumer.py"))
+consumer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(consumer)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class InstalledIOSPackageTests(unittest.TestCase):
+    def configure(self, producer_sdk, consumer_sdk, *, system="iOS", arch="arm64"):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "prefix/lib/cmake/Vellum"
+            package.mkdir(parents=True)
+            for name in ("VellumTargets.cmake", "web-compat/VellumWebCompatPackage.cmake",
+                         "js-bytecode/VellumJsBytecode.cmake"):
+                path = package / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("")
+            script = root / "probe.cmake"
+            script.write_text(f'''
+cmake_minimum_required(VERSION 3.24)
+include("{ROOT}/cmake/VellumSkiaDawnPlatform.cmake")
+set(CMAKE_SYSTEM_NAME iOS)
+set(CMAKE_SYSTEM_PROCESSOR arm64)
+set(CMAKE_OSX_ARCHITECTURES arm64)
+set(CMAKE_OSX_SYSROOT "{producer_sdk}")
+vellum_skia_dawn_ios_key(arm64 VELLUM_PACKAGE_IOS_PLATFORM)
+set(VELLUM_PACKAGE_SYSTEM_NAME iOS)
+set(VELLUM_PACKAGE_ARCHITECTURES arm64)
+include(CMakePackageConfigHelpers)
+set(VELLUM_PACKAGE_HAS_MIRROR OFF)
+set(VELLUM_PACKAGE_TRACING OFF)
+set(CMAKE_INSTALL_DATADIR share)
+configure_package_config_file("{ROOT}/cmake/VellumConfig.cmake.in"
+    "{package}/VellumConfig.cmake" INSTALL_DESTINATION lib/cmake/Vellum
+    PATH_VARS CMAKE_INSTALL_DATADIR)
+file(COPY "{ROOT}/cmake/VellumSkiaDawnPlatform.cmake" DESTINATION "{package}")
+set(APPLE TRUE)
+set(CMAKE_SYSTEM_NAME "{system}")
+set(CMAKE_OSX_ARCHITECTURES "{arch}")
+set(CMAKE_OSX_SYSROOT "{consumer_sdk}")
+find_package(Vellum CONFIG QUIET PATHS "{package}" NO_DEFAULT_PATH)
+message(STATUS "FOUND=${{Vellum_FOUND}}")
+message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
+''')
+            result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+    def test_staged_consumer_has_no_library_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            staged = Path(directory) / "consumer"
+            consumer.stage_consumer(staged)
+            self.assertEqual({p.name for p in staged.iterdir()}, {
+                "CMakeLists.txt", "ios_au_editor_controller_test.mm", "run_ios_sim.sh"})
+            cmake = (staged / "CMakeLists.txt").read_text()
+            self.assertIn("Vellum::IOSAUv3", cmake)
+            for forbidden in ("VELLUM_MIRROR_BUILD", "add_subdirectory", str(ROOT),
+                              "ios_au_editor_controller.mm"):
+                self.assertNotIn(forbidden, cmake)
+            self.assertTrue(all(not p.is_symlink() for p in staged.iterdir()))
+
+    def test_staged_runner_works_without_the_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prefixes = [root / "simulator", root / "device"]
+            for prefix in prefixes:
+                package = prefix / "lib/cmake/Vellum/VellumConfig.cmake"
+                package.parent.mkdir(parents=True)
+                package.write_text("")
+            first = root / "first"
+            args = ["--prefix", str(prefixes[0]), "--device-prefix", str(prefixes[1]),
+                    "--stage-only", "--work-directory"]
+            subprocess.run(["python3", "-I", str(ROOT / "scripts/ios_installed_consumer.py"),
+                            *args, str(first)], check=True, capture_output=True)
+            second = root / "second"
+            subprocess.run(["python3", "-I", str(first / "ios_installed_consumer.py"),
+                            *args, str(second)], check=True, capture_output=True)
+            self.assertEqual((first / "consumer/CMakeLists.txt").read_bytes(),
+                             (second / "consumer/CMakeLists.txt").read_bytes())
+
+    def test_only_family_mismatch_is_a_valid_negative_control(self):
+        for status, text, expected in (
+            (0, "iOS SDK family mismatch", False),
+            (1, "compiler unavailable", False),
+            (1, "missing Vellum package", False),
+            (1, "iOS SDK family mismatch", True),
+        ):
+            self.assertEqual(consumer.device_refused(
+                subprocess.CompletedProcess([], status, "", text)), expected)
+
+    def test_matching_families_pass(self):
+        for sdk in ("iphoneos", "iphonesimulator"):
+            with self.subTest(sdk=sdk):
+                self.assertIn("FOUND=1", self.configure(sdk, sdk))
+
+    def test_device_archive_is_refused_by_simulator(self):
+        output = self.configure("iphoneos", "iphonesimulator")
+        self.assertIn("FOUND=0", output)
+        self.assertIn("iOS SDK family", output)
+
+    def test_simulator_archive_is_refused_by_device(self):
+        self.assertIn("FOUND=0", self.configure("iphonesimulator", "iphoneos"))
+
+    def test_versioned_absolute_sdk_paths_pass(self):
+        self.assertIn("FOUND=1", self.configure(
+            "/Xcode/SDKs/iPhoneSimulator18.2.sdk", "iphonesimulator"))
+        self.assertIn("FOUND=1", self.configure(
+            "iphonesimulator", "/Xcode/SDKs/iPhoneSimulator18.2.sdk/"))
+
+    def test_unknown_families_fail_closed(self):
+        for sdk in ("", "macosx", "unknown", "fake-iphonesimulator"):
+            with self.subTest(sdk=sdk):
+                self.assertIn("FOUND=0", self.configure(sdk, "iphonesimulator"))
+                self.assertIn("FOUND=0", self.configure("iphonesimulator", sdk))
+
+    def test_existing_system_and_architecture_refusals_remain(self):
+        self.assertIn("FOUND=0", self.configure("iphonesimulator", "iphonesimulator", system="Darwin"))
+        self.assertIn("FOUND=0", self.configure("iphonesimulator", "iphonesimulator", arch="x86_64"))
+
+
+if __name__ == "__main__":
+    unittest.main()
