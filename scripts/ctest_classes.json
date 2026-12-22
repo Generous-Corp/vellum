@@ -262,6 +262,7 @@
       "vellum.sdk-artifact-builder-unit",
       "vellum.service-bridge",
       "vellum.skia-dawn-platform-selection",
+      "vellum.skia-raster-surface",
       "vellum.source-adapter-detect",
       "vellum.source-contracts",
       "vellum.source-support-manifest",
