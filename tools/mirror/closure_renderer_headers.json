@@ -2,6 +2,16 @@
   "schema": "vellum.mirror-closure-renderer-headers.v1",
   "digest_command": "from build/include: find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256",
   "archives": {
+    "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc": {
+      "release": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.3/skia-build-mac-universal-gpu-release.zip",
+      "header_tree_sha256": "a9bd42db57d74043ab189c1c31d9f8154eb225dbaa67473f764d8325bf137b11",
+      "file_count": 812,
+      "dawn_commit": "34b40be8613254ef6e726db2c1f856707f9fbfb5",
+      "other_files": {
+        "build/mac-gpu/lib/gn_args.txt": "85b23873e84b7b6bf14452bc36c0af980396553453d5b5d78190047c5cc69809",
+        "build/share/icudtl.dat": "9f48c7f9c7c94d516a14870707e910ab94d75ae640ff6842c4af53276cd26ebe"
+      }
+    },
     "dca73c0eee5b0f6d129fe357d0754f7165c6b436051e0de947aeedd3e1bde250": {
       "release": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m158/skia-build-mac-universal-gpu-release.zip",
       "header_tree_sha256": "fb5e47c00c77719a284e2401de12cb0e8489686a0d32c5d2d903208f96407c2b",

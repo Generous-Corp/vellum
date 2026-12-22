@@ -4354,6 +4354,18 @@ class WriteCmakePathsTest(unittest.TestCase):
 
 
 class LandedDarwinRendererRecordTests(unittest.TestCase):
+    def test_locked_m161_archive_records_build_metadata_outside_headers(self) -> None:
+        repo = HERE.parents[1]
+        records = json.loads((repo / "tools/mirror/closure_renderer_headers.json").read_text())["archives"]
+        lock = json.loads((repo / "gpu-runtime/renderer-lock.json").read_text())
+        renderer = lock["platforms"]["macos-arm64"]
+        row = records[renderer["sha256"]]
+        dawn = json.loads((repo / "provenance/third-party-lock.json").read_text())
+        dawn_commit = dawn["runtime_toolchain_dependencies"]["renderer"]["source_identities"]["dawn"]["commit"]
+        self.assertEqual(row["dawn_commit"], dawn_commit)
+        self.assertEqual(row["file_count"], 812)
+        self.assertRegex(row["other_files"]["build/mac-gpu/lib/gn_args.txt"], r"^[0-9a-f]{64}$")
+
     def test_indexed_record_matches_the_locked_renderer(self) -> None:
         repo = HERE.parents[1]
         lock = json.loads((repo / "gpu-runtime/renderer-lock.json").read_text())

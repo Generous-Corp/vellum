@@ -976,10 +976,13 @@ PULP_DEPENDENCY_MANIFEST = "tools/deps/manifest.json"
 RENDERER_ASSET_KEY = "mac-universal"
 # The one renderer pin a Pulp export receipt may still carry after Vellum's lock
 # moved to the attested release of the same milestone: Pulp's own determinism
-# pin names the bare chrome/m158 asset and its builder. It is accepted only as
-# this exact triple, and only for these three fields; every other field, and
-# any other asset, builder or URL, is judged against the lock as before.
+# pin names the bare chrome/m158 asset and its complete source tuple. It is
+# accepted only as this exact immutable pin; every other field, asset, builder,
+# URL, source commit or milestone is judged against the lock as before.
 PRIOR_RENDERER_PIN = {
+    "skia_branch": "chrome/m158",
+    "skia_commit": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+    "built_dawn": "1716e88cc9e58398fab5d4473f7f2e858667b677",
     "archive_sha256": "dca73c0eee5b0f6d129fe357d0754f7165c6b436051e0de947aeedd3e1bde250",
     "archive_url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m158/"
                    "skia-build-mac-universal-gpu-release.zip",

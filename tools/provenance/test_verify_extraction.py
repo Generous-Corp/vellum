@@ -4424,6 +4424,9 @@ class RendererPinTests(unittest.TestCase):
     def prior_pin_receipt(self, **overrides: object) -> str:
         pin = json.loads(json.dumps(self.matching_pin))
         prior = verify_extraction.PRIOR_RENDERER_PIN
+        pin.update(skia_branch="chrome/m158",
+                   skia_commit="be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+                   built_dawn="1716e88cc9e58398fab5d4473f7f2e858667b677")
         pin["skia_builder_ref"] = prior["skia_builder_ref"]
         pin["release_assets"]["mac-universal"] = {"url": prior["archive_url"],
                                                   "sha256": prior["archive_sha256"]}
@@ -4459,14 +4462,15 @@ class RendererPinTests(unittest.TestCase):
                 self.assertFalse(rows[0]["matches_lock"])
 
     def test_the_prior_pin_is_all_or_nothing(self) -> None:
-        """A receipt matching only part of the prior triple is a different pin."""
+        """A receipt matching only part of the prior tuple is a different pin."""
         self.move_lock_past_the_prior_pin()
         prior = verify_extraction.PRIOR_RENDERER_PIN
         half = {"skia_builder_ref": "5" * 40}  # the lock's builder with the prior archive
         errors, _ = verify_extraction.renderer_pin_errors(
             self.root, self.pulp, [self.prior_pin_receipt(**half)])
         self.assertTrue(errors)
-        self.assertEqual(set(prior), {"archive_sha256", "archive_url", "skia_builder_ref"})
+        self.assertEqual(set(prior), {"skia_branch", "skia_commit", "built_dawn",
+                                      "archive_sha256", "archive_url", "skia_builder_ref"})
 
     def test_an_unbound_older_builder_and_archive_is_refused(self) -> None:
         errors, rows = verify_extraction.renderer_pin_errors(self.root, self.pulp, [self.older_pin_receipt()])
