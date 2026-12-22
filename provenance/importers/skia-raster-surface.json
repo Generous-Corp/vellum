@@ -1,0 +1,35 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "skia-raster-surface",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "39547cc63baacac08da2f82e13bcba272779eb01",
+  "license": "MIT",
+  "policy": "Vellum-owned port of CPU Skia screenshot capture. Uses Vellum Scene paint commands for the already laid out tree.",
+  "files": [
+    {
+      "pulp_path": "core/view/src/screenshot_skia.cpp",
+      "pulp_sha256": "7e8551054ff4e15ea68a3395761077df494fb5c6657f9a6d15dea1692bc9b52e",
+      "vellum_path": "graphics/src/skia_raster_surface.cpp"
+    },
+    {
+      "pulp_path": "core/canvas/include/pulp/canvas/skia_text_raster_policy.hpp",
+      "pulp_sha256": "f8af5d2dd95a4bd115efa4fe78bf39392c90974faf4e685df6191b4b632139b6",
+      "vellum_path": "graphics/src/skia_raster_surface.cpp"
+    },
+    {
+      "pulp_path": "core/canvas/include/pulp/canvas/text_raster_policy.hpp",
+      "pulp_sha256": "59f471ec71ea0ccaf586ef41d40b3e331ff07b7d35fb62fb82eb86dc3e3ac7f8",
+      "vellum_path": "graphics/src/skia_raster_surface.cpp"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "39547cc63baacac08da2f82e13bcba272779eb01",
+    "files": [
+      {
+        "pulp_path": "test/test_screenshot.cpp",
+        "pulp_sha256": "760c40d6f552b12f01c671fe196c2a693e57416c3188d316037c97b708b76542",
+        "vellum_path": "graphics/tests/skia_raster_surface_test.cpp"
+      }
+    ]
+  }
+}
