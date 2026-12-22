@@ -66,7 +66,7 @@
 #if defined(__APPLE__)
 #include "include/ports/SkFontMgr_mac_ct.h"
 #elif defined(_WIN32)
-#include "include/ports/SkFontMgr_directwrite.h"
+#include "include/ports/SkTypeface_win.h"
 #elif defined(__ANDROID__)
 #include "include/ports/SkFontMgr_android.h"
 #include "include/ports/SkFontScanner_FreeType.h"
