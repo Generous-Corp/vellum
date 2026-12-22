@@ -1,0 +1,17 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "token-lock",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "5cc41e9a242fc6253a040d8f84ad3ec83d7b80ba",
+  "license": "MIT",
+  "policy": "Vellum-owned JavaScript port of conservative, byte-preserving DESIGN.md token locking.",
+  "files": [
+    {"pulp_path": "core/view/src/token_lock.cpp", "pulp_sha256": "81d810f90e0390a6b7711e52549c59df24860cb253a278f3d26e816ffc7daeb8", "vellum_path": "packages/vellum-design-ir/src/token-lock.js"}
+  ],
+  "test_port": {
+    "origin_commit": "c5ce1ac3e23ebd49728cd04e1a27dafcfac3665c",
+    "files": [
+      {"pulp_path": "test/test_token_lock.cpp", "pulp_sha256": "2a9330838be3557721cc25a03ab06db2d2f4a7afd46ea15f1bd069fd53b58c37", "vellum_path": "packages/vellum-design-ir/test/token-lock.test.js"}
+    ]
+  }
+}

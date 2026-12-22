@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { classifyTokenTweak, lockTokenInDesignMd } from '../src/token-lock.js';
+
+const fixture = `---
+name: Synthwave
+colors:
+  primary: "#855300"   # the brand orange
+  secondary: "#0058be"
+spacing:
+  md: 24px
+rounded:
+  lg: 1rem
+typography:
+  body-md:
+    fontFamily: Inter
+    fontSize: 16px
+---
+
+## Brand & Style
+
+Primary is \`#855300\`.\n`;
+
+test('classifies canonical token paths and token anchors', () => {
+    assert.deepEqual(classifyTokenTweak('', 'colors.primary'), { group: 'colors', name: 'primary', field: '' });
+    assert.deepEqual(classifyTokenTweak('designtoken:typography.body-md.fontSize', 'paint.color'), {
+        group: 'typography', name: 'body-md', field: 'fontSize',
+    });
+    assert.equal(classifyTokenTweak('anchor:abc', 'paint.color'), null);
+    assert.equal(classifyTokenTweak('', 'colors.primary.alpha'), null);
+});
+
+test('rewrites one quoted scalar and preserves comments and prose', () => {
+    const result = lockTokenInDesignMd(fixture, 'designtoken:colors.primary', 'colors.primary', '#5a5a5a');
+    assert.equal(result.ok, true);
+    assert.equal(result.previousValue, '#855300');
+    assert.equal(result.line, 4);
+    assert.match(result.updatedMarkdown, /primary: "#5a5a5a"   # the brand orange/);
+    assert.match(result.updatedMarkdown, /Primary is `#855300`\./);
+    const restored = lockTokenInDesignMd(result.updatedMarkdown, '', 'colors.primary', '#855300');
+    assert.equal(restored.updatedMarkdown, fixture);
+});
+
+test('rewrites nested typography fields and keeps scalar spelling', () => {
+    const result = lockTokenInDesignMd(fixture, '', 'typography.body-md.fontSize', '18px');
+    assert.equal(result.ok, true);
+    assert.match(result.updatedMarkdown, /fontSize: 18px/);
+    assert.doesNotMatch(result.updatedMarkdown, /fontSize: "18px"/);
+});
+
+test('fails closed for missing frontmatter, missing token, and nested values', () => {
+    const noFrontmatter = lockTokenInDesignMd('# prose', '', 'colors.primary', '#000');
+    assert.equal(noFrontmatter.ok, false);
+    assert.equal(noFrontmatter.updatedMarkdown, '# prose');
+    const missing = lockTokenInDesignMd(fixture, '', 'colors.missing', '#000');
+    assert.equal(missing.ok, false);
+    assert.equal(missing.updatedMarkdown, fixture);
+    const nested = lockTokenInDesignMd('---\ncolors:\n  brand:\n    500: "#f00"\n---\n', '', 'colors.brand', '#0f0');
+    assert.equal(nested.ok, false);
+    assert.match(nested.error, /not a scalar/);
+});
+
+test('preserves single-quoted values and escapes apostrophes', () => {
+    const md = "---\ncolors:\n  primary: 'Bob''s preset'\n---\n";
+    const result = lockTokenInDesignMd(md, '', 'colors.primary', "Alice's patch");
+    assert.equal(result.ok, true);
+    assert.match(result.updatedMarkdown, /primary: 'Alice''s patch'/);
+});
