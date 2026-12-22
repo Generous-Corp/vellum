@@ -4354,6 +4354,25 @@ class WriteCmakePathsTest(unittest.TestCase):
 
 
 class LandedDarwinRendererRecordTests(unittest.TestCase):
+    def test_locked_renderer_records_the_skia_build_files_exposed_to_closures(self) -> None:
+        repo = HERE.parents[1]
+        lock = json.loads((repo / "gpu-runtime/renderer-lock.json").read_text())
+        asset = lock["platforms"]["macos-arm64"]["sha256"]
+        closure = mp.closure_header_tree(repo, asset)
+        self.assertIsNotNone(closure)
+        assert closure is not None
+        self.assertEqual(
+            closure["header_tree_sha256"],
+            "a9bd42db57d74043ab189c1c31d9f8154eb225dbaa67473f764d8325bf137b11")
+        self.assertEqual(closure["file_count"], 812)
+        self.assertEqual(closure["dawn_commit"], lock["sources"]["dawn"])
+        self.assertEqual(closure["other_files"], {
+            "build/mac-gpu/lib/gn_args.txt":
+                "85b23873e84b7b6bf14452bc36c0af980396553453d5b5d78190047c5cc69809",
+            "build/share/icudtl.dat":
+                "9f48c7f9c7c94d516a14870707e910ab94d75ae640ff6842c4af53276cd26ebe",
+        })
+
     def test_indexed_record_matches_the_locked_renderer(self) -> None:
         repo = HERE.parents[1]
         lock = json.loads((repo / "gpu-runtime/renderer-lock.json").read_text())

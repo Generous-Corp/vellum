@@ -11,6 +11,16 @@
         "build/mac-gpu/lib/gn_args.txt": "85b23873e84b7b6bf14452bc36c0af980396553453d5b5d78190047c5cc69809",
         "build/share/icudtl.dat": "9f48c7f9c7c94d516a14870707e910ab94d75ae640ff6842c4af53276cd26ebe"
       }
+    },
+    "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc": {
+      "release": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.3/skia-build-mac-universal-gpu-release.zip",
+      "header_tree_sha256": "a9bd42db57d74043ab189c1c31d9f8154eb225dbaa67473f764d8325bf137b11",
+      "file_count": 812,
+      "dawn_commit": "34b40be8613254ef6e726db2c1f856707f9fbfb5",
+      "other_files": {
+        "build/mac-gpu/lib/gn_args.txt": "85b23873e84b7b6bf14452bc36c0af980396553453d5b5d78190047c5cc69809",
+        "build/share/icudtl.dat": "9f48c7f9c7c94d516a14870707e910ab94d75ae640ff6842c4af53276cd26ebe"
+      }
     }
   }
 }
