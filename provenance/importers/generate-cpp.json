@@ -1,0 +1,30 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "generate-cpp",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "4c666abe68eb48e7b9896a766d49ec97cadb24d5",
+  "license": "MIT",
+  "policy": "Vellum-owned JavaScript port of the deterministic baked C++ DesignIR lowering.",
+  "files": [
+    {
+      "pulp_path": "core/view/src/design_cpp_codegen.cpp",
+      "pulp_sha256": "36914e00fad4ae1f50a3fdb9c2d2367ad032911e0c3cffec5dc579b14329401c",
+      "vellum_path": "packages/vellum-design-ir/src/generate-cpp.js"
+    },
+    {
+      "pulp_path": "tools/import-design/pulp_import_design.cpp",
+      "pulp_sha256": "84cb2803d02ac79dfcbd8a824f04b4cc6bbb20fa845f4168c4e98f8c2dc3261a",
+      "vellum_path": "packages/vellum-design-ir/src/generate-cpp.js"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "4c666abe68eb48e7b9896a766d49ec97cadb24d5",
+    "files": [
+      {
+        "pulp_path": "test/test_design_cpp_codegen_golden.cpp",
+        "pulp_sha256": "7a35cf6f45746b53a69902e76f8f4ce963c66c44a11caff78baaf59b61df660d",
+        "vellum_path": "packages/vellum-design-ir/test/generate-cpp.test.js"
+      }
+    ]
+  }
+}

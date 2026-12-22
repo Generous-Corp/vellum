@@ -50,6 +50,7 @@ export {
 } from './browser-capture.js';
 export { applyAuthoredOverlay, emptyAuthoredOverlay, resolveReference } from './overlay.js';
 export { reimportDesign } from './reimport.js';
+export { generateBakedCpp, generateCpp, generatePulpCpp } from './generate-cpp.js';
 export { designIRVersionProblem, findVectorAssetField, requiredDesignIRVersion } from './versions.js';
 export {
     DEFAULT_SVG_NODE_BUDGET,
