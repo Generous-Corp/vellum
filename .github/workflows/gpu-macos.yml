@@ -2793,7 +2793,7 @@ jobs:
             --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk-ios-device"
           cp scripts/install.sh scripts/install_core.py "$RUNNER_TEMP/sdk-ios-device/"
           (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
-          (cd "$RUNNER_TEMP/sdk-ios-device" && shasum -a 256 * | LC_ALL=C sort > SHA256SUMS)
+          (cd "$RUNNER_TEMP/sdk-ios-device" && shasum -a 256 install.sh install_core.py vellum-sdk-*-ios-device-arm64.tar.gz | LC_ALL=C sort > SHA256SUMS)
           archive=("$RUNNER_TEMP/sdk-ios-device"/vellum-sdk-*-ios-device-arm64.tar.gz)
           test "${#archive[@]}" = 1
           python3 -I scripts/scan_sdk_builder_paths.py \
@@ -2882,7 +2882,7 @@ jobs:
             --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk-ios-simulator"
           cp scripts/install.sh scripts/install_core.py "$RUNNER_TEMP/sdk-ios-simulator/"
           (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
-          (cd "$RUNNER_TEMP/sdk-ios-simulator" && shasum -a 256 * | LC_ALL=C sort > SHA256SUMS)
+          (cd "$RUNNER_TEMP/sdk-ios-simulator" && shasum -a 256 install.sh install_core.py vellum-sdk-*-ios-simulator-arm64.tar.gz | LC_ALL=C sort > SHA256SUMS)
           archive=("$RUNNER_TEMP/sdk-ios-simulator"/vellum-sdk-*-ios-simulator-arm64.tar.gz)
           test "${#archive[@]}" = 1
           python3 -I scripts/scan_sdk_builder_paths.py \

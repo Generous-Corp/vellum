@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import textwrap
 import unittest
@@ -1545,9 +1546,54 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 self.assertIn(platform, sdk_target_profile.PROFILES)
                 self.assertEqual(matrix.archives("0.2.11", platform), (
                     f"vellum-sdk-0.2.11-{platform}.tar.gz",
-                    f"vellum-gpu-runtime-0.2.11-{platform}.tar.gz",
-                    f"vellum-rmlui-sdk-0.2.11-{platform}.tar.gz",
                 ))
+
+    def test_ios_publication_has_only_sdk_assets_and_receipts(self) -> None:
+        for platform in matrix.IOS_PLATFORMS:
+            with self.subTest(platform=platform):
+                self.assertEqual(matrix.publication_contract(platform),
+                                 {"companions": False, "web_payload": False})
+                rows = matrix.asset_rows(Path("unused"), "0.2.11", [platform])
+                self.assertEqual(set(rows), {
+                    "install.sh", "install_core.py", "SHA256SUMS", "release-trust.json",
+                    "immutable-release-preflight.json", "release-tag-protection.json",
+                    f"vellum-sdk-0.2.11-{platform}.tar.gz",
+                    f"sdk-verification-{platform}.json", f"sdk-installed-validation-{platform}.json",
+                })
+
+    def test_ios_workflow_checksums_pass_sdk_verification(self) -> None:
+        for family in ("device", "simulator"):
+            with self.subTest(family=family), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                platform = f"ios-{family}-arm64"
+                gpu = root / "gpu" / platform
+                gpu.mkdir(parents=True)
+                (root / f"sdk-ios-{family}").symlink_to(gpu, target_is_directory=True)
+                trusted = root / "trusted"
+                trusted.mkdir()
+                for name in matrix.INSTALLERS:
+                    shutil.copyfile(ROOT / "scripts" / name, trusted / name)
+                    shutil.copyfile(trusted / name, gpu / name)
+                archive = gpu / f"vellum-sdk-0.2.11-{platform}.tar.gz"
+                with tarfile.open(archive, "w:gz"):
+                    pass
+                for name in ("SHA256SUMS", "provider.dSYM.zip", "sdk-builder-paths.json"):
+                    (gpu / name).write_text("unrelated output\n")
+                script = step_script("gpu-macos.yml", f"Build the {family} SDK release artifact")
+                checksum = next(line for line in script.splitlines()
+                                if "sort > SHA256SUMS" in line)
+                subprocess.run(["bash", "-euo", "pipefail", "-c", checksum], check=True,
+                               env={**os.environ, "RUNNER_TEMP": str(root)})
+                expected = "".join(sorted(matrix.checksum_line(gpu / name) for name in
+                                          (*matrix.INSTALLERS, archive.name)))
+                self.assertEqual((gpu / "SHA256SUMS").read_text(), expected)
+                # Receipt contents are checked separately; exercise the producer asset boundary here.
+                with mock.patch.object(matrix, "verify_sdk_receipts") as receipts:
+                    matrix.verify_sdk(root, "0.2.11", platform, "a" * 40)
+                    receipts.assert_called_once()
+                    (gpu / "SHA256SUMS").write_text(expected + matrix.checksum_line(gpu / "provider.dSYM.zip"))
+                    with self.assertRaisesRegex(ValueError, "source checksums differ"):
+                        matrix.verify_sdk(root, "0.2.11", platform, "a" * 40)
 
     def test_release_matrix_refuses_a_single_ios_leg(self) -> None:
         complete = release_matrix("darwin-arm64", *matrix.IOS_PLATFORMS)

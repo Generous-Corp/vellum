@@ -227,7 +227,7 @@ def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dic
 def archives(version: str, platform: str) -> tuple[str, ...]:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("invalid release version")
-    kinds = ARCHIVES if platform != "darwin-x64" else ARCHIVES[:1]
+    kinds = ARCHIVES if publication_contract(platform)["companions"] else ARCHIVES[:1]
     return tuple(f"{kind}-{version}-{platform}.tar.gz" for kind in kinds)
 
 
@@ -558,11 +558,11 @@ def application_profile(platform: str) -> bool:
 def publication_contract(platform: str) -> dict[str, bool]:
     """Return the companion assets and web evidence this target publishes.
 
-    Only the Intel macOS GPU + mirror leg omits them; every other leg keeps the
-    full asset set, whether or not it has a pinned-Skia build profile yet.
+    Intel macOS and iOS publish only the SDK. Other targets keep the full
+    asset set, whether or not they have a pinned-Skia build profile yet.
     """
-    intel = platform == "darwin-x64"
-    return {"companions": not intel, "web_payload": not intel}
+    sdk_only = platform == "darwin-x64" or platform in IOS_PLATFORMS
+    return {"companions": not sdk_only, "web_payload": not sdk_only}
 
 
 def installed_receipt_schema(platform: str) -> str:
