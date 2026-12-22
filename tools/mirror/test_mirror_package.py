@@ -4353,5 +4353,35 @@ class WriteCmakePathsTest(unittest.TestCase):
         self.assertFalse(output.exists())
 
 
+class LandedDarwinRendererRecordTests(unittest.TestCase):
+    def test_indexed_record_matches_the_locked_renderer(self) -> None:
+        repo = HERE.parents[1]
+        lock = json.loads((repo / "gpu-runtime/renderer-lock.json").read_text())
+        record, units = mp.platform_closures.load_record(repo, "macos-arm64")
+        renderer = lock["platforms"]["macos-arm64"]
+        self.assertEqual(record["renderer_asset"],
+                         {"name": renderer["asset"], "sha256": renderer["sha256"]})
+        skia = mp.external_dependencies(units)["skia"]
+        self.assertEqual(skia["pin"], lock["sources"]["skia"])
+        self.assertEqual(skia["asset_sha256"], renderer["sha256"])
+
+    def test_historical_receipt_refuses_the_locked_renderer(self) -> None:
+        repo = HERE.parents[1]
+        lock = json.loads((repo / "gpu-runtime/renderer-lock.json").read_text())
+        _, receipt = mp.newest_receipt(repo)
+        skia = mp.external_dependencies(mp.load_closures(repo, receipt))["skia"]
+        refusal, _ = mp.archive_mismatch("skia", skia, lock["platforms"]["macos-arm64"]["sha256"], repo)
+        self.assertIsNotNone(refusal)
+        self.assertIn("not the closure's", refusal)
+
+    def test_unattested_replacement_is_refused(self) -> None:
+        repo = HERE.parents[1]
+        _, units = mp.platform_closures.load_record(repo, "macos-arm64")
+        skia = mp.external_dependencies(units)["skia"]
+        refusal, _ = mp.archive_mismatch("skia", skia, "0" * 64, repo)
+        self.assertIsNotNone(refusal)
+        self.assertIn("do not attest as eligible", refusal)
+
+
 if __name__ == "__main__":
     unittest.main()

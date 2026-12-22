@@ -1,0 +1,81 @@
+{
+  "schema": "vellum.framework-platform-closure.v1",
+  "platform": "macos-arm64",
+  "pulp_repository": "Generous-Corp/pulp",
+  "pulp_sha": "ca7a55caccbf5db38cf9c1c041a2ae12a09cf929",
+  "tool": {
+    "path": "tools/scripts/vellum_closure.py",
+    "pulp_blob": "34dd636113b946356e189b0db2fedca8c1728c9e"
+  },
+  "configure": {
+    "identity": {
+      "build_type": "Release",
+      "gpu": true,
+      "processor": "arm64",
+      "skia": true,
+      "system": "Darwin",
+      "text_shaping": true
+    },
+    "options_sha256": "bfbe7ff17240392a20d4fd5b22f5d98ccea6a209e6d03c6d6faba6e241b319fd"
+  },
+  "runner_image": {
+    "name": "macos-15",
+    "version": "20261215.0602.1"
+  },
+  "renderer_asset": {
+    "name": "skia-build-mac-universal-gpu-release.zip",
+    "sha256": "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc"
+  },
+  "units": [
+    {
+      "name": "canvas",
+      "closure_manifest": "provenance/framework/platforms/macos-arm64/canvas.json",
+      "closure_sha256": "fa1a937f3c61c1117dd8fc50d82ac722715221f09b6b7037f2f7482b0f41c702"
+    },
+    {
+      "name": "dataplane",
+      "closure_manifest": "provenance/framework/platforms/macos-arm64/dataplane.json",
+      "closure_sha256": "109f2004d0dd891c80c99a43bc462cca2341c2e25af63fc336a608e7a4632fcc"
+    },
+    {
+      "name": "design-import",
+      "closure_manifest": "provenance/framework/platforms/macos-arm64/design-import.json",
+      "closure_sha256": "1ab4e4718088b173546122f026fbd3fc706f85c32b871a8a38a53648b48b65f3"
+    },
+    {
+      "name": "foundation",
+      "closure_manifest": "provenance/framework/platforms/macos-arm64/foundation.json",
+      "closure_sha256": "a9cf2acaf2d6cea1361d5618dc1e26d837d67c4332cfee3a1a6efc42100873b8"
+    },
+    {
+      "name": "gpu-device-api",
+      "closure_manifest": "provenance/framework/platforms/macos-arm64/gpu-device-api.json",
+      "closure_sha256": "eab92d5ef3876227da7075dc5ac0a42c0e5610687d7e477b751bd663bc7fa7e8"
+    },
+    {
+      "name": "render-2d",
+      "closure_manifest": "provenance/framework/platforms/macos-arm64/render-2d.json",
+      "closure_sha256": "79cc47f0174e594dbdd75f39a187101e01d641ad9b1086b798083758a35aae1a"
+    },
+    {
+      "name": "state-core",
+      "closure_manifest": "provenance/framework/platforms/macos-arm64/state-core.json",
+      "closure_sha256": "9a8713a56a2ab88757471f521560dc3d03c219141f90fb7869533ce6585d0bcf"
+    },
+    {
+      "name": "view-core",
+      "closure_manifest": "provenance/framework/platforms/macos-arm64/view-core.json",
+      "closure_sha256": "889eaba992fe2e0064f2564ef8d3959ff856011fdef640387ebf905a3f9aef3f"
+    },
+    {
+      "name": "view-script",
+      "closure_manifest": "provenance/framework/platforms/macos-arm64/view-script.json",
+      "closure_sha256": "71810a12163c053158d6f836e3af598966b9d9d356d9381b189e4915428a1e04"
+    }
+  ],
+  "export": {
+    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/50946589333",
+    "artifact_sha256": "fe783bbf5d4424fb4da2533cb17e5503b98e9dfead839b23e498dfef6b2a1cb3",
+    "manifest_sha256": "daf7423a49f4014b7357dded36cb2bf3f7715b90bc92f5341e773e152d8c758f"
+  }
+}
