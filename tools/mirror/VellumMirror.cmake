@@ -333,7 +333,8 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
             continue()
         endif()
         _vellum_mirror_key(_tkey "${_vellum_mirror_target}")
-        if(NOT TARGET "${_vellum_mirror_target}")
+        if(NOT (_vellum_mirror_target STREQUAL "vellum-timeline-editor" AND
+                TARGET "${_vellum_mirror_target}"))
             add_library("${_vellum_mirror_target}" STATIC
                 ${VELLUM_MIRROR_TARGET_${_tkey}_SOURCES})
             vellum_runtime_source_checked("${_vellum_mirror_target}")
@@ -928,7 +929,10 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/runtime-images.json" DESTINATION "sha
 # copy of every mirrored symbol, as an installed consumer would. They are
 # built for tests and tools and are not installed.
 foreach(_vellum_mirror_executable IN LISTS VELLUM_MIRROR_EXECUTABLES)
-    if(TARGET "${_vellum_mirror_executable}")
+    if(_vellum_mirror_executable STREQUAL "vellum-timeline-editor-test" AND
+       TARGET "${_vellum_mirror_executable}")
+        # This native framework test is declared before the mirror and is
+        # intentionally reused by the timeline editor port.
         continue()
     endif()
     _vellum_mirror_key(_tkey "${_vellum_mirror_executable}")
