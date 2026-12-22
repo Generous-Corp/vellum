@@ -3445,7 +3445,7 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertEqual(outputs["legacy-only"], "false")
             matrix = json.loads(outputs["matrix"])
             self.assertEqual([leg["platform"] for leg in matrix["include"]],
-                             ["darwin-arm64", "darwin-x64"])
+                             ["darwin-arm64", "darwin-x64", "ios-device-arm64", "ios-simulator-arm64"])
             self.assertEqual(matrix["include"][1]["source_artifact"],
                              "vellum-gpu-macos-intel-evidence")
             workflow.write_text(gpu.replace("  sdk-intel-release:\n" + producer, ""))
@@ -3552,7 +3552,8 @@ class RunnerPolicyTests(unittest.TestCase):
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
         self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
-                                        "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release", "sterile-consumer"])
+                                        "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release",
+                                        "sdk-ios-device-release", "sdk-ios-simulator-release", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
         # needs only decide, and runs whatever it concluded.
@@ -3601,6 +3602,8 @@ class RunnerPolicyTests(unittest.TestCase):
             "Prove and install the gpu-runtime package for mirror consumers",
             "Prove the RmlUi SDK archive is reproducible and consumable",
             "Build the Intel SDK twice and compare the archives",
+            "Build the device SDK release artifact",
+            "Build the simulator SDK release artifact",
         ])
         disable = '          CCACHE_DISABLE: "1"\n'
         launcher = '            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \\\n'

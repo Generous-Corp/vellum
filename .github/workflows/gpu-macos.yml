@@ -2783,6 +2783,9 @@ jobs:
             build-ios-device/Release-iphoneos/libvellum-ios-auv3-integration.a
       - name: Build the device SDK release artifact
         shell: bash
+        env:
+          # A release archive must never contain a cached object.
+          CCACHE_DISABLE: "1"
         run: |
           set -euo pipefail
           test -s "$VELLUM_SKIA_ARCHIVE"
@@ -2839,6 +2842,9 @@ jobs:
             build-ios/Release-iphonesimulator/libvellum-ios-auv3-integration.a
       - name: Build the simulator SDK release artifact
         shell: bash
+        env:
+          # A release archive must never contain a cached object.
+          CCACHE_DISABLE: "1"
         run: |
           set -euo pipefail
           test -s "$VELLUM_SKIA_ARCHIVE"
