@@ -650,13 +650,21 @@ class PlatformScopeTest(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(scopes.get(path), expected)
 
-    def test_wgsl_sources_use_the_dedicated_macos_closure_target(self) -> None:
+    def test_wgsl_sources_use_macos_closure_and_preserve_other_platform_target(self) -> None:
+        rows, errors = fp.load(HERE.parents[1])
+        self.assertEqual(errors, [])
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        expected = frozenset({"macos-arm64"})
         for source in ("wgsl_compile", "wgsl_diagnostics"):
+            path = f"framework/core/render/src/{source}.cpp"
             with self.subTest(source=source):
-                self.assertEqual(scopes.get(f"framework/core/render/src/{source}.cpp"), expected)
+                self.assertEqual(scopes.get(path), frozenset({"macos-arm64"}))
+                history = [row for row in rows if row["framework_path"] == path]
+                self.assertEqual(history[-1]["target"], "pulp-wgsl")
+                prior = [row for row in history[:-1] if row["change"] == "scoped"]
+                self.assertTrue(any(row["target"] == "pulp-render" and
+                                    {"linux-arm64", "linux-x64", "windows-arm64", "windows-x64"} <= set(row["platforms"])
+                                    for row in prior))
 
     def test_dialog_sources_are_scoped_to_every_platform(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
@@ -765,6 +773,21 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"),
                                  frozenset({"macos-arm64", "linux-x64", "windows-x64"}))
+
+    def test_scope_narrowing_requires_an_explicit_reason(self) -> None:
+        rows, errors = fp.load(HERE.parents[1])
+        self.assertEqual(errors, [])
+        active: dict[str, set[str]] = {}
+        for row in rows:
+            if row["change"] not in {"added", "scoped"} or "platforms" not in row:
+                continue
+            path = row["framework_path"]
+            current = set(row["platforms"])
+            prior = active.get(path)
+            if prior is not None and current < prior:
+                reason = row.get("reason", "")
+                self.assertTrue(reason.strip(), f"scope narrowed without a reason: {path}")
+            active[path] = current
 
     def test_platform_extensions_preserve_prior_scope_rows(self) -> None:
         rows, errors = fp.load(HERE.parents[1])
