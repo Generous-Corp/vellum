@@ -30,7 +30,7 @@
     "src"
   ],
   "scripts": {
-    "test": "node --test test/*.test.js ../../authoring/figma/fig-decode.test.mjs",
+    "test": "node --test test/*.test.js ../../authoring/figma/fig-decode.test.mjs ../../authoring/chromium/lower.test.js",
     "test:sterile": "node scripts/sterile-consumer.mjs",
     "check": "npm test && npm run test:sterile"
   },
