@@ -97,6 +97,7 @@ include(cmake/VellumDraco.cmake)
 add_subdirectory(foundation)
 add_subdirectory(runtime)
 add_subdirectory(components)
+add_subdirectory(framework/core/timeline_editor)
 
 if(VELLUM_ENABLE_GPU)
     include(cmake/VellumSkiaDawn.cmake)
