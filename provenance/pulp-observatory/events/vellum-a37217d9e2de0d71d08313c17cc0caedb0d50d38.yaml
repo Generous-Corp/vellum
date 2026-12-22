@@ -1,0 +1,64 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler",
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-22T18:40:07Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-a37217d9e2de0d71d08313c17cc0caedb0d50d38",
+  "include_dependency_deltas": [
+    "packages/vellum-design-ir/package.json"
+  ],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler",
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "authoring/adapters/claude-design.js",
+    "authoring/adapters/claude-design.test.js",
+    "authoring/adapters/design-md.js",
+    "authoring/adapters/design-md.test.js",
+    "authoring/adapters/pencil.js",
+    "authoring/adapters/pencil.test.js",
+    "authoring/adapters/react-native.js",
+    "authoring/adapters/react-native.test.js",
+    "authoring/adapters/stitch.js",
+    "authoring/adapters/stitch.test.js",
+    "authoring/adapters/v0.js",
+    "authoring/adapters/v0.test.js",
+    "authoring/source-detect.js",
+    "authoring/source-detect.test.js",
+    "authoring/source-router.js",
+    "authoring/source-router.test.js",
+    "packages/vellum-design-ir/package.json"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "0d0735bd2fd3f38e7e0229bdd93c81d705bd4af3",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "8264dbbb9934bb815186b02cfe908338c57b980a",
+    "to_commit": "4dd7e2668b8c426f3f9231f408b5e89625b41baf"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/package.json"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "a37217d9e2de0d71d08313c17cc0caedb0d50d38",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
