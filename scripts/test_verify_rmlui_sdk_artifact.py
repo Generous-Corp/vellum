@@ -194,6 +194,7 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         (temp / "gpu/darwin-arm64" / archive.name).hardlink_to(published)
         repo = Path(__file__).resolve().parents[1]
         env = dict(os.environ, RUNNER_TEMP=str(temp), SOURCE_COMMIT="0" * 40,
+                   RELEASE_PLATFORM="darwin-arm64",
                    RELEASE_VERSION=VERSION, RELEASE_MATRIX=release_matrix("darwin-arm64"),
                    RELEASE_ARCHIVE=f"vellum-sdk-{VERSION}-darwin-arm64.tar.gz")
 
