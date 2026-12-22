@@ -333,9 +333,11 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
             continue()
         endif()
         _vellum_mirror_key(_tkey "${_vellum_mirror_target}")
-        add_library("${_vellum_mirror_target}" STATIC
-            ${VELLUM_MIRROR_TARGET_${_tkey}_SOURCES})
-        vellum_runtime_source_checked("${_vellum_mirror_target}")
+        if(NOT TARGET "${_vellum_mirror_target}")
+            add_library("${_vellum_mirror_target}" STATIC
+                ${VELLUM_MIRROR_TARGET_${_tkey}_SOURCES})
+            vellum_runtime_source_checked("${_vellum_mirror_target}")
+        endif()
         # Inline member functions get hidden visibility. The unit libraries'
         # export lists name whole namespaces, so without this every inline
         # function and template instantiation a unit emits is exported as a
@@ -926,6 +928,9 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/runtime-images.json" DESTINATION "sha
 # copy of every mirrored symbol, as an installed consumer would. They are
 # built for tests and tools and are not installed.
 foreach(_vellum_mirror_executable IN LISTS VELLUM_MIRROR_EXECUTABLES)
+    if(TARGET "${_vellum_mirror_executable}")
+        continue()
+    endif()
     _vellum_mirror_key(_tkey "${_vellum_mirror_executable}")
     add_executable("${_vellum_mirror_executable}" ${VELLUM_MIRROR_TARGET_${_tkey}_SOURCES})
     set_target_properties("${_vellum_mirror_executable}" PROPERTIES
