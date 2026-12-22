@@ -14736,14 +14736,62 @@
       ],
       "source_commit": "3c6dbb0c4ede84714f06c423b6b9dad2d782037f",
       "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "schema",
+      "deadline": "2026-12-24T11:33:05Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-5506d552052fcd602894ef08138b14d6e92894e0",
+      "mapped_contracts": [
+        "design-schema-compiler"
+      ],
+      "source_commit": "5506d552052fcd602894ef08138b14d6e92894e0",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "schema",
+      "deadline": "2026-12-24T11:33:05Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-7ff0b8e7ae30d4648e2be3cbae1e51802588e95d",
+      "mapped_contracts": [
+        "design-schema-compiler"
+      ],
+      "source_commit": "7ff0b8e7ae30d4648e2be3cbae1e51802588e95d",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "schema",
+      "deadline": "2026-12-24T21:18:50Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-cbcb3b4cfb8c11f79c642054aa4b0c1de1934240",
+      "mapped_contracts": [
+        "design-schema-compiler"
+      ],
+      "source_commit": "cbcb3b4cfb8c11f79c642054aa4b0c1de1934240",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "schema",
+      "deadline": "2026-12-24T22:47:56Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-0199afa45225b0227230a1ae1571616f90e67d2c",
+      "mapped_contracts": [
+        "design-schema-compiler"
+      ],
+      "source_commit": "0199afa45225b0227230a1ae1571616f90e67d2c",
+      "source_repository": "Generous-Corp/vellum"
     }
   ],
-  "generated_at": "2026-12-21T20:05:05Z",
+  "generated_at": "2026-12-22T01:34:04Z",
   "health": "pass",
-  "maximum_pending_age_days": 3.42,
+  "maximum_pending_age_days": 3.649,
   "observatory_effort_percent": 0.0,
   "overdue": 0,
-  "pending": 12,
+  "pending": 16,
   "release_blockers": [],
   "repeated_generic_fixes": {},
   "schema_version": 2,
