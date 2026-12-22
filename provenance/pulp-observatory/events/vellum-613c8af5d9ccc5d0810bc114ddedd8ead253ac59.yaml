@@ -1,0 +1,54 @@
+{
+  "class": "test",
+  "contract_keys": [
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-22T13:49:52Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-613c8af5d9ccc5d0810bc114ddedd8ead253ac59",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "authoring/adapters/claude-design.js",
+    "authoring/adapters/claude-design.test.js",
+    "authoring/adapters/design-md.js",
+    "authoring/adapters/design-md.test.js",
+    "authoring/adapters/pencil.js",
+    "authoring/adapters/pencil.test.js",
+    "authoring/adapters/react-native.js",
+    "authoring/adapters/react-native.test.js",
+    "authoring/adapters/stitch.js",
+    "authoring/adapters/stitch.test.js",
+    "authoring/adapters/v0.js",
+    "authoring/adapters/v0.test.js",
+    "authoring/source-detect.js",
+    "authoring/source-detect.test.js",
+    "authoring/source-router.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "bb69f4270a11061f5460bd078beec3ef3f05a1b2",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "67ff6a578eb060faa10efacc62ee252e5557074e",
+    "to_commit": "7e7b64fe531c34750f79777a6e0add848cdc2544"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "613c8af5d9ccc5d0810bc114ddedd8ead253ac59",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
