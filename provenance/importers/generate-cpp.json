@@ -4,7 +4,7 @@
   "origin_repository": "Generous-Corp/pulp",
   "origin_commit": "4c666abe68eb48e7b9896a766d49ec97cadb24d5",
   "license": "MIT",
-  "policy": "Vellum-owned JavaScript port of the deterministic baked C++ DesignIR lowering.",
+  "policy": "Vellum-owned DesignIR adapter for the native baked C++ emitter.",
   "files": [
     {
       "pulp_path": "core/view/src/design_cpp_codegen.cpp",
