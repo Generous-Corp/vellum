@@ -1,0 +1,11 @@
+{
+  "change": "added",
+  "framework_blob": "48f956536fbe2b812de1335d08d5eb960da19ddebf4387b0ad01e3e401c437d3",
+  "framework_path": "framework/core/render/src/gpu_pass.cpp",
+  "origin": "pulp",
+  "platforms": ["macos-arm64"],
+  "pulp_commits": ["ca7a55caccbf5db38cf9c1c041a2ae12a09cf929"],
+  "pulp_path": "core/render/src/gpu_pass.cpp",
+  "reason": "The m161 render closure exports this Pulp GPU pass source at the authenticated closure commit; add it through the ports ledger for the macOS render target.",
+  "target": "pulp-render"
+}

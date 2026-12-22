@@ -4,10 +4,11 @@
   "framework_path": "framework/core/state/src/preset_library.cpp",
   "origin": "pulp",
   "platforms": [
-    "linux-x64",
     "linux-arm64",
-    "windows-x64",
-    "windows-arm64"
+    "linux-x64",
+    "macos-arm64",
+    "windows-arm64",
+    "windows-x64"
   ],
   "pulp_commits": [
     "ba9856bccfa1668f669f16bb86b036e9fe3c6346",
@@ -15,6 +16,6 @@
     "9f879cf6a0b0593b6ea75640120fee15a0a98f1c"
   ],
   "pulp_path": "core/state/src/preset_library.cpp",
-  "reason": "Preset library the state unit compiles on Linux and Windows.",
+  "reason": "Preset library the state unit compiles on Linux and Windows; the m161 macOS closure compiles this source.",
   "target": "pulp-state"
 }

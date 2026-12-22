@@ -1,0 +1,15 @@
+{
+  "framework_path": "framework/core/render/src/wgsl_diagnostics.cpp",
+  "change": "added",
+  "target": "pulp-wgsl",
+  "origin": "pulp",
+  "pulp_path": "core/render/src/wgsl_diagnostics.cpp",
+  "pulp_commits": [
+    "9afcaf948342b8705fa53caf9dfe38ea828c3e7c"
+  ],
+  "framework_blob": "abc864e652a21de3e0d58e6c4b5ccdcc6651671a",
+  "reason": "The platform closures compile this source in the dedicated pulp-wgsl target; re-add it through the append-only ports ledger under that target.",
+  "platforms": [
+    "macos-arm64"
+  ]
+}

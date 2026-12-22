@@ -1,0 +1,19 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/render/src/gpu_startup_report.cpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "f531b5166f326835ff7cb3e6d24cfd704cc5878c"
+  ],
+  "pulp_path": "core/render/src/gpu_startup_report.cpp",
+  "platforms": [
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64",
+    "windows-arm64",
+    "windows-x64"
+  ],
+  "reason": "GPU startup report the GPU device unit compiles on Linux and Windows. The m161 macOS closure compiles this source.",
+  "target": "pulp-gpu-device"
+}

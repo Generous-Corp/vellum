@@ -12,10 +12,11 @@
   ],
   "framework_blob": "ea23e942479b3ffe353863a112acbc2996f9f8a6",
   "platforms": [
-    "linux-x64",
     "linux-arm64",
-    "windows-x64",
-    "windows-arm64"
+    "linux-x64",
+    "macos-arm64",
+    "windows-arm64",
+    "windows-x64"
   ],
-  "reason": "Source the view-core unit compiles on Linux and Windows."
+  "reason": "Source the view-core unit compiles on Linux and Windows; the m161 macOS closure compiles this source."
 }

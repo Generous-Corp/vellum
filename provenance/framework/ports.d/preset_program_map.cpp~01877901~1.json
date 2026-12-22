@@ -1,0 +1,21 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/state/src/preset_program_map.cpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "824e2c42167a1661b0f25dd96d16d95089eda682",
+    "f5170f669a4350e689ec014392b59d0d388c1797",
+    "c84cca767ca0366d0b0e6cd8fac38ff0c000a764"
+  ],
+  "pulp_path": "core/state/src/preset_program_map.cpp",
+  "platforms": [
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64",
+    "windows-arm64",
+    "windows-x64"
+  ],
+  "reason": "Preset program map the state unit compiles on Linux and Windows. The m161 macOS closure compiles this source.",
+  "target": "pulp-state"
+}

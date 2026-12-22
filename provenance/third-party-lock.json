@@ -227,7 +227,7 @@
         "builder": {
           "repository": "https://github.com/danielraffel/skia-builder",
           "commit": "df27b46b562fa60f758735ab9296f15c0045e056",
-          "evidence": "The build-provenance attestation for the archive was signed by build-skia.yml on refs/heads/main at this commit (skia-builder run 50226375436, attempt 1, GitHub-hosted)."
+          "evidence": "The build-provenance attestation for the archive was signed by build-skia.yml on refs/heads/main at this commit (skia-builder run 50560362869, attempt 1, GitHub-hosted)."
         }
       },
       "headers": {

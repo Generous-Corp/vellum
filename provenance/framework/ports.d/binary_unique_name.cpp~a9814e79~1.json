@@ -4,6 +4,7 @@
   "framework_path": "framework/core/platform/src/binary_unique_name.cpp",
   "origin": "pulp",
   "platforms": [
+    "macos-arm64",
     "linux-x64",
     "linux-arm64",
     "windows-x64",
@@ -13,6 +14,6 @@
     "b1daafddd7a3188fd60e8e5ad0cdb508dfae2944"
   ],
   "pulp_path": "core/platform/src/binary_unique_name.cpp",
-  "reason": "Per-binary unique name the platform unit compiles on Linux and Windows.",
+  "reason": "Per-binary unique name the platform unit compiles on macOS, Linux and Windows; the m161 macOS closure includes this source.",
   "target": "pulp-platform"
 }

@@ -1,0 +1,20 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/state/src/midi_learn_persistence.cpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "c3dbfd3e9bd95a4332d7692998c7194f044ec67f",
+    "62f989cff75094101139f7a72ad866b208a9a5a3"
+  ],
+  "pulp_path": "core/state/src/midi_learn_persistence.cpp",
+  "platforms": [
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64",
+    "windows-arm64",
+    "windows-x64"
+  ],
+  "reason": "MIDI-learn persistence the state unit compiles on Linux and Windows. The m161 macOS closure compiles this source.",
+  "target": "pulp-state"
+}

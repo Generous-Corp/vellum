@@ -1,0 +1,12 @@
+{
+  "change": "removed",
+  "framework_blob": null,
+  "framework_path": "framework/core/render/src/wgsl_diagnostics.cpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "9afcaf948342b8705fa53caf9dfe38ea828c3e7c"
+  ],
+  "pulp_path": "core/render/src/wgsl_diagnostics.cpp",
+  "reason": "Re-home the source under the dedicated pulp-wgsl closure target exported by the authenticated platform records.",
+  "target": null
+}

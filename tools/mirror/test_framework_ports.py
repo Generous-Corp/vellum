@@ -620,12 +620,20 @@ class PlatformScopeTest(unittest.TestCase):
         expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"})
         for directory, sources in (
             ("platform", ("dialog_session", "open_url", "platform_dialogs_stub")),
-            ("render", ("gpu_capabilities", "wgsl_compile", "wgsl_diagnostics")),
+            ("render", ("gpu_capabilities",)),
         ):
             for source in sources:
                 path = f"framework/core/{directory}/src/{source}.cpp"
                 with self.subTest(path=path):
                     self.assertEqual(scopes.get(path), expected)
+
+    def test_wgsl_sources_use_the_dedicated_macos_closure_target(self) -> None:
+        scopes, errors = fp.scopes(HERE.parents[1], set())
+        self.assertEqual(errors, [])
+        expected = frozenset({"macos-arm64"})
+        for source in ("wgsl_compile", "wgsl_diagnostics"):
+            with self.subTest(source=source):
+                self.assertEqual(scopes.get(f"framework/core/render/src/{source}.cpp"), expected)
 
     def test_dialog_sources_are_scoped_to_every_platform(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
