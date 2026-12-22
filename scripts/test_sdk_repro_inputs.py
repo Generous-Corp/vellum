@@ -29,7 +29,7 @@ class SdkReproInputsTests(unittest.TestCase):
         for path in ("cmake/VellumSkiaDawn.cmake", "cmake/skia_dawn_provider.exports",
                      "CMakeLists.txt", "cmake/toolchains/arm64.cmake", "gpu-runtime/renderer-lock.json",
                      "gpu-runtime/CMakeLists.txt", "scripts/build_sdk_artifact.py",
-                     "scripts/compare_sdk_archives.py", "tools/mirror/mirror_package.py",
+                     "scripts/build-sdk-artifact.sh", "scripts/compare_sdk_archives.py", "tools/mirror/mirror_package.py",
                      "tools/ci/Apple-Toolchain.json", ".github/workflows/gpu-macos.yml",
                      "scripts/sdk_repro_inputs.py"):
             with self.subTest(path=path):
@@ -89,6 +89,7 @@ class SdkReproInputsTests(unittest.TestCase):
         arm = step.split('case "$GITHUB_EVENT_NAME" in', 1)[1].split("esac", 1)[0]
         self.assertTrue(arm.lstrip().startswith("pull_request|merge_group)"), arm[:60])
         self.assertEqual(arm.count(")\n"), arm.count("pull_request|merge_group)\n"))  # no other arm
+        self.assertIn('scripts/build-sdk-artifact.sh "$single_build"', step)
         # The judge is the base's copy and any doubt leaves single_build false.
         self.assertIn('git show "$base:scripts/sdk_repro_inputs.py"', arm)
         self.assertIn('[ "$repro_verdict" = not-required ]', arm)

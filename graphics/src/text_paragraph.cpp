@@ -10,7 +10,7 @@
 #if defined(__APPLE__)
 #include "include/ports/SkFontMgr_mac_ct.h"
 #elif defined(_WIN32)
-#include "include/ports/SkFontMgr_directwrite.h"
+#include "include/ports/SkTypeface_win.h"
 #elif defined(__ANDROID__)
 #include "include/ports/SkFontMgr_android.h"
 #include "include/ports/SkFontScanner_FreeType.h"
@@ -189,7 +189,7 @@ PackagedFontSet* packaged_fonts(const std::filesystem::path& directory,
         };
         for (const auto filename : packaged_fonts) {
             const auto path = directory / filename;
-            auto typeface = manager->makeFromFile(path.c_str());
+            auto typeface = manager->makeFromFile(path.string().c_str());
             if (!typeface) {
                 set_error(error, "Vellum packaged font is unavailable: " + path.string());
                 return nullptr;

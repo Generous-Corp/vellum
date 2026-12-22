@@ -1,4 +1,36 @@
 {
   "schema": "vellum.framework-units.v2",
-  "targets": []
+  "targets": [
+    {
+      "name": "vellum-timeline-editor",
+      "type": "STATIC_LIBRARY",
+      "unit": "timeline-editor",
+      "sources": [
+        "framework/core/timeline_editor/src/viewport_projection.cpp"
+      ],
+      "include_dirs": [
+        "core/runtime/include",
+        "core/timeline_editor/include"
+      ],
+      "compile_definitions": [],
+      "link_targets": [],
+      "reason": "Vellum-owned timeline editor projection library has no closure target; its source is recorded in the ports ledger."
+    },
+    {
+      "name": "vellum-timeline-editor-test",
+      "type": "EXECUTABLE",
+      "unit": null,
+      "sources": [
+        "framework/core/timeline_editor/tests/timeline_editor_test.cpp"
+      ],
+      "include_dirs": [
+        "core/timeline_editor/include"
+      ],
+      "compile_definitions": [],
+      "link_targets": [
+        "vellum-timeline-editor"
+      ],
+      "reason": "Focused timeline editor geometry test executable for the declared Vellum-owned library."
+    }
+  ]
 }
