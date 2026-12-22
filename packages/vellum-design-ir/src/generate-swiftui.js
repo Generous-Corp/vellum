@@ -22,7 +22,7 @@ const length = (value) => swiftNumber(Math.fround(value));
 const ESCAPES = { '\\': '\\\\', '"': '\\"', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\0': '\\0' };
 
 function swiftString(value) {
-    return '"' + value.replace(/[\\"\u0000-\u001f\u007f\u2028\u2029\ud800-\udfff]/gu, (char) => {
+    return '"' + value.replace(/[\\"\x00-\x1f\u007f\u2028\u2029\ud800-\udfff]/gu, (char) => {
         const scalar = char.codePointAt(0);
         if (scalar >= 0xd800 && scalar <= 0xdfff) throw new TypeError('Swift text requires Unicode scalars');
         return ESCAPES[char] ?? `\\u{${scalar.toString(16)}}`;
@@ -420,7 +420,7 @@ export function generateSwiftUI(document, {
             kind: 'swiftui-' + kind, detail, informational,
         });
         if (includeComments && name) {
-            write(depth, '// ' + name.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' '));
+            write(depth, '// ' + name.replace(/[\x00-\x1f\u007f\u2028\u2029]/g, ' '));
         }
         reportCapture(paint, capture, extension?.sourceKind ?? node.kind, report);
         if (node.kind === 'text' || node.kind === 'label') {
