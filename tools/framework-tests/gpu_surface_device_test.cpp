@@ -6,7 +6,7 @@
 #include "framework_test.hpp"
 
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
-#include <gpu_runtime/gpu_surface.hpp>
+#include <vellum/render/gpu_surface.hpp>
 
 #include <cstdint>
 #include <cstdlib>
@@ -17,7 +17,7 @@
 
 namespace {
 
-using gpu_runtime::GpuSurface;
+using vellum::render::GpuSurface;
 
 GpuSurface::Config offscreen(uint32_t width, uint32_t height) {
     GpuSurface::Config config{};

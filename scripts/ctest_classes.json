@@ -632,11 +632,13 @@
       "tools/framework-tests/gpu_surface_device_test.cpp"
     ],
     "vellum.framework.gpu-surface-swapchain-macos": [
+      "tools/framework-tests/framework_dawn.hpp",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/gpu_surface_swapchain_macos_test.mm"
     ],
     "vellum.framework.gpu-surface-swapchain-macos-required-failure": [
+      "tools/framework-tests/framework_dawn.hpp",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
       "tools/framework-tests/gpu_surface_swapchain_macos_test.mm"
