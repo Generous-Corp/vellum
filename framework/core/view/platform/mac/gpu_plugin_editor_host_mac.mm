@@ -746,7 +746,10 @@ public:
                 render::SkiaSurface::Config sc;
                 sc.width = size_.width; sc.height = size_.height;
                 sc.scale_factor = static_cast<float>(scale);
+                const auto graphite_start = std::chrono::steady_clock::now();
                 skia_ = render::SkiaSurface::create(*gpu_, sc);
+                graphite_surface_creation_ms_ = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - graphite_start).count();
             }
         }
         if (gpu_ && skia_ && skia_->is_available()) {
@@ -976,6 +979,18 @@ public:
         return mac_geometry::clip_child_view_in_host(view_, child, has_clip, x, y, width, height);
     }
     bool is_gpu_backed() const override { return gpu_ready_; }
+    GpuStartupSnapshot gpu_startup_snapshot() const override {
+        GpuStartupSnapshot snapshot;
+        if (!gpu_ready_) return snapshot;
+        const auto timings = gpu_->startup_timings();
+        snapshot.instance_ms = timings.instance_ms;
+        snapshot.adapter_ms = timings.adapter_ms;
+        snapshot.device_ms = timings.device_ms;
+        snapshot.surface_ms = timings.surface_ms;
+        snapshot.graphite_surface_creation_ms = graphite_surface_creation_ms_;
+        snapshot.first_gpu_paint_to_present_ms = first_gpu_paint_to_present_ms_;
+        return snapshot;
+    }
     // Whether this host has a way to present frames: a GPU device. A frame
     // that missed its output on such a host is run again (see
     // run_queued_paint()); on one without, no later attempt can succeed.
@@ -1196,6 +1211,11 @@ public:
         if (reached) {
             ++presented_frame_count_;
             last_present_at_ = paint_started_;
+            if (first_gpu_paint_to_present_ms_ < 0.0 &&
+                outcome == render::FrameOutcome::presented && view_.superview != nil) {
+                first_gpu_paint_to_present_ms_ = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - paint_started_).count();
+            }
             presented_size_ = size_;
             presented_scale_ = layer.contentsScale;
             // The end of an editor open, for a trace that compares editor
@@ -1864,6 +1884,8 @@ private:
     bool design_top_align_ = false;
     std::unique_ptr<render::GpuSurface> gpu_; std::unique_ptr<render::SkiaSurface> skia_;
     std::size_t presented_frame_count_ = 0;
+    double graphite_surface_creation_ms_ = -1.0;
+    double first_gpu_paint_to_present_ms_ = -1.0;
     // When the paint of the last frame that reached output started: a frame's
     // start, not its end.
     std::chrono::steady_clock::time_point last_present_at_{};
