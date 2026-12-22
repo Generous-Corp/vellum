@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 from contextlib import redirect_stdout
+from hashlib import sha256
 from io import StringIO
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -25,6 +27,18 @@ def write_image(path: Path, pixels: list[list[tuple[int, int, int]]]) -> None:
 
 
 class FidelityReportTests(unittest.TestCase):
+    def test_font_provenance_resolves_to_packaged_faces(self) -> None:
+        record = ROOT / "provenance/importers/import-fidelity-and-fonts.json"
+        entries = json.loads(record.read_text(encoding="utf-8"))["files"]
+        fonts = [entry for entry in entries if entry["pulp_path"].endswith(".ttf")]
+
+        self.assertEqual(len(fonts), 5)
+        for entry in fonts:
+            with self.subTest(font=entry["pulp_path"]):
+                font = ROOT / entry["vellum_path"]
+                self.assertEqual(font.parent, ROOT / "assets/fonts")
+                self.assertEqual(sha256(font.read_bytes()).hexdigest(), entry["pulp_sha256"])
+
     def test_identical_images_pass_and_write_a_four_panel_report(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
