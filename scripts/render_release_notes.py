@@ -116,7 +116,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
         "The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own.",
         "\n".join(rows),
     ]
-    missing_families = [family for family in ("Windows", "Linux", "iOS", "Android", "Web/Wasm")
+    missing_families = [family for family in ("macOS", "Windows", "Linux", "iOS", "Android", "Web/Wasm")
                        if family not in available_families]
     if missing_families:
         sections.append("Not yet available: " + ", ".join(missing_families) + ".")

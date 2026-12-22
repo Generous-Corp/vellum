@@ -459,6 +459,11 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertNotIn("installer) installs the full Vellum SDK for Windows", notes)
         self.assertNotIn("installer) installs the full Vellum SDK for Linux", notes)
 
+    def test_missing_family_line_includes_macos_without_darwin_archives(self) -> None:
+        notes = release_notes.render(self.REPOSITORY, "v0.2.8",
+                                     {"vellum-sdk-0.2.8-windows-x64.tar.gz"})
+        self.assertIn("Not yet available: macOS, Linux, iOS, Android, Web/Wasm.", notes)
+
     def test_all_shipping_families_remove_not_yet_available_line(self) -> None:
         platforms = ("darwin-arm64", "windows-x64", "linux-x64", "ios-device-arm64",
                      "android-arm64-v8a", "wasm32")
