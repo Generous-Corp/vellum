@@ -3,7 +3,11 @@
   "rows": [
     {
       "file": "provenance/framework/ports.d/binary_unique_name.cpp~a9814e79~1.json",
-      "sha256": "bbed2965ee0efa2f2e10569948f5369936975e92954f5802130854c46e875d63"
+      "sha256": "106e9f96f8ee7a4b4510467bb49e1c208870ebe16bf2139518c0862f393fedb6"
+    },
+    {
+      "file": "provenance/framework/ports.d/binary_unique_name.cpp~a9814e79~2.json",
+      "sha256": "9317fbbbcbf27b704fe1cf259303d42913e6cede9da113c301a8d717e52febd6"
     },
     {
       "file": "provenance/framework/ports.d/binary_unique_name.hpp~b2e72d3a~1.json",
@@ -35,7 +39,7 @@
     },
     {
       "file": "provenance/framework/ports.d/gpu_compute.cpp~ba7c1fc5~1.json",
-      "sha256": "75710cf66b844773ff0e9d9ec47bfaf035bec2ab6198ce5eeab489ca3c7b0c7d"
+      "sha256": "7646f71171c8f780712995b226c9cbbed475663b5c81d95503687cfc584a3c9d"
     },
     {
       "file": "provenance/framework/ports.d/gpu_compute.hpp~529e299d~1.json",
@@ -47,11 +51,11 @@
     },
     {
       "file": "provenance/framework/ports.d/gpu_diagnostics.cpp~fecbc5b8~1.json",
-      "sha256": "6044c33255219a3dfa8d4764ea1dd78994005f23d9b36335756f3084de92573f"
+      "sha256": "63b974bdbff97ecabfe375784615f2aec1c838245f307436b936ccd46fcaa60e"
     },
     {
       "file": "provenance/framework/ports.d/gpu_pass.cpp~3da74d43~1.json",
-      "sha256": "7a8d93361e4fa69c50c51b9bc716ffb6afeabf9badfa759982f27b6abc645682"
+      "sha256": "1f09f8a7ba3a540c464e2536d84dbb542c85fdddbc70782fdee0d2653c436573"
     },
     {
       "file": "provenance/framework/ports.d/gpu_pass_internal.hpp~203cc501~1.json",
@@ -59,7 +63,7 @@
     },
     {
       "file": "provenance/framework/ports.d/gpu_proc_installer.cpp~fa71dd6e~1.json",
-      "sha256": "a2450cc6283555dd91ec2616272e9b67fecb2e25ba31ba06aff8141a8b5632e7"
+      "sha256": "9ce689cfd0e7a870f331cc9bc850b441b1c5abbca250dd749f07ff3c334c12fb"
     },
     {
       "file": "provenance/framework/ports.d/gpu_proc_installer.hpp~a2752bdd~1.json",
@@ -67,7 +71,7 @@
     },
     {
       "file": "provenance/framework/ports.d/gpu_proc_installer_native.cpp~a5bc0061~1.json",
-      "sha256": "5041f0a2fc5898309fb214a54089e5bfcae7918a1146f32b6d31e03f63047fcd"
+      "sha256": "2a19e1088f07d41d553b677eacf21400129462565fed95b811d8ec166ee970c4"
     },
     {
       "file": "provenance/framework/ports.d/gpu_proc_installer_registry.hpp~ccf072b5~1.json",
@@ -83,7 +87,7 @@
     },
     {
       "file": "provenance/framework/ports.d/gpu_surface_dawn.cpp~b41bad83~1.json",
-      "sha256": "91ad7710ae1eb6c49ce6f6c37fd4e898c3ba4bb104be69dfa73395f78a9bcb63"
+      "sha256": "de48bd6411393a5a99006c67ad359c1f5c9d7e07c51c09519ad667d94e1f9fd8"
     },
     {
       "file": "provenance/framework/ports.d/main_thread.cpp~b2b6c96e~1.json",
@@ -115,15 +119,19 @@
     },
     {
       "file": "provenance/framework/ports.d/metal_surface_mac.mm~bdef8f9d~1.json",
-      "sha256": "746d16f012af61992bd2454045c8f20df851b345287969debc6c0c83795be1c1"
+      "sha256": "e41f253c3395e4ea0c3bb291b2c0d870d5562908fe2a6f20f6cac68d416bfa4a"
     },
     {
       "file": "provenance/framework/ports.d/midi_learn_menu.cpp~5b260a33~1.json",
-      "sha256": "92d0e2866fb3241cd4d4ebb457888db03d01eae4bc5b9943210b0eaf9bf5d906"
+      "sha256": "28abf4287e39ca8ee780d40300777ca764a7ac839d374c7d6e0c8f3234252cb4"
     },
     {
       "file": "provenance/framework/ports.d/midi_learn_menu.hpp~40a428b0~1.json",
       "sha256": "4c79e6335f5dd0c2081e7dbf8b34efed0de293d8c1709b0c25cb452f1d5fb7d9"
+    },
+    {
+      "file": "provenance/framework/ports.d/midi_learn_persistence.cpp~617085d2~1.json",
+      "sha256": "87b2028a85ae68d98095a7e2b8abc34cf054172c90d88fb2894f28067015b139"
     },
     {
       "file": "provenance/framework/ports.d/plugin_instance_hook_table.hpp~222a1466~1.json",
@@ -143,7 +151,7 @@
     },
     {
       "file": "provenance/framework/ports.d/popup_window.cpp~0d9e5d0b~1.json",
-      "sha256": "fe09e1e1e66ca445eb105d39aa168519998a917ba9c63386215c052a7c49a3e1"
+      "sha256": "211f8627dadd3c2de9d77362ed2b3846956daac2f7f6f9beb9638a822a8529e1"
     },
     {
       "file": "provenance/framework/ports.d/popup_window.hpp~e241f489~1.json",
@@ -151,7 +159,7 @@
     },
     {
       "file": "provenance/framework/ports.d/popup_window_mac.mm~13e62844~1.json",
-      "sha256": "4875f88c575679ef3f09e3ed2d65368cc2f154cb6eb91293d88ed106f1590041"
+      "sha256": "669ee77abdac2134a2002ebb036a78c9abb4dad6a5e988c83552836ec041dd3e"
     },
     {
       "file": "provenance/framework/ports.d/popup_window_stub.cpp~daa9db3d~1.json",
@@ -163,15 +171,23 @@
     },
     {
       "file": "provenance/framework/ports.d/preset_library.cpp~ca3aea00~1.json",
-      "sha256": "a63eb64bc3cf21c693b7e95b6a0319dc2abf50edf7474b08030aeebaa83eaa07"
+      "sha256": "81367c2b427219b80d3981f07ede085ba401d9059640523c6c96079e0ff44393"
     },
     {
       "file": "provenance/framework/ports.d/preset_library.hpp~fba978d3~1.json",
       "sha256": "4eaa5d19872a2b243e813ded051e921323be57c70236822615ed7ff415c02d7b"
     },
     {
+      "file": "provenance/framework/ports.d/preset_metadata_store.cpp~095a7e78~1.json",
+      "sha256": "9b2f0f90b3bce6b2045aa0792df2d93bb33f1be2eb012e3a49dcf6ac2b0e827b"
+    },
+    {
+      "file": "provenance/framework/ports.d/preset_program_map.cpp~01877901~1.json",
+      "sha256": "00451b9b08863187a2c4ed1466215982d49ab9661d9b5ff9b5828dd52c0f6b6b"
+    },
+    {
       "file": "provenance/framework/ports.d/pulp_render_objc_names.h~57a2a2fc~1.json",
-      "sha256": "f2208f06a8684551743d1d2a4665554ee8d7d14cd56235c84bcea91d470051dc"
+      "sha256": "e9b0898d105b45e0addcc94c07489dd8070bc2e122b4db34615cd4d044596a10"
     },
     {
       "file": "provenance/framework/ports.d/reload_autocaps.hpp~63945e50~1.json",
@@ -212,6 +228,10 @@
     {
       "file": "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~2.json",
       "sha256": "e3e8ef56b80d7c4683ad45d17fb1174bacc35b3f7d78587444886207a8b63816"
+    },
+    {
+      "file": "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~1.json",
+      "sha256": "3d98b401c77a722797e9c07e5d15605b18103a9289060c5c44aa66a1e4923ea1"
     }
   ]
 }
