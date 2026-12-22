@@ -940,7 +940,7 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("legs", "require-android", "assets", "checksums", "verify-sdk", "bind-trust",
+    parser.add_argument("command", choices=("legs", "require-android", "publication-companions", "assets", "checksums", "verify-sdk", "bind-trust",
                                             "materialize-pin", "download-validation", "select-validation",
                                             "verify-renderer-binding", "download-source"))
     parser.add_argument("--validated", action="store_true")
@@ -958,6 +958,11 @@ def main() -> int:
             if args.matrix is None:
                 raise ValueError("require-android needs --matrix")
             require_android_release_legs(args.matrix)
+            return 0
+        if args.command == "publication-companions":
+            if args.platform is None:
+                raise ValueError("publication-companions needs --platform")
+            print("true" if publication_contract(args.platform)["companions"] else "false")
             return 0
         if args.command == "verify-renderer-binding":
             if any(value is None for value in (args.binding_root, args.platform, args.source,

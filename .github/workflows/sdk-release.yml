@@ -406,7 +406,7 @@ jobs:
             -C "$RUNNER_TEMP/trusted-sterile"
           view_audio="$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a"
           test "$VELLUM_VIEW_AUDIO_ARCHIVE" = "$view_audio"
-          if [ "$RELEASE_PLATFORM" != darwin-x64 ]; then
+          if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" = true ]; then
             # The source run validated against the archive its proof job fetched;
             # the release must have independently fetched the same bytes.
             view_audio_expected="$(
@@ -461,9 +461,11 @@ jobs:
           PYTHON
 
       - name: Hold the gpu-runtime archive to the release source
-        if: matrix.platform != 'darwin-x64'
         run: |
           set -euo pipefail
+          if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then
+            exit 0
+          fi
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
           # The gpu-runtime archive ships beside the SDK under the same version.
           # main's verifiers hold it to a detached checkout of the release
@@ -479,9 +481,11 @@ jobs:
           git worktree remove --force "$source_root"
 
       - name: Hold the RmlUi SDK archive to the release source
-        if: matrix.platform != 'darwin-x64'
         run: |
           set -euo pipefail
+          if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then
+            exit 0
+          fi
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
           # The optional RmlUi SDK ships beside the SDK under the same version.
           # main's verifier holds it to the release commit and version: its
@@ -880,7 +884,9 @@ jobs:
           done
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
-            if [ "$platform" = darwin-x64 ]; then continue; fi
+            if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$platform")" != true ]; then
+              continue
+            fi
             trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-$platform"
             python3 -I scripts/verify_gpu_runtime_release.py finalize \
               --gpu-dir "$RUNNER_TEMP/gpu/$platform" \
@@ -896,7 +902,9 @@ jobs:
           # Write the checksum from the archive held to the validation record.
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
-            if [ "$platform" = darwin-x64 ]; then continue; fi
+            if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$platform")" != true ]; then
+              continue
+            fi
             trusted="$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-$platform"
             archive="vellum-rmlui-sdk-$RELEASE_VERSION-$platform.tar.gz"
             python3 -I scripts/verify_rmlui_sdk_artifact.py \

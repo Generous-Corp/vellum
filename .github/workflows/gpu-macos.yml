@@ -738,9 +738,10 @@ jobs:
           # /bin/bash) cannot parse a quoted heredoc within a substitution.
           reader="$RUNNER_TEMP/read_renderer_lock.py"
           cat > "$reader" <<'PY'
-          import json, re, sys
+          import json, os, re, sys
           lock = json.load(open("gpu-runtime/renderer-lock.json", encoding="utf-8"))
-          platform = lock["platforms"]["macos-arm64"]
+          platform_name = os.environ.get("VELLUM_RENDERER_PLATFORM", "macos-arm64")
+          platform = lock["platforms"][platform_name]
           repository, milestone = lock["builder"]["repository"], lock["milestone"]
           # The macOS row may name its own release of the milestone.
           release = platform.get("release", milestone)
@@ -2825,7 +2826,7 @@ jobs:
             --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
             --step "Download and verify the locked Skia and Dawn archive" \
             --output "$RUNNER_TEMP/ios-renderer-download.sh"
-          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/ios-renderer-download.sh"
+          VELLUM_RENDERER_PLATFORM=ios-device-arm64 bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/ios-renderer-download.sh"
 
       - name: Prove the iPhoneOS device closure
         shell: bash
@@ -2913,7 +2914,7 @@ jobs:
             --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
             --step "Download and verify the locked Skia and Dawn archive" \
             --output "$RUNNER_TEMP/ios-renderer-download.sh"
-          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/ios-renderer-download.sh"
+          VELLUM_RENDERER_PLATFORM=ios-simulator-arm64 bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/ios-renderer-download.sh"
 
       - name: Prove the iPhoneSimulator device closure
         shell: bash

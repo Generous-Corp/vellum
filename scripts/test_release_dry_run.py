@@ -1539,6 +1539,38 @@ class Wiring(unittest.TestCase):
 
 
 class IOSSdkReleaseContract(unittest.TestCase):
+    def test_publication_companion_gate_matches_each_platform_contract(self) -> None:
+        for platform in ("darwin-x64", *matrix.IOS_PLATFORMS, "darwin-arm64"):
+            with self.subTest(platform=platform):
+                done = subprocess.run(
+                    [sys.executable, "-I", "scripts/sdk_release_matrix.py", "publication-companions",
+                     "--platform", platform], cwd=ROOT, capture_output=True, text=True, check=True)
+                expected = "true" if matrix.publication_contract(platform)["companions"] else "false"
+                self.assertEqual(done.stdout.strip(), expected)
+
+    def test_release_validation_and_finalization_skip_sdk_only_legs(self) -> None:
+        workflow = (WORKFLOWS / "sdk-release.yml").read_text()
+        validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
+        finalizer = job_text("sdk-release.yml", "finalize-sdk-release")
+        gpu_hold = step_script("sdk-release.yml", "Hold the gpu-runtime archive to the release source")
+        rmlui_hold = step_script("sdk-release.yml", "Hold the RmlUi SDK archive to the release source")
+        self.assertIn("publication-companions --platform \"$RELEASE_PLATFORM\"", validation)
+        self.assertIn("publication-companions --platform \"$RELEASE_PLATFORM\"", gpu_hold)
+        self.assertIn("publication-companions --platform \"$RELEASE_PLATFORM\"", rmlui_hold)
+        self.assertIn("publication-companions --platform \"$platform\"", finalizer)
+        self.assertNotIn("if: matrix.platform != 'darwin-x64'", gpu_hold)
+        self.assertNotIn("if: matrix.platform != 'darwin-x64'", rmlui_hold)
+        self.assertNotIn("[ \"$platform\" = darwin-x64 ]", finalizer)
+        self.assertIn("if [ \"$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform \"$RELEASE_PLATFORM\")\" != true ]; then", workflow)
+
+    def test_ios_renderer_downloads_use_target_specific_lock_entries(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+        reader = step_script("gpu-macos.yml", "Download and verify the locked Skia and Dawn archive")
+        self.assertIn("platform_name = os.environ.get(\"VELLUM_RENDERER_PLATFORM\", \"macos-arm64\")", reader)
+        self.assertIn("platform = lock[\"platforms\"][platform_name]", reader)
+        self.assertIn("VELLUM_RENDERER_PLATFORM=ios-device-arm64 bash", workflow)
+        self.assertIn("VELLUM_RENDERER_PLATFORM=ios-simulator-arm64 bash", workflow)
+
     def test_profiles_and_release_assets_cover_both_ios_families(self) -> None:
         import sdk_target_profile
         for platform in matrix.IOS_PLATFORMS:
