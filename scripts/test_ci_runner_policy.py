@@ -3716,6 +3716,7 @@ class RunnerPolicyTests(unittest.TestCase):
             "Prove and install the gpu-runtime package for mirror consumers",
             "Prove the RmlUi SDK archive is reproducible and consumable",
             "Build matching universal application payload",
+            "Build both Android SDKs",
             "Build the Intel SDK twice and compare the archives",
             "Build the device SDK release artifact",
             "Build the simulator SDK release artifact",
