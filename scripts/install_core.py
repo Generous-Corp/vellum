@@ -101,6 +101,13 @@ FORBIDDEN_PAYLOAD_PATH_PATTERNS = {
         r"(?:^|/)(?:pulp(?:[-_][^/]*)?)(?:/|$)", re.IGNORECASE
     ),
 }
+# These source adapters are Vellum-owned JavaScript ports. Their names retain
+# the upstream format for the parity inventory, but they are not native Pulp
+# payloads and must remain available in the DesignIR authoring package.
+DESIGN_IR_PORT_PATHS = frozenset({
+    "design-ir/src/pulp-v1.js",
+    "design-ir/test/pulp-v1.test.js",
+})
 VELLUM_SKIA_PAYLOAD_SCOPE = re.compile(r"\Asdk/include/vellum/skia/")
 # The Pulp names native payload refuses, CONTENT_SCAN_SUFFIXES,
 # CONTENT_SCAN_BASENAMES and should_scan_payload_content are the shared
@@ -397,6 +404,8 @@ def payload_contamination_findings(
         # subtree. It is vendor payload under the Vellum SDK, not a retired
         # Vellum/Pulp source projection.
         if rule == "retired-projection-path" and VELLUM_SKIA_PAYLOAD_SCOPE.match(name):
+            continue
+        if rule == "pulp-named-payload" and name in DESIGN_IR_PORT_PATHS:
             continue
         match = pattern.search(name)
         if match:
