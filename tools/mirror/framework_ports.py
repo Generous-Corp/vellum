@@ -623,9 +623,33 @@ def compiled_on(scope: dict[str, frozenset[str]], path: str, platform: str) -> b
     return platform in scope.get(path, frozenset())
 
 
+def write_row_manifest(repo: Path) -> None:
+    """Regenerate the row inventory only after validating every ledger row."""
+    _, errors = load_entries(repo)
+    if errors:
+        raise ValueError("; ".join(errors))
+    paths = sorted((repo / ROW_DIR).iterdir())
+    if any(path.is_symlink() or not path.is_file() for path in paths):
+        raise ValueError("ports.d must contain only regular row files")
+    document = {
+        "schema": "vellum.framework-ports-d-manifest.v1",
+        "rows": [{"file": path.relative_to(repo).as_posix(),
+                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in paths],
+    }
+    (repo / "provenance/framework/ports.d-manifest.json").write_text(
+        json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+
 def main(argv: list[str]) -> int:
+    if argv == ["manifest"]:
+        try:
+            write_row_manifest(Path(__file__).resolve().parents[2])
+        except (OSError, ValueError) as error:
+            print(error, file=sys.stderr)
+            return 1
+        return 0
     if len(argv) != 2 or argv[0] != "name" or not argv[1].startswith(FRAMEWORK_PREFIX):
-        print("usage: framework_ports.py name framework/<path>  (prints the ports.d/ file for its next row)",
+        print("usage: framework_ports.py manifest | name framework/<path>",
               file=sys.stderr)
         return 2
     print(next_row_file(Path(__file__).resolve().parents[2], argv[1]))

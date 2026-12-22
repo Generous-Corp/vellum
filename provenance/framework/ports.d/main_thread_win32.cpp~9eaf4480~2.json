@@ -1,0 +1,14 @@
+{
+  "framework_path": "framework/core/platform/src/main_thread_win32.cpp",
+  "change": "scoped",
+  "target": "pulp-platform",
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "platforms": [
+    "windows-arm64",
+    "windows-x64"
+  ],
+  "reason": "The indexed platform closures compile this source."
+}

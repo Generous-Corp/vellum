@@ -1,0 +1,23 @@
+{
+  "framework_path": "framework/core/platform/src/popup_menu_async.cpp",
+  "change": "scoped",
+  "target": "pulp-platform",
+  "origin": "pulp",
+  "pulp_path": "core/platform/src/popup_menu_async.cpp",
+  "pulp_commits": [
+    "ce460ea966064f4496c3a35be28f23ac7845c94c"
+  ],
+  "framework_blob": null,
+  "reason": "The indexed platform closures compile this source.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64",
+    "ios-device-arm64",
+    "ios-simulator-arm64",
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64",
+    "windows-arm64",
+    "windows-x64"
+  ]
+}

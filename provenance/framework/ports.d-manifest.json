@@ -2,6 +2,18 @@
   "schema": "vellum.framework-ports-d-manifest.v1",
   "rows": [
     {
+      "file": "provenance/framework/ports.d/accessibility_linux.cpp~5cec21dc~1.json",
+      "sha256": "baf8c88ea20ebe5f9eda17094b34b0dae5a05dd79132d75dcd55f8d5adf9714c"
+    },
+    {
+      "file": "provenance/framework/ports.d/alert.cpp~06617176~1.json",
+      "sha256": "2b512bf89d7e50800774a27da9461ae4a9e5c70ac79bdfe504081aaa91f2a13f"
+    },
+    {
+      "file": "provenance/framework/ports.d/avahi_backend.cpp~4730b555~1.json",
+      "sha256": "3c70934b45a6a09c8056350d2f681ddb09ceaf5517af40817705d15e55e27233"
+    },
+    {
       "file": "provenance/framework/ports.d/binary_unique_name.cpp~a9814e79~1.json",
       "sha256": "106e9f96f8ee7a4b4510467bb49e1c208870ebe16bf2139518c0862f393fedb6"
     },
@@ -10,8 +22,24 @@
       "sha256": "9317fbbbcbf27b704fe1cf259303d42913e6cede9da113c301a8d717e52febd6"
     },
     {
+      "file": "provenance/framework/ports.d/binary_unique_name.cpp~a9814e79~3.json",
+      "sha256": "c83d0f636fc0e4574da8338276d9778c4ad705f4fc8a28f98bca5b6503e16f5a"
+    },
+    {
       "file": "provenance/framework/ports.d/binary_unique_name.hpp~b2e72d3a~1.json",
       "sha256": "b9e5aea133b5450241ba85a2df6f1a01ef9e1898c006442efa8d6c7c01ae11db"
+    },
+    {
+      "file": "provenance/framework/ports.d/dialog_session.cpp~a3fc8a2e~1.json",
+      "sha256": "dda5229cfad5750a2927289263e0298cdc0ec17ae615c1caefc6c09ac4e629c0"
+    },
+    {
+      "file": "provenance/framework/ports.d/drag_drop_linux.cpp~caaed02d~1.json",
+      "sha256": "cc666eee5f58da61ea1ae8ad55e9900b0c5af83dd594de71dcee97f7d6ccd681"
+    },
+    {
+      "file": "provenance/framework/ports.d/file_dialog_async.cpp~541c7795~1.json",
+      "sha256": "c3e3f371f855277d4b70ae9a438777ce98bc3dfd48df7293581ed548ecb528f4"
     },
     {
       "file": "provenance/framework/ports.d/file_drag.cpp~d35c5a2e~1.json",
@@ -20,6 +48,10 @@
     {
       "file": "provenance/framework/ports.d/file_drag.cpp~d35c5a2e~2.json",
       "sha256": "57cef146078a676f7bb7efd9d2f134ba2e6b0ce0dc252b0b5761a35439e6b2c1"
+    },
+    {
+      "file": "provenance/framework/ports.d/file_drag.cpp~d35c5a2e~3.json",
+      "sha256": "c72c6e5cb727da298e67e948d48355438e1e70962e5fd2617da84109b2c61088"
     },
     {
       "file": "provenance/framework/ports.d/file_drag.hpp~b2a80887~1.json",
@@ -38,8 +70,20 @@
       "sha256": "7a2cc71b4b54d27d889c0186e2565e8447e08b3cbb6f9bc67e994f28e8d2380a"
     },
     {
+      "file": "provenance/framework/ports.d/file_drag_stub.cpp~7e1cdda2~3.json",
+      "sha256": "79b7c4d7e19a7a988b868daaaca626eff5e81a907b42bb44d075835493c4b05c"
+    },
+    {
+      "file": "provenance/framework/ports.d/gpu_capabilities.cpp~ca2327a7~1.json",
+      "sha256": "0dc2f4f2514294c99848ec6f1308aad172128e03473efe3af4ff6db7a23c0575"
+    },
+    {
       "file": "provenance/framework/ports.d/gpu_compute.cpp~ba7c1fc5~1.json",
       "sha256": "7646f71171c8f780712995b226c9cbbed475663b5c81d95503687cfc584a3c9d"
+    },
+    {
+      "file": "provenance/framework/ports.d/gpu_compute.cpp~ba7c1fc5~2.json",
+      "sha256": "cd65835e52a4d09742bc5bb84dfbbc7b2ce3d61b34208c39c03f7463940f7ea4"
     },
     {
       "file": "provenance/framework/ports.d/gpu_compute.hpp~529e299d~1.json",
@@ -54,8 +98,16 @@
       "sha256": "63b974bdbff97ecabfe375784615f2aec1c838245f307436b936ccd46fcaa60e"
     },
     {
+      "file": "provenance/framework/ports.d/gpu_diagnostics.cpp~fecbc5b8~2.json",
+      "sha256": "a381f5d2deb8feab4278d5478284ef9d27d41a9283cdbd9c93cef0cd1eb52024"
+    },
+    {
       "file": "provenance/framework/ports.d/gpu_pass.cpp~3da74d43~1.json",
       "sha256": "1f09f8a7ba3a540c464e2536d84dbb542c85fdddbc70782fdee0d2653c436573"
+    },
+    {
+      "file": "provenance/framework/ports.d/gpu_pass.cpp~3da74d43~2.json",
+      "sha256": "c8a3488999f1da4c3a459365536f207fbd03b2d73212c03ccd212f2b5683405c"
     },
     {
       "file": "provenance/framework/ports.d/gpu_pass_internal.hpp~203cc501~1.json",
@@ -66,12 +118,20 @@
       "sha256": "9ce689cfd0e7a870f331cc9bc850b441b1c5abbca250dd749f07ff3c334c12fb"
     },
     {
+      "file": "provenance/framework/ports.d/gpu_proc_installer.cpp~fa71dd6e~2.json",
+      "sha256": "76a8e1ada5936773057039ac536a74e715e052ac9e5eef1c21d39fd97451d126"
+    },
+    {
       "file": "provenance/framework/ports.d/gpu_proc_installer.hpp~a2752bdd~1.json",
       "sha256": "e24350fd55e32709d087e3dadea71df1a3edbe2816fe1800b08a40f22dee4479"
     },
     {
       "file": "provenance/framework/ports.d/gpu_proc_installer_native.cpp~a5bc0061~1.json",
       "sha256": "2a19e1088f07d41d553b677eacf21400129462565fed95b811d8ec166ee970c4"
+    },
+    {
+      "file": "provenance/framework/ports.d/gpu_proc_installer_native.cpp~a5bc0061~2.json",
+      "sha256": "951f374e02dcb083268a173705cd23814fd29e91bb61254e8e50aa81b0143923"
     },
     {
       "file": "provenance/framework/ports.d/gpu_proc_installer_registry.hpp~ccf072b5~1.json",
@@ -82,12 +142,28 @@
       "sha256": "27b437f6bf97ea592c88b5e6a3d28309a1e534e711b22afe5f23f2ea346064e4"
     },
     {
+      "file": "provenance/framework/ports.d/gpu_readback.cpp~22501a9c~2.json",
+      "sha256": "62443e53e03d01f20ff276ab6b25be62ac59777ab18e82ab9d4bcd2ae20437f3"
+    },
+    {
       "file": "provenance/framework/ports.d/gpu_startup_report.cpp~7f3a8319~1.json",
       "sha256": "9a65a219addaaa5a0c34ea723826958d6f39186fa632e14c6d142755d51f84d9"
     },
     {
+      "file": "provenance/framework/ports.d/gpu_startup_report.cpp~7f3a8319~2.json",
+      "sha256": "3aa7f76931550cb59d2b1ef1c441c08807dbc7a2bd9fb414e4df97c8e6f0e9ec"
+    },
+    {
       "file": "provenance/framework/ports.d/gpu_surface_dawn.cpp~b41bad83~1.json",
       "sha256": "de48bd6411393a5a99006c67ad359c1f5c9d7e07c51c09519ad667d94e1f9fd8"
+    },
+    {
+      "file": "provenance/framework/ports.d/gpu_surface_dawn.cpp~b41bad83~2.json",
+      "sha256": "cd0ae2f8055910098904ea156a874c76084e35abc9fb3f5eaaa34a63961e9587"
+    },
+    {
+      "file": "provenance/framework/ports.d/libnotify_backend.cpp~c1ea79ae~1.json",
+      "sha256": "ed400c4f4704bddd1047881f325fee45ad19d5ab502f880e7cd96a31ab435820"
     },
     {
       "file": "provenance/framework/ports.d/main_thread.cpp~b2b6c96e~1.json",
@@ -98,6 +174,10 @@
       "sha256": "c88fc4065912e0d428f567291507379b82c1bf85906f1ff65b7c99b1dd85879a"
     },
     {
+      "file": "provenance/framework/ports.d/main_thread.cpp~b2b6c96e~3.json",
+      "sha256": "005a36fdd273f64cf0f58a4e31f0a038a1a695c276daf90ba96a6d5b463fcc57"
+    },
+    {
       "file": "provenance/framework/ports.d/main_thread_host.cpp~ec31005d~1.json",
       "sha256": "faafd0f9c774d0d7337e34b1548319108280735eaac2ec97399cc47d0717cb50"
     },
@@ -106,8 +186,16 @@
       "sha256": "df9396a57e75d5767327f972472745a5fa3b3298a7664d77406a3c011d59f432"
     },
     {
+      "file": "provenance/framework/ports.d/main_thread_host.cpp~ec31005d~3.json",
+      "sha256": "6ae0473b49592412a30956ce1f2fa707f30973685b4897b06e3d16b8cb015886"
+    },
+    {
       "file": "provenance/framework/ports.d/main_thread_win32.cpp~9eaf4480~1.json",
       "sha256": "50d762630b6a071bbae26bc5a2931cb44a5cd3f1e66217d77e8e46c1a8072a07"
+    },
+    {
+      "file": "provenance/framework/ports.d/main_thread_win32.cpp~9eaf4480~2.json",
+      "sha256": "06ab156826df7b93e5ec47ae2426d738fb778cc85d468bd25833731d2d42e812"
     },
     {
       "file": "provenance/framework/ports.d/main_thread_win32.hpp~4bb6083e~1.json",
@@ -118,12 +206,20 @@
       "sha256": "2ca4d54488f85525fc7e9c1bb1afc8ab74162b2ada4ff09493481910e58c11d3"
     },
     {
+      "file": "provenance/framework/ports.d/message_loop_pump_stub.cpp~6fcf15b7~2.json",
+      "sha256": "14cf68b3e9f6f9909368e43cec227ff195e407e3c3f56e79a1c3ab08f1eaa1a7"
+    },
+    {
       "file": "provenance/framework/ports.d/metal_surface_mac.mm~bdef8f9d~1.json",
       "sha256": "e41f253c3395e4ea0c3bb291b2c0d870d5562908fe2a6f20f6cac68d416bfa4a"
     },
     {
       "file": "provenance/framework/ports.d/midi_learn_menu.cpp~5b260a33~1.json",
       "sha256": "28abf4287e39ca8ee780d40300777ca764a7ac839d374c7d6e0c8f3234252cb4"
+    },
+    {
+      "file": "provenance/framework/ports.d/midi_learn_menu.cpp~5b260a33~2.json",
+      "sha256": "95d0b379d05e7c37913ae31481f7863359d768098d75400a23e9976efd6ec272"
     },
     {
       "file": "provenance/framework/ports.d/midi_learn_menu.hpp~40a428b0~1.json",
@@ -134,12 +230,32 @@
       "sha256": "87b2028a85ae68d98095a7e2b8abc34cf054172c90d88fb2894f28067015b139"
     },
     {
+      "file": "provenance/framework/ports.d/midi_learn_persistence.cpp~617085d2~2.json",
+      "sha256": "46a1617ad63255c9fe830a49cc7a7a280ef60cc9c454560a21745697b90d60a7"
+    },
+    {
+      "file": "provenance/framework/ports.d/objc_unique_class_mac.mm~4f218aac~1.json",
+      "sha256": "cddcb3b48d5a6fd32e8980f775e6b08db9d4d50f579d27e629fcf5db1d2f3202"
+    },
+    {
+      "file": "provenance/framework/ports.d/open_url.cpp~7a6eaa86~1.json",
+      "sha256": "b4284df7ad44e81d7c2993a82cc933523aca729363d95dc7c607e5993859ce7f"
+    },
+    {
+      "file": "provenance/framework/ports.d/platform_dialogs_stub.cpp~821287ef~1.json",
+      "sha256": "1ef3f01c66f0692641d58c741f3eb300155775684cea262febfbd26d2aa38925"
+    },
+    {
       "file": "provenance/framework/ports.d/plugin_instance_hook_table.hpp~222a1466~1.json",
       "sha256": "3b0d409d966a8e4ecbf5df3fb6b477197e17074787dcbddb75c528554f22f7e1"
     },
     {
       "file": "provenance/framework/ports.d/plugin_instance_hooks.cpp~afa74536~1.json",
       "sha256": "6c47d0fef23953321eb46c34db151109cb215000ac14cc5be6f1de1d30e2c5a9"
+    },
+    {
+      "file": "provenance/framework/ports.d/plugin_instance_hooks.cpp~afa74536~2.json",
+      "sha256": "8165fe11c7b6247590cb0e21f4c5af9403bc10b4c4fbec5f94f498e0c22d8453"
     },
     {
       "file": "provenance/framework/ports.d/plugin_instance_hooks.hpp~b026add6~1.json",
@@ -150,8 +266,20 @@
       "sha256": "54481c1ad3acbd47a7ca1f8ca36581f1fa5c55daeb0c6e29f2c5db93aaf82627"
     },
     {
+      "file": "provenance/framework/ports.d/plugin_main_thread_stub.cpp~8fff99af~2.json",
+      "sha256": "e12f2189bcd1c446fb65d97c3b15619d8d2132f8e40640f974251fcb87d1d997"
+    },
+    {
+      "file": "provenance/framework/ports.d/popup_menu_async.cpp~b3b07029~1.json",
+      "sha256": "b1758f558235767bc11da3704da43fab731a426b1e27762aa3867cb4aa791490"
+    },
+    {
       "file": "provenance/framework/ports.d/popup_window.cpp~0d9e5d0b~1.json",
       "sha256": "211f8627dadd3c2de9d77362ed2b3846956daac2f7f6f9beb9638a822a8529e1"
+    },
+    {
+      "file": "provenance/framework/ports.d/popup_window.cpp~0d9e5d0b~2.json",
+      "sha256": "2dea2b94f43b5145e94b4a879e4fbc6ffcb39ef2fc8b78839f8273c0751d3c28"
     },
     {
       "file": "provenance/framework/ports.d/popup_window.hpp~e241f489~1.json",
@@ -170,8 +298,16 @@
       "sha256": "8e5544401202eb52ce62f5771fc871d7c08335f03c4c8c26d697cf1380f9e245"
     },
     {
+      "file": "provenance/framework/ports.d/popup_window_stub.cpp~daa9db3d~3.json",
+      "sha256": "e7ca20d73de977ec9a8ec763728284de29f535890a2b98edbcbfae2d24b1e16d"
+    },
+    {
       "file": "provenance/framework/ports.d/preset_library.cpp~ca3aea00~1.json",
       "sha256": "81367c2b427219b80d3981f07ede085ba401d9059640523c6c96079e0ff44393"
+    },
+    {
+      "file": "provenance/framework/ports.d/preset_library.cpp~ca3aea00~2.json",
+      "sha256": "1aa713dfca409d6f753a682831e04a76eb157f1a5dd0e5487eabd5480a6d4b55"
     },
     {
       "file": "provenance/framework/ports.d/preset_library.hpp~fba978d3~1.json",
@@ -182,8 +318,16 @@
       "sha256": "9b2f0f90b3bce6b2045aa0792df2d93bb33f1be2eb012e3a49dcf6ac2b0e827b"
     },
     {
+      "file": "provenance/framework/ports.d/preset_metadata_store.cpp~095a7e78~2.json",
+      "sha256": "6739f5bc79faa0f7ffe1c9122ff4fc2dca16b562c49742433f82778d10e3dc1a"
+    },
+    {
       "file": "provenance/framework/ports.d/preset_program_map.cpp~01877901~1.json",
       "sha256": "00451b9b08863187a2c4ed1466215982d49ab9661d9b5ff9b5828dd52c0f6b6b"
+    },
+    {
+      "file": "provenance/framework/ports.d/preset_program_map.cpp~01877901~2.json",
+      "sha256": "a31d333366c26d87ae46d2fa871d2ef3def724935a67e4b948b39e7087ed9b88"
     },
     {
       "file": "provenance/framework/ports.d/pulp_render_objc_names.h~57a2a2fc~1.json",
@@ -198,8 +342,16 @@
       "sha256": "e7ed78c800cd734d73d59765070afa2f7ca135d872fc1775f29b2143acff1159"
     },
     {
+      "file": "provenance/framework/ports.d/render_loop_android.cpp~361f10ab~1.json",
+      "sha256": "4c9365998350563b0c0d7960b6746126b6d8a56900476221f38e3915f5f8e974"
+    },
+    {
       "file": "provenance/framework/ports.d/screenshot_skia.cpp~b4884005~1.json",
       "sha256": "806dfe3dd4d401992f714271488c34cd7c3e694a2193c590f45cb10c3d88f08e"
+    },
+    {
+      "file": "provenance/framework/ports.d/screenshot_skia.cpp~b4884005~2.json",
+      "sha256": "7b2bf9785ecfc91b463e362140d21b6a4b4f611441de6e678ba54adcfc20030d"
     },
     {
       "file": "provenance/framework/ports.d/skia_chromium_raw_ptr_compat.cpp~0e3f90e3~1.json",
@@ -208,6 +360,10 @@
     {
       "file": "provenance/framework/ports.d/test_visibility.hpp~032d6bbe~1.json",
       "sha256": "1cc7c5a3911d33ef419af53071d7bf6ce60be42aad06b760c79b95f31574112b"
+    },
+    {
+      "file": "provenance/framework/ports.d/text_accessibility_linux.cpp~965e6329~1.json",
+      "sha256": "3e76e9ce9c88cc817232c61120a659fe8ce3657d72c761450542be8aa41decd3"
     },
     {
       "file": "provenance/framework/ports.d/wavenet_layer_wgsl.hpp~5f836300~1.json",
@@ -222,6 +378,10 @@
       "sha256": "d7640ddbb30757275d7d6d02d5c7ece330c431719d694babee9b4584cb1e2b09"
     },
     {
+      "file": "provenance/framework/ports.d/wgsl_compile.cpp~40bb4ffc~3.json",
+      "sha256": "89375f39a92ed1f7a3d0d873c3da8c4aa29a411a8f34aeb684a3b5d0f0bb9361"
+    },
+    {
       "file": "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~1.json",
       "sha256": "1cb3f996c43983be46d9e12773e7a0024ae87d5f386ef18f570ed7a6acbb8f85"
     },
@@ -230,8 +390,16 @@
       "sha256": "e3e8ef56b80d7c4683ad45d17fb1174bacc35b3f7d78587444886207a8b63816"
     },
     {
+      "file": "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~3.json",
+      "sha256": "2adfc5ed8c9234f61c3344bcf4a332968b5bb3fde13e3ae4c16484ec4a5253cf"
+    },
+    {
       "file": "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~1.json",
       "sha256": "3d98b401c77a722797e9c07e5d15605b18103a9289060c5c44aa66a1e4923ea1"
+    },
+    {
+      "file": "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~2.json",
+      "sha256": "efa516a7b36672da77d55a786c5e615cdb3565bb3e5784f43990d836a5c9d336"
     }
   ]
 }

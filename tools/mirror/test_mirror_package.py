@@ -4100,6 +4100,26 @@ class PlanTargetRefusalTest(unittest.TestCase):
 
 
 class RepositoryInventoryTest(unittest.TestCase):
+    def test_every_platform_closure_source_has_ledger_scope(self) -> None:
+        repo = HERE.parents[1]
+        _, added, removed, scopes = mp.framework_file_set_scoped(repo)
+        _, receipt = mp.newest_receipt(repo)
+        indexed = mp.platform_closures.index(repo)
+        for platform in sorted(set(indexed) | {mp.RECEIPT_PLATFORM}):
+            units = (mp.platform_closures.load_record(repo, platform)[1]
+                     if platform in indexed else mp.load_closures(repo, receipt))
+            for unit, closure in units:
+                for target in closure.get("targets", []):
+                    for source in target.get("sources", []):
+                        if source.startswith("@") or mp.ledger_removed(repo, source, removed):
+                            continue
+                        path = mp.mirrored(repo, source, confined=platform in indexed)
+                        relative = path.relative_to(repo).as_posix()
+                        if relative not in added or not mp.framework_ports.compiled(relative):
+                            continue
+                        with self.subTest(platform=platform, unit=unit, source=source):
+                            self.assertIn(platform, scopes[relative])
+
     def test_framework_matches_declared_file_set(self) -> None:
         repo = HERE.parents[1]
         self.assertTrue(mp.transferred(repo))

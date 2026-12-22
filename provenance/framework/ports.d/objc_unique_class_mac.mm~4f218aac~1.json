@@ -1,0 +1,15 @@
+{
+  "framework_path": "framework/core/platform/platform/mac/objc_unique_class_mac.mm",
+  "change": "scoped",
+  "target": "pulp-platform",
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "The indexed platform closures compile this source.",
+  "platforms": [
+    "ios-device-arm64",
+    "ios-simulator-arm64",
+    "macos-arm64"
+  ]
+}

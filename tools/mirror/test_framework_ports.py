@@ -34,6 +34,29 @@ def ledger(rows: list) -> str:
     return json.dumps({"schema": fp.SCHEMA, "rows": rows})
 
 
+class RowManifestTest(unittest.TestCase):
+    def test_manifest_tracks_bytes_and_refuses_invalid_rows(self) -> None:
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            rows = repo / fp.ROW_DIR
+            rows.mkdir(parents=True)
+            entry = row()
+            path = repo / fp.next_row_file(repo, entry["framework_path"])
+            path.write_text(json.dumps(entry))
+            fp.write_row_manifest(repo)
+            manifest = repo / "provenance/framework/ports.d-manifest.json"
+            before = manifest.read_bytes()
+            self.assertEqual(json.loads(before)["rows"], [{
+                "file": path.relative_to(repo).as_posix(),
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }])
+            path.write_text("{}")
+            with self.assertRaises(ValueError):
+                fp.write_row_manifest(repo)
+            self.assertEqual(manifest.read_bytes(), before)
+
+
 class RowShapeTest(unittest.TestCase):
     def assertRowRefused(self, candidate, fragment: str) -> None:
         errors = fp.row_errors(candidate, "row")

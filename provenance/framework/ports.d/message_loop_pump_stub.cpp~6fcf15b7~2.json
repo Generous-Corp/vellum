@@ -1,0 +1,20 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/events/src/message_loop_pump_stub.cpp",
+  "origin": "pulp",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64",
+    "linux-arm64",
+    "linux-x64",
+    "windows-arm64",
+    "windows-x64"
+  ],
+  "pulp_commits": [
+    "a4c1b536a31ea1eae11c10ba1865fb977c4c71de"
+  ],
+  "pulp_path": "core/events/src/message_loop_pump_stub.cpp",
+  "reason": "The indexed platform closures compile this source.",
+  "target": "pulp-events"
+}
