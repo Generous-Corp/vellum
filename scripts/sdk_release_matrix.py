@@ -556,6 +556,7 @@ def check_mirror(mirror: object) -> None:
 # import; cli/tests/test_gpu_mirror_validation.py holds the two equal.
 APPLICATION_PROFILES = {
     "darwin-arm64": True,
+    "darwin-universal": True,
     "darwin-x64": False,
     "linux-x64": False,
     "windows-x64": False,
@@ -757,7 +758,7 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
         descriptor, descriptor_sha256 = check_descriptor(pin_root, PULP_REPOSITORY)
         check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"),
                                  descriptor, descriptor_sha256, view_audio_dir)
-        if platform != "darwin-x64":
+        if publication_contract(platform)["companions"]:
             check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256, None)
         check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"], platform)
     except (InstallError, Mismatch, Unusable) as error:

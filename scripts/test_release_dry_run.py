@@ -1562,6 +1562,18 @@ class IOSSdkReleaseContract(unittest.TestCase):
         self.assertNotIn("if: matrix.platform != 'darwin-x64'", rmlui_hold)
         self.assertNotIn("[ \"$platform\" = darwin-x64 ]", finalizer)
         self.assertIn("if [ \"$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform \"$RELEASE_PLATFORM\")\" != true ]; then", workflow)
+        guard = 'publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then'
+        for text in (gpu_hold, rmlui_hold):
+            start = text.index(guard)
+            self.assertLess(text.index("exit 0", start), text.index("fi", start))
+        finalizer_guard = 'publication-companions --platform "$platform")" != true ]; then'
+        start = finalizer.index(finalizer_guard)
+        self.assertLess(finalizer.index("continue", start), finalizer.index("fi", start))
+
+    def test_sdk_receipt_source_comparison_uses_companion_contract(self) -> None:
+        source = (ROOT / "scripts/sdk_release_matrix.py").read_text()
+        self.assertIn('if publication_contract(platform)["companions"]:', source)
+        self.assertNotIn('if platform != "darwin-x64":\n            check_view_audio_receipt', source)
 
     def test_ios_renderer_downloads_use_target_specific_lock_entries(self) -> None:
         workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
@@ -1570,6 +1582,16 @@ class IOSSdkReleaseContract(unittest.TestCase):
         self.assertIn("platform = lock[\"platforms\"][platform_name]", reader)
         self.assertIn("VELLUM_RENDERER_PLATFORM=ios-device-arm64 bash", workflow)
         self.assertIn("VELLUM_RENDERER_PLATFORM=ios-simulator-arm64 bash", workflow)
+        for platform in matrix.IOS_PLATFORMS:
+            self.assertRegex(
+                workflow,
+                rf'VELLUM_RENDERER_PLATFORM={re.escape(platform)} bash[^\n]*\n',
+            )
+        self.assertNotIn(
+            'VELLUM_RENDERER_PLATFORM=macos-arm64 bash',
+            workflow,
+            "iOS release legs must not bind the macOS renderer archive",
+        )
 
     def test_profiles_and_release_assets_cover_both_ios_families(self) -> None:
         import sdk_target_profile
@@ -1579,6 +1601,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 self.assertEqual(matrix.archives("0.2.11", platform), (
                     f"vellum-sdk-0.2.11-{platform}.tar.gz",
                 ))
+        self.assertTrue(matrix.application_profile("darwin-universal"))
 
     def test_ios_publication_has_only_sdk_assets_and_receipts(self) -> None:
         for platform in matrix.IOS_PLATFORMS:
