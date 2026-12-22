@@ -418,6 +418,15 @@ export function buildLossReport(diagnostics: DesignDiagnostic[]): DesignIR['loss
 export function normalizeTokens(rawTokens: unknown, sourceKey: string): Record<string, DesignToken>;
 export function resolveTokenLayers(document: DesignIR, overlay?: Partial<AuthoredOverlay>): TokenLayers;
 export function diffTokens(previous: DesignIR['tokens'], next: DesignIR['tokens']): unknown[];
+export function pulpV1ToDesignIR(value: unknown, options?: { sourceKey?: string; compilerVersion?: string; schemaVersion?: 1 | 2 | 3 | 4 | 5 | 6 }): DesignIR;
+export const adaptPulpV1: typeof pulpV1ToDesignIR;
+export function classifyTokenTweak(anchorId: string, propertyPath: string): { group: string; name: string; field: string } | null;
+export function lockTokenInDesignMd(
+    markdown: string,
+    targetOrAnchor: string | { group: string; name: string; field?: string },
+    propertyPathOrValue: string,
+    maybeValue?: string,
+): { ok: boolean; error: string; updatedMarkdown: string; previousValue: string; line: number };
 export function normalizeImport(
     input: ImportSourceModel,
     options?: { compilerVersion?: string; schemaVersion?: 1 | 2 | 3 | 4 | 5 | 6 },
