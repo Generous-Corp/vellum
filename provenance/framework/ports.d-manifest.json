@@ -2,6 +2,10 @@
   "schema": "vellum.framework-ports-d-manifest.v1",
   "rows": [
     {
+      "file": "provenance/framework/ports.d/CMakeLists.txt~467c1f70~1.json",
+      "sha256": "1a47e8ee417a25fda098edde6213a5fc262b91ae2ee831b653ca76ddf53cb6df"
+    },
+    {
       "file": "provenance/framework/ports.d/alert.cpp~06617176~1.json",
       "sha256": "66ff38f40f056120396bdab34d4d9874fe876bc2ea0e2b541b681cb22778643b"
     },
@@ -148,6 +152,10 @@
     {
       "file": "provenance/framework/ports.d/gpu_surface_dawn.cpp~b41bad83~2.json",
       "sha256": "d7fe603c1418e9b2d46d1a00776d48dd935310c47bb72b8eb3067b54312b8ec3"
+    },
+    {
+      "file": "provenance/framework/ports.d/hit_test.hpp~f4bc609d~1.json",
+      "sha256": "a4066743018f27758ac7812ad054aa035f1999cb2984e39e99643bbc99b680f5"
     },
     {
       "file": "provenance/framework/ports.d/main_thread.cpp~b2b6c96e~1.json",
@@ -320,6 +328,22 @@
     {
       "file": "provenance/framework/ports.d/test_visibility.hpp~032d6bbe~1.json",
       "sha256": "1cc7c5a3911d33ef419af53071d7bf6ce60be42aad06b760c79b95f31574112b"
+    },
+    {
+      "file": "provenance/framework/ports.d/timeline_editor_test.cpp~c16e23ce~1.json",
+      "sha256": "25b07c8f021bb0b5972ada0b22b8163aab65d823902600de463b06fdb70a3349"
+    },
+    {
+      "file": "provenance/framework/ports.d/types.hpp~7e237020~1.json",
+      "sha256": "0bfe1bee34208d6168b9d015376f7a9d88ea39062ac1b27be583964b472052e8"
+    },
+    {
+      "file": "provenance/framework/ports.d/viewport_projection.cpp~8829ec95~1.json",
+      "sha256": "3395a4dd22110ee251b962d1eb4340ffc0009fcb4e4086d0cacfbc07a5cd5c12"
+    },
+    {
+      "file": "provenance/framework/ports.d/viewport_projection.hpp~f3480f61~1.json",
+      "sha256": "ae731f81f2a27015287b605c9daa6a00bad67eac6e06e10945fbf9950e58ad65"
     },
     {
       "file": "provenance/framework/ports.d/wavenet_layer_wgsl.hpp~5f836300~1.json",

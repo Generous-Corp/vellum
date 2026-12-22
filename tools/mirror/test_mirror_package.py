@@ -4237,6 +4237,17 @@ class ConfigureDependsTest(unittest.TestCase):
                      '"${PROJECT_SOURCE_DIR}/provenance/framework")'):
             self.assertIn(path, dependencies)
 
+    def test_native_timeline_reuse_does_not_hide_other_target_collisions(self) -> None:
+        cmake = (self.HERE / "VellumMirror.cmake").read_text(encoding="utf-8")
+        self.assertIn(
+            'if(NOT (_vellum_mirror_target STREQUAL "vellum-timeline-editor" AND', cmake)
+        self.assertIn(
+            'if(_vellum_mirror_executable STREQUAL "vellum-timeline-editor-test" AND', cmake)
+        self.assertNotIn(
+            'if(NOT TARGET "${_vellum_mirror_target}")', cmake)
+        self.assertNotIn(
+            'if(TARGET "${_vellum_mirror_executable}")', cmake)
+
 
 class IOSAUv3IntegrationLayoutTest(unittest.TestCase):
     """Keep CoreAudioKit out of the mirrored view-core unit."""
