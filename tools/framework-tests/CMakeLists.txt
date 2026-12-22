@@ -1241,9 +1241,9 @@ target_include_directories(vellum-wgsl-validate PRIVATE
 target_compile_definitions(vellum-wgsl-validate PRIVATE
     "$<TARGET_PROPERTY:vellum-mirror-render-2d,INTERFACE_COMPILE_DEFINITIONS>")
 target_link_libraries(vellum-wgsl-validate PRIVATE VellumGpuRuntime::Device VellumGpuRuntime::Dawn)
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET Vellum::MirrorGpu_device_api)
-    # Linux and Windows compile Pulp's own device layer, which defines
-    # vellum::render::GpuSurface::create_dawn() that the tool calls.
+if(TARGET Vellum::MirrorGpu_device_api)
+    # The framework-port ledger supplies the device layer on every platform
+    # where this target is available, including the macOS M161 closure.
     target_link_libraries(vellum-wgsl-validate PRIVATE Vellum::MirrorGpu_device_api)
 endif()
 if(TARGET vellum-tracing)

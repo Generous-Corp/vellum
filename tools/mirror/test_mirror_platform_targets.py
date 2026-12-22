@@ -566,8 +566,8 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
         self.assertTrue(evaluate_guard('NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Linux"))
         self.assertFalse(evaluate_guard('NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET a', "Darwin"))
 
-    def test_no_gpu_runtime_guard_names_bare_apple(self) -> None:
-        # APPLE is also true on iOS, where the macOS-only device layer is not built.
+    def test_gpu_runtime_guards_name_darwin(self) -> None:
+        # APPLE is also true on iOS, where the macOS-only tests are not built.
         text = (HERE.parent / "framework-tests" / "CMakeLists.txt").read_text(encoding="utf-8")
         guards = [line.strip() for line in text.splitlines()
                   if re.match(r"\s*if\(.*(vellum-dawn-headers|MirrorGpu_device_api)", line)]
@@ -575,11 +575,10 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
         self.assertGreaterEqual(len(guards), 3)
         conditions = [re.match(r"if\((.*)\)$", g).group(1) for g in guards
                       if "Darwin" in g or "TARGET Vellum::MirrorGpu_device_api" in g]
-        # The device-layer link is the exact inverse of the Darwin-only tests.
         link = [c for c in conditions if "MirrorGpu_device_api" in c]
         self.assertEqual(len(link), 1)
         for system in ("Darwin", "Linux", "Windows", "iOS"):
-            self.assertEqual(evaluate_guard(link[0], system), system != "Darwin", system)
+            self.assertTrue(evaluate_guard(link[0], system), system)
         self.assertEqual([g for g in guards if re.search(r"\bAPPLE\b", g)], [])
 
     def test_every_framework_test_that_registers_cases_has_a_main(self) -> None:
