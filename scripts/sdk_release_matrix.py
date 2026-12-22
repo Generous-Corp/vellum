@@ -588,6 +588,7 @@ APPLICATION_PROFILES = {
     "darwin-x64": False,
     "darwin-universal": True,
     "linux-x64": False,
+    "linux-arm64": False,
     "windows-x64": False,
     "android-arm64-v8a": False,
     "android-x86_64": False,
