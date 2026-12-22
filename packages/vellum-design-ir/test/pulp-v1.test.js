@@ -64,3 +64,12 @@ test('does not treat unrelated top-level objects as tokens when tokens are absen
     const document = pulpV1ToDesignIR({ ...input, tokens: undefined, asset_manifest: undefined });
     assert.deepEqual(document.tokens, {});
 });
+
+test('preserves metadata on structured Pulp tokens', () => {
+    const document = pulpV1ToDesignIR({
+        ...input,
+        tokens: { colors: { accent: { $value: '#ff6600', $type: 'color', $description: 'Brand accent' } } },
+    });
+    assert.equal(document.tokens['pulp.colors.accent'].$type, 'color');
+    assert.equal(document.tokens['pulp.colors.accent'].$description, 'Brand accent');
+});

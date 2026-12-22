@@ -17,13 +17,14 @@ function frontmatter(markdown) {
 }
 
 function stripComment(value) {
-    let quote = '';
+    const leading = value.match(/^\s*/)[0].length;
+    const first = value[leading];
+    let quote = first === '"' || first === "'" ? first : '';
     for (let i = 0; i < value.length; i += 1) {
         const ch = value[i];
         if (quote) {
             if (ch === quote && (quote !== '"' || value[i - 1] !== '\\')) quote = '';
-        } else if (ch === '"' || ch === "'") quote = ch;
-        else if (ch === '#' && (i === 0 || /\s/.test(value[i - 1]))) return value.slice(0, i).trimEnd();
+        } else if (ch === '#' && (i === 0 || /\s/.test(value[i - 1]))) return value.slice(0, i).trimEnd();
     }
     return value.trimEnd();
 }
@@ -60,6 +61,7 @@ function parseYaml(yaml) {
         if (parent.entries.has(key)) throw new Error(`duplicate YAML key '${key}'`);
         const rest = match[3];
         const parsed = scalar(rest);
+        if (/^[|>]/.test(rest.trim())) throw new Error('YAML block scalars are not supported');
         const entry = { key, line: index, indent, raw: rest, ...parsed };
         parent.entries.set(key, entry);
         if (parsed.value === undefined) {
@@ -98,7 +100,8 @@ function unsafePlainScalar(value) {
     return value.length === 0 || value !== value.trim() || /[\r\n]/.test(value)
         || /(?:^|\s)#/.test(value) || /:\s|:$/.test(value)
         || /^[\-?:](?:\s|$)/.test(value)
-        || /^[\[{!&*|>@`]/.test(value)
+        || /^[%:,\[\]{}#&*!|>'"@`]/.test(value)
+        || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value)
         || /^(?:true|false|null|~)$/i.test(value);
 }
 

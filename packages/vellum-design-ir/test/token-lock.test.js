@@ -121,6 +121,28 @@ test('rejects block scalar headers instead of rewriting only the header', () => 
     }
 });
 
+test('rejects token-looking mappings inside unrelated block scalar content', () => {
+    const md = '---\ndescription: |\n  colors:\n    primary: red\ncolors:\n  other: blue\n---\n';
+    const result = lockTokenInDesignMd(md, '', 'colors.primary', '#abcdef');
+    assert.equal(result.ok, false);
+    assert.equal(result.updatedMarkdown, md);
+});
+
+test('preserves comments after apostrophes in plain scalars', () => {
+    const md = "---\ncolors:\n  primary: Bob's Font # keep this comment\n---\n";
+    const result = lockTokenInDesignMd(md, '', 'colors.primary', 'Alice');
+    assert.equal(result.ok, true);
+    assert.match(result.updatedMarkdown, /primary: Alice # keep this comment/);
+});
+
+test('rejects all reserved YAML indicators in unquoted replacements', () => {
+    for (const value of ['%invalid', ',invalid', ']invalid', '}invalid', '\u0001invalid']) {
+        const result = lockTokenInDesignMd(fixture, '', 'spacing.md', value);
+        assert.equal(result.ok, false, `accepted invalid scalar ${JSON.stringify(value)}`);
+        assert.equal(result.updatedMarkdown, fixture);
+    }
+});
+
 test('escapes regex metacharacters in token keys before locating the source line', () => {
     for (const key of ['a(', 'a[', 'a$', 'a\\']) {
         const md = `---\ncolors:\n  ${key}: "#123456"\n---\n`;

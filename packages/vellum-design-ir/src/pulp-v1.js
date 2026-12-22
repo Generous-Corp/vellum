@@ -121,8 +121,8 @@ function mapTokens(value, key) {
         if (!values || typeof values !== 'object' || Array.isArray(values)) continue;
         output[group] = {};
         for (const [name, token] of Object.entries(values)) {
-            const item = token && typeof token === 'object' && '$value' in token ? token.$value : token;
-            output[group][name] = { $value: item };
+            const item = token && typeof token === 'object' && '$value' in token ? token : { $value: token };
+            output[group][name] = { ...item };
         }
     }
     return Object.keys(output).length ? output : undefined;
