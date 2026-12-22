@@ -1,3 +1,8 @@
+add_executable(vellum-skia-raster-surface-test skia_raster_surface_test.cpp)
+target_link_libraries(vellum-skia-raster-surface-test PRIVATE Vellum::Gpu)
+add_test(NAME vellum.skia-raster-surface
+    COMMAND vellum-skia-raster-surface-test "${CMAKE_CURRENT_BINARY_DIR}")
+
 add_library(vellum-scene-capture-harness STATIC
     support/scene_capture_harness.cpp
     support/gpu_test_environment.cpp)
