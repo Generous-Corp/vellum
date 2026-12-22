@@ -1793,7 +1793,12 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         self.records = self.verifier.load_platform_closures()
 
     def test_new_platform_record_is_counted_and_its_manifests_are_declared(self) -> None:
-        paths = [entry for entry in self.declared if "path" in entry]
+        paths = [entry for entry in self.declared
+                 if "path" in entry and not entry["path"].startswith("framework/")]
+        self.assertTrue(all(
+            entry["path"].startswith(("framework/", "provenance/framework/platforms/"))
+            for entry in self.declared if "path" in entry
+        ))
         dirs = {entry["dir"]: entry for entry in self.declared if "dir" in entry}
         legacy = {f"{self.records.ROOT}/{key}" for key in ("linux-x64", "windows-x64")}
         platform_dirs = {f"{self.records.ROOT}/{key}" for key in self.records.IDENTITIES
@@ -1807,9 +1812,16 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 self.assertEqual({name: entry[name] for name in reference}, reference)
                 if "dir" in entry:
                     self.assertEqual(entry["exclude"], ["record.json"])
-                else:
+                elif entry in paths:
                     record, _ = self.records.load_record(ROOT, Path(entry["path"]).parent.name)
                     self.assertIn(entry["path"], {unit["closure_manifest"] for unit in record["units"]})
+
+    def test_unrecognized_generated_path_is_rejected(self) -> None:
+        malformed = next(entry for entry in self.declared if "path" in entry).copy()
+        malformed["path"] = "scripts/untracked.py"
+        self.declared.append(malformed)
+        with self.assertRaises(AssertionError):
+            self.test_new_platform_record_is_counted_and_its_manifests_are_declared()
 
     def fixture(self, unindexed_platform: str | None = None) -> Path:
         temporary = tempfile.TemporaryDirectory()
@@ -1871,6 +1883,38 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         index.write_text(json.dumps(doc))
         shutil.rmtree(root / self.records.ROOT / "linux-x64")
         self.assertEqual(self.proof_errors(root), [f"{self.records.INDEX}: existing platform entries must be preserved"])
+
+    def test_framework_declarations_match_exact_pulp_origin_inventory(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "review_generated_paths", ROOT / "tools/provenance/review_generated_paths.py")
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        exact, errors = verifier.exact_origin_paths(ROOT)
+        self.assertEqual(errors, [])
+        declared = {entry["path"] for entry in self.declared if entry.get("path", "").startswith("framework/")}
+        self.assertEqual(declared, exact)
+        self.assertTrue(all(not path.startswith("provenance/framework/ports") for path in declared))
+
+    def test_ports_row_manifest_rejects_an_unrecorded_edit(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "review_generated_paths", ROOT / "tools/provenance/review_generated_paths.py")
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = root / verifier.PORTS_MANIFEST
+            manifest.parent.mkdir(parents=True)
+            row = root / verifier.PORTS_ROW_DIR / "synthetic.json"
+            row.parent.mkdir(parents=True)
+            row.write_bytes(b"{}\n")
+            manifest.write_text(json.dumps({
+                "schema": "vellum.framework-ports-d-manifest.v1",
+                "rows": [{"file": row.relative_to(root).as_posix(),
+                          "sha256": hashlib.sha256(row.read_bytes()).hexdigest()}],
+            }), encoding="utf-8")
+            row.write_bytes(row.read_bytes() + b"\n")
+            errors = verifier.ports_manifest_errors(root)
+        self.assertTrue(any("sha256 does not match" in error for error in errors))
 
     def test_the_proof_step_downloads_and_compares_the_pulp_export(self) -> None:
         doc = load_workflow_strict((WORKFLOWS / "provenance.yml").read_text(encoding="utf-8"))

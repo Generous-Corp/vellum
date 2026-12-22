@@ -165,6 +165,13 @@ class WebCompatPackagingTests(unittest.TestCase):
     def test_pass_only_taken_by_the_bridge_is_not_cleared_twice(self):
         self._run_pass_only("true")
 
+    def test_widget_bridge_evaluates_the_vellum_native_preludes(self):
+        bridge = (VIEW / "src/widget_bridge.cpp").read_text()
+        self.assertIn("#include <web_compat_preludes_gen.hpp>", bridge)
+        self.assertIn("eval_prelude(\"web_compat_element\"", bridge)
+        self.assertIn("eval_prelude(\"web_compat_document\"", bridge)
+        self.assertNotIn("eval_prelude(\"web_compat\"", bridge)
+
     def test_harness_bundles_are_not_native_preludes(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp)
@@ -275,6 +282,19 @@ class WebCompatPackagingTests(unittest.TestCase):
                                      f"-DCMAKE_PREFIX_PATH={prefix}",
                                      f"-DVellum_DIR={prefix / self.libdir / 'cmake/Vellum'}")
 
+    def test_installed_package_carries_the_prelude_dependency_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = self._install_package(Path(tmp))
+            manifest = self._manifest(prefix)
+        names = {entry["name"] for entry in manifest["preludes"]}
+        expected = {
+            "css-colors.js", "css-parser.js", "web-compat-element.js",
+            "web-compat-document.js", "web-compat-document-selectors.js",
+            "web-compat-dom-ops.js", "web-compat-scheduler.js", "import-runtime.js",
+        }
+        self.assertTrue(expected.issubset(names))
+        self.assertEqual(len(names), len(manifest["preludes"]))
+
     def test_manifest_matches_the_source_registry(self):
         with tempfile.TemporaryDirectory() as tmp:
             prefix = self._install_package(Path(tmp))
@@ -287,6 +307,15 @@ class WebCompatPackagingTests(unittest.TestCase):
         for entry in manifest["preludes"] + manifest["scripts"]:
             source = (VIEW / "js" / entry["name"]).read_bytes()
             self.assertEqual(hashlib.sha256(source).hexdigest(), entry["sha256"], entry["name"])
+
+    def test_vellum_prelude_source_uses_the_installed_namespace(self):
+        source = (VIEW / "src/js_prelude_source.cpp").read_text()
+        namespace = re.search(r"namespace\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*\{", source)
+        self.assertIsNotNone(namespace)
+        self.assertEqual(namespace.group(1).split("::")[0], "vellum")
+        self.assertEqual(namespace.group(1).split("::")[-1], "preludes")
+        self.assertIn("runtime::zlib_decompress_exact", source)
+        self.assertNotIn("namespace pulp::view::preludes", source)
 
     def test_prelude_registry_matches_pulp_embed_list(self):
         """The installed prelude list is the framework's embedded list, in order."""

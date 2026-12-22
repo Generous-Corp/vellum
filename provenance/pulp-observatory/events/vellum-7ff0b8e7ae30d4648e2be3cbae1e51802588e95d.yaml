@@ -1,0 +1,42 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-21T11:33:05Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-7ff0b8e7ae30d4648e2be3cbae1e51802588e95d",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler"
+  ],
+  "mapped_paths": [
+    "packages/vellum-design-ir/scripts/sterile-consumer.mjs"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "9472ff4eb12dcf96842a43f1991a72fa9f2a3959",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "b32552750ab431d429eeb0b5af5268d301f2f460",
+    "to_commit": "9bc7dcf90caf56392cc39943a103d4c57e038108"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/scripts/sterile-consumer.mjs"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "7ff0b8e7ae30d4648e2be3cbae1e51802588e95d",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
