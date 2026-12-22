@@ -65,6 +65,7 @@ jobs:
               --workflow product-quality.yml --job product-quality \
               --step "Set up Node.js" \
               --step "Verify CLI, installer, artifact, and agent contracts" \
+              --step "Test Chromium capture modules" \
               --step "Verify DesignIR and UI packages" \
               --step "Upload product-contract evidence" \
               --summary "${GITHUB_STEP_SUMMARY:-/dev/null}")" && [[ "$run_id" =~ ^[1-9][0-9]*$ ]]; then
@@ -97,6 +98,14 @@ jobs:
         if: steps.reuse.outputs.run_id == ''
         run: |
           python3 -I scripts/run_ci_lane.py --lane product-quality
+
+      - name: Test Chromium capture modules
+        if: steps.reuse.outputs.run_id == ''
+        run: |
+          node --test \
+            authoring/chromium/capture/bytes.test.mjs \
+            authoring/chromium/capture/canvas-assets.test.mjs \
+            authoring/chromium/capture/viewport.test.mjs
 
       - name: Verify DesignIR and UI packages
         if: steps.reuse.outputs.run_id == ''

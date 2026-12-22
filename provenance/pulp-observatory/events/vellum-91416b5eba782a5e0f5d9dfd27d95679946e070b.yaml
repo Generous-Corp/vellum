@@ -1,0 +1,46 @@
+{
+  "class": "rendering",
+  "contract_keys": [
+    "retained-ui-kernel"
+  ],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-22T15:46:40Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-91416b5eba782a5e0f5d9dfd27d95679946e070b",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "retained-ui-kernel"
+  ],
+  "mapped_paths": [
+    "authoring/chromium/capture.mjs",
+    "authoring/chromium/capture/bytes.mjs",
+    "authoring/chromium/capture/bytes.test.mjs",
+    "authoring/chromium/capture/canvas-assets.mjs",
+    "authoring/chromium/capture/canvas-assets.test.mjs",
+    "authoring/chromium/capture/viewport.mjs",
+    "authoring/chromium/capture/viewport.test.mjs"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "0a04e7da2cf4c4efb83851d67eb4c40f1d4afa61",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "8264dbbb9934bb815186b02cfe908338c57b980a",
+    "to_commit": "91416b5eba782a5e0f5d9dfd27d95679946e070b"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "91416b5eba782a5e0f5d9dfd27d95679946e070b",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
