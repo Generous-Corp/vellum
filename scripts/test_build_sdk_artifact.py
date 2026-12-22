@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import inspect
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import tarfile
 from pathlib import Path
 import sys
 import tempfile
@@ -34,6 +36,137 @@ def touch(root: Path, relative: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(relative, encoding="utf-8")
     return path
+
+
+class SdkBuildEntryPointTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repo = self.root / "checkout"
+        self.run_dir = self.root / "runner temp"
+        self.run_dir.mkdir()
+        scripts = self.repo / "scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy2(SCRIPT_DIR / "build-sdk-artifact.sh", scripts)
+        self.script = scripts / "build-sdk-artifact.sh"
+        binary_dir = self.root / "node" / "bin"
+        binary_dir.mkdir(parents=True)
+        self.license = touch(binary_dir.parent, "LICENSE")
+        self.node = binary_dir / "node"
+        self.node.write_text("""#!/bin/sh
+case "$2" in
+  process.versions.node) echo 20.1.0 ;;
+  process.platform) echo darwin ;;
+  process.arch) echo arm64 ;;
+  *process.execPath*) printf '%s\\n' "$NODE_FIXTURE_LICENSE" ;;
+  *) exit 2 ;;
+esac
+""")
+        curl = binary_dir / "curl"
+        curl.write_text("#!/bin/sh\nprintf '%s  node-v20.1.0-darwin-arm64.tar.gz\\n' \"$DIST_SHA\"\n")
+        self.node.chmod(0o755)
+        curl.chmod(0o755)
+        (scripts / "build_sdk_artifact.py").write_text("""
+import json, os, sys
+from pathlib import Path
+
+args = dict(zip(sys.argv[1:-1:2], sys.argv[2:-1:2], strict=True))
+assert sys.argv[-1] == "--json"
+output = Path(args["--output-dir"])
+if output.name == os.environ.get("FAILING_OUTPUT"):
+    sys.exit(47)
+print(json.dumps({
+    "args": args,
+    "deps": os.environ["VELLUM_MIRROR_DEPS_DIR"],
+    "jobs": os.environ["CMAKE_BUILD_PARALLEL_LEVEL"],
+    "provenance": json.loads(Path(args["--node-provenance"]).read_text()),
+}))
+""")
+        self.env = {
+            **os.environ,
+            "PATH": f"{binary_dir}{os.pathsep}{os.environ['PATH']}",
+            "RUNNER_TEMP": str(self.run_dir),
+            "NODE_FIXTURE_LICENSE": str(self.license),
+            "DIST_SHA": "a" * 64,
+            "VELLUM_SKIA_ARCHIVE": str(self.root / "skia archive.zip"),
+            "VELLUM_MIRROR_DEPS_DIR": str(self.root / "mirror dependencies"),
+            "VELLUM_BUILD_JOBS": "6",
+            "GITHUB_EVENT_NAME": "push",
+        }
+
+    def run_entry_point(self, single_build):
+        return subprocess.run([str(self.script), single_build], cwd=self.root, env=self.env,
+                              capture_output=True, text=True, timeout=20)
+
+    def test_ci_entry_point_passes_exact_build_and_provenance_inputs(self):
+        result = self.run_entry_point("true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first = json.loads((self.run_dir / "sdk-first.json").read_text())
+        self.assertEqual(first["args"], {
+            "--skia-archive": self.env["VELLUM_SKIA_ARCHIVE"],
+            "--web-payload": str(self.run_dir / "web-payload"),
+            "--node-binary": str(self.node),
+            "--node-license": str(self.license),
+            "--node-provenance": str(self.run_dir / "node-provenance.json"),
+            "--output-dir": str(self.run_dir / "sdk-first"),
+        })
+        self.assertEqual(first["deps"], self.env["VELLUM_MIRROR_DEPS_DIR"])
+        self.assertEqual(first["jobs"], "6")
+        self.assertEqual(first["provenance"], {
+            "schema": "vellum.node-runtime-provenance.v1",
+            "name": "Node.js",
+            "version": "20.1.0",
+            "target": "darwin-arm64",
+            "source_url": "https://nodejs.org/dist/v20.1.0/node-v20.1.0-darwin-arm64.tar.gz",
+            "distribution_sha256": self.env["DIST_SHA"],
+            "binary_sha256": hashlib.sha256(self.node.read_bytes()).hexdigest(),
+            "license_file": "LICENSE",
+            "license_sha256": hashlib.sha256(self.license.read_bytes()).hexdigest(),
+        })
+        self.assertFalse((self.run_dir / "sdk-second.json").exists())
+
+    def test_release_build_runs_twice_and_propagates_builder_failure(self):
+        result = self.run_entry_point("false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for label in ("first", "second"):
+            with self.subTest(label=label):
+                result = json.loads((self.run_dir / f"sdk-{label}.json").read_text())
+                self.assertEqual(result["args"]["--output-dir"], str(self.run_dir / f"sdk-{label}"))
+        self.env["FAILING_OUTPUT"] = "sdk-second"
+        self.assertEqual(self.run_entry_point("false").returncode, 47)
+
+    def test_rejects_an_unknown_build_mode(self):
+        self.assertEqual(self.run_entry_point("unknown").returncode, 2)
+        self.assertFalse((self.run_dir / "sdk-first.json").exists())
+
+
+class SdkArchiveTests(unittest.TestCase):
+    def test_archive_preserves_tree_and_executable_bits_with_normalized_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payload = root / "payload"
+            tool = touch(payload, "bin/tool")
+            tool.chmod(0o751)
+            data = touch(payload, "lib/data")
+            data.chmod(0o600)
+            (payload / "empty").mkdir()
+            archive = root / "first" / "sdk.tar.gz"
+            builder.write_archive(payload, archive)
+            for member in (tool, data, payload / "bin", payload / "lib", payload / "empty"):
+                os.utime(member, (1_700_000_000, 1_700_000_000))
+            other = root / "second" / "different-name.tar.gz"
+            builder.write_archive(payload, other)
+            self.assertEqual(archive.read_bytes(), other.read_bytes())
+            self.assertEqual(int.from_bytes(archive.read_bytes()[4:8], "little"), 0)
+            with tarfile.open(archive, "r:gz") as tar:
+                members = {member.name: member for member in tar.getmembers()}
+                self.assertEqual(list(members), ["bin", "bin/tool", "empty", "lib", "lib/data"])
+                self.assertTrue(members["empty"].isdir())
+                self.assertEqual(members["bin/tool"].mode, 0o755)
+                self.assertEqual(members["lib/data"].mode, 0o644)
+                self.assertEqual({(row.mtime, row.uid, row.gid) for row in members.values()}, {(0, 0, 0)})
+                self.assertEqual(tar.extractfile(members["lib/data"]).read(), data.read_bytes())
 
 
 class ConfiguredVersionTests(unittest.TestCase):

@@ -1219,6 +1219,7 @@ def job_step_blocks(body: str) -> dict[str, str]:
 # SDK builds, the gpu-runtime pair and the RmlUi SDK pair. Each must run with
 # CCACHE_DISABLE=1 so a comparison never compares a cached object with itself.
 ARCHIVE_PROOF_SCRIPTS = (
+    "scripts/build-sdk-artifact.sh",
     "scripts/build_sdk_artifact.py",
     "scripts/build_gpu_runtime_artifact.py",
     "scripts/build_rmlui_sdk_artifact.py",
