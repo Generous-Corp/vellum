@@ -69,6 +69,7 @@ ELF_NT_GNU_BUILD_ID = 3
 
 def target_architecture(target: str) -> str:
     architecture = target.partition("-")[2]
+    architecture = {"arm64-v8a": "arm64", "x86_64": "x64"}.get(architecture, architecture)
     if architecture not in ELF_MACHINES:
         raise ArtifactError(f"unsupported artifact architecture in target {target!r}")
     return architecture
