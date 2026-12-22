@@ -27,6 +27,39 @@ always, and any blob of the Pulp checkout the provenance lane reads. Nothing
 here ships: an `install()` in this directory, or one elsewhere that names it,
 is refused, and the SDK builder configures with tests off.
 
+## First-frame latency
+
+The macOS GPU test uses an 800 x 550 window and a fixed two-shape scene.
+It requires a GPU-backed editor and a native present during attach, then
+captures a PNG.
+
+| Timing | Measured interval |
+| --- | --- |
+| adapter_device_creation | Sum of Dawn adapter and device creation times |
+| graphite_surface_creation | Entire SkiaSurface::create call |
+| first_gpu_paint_to_present | Start of the paint that first presents to the parented layer through completion of the host's present path, including its Core Animation flush when used |
+| back_buffer_png_capture | Entire capture_back_buffer_png call, including a second paint, submission, readback, native present attempt and PNG encoding |
+
+The raw sample also records the wall time for attach. Each cold sample starts
+with an empty Dawn blob cache. An unmeasured run primes the cache shared by
+the warm samples. Cache-disabled samples bypass the Dawn blob cache.
+
+Run the measurement from the checkout on a GitHub macOS GPU runner.
+
+```sh
+python3 tools/first_frame_latency.py \
+  --harness build-gpu/tools/framework-tests/vellum-framework-first-frame-latency-test \
+  --samples 5 \
+  --output-dir artifacts/first-frame-samples \
+  --json artifacts/first-frame-summary.json \
+  --report artifacts/first-frame-report.md
+```
+
+The summary reports medians and p90 values for cold, warm and cache-disabled
+runs. Samples within a mode must agree on backend, device and sandbox state.
+Compare the same window, scene, backend, device, sandbox state and sample
+count before interpreting a latency difference.
+
 ## Linux host tests
 
 `linux_sdl_window_x11_test.cpp` (the SDL window host on an X server: create,
