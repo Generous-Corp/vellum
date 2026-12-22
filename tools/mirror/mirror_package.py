@@ -2267,6 +2267,18 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
             ported = sorted(path for path, row in ports_added.items() if row["target"] == name)
             sources.extend(str(repo / path) for path in ported)
             ported_targets.update(ported)
+            if name == "pulp-platform" and platform.startswith("macos-"):
+                # Older closures need the ledger fallbacks. Native macOS
+                # implementations in the selected closure own the same symbols.
+                platform_dir = repo / FRAMEWORK_DIR / "core/platform"
+                for native, fallback in (
+                    ("platform/mac/file_drag_mac.mm", "src/file_drag_stub.cpp"),
+                    ("platform/mac/popup_window_mac.mm", "src/popup_window_stub.cpp"),
+                ):
+                    native_source = str(platform_dir / native)
+                    fallback_source = str(platform_dir / fallback)
+                    if native_source in sources and fallback_source in sources:
+                        sources.remove(fallback_source)
             include_dirs = [map_include(p, repo, roots, generated, binary_dir_token, deps) for p in target.get("include_dirs", [])]
             # Compilable inputs the closure attributes to a dependency whose
             # headers only this target reads are compiled into it.
