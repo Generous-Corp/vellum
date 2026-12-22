@@ -2,6 +2,12 @@ function failure(markdown, error) {
     return { ok: false, error, updatedMarkdown: markdown, previousValue: '', line: 0 };
 }
 
+const REGEXP_META_CHARACTERS = new Set(['\\', '^', '$', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|']);
+
+function escapeRegExpLiteral(value) {
+    return [...value].map((character) => REGEXP_META_CHARACTERS.has(character) ? `\\${character}` : character).join('');
+}
+
 function frontmatter(markdown) {
     if (!markdown.startsWith('---') || !/^---(?:\r?\n)/.test(markdown)) return null;
     const opening = markdown.match(/^---(?:\r?\n)/)[0].length;
@@ -25,6 +31,9 @@ function stripComment(value) {
 function scalar(value) {
     const raw = stripComment(value).trim();
     if (!raw) return { value: undefined, quote: '' };
+    if ((raw.startsWith('{') && raw.endsWith('}')) || (raw.startsWith('[') && raw.endsWith(']')) || /^[|>]/.test(raw)) {
+        return { value: {}, quote: '' };
+    }
     if (raw[0] === '"' && raw.at(-1) === '"') {
         try { return { value: JSON.parse(raw), quote: '"' }; } catch { throw new Error('invalid double-quoted scalar'); }
     }
@@ -85,6 +94,14 @@ function render(value, quote) {
     return text;
 }
 
+function unsafePlainScalar(value) {
+    return value.length === 0 || value !== value.trim() || /[\r\n]/.test(value)
+        || /(?:^|\s)#/.test(value) || /:\s|:$/.test(value)
+        || /^[\-?:](?:\s|$)/.test(value)
+        || /^[\[{!&*|>@`]/.test(value)
+        || /^(?:true|false|null|~)$/i.test(value);
+}
+
 /** Classify a Pulp DESIGN.md token path without inspecting the source file. */
 export { classifyTokenTweak };
 export const classify_token_tweak = classifyTokenTweak;
@@ -118,12 +135,15 @@ export function lockTokenInDesignMd(markdown, targetOrAnchor, propertyPathOrValu
     const lineIndex = absoluteLine - 1;
     const hadCarriageReturn = allLines[lineIndex].endsWith('\r');
     const line = allLines[lineIndex].replace(/\r$/, '');
-    const keyPattern = new RegExp(`^(\\s*)${leaf.key.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&')}(\\s*):(\\s*)(.*)$`);
+    const keyPattern = new RegExp(`^(\\s*)${escapeRegExpLiteral(leaf.key)}(\\s*):(\\s*)(.*)$`);
     const match = keyPattern.exec(line);
     if (!match) return failure(markdown, `could not unambiguously locate token \`${target.group}.${target.name}\` in DESIGN.md source`);
     const raw = stripComment(match[4]).trim();
     const rawQuote = raw[0] === '"' || raw[0] === "'" ? raw[0] : '';
-    if (!rawQuote && (newValue.includes('\n') || /\s#/.test(newValue) || newValue.startsWith('"') || newValue.startsWith("'"))) {
+    if (rawQuote === "'" && /[\r\n]/.test(newValue)) {
+        return failure(markdown, 'single-quoted token values cannot contain newlines');
+    }
+    if (!rawQuote && (unsafePlainScalar(newValue) || newValue.startsWith('"') || newValue.startsWith("'"))) {
         return failure(markdown, 'unquoted token values cannot contain YAML syntax');
     }
     const prefix = `${match[1]}${leaf.key}${match[2]}:${match[3]}`;

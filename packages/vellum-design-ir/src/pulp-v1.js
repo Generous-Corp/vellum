@@ -69,12 +69,14 @@ function mapNode(value, path) {
     for (const field of ['render_mode', 'svg_asset_id', 'capture_asset_id', 'interactive_elements']) {
         if (node[field] !== undefined) properties[field] = node[field];
     }
+    if (node.children !== undefined && !Array.isArray(node.children)) {
+        throw new TypeError(`${path}.children must be an array`);
+    }
     const result = {
         kind: nodeKind(node.type),
         name: string(node.name, `${path}.name`, ''),
         properties,
-        children: Array.isArray(node.children)
-            ? node.children.map((child, index) => mapNode(child, `${path}.children[${index}]`)) : [],
+        children: (node.children ?? []).map((child, index) => mapNode(child, `${path}.children[${index}]`)),
     };
     if (node.text_content !== undefined) result.text = string(node.text_content, `${path}.text_content`);
     if (node.source_node_id !== undefined) result.sourceId = string(node.source_node_id, `${path}.source_node_id`);

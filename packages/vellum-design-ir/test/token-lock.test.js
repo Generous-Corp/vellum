@@ -76,9 +76,50 @@ test('preserves CRLF on the rewritten source line', () => {
 });
 
 test('rejects YAML syntax in unquoted replacements', () => {
-    for (const value of ['bad\nnext: line', 'bad # comment', '"quoted"', "'quoted'"]) {
+    for (const value of ['bad\nnext: line', 'bad # comment', '24px:', '"quoted"', "'quoted'"]) {
         const result = lockTokenInDesignMd(fixture, '', 'spacing.md', value);
         assert.equal(result.ok, false);
         assert.equal(result.updatedMarkdown, fixture);
+    }
+});
+
+test('rejects multiline replacements for single-quoted values', () => {
+    const md = "---\ncolors:\n  primary: 'red'\n---\n";
+    const result = lockTokenInDesignMd(md, '', 'colors.primary', 'blue\n---\nother: value');
+    assert.equal(result.ok, false);
+    assert.equal(result.updatedMarkdown, md);
+});
+
+test('rejects an unquoted named color replacement that YAML would parse as a comment', () => {
+    const md = '---\ncolors:\n  primary: red\n---\n';
+    const result = lockTokenInDesignMd(md, '', 'colors.primary', '#abcdef');
+    assert.equal(result.ok, false);
+    assert.equal(result.updatedMarkdown, md);
+});
+
+test('rejects flow collections instead of rewriting them as scalars', () => {
+    for (const value of ['{light: red, dark: blue}', '[red, blue]']) {
+        const md = `---\ncolors:\n  brand: ${value}\n---\n`;
+        const result = lockTokenInDesignMd(md, '', 'colors.brand', '#abcdef');
+        assert.equal(result.ok, false);
+        assert.equal(result.updatedMarkdown, md);
+    }
+});
+
+test('rejects block scalar headers instead of rewriting only the header', () => {
+    for (const header of ['|', '|+2', '>-']) {
+        const md = `---\ncolors:\n  brand: ${header}\n    shade: red\n---\n`;
+        const result = lockTokenInDesignMd(md, '', 'colors.brand', '#abcdef');
+        assert.equal(result.ok, false);
+        assert.equal(result.updatedMarkdown, md);
+    }
+});
+
+test('escapes regex metacharacters in token keys before locating the source line', () => {
+    for (const key of ['a(', 'a[', 'a$', 'a\\']) {
+        const md = `---\ncolors:\n  ${key}: "#123456"\n---\n`;
+        const result = lockTokenInDesignMd(md, '', `colors.${key}`, '#abcdef');
+        assert.equal(result.ok, true, `failed to rewrite token key ${key}`);
+        assert.ok(result.updatedMarkdown.includes(`  ${key}: "#abcdef"`));
     }
 });

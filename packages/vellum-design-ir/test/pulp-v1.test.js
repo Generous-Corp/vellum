@@ -46,6 +46,7 @@ test('rejects a Pulp document with a version other than one', () => {
 
 test('rejects malformed node children instead of dropping them', () => {
     assert.throws(() => pulpV1ToDesignIR({ ...input, root: { type: 'frame', children: [null] } }), /must be an object/);
+    assert.throws(() => pulpV1ToDesignIR({ ...input, root: { type: 'frame', children: { child: {} } } }), /children must be an array/);
 });
 
 test('keeps Pulp source metadata in a deterministic source provenance record', () => {
