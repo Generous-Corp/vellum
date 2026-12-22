@@ -1,0 +1,51 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "import-fidelity-and-fonts",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "39547cc63baacac08da2f82e13bcba272779eb01",
+  "license": "MIT for the script; SIL Open Font License 1.1 for the faces",
+  "policy": "Vellum-owned visual fidelity port with SDK-packaged font assets.",
+  "files": [
+    {
+      "pulp_path": "tools/scripts/figma_import_diff.py",
+      "pulp_sha256": "7d32eeb3271291ce418604f0449d920f8177fb769c909bf277525784b5288680",
+      "vellum_path": "tools/visual/import_fidelity.py"
+    },
+    {
+      "pulp_path": "external/fonts/Inter-Regular.ttf",
+      "pulp_sha256": "40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82",
+      "vellum_path": "assets/fonts/Inter-Regular.ttf"
+    },
+    {
+      "pulp_path": "external/fonts/Jost-Regular.ttf",
+      "pulp_sha256": "c3143e923ed1ca7bdf27f96c351fbafaebcbd3cf3f4c2d30d03e6c7f98e73d7a",
+      "vellum_path": "assets/fonts/Jost-Regular.ttf"
+    },
+    {
+      "pulp_path": "external/fonts/Jost-Medium.ttf",
+      "pulp_sha256": "d6ff7726ec21576cf2fdac55080b2d43832780fa981f03f0b66d2723a7c1ea09",
+      "vellum_path": "assets/fonts/Jost-Medium.ttf"
+    },
+    {
+      "pulp_path": "external/fonts/Jost-SemiBold.ttf",
+      "pulp_sha256": "a63c8d75600a2d42e0e152e4c4810474a90a0b93206f47530a741dbb78a9e571",
+      "vellum_path": "assets/fonts/Jost-SemiBold.ttf"
+    },
+    {
+      "pulp_path": "external/fonts/Jost-Bold.ttf",
+      "pulp_sha256": "3e49280c154002dcbab4344a77ad291d5587d4157b24b5a02341f68cccd24615",
+      "vellum_path": "assets/fonts/Jost-Bold.ttf"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "39547cc63baacac08da2f82e13bcba272779eb01",
+    "files": [
+      {
+        "pulp_path": "test/test_design_import_screenshot_parity.cpp",
+        "pulp_sha256": "4736458278f5c13d0afb8c29eeed15a29acf7aad6f73046a7149930c67ee825a",
+        "vellum_path": "tools/visual/tests/test_import_fidelity.py"
+      }
+    ]
+  },
+  "asset_note": "assets/fonts/README.md records the hashes and source revisions for the SDK-packaged Noto variable faces."
+}
