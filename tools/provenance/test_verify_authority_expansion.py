@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import builtins
+import copy
 import functools
 import importlib.util
 import hashlib
@@ -677,8 +678,34 @@ class Tests(unittest.TestCase):
 
     def test_font_authority_successor_uses_canonical_locked_assets(self) -> None:
         predecessor = json.loads((ROOT / verifier.BOUNDARY_AMENDMENT_PATH).read_text())
-        successor_path = ROOT / verifier.SUCCESSOR_BOUNDARY_AMENDMENT_PATH
-        successor = json.loads(successor_path.read_text())
+        successor = copy.deepcopy(predecessor)
+        successor.update(
+            amendment_id="full-design-import-render-v1-exact-boundary-amendment-2",
+            proposed_at="2026-12-22T00:00:00Z",
+            repository_roles={
+                **predecessor["repository_roles"],
+                "required_exact_boundary_acknowledgement_id": (
+                    "full-design-import-render-v1-exact-boundary-acknowledgement-2"
+                ),
+            },
+            exact_path_expansions=[
+                {
+                    "cell_id": "render.text-runs-fonts-fallback",
+                    "matrix_path": "runtime/assets/fonts",
+                    "repository": "Generous-Corp/vellum",
+                    "role": "vellum_future_implementation",
+                    "exact_paths": [
+                        "assets/fonts/Inter-Regular.ttf",
+                        "assets/fonts/Jost-Bold.ttf",
+                        "assets/fonts/Jost-Medium.ttf",
+                        "assets/fonts/Jost-Regular.ttf",
+                        "assets/fonts/Jost-SemiBold.ttf",
+                        "assets/fonts/NotoSansArabic[wdth,wght].ttf",
+                        "assets/fonts/NotoSansJP[wght].ttf",
+                    ],
+                }
+            ],
+        )
         self.assertEqual(
             verifier.validate_boundary_amendment_successor(successor, predecessor), []
         )
