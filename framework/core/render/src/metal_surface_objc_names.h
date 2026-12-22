@@ -2,12 +2,12 @@
 
 // Objective-C class names are process-global. Use the same runtime identity
 // suffix as the macOS view layer so different Vellum runtimes can share a host.
-#ifdef PULP_VIEW_OBJC_SUFFIX
+#ifdef VELLUM_VIEW_OBJC_SUFFIX
 
 #define VELLUM_RENDER_OBJC_PASTE2(a, b) a##b
 #define VELLUM_RENDER_OBJC_PASTE(a, b) VELLUM_RENDER_OBJC_PASTE2(a, b)
-#define VELLUM_RENDER_OBJC_NAME(base) VELLUM_RENDER_OBJC_PASTE(base, PULP_VIEW_OBJC_SUFFIX)
+#define VELLUM_RENDER_OBJC_NAME(base) VELLUM_RENDER_OBJC_PASTE(base, VELLUM_VIEW_OBJC_SUFFIX)
 
 #define VellumMetalSurfaceView VELLUM_RENDER_OBJC_NAME(VellumMetalSurfaceView)
 
-#endif  // PULP_VIEW_OBJC_SUFFIX
+#endif  // VELLUM_VIEW_OBJC_SUFFIX

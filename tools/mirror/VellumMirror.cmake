@@ -375,6 +375,8 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         # framework adapter, while the source remains a no-op when tracing is
         # disabled.
         if(_vellum_mirror_target STREQUAL "pulp-gpu-device" AND APPLE)
+            target_compile_definitions("${_vellum_mirror_target}" PRIVATE
+                VELLUM_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX})
             target_sources("${_vellum_mirror_target}" PRIVATE
                 "${PROJECT_SOURCE_DIR}/framework/core/render/src/frame_trace_adapter.cpp")
             target_include_directories("${_vellum_mirror_target}" PRIVATE
