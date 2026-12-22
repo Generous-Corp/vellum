@@ -995,9 +995,8 @@ jobs:
             fi
             proof+=("--$flag" "$lock_root/renderer-$flag")
           done < "$lock_root/renderer-assets.tsv"
-          # Platform-specific archives have their own locked evidence. Verify each
-          # selected iOS archive against its Sigstore bundle and each Android
-          # archive against the shared builder evidence.
+          # Verify each selected iOS archive against its Sigstore bundle and each
+          # Android archive and legal manifest against the shared Sigstore bundle.
           # Read both release and digest from the same source lock row consumed by
           # the binding verifier, so the signed archive cannot drift from the
           # digest accepted below.

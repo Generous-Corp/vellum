@@ -23,12 +23,12 @@ release the row names, field by field:
             offline gates; run it when evidence or a row changes.
 
 The offline check cannot tell a signed digest from an edited one, so the
-signature is checked by `verify`: for every platform with its own attestation
-(the iOS assets) it runs `gh attestation verify`, pinned to the builder's
-repository, workflow, ref and commit by tools/provenance/verify_renderer_dependency.py,
-for the ZIP and for its legal manifest against that platform's own bundle. The
-shared attestation's statement is read as published and its signature is not
-verified here.
+  signature is checked by `verify`: for every platform selected explicitly it
+  runs `gh attestation verify`, pinned to the builder's repository, workflow,
+  ref and commit by tools/provenance/verify_renderer_dependency.py, for the ZIP
+  and legal manifest against that platform's bundle. Android uses the release's
+  shared bundle for both subjects. With no platform selection, the existing
+  full verification checks the separate iOS bundles.
 iOS derivation also verifies the complete ZIP and legal inventory before selecting a
 supported archive root. Derive and verify cover every platform; repeat --platform to select some.
 Derivation never changes lock rows.
@@ -87,6 +87,7 @@ TOOLCHAIN_PLATFORMS = frozenset({"wasm32", "wasm32-simd"})
 
 # A release may carry a separate iOS statement. All other platforms share one.
 SEPARATE_ATTESTATION_PLATFORMS = frozenset({"ios-device-arm64", "ios-simulator-arm64"})
+SHARED_ATTESTATION_PLATFORMS = frozenset({"android-arm64-v8a", "android-x86_64"})
 
 
 def platform_keys(root: Path) -> set[str]:
@@ -401,20 +402,31 @@ def trusted_verifier():
 
 
 def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher: Fetcher,
-                           runner: GhRunner | None = None) -> list[str]:
-    """Sigstore-verify each platform's own attestation against its ZIP and legal manifest.
+                           runner: GhRunner | None = None,
+                           selected: set[str] | None = None) -> list[str]:
+    """Sigstore-verify selected platform bundles against their ZIP and legal manifest.
 
-    Returns the verified subject names. The shared attestation is not verified here.
+    Explicit Android selections use the release's shared attestation bundle. A
+    full verification (no selection) retains the existing iOS-only checks.
     """
     trusted = trusted_verifier()
     runner = runner or trusted.run_gh
     published = fetcher.assets(repository, release)
     commit = derived["builder"]["commit"]
     verified: list[str] = []
-    for key in sorted(SEPARATE_ATTESTATION_PLATFORMS & set(derived["platforms"])):
+    keys = set(derived["platforms"]) if selected is None else set(selected)
+    if selected is None:
+        keys &= SEPARATE_ATTESTATION_PLATFORMS
+    keys &= SEPARATE_ATTESTATION_PLATFORMS | SHARED_ATTESTATION_PLATFORMS
+    for key in sorted(keys & set(derived["platforms"])):
         record = derived["platforms"][key]
         stem = record["asset"].removesuffix(".zip")
-        digest = record["attestation"]["sha256"]
+        if key in SEPARATE_ATTESTATION_PLATFORMS:
+            digest = record["attestation"]["sha256"]
+        else:
+            digest = (derived.get("attestation") or {}).get("sha256")
+            if not isinstance(digest, str):
+                raise DeriveError(f"{key}: the release has no shared attestation bundle")
         bundle_name = next((n for n in published
                             if n == f"{stem}.provenance-attestation.sha256-{digest}.sigstore.json"), None)
         if bundle_name is None:
@@ -514,7 +526,8 @@ def main(argv: list[str] | None = None, fetcher: Fetcher | None = None,
               file=sys.stderr)
         return 1
     try:
-        verified = verify_signed_subjects(args.repository, args.release, evidence, fetcher, runner)
+        verified = verify_signed_subjects(args.repository, args.release, evidence, fetcher, runner,
+                                          set(args.platform) if args.platform else None)
     except (DeriveError, OSError, ValueError, KeyError) as error:
         print(f"renderer platform evidence: {error}", file=sys.stderr)
         return 2
