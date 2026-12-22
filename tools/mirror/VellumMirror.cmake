@@ -1025,6 +1025,11 @@ foreach(_header IN LISTS VELLUM_MIRROR_CHOC_HEADERS)
         DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/include/${_directory}")
 endforeach()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND TARGET Vellum::MirrorView_core)
+    add_subdirectory("${PROJECT_SOURCE_DIR}/integrations/vellum-auv3-ios"
+        "${CMAKE_CURRENT_BINARY_DIR}/ios-auv3")
+endif()
+
 install(TARGETS ${_vellum_mirror_unit_libraries}
     EXPORT VellumMirrorTargets
     LIBRARY DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/lib"
