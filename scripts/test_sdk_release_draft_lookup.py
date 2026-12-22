@@ -469,6 +469,25 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertEqual(len(rows), len(platforms) + 1)
         self.assertTrue(all(row.split("|")[3].strip() for row in rows))
 
+    def test_platform_rows_link_each_archive_once(self) -> None:
+        platforms = (
+            "darwin-arm64", "darwin-x64", "darwin-universal", "windows-x64",
+            "windows-arm64", "linux-x64", "linux-arm64", "ios-device-arm64",
+            "ios-simulator-arm64", "android-arm64-v8a", "android-x86_64", "wasm32",
+        )
+        assets = {f"{package}-0.2.8-{platform}.tar.gz"
+                  for platform in platforms
+                  for package in ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk")}
+        notes = release_notes.render(self.REPOSITORY, "v0.2.8", assets)
+        table_lines = [line for line in notes.splitlines() if line.startswith("| ")]
+        rows = table_lines[2:]
+        self.assertEqual(len(rows), len(platforms))
+        for row, platform in zip(rows, platforms):
+            links = re.findall(r"\]\(([^)]+)\)", row)
+            self.assertEqual(len(links), 3, row)
+            for link in links:
+                self.assertTrue(link.endswith(f"-0.2.8-{platform}.tar.gz"), link)
+
     def test_all_package_links_are_exact_assets(self) -> None:
         assets = {f"{package}-0.2.8-windows-x64.tar.gz"
                   for package in ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk")}
