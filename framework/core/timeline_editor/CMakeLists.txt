@@ -9,5 +9,8 @@ target_include_directories(vellum-timeline-editor PUBLIC
 if(VELLUM_BUILD_TESTS)
     add_executable(vellum-timeline-editor-test tests/timeline_editor_test.cpp)
     target_link_libraries(vellum-timeline-editor-test PRIVATE vellum::timeline-editor)
+    if(TARGET vellum-tracing)
+        target_link_libraries(vellum-timeline-editor-test PRIVATE vellum-tracing)
+    endif()
     add_test(NAME vellum.timeline-editor COMMAND vellum-timeline-editor-test)
 endif()
