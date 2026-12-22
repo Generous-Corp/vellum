@@ -997,7 +997,8 @@ jobs:
           done < "$lock_root/renderer-assets.tsv"
           # Each selected leg must carry a renderer binding produced by its
           # successful source job. The binding ties the renderer archive and
-          # tagged lock digest to that leg's build evidence.
+          # tagged lock digest to that leg's build evidence. iOS bindings use
+          # their platform's locked digest; desktop bindings use the archive below.
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
             leg_root="$RUNNER_TEMP/gpu/$platform"

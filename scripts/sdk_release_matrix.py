@@ -944,7 +944,16 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
     }.get(platform, "gpu-macos-arm64")
     matches = [row for row in jobs if row.get("name") == expected_name]
     expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()
-    expected_archive = hashlib.sha256(Path(archive_path).read_bytes()).hexdigest()
+    if platform in IOS_PLATFORMS:
+        # iOS producers use their platform row, not the attested macOS archive.
+        lock = read_json(Path(lock_path))
+        platforms = lock.get("platforms")
+        row = platforms.get(platform) if isinstance(platforms, dict) else None
+        expected_archive = row.get("sha256") if isinstance(row, dict) else None
+        if not isinstance(expected_archive, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_archive):
+            raise ValueError(f"{platform}: renderer lock lacks a valid platform archive digest")
+    else:
+        expected_archive = hashlib.sha256(Path(archive_path).read_bytes()).hexdigest()
     if len(matches) != 1:
         raise ValueError(f"{platform}: renderer binding requires exactly one producer job")
     producer = matches[0]

@@ -1776,6 +1776,70 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 self.assertIn("shasum -a 256 -c INSTALLER_SHA256SUMS", section)
                 self.assertIn("renderer-binding.json", section)
 
+    def test_finalizer_checks_platform_renderer_bindings(self) -> None:
+        finalizer = step_script("sdk-release.yml", "Require renderer release eligibility at the release source")
+        command = next(line.strip() for line in finalizer.splitlines()
+                       if " verify-renderer-binding " in line)
+        lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            lock_root = root / "lock"
+            lock_root.mkdir()
+            lock_path = lock_root / "renderer-lock.json"
+            archive = lock_root / "renderer-archive"
+            archive.write_bytes(b"attested desktop renderer")
+            desktop_digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            source = "a" * 40
+            for platform, job in (("darwin-arm64", "gpu-macos-arm64"),
+                                  ("darwin-x64", "sdk-intel-release"),
+                                  ("ios-device-arm64", "sdk-ios-device-release"),
+                                  ("ios-simulator-arm64", "sdk-ios-simulator-release")):
+                with self.subTest(platform=platform):
+                    leg = root / "gpu" / platform
+                    leg.mkdir(parents=True)
+                    binding_path = leg / "renderer-binding.json"
+                    lock_path.write_text(json.dumps(lock))
+                    expected = (lock["platforms"][platform]["sha256"]
+                                if platform in matrix.IOS_PLATFORMS else desktop_digest)
+                    binding = {"schema": "vellum.renderer-leg-binding.v1", "platform": platform,
+                               "source_job": job, "source_run_id": 41, "source_job_id": 52,
+                               "source_run_attempt": 1, "source_commit": source,
+                               "renderer_archive_sha256": expected,
+                               "renderer_lock_sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest()}
+                    jobs = [{"jobs": [{"name": job, "id": 52, "run_attempt": 1,
+                                       "head_sha": source, "conclusion": "success"}]}]
+                    (root / "source-run-jobs.json").write_text(json.dumps(jobs))
+                    env = dict(os.environ, RUNNER_TEMP=temp, SOURCE_COMMIT=source,
+                               SOURCE_RUN_ID="41", LEGACY_ONLY="false", platform=platform,
+                               leg_root=str(leg), lock_root=str(lock_root))
+
+                    def verify(value: dict) -> subprocess.CompletedProcess:
+                        binding_path.write_text(json.dumps(value))
+                        return subprocess.run(["bash", "-euo", "pipefail", "-c", command],
+                                              cwd=ROOT, env=env, capture_output=True, text=True)
+
+                    done = verify(binding)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    wrong_digests = {"0" * 64, desktop_digest,
+                                     *(lock["platforms"][p]["sha256"] for p in matrix.IOS_PLATFORMS)}
+                    for digest in wrong_digests - {expected}:
+                        done = verify({**binding, "renderer_archive_sha256": digest})
+                        self.assertNotEqual(done.returncode, 0)
+                        self.assertIn("does not match the tagged source", done.stderr)
+                    for field, wrong in (("source_commit", "b" * 40), ("source_job_id", 53),
+                                         ("source_run_id", 42), ("source_run_attempt", 2),
+                                         ("renderer_lock_sha256", "0" * 64)):
+                        done = verify({**binding, field: wrong})
+                        self.assertNotEqual(done.returncode, 0)
+                    if platform in matrix.IOS_PLATFORMS:
+                        for row in (None, {}, {"sha256": None}, {"sha256": "bad"}):
+                            bad_lock = {**lock, "platforms": {**lock["platforms"], platform: row}}
+                            lock_path.write_text(json.dumps(bad_lock))
+                            done = verify({**binding, "renderer_lock_sha256":
+                                           hashlib.sha256(lock_path.read_bytes()).hexdigest()})
+                            self.assertNotEqual(done.returncode, 0)
+                            self.assertIn("lacks a valid platform archive digest", done.stderr)
+
     def test_renderer_binding_uses_the_family_specific_source_jobs(self) -> None:
         source = (ROOT / "scripts/sdk_release_matrix.py").read_text()
         self.assertIn('"ios-device-arm64": "sdk-ios-device-release"', source)
