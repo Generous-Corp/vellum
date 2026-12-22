@@ -134,12 +134,9 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
 
     installer = []
     if "install.sh" in assets:
-        shipped_platforms = [platform for platform, _, targets in PLATFORMS
-                             if any(any(f"vellum-sdk-{tag[1:]}-{target}.{ext}" in assets
-                                        for ext in ARCHIVE_EXTENSIONS) for target in targets)]
-        install_scope = ", ".join(dict.fromkeys(shipped_platforms)) or "the shipped platform"
         installer.append(
-            f"The {link('install.sh', 'installer')} installs the full Vellum SDK for {install_scope}."
+            f"The {link('install.sh', 'macOS installer')} installs the full Vellum SDK "
+            "on Apple silicon with macOS 15 or later."
         )
     if "install_core.py" in assets:
         installer.append(f"See also the {link('install_core.py', 'installer helper')}.")

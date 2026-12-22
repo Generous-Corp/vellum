@@ -448,6 +448,17 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertIn("Not yet available: Windows, Linux, iOS, Android, Web/Wasm.", notes)
         self.assertNotIn("web-payload-bad.json", notes)
 
+    def test_installer_claim_stays_on_supported_target_with_other_archives(self) -> None:
+        assets = self.DARWIN_ASSETS | {
+            "vellum-sdk-0.2.8-windows-x64.tar.gz",
+            "vellum-sdk-0.2.8-linux-x64.tar.gz",
+        }
+        notes = release_notes.render(self.REPOSITORY, "v0.2.8", assets)
+        self.assertIn("macOS installer", notes)
+        self.assertIn("on Apple silicon with macOS 15 or later.", notes)
+        self.assertNotIn("installer) installs the full Vellum SDK for Windows", notes)
+        self.assertNotIn("installer) installs the full Vellum SDK for Linux", notes)
+
     def test_all_shipping_families_remove_not_yet_available_line(self) -> None:
         platforms = ("darwin-arm64", "windows-x64", "linux-x64", "ios-device-arm64",
                      "android-arm64-v8a", "wasm32")
