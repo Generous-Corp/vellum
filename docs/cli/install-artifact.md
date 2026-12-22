@@ -204,10 +204,19 @@ installed `Vellum::Gpu` and `Vellum::Authoring` targets plus `@vellum/ui` and it
 exact esbuild/TypeScript dependencies, which need an exact Node runtime.
 
 Published macOS releases provide `darwin-arm64`, `darwin-x64` for Intel, and
-`darwin-universal`. The universal SDK is assembled from the verified arm64 and
-x86_64 archives and carries both Mach-O slices. `install.sh --target` accepts
-any of these three targets, while omitting `--target` selects the host
-architecture.
+`darwin-universal`. Universal assembly uses dedicated arm64 and x86_64 builds
+with `--universal-application-leg`, both using the native application profile.
+The standalone Intel archive keeps its GPU + mirror profile. Assembly preserves
+both Node distribution records, combines the architecture-specific esbuild
+packages, and regenerates the payload manifest. Other nonbinary files and modes
+must match. Mach-O images, static libraries and provider debug symbols carry both
+architectures.
+
+A macOS validation job checks the assembled archive, runs the sterile installed
+consumer, and validates its provider dSYM before publication. The release carries
+separate SDK verification and installed-validation records, the dSYM, and the
+assembly receipt. `install.sh --target` accepts any of the three macOS targets;
+omitting `--target` selects the host architecture.
 
 ```sh
 skia_archive="$(python3 scripts/fetch_pinned_renderer.py)" &&

@@ -452,10 +452,72 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  validate-universal-sdk:
+    needs: [release-platforms, validate-sdk-artifacts]
+    if: needs.release-platforms.outputs.legacy-only != 'true'
+    runs-on: ${{ fromJSON(vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    env:
+      RELEASE_MATRIX: ${{ needs.release-platforms.outputs.matrix }}
+      SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+      SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}
+      RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out trusted universal validators
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the pinned Chrome browser
+        id: chrome
+        uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
+        with:
+          chrome-version: 151.0.7922.47
+      - name: Assemble and validate universal SDK
+        env:
+          VELLUM_CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/sdk_release_matrix.py download-validation
+          python3 -I scripts/sdk_release_matrix.py select-validation
+          python3 -I scripts/sdk_release_matrix.py materialize-pin
+          if [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || \
+             [[ "$RELEASE_TAG" =~ ^dry-run/v([0-9]+\.[0-9]+\.[0-9]+)/[1-9][0-9]*-[1-9][0-9]*$ ]]; then
+            export RELEASE_VERSION="${BASH_REMATCH[1]}"
+          else
+            exit 1
+          fi
+          for name in install.sh install_core.py; do
+            git show "$SOURCE_COMMIT:scripts/$name" > "$RUNNER_TEMP/trusted/$name"
+          done
+          for platform in darwin-arm64 darwin-x64; do
+            python3 -I scripts/sdk_release_matrix.py download-source --validated --platform "$platform"
+            python3 -I scripts/sdk_release_matrix.py verify-sdk --platform "$platform"
+          done
+          python3 -I scripts/assemble_universal_sdk.py \
+            --arm64-dir "$RUNNER_TEMP/gpu/darwin-arm64/universal-leg" \
+            --x64-dir "$RUNNER_TEMP/gpu/darwin-x64/universal-leg" \
+            --output-dir "$RUNNER_TEMP/gpu/darwin-universal" \
+            --version "$RELEASE_VERSION" --release-root "$RUNNER_TEMP" --source-commit "$SOURCE_COMMIT" --json
+          mkdir -p "$RUNNER_TEMP/universal-publication"
+          cp -R "$RUNNER_TEMP/gpu/darwin-universal" "$RUNNER_TEMP/universal-publication/gpu"
+          cp -R "$RUNNER_TEMP/trusted/vellum-trusted-sdk-validation-darwin-universal" "$RUNNER_TEMP/universal-publication/trusted"
+      - name: Retain verified universal SDK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-universal-sdk-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/universal-publication/
+          if-no-files-found: error
+          retention-days: 90
+
   finalize-sdk-release:
     name: finalize-sdk-release
-    needs: [release-platforms, validate-sdk-artifacts]
+    needs: [release-platforms, validate-sdk-artifacts, validate-universal-sdk]
     if: >-
+      always() && !cancelled() && needs.validate-sdk-artifacts.result == 'success' &&
+      (needs.validate-universal-sdk.result == 'success' || needs.validate-universal-sdk.result == 'skipped') &&
       github.ref == 'refs/heads/main' &&
       github.event.workflow_run.event == 'push' &&
       (startsWith(github.event.workflow_run.head_branch, 'v') ||
@@ -707,25 +769,21 @@ jobs:
             python3 -I scripts/sdk_release_matrix.py verify-sdk --platform "$platform"
           done <<< "$legs"
           if printf '%s\n' "$legs" | awk '$1 == "darwin-arm64" {arm=1} $1 == "darwin-x64" {intel=1} END {exit !(arm && intel)}'; then
-            mkdir -p "$RUNNER_TEMP/gpu/darwin-universal"
-            python3 -I scripts/assemble_universal_sdk.py \
-              --arm64-dir "$RUNNER_TEMP/gpu/darwin-arm64" \
-              --x64-dir "$RUNNER_TEMP/gpu/darwin-x64" \
-              --output-dir "$RUNNER_TEMP/gpu/darwin-universal" \
-              --version "$RELEASE_VERSION" --json
-            # The universal archive is checked independently of the per-leg
-            # receipts: every Mach-O image must carry both release slices.
-          python3 - <<'PY'
-          import sys
-          import os
+            python3 - <<'PYTHON'
+          import os, sys
           from pathlib import Path
           sys.path.insert(0, "scripts")
-          from validate_installed_sdk import verify_universal_slices
-          verify_universal_slices(
-              Path(os.environ["RUNNER_TEMP"]) / "gpu/darwin-universal" /
-              f"vellum-sdk-{os.environ['RELEASE_VERSION']}-darwin-universal.tar.gz",
-              "darwin-universal")
-          PY
+          from sdk_release_matrix import download_universal, trusted_leg, verify_sdk
+          root = Path(os.environ["RUNNER_TEMP"])
+          staging = root / "universal-download"
+          staging.mkdir()
+          download_universal(staging, os.environ["GITHUB_REPOSITORY"], int(os.environ["GITHUB_RUN_ID"]),
+                             int(os.environ["GITHUB_RUN_ATTEMPT"]))
+          bundle = staging / "gpu"
+          (bundle / "gpu").rename(root / "gpu/darwin-universal")
+          (bundle / "trusted").rename(trusted_leg(root, "darwin-universal"))
+          verify_sdk(root, os.environ["RELEASE_VERSION"], "darwin-universal", os.environ["SOURCE_COMMIT"])
+          PYTHON
           fi
           python3 -I scripts/sdk_release_matrix.py checksums
           python3 -I scripts/sdk_release_matrix.py bind-trust

@@ -9,10 +9,17 @@ from unittest import mock
 import gzip
 import io
 import tarfile
+import hashlib
+import shutil
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import assemble_universal_sdk as assembler
 import sdk_release_matrix as matrix
 import validate_installed_sdk as installed_validator
+import sdk_target_profile as profiles
+import install_core
 
 
 def archive(path: Path, files: dict[str, bytes]) -> None:
@@ -81,7 +88,10 @@ class UniversalAssemblyTest(unittest.TestCase):
         rows = matrix.asset_rows(root, "1.2.3", ["darwin-arm64", "darwin-x64"])
         self.assertIn("vellum-sdk-1.2.3-darwin-universal.tar.gz", rows)
         self.assertIn("universal-assembly-verification.json", rows)
-        self.assertNotIn("sdk-verification-darwin-universal.json", rows)
+        self.assertNotEqual(rows["sdk-verification-darwin-universal.json"],
+                            rows["universal-assembly-verification.json"])
+        self.assertEqual(rows["sdk-installed-validation-darwin-universal.json"],
+                         matrix.trusted_leg(root, "darwin-universal") / "trusted-sdk-installed-validation.json")
         self.assertEqual(matrix.archives("1.2.3", "darwin-x64"),
                          ("vellum-sdk-1.2.3-darwin-x64.tar.gz",))
         self.assertFalse(matrix.publication_contract("darwin-x64")["companions"])
@@ -97,6 +107,318 @@ class UniversalAssemblyTest(unittest.TestCase):
             installed_validator.verify_universal_slices(archive_path, "darwin-universal")
         self.assertEqual(run.call_count, 1)
         self.assertEqual(run.call_args.args[0][0], "lipo")
+
+    def test_universal_profile_contract_is_explicit(self):
+        self.assertEqual(profiles.PROFILES["darwin-universal"], profiles.NATIVE_APPLICATION)
+        self.assertIs(matrix.APPLICATION_PROFILES["darwin-universal"], True)
+        self.assertEqual(install_core.TARGET_CAPABILITIES["darwin-universal"],
+                         frozenset({"gpu_renderer", "native_application"}))
+
+    def test_universal_checksums_cover_exact_published_sdk_assets(self):
+        platforms = ["darwin-arm64", "darwin-x64"]
+        trusted = self.root / "trusted"
+        trusted.mkdir()
+        for name in matrix.INSTALLERS:
+            (trusted / name).write_bytes(name.encode())
+        for platform in [*platforms, "darwin-universal"]:
+            directory = self.root / "gpu" / platform
+            directory.mkdir(parents=True)
+            for name in matrix.sdk_assets("1.2.3", platform):
+                (directory / name).write_bytes(name.encode())
+        matrix.write_checksums(self.root, "1.2.3", platforms)
+        checksums = (trusted / "SHA256SUMS").read_text()
+        for name in matrix.sdk_assets("1.2.3", "darwin-universal"):
+            self.assertIn(matrix.checksum_line(self.root / "gpu/darwin-universal" / name), checksums)
+        self.assertNotIn("vellum-gpu-runtime-1.2.3-darwin-universal", checksums)
+
+    def test_universal_sdk_assets_include_provider_symbols(self):
+        self.assertEqual(matrix.sdk_assets("1.2.3", "darwin-universal"), (
+            "vellum-sdk-1.2.3-darwin-universal.tar.gz",
+            "vellum-sdk-1.2.3-darwin-universal-provider.dSYM.zip",
+        ))
+
+    def native_payload(self, target):
+        import build_sdk_artifact as builder
+        cpu = target.split("-")[1]
+        files = {
+            "sdk/lib/libvellum-gpu.dylib": b"\xcf\xfa\xed\xfe" + cpu.encode(),
+            "sdk/lib/libconsumer.a": b"!<arch>\n" + cpu.encode(),
+            "sdk/include/application.h": b"application API",
+            "node/bin/node": b"\xcf\xfa\xed\xfe node" + cpu.encode(),
+            "node/LICENSE": b"Node license " * 20,
+        }
+        root = f"ui/node_modules/@esbuild/darwin-{cpu}/"
+        package = {"name": "@esbuild/darwin-" + cpu, "cpu": [cpu], "os": ["darwin"],
+                   "version": "0.24.0", "description": f"The darwin-{cpu} binary for esbuild, a JavaScript bundler."}
+        files[root + "package.json"] = json.dumps(package).encode()
+        files[root + "README.md"] = cpu.encode()
+        files[root + "bin/esbuild"] = b"\xcf\xfa\xed\xfe esbuild" + cpu.encode()
+        files["ui/node_modules/.package-lock.json"] = json.dumps({"lockfileVersion": 3, "packages": {
+            "node_modules/@esbuild/darwin-" + cpu: {"version": "0.24.0", "cpu": [cpu], "os": ["darwin"]},
+            "node_modules/esbuild": {"version": "0.24.0"}}}).encode()
+        files["node/provenance.json"] = json.dumps({
+            "schema": "vellum.node-runtime-provenance.v1", "name": "Node.js", "version": "20.19.0",
+            "target": target, "source_url": f"https://nodejs.org/dist/v20.19.0/node-{target}.tar.gz",
+            "distribution_sha256": "a" * 64, "binary_sha256": hashlib.sha256(files["node/bin/node"]).hexdigest(),
+            "license_file": "LICENSE", "license_sha256": hashlib.sha256(files["node/LICENSE"]).hexdigest(),
+        }).encode()
+        payload = self.root / target
+        payload.mkdir(exist_ok=True)
+        for name, data in files.items():
+            path = payload / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(0o644)
+        files["metadata.json"] = json.dumps({
+            "schema": builder.METADATA_SCHEMA, "target": target, "source_commit": "b" * 40,
+            "source_tree_clean": True, "framework_version": "1.2.3", "cli_version": "1.2.3", "cli_api": 1,
+            "capabilities": {"gpu_renderer": True, "targets": {"macos": {"commands": {
+                name: True for name in matrix.NATIVE_RELEASE_COMMANDS}}}},
+            "files": builder.payload_files(payload),
+        }).encode()
+        return files
+
+    def test_application_legs_reconcile_target_manifests_and_npm_packages(self):
+        self.write_inputs(self.native_payload("darwin-arm64"), self.native_payload("darwin-x64"))
+        with mock.patch.dict(os.environ, self.env):
+            assembler.assemble(self.arm, self.intel, self.out, "1.2.3")
+        files, _ = assembler.read_archive(self.out / "vellum-sdk-1.2.3-darwin-universal.tar.gz")
+        metadata = json.loads(files["metadata.json"][0])
+        self.assertEqual(metadata["target"], "darwin-universal")
+        self.assertEqual(metadata["files"], [assembler.payload_record(name, *files[name])
+                         for name in sorted(files) if name != "metadata.json"])
+        self.assertTrue(install_core.validate_node_runtime(
+            {name: data for name, (data, _) in files.items()},
+            {row["path"]: row for row in metadata["files"]}, "darwin-universal"))
+        for cpu in ("arm64", "x64"):
+            data = files[f"ui/node_modules/@esbuild/darwin-{cpu}/bin/esbuild"][0]
+            self.assertIn(b"arm64", data)
+            self.assertIn(b"x64", data)
+
+    def test_profile_differing_payload_is_refused(self):
+        arm, intel = self.native_payload("darwin-arm64"), self.native_payload("darwin-x64")
+        value = json.loads(intel["metadata.json"])
+        for name in value["capabilities"]["targets"]["macos"]["commands"]:
+            value["capabilities"]["targets"]["macos"]["commands"][name] = False
+        intel["metadata.json"] = json.dumps(value).encode()
+        self.write_inputs(arm, intel)
+        with self.assertRaisesRegex(ValueError, "matching native-application profiles"):
+            assembler.assemble(self.arm, self.intel, self.out, "1.2.3")
+
+    def test_build_legs_select_the_same_application_profile(self):
+        import build_sdk_artifact as builder
+        for target in ("darwin-arm64", "darwin-x64"):
+            self.assertEqual(profiles.universal_leg_profile(target), profiles.NATIVE_APPLICATION)
+            args = builder.parser().parse_args(["--universal-application-leg", "--target", target,
+                                                "--skia-archive", str(self.root / "skia.tar.gz")])
+            with mock.patch.object(builder, "source_identity", return_value=("b" * 40, True)), \
+                 mock.patch.object(builder, "verify_cli_identity"), \
+                 mock.patch.object(builder, "universal_leg_profile", side_effect=RuntimeError("selected native profile")) as select:
+                with self.assertRaisesRegex(RuntimeError, "selected native profile"):
+                    builder.build(args)
+                select.assert_called_once_with(target)
+        with self.assertRaises(profiles.ArtifactError):
+            profiles.universal_leg_profile("linux-x64")
+
+    def test_unknown_nonbinary_difference_still_fails(self):
+        self.write_inputs({"include/a.h": b"arm"}, {"include/a.h": b"intel"})
+        with self.assertRaisesRegex(ValueError, "non-Mach-O file differs"):
+            assembler.assemble(self.arm, self.intel, self.out, "1.2.3")
+
+    @unittest.skipUnless(shutil.which("clang") and shutil.which("lipo") and shutil.which("ar"), "requires Apple object tools")
+    def test_real_object_and_static_archive_have_both_slices(self):
+        source = self.root / "proof.c"
+        source.write_text("int vellum_universal_proof(void) { return 7; }\n")
+        payloads = []
+        for cpu in ("arm64", "x86_64"):
+            obj = self.root / (cpu + ".o")
+            lib = self.root / (cpu + ".a")
+            subprocess.run(["clang", "-arch", cpu, "-c", str(source), "-o", str(obj)], check=True)
+            subprocess.run(["ar", "rcs", str(lib), str(obj)], check=True)
+            payloads.append({"sdk/lib/proof.a": lib.read_bytes(), "node/bin/proof.o": obj.read_bytes()})
+        self.write_inputs(*payloads)
+        assembler.assemble(self.arm, self.intel, self.out, "1.2.3")
+        output = self.out / "vellum-sdk-1.2.3-darwin-universal.tar.gz"
+        installed_validator.verify_universal_slices(output, "darwin-universal")
+        for name, (data, _) in assembler.read_archive(output)[0].items():
+            image = self.root / Path(name).name
+            image.write_bytes(data)
+            self.assertEqual(set(subprocess.check_output(["lipo", "-archs", str(image)], text=True).split()),
+                             {"arm64", "x86_64"})
+        archive(output, {"sdk/lib/proof.a": payloads[0]["sdk/lib/proof.a"]})
+        with self.assertRaisesRegex(installed_validator.ValidationError, "lacks arm64 and x86_64"):
+            installed_validator.verify_universal_slices(output, "darwin-universal")
+
+    def test_workflow_builds_and_validates_before_publication(self):
+        import yaml
+        root = Path(__file__).resolve().parents[1]
+        source = yaml.safe_load((root / ".github/workflows/gpu-macos.yml").read_text())["jobs"]
+        for name in ("gpu-macos-arm64", "sdk-intel-release"):
+            steps = source[name]["steps"]
+            build = next(step for step in steps if step.get("name") == "Build matching universal application payload")
+            self.assertIn("universal", build["run"])
+            self.assertTrue(any("universal-leg/" in str(step.get("with", {}).get("path", "")) for step in steps))
+        self.assertIn("--universal-application-leg", next(step["run"] for step in source["gpu-macos-arm64"]["steps"]
+                      if step.get("name") == "Build matching universal application payload"))
+        release = yaml.safe_load((root / ".github/workflows/sdk-release.yml").read_text())["jobs"]
+        job = release["validate-universal-sdk"]
+        self.assertIn("macos-15", job["runs-on"])
+        run = next(step["run"] for step in job["steps"] if step.get("name") == "Assemble and validate universal SDK")
+        for token in ("--release-root", "--source-commit", "--validated", "verify-sdk", "/universal-leg"):
+            self.assertIn(token, run)
+        self.assertIn("validate-universal-sdk", release["finalize-sdk-release"]["needs"])
+        finalize = "\n".join(step.get("run", "") for step in release["finalize-sdk-release"]["steps"])
+        self.assertIn('verify_sdk(root, os.environ["RELEASE_VERSION"], "darwin-universal"', finalize)
+        self.assertNotIn("assemble_universal_sdk.py", finalize)
+
+    def test_release_validation_produces_independent_receipts_and_checks_them(self):
+        import verify_sdk_artifact
+        gpu = self.root / "gpu/darwin-universal"
+        gpu.mkdir(parents=True)
+        trusted = self.root / "trusted"
+        trusted.mkdir()
+        for name in matrix.INSTALLERS:
+            (trusted / name).write_text(name)
+        for name in matrix.sdk_assets("1.2.3", "darwin-universal"):
+            (gpu / name).write_bytes(b"archive")
+        (self.root / "pulp-view-audio-archive.json").write_text("{}")
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            if command[1].endswith("build_sterile_acceptance_bundle.py"):
+                archive(Path(command[command.index("--output") + 1]), {
+                    "vellum-sterile-acceptance/validate_installed_sdk.py": b"validator"})
+            else:
+                self.assertIn("--require-gpu-claims", command)
+                self.assertIn("--forbid-path", command)
+                self.assertIn("--runner-search-root", command)
+                self.assertIn("--view-audio-archive", command)
+                Path(command[command.index("--output") + 1]).write_text('{"installed": true}')
+
+        with mock.patch.object(assembler, "stage_view_audio") as stage, \
+             mock.patch.object(verify_sdk_artifact, "verify", return_value={"sha256": "a" * 64}) as verify, \
+             mock.patch.object(matrix, "assess_sdk") as assess, \
+             mock.patch.object(matrix, "validate_provider_sidecar", return_value={"debug": True}) as debug, \
+             mock.patch.object(assembler.subprocess, "run", side_effect=run), \
+             mock.patch.object(matrix, "verify_sdk") as final:
+            assembler.validate_release(self.root, "1.2.3", "b" * 40)
+        verify.assert_called_once_with(gpu / matrix.sdk_assets("1.2.3", "darwin-universal")[0], gpu / "SHA256SUMS")
+        stage.assert_called_once_with(self.root)
+        assess.assert_called_once()
+        debug.assert_called_once()
+        final.assert_called_once_with(self.root, "1.2.3", "darwin-universal", "b" * 40)
+        self.assertEqual(len(calls), 2)
+        receipts = matrix.trusted_leg(self.root, "darwin-universal")
+        self.assertEqual(json.loads((receipts / matrix.RECEIPTS[0][0]).read_text()), {"sha256": "a" * 64})
+        self.assertEqual(json.loads((receipts / matrix.RECEIPTS[1][0]).read_text()), {"installed": True})
+        self.assertEqual(json.loads((receipts / "trusted-provider-debug.json").read_text()), {"debug": True})
+
+    def test_provider_sidecar_merges_dwarf_and_keeps_bundle_layout(self):
+        from zipfile import ZipFile, ZipInfo
+        dwarf = "Contents/Resources/DWARF/libvellum-skia-dawn-provider.dylib"
+        inputs = []
+        for target in ("darwin-arm64", "darwin-x64"):
+            path = self.root / f"vellum-sdk-1.2.3-{target}-provider.dSYM.zip"
+            with ZipFile(path, "w") as bundle:
+                for name, data in {"Contents/Info.plist": b"same", dwarf: b"\xcf\xfa\xed\xfe" + target.encode()}.items():
+                    info = ZipInfo(path.name.removesuffix(".zip") + "/" + name)
+                    info.external_attr = (stat.S_IFREG | 0o644) << 16
+                    bundle.writestr(info, data)
+            inputs.append(path)
+        output = self.root / "vellum-sdk-1.2.3-darwin-universal-provider.dSYM.zip"
+        with mock.patch.dict(os.environ, self.env):
+            assembler.combine_sidecar(*inputs, output)
+        with ZipFile(output) as bundle:
+            data = bundle.read(output.name.removesuffix(".zip") + "/" + dwarf)
+            self.assertIn(b"darwin-arm64", data)
+            self.assertIn(b"darwin-x64", data)
+            self.assertEqual(len(bundle.namelist()), 2)
+
+    def test_universal_node_rejects_changed_binary_and_source_version(self):
+        self.write_inputs(self.native_payload("darwin-arm64"), self.native_payload("darwin-x64"))
+        with mock.patch.dict(os.environ, self.env):
+            assembler.assemble(self.arm, self.intel, self.out, "1.2.3")
+        files, _ = assembler.read_archive(self.out / "vellum-sdk-1.2.3-darwin-universal.tar.gz")
+        contents = {name: data for name, (data, _) in files.items()}
+        records = {row["path"]: row for row in json.loads(contents["metadata.json"])["files"]}
+        original = json.loads(contents["node/provenance.json"])
+        for mutation in ("digest", "version", "target", "source"):
+            value = json.loads(json.dumps(original))
+            if mutation == "digest":
+                value["binary_sha256"] = "0" * 64
+            elif mutation == "version":
+                value["sources"]["darwin-x64"]["version"] = "20.18.0"
+            elif mutation == "target":
+                value["sources"]["darwin-x64"]["target"] = "linux-x64"
+            else:
+                del value["sources"]["darwin-x64"]
+            contents["node/provenance.json"] = json.dumps(value).encode()
+            with self.subTest(mutation=mutation), self.assertRaises(install_core.InstallError):
+                install_core.validate_node_runtime(contents, records, "darwin-universal")
+
+    def test_finalizer_retry_uses_retained_universal_validation(self):
+        pages = [{"artifacts": [{"name": f"vellum-universal-sdk-attempt-{attempt}", "expired": expired}
+                                for attempt, expired in ((1, False), (2, False), (3, True), (5, False))]}]
+        with mock.patch.object(matrix.subprocess, "check_output", return_value=json.dumps(pages).encode()), \
+             mock.patch.object(matrix, "download_source") as download:
+            matrix.download_universal(self.root, "Generous-Corp/vellum", 123, 4)
+            download.assert_called_once_with(self.root, "Generous-Corp/vellum", 123,
+                                             "vellum-universal-sdk-attempt-2", "darwin-universal", validated=False)
+        with mock.patch.object(matrix.subprocess, "check_output", return_value=b'[{"artifacts": []}]'), \
+             self.assertRaisesRegex(ValueError, "no retained universal SDK validation"):
+            matrix.download_universal(self.root, "Generous-Corp/vellum", 123, 4)
+
+    def test_view_audio_reuse_checks_the_release_pin_before_copying(self):
+        import fetch_view_audio_archive
+        source = self.root / "gpu/darwin-arm64/pulp-view-audio/libpulp-view-audio.a"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"pinned audio archive")
+        descriptor = {"archive": {"sha256": assembler.digest(source)}}
+        with mock.patch.object(fetch_view_audio_archive, "check_descriptor", return_value=(descriptor, "a" * 64)), \
+             mock.patch.object(fetch_view_audio_archive, "fetch_receipt", return_value={"verified": True}):
+            source.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "bytes differ from the release pin"):
+                assembler.stage_view_audio(self.root)
+            self.assertFalse((self.root / "pulp-view-audio").exists())
+            source.write_bytes(b"pinned audio archive")
+            assembler.stage_view_audio(self.root)
+        self.assertEqual((self.root / "pulp-view-audio/libpulp-view-audio.a").read_bytes(), source.read_bytes())
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("clang", "lipo", "dsymutil", "dwarfdump")),
+                         "requires Apple debug tools")
+    def test_real_provider_dsym_matches_both_merged_uuids(self):
+        from zipfile import ZipFile, ZipInfo
+        source = self.root / "provider.c"
+        source.write_text("int vellum_provider_proof(void) { return 9; }\n")
+        archives, sidecars = [], []
+        for cpu, target in (("arm64", "darwin-arm64"), ("x86_64", "darwin-x64")):
+            prefix = self.root / target
+            prefix.mkdir()
+            obj = prefix / "provider.o"
+            provider = prefix / "libvellum-skia-dawn-provider.dylib"
+            subprocess.run(["clang", "-g", "-arch", cpu, "-c", str(source), "-o", str(obj)], check=True)
+            subprocess.run(["clang", "-arch", cpu, "-dynamiclib", str(obj), "-o", str(provider)], check=True)
+            dwarf = prefix / "provider.dwarf"
+            subprocess.run(["dsymutil", "--flat", str(provider), "-o", str(dwarf)], check=True)
+            sidecar = prefix / f"vellum-sdk-1.2.3-{target}-provider.dSYM.zip"
+            with ZipFile(sidecar, "w") as bundle:
+                for name, data in {"Contents/Info.plist": b"<plist><dict/></plist>",
+                                   "Contents/Resources/DWARF/" + provider.name: dwarf.read_bytes()}.items():
+                    info = ZipInfo(sidecar.name.removesuffix(".zip") + "/" + name)
+                    info.external_attr = (stat.S_IFREG | 0o644) << 16
+                    bundle.writestr(info, data)
+            sidecars.append(sidecar)
+            archive_path = prefix / "sdk.tar.gz"
+            archive(archive_path, {"sdk/lib/" + provider.name: provider.read_bytes()})
+            archives.append(archive_path)
+        sdk = self.root / "vellum-sdk-1.2.3-darwin-universal.tar.gz"
+        symbols = self.root / "vellum-sdk-1.2.3-darwin-universal-provider.dSYM.zip"
+        assembler.combine_archive(*archives, sdk)
+        assembler.combine_sidecar(*sidecars, symbols)
+        receipt = matrix.validate_provider_sidecar(sdk, symbols)
+        self.assertEqual(receipt["sdk_sha256"], assembler.digest(sdk))
+        self.assertEqual(receipt["sha256"], assembler.digest(symbols))
 
     def test_attested_digest_mismatch_fails(self):
         self.write_inputs()

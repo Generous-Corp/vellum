@@ -82,6 +82,13 @@ def sdk_profile(target: str) -> SdkProfile:
     return profile
 
 
+def universal_leg_profile(target: str) -> SdkProfile:
+    """Both intermediate macOS payloads carry the universal application's profile."""
+    if target not in ("darwin-arm64", "darwin-x64"):
+        raise ArtifactError(f"not a universal macOS build leg: {target!r}")
+    return sdk_profile("darwin-universal")
+
+
 def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     """A JSON object whose keys are all distinct; a repeated key is ambiguous."""
 

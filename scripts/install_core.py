@@ -557,6 +557,24 @@ def validate_node_runtime(
         provenance = json.loads(contents["node/provenance.json"])
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise InstallError(f"Node provenance is malformed: {error}") from error
+    if isinstance(provenance, dict) and provenance.get("schema") == "vellum.node-universal-provenance.v1":
+        if (target != "darwin-universal" or set(provenance) != {"schema", "sources", "binary_sha256"}
+                or not isinstance(provenance["sources"], dict)
+                or set(provenance["sources"]) != {"darwin-arm64", "darwin-x64"}
+                or provenance["binary_sha256"] != payload_records["node/bin/node"]["sha256"]):
+            raise InstallError("universal Node provenance differs from the payload")
+        versions = set()
+        for source_target, source in provenance["sources"].items():
+            if (not isinstance(source, dict) or source.get("schema") != NODE_PROVENANCE_SCHEMA
+                    or re.fullmatch(r"[0-9a-f]{64}", source.get("binary_sha256", "")) is None):
+                raise InstallError("universal Node source provenance is malformed")
+            source_contents = {**contents, "node/provenance.json": json.dumps(source).encode()}
+            source_records = {**payload_records, "node/bin/node": {"sha256": source["binary_sha256"]}}
+            validate_node_runtime(source_contents, source_records, source_target)
+            versions.add(source["version"])
+        if len(versions) != 1:
+            raise InstallError("universal Node source versions differ")
+        return True
     fields = {
         "schema",
         "name",

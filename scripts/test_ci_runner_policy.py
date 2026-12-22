@@ -2720,6 +2720,15 @@ class RunnerPolicyTests(unittest.TestCase):
                     len(GPU_HOSTED_JOBS),
                     "a hosted selector appears outside the hosted helper jobs",
                 )
+            if path.name == "sdk-release.yml":
+                jobs = workflow_jobs(text)
+                selector = "runs-on: ${{ fromJSON(vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}"
+                lines = [line.strip() for line in jobs["validate-universal-sdk"].splitlines()
+                         if line.strip().startswith("runs-on:")]
+                self.assertEqual(lines, [selector], "validate-universal-sdk")
+                self.assertEqual(sum(line.strip() == selector for line in text.splitlines()), 1,
+                                 "the universal runner selector appears outside its validation job")
+                hosted_helpers.add(selector)
             runs_on_lines = [
                 line.strip()
                 for line in text.splitlines()
@@ -3598,6 +3607,7 @@ class RunnerPolicyTests(unittest.TestCase):
             "Prove the installed SDK artifact is reproducible",
             "Prove and install the gpu-runtime package for mirror consumers",
             "Prove the RmlUi SDK archive is reproducible and consumable",
+            "Build matching universal application payload",
             "Build the Intel SDK twice and compare the archives",
         ])
         disable = '          CCACHE_DISABLE: "1"\n'

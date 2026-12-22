@@ -62,7 +62,7 @@ def verify_universal_slices(archive: Path, target: str) -> None:
                 if stream is None:
                     continue
                 data = stream.read()
-                if data[:4] not in {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
+                if not data.startswith(b"!<arch>\n") and data[:4] not in {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
                                    b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
                                    b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}:
                     continue
