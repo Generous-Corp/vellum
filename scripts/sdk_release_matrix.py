@@ -118,7 +118,10 @@ def download_validation(root: Path, platforms: list[str], repository: str, run_i
         raise ValueError("the validation download directory already exists")
     if not isinstance(pages, list):
         raise ValueError("invalid validation artifact listing")
-    pattern = re.compile(r"vellum-trusted-sdk-validation-([a-z0-9]+-[a-z0-9_]+)-attempt-[1-9][0-9]*")
+    platform_pattern = "|".join(re.escape(platform) for platform in platforms)
+    pattern = re.compile(
+        rf"vellum-trusted-sdk-validation-({platform_pattern})-attempt-[1-9][0-9]*"
+    )
     downloads = {}
     for page in pages:
         artifacts = page["artifacts"]
@@ -889,7 +892,11 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
         raise ValueError(f"{platform}: renderer binding is not a strict receipt: {error}")
     pages = json.loads(jobs_path.read_text(), object_pairs_hook=reject_duplicates)
     jobs = [row for page in pages for row in page.get("jobs", [])]
-    expected_name = "sdk-intel-release" if platform == "darwin-x64" else "gpu-macos-arm64"
+    expected_name = (
+        "sdk-intel-release" if platform == "darwin-x64"
+        else "sdk-android-release" if platform.startswith("android-")
+        else "gpu-macos-arm64"
+    )
     matches = [row for row in jobs if row.get("name") == expected_name]
     expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()
     expected_archive = hashlib.sha256(Path(archive_path).read_bytes()).hexdigest()
