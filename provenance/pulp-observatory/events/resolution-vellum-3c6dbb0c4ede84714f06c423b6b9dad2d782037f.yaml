@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-3c6dbb0c4ede84714f06c423b6b9dad2d782037f",
+  "kind": "resolution",
+  "created_at": "2026-12-22T21:21:42Z",
+  "resolves": "vellum-3c6dbb0c4ede84714f06c423b6b9dad2d782037f",
+  "disposition": "framework-only",
+  "rationale": "The only production adjustment keeps Vellum's capped box-shadow list in back-to-front order in cli/vellum_web_backend.py. The remaining hunks extend local CDP, browser lowering and SVG regressions. Pulp does not ship that Python backend.",
+  "owner": "@codex",
+  "linked_commits": [
+    "3c6dbb0c4ede84714f06c423b6b9dad2d782037f"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
