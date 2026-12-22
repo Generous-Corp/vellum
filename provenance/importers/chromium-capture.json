@@ -1,0 +1,17 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "chromium-capture",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "4c666abe68eb48e7b9896a766d49ec97cadb24d5",
+  "license": "MIT",
+  "policy": "Vellum-owned port. Future edits are made in Vellum.",
+  "files": [
+    {
+      "pulp_path": "tools/import-design/browser_capture/capture.mjs",
+      "pulp_sha256": "f4d8c16c67697ab913e9ba9d702ce270f480874244c99ed9a1ee4302f97c57dc",
+      "vellum_path": "authoring/chromium/capture.mjs",
+      "source_commit": "fde1f9b4e76bfe010cb4c3eba8598d65612a4622"
+    }
+  ],
+  "notes": "The capture implementation is split into ES modules under authoring/chromium/capture/."
+}
