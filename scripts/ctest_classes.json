@@ -39,6 +39,7 @@
       "vellum.design-ab",
       "vellum.design-debug-contracts",
       "vellum.design-emit-compile",
+      "vellum.design-ir-renderer",
       "vellum.design-pipeline",
       "vellum.design-tool-cli",
       "vellum.design-tool-io",
