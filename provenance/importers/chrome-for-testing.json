@@ -1,0 +1,35 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "chrome-for-testing",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "046407287538659ec33625fdfec4730ecc945c18",
+  "license": "MIT",
+  "policy": "Vellum-owned port. Future edits are made in Vellum.",
+  "files": [
+    {
+      "pulp_path": "tools/import-design/browser_discovery.cpp",
+      "pulp_sha256": "0fa9baefaa7c7395408c244c3d8f360279ef0d214495a1257fb7d9ac35308d5b",
+      "vellum_path": "authoring/chromium/browser-discovery.js"
+    },
+    {
+      "pulp_path": "experimental/pulp-rs/src/cmd/chrome_for_testing.rs",
+      "pulp_sha256": "e2ddf927d7306915426b298c83d454e9bed430e65f9711feca3a40f89c73f848",
+      "vellum_path": "cli/install_chrome_for_testing.py"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "046407287538659ec33625fdfec4730ecc945c18",
+    "files": [
+      {
+        "pulp_path": "test/test_browser_capture_backend.cpp",
+        "pulp_sha256": "f2a07dd319a9e26fc642033fdb74449eecb6faa787b3527f95b4545828a2296c",
+        "vellum_path": "authoring/chromium/browser-discovery.test.js"
+      },
+      {
+        "pulp_path": "experimental/pulp-rs/src/cmd/chrome_for_testing.rs",
+        "pulp_sha256": "e2ddf927d7306915426b298c83d454e9bed430e65f9711feca3a40f89c73f848",
+        "vellum_path": "cli/tests/test_chrome_for_testing.py"
+      }
+    ]
+  }
+}
