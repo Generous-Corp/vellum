@@ -3,7 +3,7 @@
   "name": "source-ingest-adapters",
   "origin": "pulp",
   "pulp_repository": "Generous-Corp/pulp",
-  "pulp_commit": "34f879e1a71aec8a34cea13f62600586d0eb79a7",
+  "pulp_commit": "4c666abe68eb48e7b9896a766d49ec97cadb24d5",
   "pulp_paths": [
     "tools/import-design/import_detect.cpp",
     "tools/import-design/import_detect.hpp",
@@ -30,5 +30,5 @@
     "authoring/adapters/stitch.test.js",
     "authoring/adapters/v0.test.js"
   ],
-  "notes": "Ports Pulp's deterministic source fingerprint vocabulary and runtime parser admission boundaries into Vellum's authoring layer. Browser execution remains outside this proof."
+  "notes": "Ports Pulp source detection and constrained runtime-import admission for Claude Design, DESIGN.md, Pencil, React Native, Stitch and v0. Browser execution remains outside this proof."
 }

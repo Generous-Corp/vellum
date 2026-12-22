@@ -1,10 +1,31 @@
-function sourceText(input) { return typeof input === 'string' ? input : input?.input ?? ''; }
-function tokenNames(source) { return [...source.matchAll(/--pencil-([\w-]+)/gi)].map(match => match[1]); }
+function sourceText(input) {
+  return typeof input === 'string' ? input : input?.input ?? '';
+}
+
 export function adaptPencil(input) {
   const source = sourceText(input);
-  if (!/pencil|openpencil|--pencil-/i.test(source) || !/from\s+["']react["']/.test(source)) return {ok: false, code: 'invalid-pencil'};
-  if (/from\s+["'](?:@?pencil|@?openpencil)["']|\.pen\b|\.fig\b|from\s+["']@radix-ui/i.test(source)) return {ok: false, code: 'unsupported-pencil-dependency'};
-  const unresolved = [...source.matchAll(/className\s*=\s*["'][^"']*--pencil-/gi)].length;
-  return {ok: true, source: 'pencil', formatVersion: '1', parserVersion: '0.1', payload: {tsx: source, resolvedTokens: unresolved === 0, tokenNames: [...new Set(tokenNames(source))]}};
+  const lower = source.toLowerCase();
+  if (!/export\s+default/.test(source) || !/\bfrom\s+["']react["']/.test(source)) {
+    return {ok: false, code: 'invalid-pencil'};
+  }
+  const unsupported = [
+    'react-native', 'figma:asset/', '@radix-ui', 'next/', 'classname',
+    '--pencil-', 'mcp__pencil', 'mcp_response', 'node_tree', 'batch_get',
+    'get_variables', 'get_style_guide', '.pen', '.fig', 'open-pencil export',
+  ];
+  if (unsupported.some(marker => lower.includes(marker))) {
+    return {ok: false, code: 'unsupported-pencil-dependency'};
+  }
+  if (lower.includes('tailwind') && !/style\s*=/.test(source)) {
+    return {ok: false, code: 'unsupported-pencil-surface'};
+  }
+  return {
+    ok: true,
+    source: 'pencil',
+    formatVersion: '1',
+    parserVersion: '0.1',
+    payload: {tsx: source, resolvedTokens: true, tokenNames: []},
+  };
 }
+
 export default adaptPencil;
