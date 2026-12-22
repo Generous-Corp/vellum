@@ -46,6 +46,7 @@ jobs:
           # declaration is an error; only a structurally verified historical file
           # may select the ARM-only matrix.
           intel=''
+          android=''
           legacy_only=false
           if printf '%s\n' "$source_workflow" | ruby -ryaml -e '
             text = STDIN.read
@@ -127,11 +128,39 @@ jobs:
               warn "sdk-intel-release declaration is missing its Intel runner"
               exit 2
             end
+            android_job = jobs["sdk-android-release"]
+            unless android_job.nil? || android_job.is_a?(Hash)
+              warn "sdk-android-release declaration is unreadable"
+              exit 2
+            end
+            if jobs.key?("sdk-android-release")
+              android_steps = android_job["steps"]
+              android_executable = lambda do |step|
+                next false unless step.is_a?(Hash)
+                keys = step.keys & %w[run uses]
+                keys.length == 1 && step[keys.first].is_a?(String) && !step[keys.first].strip.empty?
+              end
+              android_identity = android_job["name"] == "sdk-android-release" &&
+                android_job["runs-on"] == "ubuntu-latest"
+              android_trusted_steps = android_steps.is_a?(Array) && !android_steps.empty? &&
+                android_steps.all?(&android_executable) &&
+                android_steps.any? { |step| step.key?("uses") && step["uses"].to_s.start_with?("actions/checkout@") } &&
+                android_steps.any? { |step| step.key?("uses") && step["uses"].to_s.start_with?("actions/upload-artifact@") }
+              unless android_identity && android_trusted_steps
+                warn "sdk-android-release declaration is missing its trusted producer steps"
+                exit 2
+              end
+              exit 4
+            end
           '; then
-            intel=',{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
+            intel='{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
           else
             status=$?
-            test "$status" = 3 || exit "$status"
+            if test "$status" = 4; then
+              intel='{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
+              android='true'
+            else
+              test "$status" = 3 || exit "$status"
             # Last commit before the Intel release job was introduced.
             legacy_boundary=ba6155af35c659356d557b55a5def33d598f64b6
             git merge-base --is-ancestor "$SOURCE_COMMIT" "$legacy_boundary" || {
@@ -142,9 +171,9 @@ jobs:
               echo "ARM-only release source does not match the pinned legacy workflow" >&2
               exit 2
             }
-            legacy_only=true
+              legacy_only=true
+            fi
           fi
-          ios=''
           ios_jobs="$(printf '%s\n' "$source_workflow" | ruby -ryaml -e '
             value = YAML.safe_load(STDIN.read, aliases: false)
             jobs = value.is_a?(Hash) && value["jobs"]
@@ -153,11 +182,32 @@ jobs:
             abort "iOS release jobs must be declared together" if present.length == 1
             puts present.length == names.length ? "both" : "none"
           ')"
-          if [ "$ios_jobs" = both ]; then
-            ios=',{"platform":"ios-device-arm64","source_artifact":"vellum-gpu-ios-device-arm64-evidence"},{"platform":"ios-simulator-arm64","source_artifact":"vellum-gpu-ios-simulator-arm64-evidence"}'
+          matrix="$(INTEL_LEG="$intel" ANDROID_LEG="$android" IOS_LEG="$ios_jobs" python3 - <<'PY'
+          import json
+          import os
+
+          entries = [
+              {"platform": "darwin-arm64", "source_artifact": "vellum-gpu-macos-arm64-evidence"},
+          ]
+          if os.environ["INTEL_LEG"]:
+              entries.append(json.loads(os.environ["INTEL_LEG"]))
+          if os.environ["ANDROID_LEG"]:
+              entries.extend([
+                  {"platform": "android-arm64-v8a", "source_artifact": "vellum-gpu-android-arm64-v8a-evidence"},
+                  {"platform": "android-x86_64", "source_artifact": "vellum-gpu-android-x86_64-evidence"},
+              ])
+          if os.environ["IOS_LEG"] == "both":
+              entries.extend([
+                  {"platform": "ios-device-arm64", "source_artifact": "vellum-gpu-ios-device-arm64-evidence"},
+                  {"platform": "ios-simulator-arm64", "source_artifact": "vellum-gpu-ios-simulator-arm64-evidence"},
+              ])
+          print(json.dumps({"include": entries}, separators=(",", ":")))
+          PY
+          )"
+          if [[ -n "$android" ]]; then
+            python3 -I "$GITHUB_WORKSPACE/scripts/sdk_release_matrix.py" require-android --matrix "$matrix"
           fi
-          printf 'matrix={"include":[{"platform":"darwin-arm64","source_artifact":"vellum-gpu-macos-arm64-evidence"}%s%s]}\n' \
-            "$intel" "$ios" >> "$GITHUB_OUTPUT"
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
           printf 'legacy-only=%s\n' "$legacy_only" >> "$GITHUB_OUTPUT"
 
   validate-sdk-artifacts:
@@ -166,7 +216,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}
-    runs-on: ${{ fromJSON(matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-latest"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
       SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
@@ -668,6 +718,8 @@ jobs:
           for platform in ("ios-device-arm64", "ios-simulator-arm64"):
               if any(row.get("platform") == platform for row in matrix.get("include", [])):
                   required.append("sdk-ios-device-release" if platform == "ios-device-arm64" else "sdk-ios-simulator-release")
+          if any(str(row.get("platform", "")).startswith("android-") for row in matrix.get("include", [])):
+              required.append("sdk-android-release")
           for name in required:
               matches = [row for row in jobs if row.get("name") == name]
               if len(matches) != 1 or matches[0].get("conclusion") != "success" or matches[0].get("head_sha") != expected["head_sha"]:
