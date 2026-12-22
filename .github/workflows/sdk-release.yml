@@ -995,14 +995,15 @@ jobs:
             fi
             proof+=("--$flag" "$lock_root/renderer-$flag")
           done < "$lock_root/renderer-assets.tsv"
-          # iOS archives have separate builder attestations. Verify each selected
-          # platform's archive and legal manifest against its own Sigstore bundle.
+          # Platform-specific archives have their own locked evidence. Verify each
+          # selected iOS archive against its Sigstore bundle and each Android
+          # archive against the shared builder evidence.
           # Read both release and digest from the same source lock row consumed by
           # the binding verifier, so the signed archive cannot drift from the
           # digest accepted below.
           while read -r platform _; do
             case "$platform" in
-              ios-device-arm64|ios-simulator-arm64)
+              ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64)
                 IFS=$'\t' read -r platform_release platform_digest < <(python3 -I - "$lock_root/renderer-lock.json" "$platform" <<'PY'
           import json, re, sys
           lock = json.load(open(sys.argv[1]))

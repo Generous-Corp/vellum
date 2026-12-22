@@ -2093,7 +2093,7 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn('--release "$platform_release" --platform "$platform"', eligibility)
         self.assertIn('--expected-digest "$platform_digest"', eligibility)
         self.assertIn('renderer-lock.json" "$platform"', eligibility)
-        self.assertIn("ios-device-arm64|ios-simulator-arm64", eligibility)
+        self.assertIn("ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64", eligibility)
         # Negative control: the leg-binding loop is required in addition to the
         # one global renderer attestation, so a global-only verifier fails this test.
         self.assertEqual(eligibility.count("verify-renderer-binding"), 1)
@@ -2189,7 +2189,7 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn('--release "$platform_release" --platform "$platform"', eligibility_step)
         self.assertIn('--expected-digest "$platform_digest"', eligibility_step)
         self.assertIn('renderer-lock.json" "$platform"', eligibility_step)
-        self.assertIn("ios-device-arm64|ios-simulator-arm64", eligibility_step)
+        self.assertIn("ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64", eligibility_step)
         # The release JSON comes from the authenticated API, not plain curl.
         self.assertIn('gh api "${url#api:}"', eligibility_step)
         # Only builder records vouch for the renderer: no owner signature is read.
