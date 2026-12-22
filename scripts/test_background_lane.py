@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -47,6 +48,19 @@ class BackgroundLaneTest(unittest.TestCase):
         self.start("sleep", "30")
         joined = self.run_script("join", "lane", "2")
         self.assertEqual(joined.returncode, 124)
+
+    def test_a_timed_out_lane_writes_no_status_after_the_join(self) -> None:
+        # A slow pkill holds open the gap between stopping the command and stopping its wrapper.
+        shims = Path(self.state, "shims")
+        shims.mkdir()
+        real = shutil.which("pkill")
+        self.assertIsNotNone(real)
+        (shims / "pkill").write_text(f'#!/bin/sh\n"{real}" "$@"\nsleep 0.5\n')
+        (shims / "pkill").chmod(0o755)
+        self.env["PATH"] = f"{shims}{os.pathsep}{self.env['PATH']}"
+        self.start("sleep", "30")
+        self.assertEqual(self.run_script("join", "lane", "1").returncode, 124)
+        self.assertEqual(sorted(p.name for p in Path(self.state).glob("lane.status*")), [])
 
     def test_joining_a_lane_that_never_started_fails(self) -> None:
         self.assertEqual(self.run_script("join", "lane").returncode, 1)
