@@ -1,0 +1,25 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "recognition-resolver",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "046407287538659ec33625fdfec4730ecc945c18",
+  "license": "MIT",
+  "policy": "Vellum-owned JavaScript port of key and name-prefix resolution for canonical DesignIR.",
+  "files": [
+    {
+      "pulp_path": "core/view/src/recognition_resolver.cpp",
+      "pulp_sha256": "ccfc813fe9101a94919f78948468bf2b5cb697730a4b71dd8ce18a2986162086",
+      "vellum_path": "packages/vellum-design-ir/src/recognition-resolver.js"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "046407287538659ec33625fdfec4730ecc945c18",
+    "files": [
+      {
+        "pulp_path": "test/test_recognition_resolver.cpp",
+        "pulp_sha256": "42b36e72776877dc755d9789b988c7c773564041b744a5ff6d83c35d97db03a2",
+        "vellum_path": "packages/vellum-design-ir/test/recognition-resolver.test.js"
+      }
+    ]
+  }
+}
