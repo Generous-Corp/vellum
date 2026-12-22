@@ -1593,6 +1593,30 @@ class IOSSdkReleaseContract(unittest.TestCase):
             "iOS release legs must not bind the macOS renderer archive",
         )
 
+    def test_ios_renderer_lock_contains_both_release_platforms(self) -> None:
+        lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text())
+        for platform in matrix.IOS_PLATFORMS:
+            with self.subTest(platform=platform):
+                self.assertIn(platform, lock["platforms"])
+
+    def test_ios_validate_command_accepts_each_matrix_leg(self) -> None:
+        previous = sys.argv
+        try:
+            for platform in matrix.IOS_PLATFORMS:
+                with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
+                    os.environ.update({
+                        "RELEASE_MATRIX": release_matrix("darwin-arm64", *matrix.IOS_PLATFORMS),
+                        "RUNNER_TEMP": temp,
+                        "RELEASE_VERSION": "0.2.11",
+                        "SOURCE_COMMIT": "a" * 40,
+                    })
+                    sys.argv = ["sdk_release_matrix.py", "verify-sdk", "--platform", platform]
+                    with mock.patch.object(matrix, "verify_sdk") as verify:
+                        self.assertEqual(matrix.main(), 0)
+                        verify.assert_called_once_with(Path(temp), "0.2.11", platform, "a" * 40)
+        finally:
+            sys.argv = previous
+
     def test_profiles_and_release_assets_cover_both_ios_families(self) -> None:
         import sdk_target_profile
         for platform in matrix.IOS_PLATFORMS:
