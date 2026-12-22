@@ -1,0 +1,25 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "fig-decode-authoring",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "3130dc97ff3de77c1ba6515f51633eb0f79a2542",
+  "license": "MIT",
+  "policy": "Vellum-owned port. Future edits are made in Vellum and do not synchronize back to Pulp.",
+  "files": [
+    {
+      "pulp_path": "tools/import-design/fig_decode.mjs",
+      "pulp_sha256": "dae61b6cce4886207d6e9a2158781824b4daf0ec1494a9e06e94d8265cad93a1",
+      "vellum_path": "authoring/figma/fig-decode.mjs"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "ca1af9e047b46dfdff7cc337fa150ed2e4961ca8",
+    "files": [
+      {
+        "pulp_path": "tools/import-design/fig/fig.test.mjs",
+        "pulp_sha256": "8d4539120b3cb54ce382ad7ccfedc8891822329a9aca50335aa5d492455ace43",
+        "vellum_path": "authoring/figma/fig-decode.test.mjs"
+      }
+    ]
+  }
+}
