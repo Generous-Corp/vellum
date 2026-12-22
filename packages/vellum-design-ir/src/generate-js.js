@@ -5,14 +5,8 @@
  * emits calls in tree order so generated bundles remain stable and inspectable.
  */
 
-const PX_PROPERTIES = new Set([
-    'width', 'height', 'left', 'right', 'top', 'bottom', 'gap',
-    'padding', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
-    'borderRadius', 'fontSize', 'letterSpacing', 'lineHeight',
-]);
-
 function quote(value) {
-    return `'${String(value).replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\n', '\\n').replaceAll('\r', '\\r')}'`;
+    return `'${String(value).replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\n', '\\n').replaceAll('\r', '\\r').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')}'`;
 }
 
 function number(value) {
@@ -20,10 +14,8 @@ function number(value) {
     return String(value);
 }
 
-function value(value, key) {
-    if (typeof value === 'number') return PX_PROPERTIES.has(key) ? `${number(value)}px` : number(value);
-    if (typeof value === 'boolean') return String(value);
-    return quote(value);
+function comment(value) {
+    return String(value).replace(/[\r\n\u2028\u2029]/g, ' ');
 }
 
 function tokenValue(token) {
@@ -91,11 +83,11 @@ function emitStyle(lines, id, node) {
     if (style.textTransform !== undefined) lines.push(`setTextTransform(${quote(id)}, ${quote(style.textTransform)});`);
 }
 
-function emitNode(lines, node, parentId, index, assetsById, comments) {
-    const id = node.id || `node-${index}`;
+function emitNode(lines, node, parentId, path, assetsById, comments) {
+    const id = node.id || `node-${path}`;
     const kind = nodeKind(node);
-    if (comments && node.name) lines.push(`// ${String(node.name).replace(/[\r\n]/g, ' ')}`);
-    if (comments && node.id) lines.push(`// @vellum-anchor ${node.id}`);
+    if (comments && node.name) lines.push(`// ${comment(node.name)}`);
+    if (comments && node.id) lines.push(`// @vellum-anchor ${comment(node.id)}`);
     if (kind === 'text') {
         lines.push(`createLabel(${quote(id)}, ${quote(node.text ?? '')}, ${parentId ? quote(parentId) : 'null'});`);
     } else if (kind === 'image') {
@@ -116,7 +108,9 @@ function emitNode(lines, node, parentId, index, assetsById, comments) {
     }
     emitStyle(lines, id, node);
     if (kind === 'text' && node.text !== undefined) lines.push(`setLabel(${quote(id)}, ${quote(node.text)});`);
-    for (const child of node.children || []) emitNode(lines, child, id, index + 1, assetsById, comments);
+    for (const [childIndex, child] of (node.children || []).entries()) {
+        emitNode(lines, child, id, `${path}-${childIndex + 1}`, assetsById, comments);
+    }
 }
 
 export function generateLiveJavaScript(document, options = {}) {
@@ -136,7 +130,7 @@ export function generateLiveJavaScript(document, options = {}) {
         lines.push(`${call}(${quote(name)}, ${typeof token === 'number' ? number(token) : quote(token)});`);
     }
     const assetsById = new Map((document.assets || []).map((asset) => [asset.id, asset]));
-    emitNode(lines, document.root, '', 0, assetsById, comments);
+    emitNode(lines, document.root, '', '0', assetsById, comments);
     lines.push('void 0;');
     return `${lines.join('\n')}\n`;
 }
