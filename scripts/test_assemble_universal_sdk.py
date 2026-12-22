@@ -20,6 +20,7 @@ import sdk_release_matrix as matrix
 import validate_installed_sdk as installed_validator
 import sdk_target_profile as profiles
 import install_core
+from test_ci_runner_policy import load_workflow_strict
 
 
 def archive(path: Path, files: dict[str, bytes]) -> None:
@@ -250,9 +251,8 @@ class UniversalAssemblyTest(unittest.TestCase):
             installed_validator.verify_universal_slices(output, "darwin-universal")
 
     def test_workflow_builds_and_validates_before_publication(self):
-        import yaml
         root = Path(__file__).resolve().parents[1]
-        source = yaml.safe_load((root / ".github/workflows/gpu-macos.yml").read_text())["jobs"]
+        source = load_workflow_strict((root / ".github/workflows/gpu-macos.yml").read_text())["jobs"]
         for name in ("gpu-macos-arm64", "sdk-intel-release"):
             steps = source[name]["steps"]
             build = next(step for step in steps if step.get("name") == "Build matching universal application payload")
@@ -260,7 +260,7 @@ class UniversalAssemblyTest(unittest.TestCase):
             self.assertTrue(any("universal-leg/" in str(step.get("with", {}).get("path", "")) for step in steps))
         self.assertIn("--universal-application-leg", next(step["run"] for step in source["gpu-macos-arm64"]["steps"]
                       if step.get("name") == "Build matching universal application payload"))
-        release = yaml.safe_load((root / ".github/workflows/sdk-release.yml").read_text())["jobs"]
+        release = load_workflow_strict((root / ".github/workflows/sdk-release.yml").read_text())["jobs"]
         job = release["validate-universal-sdk"]
         self.assertIn("macos-15", job["runs-on"])
         run = next(step["run"] for step in job["steps"] if step.get("name") == "Assemble and validate universal SDK")
