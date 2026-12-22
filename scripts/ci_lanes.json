@@ -619,6 +619,9 @@
         "script": "tools/visual/tests/test_differ.py"
       },
       {
+        "script": "tools/visual/tests/test_import_fidelity.py"
+      },
+      {
         "script": "tools/visual/tests/test_runner.py"
       },
       {
