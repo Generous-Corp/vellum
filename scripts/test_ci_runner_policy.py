@@ -494,6 +494,38 @@ PULP_VIEW_AUDIO_FETCHES = {
     PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH,
     "sdk-release.yml": PULP_VIEW_AUDIO_RELEASE_FETCH,
 }
+# The iOS release legs run as independent jobs, so each materializes the same
+# attested archive in its own output directory. Keep both forms byte-for-byte
+# reviewed just like the shared fetch above.
+PULP_VIEW_AUDIO_IOS_FETCHES = {
+    "sdk-ios-device-release": '''      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sdk-ios-device"
+          python3 tools/mirror/fetch_view_audio_archive.py \\
+            --root "$GITHUB_WORKSPACE" \\
+            --repository Generous-Corp/pulp \\
+            --output-dir "$RUNNER_TEMP/sdk-ios-device/pulp-view-audio" \\
+            --json > "$RUNNER_TEMP/sdk-ios-device/pulp-view-audio-archive.json"''',
+    "sdk-ios-simulator-release": '''      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sdk-ios-simulator"
+          python3 tools/mirror/fetch_view_audio_archive.py \\
+            --root "$GITHUB_WORKSPACE" \\
+            --repository Generous-Corp/pulp \\
+            --output-dir "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio" \\
+            --json > "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio-archive.json"''',
+}
+PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW = {
+    PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_IOS_FETCHES,
+}
 # The single use of the pinned repository outside the fetch step.
 PINNED_PULP_GIT_DIR_USE = f"            --mirror-edge-pulp-root {PINNED_PULP_GIT_DIR} \\"
 # The one step that names Pulp only to read GitHub metadata and the
@@ -795,6 +827,7 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
             problems.append(f"line {number} uses the pinned Pulp repository outside a step")
     pulp_checkout_steps = 0
     archive_fetches = 0
+    archive_fetch_forms: dict[str, int] = {}
     for step in steps:
         code = "\n".join(line for line in step["lines"] if line.strip())
         name = step["name"]
@@ -808,8 +841,13 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
         if name == PULP_VIEW_AUDIO_FETCH_NAME:
             archive_fetches += 1
             reaching += 1
-            if step_text(step) != PULP_VIEW_AUDIO_FETCHES.get(workflow):
+            form = step_text(step)
+            allowed = {PULP_VIEW_AUDIO_FETCHES.get(workflow)}
+            allowed.update(PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
+            if form not in allowed:
                 problems.append(f"{label} is not the canonical view-audio archive fetch")
+            else:
+                archive_fetch_forms[form] = archive_fetch_forms.get(form, 0) + 1
             continue
         uses = [line for line in step["lines"] if re.search(r"mirror-edge-pulp", line, re.I)]
         if uses and uses != [PINNED_PULP_GIT_DIR_USE]:
@@ -863,8 +901,13 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
         problems.append(f"{label} reaches Pulp outside actions/checkout or the pinned fetch")
     if fetches > 1:
         problems.append("more than one pinned Pulp fetch step")
-    if archive_fetches > 1:
-        problems.append("more than one view-audio archive fetch step")
+    expected_forms = [PULP_VIEW_AUDIO_FETCHES.get(workflow)]
+    expected_forms.extend(PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
+    for form in expected_forms:
+        if form is not None and archive_fetch_forms.get(form, 0) != 1:
+            problems.append("missing or repeated view-audio archive fetch step")
+    if archive_fetches != len([form for form in expected_forms if form is not None]):
+        problems.append("more than one or an unexpected view-audio archive fetch step")
     if pulp_checkout_steps != len(pulp_checkouts(text)):
         problems.append("a Pulp checkout is not visible to the checkout pin rule")
     return problems, reaching
