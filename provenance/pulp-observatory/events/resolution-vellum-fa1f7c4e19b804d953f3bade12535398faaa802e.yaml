@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-fa1f7c4e19b804d953f3bade12535398faaa802e",
+  "kind": "resolution",
+  "created_at": "2026-12-22T21:21:42Z",
+  "resolves": "vellum-fa1f7c4e19b804d953f3bade12535398faaa802e",
+  "disposition": "framework-only",
+  "rationale": "The SVG change instruments Vellum's existing expansion preflight so its test measures counted work. The expansion refusal stays the same. The other change measures loaded framework families in the Vellum plug-in host test.",
+  "owner": "@codex",
+  "linked_commits": [
+    "fa1f7c4e19b804d953f3bade12535398faaa802e"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

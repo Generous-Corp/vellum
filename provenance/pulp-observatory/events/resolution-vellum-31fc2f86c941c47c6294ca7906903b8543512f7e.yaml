@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-31fc2f86c941c47c6294ca7906903b8543512f7e",
+  "kind": "resolution",
+  "created_at": "2026-12-22T21:21:42Z",
+  "resolves": "vellum-31fc2f86c941c47c6294ca7906903b8543512f7e",
+  "disposition": "ported",
+  "rationale": "provenance/importers/fig-decode-authoring.json joins the offline decoder and fixture suite to the exact Pulp decoder and test blobs. The Vellum package registers the decoder test.",
+  "owner": "@codex",
+  "linked_commits": [
+    "3130dc97ff3de77c1ba6515f51633eb0f79a2542",
+    "31fc2f86c941c47c6294ca7906903b8543512f7e",
+    "ca1af9e047b46dfdff7cc337fa150ed2e4961ca8"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
