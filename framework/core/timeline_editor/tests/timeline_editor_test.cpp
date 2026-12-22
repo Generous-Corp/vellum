@@ -18,6 +18,12 @@ int main() {
     assert(time->tick_at(-100.0f).value == 100);
     assert(!TickProjection::create({0}, {0}, {0.0f, 1.0f}));
 
+    auto extreme_time = TickProjection::create(
+        {std::numeric_limits<std::int64_t>::min()},
+        {std::numeric_limits<std::int64_t>::max()}, {0.0f, 1.0f});
+    assert(extreme_time);
+    assert(std::abs(extreme_time->x_at({std::numeric_limits<std::int64_t>::max()}) - 2.0f) < 0.001f);
+
     auto pitch = PitchProjection::create(36, 60, {4.0f, 250.0f});
     assert(pitch);
     assert(pitch->row_height() > 0.0f);

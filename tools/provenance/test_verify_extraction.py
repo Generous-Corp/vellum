@@ -971,6 +971,9 @@ class VerifyExtractionTests(unittest.TestCase):
                    if p.is_dir() and p.parent.name in {"pulp", "vellum"}}
         native = {p.name for top in ("foundation", "runtime", "graphics", "authoring")
                   for p in (ROOT / top / "include/vellum").glob("*") if p.is_dir()}
+        # The timeline editor is a Vellum-native framework unit, so its
+        # namespaces are exempt from the mirror census despite living there.
+        native.update({"timeline", "timeline_editor"})
         self.assertIn("android", census)
         self.assertEqual(refused, census - native)
 

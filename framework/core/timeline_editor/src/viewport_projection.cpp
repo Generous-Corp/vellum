@@ -21,7 +21,7 @@ TickProjection::create(timeline::TickPosition visible_start,
 }
 
 float TickProjection::x_at(timeline::TickPosition tick) const noexcept {
-    const auto offset = static_cast<double>(tick.value - visible_start_.value);
+    const auto offset = static_cast<double>(tick.value) - static_cast<double>(visible_start_.value);
     return pixels_.origin + static_cast<float>(offset * pixels_.extent /
                                                static_cast<double>(visible_duration_.value));
 }
