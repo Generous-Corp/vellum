@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { classifyTokenTweak, lockTokenInDesignMd } from '../src/token-lock.js';
+import { classifyTokenTweak as publicClassifyTokenTweak, lockTokenInDesignMd as publicLockTokenInDesignMd } from '../src/index.js';
 
 const fixture = `---
 name: Synthwave
@@ -21,6 +22,11 @@ typography:
 ## Brand & Style
 
 Primary is \`#855300\`.\n`;
+
+test('exports token lock adapters from the package entry point', () => {
+    assert.equal(publicClassifyTokenTweak, classifyTokenTweak);
+    assert.equal(publicLockTokenInDesignMd, lockTokenInDesignMd);
+});
 
 test('classifies canonical token paths and token anchors', () => {
     assert.deepEqual(classifyTokenTweak('', 'colors.primary'), { group: 'colors', name: 'primary', field: '' });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { pulpV1ToDesignIR } from '../src/pulp-v1.js';
+import { adaptPulpV1, pulpV1ToDesignIR as publicPulpV1ToDesignIR } from '../src/index.js';
 
 const input = {
     version: 1,
@@ -38,6 +39,11 @@ test('maps Pulp v1 nodes, assets, tokens, and diagnostics to canonical DesignIR'
     assert.equal(document.tokens['pulp.colors.accent'].$value, '#ff6600');
     assert.equal(document.diagnostics[0].code, 'unsupported-fill');
     assert.equal(document.lossReport.lossCount, 1);
+});
+
+test('exports Pulp v1 adapters from the package entry point', () => {
+    assert.equal(publicPulpV1ToDesignIR, pulpV1ToDesignIR);
+    assert.equal(adaptPulpV1, pulpV1ToDesignIR);
 });
 
 test('rejects a Pulp document with a version other than one', () => {
