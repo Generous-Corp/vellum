@@ -10,6 +10,7 @@
 #include <vellum/graphics/plot.hpp>
 #include <vellum/graphics/render_telemetry.hpp>
 #include <vellum/graphics/scene_acceptance.hpp>
+#include <vellum/graphics/skia_raster_surface.hpp>
 #include <vellum/graphics/vector_asset.hpp>
 
 #include "skia_dawn_surface_test_access.hpp"
@@ -20,6 +21,7 @@
 #include "animation_testing.hpp"
 #include "frame_trace.hpp"
 #include "skia_dawn_surface_testing.hpp"
+#include "skia_raster_paint.hpp"
 #include "skia_resource_caches.hpp"
 #include "text_paragraph.hpp"
 #include "utf8_text.hpp"
@@ -46,6 +48,7 @@
 #include "include/core/SkRRect.h"
 #include "include/core/SkStream.h"
 #include "include/core/SkSurface.h"
+#include "include/core/SkSurfaceProps.h"
 #include "include/core/SkVertices.h"
 #include "include/encode/SkPngEncoder.h"
 #include "include/effects/SkDashPathEffect.h"
@@ -846,9 +849,8 @@ sk_sp<SkImage> upload_texels(
         return nullptr;
     }
     auto* recorder = resources.meshes.recorder;
-    auto uploaded = recorder != nullptr
-        ? SkImages::TextureFromImage(recorder, raster.get(), {})
-        : nullptr;
+    if (recorder == nullptr) return raster;
+    auto uploaded = SkImages::TextureFromImage(recorder, raster.get(), {});
     if (!uploaded) {
         set_error(error, std::string("Skia Graphite could not upload ") + what);
         return nullptr;
@@ -2044,6 +2046,64 @@ void composite_effects(SkCanvas& canvas, const PaintCommand& layer, const LayerI
     canvas.restoreToCount(saved);
 }
 
+// Replay effect groups onto raster images so their composition shares the
+// same filters, backdrop, masks and blend modes as the Graphite renderer.
+bool paint_raster_members(SkCanvas& canvas, const std::vector<PaintCommand>& commands,
+                          std::size_t first, std::size_t last, std::string_view font_directory,
+                          FrameResources& resources, const PixelRect& target,
+                          std::size_t remaining_bytes, std::string* error) {
+    for (std::size_t index = first; index < last; ++index) {
+        const auto& command = commands[index];
+        if (!is_effect_layer(command)) {
+            if (!paint_command(canvas, command, font_directory, resources, error)) return false;
+            continue;
+        }
+
+        const auto end = layer_end(commands, index);
+        const float reach = std::ceil(effect_chain_cost(command.effects).total.radius *
+                                      resources.scale);
+        const auto pad = static_cast<int>(std::min(reach, 1'000'000.0F)) + kExtentMargin;
+        const PixelRect input{target.left - pad, target.top - pad,
+                              target.right + pad, target.bottom + pad};
+        const auto painted = effect_paint_extent(command, resources.scale);
+        const auto extent = painted ? intersection(*painted, input) : input;
+        LayerImage layer;
+        if (!extent.empty()) {
+            const auto info = canvas.imageInfo().makeWH(static_cast<int>(extent.width()),
+                                                        static_cast<int>(extent.height()));
+            const auto bytes = info.computeMinByteSize();
+            if (bytes > remaining_bytes) {
+                set_error(error, "Skia raster effect layers exceed the pixel budget");
+                return false;
+            }
+            SkSurfaceProps props;
+            canvas.getProps(&props);
+            auto surface = SkSurfaces::Raster(info, &props);
+            if (!surface) {
+                set_error(error, "Could not allocate a Skia raster effect layer");
+                return false;
+            }
+            auto& offscreen = *surface->getCanvas();
+            offscreen.clear(SkColors::kTransparent);
+            offscreen.translate(static_cast<float>(-extent.left), static_cast<float>(-extent.top));
+            offscreen.scale(resources.scale, resources.scale);
+            if (!paint_raster_members(offscreen, commands, index + 1U, end - 1U, font_directory,
+                                      resources, extent, remaining_bytes - bytes, error)) {
+                return false;
+            }
+            layer = {surface->makeImageSnapshot(), extent};
+            if (!layer.image) {
+                set_error(error, "Could not snapshot a Skia raster effect layer");
+                return false;
+            }
+        }
+        composite_effects(canvas, command, layer.image ? &layer : nullptr, resources.scale,
+                          resources);
+        index = end - 1U;
+    }
+    return true;
+}
+
 // A planned layer for one frame, resolved against its image.
 struct ActiveLayer final {
     std::size_t begin = 0;
@@ -2096,6 +2156,21 @@ std::string_view to_string(FullRepaintReason reason) noexcept {
 }
 
 namespace detail {
+
+bool paint_skia_raster_scene(SkCanvas& canvas, const Scene& scene,
+                             const SkiaRasterOptions& options, std::string* error) {
+    auto commands = make_paint_commands(scene);
+    unbound_plot_layers(commands, options.scale);
+    const auto info = canvas.imageInfo();
+    const PixelRect target{0, 0, info.width(), info.height()};
+    FrameResources resources{.scale = options.scale};
+    canvas.clear(sk_color(scene.background));
+    canvas.scale(options.scale, options.scale);
+    return paint_raster_members(canvas, commands, 0, commands.size(), options.font_directory,
+                                resources, target, kRasterByteBudget - info.computeMinByteSize(),
+                                error);
+}
+
 
 // The Dawn instance and the current device of a `SkiaDawnDevice`, or of a
 // surface that owns its device. Everything but `LossState` belongs to the
