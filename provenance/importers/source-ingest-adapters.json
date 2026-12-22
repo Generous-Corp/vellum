@@ -1,0 +1,34 @@
+{
+  "schema": "vellum.importer-provenance.v1",
+  "name": "source-ingest-adapters",
+  "origin": "pulp",
+  "pulp_repository": "Generous-Corp/pulp",
+  "pulp_commit": "4c666abe68eb48e7b9896a766d49ec97cadb24d5",
+  "pulp_paths": [
+    "tools/import-design/import_detect.cpp",
+    "tools/import-design/import_detect.hpp",
+    "core/view/src/claude_bundle_sources.cpp",
+    "core/view/include/pulp/view/design_sources.hpp"
+  ],
+  "vellum_paths": [
+    "authoring/source-detect.js",
+    "authoring/source-router.js",
+    "authoring/adapters/claude-design.js",
+    "authoring/adapters/design-md.js",
+    "authoring/adapters/pencil.js",
+    "authoring/adapters/react-native.js",
+    "authoring/adapters/stitch.js",
+    "authoring/adapters/v0.js"
+  ],
+  "proof_paths": [
+    "authoring/source-detect.test.js",
+    "authoring/source-router.test.js",
+    "authoring/adapters/claude-design.test.js",
+    "authoring/adapters/design-md.test.js",
+    "authoring/adapters/pencil.test.js",
+    "authoring/adapters/react-native.test.js",
+    "authoring/adapters/stitch.test.js",
+    "authoring/adapters/v0.test.js"
+  ],
+  "notes": "Ports Pulp source detection and constrained runtime-import admission for Claude Design, DESIGN.md, Pencil, React Native, Stitch and v0. Browser execution remains outside this proof."
+}

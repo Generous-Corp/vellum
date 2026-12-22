@@ -1,0 +1,29 @@
+{
+  "schema": "vellum.skia-ports-headers.v1",
+  "platform": "windows-x64",
+  "archive_asset": "skia-build-win-x64-gpu-release.zip",
+  "note": "include/ports headers in the locked Windows archive (its release and asset are the lock's), listed from the archive's central directory; update with the lock.",
+  "include_ports": [
+    "SkCFObject.h",
+    "SkFontConfigInterface.h",
+    "SkFontMgr_FontConfigInterface.h",
+    "SkFontMgr_Fontations.h",
+    "SkFontMgr_android.h",
+    "SkFontMgr_android_ndk.h",
+    "SkFontMgr_data.h",
+    "SkFontMgr_directory.h",
+    "SkFontMgr_empty.h",
+    "SkFontMgr_fontconfig.h",
+    "SkFontMgr_fuchsia.h",
+    "SkFontMgr_mac_ct.h",
+    "SkFontScanner_Fontations.h",
+    "SkFontScanner_FreeType.h",
+    "SkImageGeneratorCG.h",
+    "SkImageGeneratorNDK.h",
+    "SkImageGeneratorWIC.h",
+    "SkTypeface_fontations.h",
+    "SkTypeface_mac.h",
+    "SkTypeface_win.h"
+  ],
+  "archive_release": "chrome/m158-attested.2"
+}
