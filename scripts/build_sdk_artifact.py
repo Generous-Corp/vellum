@@ -46,7 +46,7 @@ from install_core import (  # noqa: E402
     declared_runtime_images, runtime_images,
 )
 from sdk_target_profile import (  # noqa: E402
-    ArtifactError, SdkProfile, sdk_profile, signed_vendor_binaries,
+    ArtifactError, SdkProfile, sdk_profile, signed_vendor_binaries, universal_leg_profile,
 )
 from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests)
     MACHO_TEMP_ROOT, canonicalize_macho_temp_root, native_identity, normalize_elf_binary,
@@ -1128,6 +1128,10 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     target = args.target or target_name()
     skia_archive = args.skia_archive.resolve() if args.skia_archive else None
     profile = sdk_profile(target) if skia_archive else None
+    if getattr(args, "universal_application_leg", False):
+        if not skia_archive:
+            raise ArtifactError("universal application legs require pinned Skia")
+        profile = universal_leg_profile(target)
     web_payload = args.web_payload.resolve() if args.web_payload else None
     node_binary = args.node_binary.resolve() if args.node_binary else None
     node_license = args.node_license.resolve() if args.node_license else None
@@ -1319,6 +1323,8 @@ def parser() -> argparse.ArgumentParser:
         help="development/test only: build while recording source_tree_clean=false",
     )
     value.add_argument("--target", help="override the detected artifact target (tests/release coordinator)")
+    value.add_argument("--universal-application-leg", action="store_true",
+                       help="build an intermediate macOS application payload for universal assembly")
     value.add_argument("--graphics", choices=("auto", "on", "off"), default="auto")
     value.add_argument(
         "--skia-archive",

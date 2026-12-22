@@ -2387,6 +2387,54 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Build matching universal application payload
+        env:
+          CCACHE_DISABLE: "1"
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            refs/tags/dry-run/v*) ;;
+            *) exit 0 ;;
+          esac
+          version=20.19.0
+          case "$(uname -m)" in
+            arm64) arch=arm64 ;;
+            x86_64) arch=x64 ;;
+            *) exit 1 ;;
+          esac
+          dist="node-v$version-darwin-$arch"
+          url="https://nodejs.org/dist/v$version/$dist.tar.gz"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/$dist.tar.gz"
+          expected="$(curl -fsSL "https://nodejs.org/dist/v$version/SHASUMS256.txt" | awk -v name="$dist.tar.gz" '$2 == name { print $1 }')"
+          test "$(shasum -a 256 "$RUNNER_TEMP/$dist.tar.gz" | awk '{print $1}')" = "$expected"
+          tar -xzf "$RUNNER_TEMP/$dist.tar.gz" -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/$dist/bin:$PATH"
+          NODE_ROOT="$RUNNER_TEMP/$dist" NODE_TARGET="darwin-$arch" NODE_URL="$url" NODE_SHA="$expected" python3 - <<'NODE'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path(os.environ['NODE_ROOT'])
+          record = {'schema': 'vellum.node-runtime-provenance.v1', 'name': 'Node.js', 'version': '20.19.0',
+                    'target': os.environ['NODE_TARGET'], 'source_url': os.environ['NODE_URL'],
+                    'distribution_sha256': os.environ['NODE_SHA'],
+                    'binary_sha256': hashlib.sha256((root / 'bin/node').read_bytes()).hexdigest(),
+                    'license_file': 'LICENSE', 'license_sha256': hashlib.sha256((root / 'LICENSE').read_bytes()).hexdigest()}
+          (root / 'provenance.json').write_text(json.dumps(record) + '\n')
+          NODE
+          for output in "$RUNNER_TEMP/universal-leg" "$RUNNER_TEMP/universal-leg-second"; do
+            python3 scripts/build_sdk_artifact.py --universal-application-leg \
+              --skia-archive "$VELLUM_SKIA_ARCHIVE" --node-binary "$RUNNER_TEMP/$dist/bin/node" \
+              --node-license "$RUNNER_TEMP/$dist/LICENSE" --node-provenance "$RUNNER_TEMP/$dist/provenance.json" \
+              --output-dir "$output"
+          done
+          archives=("$RUNNER_TEMP/universal-leg"/vellum-sdk-*.tar.gz)
+          test "${#archives[@]}" = 1
+          name="${archives[0]##*/}"
+          python3 -I scripts/compare_sdk_archives.py "$RUNNER_TEMP/universal-leg/$name" "$RUNNER_TEMP/universal-leg-second/$name"
+          cmp "$RUNNER_TEMP/universal-leg/SHA256SUMS" "$RUNNER_TEMP/universal-leg-second/SHA256SUMS"
+
       - name: Upload retained GPU evidence
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.destroyed-group.outcome != 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -2412,6 +2460,7 @@ jobs:
             ${{ runner.temp }}/install_core.py
             ${{ runner.temp }}/SHA256SUMS
             ${{ runner.temp }}/vellum-sdk.sha256
+            ${{ runner.temp }}/universal-leg/
             ${{ runner.temp }}/sdk-first.json
             ${{ runner.temp }}/sdk-second.json
             ${{ runner.temp }}/sdk-build-memory.log
@@ -2724,11 +2773,23 @@ jobs:
           # so stage the SDK contents beside renderer-binding.json first.
           cp "$input"/* "$RUNNER_TEMP"/
 
+      - name: Build matching universal application payload
+        env:
+          CCACHE_DISABLE: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py \
+            --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
+            --step "Build matching universal application payload" --output "$RUNNER_TEMP/universal-leg.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/universal-leg.sh"
+
       - name: Retain the Intel SDK and sterile controls
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: vellum-gpu-macos-intel-evidence
           path: |
+            ${{ runner.temp }}/universal-leg/
             ${{ runner.temp }}/vellum-sdk-*-darwin-x64.tar.gz
             ${{ runner.temp }}/vellum-sdk-*-darwin-x64-provider.dSYM.zip
             ${{ runner.temp }}/SHA256SUMS
