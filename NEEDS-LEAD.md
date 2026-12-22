@@ -1,21 +1,13 @@
-# Host handoff
+# Chromium capture validation
 
 ## Host browser check
 
-The sandbox never runs Chrome. After the remaining Chromium capture runtime modules are available beside `authoring/chromium/capture.mjs`, run this exact command on a host with Chrome for Testing:
+Once the capture imports and font fixture are available, run on a host with Chrome for Testing. Set `CHROME_FOR_TESTING` to the absolute path to its executable.
 
-    node --test authoring/chromium/capture.integration.test.mjs
+    test -x "$CHROME_FOR_TESTING" && VELLUM_CHROME_PATH="$CHROME_FOR_TESTING" node --test authoring/chromium/capture.integration.test.mjs
 
-The local proof command was run with `GITHUB_ACTIONS=true` and passed 9 tests with 7 browser cases skipped. A plain invocation is unsafe in this sandbox because it discovers the owner's system Chrome.
+The GPU macOS workflow exports `VELLUM_CHROME_PATH`. Add the proof to that workflow when its inputs are available. The capture integration proof currently has no CI invocation.
 
-## Dependency closure
+## Capture dependencies
 
-`capture.mjs` is a verbatim port of Pulp's implementation, which imports these sibling runtime modules that are not present in this Vellum baseline: `security.mjs`, `browser_process.mjs`, `settle.mjs`, `renderers.mjs`, `network_dependencies.mjs`, `semantics.mjs`, `health.mjs`, `font_faces.mjs`, `interaction_executor.mjs`, `interaction_plan.mjs`, `lifecycle.mjs`, `tokens.mjs`, `document_canvas.mjs`, `form_control_theme.mjs`, `platform_fonts.mjs`, `materialized_text_bindings.mjs`, `materialized_layout_bindings.mjs`, `materialized_paint_bindings.mjs`, `materialized_pseudo_bindings.mjs`, `materialized_binding_contract.mjs`, `materialized_coordinate_space.mjs`, and `vendor_payload.mjs`. This slice does not add those paths because the requested slice is limited to capture implementation and proof. The host finisher must land the dependency ports before running the browser proof.
-
-## Gates
-
-`find . -name .DS_Store -not -path './build*' -delete` completed. `scripts/gates.sh origin/main` was attempted and was sandbox-blocked because the configured gates scratch root under `/Users/danielraffel/agent-worktrees` is not writable. Run the exact command on the host before pushing.
-
-## Lane lessons
-
-Applied lessons 1, 2, 6, 9, and 10. Inputs are fail-closed, tests use the actual helper response shape, the port is limited to the requested files, this handoff follows a local commit, and the revert check is represented by the syntax and guarded test runs. No browser was launched by the guarded local test.
+The capture implementation has 22 unresolved imports at this head. They include `authoring/chromium/security.mjs`, `authoring/chromium/browser_process.mjs`, and `authoring/jsx-runtime/materialized_binding_contract.mjs`. The pre-mount document test also needs a Vellum-owned WOFF2 fixture. These inputs are outside the two-file capture port.

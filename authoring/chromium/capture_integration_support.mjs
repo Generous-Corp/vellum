@@ -117,13 +117,11 @@ export function rgbaPixel(png, x, y) {
   return channels;
 }
 
-// The browser `pulp tool install chrome-for-testing` installed, resolved the
-// way the C++ capture backend resolves it (browser_discovery.cpp): the
-// executable named by <PULP_HOME or ~/.pulp>/tools/chrome-for-testing/
-// current.json, which must sit under <version>/<platform>/ inside that root.
+// Resolve the executable named by the managed release receipt under
+// <version>/<platform>/ inside the tools directory.
 function managedRoot(environment) {
-  const home = environment.PULP_HOME
-    || (environment.HOME ? path.join(environment.HOME, ".pulp") : "");
+  const home = environment.VELLUM_HOME
+    || (environment.HOME ? path.join(environment.HOME, ".vellum") : "");
   return home ? path.join(home, "tools", "chrome-for-testing") : "";
 }
 
@@ -163,7 +161,7 @@ export function managedBrowser(environment = process.env) {
 }
 
 // The chrome-headless-shell installed beside the managed browser, accepted
-// only for the release and platform current.json names (browser_discovery.cpp).
+// only when its release and platform match current.json.
 export function managedHeadlessShell(environment = process.env) {
   const root = managedRoot(environment);
   if (!root) return "";
@@ -181,8 +179,8 @@ export function browserCandidates(environment = process.env) {
   // macOS gate installs a pinned Chrome-for-Testing build here. An explicit
   // but inaccessible override must fail closed instead of silently exercising
   // whichever mutable system Chrome happens to be installed.
-  if (environment.PULP_DESIGN_BROWSER)
-    return [environment.PULP_DESIGN_BROWSER];
+  if (environment.VELLUM_CHROME_PATH)
+    return [environment.VELLUM_CHROME_PATH];
   // A CI lane that did not provision the pinned build must not fall through to
   // the runner image's mutable Chrome: that measures an unversioned browser,
   // and a hosted image's Chrome has hung the suite. Such a lane skips visibly.
@@ -191,7 +189,7 @@ export function browserCandidates(environment = process.env) {
   return [
     // Retain the test-only legacy override for local callers that already use
     // it when the canonical product setting is absent.
-    environment.PULP_BROWSER,
+    environment.CHROME_PATH,
     // The pinned build a developer installed, before any mutable system
     // browser, so a local run measures the same Chrome as the product. Its
     // headless shell comes first: captures are headless, and the shell cannot

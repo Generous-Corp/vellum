@@ -36,8 +36,8 @@ test("escapeRegExp preserves arbitrary text as a literal pattern", () => {
 
 test("browser integration fails closed for an inaccessible pinned browser", async () => {
   const environment = {
-    PULP_DESIGN_BROWSER: "/inaccessible/pinned/chrome",
-    PULP_BROWSER: "/legacy/chrome",
+    VELLUM_CHROME_PATH: "/inaccessible/pinned/chrome",
+    CHROME_PATH: "/legacy/chrome",
   };
   assert.deepEqual(
     browserCandidates(environment),
@@ -51,14 +51,14 @@ test("a CI lane without the pinned browser never falls back to a system browser"
     assert.deepEqual(
       browserCandidates({
         GITHUB_ACTIONS: "true",
-        PULP_BROWSER: "/legacy/chrome",
+        CHROME_PATH: "/legacy/chrome",
       }),
       []);
     assert.equal(await installedBrowser({ GITHUB_ACTIONS: "true" }), "");
     // Control: the same environment outside CI still resolves the legacy and
     // conventional candidates, so the empty list above is the CI rule at work.
     assert.equal(
-      browserCandidates({ PULP_BROWSER: "/legacy/chrome" })[0],
+      browserCandidates({ CHROME_PATH: "/legacy/chrome" })[0],
       "/legacy/chrome");
   });
 
@@ -77,21 +77,23 @@ test("installedBrowser prefers a provisioned browser over system installations",
         "the provisioned path must not be one this host already resolves");
 
       assert.equal(
-        await installedBrowser({ PULP_DESIGN_BROWSER: provisioned }),
+        await installedBrowser({
+          GITHUB_ACTIONS: "true", VELLUM_CHROME_PATH: provisioned,
+        }),
         provisioned);
       assert.equal(
-        await installedBrowser({ PULP_BROWSER: provisioned }), provisioned);
+        await installedBrowser({ CHROME_PATH: provisioned }), provisioned);
 
       // Control: an unreadable pinned override fails closed rather than
       // silently measuring a mutable conventional installation.
       assert.equal(
-        await installedBrowser({ PULP_DESIGN_BROWSER: absent }), "");
+        await installedBrowser({ VELLUM_CHROME_PATH: absent }), "");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-// A PULP_HOME holding a `pulp tool install chrome-for-testing` layout.
+// The managed browser layout and its release receipt.
 async function managedHome(executable) {
   const home = await mkdtemp(path.join(os.tmpdir(), "pulp-managed-browser-"));
   const root = path.join(home, "tools", "chrome-for-testing");
@@ -123,16 +125,16 @@ test("the managed release's headless shell is preferred, then its browser",
   async () => {
     const { home, binary, shell } = await managedHomeWithShell({});
     try {
-      const candidates = browserCandidates({ PULP_HOME: home });
+      const candidates = browserCandidates({ VELLUM_HOME: home });
       assert.equal(candidates[0], shell);
       assert.equal(candidates[1], binary);
-      assert.equal(await installedBrowser({ PULP_HOME: home }), shell);
+      assert.equal(await installedBrowser({ VELLUM_HOME: home }), shell);
       // An explicit pin and the CI rule are untouched by the shell.
       assert.deepEqual(
-        browserCandidates({ PULP_HOME: home, PULP_DESIGN_BROWSER: "/pinned" }),
+        browserCandidates({ VELLUM_HOME: home, VELLUM_CHROME_PATH: "/pinned" }),
         ["/pinned"]);
       assert.deepEqual(
-        browserCandidates({ PULP_HOME: home, GITHUB_ACTIONS: "true" }), []);
+        browserCandidates({ VELLUM_HOME: home, GITHUB_ACTIONS: "true" }), []);
     } finally {
       await rm(home, { recursive: true, force: true });
     }
@@ -141,7 +143,7 @@ test("the managed release's headless shell is preferred, then its browser",
 test("a headless shell from another release is not used", async () => {
   const { home, binary } = await managedHomeWithShell({ version: "150.0.0.1" });
   try {
-    assert.equal(browserCandidates({ PULP_HOME: home })[0], binary);
+    assert.equal(browserCandidates({ VELLUM_HOME: home })[0], binary);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -152,7 +154,7 @@ test("a headless shell record cannot name the browser directory", async () => {
     executable: "151.0.7922.47/mac-arm64/chrome",
   });
   try {
-    const candidates = browserCandidates({ PULP_HOME: home });
+    const candidates = browserCandidates({ VELLUM_HOME: home });
     assert.equal(candidates[0], binary);
     assert.equal(candidates.filter((c) => c === binary).length, 1);
   } finally {
@@ -164,17 +166,17 @@ test("an installed Chrome for Testing is preferred over system browsers",
   async () => {
     const { home, binary } = await managedHome("151.0.7922.47/mac-arm64/chrome");
     try {
-      const candidates = browserCandidates({ PULP_HOME: home });
+      const candidates = browserCandidates({ VELLUM_HOME: home });
       assert.equal(candidates[0], binary);
       assert.ok(candidates.some((c) => c.includes("/Applications/")),
         "system browsers stay as later fallbacks");
-      assert.equal(await installedBrowser({ PULP_HOME: home }), binary);
+      assert.equal(await installedBrowser({ VELLUM_HOME: home }), binary);
       // The pinned override and the CI rule still come first.
       assert.deepEqual(
-        browserCandidates({ PULP_HOME: home, PULP_DESIGN_BROWSER: "/pinned" }),
+        browserCandidates({ VELLUM_HOME: home, VELLUM_CHROME_PATH: "/pinned" }),
         ["/pinned"]);
       assert.deepEqual(
-        browserCandidates({ PULP_HOME: home, GITHUB_ACTIONS: "true" }), []);
+        browserCandidates({ VELLUM_HOME: home, GITHUB_ACTIONS: "true" }), []);
     } finally {
       await rm(home, { recursive: true, force: true });
     }
@@ -191,7 +193,7 @@ test("a managed install that escapes its root or its version is ignored",
     ]) {
       const { home } = await managedHome(executable);
       try {
-        assert.equal(managedBrowser({ PULP_HOME: home }), "", executable);
+        assert.equal(managedBrowser({ VELLUM_HOME: home }), "", executable);
       } finally {
         await rm(home, { recursive: true, force: true });
       }
@@ -200,7 +202,7 @@ test("a managed install that escapes its root or its version is ignored",
     const { home, root } = await managedHome("151.0.7922.47/mac-arm64/link");
     try {
       await symlink("/bin/sh", path.join(root, "151.0.7922.47", "mac-arm64", "link"));
-      assert.equal(managedBrowser({ PULP_HOME: home }), "");
+      assert.equal(managedBrowser({ VELLUM_HOME: home }), "");
     } finally {
       await rm(home, { recursive: true, force: true });
     }
@@ -650,7 +652,7 @@ test("real browser capture preserves asynchronously hydrated canvas ink",
       });
       const canvas = envelope.assets.find(
         (asset) => asset.kind === "canvas-snapshot" &&
-          asset.pulp_id === "runtime-analyzer");
+          asset.vellum_id === "runtime-analyzer");
       assert.ok(canvas, "runtime canvas must be captured as a named asset");
       assert.ok(canvas.width_px > 0 && canvas.height_px > 0);
       const png = await readFile(path.join(output, canvas.path));

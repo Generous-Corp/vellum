@@ -495,15 +495,15 @@ function capturedCanvasNodes(snapshot) {
         `browser capture found duplicate canvas backend node ${backendNodeId}`);
     }
     seenBackendNodeIds.add(backendNodeId);
-    let pulpId = '';
+    let vellumId = '';
     const attributes = nodes.attributes?.[index] ?? [];
     for (let attr = 0; attr + 1 < attributes.length; attr += 2) {
       const name = String(strings[attributes[attr]] ?? '').toLowerCase();
       if (name !== 'data-pulp-id') continue;
-      pulpId = String(strings[attributes[attr + 1]] ?? '');
+      vellumId = String(strings[attributes[attr + 1]] ?? '');
       break;
     }
-    canvases.push({ backendNodeId, pulpId });
+    canvases.push({ backendNodeId, vellumId });
   }
   if (canvases.length > MAX_CAPTURED_CANVASES) {
     throw new Error(
@@ -640,7 +640,7 @@ async function captureCanvasAssets(
 
   const assets = [];
   let totalPixels = 0;
-  for (const { backendNodeId, pulpId } of canvases) {
+  for (const { backendNodeId, vellumId } of canvases) {
     const resolved = await cdp.call("DOM.resolveNode", { backendNodeId });
     const objectId = resolved.object?.objectId;
     if (!objectId) {
@@ -757,7 +757,7 @@ async function captureCanvasAssets(
         width_px: dimensions.width,
         height_px: dimensions.height,
         backend_node_id: backendNodeId,
-        ...(pulpId ? { pulp_id: pulpId } : {}),
+        ...(vellumId ? { vellum_id: vellumId } : {}),
         bounds: {
           left: Number(measured.result?.value?.bounds?.left ?? 0),
           top: Number(measured.result?.value?.bounds?.top ?? 0),
@@ -2031,7 +2031,7 @@ async function runCapture(options) {
           kind: String(candidate.kind ?? "unknown"),
           tag: String(candidate.tag ?? ""),
           name: String(candidate.name ?? ""),
-          ...(candidate.pulp_id ? { pulp_id: String(candidate.pulp_id) } : {}),
+          ...(candidate.vellum_id ? { vellum_id: String(candidate.vellum_id) } : {}),
           bounds: {
             left: Number(candidate.bounds?.left ?? 0),
             top: Number(candidate.bounds?.top ?? 0),
@@ -2145,7 +2145,7 @@ async function runCapture(options) {
         (asset, index) => ({
           index,
           anchor: `chromium:backend-node:${asset.backend_node_id}`,
-          ...(asset.pulp_id ? { pulp_id: asset.pulp_id } : {}),
+          ...(asset.vellum_id ? { vellum_id: asset.vellum_id } : {}),
           bounds: {
             left: asset.bounds.left - finalExtent.left,
             top: asset.bounds.top - finalExtent.top,
