@@ -467,9 +467,13 @@ class RendererBindingTest(unittest.TestCase):
         self.assertIn('proof+=("--$flag" "$lock_root/renderer-$flag")', body)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "renderer-lock.json").write_bytes(b"locked renderer")
             (root / "renderer-archive").write_bytes(b"fetched renderer archive")
             digest = hashlib.sha256((root / "renderer-archive").read_bytes()).hexdigest()
+            (root / "renderer-lock.json").write_text(json.dumps({"platforms": {
+                "android-arm64-v8a": {"sha256": digest},
+                "android-x86_64": {"sha256": digest},
+            }}))
+            lock_digest = hashlib.sha256((root / "renderer-lock.json").read_bytes()).hexdigest()
             for platform, job in (("darwin-arm64", "gpu-macos-arm64"),
                                   ("darwin-x64", "sdk-intel-release"),
                                   ("android-arm64-v8a", "sdk-android-release")):
@@ -478,7 +482,7 @@ class RendererBindingTest(unittest.TestCase):
                 binding = {"schema": "vellum.renderer-leg-binding.v1", "platform": platform,
                            "source_job": job, "source_run_id": 42, "source_commit": "a" * 40,
                            "source_job_id": 99, "source_run_attempt": 1,
-                           "renderer_lock_sha256": hashlib.sha256(b"locked renderer").hexdigest(),
+                           "renderer_lock_sha256": lock_digest,
                            "renderer_archive_sha256": digest}
                 env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
                        "RUNNER_TEMP": str(root), "platform": platform,
