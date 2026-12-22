@@ -35,6 +35,7 @@ REQUIRED = (
     re.compile(r".*toolchain.*", re.IGNORECASE),
     re.compile(r".*renderer-lock.*", re.IGNORECASE),
     re.compile(r"\.github/.*"),
+    re.compile(r"scripts/build-sdk-artifact\.sh"),
     re.compile(r"scripts/(build_sdk_artifact|compare_sdk_archives|install_core"
                r"|build_gpu_runtime_artifact|check_renderer_lock|sdk_repro_inputs)\.py"),
 )

@@ -1,0 +1,44 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-22T17:51:43Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-bb50a409b4fe0e74defbc925f809433a13f2f0e6",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler"
+  ],
+  "mapped_paths": [
+    "packages/vellum-design-ir/src/generate-swiftui-theme.js",
+    "packages/vellum-design-ir/test/generate-swiftui-theme.test.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "fdc4bf95e620cba5d9bb1088a04f47dc81fdc615",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "8264dbbb9934bb815186b02cfe908338c57b980a",
+    "to_commit": "bb50a409b4fe0e74defbc925f809433a13f2f0e6"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/src/generate-swiftui-theme.js",
+    "packages/vellum-design-ir/test/generate-swiftui-theme.test.js"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "bb50a409b4fe0e74defbc925f809433a13f2f0e6",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
