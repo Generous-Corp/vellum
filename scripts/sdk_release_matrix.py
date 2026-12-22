@@ -586,6 +586,7 @@ APPLICATION_PROFILES = {
     "darwin-universal": True,
     "darwin-x64": False,
     "linux-x64": False,
+    "linux-arm64": False,
     "windows-x64": False,
     "ios-device-arm64": False,
     "ios-simulator-arm64": False,

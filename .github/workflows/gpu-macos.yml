@@ -2833,6 +2833,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sdk-ios-device"
           python3 tools/mirror/fetch_view_audio_archive.py \
             --root "$GITHUB_WORKSPACE" \
             --repository Generous-Corp/pulp \
@@ -2932,6 +2933,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sdk-ios-simulator"
           python3 tools/mirror/fetch_view_audio_archive.py \
             --root "$GITHUB_WORKSPACE" \
             --repository Generous-Corp/pulp \

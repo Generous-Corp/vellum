@@ -1761,6 +1761,37 @@ class IOSSdkReleaseContract(unittest.TestCase):
         self.assertIn("ios-device-arm64", selector)
         self.assertIn("ios-simulator-arm64", selector)
 
+    def test_ios_view_audio_fetch_creates_output_directory_before_redirect(self) -> None:
+        for family in ("device", "simulator"):
+            with self.subTest(family=family), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                fake_bin = root / "bin"
+                fake_bin.mkdir()
+                fake_python = fake_bin / "python3"
+                fake_python.write_text("#!/bin/sh\nprintf '{}\n'")
+                fake_python.chmod(0o755)
+                job = f"sdk-ios-{family}-release"
+                section = re.split(r"\n  [A-Za-z0-9_-]+:\n",
+                                   (WORKFLOWS / "gpu-macos.yml").read_text().split(f"  {job}:\n", 1)[1],
+                                   maxsplit=1)[0]
+                lines = section.splitlines()
+                start = next(i for i, line in enumerate(lines)
+                             if line.strip() == "- name: Fetch and verify the pinned Pulp view-audio archive")
+                run = next(i for i in range(start, len(lines)) if lines[i].strip() == "run: |")
+                body = []
+                for line in lines[run + 1:]:
+                    if line.strip() and len(line) - len(line.lstrip()) < 10:
+                        break
+                    body.append(line[10:] if line.strip() else "")
+                script = "\n".join(body) + "\n"
+                done = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", script], cwd=ROOT,
+                    env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                         "RUNNER_TEMP": str(root), "GITHUB_WORKSPACE": str(ROOT), "GH_TOKEN": "test"},
+                    capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertTrue((root / f"sdk-ios-{family}" / "pulp-view-audio-archive.json").is_file())
+
     def test_ios_release_legs_retain_complete_release_evidence(self) -> None:
         workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
         for job, platform, label in (("sdk-ios-device-release", "ios-device-arm64", "iOS device"),

@@ -1284,7 +1284,7 @@ class TargetProfiles(unittest.TestCase):
         ])
 
     def test_gpu_mirror_targets_build_without_authoring(self):
-        for target in ("darwin-x64", "linux-x64", "windows-x64"):
+        for target in ("darwin-x64", "linux-x64", "linux-arm64", "windows-x64"):
             with self.subTest(target=target):
                 profile = builder.sdk_profile(target)
                 self.assertFalse(profile.application)
@@ -1295,7 +1295,7 @@ class TargetProfiles(unittest.TestCase):
                 ])
 
     def test_a_target_without_a_profile_is_refused(self):
-        for target in ("windows-arm64", "linux-arm64", "test"):
+        for target in ("windows-arm64", "test"):
             with self.subTest(target=target), \
                     self.assertRaisesRegex(builder.ArtifactError, "no pinned-Skia SDK profile"):
                 builder.sdk_profile(target)
@@ -1476,6 +1476,7 @@ class IntelInstalledConsumerProbes(unittest.TestCase):
 class ProfileInstallChecks(unittest.TestCase):
     def test_a_gpu_mirror_tree_is_complete_without_authoring_or_rmlui(self):
         for target, layout in (("linux-x64", (".so", "lib", "lib")),
+                               ("linux-arm64", (".so", "lib", "lib")),
                                ("windows-x64", (".dll", "bin", ""))):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
                 gpu_mirror_tree(Path(text), *layout)

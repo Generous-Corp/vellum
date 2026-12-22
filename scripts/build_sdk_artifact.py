@@ -1330,7 +1330,7 @@ def parser() -> argparse.ArgumentParser:
         "--skia-archive",
         type=Path,
         help="compose the target's pinned-Skia profile: on darwin-arm64 the native GPU host, Authoring, "
-             "@vellum/ui and CLI payload (needs --node-binary); on darwin-x64, linux-x64 and windows-x64 the GPU "
+             "@vellum/ui and CLI payload (needs --node-binary); on darwin-x64, linux-x64, linux-arm64 and windows-x64 the GPU "
              "renderer and mirror units only, without Node, including ios-device-arm64 and ios-simulator-arm64",
     )
     value.add_argument(
