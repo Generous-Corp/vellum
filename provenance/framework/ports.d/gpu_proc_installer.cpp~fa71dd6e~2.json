@@ -4,15 +4,7 @@
   "framework_path": "framework/core/render/src/gpu_proc_installer.cpp",
   "origin": "native",
   "platforms": [
-    "android-arm64-v8a",
-    "android-x86_64",
-    "ios-device-arm64",
-    "ios-simulator-arm64",
-    "linux-arm64",
-    "linux-x64",
-    "macos-arm64",
-    "windows-arm64",
-    "windows-x64"
+    "macos-arm64"
   ],
   "pulp_commits": [],
   "pulp_path": null,

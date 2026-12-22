@@ -13,11 +13,7 @@
   ],
   "pulp_path": "core/state/src/xml_properties_file.cpp",
   "platforms": [
-    "linux-arm64",
-    "linux-x64",
-    "macos-arm64",
-    "windows-arm64",
-    "windows-x64"
+    "macos-arm64"
   ],
   "reason": "XML properties file the state unit compiles on Linux and Windows. The m161 macOS closure compiles this source.",
   "target": "pulp-state"

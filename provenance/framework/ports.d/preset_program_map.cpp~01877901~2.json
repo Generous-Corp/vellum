@@ -4,15 +4,7 @@
   "framework_path": "framework/core/state/src/preset_program_map.cpp",
   "origin": "pulp",
   "platforms": [
-    "android-arm64-v8a",
-    "android-x86_64",
-    "ios-device-arm64",
-    "ios-simulator-arm64",
-    "linux-arm64",
-    "linux-x64",
-    "macos-arm64",
-    "windows-arm64",
-    "windows-x64"
+    "macos-arm64"
   ],
   "pulp_commits": [
     "824e2c42167a1661b0f25dd96d16d95089eda682",

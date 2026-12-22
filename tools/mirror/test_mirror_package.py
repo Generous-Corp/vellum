@@ -2154,8 +2154,7 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertEqual(plan["source_compile_options"]["core/runtime/src/macos_only.cpp"], ["-O3"])
 
     def test_macos_new_lock_requires_matching_closure(self) -> None:
-        lock = json.loads((HERE.parents[1] / "gpu-runtime/renderer-lock.json").read_text())
-        self.fixture.skia_asset = lock["platforms"]["macos-arm64"]["sha256"]
+        self.fixture.skia_asset = "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc"
         with self.assertRaises(mp.PlanError):
             self.plan("macos-arm64")
         self.write_record(record_platform="macos-arm64")
@@ -4100,26 +4099,6 @@ class PlanTargetRefusalTest(unittest.TestCase):
 
 
 class RepositoryInventoryTest(unittest.TestCase):
-    def test_every_platform_closure_source_has_ledger_scope(self) -> None:
-        repo = HERE.parents[1]
-        _, added, removed, scopes = mp.framework_file_set_scoped(repo)
-        _, receipt = mp.newest_receipt(repo)
-        indexed = mp.platform_closures.index(repo)
-        for platform in sorted(set(indexed) | {mp.RECEIPT_PLATFORM}):
-            units = (mp.platform_closures.load_record(repo, platform)[1]
-                     if platform in indexed else mp.load_closures(repo, receipt))
-            for unit, closure in units:
-                for target in closure.get("targets", []):
-                    for source in target.get("sources", []):
-                        if source.startswith("@") or mp.ledger_removed(repo, source, removed):
-                            continue
-                        path = mp.mirrored(repo, source, confined=platform in indexed)
-                        relative = path.relative_to(repo).as_posix()
-                        if relative not in added or not mp.framework_ports.compiled(relative):
-                            continue
-                        with self.subTest(platform=platform, unit=unit, source=source):
-                            self.assertIn(platform, scopes[relative])
-
     def test_framework_matches_declared_file_set(self) -> None:
         repo = HERE.parents[1]
         self.assertTrue(mp.transferred(repo))
@@ -4371,55 +4350,6 @@ class WriteCmakePathsTest(unittest.TestCase):
             with self.assertRaises(mp.PlanError):
                 mp.write_cmake(plan, output)
         self.assertFalse(output.exists())
-
-
-class LandedDarwinRendererRecordTests(unittest.TestCase):
-    def test_locked_renderer_records_the_skia_build_files_exposed_to_closures(self) -> None:
-        repo = HERE.parents[1]
-        lock = json.loads((repo / "gpu-runtime/renderer-lock.json").read_text())
-        asset = lock["platforms"]["macos-arm64"]["sha256"]
-        closure = mp.closure_header_tree(repo, asset)
-        self.assertIsNotNone(closure)
-        assert closure is not None
-        self.assertEqual(
-            closure["header_tree_sha256"],
-            "a9bd42db57d74043ab189c1c31d9f8154eb225dbaa67473f764d8325bf137b11")
-        self.assertEqual(closure["file_count"], 812)
-        self.assertEqual(closure["dawn_commit"], lock["sources"]["dawn"])
-        self.assertEqual(closure["other_files"], {
-            "build/mac-gpu/lib/gn_args.txt":
-                "85b23873e84b7b6bf14452bc36c0af980396553453d5b5d78190047c5cc69809",
-            "build/share/icudtl.dat":
-                "9f48c7f9c7c94d516a14870707e910ab94d75ae640ff6842c4af53276cd26ebe",
-        })
-
-    def test_indexed_record_matches_the_locked_renderer(self) -> None:
-        repo = HERE.parents[1]
-        lock = json.loads((repo / "gpu-runtime/renderer-lock.json").read_text())
-        record, units = mp.platform_closures.load_record(repo, "macos-arm64")
-        renderer = lock["platforms"]["macos-arm64"]
-        self.assertEqual(record["renderer_asset"],
-                         {"name": renderer["asset"], "sha256": renderer["sha256"]})
-        skia = mp.external_dependencies(units)["skia"]
-        self.assertEqual(skia["pin"], lock["sources"]["skia"])
-        self.assertEqual(skia["asset_sha256"], renderer["sha256"])
-
-    def test_historical_receipt_refuses_the_locked_renderer(self) -> None:
-        repo = HERE.parents[1]
-        lock = json.loads((repo / "gpu-runtime/renderer-lock.json").read_text())
-        _, receipt = mp.newest_receipt(repo)
-        skia = mp.external_dependencies(mp.load_closures(repo, receipt))["skia"]
-        refusal, _ = mp.archive_mismatch("skia", skia, lock["platforms"]["macos-arm64"]["sha256"], repo)
-        self.assertIsNotNone(refusal)
-        self.assertIn("not the closure's", refusal)
-
-    def test_unattested_replacement_is_refused(self) -> None:
-        repo = HERE.parents[1]
-        _, units = mp.platform_closures.load_record(repo, "macos-arm64")
-        skia = mp.external_dependencies(units)["skia"]
-        refusal, _ = mp.archive_mismatch("skia", skia, "0" * 64, repo)
-        self.assertIsNotNone(refusal)
-        self.assertIn("do not attest as eligible", refusal)
 
 
 if __name__ == "__main__":

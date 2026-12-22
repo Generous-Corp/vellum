@@ -10,11 +10,7 @@
   ],
   "pulp_path": "core/state/src/preset_program_map.cpp",
   "platforms": [
-    "linux-arm64",
-    "linux-x64",
-    "macos-arm64",
-    "windows-arm64",
-    "windows-x64"
+    "macos-arm64"
   ],
   "reason": "Preset program map the state unit compiles on Linux and Windows. The m161 macOS closure compiles this source.",
   "target": "pulp-state"

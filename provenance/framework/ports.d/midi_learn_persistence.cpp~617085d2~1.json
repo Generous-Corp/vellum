@@ -9,11 +9,7 @@
   ],
   "pulp_path": "core/state/src/midi_learn_persistence.cpp",
   "platforms": [
-    "linux-arm64",
-    "linux-x64",
-    "macos-arm64",
-    "windows-arm64",
-    "windows-x64"
+    "macos-arm64"
   ],
   "reason": "MIDI-learn persistence the state unit compiles on Linux and Windows. The m161 macOS closure compiles this source.",
   "target": "pulp-state"

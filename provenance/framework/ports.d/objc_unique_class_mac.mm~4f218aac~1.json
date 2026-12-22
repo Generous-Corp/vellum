@@ -8,8 +8,6 @@
   "framework_blob": null,
   "reason": "The indexed platform closures compile this source.",
   "platforms": [
-    "ios-device-arm64",
-    "ios-simulator-arm64",
     "macos-arm64"
   ]
 }

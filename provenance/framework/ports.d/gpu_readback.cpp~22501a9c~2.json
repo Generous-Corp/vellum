@@ -11,15 +11,7 @@
   ],
   "framework_blob": null,
   "platforms": [
-    "android-arm64-v8a",
-    "android-x86_64",
-    "ios-device-arm64",
-    "ios-simulator-arm64",
-    "linux-arm64",
-    "linux-x64",
-    "macos-arm64",
-    "windows-arm64",
-    "windows-x64"
+    "macos-arm64"
   ],
   "reason": "The indexed platform closures compile this source."
 }
