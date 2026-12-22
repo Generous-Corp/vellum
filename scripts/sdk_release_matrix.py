@@ -76,12 +76,13 @@ def legs(matrix: str) -> list[tuple[str, str]]:
     for entry in entries:
         platform, artifact = entry["platform"], entry["source_artifact"]
         if (not isinstance(platform, str) or not isinstance(artifact, str)
-                or not re.fullmatch(r"[a-z0-9]+-[a-z0-9_-]+", platform)
+                or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9_]+)+", platform)
                 or not re.fullmatch(r"vellum-gpu-[a-z0-9_-]+-evidence", artifact)):
             raise ValueError("invalid release matrix entry")
         result.append((platform, artifact))
     if any(len(set(column)) != len(result) for column in zip(*result)):
         raise ValueError("duplicate release platform or source artifact")
+    validate_platform_pair([platform for platform, _ in result])
     return result
 
 
@@ -270,7 +271,7 @@ def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dic
 def archives(version: str, platform: str) -> tuple[str, ...]:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("invalid release version")
-    kinds = ARCHIVES if platform not in ("darwin-x64", UNIVERSAL_PLATFORM) else ARCHIVES[:1]
+    kinds = ARCHIVES if publication_contract(platform)["companions"] else ARCHIVES[:1]
     return tuple(f"{kind}-{version}-{platform}.tar.gz" for kind in kinds)
 
 
@@ -366,8 +367,6 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
             rows[sidecar] = root / "gpu" / platform / sidecar
         suffix = "" if platform == LEGACY_PLATFORM else f"-{platform}"
         if platform == UNIVERSAL_PLATFORM:
-            # Keep the assembly receipt under its own schema/name. It is not a
-            # substitute for per-platform SDK or installed-validation receipts.
             rows["universal-assembly-verification.json"] = (
                 root / "gpu" / platform / "universal-assembly-verification.json")
         names = ["sdk-verification", "sdk-installed-validation"]
@@ -398,8 +397,7 @@ def write_checksums(root: Path, version: str, platforms: list[str]) -> None:
     if {"darwin-arm64", "darwin-x64"}.issubset(platforms) and (root / "gpu" / UNIVERSAL_PLATFORM).is_dir():
         release_platforms.append(UNIVERSAL_PLATFORM)
     for platform in release_platforms:
-        names = sdk_assets(version, platform)
-        for name in names:
+        for name in sdk_assets(version, platform):
             lines.append(checksum_line(root / "gpu" / platform / name))
     (root / "trusted/SHA256SUMS").write_bytes("".join(sorted(lines)).encode("ascii"))
 
@@ -585,14 +583,26 @@ def check_mirror(mirror: object) -> None:
 # import; cli/tests/test_gpu_mirror_validation.py holds the two equal.
 APPLICATION_PROFILES = {
     "darwin-arm64": True,
-    "darwin-x64": False,
     "darwin-universal": True,
+    "darwin-x64": False,
     "linux-x64": False,
     "linux-arm64": False,
     "windows-x64": False,
+    "ios-device-arm64": False,
+    "ios-simulator-arm64": False,
     "android-arm64-v8a": False,
     "android-x86_64": False,
 }
+
+
+IOS_PLATFORMS = ("ios-device-arm64", "ios-simulator-arm64")
+
+
+def validate_platform_pair(platforms: list[str]) -> None:
+    """Require the device and simulator SDK legs whenever either is selected."""
+    selected = set(platforms)
+    if selected & set(IOS_PLATFORMS) and not set(IOS_PLATFORMS) <= selected:
+        raise ValueError("release matrix must include both iOS SDK legs")
 
 
 def application_profile(platform: str) -> bool:
@@ -605,14 +615,13 @@ def application_profile(platform: str) -> bool:
 def publication_contract(platform: str) -> dict[str, bool]:
     """Return the companion assets and web evidence this target publishes.
 
-    Only the Intel macOS GPU + mirror leg omits them; every other leg keeps the
-    full asset set, whether or not it has a pinned-Skia build profile yet.
+    Intel macOS and iOS publish only the SDK. Other targets keep the full
+    asset set, whether or not they have a pinned-Skia build profile yet.
     """
-    intel = platform == "darwin-x64"
     if platform == UNIVERSAL_PLATFORM:
-        # Only the main SDK has matching application-profile build legs.
         return {"companions": False, "web_payload": False}
-    return {"companions": not intel, "web_payload": not intel}
+    sdk_only = platform == "darwin-x64" or platform in IOS_PLATFORMS
+    return {"companions": not sdk_only, "web_payload": not sdk_only}
 
 
 def installed_receipt_schema(platform: str) -> str:
@@ -927,14 +936,25 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
         raise ValueError(f"{platform}: renderer binding is not a strict receipt: {error}")
     pages = json.loads(jobs_path.read_text(), object_pairs_hook=reject_duplicates)
     jobs = [row for page in pages for row in page.get("jobs", [])]
-    expected_name = (
-        "sdk-intel-release" if platform == "darwin-x64"
-        else "sdk-android-release" if platform.startswith("android-")
-        else "gpu-macos-arm64"
-    )
+    expected_name = {
+        "darwin-x64": "sdk-intel-release",
+        "ios-device-arm64": "sdk-ios-device-release",
+        "ios-simulator-arm64": "sdk-ios-simulator-release",
+        "android-arm64-v8a": "sdk-android-release",
+        "android-x86_64": "sdk-android-release",
+    }.get(platform, "gpu-macos-arm64")
     matches = [row for row in jobs if row.get("name") == expected_name]
     expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()
-    expected_archive = hashlib.sha256(Path(archive_path).read_bytes()).hexdigest()
+    if platform in IOS_PLATFORMS:
+        # iOS producers use their platform row, not the attested macOS archive.
+        lock = read_json(Path(lock_path))
+        platforms = lock.get("platforms")
+        row = platforms.get(platform) if isinstance(platforms, dict) else None
+        expected_archive = row.get("sha256") if isinstance(row, dict) else None
+        if not isinstance(expected_archive, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_archive):
+            raise ValueError(f"{platform}: renderer lock lacks a valid platform archive digest")
+    else:
+        expected_archive = hashlib.sha256(Path(archive_path).read_bytes()).hexdigest()
     if len(matches) != 1:
         raise ValueError(f"{platform}: renderer binding requires exactly one producer job")
     producer = matches[0]
@@ -960,7 +980,7 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("legs", "require-android", "assets", "checksums", "verify-sdk", "bind-trust",
+    parser.add_argument("command", choices=("legs", "require-android", "publication-companions", "assets", "checksums", "verify-sdk", "bind-trust",
                                             "materialize-pin", "download-validation", "select-validation",
                                             "verify-renderer-binding", "download-source"))
     parser.add_argument("--validated", action="store_true")
@@ -978,6 +998,11 @@ def main() -> int:
             if args.matrix is None:
                 raise ValueError("require-android needs --matrix")
             require_android_release_legs(args.matrix)
+            return 0
+        if args.command == "publication-companions":
+            if args.platform is None:
+                raise ValueError("publication-companions needs --platform")
+            print("true" if publication_contract(args.platform)["companions"] else "false")
             return 0
         if args.command == "verify-renderer-binding":
             if any(value is None for value in (args.binding_root, args.platform, args.source,
