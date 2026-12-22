@@ -1489,7 +1489,8 @@ class Wiring(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "output"
             subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
-                           env={**os.environ, "GITHUB_OUTPUT": str(output), "SOURCE_COMMIT": source}, check=True)
+                           env={**os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT),
+                                "SOURCE_COMMIT": source}, check=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(json.loads(outputs["matrix"]),
                              json.loads(release_matrix("darwin-arm64", "darwin-x64",
