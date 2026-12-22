@@ -1059,6 +1059,22 @@ class ChocV8PatchTest(unittest.TestCase):
             with self.assertRaises(mp.PlanError):
                 mp.apply_choc_v8_patch(root)
 
+    def test_callback_data_is_cast_to_a_value_after_digest_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = self.header(root, iterate=True)
+            before = "        auto data = info.Data()->Int32Value (localContext);\n"
+            after = "        auto data = info.Data().As<v8::Value>()->Int32Value (localContext);\n"
+            original = path.read_text(encoding="utf-8")
+            path.write_text(original + before, encoding="utf-8")
+            self.assertIn("v8-callback-data", mp.DEPENDENCIES["choc"]["post_patches"])
+            mp.apply_patch("choc", "v8-callback-data", root)
+            mp.apply_patch("choc", "v8-callback-data", root)
+            self.assertEqual(path.read_text(encoding="utf-8"), original + after)
+            path.write_text(original, encoding="utf-8")
+            with self.assertRaisesRegex(mp.PlanError, "callback data patch"):
+                mp.apply_patch("choc", "v8-callback-data", root)
+
 
 class ChocFileWatcherPatchTest(unittest.TestCase):
     def header(self, root: Path, edits) -> Path:

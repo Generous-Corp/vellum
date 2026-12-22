@@ -264,7 +264,7 @@ DEPENDENCIES: dict[str, dict[str, Any]] = {
         "kind": "headers",
         "sources": ["https://github.com/danielraffel/choc.git"],
         "patches": ["v8-compatibility", "json-positive-exponent", "file-watcher-lifetime"],
-        "post_patches": ["v8-module-resolution"],
+        "post_patches": ["v8-module-resolution", "v8-callback-data"],
     },
     "brotli": {"kind": "sources", "sources": ["https://github.com/google/brotli.git"]},
     "woff2": {"kind": "sources", "sources": ["https://github.com/google/woff2.git"]},
@@ -380,6 +380,7 @@ PATCHED_PATHS = {
     "json-positive-exponent": CHOC_JSON_HEADER,
     "file-watcher-lifetime": CHOC_FILE_WATCHER_HEADER,
     "v8-module-resolution": CHOC_V8_HEADER,
+    "v8-callback-data": CHOC_V8_HEADER,
 }
 CHOC_JSON_BEFORE = (
     "                    hadExponent = true;\n"
@@ -1079,6 +1080,17 @@ def apply_patch(name: str, patch: str, root: Path) -> None:
         return
     if patch == "v8-module-resolution":
         apply_choc_v8_module_patch(root)
+        return
+    if patch == "v8-callback-data":
+        header = root / CHOC_V8_HEADER
+        text = header.read_text(encoding="utf-8")
+        before = "auto data = info.Data()->Int32Value (localContext);"
+        after = "auto data = info.Data().As<v8::Value>()->Int32Value (localContext);"
+        if after in text:
+            return
+        if text.count(before) != 1:
+            raise PlanError("choc V8 callback data patch did not match reviewed source")
+        write_utf8_lf(header, text.replace(before, after))
         return
     header = root / CHOC_JSON_HEADER
     text = header.read_text(encoding="utf-8")

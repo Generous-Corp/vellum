@@ -14,8 +14,9 @@
 
 #import <QuartzCore/QuartzCore.h>
 
-#include <gpu_runtime/dawn_native_bootstrap.hpp>
-#include <gpu_runtime/gpu_surface.hpp>
+#include "framework_dawn.hpp"
+
+#include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 
 #include "webgpu/webgpu_cpp.h"
@@ -39,7 +40,7 @@
 
 namespace {
 
-using gpu_runtime::GpuSurface;
+using vellum::render::GpuSurface;
 using vellum::render::SkiaSurface;
 
 struct LayerSurface {
@@ -466,7 +467,7 @@ int main() {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
-    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
+    if (!framework_test::register_framework_dawn("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     @autoreleasepool {
         LayerSurface probe;

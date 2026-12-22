@@ -132,7 +132,7 @@
       "license": "BSD-3-Clause; bundles ICU (Unicode-3.0), zlib (Zlib) and Abseil (Apache-2.0)",
       "source": "https://github.com/danielraffel/v8-builder",
       "builder_ref": "bf4751122bf0c2c916336c73e7806e1d714536d6",
-      "built_revision": "5d1ba66e5a59",
+      "built_revision": "5d1ba66e5a5929fe76644908f9560077593e3645",
       "skia_release_tag": "chrome/m161",
       "paired_skia": "140960a2cd66c39054175e602f777a818bc24432",
       "paired_dawn": "34b40be8613254ef6e726db2c1f856707f9fbfb5",

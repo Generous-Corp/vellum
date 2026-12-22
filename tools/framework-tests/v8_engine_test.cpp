@@ -86,6 +86,20 @@ FRAMEWORK_TEST(v8_evaluates_javascript) {
     CHECK(js_string(*engine, "'A\\u030a'.normalize('NFC').length") == "1");
 }
 
+FRAMEWORK_TEST(v8_dispatches_native_callbacks_by_handle) {
+    auto engine = view::create_js_engine(view::JsEngineType::v8);
+    CHECK(engine != nullptr);
+    if (!engine)
+        return;
+    engine->register_function("firstNative", [](const choc::value::Value*, size_t) {
+        return choc::value::createInt32(4);
+    });
+    engine->register_function("secondNative", [](const choc::value::Value*, size_t) {
+        return choc::value::createInt32(2);
+    });
+    CHECK(js_string(*engine, "firstNative() * 10 + secondNative()") == "42");
+}
+
 FRAMEWORK_TEST(quickjs_is_not_reported_as_v8) {
     auto engine = view::create_js_engine(view::JsEngineType::quickjs);
     CHECK(engine->type() == view::JsEngineType::quickjs);
