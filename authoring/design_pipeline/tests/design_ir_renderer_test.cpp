@@ -3,6 +3,7 @@
 #include <design_ir_renderer.hpp>
 
 #include <vellum/graphics/paint_command.hpp>
+#include <vellum/graphics/skia_dawn_surface.hpp>
 
 #include <choc/text/choc_JSON.h>
 
@@ -67,9 +68,16 @@ bool carries_no_paint(const std::string& path) {
     return false;
 }
 
-/// Every field of a document that lowers without a finding is either read or
-/// reported: change any one of them and the result says so.
+std::string findings(const DesignIrLowering& result) {
+    std::string out;
+    for (const auto& found : result.diagnostics) out += found.node_id + " " + found.property + ": " + found.message + "\n";
+    return out;
+}
+
+/// Every field of a document is either read or reported: change any one of
+/// them and the findings change.
 void check_nothing_is_silent(const std::string& name, const ValueView& document) {
+    const auto before = findings(lower_design_ir_json(choc::json::toString(document)));
     int probes = 0;
     for (int index = 0;; ++index) {
         std::string path;
@@ -78,9 +86,17 @@ void check_nothing_is_silent(const std::string& name, const ValueView& document)
         if (path.empty()) break;
         if (carries_no_paint(path)) continue;
         ++probes;
-        check(!lower_design_ir_json(changed).diagnostics.empty(), name + " drops a change at " + path);
+        check(findings(lower_design_ir_json(changed)) != before, name + " drops a change at " + path);
     }
     check(probes > 40, name + " was probed");
+}
+
+DesignIrLowering lower_with(std::string text, std::string_view from, std::string_view to) {
+    // The diagnostics before the tree repeat its values.
+    const auto at = text.find(from, text.find("\"root\": "));
+    check(at != std::string::npos, "the fixture holds " + std::string(from));
+    if (at != std::string::npos) text.replace(at, from.size(), to);
+    return lower_design_ir_json(text);
 }
 
 void check_boxes(const std::string& name, const SceneNode& node, std::initializer_list<Rect> expected) {
@@ -118,21 +134,151 @@ void check_shapes(const Scene& scene) {
           "the scene lowers to paint commands");
 }
 
+/// The lines and widths the scene's own shaper gives a text node.
+TextLayoutMetrics drawn(const SceneNode& node) {
+    auto runs = node.text_runs;
+    if (runs.empty()) {
+        runs = {{node.text, {node.font_family, node.font_weight, node.font_size, node.letter_spacing}}};
+    }
+    TextLayoutMetrics metrics;
+    std::string error;
+    check(SkiaDawnSurface::measure_text(runs, {.layout = node.text_layout, .width = node.bounds.width}, metrics, {},
+                                        &error), node.id + " is measured: " + error);
+    return metrics;
+}
+float middle(const SceneNode& node) { return node.bounds.y + node.bounds.height * 0.5F; }
+float bottom(const SceneNode& node) { return node.bounds.y + node.bounds.height; }
+
+/// Pulp's text-runs.test.ts, from the nodes its exporter writes.
+void check_runs(const DesignIrLowering& result) {
+    const auto& nodes = result.scene->root.children;
+    const auto& mixed = nodes[0];
+    if (mixed.text_runs.size() != 2) return check(false, "a run splits its text");
+    const auto& first = mixed.text_runs[0];
+    const auto& second = mixed.text_runs[1];
+    check(first.text == "H\xC3\xA9llo " && second.text == "world", "run offsets count UTF-8 bytes");
+    check(first.style.font_weight == 700 && !first.style.underline && second.style.font_weight == 400 &&
+              second.style.underline && second.style.font_size == 12.0F && second.style.color.red8() == 255 &&
+              second.inherits_color, "a run changes only what it names");
+    check(near(middle(mixed), 30.0F) && near(mixed.bounds.x, 10.0F), "middle centres the line in its box");
+    check(nodes[1].text_runs[1].style.font_family == "Inter" && reports(result, kStyleDroppedCode, "runs[0].fontFamily"),
+          "a run in a family that is not packaged is drawn in Inter and reported");
+    check(nodes[2].text_runs.empty() && near(nodes[2].bounds.y, 0.0F), "plain text has no runs and starts at the top");
+    check(nodes[3].text_runs[0].style.letter_spacing == 4.0F && nodes[3].text_runs[1].style.letter_spacing == 0.0F,
+          "a run resets letter spacing");
+    const auto slants = [&](const SceneNode& node) {
+        return std::count_if(result.diagnostics.begin(), result.diagnostics.end(), [&](const auto& found) {
+            return found.node_id == node.id && found.property.ends_with("fontStyle");
+        });
+    };
+    check(slants(nodes[4]) == 2 && slants(nodes[5]) == 1, "every slant is reported and a reset is not");
+    const auto& empty = nodes[6];
+    check(empty.kind == SceneNode::Kind::text && empty.text.empty() && empty.font_size == 14.0F &&
+              empty.font_weight == 700 && empty.letter_spacing == 2.0F && empty.fill.red8() == 255,
+          "empty text keeps its style");
+    check(empty.text_layout && empty.text_layout->align == TextAlign::center && empty.text_layout->ellipsis &&
+              empty.text_layout->max_lines == 2U && near(empty.text_layout->line_height, 18.0F / 14.0F),
+          "empty text keeps its layout");
+    auto whole = nodes[7];
+    whole.text_layout.reset();
+    check(nodes[7].text_layout->ellipsis && drawn(nodes[7]).lines == 1 && drawn(nodes[7]).metrics.width <= 80.0F &&
+              drawn(whole).metrics.width > 80.0F, "text too wide for one line ends in an ellipsis");
+    check(reports(result, kStyleDroppedCode, "text.fontWeight"), "a weight without a packaged face is reported");
+    check(std::all_of(result.diagnostics.begin(), result.diagnostics.end(), [](const auto& found) {
+              return found.property.ends_with("fontFamily") || found.property.ends_with("fontStyle") ||
+                     (found.property.ends_with("fontWeight") && found.severity == LoweringDiagnostic::Severity::info);
+          }), "only families, slants and weights without a face are reported");
+}
+
+void check_paragraphs(const SceneNode& root) {
+    const auto& nodes = root.children;
+    for (const auto& node : nodes) {
+        const auto lines = static_cast<float>(drawn(node).lines);
+        check(node.text_layout && near(node.bounds.height, lines * node.text_layout->line_height * node.font_size),
+              node.id + " is drawn on the lines the importer placed");
+    }
+    const auto& centred = nodes[0];
+    check(centred.text_layout->align == TextAlign::center && drawn(centred).lines > 1 && centred.bounds.width == 120.0F &&
+              near(centred.bounds.height, 20.0F * static_cast<float>(drawn(centred).lines)) &&
+              near(middle(centred), 60.0F), "wrapped text keeps its width, line height and centre");
+    const auto& hugged = nodes[1];
+    check(hugged.text_layout->align == TextAlign::end && drawn(hugged).lines == 1 &&
+              hugged.bounds.width > drawn(hugged).metrics.width + 10.0F &&
+              near(hugged.bounds.x + hugged.bounds.width, 200.0F + std::ceil(drawn(hugged).metrics.width)),
+          "text in a box of its own width stays on one line and keeps its right edge");
+    const auto& cut = nodes[2];
+    check(cut.text_layout->align == TextAlign::justify && cut.text_layout->ellipsis && drawn(cut).lines == 2 &&
+              near(bottom(cut), 200.0F) && near(cut.bounds.height, 40.0F), "a line limit cuts the text at the bottom");
+    const auto& title = nodes[3];
+    check(title.text == "One \xC3\xA9lan Three-four 5Th" && drawn(title).lines == 1 && near(middle(title), 210.0F) &&
+              near(title.bounds.x + title.bounds.width * 0.5F, 100.0F),
+          "nowrap text is one line, capitalized and centred in a box taller than its font");
+    const auto& upper = nodes[4];
+    check(upper.text == "UPPER \xC3\xA9" && upper.underline && upper.strikethrough, "text is transformed and decorated");
+    check(upper.clip && near(upper.bounds.x + upper.clip->rect.x, 150.0F) &&
+              near(upper.bounds.y + upper.clip->rect.y, 100.0F) && upper.clip->rect.height == 60.0F,
+          "moving the text leaves its clip on the box");
+    const Point centre{200.0F - upper.bounds.x, 130.0F - upper.bounds.y};
+    const auto turned = upper.transform ? apply(*upper.transform, centre) : Point{};
+    check(near(turned.x, centre.x) && near(turned.y, centre.y) && !near(upper.bounds.y, 100.0F),
+          "moved text still turns about the box centre");
+    check(drawn(nodes[6]).lines == 2 && drawn(nodes[6]).metrics.width > 80.0F,
+          "a line the scene sets wider than its hugged box is not broken again");
+    // Inter's ascent and descent are 0.969 and 0.241 of its size.
+    check(std::abs(drawn(nodes[7]).metrics.baseline - (40.0F + 14.0F * (0.969F - 0.241F)) * 0.5F) < 0.5F &&
+              near(nodes[7].bounds.y, 200.0F), "a tall line has its spare height above and below the text");
+    const auto& runs = nodes[5].text_runs;
+    if (runs.size() != 5) return check(false, "each character has its run");
+    check(runs[0].text == "a" && runs[1].text == "\xC3\xA9" && runs[2].text == "\xE2\x82\xAC" &&
+              runs[3].text == "\xF0\x9F\x98\x80" && runs[4].text == "b", "runs are sorted and split between characters");
+    check(runs[0].style.letter_spacing == 1.0F && runs[1].style.letter_spacing == 0.0F && runs[1].style.strikethrough &&
+              !runs[2].style.strikethrough && runs[2].style.color.green8() == 255, "each run has its own style");
+    check(runs[0].inherits_color && !runs[2].inherits_color && !runs[3].inherits_color, "a colour a run names is its own");
+}
+
+void check_run_ranges(const std::string& paragraphs) {
+    const auto starts = lower_with(paragraphs, R"("end": 10, "start": 6)", R"("end": 11, "start": 7)");
+    const auto& moved = starts.scene->root.children[5].text_runs;
+    check(reports(starts, kStyleDroppedCode, "runs[2]") && moved[3].text == "\xF0\x9F\x98\x80" && moved[3].inherits_color &&
+              moved[4].text == "b" && !moved[4].inherits_color, "a run that starts inside a character starts after it");
+    const std::string end = R"("end": 3, "letterSpacing": )";
+    const auto overlap = lower_with(paragraphs, end, R"("end": 6, "letterSpacing": )");
+    check(reports(overlap, kStyleDroppedCode, "runs[0]") &&
+              overlap.scene->root.children[5].text_runs[1].text == "\xC3\xA9\xE2\x82\xAC", "the earlier run wins an overlap");
+    const auto ends = lower_with(paragraphs, end, R"("end": 2, "letterSpacing": )");
+    check(reports(ends, kStyleDroppedCode, "runs[1]") && ends.scene->root.children[5].text_runs[1].text == "\xC3\xA9",
+          "a run that ends inside a character ends after it");
+}
+
+/// The strings of Pulp's font goldens. Their pixels are not compared.
+void check_fonts(const DesignIrLowering& result) {
+    const auto& nodes = result.scene->root.children;
+    check(near(drawn(nodes[0]).metrics.width, 33.74F), "Inter sets Hello");
+    const auto cjk = drawn(nodes[1]).metrics;
+    // Noto Sans JP sets each character one em wide under an ascent of 1.16.
+    auto natural = nodes[1];
+    natural.text_layout.reset();
+    check(near(cjk.width, 42.0F) && near(drawn(natural).metrics.baseline, 16.24F), "Japanese falls back to Noto Sans JP");
+    check(near(drawn(nodes[2]).metrics.width, 11.0F * 7.2F), "JetBrains Mono is monospaced");
+    auto regular = nodes[3];
+    regular.font_weight = 400;
+    check(nodes[3].font_family == "Jost" && drawn(nodes[3]).metrics.width > drawn(regular).metrics.width + 1.0F,
+          "a quoted family list finds the packaged bold face");
+    check(std::count_if(result.diagnostics.begin(), result.diagnostics.end(), [](const auto& found) {
+              return found.message.starts_with("no packaged Noto Sans JP face");
+          }) == 1, "Japanese at a regular weight is reported");
+    check(result.diagnostics.size() == 2 && reports(result, kNodeContentDroppedCode, "fontFamilyAssets"),
+          "the document's own fonts are reported");
+}
+
 void check_text(const SceneNode& root) {
     const auto& first = root.children[0];
     check(first.kind == SceneNode::Kind::text && first.text == "Line one\n\"H\xC3\xA9llo\" \xF0\x9F\x98\x80",
           "text keeps its newline, quotes and code points");
     check(first.font_size == 20.0F && first.font_weight == 700 && first.letter_spacing == 1.0F &&
               first.fill.blue8() == 255 && first.fill.red8() == 0, "text keeps its style");
-    check(first.bounds.width > 40.0F && first.bounds.height > 40.0F, "both lines are measured");
-    check(near(root.children[1].bounds.y, first.bounds.height + 4.0F), "measured text takes room in its column");
-}
-
-DesignIrLowering lower_with(std::string text, std::string_view from, std::string_view to) {
-    const auto at = text.find(from);
-    check(at != std::string::npos, "the fixture holds " + std::string(from));
-    if (at != std::string::npos) text.replace(at, from.size(), to);
-    return lower_design_ir_json(text);
+    check(drawn(first).lines == 2 && first.bounds.height > 40.0F, "both lines are drawn");
+    check(root.children[1].bounds.y > bottom(first) + 3.9F, "measured text takes room in its column");
 }
 
 void check_refusals(const ValueView& document) {
@@ -191,13 +337,20 @@ int main(int argc, char** argv) {
     if (offsets.scene) check_boxes("offsets", offsets.scene->root, placed);
     check(offsets.scene.has_value(), "offsets are lowered");
     boxes("constraints", {{100, 0, 100, 40}, {200, 40, 100, 40}, {0, 80, 100, 120}});
-    for (const auto name : {"wrap", "grow", "sizing", "limits", "shrink", "edges", "absolute", "constraints", "shapes", "text"}) {
+    for (const auto name : {"wrap", "grow", "sizing", "limits", "shrink", "edges", "absolute", "constraints", "shapes",
+                            "text", "paragraphs", "runs", "fonts"}) {
         const auto result = lower(name);
-        check(result.scene && result.diagnostics.empty(), std::string(name) + " is lowered without a finding");
+        const bool finds = std::string_view(name) == "runs" || std::string_view(name) == "fonts";
+        check(result.scene && (finds || result.diagnostics.empty()),
+              std::string(name) + " is lowered without a finding");
         check_nothing_is_silent(name, cases[name]);
     }
     if (const auto shapes = lower("shapes"); shapes.scene) check_shapes(*shapes.scene);
     if (const auto text = lower("text"); text.scene) check_text(text.scene->root);
+    if (const auto runs = lower("runs"); runs.scene) check_runs(runs);
+    if (const auto fonts = lower("fonts"); fonts.scene) check_fonts(fonts);
+    if (const auto paragraphs = lower("paragraphs"); paragraphs.scene) check_paragraphs(paragraphs.scene->root);
+    check_run_ranges(choc::json::toString(cases["paragraphs"]));
     const auto escaped = lower_with(choc::json::toString(cases["text"]), "\"Below\"", R"("{n}\t\u00e9\ud83d\ude00")");
     check(escaped.scene && escaped.scene->root.children[1].text == "{n}\t\xC3\xA9\xF0\x9F\x98\x80",
           "text keeps its braces and its escapes are decoded");
@@ -205,13 +358,20 @@ int main(int argc, char** argv) {
     check(reports(control, kNodeContentDroppedCode, "audioWidgetSentinel"), "a control is reported");
 
     const auto unlowered = lower("unlowered");
-    for (const auto property : {"justify", "gridTemplateColumns", "overflow", "fontStyle", "verticalAlign",
-                                "line_height", "text_decoration", "runs", "transform", "backgroundLinearGradient",
+    for (const auto property : {"justify", "gridTemplateColumns", "overflow", "fontStyle", "fontFamily",
+                                "line_height", "text_decoration", "text_transform", "white_space", "text_overflow",
+                                "runs[0]", "runs[1].color", "runs[1].italic", "runs[1].fontVariant",
+                                "runs[1].textDecoration", "runs[2]",
+                                "figma:text_auto_resize", "figma:text_truncation", "figma:hyperlink",
+                                "ellipsis", "runs", "transform", "backgroundLinearGradient",
                                 "boxShadow", "clipPath", "filter", "compositing", "border", "borderTopLeftRadius",
-                                "textAlign", "z_index", "assetRef", "visible", "blend_mode", "properties.path"}) {
+                                "z_index", "assetRef", "visible", "blend_mode", "properties.path"}) {
         check(reports(unlowered, kStyleDroppedCode, property) || reports(unlowered, kLayoutApproximatedCode, property),
               std::string("reports ") + property);
     }
+    check(reports(unlowered, kStyleDroppedCode, "figma:max_lines") &&
+              reports(unlowered, kLayoutApproximatedCode, "figma:max_lines"),
+          "reports a line limit it cannot read and one its box ignores");
     check(std::count_if(unlowered.diagnostics.begin(), unlowered.diagnostics.end(), [](const auto& found) {
               return found.code == kNodeContentDroppedCode;
           }) == 3, "reports the image, the path and the button text it does not draw");

@@ -99,7 +99,8 @@ if(VELLUM_BUILD_TESTS)
     add_test(NAME vellum.design-pipeline COMMAND vellum-design-pipeline-test)
 
     add_executable(vellum-design-ir-renderer-test tests/design_ir_renderer_test.cpp)
-    target_link_libraries(vellum-design-ir-renderer-test PRIVATE vellum-design-ir-renderer Vellum::DesignPipeline)
+    target_link_libraries(vellum-design-ir-renderer-test PRIVATE
+        vellum-design-ir-renderer Vellum::DesignPipeline Vellum::Gpu)
     set_target_properties(vellum-design-ir-renderer-test PROPERTIES
         OSX_ARCHITECTURES arm64
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}

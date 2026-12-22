@@ -7,7 +7,8 @@
   "policy": "Vellum-owned lowering of normalized DesignIR to a scene. Layout runs in the mirrored importer; the layout vocabulary and the paint and text mapping follow the files below.",
   "files": [
     {"pulp_path": "core/view/src/design_import_native_common.cpp", "pulp_sha256": "fa004791fad10e0e6b43c322de583376719b1dd9ad5eee66960cf9c35a329bdf", "vellum_path": "authoring/design_pipeline/src/design_ir_renderer.cpp"},
-    {"pulp_path": "core/view/src/design_ir_json.cpp", "pulp_sha256": "4b89471853d32c98ec774c6d76047338ae5a36e8ba3d5b44eb3ea5504c7541e1", "vellum_path": "authoring/design_pipeline/src/design_ir_renderer.cpp"}
+    {"pulp_path": "core/view/src/design_ir_json.cpp", "pulp_sha256": "4b89471853d32c98ec774c6d76047338ae5a36e8ba3d5b44eb3ea5504c7541e1", "vellum_path": "authoring/design_pipeline/src/design_ir_renderer.cpp"},
+    {"pulp_path": "core/view/src/widgets/label.cpp", "pulp_sha256": "d2a9bb28d1ac6dc83635d65419b3f498faa1d3a85b5621eec767b005078cec0e", "vellum_path": "authoring/design_pipeline/src/design_ir_renderer.cpp"}
   ],
   "test_port": {
     "origin_commit": "752ce3e36d59a91b76e536595d7abfbcee305203",
@@ -15,6 +16,7 @@
       {"pulp_path": "tools/figma-plugin/test/layout.test.ts", "pulp_sha256": "c6c363c1689c08acfb8ff4cdbfe6ea587c792471e3aa7d5cecc431a68091e500", "vellum_path": "fixtures/design-ir/renderer-sources.json"},
       {"pulp_path": "tools/figma-plugin/test/constraints.test.ts", "pulp_sha256": "52ee04fde2b6eac69f188a39d58286f1e75920a25df8b648b060f4152ef0f22f", "vellum_path": "fixtures/design-ir/renderer-sources.json"},
       {"pulp_path": "tools/figma-plugin/test/transform.test.ts", "pulp_sha256": "f238f28b63ddccecbc36eee99527a34962f6eb253821329eb35259642832e1cc", "vellum_path": "fixtures/design-ir/renderer-sources.json"},
+      {"pulp_path": "tools/figma-plugin/test/text-runs.test.ts", "pulp_sha256": "c1bd2ac2eaaf21465cc3992c15ff6f16deb7dccf38dfd0463f271d72f08aedaa", "vellum_path": "fixtures/design-ir/renderer-sources.json"},
       {"pulp_path": "test/test_import_object_coverage.cpp", "pulp_sha256": "207a1824609c24da3312b7db98345c5d57c8747f1c6d9e687df6f22c4e63578e", "vellum_path": "authoring/design_pipeline/tests/design_ir_renderer_test.cpp"}
     ]
   }
