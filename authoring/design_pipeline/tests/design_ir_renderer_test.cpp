@@ -4,6 +4,7 @@
 
 #include <vellum/graphics/paint_command.hpp>
 #include <vellum/graphics/skia_dawn_surface.hpp>
+#include <vellum/graphics/skia_raster_surface.hpp>
 
 #include <choc/text/choc_JSON.h>
 
@@ -250,10 +251,43 @@ void check_run_ranges(const std::string& paragraphs) {
           "a run that ends inside a character ends after it");
 }
 
-/// The strings of Pulp's font goldens. Their pixels are not compared.
+/// Draws a node as Pulp's font goldens do: black on white in 128 by 32 pixels,
+/// from x 4 on a baseline at 22.
+SkiaRasterFrame golden_frame(SceneNode node) {
+    node.fill = Color::hex(0x000000);
+    node.bounds.x = 4.0F;
+    node.bounds.y = 22.0F - drawn(node).metrics.baseline;
+    Scene scene;
+    scene.width = 128.0F;
+    scene.height = 32.0F;
+    scene.background = Color::hex(0xFFFFFF);
+    scene.root.bounds = {0.0F, 0.0F, 128.0F, 32.0F};
+    scene.root.children = {std::move(node)};
+    std::string error;
+    auto frame = render_skia_raster_rgba(scene, {}, &error);
+    check(frame.width == 128U && frame.height == 32U, "the golden is drawn: " + error);
+    return frame;
+}
+/// Pulp's macOS digest: the pixels with ink and their summed darkness, to 5%.
+void check_golden(const SceneNode& node, double ink, double darkness) {
+    const auto frame = golden_frame(node);
+    double found_ink = 0.0;
+    double found_darkness = 0.0;
+    for (std::size_t i = 0; i < frame.pixels.size(); i += 4U) {
+        found_ink += frame.pixels[i] < 255U ? 1.0 : 0.0;
+        found_darkness += 255.0 - frame.pixels[i];
+    }
+    check(std::abs(found_ink - ink) <= ink * 0.05 && std::abs(found_darkness - darkness) <= darkness * 0.05,
+          node.text + " has " + std::to_string(found_ink) + " pixels of ink, darkness " + std::to_string(found_darkness));
+    check(golden_frame(node).pixels == frame.pixels, node.text + " is drawn alike twice");
+}
+
+/// The strings of Pulp's font goldens. The Japanese digest is not met: Pulp
+/// takes a system face, and the packaged one is drawn at its thin default.
 void check_fonts(const DesignIrLowering& result) {
     const auto& nodes = result.scene->root.children;
-    check(near(drawn(nodes[0]).metrics.width, 33.74F), "Inter sets Hello");
+    check_golden(nodes[0], 210.0, 30518.0);
+    check_golden(nodes[2], 355.0, 47560.0);
     const auto cjk = drawn(nodes[1]).metrics;
     // Noto Sans JP sets each character one em wide under an ascent of 1.16.
     auto natural = nodes[1];
