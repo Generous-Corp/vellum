@@ -1,0 +1,25 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "generate-swiftui",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "e25601f7aed8832789c4be5b7f65f8eec13ec6b5",
+  "license": "MIT",
+  "policy": "Vellum-owned JavaScript port of the SwiftUI view tree, visual lowering, and fidelity reporting for canonical DesignIR.",
+  "files": [
+    {
+      "pulp_path": "core/view/src/design_swift_codegen.cpp",
+      "pulp_sha256": "a73c71b48c07f7c5fcc8055f7c493d7c4be6c5c2dcd75b49e1d242ff52cf08ee",
+      "vellum_path": "packages/vellum-design-ir/src/generate-swiftui.js"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "e25601f7aed8832789c4be5b7f65f8eec13ec6b5",
+    "files": [
+      {
+        "pulp_path": "test/test_design_swift_codegen.cpp",
+        "pulp_sha256": "ffb83f27a848e2ef018a0793ba4bf4902666df0b8cd5e2bea0d949af4c76cd56",
+        "vellum_path": "packages/vellum-design-ir/test/generate-swiftui.test.js"
+      }
+    ]
+  }
+}
