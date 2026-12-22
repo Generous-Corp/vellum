@@ -31,3 +31,24 @@ test('returns no source for unsupported or empty input', () => {
   assert.equal(result.source, '');
   assert.equal(result.matchedClauses, 0);
 });
+
+test('prefers the specific React Native fingerprint over generic v0 JSX', () => {
+  const result = detectSource(
+    "import React from 'react'; import {View, Text, StyleSheet} from 'react-native'; "
+      + 'export default function App(){return <View><Text>Hi</Text></View>} '
+      + 'StyleSheet.create({root:{}})',
+    {filename: 'App.tsx'},
+  );
+  assert.equal(result.source, 'react-native');
+  assert.equal(result.confidencePct, 100);
+});
+
+test('prefers the specific Pencil fingerprint over generic v0 JSX', () => {
+  const result = detectSource(
+    "/* pencil export */ import React from 'react'; "
+      + 'export default function App(){return <div>Hello</div>}',
+    {filename: 'App.tsx'},
+  );
+  assert.equal(result.source, 'pencil');
+  assert.equal(result.confidencePct, 100);
+});

@@ -82,7 +82,12 @@ export function detectSource(input, options = {}) {
   ]);
 
   const viable = candidates.filter(candidate => candidate.accepted && candidate.matchedClauses > 0);
-  viable.sort((a, b) => b.confidencePct - a.confidencePct || b.matchedClauses - a.matchedClauses);
+  viable.sort((a, b) =>
+    b.confidencePct - a.confidencePct
+    || a.totalClauses - b.totalClauses
+    || b.matchedClauses - a.matchedClauses
+    || a.source.localeCompare(b.source)
+  );
   const best = viable[0] ?? {
     source: '', formatVersion: '', parserVersion: '', matchedClauses: 0,
     totalClauses: 0, confidencePct: 0, matchedKinds: [],
