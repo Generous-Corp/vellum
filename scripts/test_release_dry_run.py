@@ -1828,14 +1828,16 @@ class IOSSdkReleaseContract(unittest.TestCase):
             for platform, job in (("darwin-arm64", "gpu-macos-arm64"),
                                   ("darwin-x64", "sdk-intel-release"),
                                   ("ios-device-arm64", "sdk-ios-device-release"),
-                                  ("ios-simulator-arm64", "sdk-ios-simulator-release")):
+                                  ("ios-simulator-arm64", "sdk-ios-simulator-release"),
+                                  ("android-arm64-v8a", "sdk-android-release"),
+                                  ("android-x86_64", "sdk-android-release")):
                 with self.subTest(platform=platform):
                     leg = root / "gpu" / platform
                     leg.mkdir(parents=True)
                     binding_path = leg / "renderer-binding.json"
                     lock_path.write_text(json.dumps(lock))
                     expected = (lock["platforms"][platform]["sha256"]
-                                if platform in matrix.IOS_PLATFORMS else desktop_digest)
+                                if platform in matrix.PLATFORM_RENDERER_DIGESTS else desktop_digest)
                     binding = {"schema": "vellum.renderer-leg-binding.v1", "platform": platform,
                                "source_job": job, "source_run_id": 41, "source_job_id": 52,
                                "source_run_attempt": 1, "source_commit": source,
@@ -1866,7 +1868,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                                          ("renderer_lock_sha256", "0" * 64)):
                         done = verify({**binding, field: wrong})
                         self.assertNotEqual(done.returncode, 0)
-                    if platform in matrix.IOS_PLATFORMS:
+                    if platform in matrix.PLATFORM_RENDERER_DIGESTS:
                         for row in (None, {}, {"sha256": None}, {"sha256": "bad"}):
                             bad_lock = {**lock, "platforms": {**lock["platforms"], platform: row}}
                             lock_path.write_text(json.dumps(bad_lock))
@@ -1879,6 +1881,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
         source = (ROOT / "scripts/sdk_release_matrix.py").read_text()
         self.assertIn('"ios-device-arm64": "sdk-ios-device-release"', source)
         self.assertIn('"ios-simulator-arm64": "sdk-ios-simulator-release"', source)
+        self.assertIn('"android-arm64-v8a": "sdk-android-release"', source)
+        self.assertIn('"android-x86_64": "sdk-android-release"', source)
 
 
 if __name__ == "__main__":
