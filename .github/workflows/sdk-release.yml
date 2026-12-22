@@ -995,6 +995,22 @@ jobs:
             fi
             proof+=("--$flag" "$lock_root/renderer-$flag")
           done < "$lock_root/renderer-assets.tsv"
+          renderer_release="$(python3 -I - "$lock_root/renderer-attestation.json" <<'PY'
+          import json, sys
+          print(json.load(open(sys.argv[1]))["artifact"]["release_tag"])
+          PY
+          )"
+          # iOS archives have separate builder attestations. Verify each selected
+          # platform's archive and legal manifest against its own Sigstore bundle;
+          # the shared proof above still verifies the toolchain receipt.
+          while read -r platform _; do
+            case "$platform" in
+              ios-device-arm64|ios-simulator-arm64)
+                python3 -I scripts/renderer_platform_evidence.py verify \
+                  --release "$renderer_release" --platform "$platform"
+                ;;
+            esac
+          done <<< "$(python3 -I scripts/sdk_release_matrix.py legs)"
           # Each selected leg must carry a renderer binding produced by its
           # successful source job. The binding ties the renderer archive and
           # tagged lock digest to that leg's build evidence. iOS bindings use

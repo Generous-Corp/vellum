@@ -1570,7 +1570,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
         start = finalizer.index(finalizer_guard)
         self.assertLess(finalizer.index("continue", start), finalizer.index("fi", start))
 
-    def test_sdk_source_receipt_preserves_desktop_checks_and_ios_exclusions(self) -> None:
+    def test_sdk_source_receipt_preserves_desktop_checks_and_ios_checks(self) -> None:
         import fetch_view_audio_archive as fetch
 
         descriptor = {
@@ -1583,7 +1583,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
         descriptor_digest = "c" * 64
         for platform in ("darwin-universal", "darwin-arm64", "linux-x64", "windows-x64",
                          "darwin-x64", *matrix.IOS_PLATFORMS):
-            required = platform not in ("darwin-x64", *matrix.IOS_PLATFORMS)
+            required = platform != "darwin-x64"
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 trusted = root / "trusted"

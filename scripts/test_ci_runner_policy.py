@@ -2046,6 +2046,9 @@ class RunnerPolicyTests(unittest.TestCase):
         for needle in ("renderer-binding.json", "renderer_lock_sha256",
                        "renderer_archive_sha256", "renderer binding does not match the tagged source"):
             self.assertIn(needle, verifier)
+        self.assertIn("python3 -I scripts/renderer_platform_evidence.py verify", eligibility)
+        self.assertIn('--release "$renderer_release" --platform "$platform"', eligibility)
+        self.assertIn("ios-device-arm64|ios-simulator-arm64", eligibility)
         # Negative control: the leg-binding loop is required in addition to the
         # one global renderer attestation, so a global-only verifier fails this test.
         self.assertEqual(eligibility.count("verify-renderer-binding"), 1)
@@ -2137,6 +2140,9 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn('{builder}/releases/download/{tag}/{name}', eligibility_step)
         self.assertNotIn('asset["url"]', eligibility_step)
         self.assertIn("python3 -I tools/provenance/verify_renderer_dependency.py", eligibility_step)
+        self.assertIn("python3 -I scripts/renderer_platform_evidence.py verify", eligibility_step)
+        self.assertIn('--release "$renderer_release" --platform "$platform"', eligibility_step)
+        self.assertIn("ios-device-arm64|ios-simulator-arm64", eligibility_step)
         # The release JSON comes from the authenticated API, not plain curl.
         self.assertIn('gh api "${url#api:}"', eligibility_step)
         # Only builder records vouch for the renderer: no owner signature is read.
