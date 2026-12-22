@@ -1,0 +1,35 @@
+{
+  "schema": "vellum.importer-origin.v1",
+  "importer": "generate-swiftui-theme",
+  "origin_repository": "Generous-Corp/pulp",
+  "origin_commit": "dfdca7266afafd77d7ee0c6f6a93bd70dbb7f9f9",
+  "license": "MIT",
+  "policy": "Vellum-owned JavaScript port of the Pulp SwiftUI theme emitter and its token formatting helpers.",
+  "files": [
+    {
+      "pulp_path": "core/view/src/design_swift_codegen.cpp",
+      "pulp_sha256": "a73c71b48c07f7c5fcc8055f7c493d7c4be6c5c2dcd75b49e1d242ff52cf08ee",
+      "vellum_path": "packages/vellum-design-ir/src/generate-swiftui-theme.js"
+    },
+    {
+      "pulp_path": "core/view/src/design_ir_helpers.hpp",
+      "pulp_sha256": "186e07f4ff89288546613c59ef0548050df0a245c4920d6f56cc33d75366719b",
+      "vellum_path": "packages/vellum-design-ir/src/generate-swiftui-theme.js"
+    },
+    {
+      "pulp_path": "core/view/include/pulp/view/design_codegen.hpp",
+      "pulp_sha256": "95bcb46e33c71efd8c653085fba740ef16a124190252a125e89aced2f06582b1",
+      "vellum_path": "packages/vellum-design-ir/src/generate-swiftui-theme.js"
+    }
+  ],
+  "test_port": {
+    "origin_commit": "dfdca7266afafd77d7ee0c6f6a93bd70dbb7f9f9",
+    "files": [
+      {
+        "pulp_path": "test/test_design_swift_codegen.cpp",
+        "pulp_sha256": "ffb83f27a848e2ef018a0793ba4bf4902666df0b8cd5e2bea0d949af4c76cd56",
+        "vellum_path": "packages/vellum-design-ir/test/generate-swiftui-theme.test.js"
+      }
+    ]
+  }
+}
