@@ -304,31 +304,7 @@ async function importDesign(project, args) {
             diagnostics: conflictsAsDiagnostics(applied.conflicts),
         });
     }
-    if (args['fail-on-unbound-buttons'] || args['fail-on-unbound-interactions']) {
-        if (!['html', 'claude-design'].includes(sourceType) || !loaded.captureBytes) {
-            fail('invalid_arguments', 'Strict interaction checks require a browser capture import');
-        }
-        if (args['fail-on-unbound-interactions']) requireBrowserInteractionBindings(applied);
-        if (args['fail-on-unbound-buttons']) requireBrowserButtonBindings(applied);
-    }
-    if (args['fail-on-unresolved-svg']) {
-        if (!['html', 'claude-design'].includes(sourceType) || !loaded.captureBytes) {
-            fail('invalid_arguments', 'Strict SVG checks require a browser capture import');
-        }
-        const losses = loaded.document.lossReport.losses.filter(({ code }) =>
-            code === 'browser-svg-paint-unmaterialized' ||
-            code === 'browser-svg-filter-unmaterialized' ||
-            code === 'browser-svg-label-paint-order-approximated');
-        if (losses.length) {
-            fail('unresolved_browser_svg', 'Browser SVG paint could not be materialized faithfully', {
-                diagnostics: losses.flatMap(({ code, message, detail }) =>
-                    detail.map(({ domNodeIndex, semanticId, reasons }) => ({
-                        code, level: 'error',
-                        message: `${semanticId ?? `DOM node ${domNodeIndex}`}: ${reasons?.join('; ') ?? message}`,
-                    }))),
-            });
-        }
-    }
+    requireFaithfulBrowserImport(args, sourceType, loaded, applied);
     const assets = await planAssets(sourcePath, loaded, paths);
     const files = generatedFiles({
         applied,
@@ -369,6 +345,34 @@ async function importDesign(project, args) {
         sourceKey,
         summary: summarizeDesignIR(loaded.document),
     }, [...loaded.backendDiagnostics, ...assets.diagnostics]);
+}
+
+function requireFaithfulBrowserImport(args, sourceType, loaded, applied) {
+    if (args['fail-on-unbound-buttons'] || args['fail-on-unbound-interactions']) {
+        if (!['html', 'claude-design'].includes(sourceType) || !loaded.captureBytes) {
+            fail('invalid_arguments', 'Strict interaction checks require a browser capture import');
+        }
+        if (args['fail-on-unbound-interactions']) requireBrowserInteractionBindings(applied);
+        if (args['fail-on-unbound-buttons']) requireBrowserButtonBindings(applied);
+    }
+    if (args['fail-on-unresolved-svg']) {
+        if (!['html', 'claude-design'].includes(sourceType) || !loaded.captureBytes) {
+            fail('invalid_arguments', 'Strict SVG checks require a browser capture import');
+        }
+        const losses = loaded.document.lossReport.losses.filter(({ code }) =>
+            code === 'browser-svg-paint-unmaterialized' ||
+            code === 'browser-svg-filter-unmaterialized' ||
+            code === 'browser-svg-label-paint-order-approximated');
+        if (losses.length) {
+            fail('unresolved_browser_svg', 'Browser SVG paint could not be materialized faithfully', {
+                diagnostics: losses.flatMap(({ code, message, detail }) =>
+                    detail.map(({ domNodeIndex, semanticId, reasons }) => ({
+                        code, level: 'error',
+                        message: `${semanticId ?? `DOM node ${domNodeIndex}`}: ${reasons?.join('; ') ?? message}`,
+                    }))),
+            });
+        }
+    }
 }
 
 async function reimportDesignFilesystem(project, args) {
@@ -431,6 +435,7 @@ async function reimportDesignFilesystem(project, args) {
                 2,
             );
         }
+        requireFaithfulBrowserImport(args, lockedSource.adapter, loaded, applied);
         const generated = generatedFiles({
             applied,
             assets,
@@ -482,6 +487,9 @@ async function reimportDesignFilesystem(project, args) {
         }, [...loaded.backendDiagnostics, ...assets.diagnostics]);
     }
     const result = reimportDesign(previous, loaded.document, overlay);
+    if (result.accepted) {
+        requireFaithfulBrowserImport(args, lockedSource.adapter, loaded, result);
+    }
     const assets = await planAssets(sourcePath, loaded, paths);
 
     await assertImmutableSnapshot(paths.snapshotSource, loaded.sourceBytes);
