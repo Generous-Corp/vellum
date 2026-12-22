@@ -2458,6 +2458,12 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn('asset != "skia-build-linux-arm64-gpu-release.zip"', job)
         self.assertIn("-B build-linux-arm64", job)
         self.assertIn("--test-dir build-linux-arm64", job)
+        self.assertIn("Build and validate the installed Linux ARM64 SDK smoke", job)
+        self.assertIn("--target linux-arm64", job)
+        self.assertIn("--skia-archive \"$VELLUM_SKIA_ARCHIVE\"", job)
+        self.assertIn("sdk_installed_consumer", job)
+        self.assertIn("forbid_path", job)
+        self.assertIn("software Vulkan adapter", job)
         self.assertIn("-L linux-host --no-tests=error", job)
         index = json.loads(
             (ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8")
