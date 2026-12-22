@@ -69,6 +69,7 @@ GPU_MIRROR = SdkProfile("gpu-mirror", application=False)
 PROFILES = {
     "darwin-arm64": NATIVE_APPLICATION,
     "darwin-x64": GPU_MIRROR,
+    "darwin-universal": NATIVE_APPLICATION,
     "linux-x64": GPU_MIRROR,
     "windows-x64": GPU_MIRROR,
     "android-arm64-v8a": GPU_MIRROR,
@@ -81,6 +82,13 @@ def sdk_profile(target: str) -> SdkProfile:
     if profile is None:
         raise ArtifactError(f"no pinned-Skia SDK profile for target {target!r}")
     return profile
+
+
+def universal_leg_profile(target: str) -> SdkProfile:
+    """Both intermediate macOS payloads carry the universal application's profile."""
+    if target not in ("darwin-arm64", "darwin-x64"):
+        raise ArtifactError(f"not a universal macOS build leg: {target!r}")
+    return sdk_profile("darwin-universal")
 
 
 def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
