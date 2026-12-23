@@ -237,7 +237,9 @@ PackagedFontSet* packaged_fonts(const std::filesystem::path& directory,
         }
         loaded.collection = sk_make_sp<skia::textlayout::FontCollection>();
         loaded.collection->setAssetFontManager(provider);
-        loaded.collection->setDefaultFontManager(provider, std::vector<SkString>{
+        // The packaged asset manager wins for matching families. Explicit
+        // names may then resolve locally without enabling glyph fallback.
+        loaded.collection->setDefaultFontManager(manager, std::vector<SkString>{
             SkString("Inter"), SkString("Noto Sans JP"), SkString("Noto Sans Arabic")});
         loaded.collection->disableFontFallback();
         cached = font_cache.emplace(cache_key, std::move(loaded)).first;
@@ -329,6 +331,7 @@ void collect_missing_glyphs(const GlyphQuery& query, MissingGlyphs policy,
         return;
     }
     const auto families = run_families(family);
+    const auto faces = fonts.collection->findTypefaces(families, SkFontStyle::Normal());
     const auto& unicode = text_unicode();
     std::vector<std::uint32_t> found;
     for (std::size_t offset = 0U; offset < text.size();) {
@@ -339,7 +342,8 @@ void collect_missing_glyphs(const GlyphQuery& query, MissingGlyphs policy,
             ? families_cover(decoded.code_point, families, fonts) ||
                   (unicode && unicode->isDefaultIgnorable(static_cast<SkUnichar>(decoded.code_point)))
             : has_packaged_glyph(decoded.code_point, fonts.typefaces);
-        if (!covered) found.push_back(decoded.code_point);
+        if (!covered && !has_packaged_glyph(decoded.code_point, faces))
+            found.push_back(decoded.code_point);
     }
     constexpr std::size_t kMissingBudget = 8U * 1024U * 1024U;
     const std::size_t bytes = key.size() + found.size() * sizeof(std::uint32_t) + 64U;
@@ -396,8 +400,10 @@ bool shape_paragraph(const ParagraphRequest& request, ShapedParagraph& shaped,
     for (const auto& requested : request.runs) {
         if (requested.text.empty()) continue;
         skia::textlayout::TextStyle style;
-        style.setFontFamilies(run_families(requested.style.font_family));
-        style.setFontStyle(font_style(requested.style));
+        const auto families = run_families(requested.style.font_family);
+        const auto face_style = font_style(requested.style);
+        style.setFontFamilies(families);
+        style.setFontStyle(face_style);
         style.setFontSize(std::max(1.0F, requested.style.font_size));
         style.setLetterSpacing(requested.style.letter_spacing);
         style.setFontEdging(SkFont::Edging::kAntiAlias);
@@ -416,11 +422,15 @@ bool shape_paragraph(const ParagraphRequest& request, ShapedParagraph& shaped,
         style.setDecoration(static_cast<skia::textlayout::TextDecoration>(decoration));
         style.setDecorationColor(foreground.getColor());
         builder->pushStyle(style);
-        const auto text = box
-            ? replace_unsupported_text(requested.text, [](std::uint32_t) { return true; })
-            : replace_unsupported_text(requested.text, [fonts](std::uint32_t code_point) {
-                  return has_packaged_glyph(code_point, fonts->typefaces);
-              });
+        std::vector<sk_sp<SkTypeface>> named_faces;
+        if (!box && std::any_of(requested.text.begin(), requested.text.end(),
+                                [](unsigned char byte) { return byte >= 0x80U; })) {
+            named_faces = fonts->collection->findTypefaces(families, face_style);
+        }
+        const auto text = replace_unsupported_text(requested.text, [&](std::uint32_t code_point) {
+            return box || has_packaged_glyph(code_point, fonts->typefaces) ||
+                has_packaged_glyph(code_point, named_faces);
+        });
         builder->addText(text.data(), text.size());
         builder->pop();
     }

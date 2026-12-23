@@ -10,7 +10,7 @@
 #include <string_view>
 #include <vector>
 
-// Paragraph shaping over Vellum's packaged fonts, free of scene types: a
+// Paragraph shaping with packaged and explicitly named local fonts, free of scene types: a
 // request names its runs, styles and width, and the result is a laid-out
 // SkParagraph. Every paragraph is built and laid out under one lock around
 // the shared packaged-font collection.
@@ -59,7 +59,7 @@ struct ParagraphWrap final {
     bool ellipsis = false;
 };
 
-/// How a character no packaged face covers is drawn.
+/// How a character with no covering face is drawn.
 enum class MissingGlyphs : std::uint8_t {
     /// Replaced with `?`.
     question_mark,
@@ -89,9 +89,10 @@ struct ShapedParagraph final {
     std::vector<std::uint32_t> unresolved;
 };
 
-/// Shapes and lays out `request`. Each run tries its own family, then Noto
-/// Sans Arabic, Noto Sans JP and Inter, character by character; host fonts are
-/// never consulted. Invalid UTF-8 is replaced with `?`.
+/// Shapes and lays out `request`. An explicitly named family can resolve to
+/// an installed font. Bundled faces take precedence for the same family, and
+/// the fallback families remain Noto Sans Arabic, Noto Sans JP and Inter.
+/// Invalid UTF-8 is replaced with `?`.
 [[nodiscard]] bool shape_paragraph(const ParagraphRequest& request, ShapedParagraph& shaped,
                                    std::string* error = nullptr);
 
@@ -104,7 +105,7 @@ struct GlyphQuery final {
 /// For each query, the code points of its text that `shape_paragraph` cannot
 /// draw under `policy`, in text order: with `notdef_box` those no face of the
 /// run's families covers, leaving out default-ignorable ones the shaper draws
-/// as nothing; with `question_mark` those no packaged face covers. Invalid
+/// as nothing; with `question_mark` those no available face covers. Invalid
 /// sequences are not reported. Each text's result is remembered, so a repeat
 /// is not scanned again. Empty when the fonts cannot be loaded.
 [[nodiscard]] std::vector<std::vector<std::uint32_t>> find_missing_glyphs(
