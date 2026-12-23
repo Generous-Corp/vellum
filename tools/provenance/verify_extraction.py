@@ -976,17 +976,31 @@ PULP_DEPENDENCY_MANIFEST = "tools/deps/manifest.json"
 RENDERER_ASSET_KEY = "mac-universal"
 # The one renderer pin a Pulp export receipt may still carry after Vellum's lock
 # moved to the attested release of the same milestone: Pulp's own determinism
-# pin names the bare chrome/m158 asset and its complete source tuple. It is
-# accepted only as this exact immutable pin; every other field, asset, builder,
-# URL, source commit or milestone is judged against the lock as before.
+# pin names the bare chrome/m158 asset and its builder. The source tuple must
+# still match the lock.
 PRIOR_RENDERER_PIN = {
-    "skia_branch": "chrome/m158",
-    "skia_commit": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
-    "built_dawn": "1716e88cc9e58398fab5d4473f7f2e858667b677",
     "archive_sha256": "dca73c0eee5b0f6d129fe357d0754f7165c6b436051e0de947aeedd3e1bde250",
     "archive_url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m158/"
                    "skia-build-mac-universal-gpu-release.zip",
     "skia_builder_ref": "312f05e24a5d5a45d4a3e70ca70ff3ccff1b4d97",
+}
+# The immutable framework transfer retains its M158 export receipt. Only
+# those receipt bytes may pair that pin with the attested M161 renderer.
+M161_TRANSFER_RECEIPT_SHA256 = "b503df9293c01c4d85d63eea6b7b04ca13e1b08f0a8ed1146897d5c29e770342"
+M158_TRANSFER_PIN = {
+    **PRIOR_RENDERER_PIN,
+    "skia_branch": "chrome/m158",
+    "skia_commit": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+    "built_dawn": "1716e88cc9e58398fab5d4473f7f2e858667b677",
+}
+M161_TRANSFER_PIN = {
+    "skia_branch": "chrome/m161",
+    "skia_commit": "140960a2cd66c39054175e602f777a818bc24432",
+    "built_dawn": "34b40be8613254ef6e726db2c1f856707f9fbfb5",
+    "skia_builder_ref": "df27b46b562fa60f758735ab9296f15c0045e056",
+    "archive_url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.3/"
+                   "skia-build-mac-universal-gpu-release.zip",
+    "archive_sha256": "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc",
 }
 RENDERER_LOCK = "gpu-runtime/renderer-lock.json"
 # The one record that binds Vellum's renderer lock to Pulp's own statement of
@@ -1090,7 +1104,8 @@ def renderer_pin_errors(
             return binding_errors, []
         bound_keys = ("skia_builder_ref", "archive_url", "archive_sha256")
     for receipt_path in receipts:
-        receipt = json.loads((root / receipt_path).read_text(encoding="utf-8"))
+        receipt_bytes = (root / receipt_path).read_bytes()
+        receipt = json.loads(receipt_bytes.decode("utf-8"))
         pulp_sha = receipt.get("pulp_sha")
         label = f"{receipt_path} (Pulp {pulp_sha})"
         try:
@@ -1109,10 +1124,11 @@ def renderer_pin_errors(
         actual = {key: pin.get(key) for key in ("skia_branch", "skia_commit", "built_dawn", "skia_builder_ref")}
         actual.update(archive_url=asset.get("url"), archive_sha256=asset.get("sha256"))
         mismatched = sorted(key for key in expected if key not in bound_keys and actual[key] != expected[key])
-        # A receipt whose archive, URL and builder are all the prior pin is the
-        # superseded renderer, not a different one. Partial matches are not.
         if (all(actual[key] == value for key, value in PRIOR_RENDERER_PIN.items())
                 and set(mismatched) <= set(PRIOR_RENDERER_PIN)):
+            mismatched = []
+        elif (bound_keys and actual == M158_TRANSFER_PIN and expected == M161_TRANSFER_PIN
+              and hashlib.sha256(receipt_bytes).hexdigest() == M161_TRANSFER_RECEIPT_SHA256):
             mismatched = []
         rows.append({"receipt": receipt_path, "pulp_sha": pulp_sha, "matches_lock": not mismatched})
         if mismatched:

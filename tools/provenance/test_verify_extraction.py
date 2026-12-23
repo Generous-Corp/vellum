@@ -4455,16 +4455,42 @@ class RendererPinTests(unittest.TestCase):
         pin.update(pin_overrides)
         return self.receipt(self.pulp_commit(pin))
 
-    def move_lock_past_the_prior_pin(self) -> None:
-        """Point the lock at an attested release, as a repin does."""
+    def set_renderer_pin(self, **pin: str) -> None:
+        lock_path = self.root / "gpu-runtime/renderer-lock.json"
+        renderer_lock = json.loads(lock_path.read_text())
+        renderer_lock["milestone"] = pin["skia_branch"]
+        lock_path.write_text(json.dumps(renderer_lock))
         path = self.root / "provenance/third-party-lock.json"
         lock = json.loads(path.read_text())
         renderer = lock["runtime_toolchain_dependencies"]["renderer"]
-        renderer["artifact"].update(
-            sha256="6" * 64, url="https://github.com/danielraffel/skia-builder/releases/download/"
-            "chrome/m158-attested.2/skia-build-mac-universal-gpu-release.zip")
-        renderer["source_identities"]["builder"]["commit"] = "5" * 40
+        renderer["artifact"].update(sha256=pin["archive_sha256"], url=pin["archive_url"])
+        identities = renderer["source_identities"]
+        identities["builder"]["commit"] = pin["skia_builder_ref"]
+        identities["skia"]["commit"] = pin["skia_commit"]
+        identities["dawn"]["commit"] = pin["built_dawn"]
         path.write_text(json.dumps(lock))
+
+    def move_lock_past_the_prior_pin(self) -> None:
+        self.set_renderer_pin(
+            skia_branch="chrome/m158",
+            skia_commit="be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+            built_dawn="1716e88cc9e58398fab5d4473f7f2e858667b677",
+            skia_builder_ref="5" * 40,
+            archive_sha256="6" * 64,
+            archive_url="https://github.com/danielraffel/skia-builder/releases/download/"
+                        "chrome/m158-attested.2/skia-build-mac-universal-gpu-release.zip")
+
+    def use_m161_lock(self, **overrides: str) -> None:
+        pin = {
+            "skia_branch": "chrome/m161",
+            "skia_commit": "140960a2cd66c39054175e602f777a818bc24432",
+            "built_dawn": "34b40be8613254ef6e726db2c1f856707f9fbfb5",
+            "skia_builder_ref": "df27b46b562fa60f758735ab9296f15c0045e056",
+            "archive_url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.3/"
+                           "skia-build-mac-universal-gpu-release.zip",
+            "archive_sha256": "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc",
+        }
+        self.set_renderer_pin(**(pin | overrides))
 
     def prior_pin_receipt(self, **overrides: object) -> str:
         pin = json.loads(json.dumps(self.matching_pin))
@@ -4507,15 +4533,65 @@ class RendererPinTests(unittest.TestCase):
                 self.assertFalse(rows[0]["matches_lock"])
 
     def test_the_prior_pin_is_all_or_nothing(self) -> None:
-        """A receipt matching only part of the prior tuple is a different pin."""
+        """A receipt matching only part of the prior triple is a different pin."""
         self.move_lock_past_the_prior_pin()
         prior = verify_extraction.PRIOR_RENDERER_PIN
         half = {"skia_builder_ref": "5" * 40}  # the lock's builder with the prior archive
         errors, _ = verify_extraction.renderer_pin_errors(
             self.root, self.pulp, [self.prior_pin_receipt(**half)])
         self.assertTrue(errors)
-        self.assertEqual(set(prior), {"skia_branch", "skia_commit", "built_dawn",
-                                      "archive_sha256", "archive_url", "skia_builder_ref"})
+        self.assertEqual(set(prior), {"archive_sha256", "archive_url", "skia_builder_ref"})
+
+    def test_a_bound_m161_lock_refuses_an_unrelated_m158_receipt(self) -> None:
+        self.use_m161_lock()
+        receipt = self.prior_pin_receipt()
+        self.bound_pulp_commit()
+        errors, rows = verify_extraction.renderer_pin_errors(self.root, self.pulp, [receipt])
+        self.assertFalse(rows[0]["matches_lock"])
+        self.assertEqual(len(errors), 1)
+        for key in ("skia_branch", "skia_commit", "built_dawn"):
+            self.assertIn(key, errors[0])
+
+    def test_the_framework_transfer_receipt_is_accepted_only_for_the_bound_m161_pin(self) -> None:
+        transfer_file = verify_extraction.FRAMEWORK_TRANSFER_RECORD
+        transfer = (ROOT / transfer_file).read_bytes()
+        (self.root / transfer_file).parent.mkdir()
+        (self.root / transfer_file).write_bytes(transfer)
+        (self.root / "framework").mkdir()
+        original = json.loads(transfer)["export_receipt"]
+        target = self.root / original
+        content = (ROOT / original).read_bytes()
+        target.write_bytes(content)
+        exported_commit = json.loads(content)["pulp_sha"]
+        fixture = self.prior_pin_receipt()
+        fixture_commit = json.loads((self.root / fixture).read_bytes())["pulp_sha"]
+        git = verify_extraction.git
+
+        def read_manifest(root, *args):
+            manifest = verify_extraction.PULP_DEPENDENCY_MANIFEST
+            if args == ("show", f"{exported_commit}:{manifest}"):
+                return git(root, "show", f"{fixture_commit}:{manifest}")
+            return git(root, *args)
+
+        with mock.patch.object(verify_extraction, "git", side_effect=read_manifest):
+            self.use_m161_lock()
+            errors, _ = verify_extraction.renderer_pin_errors(self.root, self.pulp, [original])
+            self.assertTrue(errors)
+            self.bound_pulp_commit()
+            errors, rows = verify_extraction.mirror_renderer_pin_check(self.root, self.pulp, [original])
+            self.assertEqual(errors, [])
+            self.assertTrue(rows[0]["matches_lock"])
+
+            target.write_bytes(content + b"\n")
+            errors, rows = verify_extraction.renderer_pin_errors(self.root, self.pulp, [original])
+            self.assertTrue(errors)
+            self.assertFalse(rows[0]["matches_lock"])
+
+            target.write_bytes(content)
+            self.use_m161_lock(skia_commit="2" * 40)
+            errors, rows = verify_extraction.renderer_pin_errors(self.root, self.pulp, [original])
+            self.assertIn("skia_commit", errors[0])
+            self.assertFalse(rows[0]["matches_lock"])
 
     def test_an_unbound_older_builder_and_archive_is_refused(self) -> None:
         errors, rows = verify_extraction.renderer_pin_errors(self.root, self.pulp, [self.older_pin_receipt()])
