@@ -2,7 +2,7 @@
 
 - State: `active`
 - Health: `pass`
-- Pending events: 17
+- Pending events: 6
 - Overdue events: 0
 - Release blockers: 0
 - Observatory effort: 0.0% of framework effort
@@ -1117,7 +1117,7 @@
 | `vellum-971d1639335377cc7bef143c2727f887412aecd4` | framework-to-Pulp | platform | framework-only | 2026-12-22T15:10:00Z |
 | `vellum-cb55ff6f217355eca6f50932da7e91688c347b82` | framework-to-Pulp | platform | framework-only | 2026-12-22T15:10:00Z |
 | `vellum-a82b2fc2b3bda22c76af5084f274290c48dce5b2` | framework-to-Pulp | schema | framework-only | 2026-12-23T07:28:06Z |
-| `vellum-7370feb678469ad4ed943bbde88933646c8354ee` | framework-to-Pulp | schema | pending | 2026-12-23T10:00:07Z |
+| `vellum-7370feb678469ad4ed943bbde88933646c8354ee` | framework-to-Pulp | schema | framework-only | 2026-12-23T10:00:07Z |
 | `vellum-6c797176fdbde61560ab28f1962fc3367333aeb1` | framework-to-Pulp | schema | framework-only | 2026-12-23T11:44:45Z |
 | `vellum-82629973052f11062eabbfc5722f7800110dd5b8` | framework-to-Pulp | schema | framework-only | 2026-12-23T11:51:40Z |
 | `vellum-fa84e779d382422eb399b9f709aa2406be7594e3` | framework-to-Pulp | test | framework-only | 2026-12-25T11:59:42Z |
@@ -1138,8 +1138,8 @@
 | `vellum-1a248fb28eb9c141dfdf798fe4c6a4f651da52f0` | framework-to-Pulp | rendering | framework-only | 2026-12-23T22:45:01Z |
 | `vellum-f92513865a1724eee90de3a3ea29274f44594beb` | framework-to-Pulp | rendering | framework-only | 2026-12-24T05:28:26Z |
 | `vellum-3618a2964324606b2f56f4c006442b261dd43107` | framework-to-Pulp | schema | framework-only | 2026-12-24T07:15:31Z |
-| `vellum-01e1b1d1bce055681a465d0e6f5a5a2b2eb4ef4a` | framework-to-Pulp | schema | pending | 2026-12-24T07:27:01Z |
-| `vellum-5b7f4ada47d5eac87bb2c1fa3c962f9e29ae7d58` | framework-to-Pulp | schema | pending | 2026-12-24T07:27:01Z |
+| `vellum-01e1b1d1bce055681a465d0e6f5a5a2b2eb4ef4a` | framework-to-Pulp | schema | framework-only | 2026-12-24T07:27:01Z |
+| `vellum-5b7f4ada47d5eac87bb2c1fa3c962f9e29ae7d58` | framework-to-Pulp | schema | framework-only | 2026-12-24T07:27:01Z |
 | `vellum-a2b4ba6adf7977557ba18fc53a621a0b53a038e5` | framework-to-Pulp | schema | framework-only | 2026-12-24T07:27:06Z |
 | `vellum-3c6dbb0c4ede84714f06c423b6b9dad2d782037f` | framework-to-Pulp | schema | framework-only | 2026-12-24T10:57:12Z |
 | `vellum-5506d552052fcd602894ef08138b14d6e92894e0` | framework-to-Pulp | schema | superseded | 2026-12-24T11:33:05Z |
@@ -1152,26 +1152,36 @@
 | `vellum-31fc2f86c941c47c6294ca7906903b8543512f7e` | framework-to-Pulp | schema | ported | 2026-12-25T13:20:25Z |
 | `vellum-613c8af5d9ccc5d0810bc114ddedd8ead253ac59` | framework-to-Pulp | test | ported | 2026-12-29T13:49:52Z |
 | `vellum-b037f018e62e16acc0d661c5a4efdf5a8d1ba3e6` | framework-to-Pulp | schema | ported | 2026-12-25T13:49:52Z |
-| `vellum-2c80450621bd148e6620294d5f753f2bf61fe346` | framework-to-Pulp | rendering | pending | 2026-12-25T14:01:26Z |
+| `vellum-2c80450621bd148e6620294d5f753f2bf61fe346` | framework-to-Pulp | rendering | ported | 2026-12-25T14:01:26Z |
 | `vellum-6947a20cc6b66799e5cc2ce3bea17385ceb1d84b` | framework-to-Pulp | schema | ported | 2026-12-25T14:24:31Z |
 | `vellum-f4bffe55dd3dcf2cd5ada4ad19f3884e5be6b588` | framework-to-Pulp | test | ported | 2026-12-29T14:39:59Z |
-| `vellum-4ca73beff829fdfa70ba8f00e886d6f38512a590` | framework-to-Pulp | test | pending | 2026-12-29T14:56:20Z |
-| `vellum-f0d19d5283d8bc921c26a1e369068e4c78726fb4` | framework-to-Pulp | schema | pending | 2026-12-25T15:18:33Z |
+| `vellum-4ca73beff829fdfa70ba8f00e886d6f38512a590` | framework-to-Pulp | test | framework-only | 2026-12-29T14:56:20Z |
+| `vellum-f0d19d5283d8bc921c26a1e369068e4c78726fb4` | framework-to-Pulp | schema | ported | 2026-12-25T15:18:33Z |
 | `vellum-91416b5eba782a5e0f5d9dfd27d95679946e070b` | framework-to-Pulp | rendering | ported | 2026-12-25T15:46:40Z |
-| `vellum-3842c7a1bc08fd177bb588e854285698c633bb42` | framework-to-Pulp | test | pending | 2026-12-29T16:08:37Z |
+| `vellum-3842c7a1bc08fd177bb588e854285698c633bb42` | framework-to-Pulp | test | framework-only | 2026-12-29T16:08:37Z |
 | `vellum-789d3bce2400403ebcfb6881f94be586d098e03b` | framework-to-Pulp | schema | framework-only | 2026-12-25T16:08:37Z |
 | `vellum-7a3b656984dc0998d74f94f02e6617684f9713a3` | framework-to-Pulp | schema | pending | 2026-12-25T16:42:34Z |
-| `vellum-725eb1b4364ceb6cdb20443cb3b9ad0ee2a1f7a8` | framework-to-Pulp | schema | pending | 2026-12-25T17:04:40Z |
-| `vellum-f37d0d1f4253a2b7c9dc125d1650341127016066` | framework-to-Pulp | schema | pending | 2026-12-25T17:04:40Z |
+| `vellum-725eb1b4364ceb6cdb20443cb3b9ad0ee2a1f7a8` | framework-to-Pulp | schema | ported | 2026-12-25T17:04:40Z |
+| `vellum-f37d0d1f4253a2b7c9dc125d1650341127016066` | framework-to-Pulp | schema | ported | 2026-12-25T17:04:40Z |
 | `vellum-bb50a409b4fe0e74defbc925f809433a13f2f0e6` | framework-to-Pulp | schema | ported | 2026-12-25T17:51:43Z |
 | `vellum-a203dcce420003aed55370f7db08cfaf6ff5f08b` | framework-to-Pulp | schema | pending | 2026-12-25T18:11:01Z |
 | `vellum-a37217d9e2de0d71d08313c17cc0caedb0d50d38` | framework-to-Pulp | schema | framework-only | 2026-12-25T18:40:07Z |
-| `vellum-cfe23962dbb66bd7d2dfdd683f639ddc0c3c8526` | framework-to-Pulp | schema | pending | 2026-12-25T18:40:07Z |
-| `vellum-7a2897bccf06ee501ba7a92b9edba0f6fa64cafa` | framework-to-Pulp | schema | pending | 2026-12-25T18:59:52Z |
+| `vellum-cfe23962dbb66bd7d2dfdd683f639ddc0c3c8526` | framework-to-Pulp | schema | ported | 2026-12-25T18:40:07Z |
+| `vellum-7a2897bccf06ee501ba7a92b9edba0f6fa64cafa` | framework-to-Pulp | schema | ported | 2026-12-25T18:59:52Z |
 | `vellum-d5034d448c8af4a832bd11e4b9c5d0f958784520` | framework-to-Pulp | schema | pending | 2026-12-25T20:58:45Z |
-| `vellum-459d3da81ea01a926dcf2898c9bfc0d703593b70` | framework-to-Pulp | schema | pending | 2026-12-25T21:24:44Z |
-| `vellum-6e84cb220e700de952209b4fcad8b6ce2b8c7705` | framework-to-Pulp | build | pending | 2026-12-29T22:12:40Z |
-| `vellum-889f179d6df4a71543452b33f7436f546106ded0` | framework-to-Pulp | schema | pending | 2026-12-25T22:16:25Z |
+| `vellum-459d3da81ea01a926dcf2898c9bfc0d703593b70` | framework-to-Pulp | schema | ported | 2026-12-25T21:24:44Z |
+| `vellum-6e84cb220e700de952209b4fcad8b6ce2b8c7705` | framework-to-Pulp | build | framework-only | 2026-12-29T22:12:40Z |
+| `vellum-889f179d6df4a71543452b33f7436f546106ded0` | framework-to-Pulp | schema | ported | 2026-12-25T22:16:25Z |
+| `vellum-506d69df1302e0e38a641c4a948e483b2ffd7d70` | framework-to-Pulp | schema | ported | 2026-12-25T23:28:46Z |
+| `vellum-5513f889c3a7f6f8f704af52a108364594e2705e` | framework-to-Pulp | schema | framework-only | 2026-12-25T23:28:46Z |
+| `vellum-4877bea3ada802493d1c2646eb1f1258e8c3601e` | framework-to-Pulp | schema | framework-only | 2026-12-28T00:48:56Z |
+| `vellum-82759e9d5b6287300456ae8d1bd3e1176325c4d8` | framework-to-Pulp | schema | pending | 2026-12-28T01:09:51Z |
+| `vellum-59a992da6d635049fc9e62e84468e15b64bc6e17` | framework-to-Pulp | rendering | framework-only | 2026-12-28T02:47:43Z |
+| `vellum-f80fd9b68eb1620aee9b633ae1c5dc9bf4388032` | framework-to-Pulp | rendering | framework-only | 2026-12-28T02:47:43Z |
+| `vellum-a7eec5b0e371e84b8bc1d7987eed3296a9190ade` | framework-to-Pulp | schema | pending | 2026-12-28T04:00:46Z |
+| `vellum-51335c10cb3631ce6125f0bd92e95e1ec56a15df` | framework-to-Pulp | rendering | pending | 2026-12-28T04:01:16Z |
+| `vellum-2e9538cbcfac08c47b536ebc427f6d37eaf6ea69` | framework-to-Pulp | rendering | framework-only | 2026-12-28T04:44:53Z |
+| `vellum-d91c20874b29d510e34f7f9c3a4c5a106c71ae0f` | framework-to-Pulp | schema | ported | 2026-12-28T05:48:56Z |
 
 ## Release blockers
 
