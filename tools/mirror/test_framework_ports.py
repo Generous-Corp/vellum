@@ -650,6 +650,23 @@ class PlatformScopeTest(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(scopes.get(path), expected)
 
+    def test_wgsl_sources_compile_in_the_target_each_closure_uses(self) -> None:
+        repo = HERE.parents[1]
+        rows, errors = fp.load(repo)
+        self.assertEqual(errors, [])
+        added, _, scopes, _ = fp.replay_scoped(rows, set())
+        overrides = fp.platform_targets(rows)
+        for source in ("wgsl_compile", "wgsl_diagnostics"):
+            path = f"framework/core/render/src/{source}.cpp"
+            built = {}
+            for platform in scopes[path]:
+                _, units = platform_closures.load_record(repo, platform)
+                built[platform] = [t["name"] for _, closure in units for t in closure.get("targets", [])
+                                   if any(str(s).endswith(f"/{source}.cpp") for s in t.get("sources", []))]
+            with self.subTest(source=source):
+                self.assertEqual({platform: [fp.target_on(overrides, path, added[path], platform)]
+                                  for platform in scopes[path]}, built)
+
     def test_no_source_loses_a_platform_an_earlier_row_gave_it(self) -> None:
         # A removal and a new adding row do not reset this: the file would
         # silently stop compiling on the platform.

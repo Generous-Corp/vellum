@@ -3,22 +3,22 @@
   "state": "builder-attested",
   "artifact": {
     "repository": "https://github.com/danielraffel/skia-builder",
-    "release_tag": "chrome/m158-attested.2",
+    "release_tag": "chrome/m161-attested.3",
     "name": "skia-build-mac-universal-gpu-release.zip",
-    "sha256": "598c45fe77d926925c7bc37c1e5e2e3dddfe08fad26f89fb0c3e3be6788f8cba"
+    "sha256": "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc"
   },
   "source_identities": {
     "skia": {
       "repository": "https://skia.googlesource.com/skia",
-      "commit": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c"
+      "commit": "140960a2cd66c39054175e602f777a818bc24432"
     },
     "dawn": {
       "repository": "https://dawn.googlesource.com/dawn",
-      "commit": "1716e88cc9e58398fab5d4473f7f2e858667b677"
+      "commit": "34b40be8613254ef6e726db2c1f856707f9fbfb5"
     },
     "builder": {
       "repository": "https://github.com/danielraffel/skia-builder",
-      "commit": "a9c9f37255121d4b3d0fe8931fdd81c9eca97da2"
+      "commit": "df27b46b562fa60f758735ab9296f15c0045e056"
     }
   },
   "build_identity": {
@@ -45,18 +45,18 @@
       "libcpp_version": "190102"
     },
     "toolchain_receipt": {
-      "name": "skia-build-mac-universal-gpu-release.apple-toolchain.sha256-6cc50aa74f790b96dd8baac343b791fb4a9b4ba036c8dce5c7b98f9b7212ba9f.json",
-      "sha256": "6cc50aa74f790b96dd8baac343b791fb4a9b4ba036c8dce5c7b98f9b7212ba9f",
-      "url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m158-attested.2/skia-build-mac-universal-gpu-release.apple-toolchain.sha256-6cc50aa74f790b96dd8baac343b791fb4a9b4ba036c8dce5c7b98f9b7212ba9f.json"
+      "name": "skia-build-mac-universal-gpu-release.apple-toolchain.sha256-c08cd822b48e699efc57410962567b5e429d2992cf7f7a36d670c32a527c29be.json",
+      "sha256": "c08cd822b48e699efc57410962567b5e429d2992cf7f7a36d670c32a527c29be",
+      "url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.3/skia-build-mac-universal-gpu-release.apple-toolchain.sha256-c08cd822b48e699efc57410962567b5e429d2992cf7f7a36d670c32a527c29be.json"
     }
   },
   "legal_inventory": {
     "state": "exhaustive",
-    "manifest_sha256": "e45d0c3ae965ebd95f433b0cc266f61b55749b96741c8f491f1ffddd9ee6a898",
+    "manifest_sha256": "c9bf1dedd80d79af45bfcfc2416ea8e66ec2419067c4f32889a8ba1477697c3d",
     "manifest": {
-      "name": "skia-build-mac-universal-gpu-release.legal-manifest.sha256-e45d0c3ae965ebd95f433b0cc266f61b55749b96741c8f491f1ffddd9ee6a898.json",
-      "sha256": "e45d0c3ae965ebd95f433b0cc266f61b55749b96741c8f491f1ffddd9ee6a898",
-      "url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m158-attested.2/skia-build-mac-universal-gpu-release.legal-manifest.sha256-e45d0c3ae965ebd95f433b0cc266f61b55749b96741c8f491f1ffddd9ee6a898.json"
+      "name": "skia-build-mac-universal-gpu-release.legal-manifest.sha256-c9bf1dedd80d79af45bfcfc2416ea8e66ec2419067c4f32889a8ba1477697c3d.json",
+      "sha256": "c9bf1dedd80d79af45bfcfc2416ea8e66ec2419067c4f32889a8ba1477697c3d",
+      "url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.3/skia-build-mac-universal-gpu-release.legal-manifest.sha256-c9bf1dedd80d79af45bfcfc2416ea8e66ec2419067c4f32889a8ba1477697c3d.json"
     }
   },
   "build_provenance": {
@@ -65,13 +65,13 @@
     "source_ref": "refs/heads/main",
     "predicate_type": "https://slsa.dev/provenance/v1",
     "run": {
-      "run_id": 44466524149,
+      "run_id": 50560362869,
       "run_attempt": 1
     },
     "bundle": {
-      "name": "skia-build-mac-universal-gpu-release.provenance-attestation.sha256-e0727581a822ef0a4392538dd3ce3a6e504b66ad7237edff4df6d6753f0b7094.sigstore.json",
-      "sha256": "e0727581a822ef0a4392538dd3ce3a6e504b66ad7237edff4df6d6753f0b7094",
-      "url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m158-attested.2/skia-build-mac-universal-gpu-release.provenance-attestation.sha256-e0727581a822ef0a4392538dd3ce3a6e504b66ad7237edff4df6d6753f0b7094.sigstore.json"
+      "name": "skia-build-mac-universal-gpu-release.provenance-attestation.sha256-eeaf2541f35902f72683c380f4759a7e58f44fa0082a31246a1d9dd6c620b48f.sigstore.json",
+      "sha256": "eeaf2541f35902f72683c380f4759a7e58f44fa0082a31246a1d9dd6c620b48f",
+      "url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.3/skia-build-mac-universal-gpu-release.provenance-attestation.sha256-eeaf2541f35902f72683c380f4759a7e58f44fa0082a31246a1d9dd6c620b48f.sigstore.json"
     }
   }
 }

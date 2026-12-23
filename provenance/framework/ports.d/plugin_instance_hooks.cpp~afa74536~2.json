@@ -1,0 +1,20 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/runtime/src/plugin_instance_hooks.cpp",
+  "origin": "pulp",
+  "platforms": [
+    "macos-arm64",
+    "linux-x64",
+    "linux-arm64",
+    "windows-x64",
+    "windows-arm64"
+  ],
+  "pulp_commits": [
+    "2d04e54d652d59a5193b13f66139aef349a493ac",
+    "236f6b2bc7ef341092b68fa76da8026f047c9e62"
+  ],
+  "pulp_path": "core/runtime/src/plugin_instance_hooks.cpp",
+  "reason": "The indexed platform closures compile this source.",
+  "target": "pulp-runtime"
+}

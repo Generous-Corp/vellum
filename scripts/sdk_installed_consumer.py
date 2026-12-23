@@ -146,15 +146,32 @@ def runtime_search_environment(sdk_prefix: Path, images: Iterable[str]) -> dict[
     return {**os.environ, "PATH": os.pathsep.join([*directories, os.environ.get("PATH", "")])}
 
 
+def mirror_build_origin(mirror: Path, target: str, receipt_origin: str) -> str:
+    """Use the selected platform export for build info, keeping transfer provenance separate."""
+    platform_dir = mirror / "share/provenance/platform"
+    if not platform_dir.exists():
+        return receipt_origin
+    record = read_json(platform_dir / "record.json")
+    platform = target.replace("darwin-", "macos-", 1)
+    origin = record.get("pulp_sha")
+    if (record.get("schema") != "vellum.framework-platform-closure.v1"
+            or record.get("platform") != platform
+            or record.get("pulp_repository") != "Generous-Corp/pulp"
+            or not isinstance(origin, str) or re.fullmatch(r"[0-9a-f]{40}", origin) is None):
+        raise ValidationError("installed mirror platform record names no matching build origin")
+    return origin
+
+
 def validate_installed_mirror(
     sdk_prefix: Path, root: Path, target: str, view_audio_archive: Path | None = None
 ) -> dict[str, object]:
     """Build and run a consumer of the landed mirror's units from the package alone.
 
     The package carries the export receipt it was built from. The consumer
-    must report that receipt's origin commit, the deferred view-audio debts
-    must be inert in it, both frontends must use the shared provider, and an
-    alternate Skia/Dawn provider must be rejected. The runtime images are
+    must report the selected platform export's commit (or the receipt's when
+    no platform record is selected). The deferred view-audio debts must be
+    inert in it, both frontends must use the shared provider, and an alternate
+    Skia/Dawn provider must be rejected. The runtime images are
     the ones the package's manifest names in the target's layout.
     """
     mirror = sdk_prefix / "mirror"
@@ -165,6 +182,7 @@ def validate_installed_mirror(
     origin = receipt.get("pulp_sha")
     if not isinstance(origin, str) or len(origin) != 40:
         raise ValidationError("installed mirror receipt names no origin commit")
+    build_origin = mirror_build_origin(mirror, target, origin)
     manifest = sdk_prefix / RUNTIME_IMAGES_MANIFEST
     images = runtime_images(manifest.read_bytes() if manifest.exists() else None, target)
 
@@ -197,7 +215,7 @@ def validate_installed_mirror(
     check_resolved_from(build, sdk_prefix)
     run(["cmake", "--build", str(build), "--config", "Release"], cwd=root)
     consumer = built_executable(build, "vellum-mirror-consumer")
-    consumer_output = run([str(consumer), origin], cwd=root,
+    consumer_output = run([str(consumer), build_origin], cwd=root,
                           env=runtime_search_environment(sdk_prefix, images.values())).stdout.strip()
 
     gpu_image = TOPOLOGY_GPU_IMAGES.get(target.partition("-")[0])

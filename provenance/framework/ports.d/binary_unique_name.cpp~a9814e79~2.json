@@ -1,0 +1,15 @@
+{
+  "framework_path": "framework/core/platform/src/binary_unique_name.cpp",
+  "change": "scoped",
+  "target": "pulp-platform",
+  "origin": "pulp",
+  "pulp_path": "core/platform/src/binary_unique_name.cpp",
+  "pulp_commits": [
+    "b1daafddd7a3188fd60e8e5ad0cdb508dfae2944"
+  ],
+  "framework_blob": null,
+  "platforms": [
+    "macos-arm64"
+  ],
+  "reason": "The m161 macOS closure compiles this source in the platform unit."
+}

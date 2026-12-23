@@ -25,5 +25,5 @@
     "SkTypeface_mac.h",
     "SkTypeface_win.h"
   ],
-  "archive_release": "chrome/m158-attested.2"
+  "archive_release": "chrome/m161-attested.3"
 }

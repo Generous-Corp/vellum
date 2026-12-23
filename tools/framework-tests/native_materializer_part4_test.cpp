@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <sys/stat.h>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string_view>
 #include <utility>
@@ -263,6 +264,77 @@ FRAMEWORK_TEST(native_background_layers_retain_css_list_pairing_in_portable_pain
     require(apply_css_background_gradient(
         overflow_position, "linear-gradient(to right, #ff0000, #0000ff)"));
     CHECK(shader_count(overflow_position) == 0);
+}
+
+FRAMEWORK_TEST(captured_backing_preserves_png_row_orientation) {
+    if (!raw_rgba_render_available())
+        SKIP("Skia raw RGBA raster backend unavailable");
+
+    // Two PNGs with distinct top and bottom rows, encoded independently of the renderer.
+    constexpr uint8_t upright_png[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xb6, 0x0d, 0x24, 0x00, 0x00, 0x00,
+        0x14, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+        0x1f, 0x04, 0x99, 0x18, 0xc1, 0x34, 0x03, 0x03, 0x00, 0x3e, 0xed, 0x05,
+        0xfe, 0x35, 0x7f, 0xc4, 0x06, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+        0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+    constexpr uint8_t inverted_png[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xb6, 0x0d, 0x24, 0x00, 0x00, 0x00,
+        0x18, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x05, 0xc1, 0x01, 0x01, 0x00,
+        0x00, 0x08, 0xc3, 0x20, 0x6e, 0xff, 0xce, 0x13, 0x50, 0xa5, 0xcb, 0x0c,
+        0x0f, 0x47, 0xe6, 0x05, 0xff, 0x40, 0xce, 0xa3, 0x36, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+    const std::vector<uint8_t> upright{
+        255, 0, 0, 255, 0, 255, 0, 255,
+        0, 0, 255, 255, 255, 255, 0, 255,
+    };
+    auto inverted = upright;
+    std::rotate(inverted.begin(), inverted.begin() + 8, inverted.end());
+    const TempDir document("captured-backing");
+    const auto render = [&](std::span<const uint8_t> png, const char* name) {
+        const auto path = document.path / name;
+        {
+            std::ofstream stream(path, std::ios::binary);
+            stream.write(reinterpret_cast<const char*>(png.data()), png.size());
+            require(stream.good());
+        }
+
+        DesignIR ir;
+        ir.root.type = "frame";
+        ir.root.render_mode = NodeRenderMode::faithful_capture;
+        ir.root.style.width = 2;
+        ir.root.style.height = 2;
+        ir.root.capture_asset_id = "reference:browser-static";
+        ir.root.attributes["asset_ref"] = *ir.root.capture_asset_id;
+        ir.root.attributes["asset_path"] = name;
+        IRAssetRef asset;
+        asset.asset_id = *ir.root.capture_asset_id;
+        asset.original_uri = "pulp-capture:///browser-static.png";
+        asset.local_path = name;
+        asset.mime = "image/png";
+        asset.content_hash = vellum::runtime::sha256_hex(std::string_view(
+            reinterpret_cast<const char*>(png.data()), png.size()));
+        asset.width = 2;
+        asset.height = 2;
+        ir.asset_manifest.assets.push_back(asset);
+
+        auto root = build_native_view_tree(
+            ir, ir.asset_manifest, {.asset_base_directory = document.path});
+        require(root != nullptr);
+        root->set_bounds({0, 0, 2, 2});
+        uint32_t width = 0, height = 0;
+        auto result = render_to_rgba(*root, 2, 2, 1.0f, &width, &height);
+        require(width == 2);
+        require(height == 2);
+        return result;
+    };
+    CHECK(render(upright_png, "upright.png") == upright);
+    CHECK(render(inverted_png, "inverted.png") == inverted);
 }
 
 FRAMEWORK_TEST(native_background_size_repeat_and_position_retain_browser_pixels) {

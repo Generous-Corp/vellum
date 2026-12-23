@@ -1097,6 +1097,9 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
             typography["fontWeight"] = int(weight)
         if computed.get("font-style") == "italic":
             typography["fontStyle"] = "italic"
+        spacing = _computed_length(computed.get("letter-spacing", ""))
+        if spacing is not None:
+            typography["letterSpacing"] = spacing
         if typography:
             properties["text"] = typography
         return

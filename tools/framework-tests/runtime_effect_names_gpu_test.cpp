@@ -345,6 +345,7 @@ int main() {
         return framework_test::gpu_unavailable("Dawn/Graphite unavailable on this host");
     if (probe.gpu->adapter_info().backend_type == "Null")
         return framework_test::gpu_unavailable("the Null backend composites no shader output");
-    probe = {};
+    probe.skia.reset();
+    probe.gpu.reset();
     return framework_test::run_all();
 }

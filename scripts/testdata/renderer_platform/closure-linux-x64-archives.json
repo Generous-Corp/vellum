@@ -1,0 +1,10 @@
+{
+  "libskia.a": "477a32c507586408865e4382f498b64256d50113b0e7af96fb24a5459179b554",
+  "libdawn_combined.a": "53cbac4189b46291b853a63b2640bf1d3dbf65fa06ecf809c98934f176d8a290",
+  "libsvg.a": "162e20806a1bf2c4df0dad59d6178c7e0fc9373eee0ebf0bd617f638831a8fac",
+  "libskresources.a": "edf6758631f92e33f49cf9e274ba16ab599ad9442c5acc4aa2ad56ebf5ecffee",
+  "libskshaper.a": "acc564f7dea97c4f7620cf79687ef32e5fd99f72fe61c8370bcfc6b2a6972d80",
+  "libskparagraph.a": "0af2b3855d258a7ec7bec546e0e67c13245a45d39120c38168eef3145a8db91a",
+  "libskunicode_core.a": "c0958c411a84bba10c4cbf07ad43b71d136099560b0f8324d6b64bf62665b12d",
+  "libskunicode_icu.a": "e91c7647776730e73ce96d34a97733ccbb7254cb1f75269fa75c26f4fdb9041f"
+}

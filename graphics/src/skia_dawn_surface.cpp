@@ -2632,6 +2632,7 @@ public:
         context_options.fInternalMultisampleCount =
             skgpu::graphite::ToSampleCount(internal_samples.load());
 #if SK_MILESTONE >= 160
+        pressure_.policy = {};
         pressure_.reserve_budget();
         context_options.fGpuBudgetInBytes = pressure_.context_budget();
 #endif
@@ -3130,7 +3131,7 @@ private:
         int width = physical_width();
         int height = physical_height();
 #if SK_MILESTONE >= 160
-        retained_quality_ = pressure_.policy.offscreen_scale();
+        retained_quality_ = render_policy().offscreen_scale();
         width = std::max(1, static_cast<int>(width * retained_quality_));
         height = std::max(1, static_cast<int>(height * retained_quality_));
 #endif
@@ -3415,14 +3416,14 @@ private:
                 poll_graphite_pressure(error);
                 return false;
             }
-            if (!retained_surface_ || retained_quality_ != pressure_.policy.offscreen_scale()) {
+            if (!retained_surface_ || retained_quality_ != render_policy().offscreen_scale()) {
                 if (!create_retained(error)) {
                     poll_graphite_pressure(error);
                     return false;
                 }
                 forced = FullRepaintReason::previous_frame_failed;
             }
-            if (pressure_.policy.skip_optional_effects() && forced == FullRepaintReason::none)
+            if (render_policy().skip_optional_effects() && forced == FullRepaintReason::none)
                 forced = FullRepaintReason::full_render;
         }
 #endif
@@ -3668,6 +3669,7 @@ private:
         upload_guard.submitted = true;
         if (count_frame) core_->note_frame(generation_);
 #if SK_MILESTONE >= 160
+        if (!internal_redraw_) committed_policy_ = pressure_.policy;
         if (count_frame) pressure_.policy.observe(::vellum::detail::GraphiteEvent::clean_frame);
 #endif
         layer_count_ = resources.layers;
@@ -3832,7 +3834,7 @@ private:
                            std::vector<ParagraphSlot>& paragraphs, FrameResources& resources,
                            std::string* error, std::size_t* recorded, std::vector<bool>* drawn) {
 #if SK_MILESTONE >= 160
-        if (pressure_.policy.skip_optional_effects()) {
+        if (render_policy().skip_optional_effects()) {
             const auto& group = commands[begin];
             if (group.opacity >= 1.0f && group.blend_mode == BlendMode::normal) {
                 return paint_members(canvas, commands, begin + 1U, end - 1U, paragraphs,
@@ -3872,7 +3874,7 @@ private:
                         FrameResources& resources, std::vector<ActiveLayer>& layers,
                         std::size_t& recorded, std::string* error) {
 #if SK_MILESTONE >= 160
-        if (pressure_.policy.skip_optional_effects()) return true;
+        if (render_policy().skip_optional_effects()) return true;
 #endif
         const auto planned =
             layer_cache_.plan(commands, ranges, target_rect().area(), options);
@@ -4151,6 +4153,13 @@ private:
         return false;
     }
 
+    // Reconstructing a committed scene must use the quality it committed with.
+    // Pressure from a rejected frame only affects the next render attempt.
+    const ::vellum::detail::GraphitePressurePolicy& render_policy() const {
+        return internal_redraw_ ? committed_policy_ : pressure_.policy;
+    }
+
+    ::vellum::detail::GraphitePressurePolicy committed_policy_;
     ::vellum::detail::GraphitePressure pressure_;
     std::uint64_t dawn_oom_seen_ = 0;
     float retained_quality_ = 1.0f;

@@ -3,6 +3,7 @@ set(VELLUM_MIRROR_EXPORT_ID "20990101-aaaaaaaaaaaa")
 set(VELLUM_MIRROR_ORIGIN_SHA "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 set(VELLUM_MIRROR_SHA "dddddddddddddddddddddddddddddddddddddddd")
 set(VELLUM_MIRROR_RECEIPT "provenance/mirror/receipts/20990101-aaaaaaaaaaaa.json")
+set(VELLUM_MIRROR_PLATFORM_RECORD "")
 set(VELLUM_MIRROR_CLOSURES
     "provenance/mirror/closures/20990101-aaaaaaaaaaaa/foundation.json"
 )

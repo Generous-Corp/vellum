@@ -68,22 +68,22 @@ the Pulp commit that supplies the matching renderer binding. Use Python 3.11
 or later and a GitHub CLI with Sigstore support. Release metadata comes from
 `ghapp api` if available, or `gh api` otherwise.
 
-Use this command to replay the recorded M158 inputs and compare lock bytes.
+Use this command to replay the recorded M161 inputs and compare lock bytes.
 
 ```sh
 python3 -I scripts/renderer_lock_update.py \
-  --release chrome/m158-attested.2 \
-  --v8-release v8-m158-15.8.62.6-38351a002e2c \
-  --upstream-commit b8723167802ffdf7a2033d92200346e9781e8213 \
+  --release chrome/m161-attested.3 \
+  --v8-release v8-m161-16.1.169.3-5d1ba66e5a59 \
+  --upstream-commit bd13a1b924c640810d08729ac3b9b54a107ae4b0 \
   --check
 ```
 
 For a new pin, use `--out <candidate-path>` in place of `--check`. The generator
 hashes each ZIP and the selected libraries, verifies the Skia ZIP and legal
 manifest signatures, and checks that the V8 release pairs with the built
-Skia and Dawn commits. The recorded M158 V8 release predates signed bundles.
-Only its pinned macOS arm64 archive and release metadata digests qualify for
-the replay. New V8 inputs require signatures on both.
+Skia and Dawn commits. The recorded V8 release carries signed provenance records. Its pinned
+macOS arm64 archive and release metadata are checked against the paired Skia and
+Dawn sources.
 
 Update the renderer entry in `provenance/third-party-lock.json` with the new
 archive, source identities, header and archive inventory, and observed
@@ -113,7 +113,7 @@ pin, dependency records and docs agree.
 ## Where it is checked
 
 - `provenance.yml` runs the contract tests, including the real Sigstore tests
-  against the published chrome/m158 bundle (`VELLUM_REQUIRE_REAL_SIGSTORE=1`
+  against the published chrome/m161-attested.3 bundle (`VELLUM_REQUIRE_REAL_SIGSTORE=1`
   makes them mandatory), and, when the lock is eligible, downloads the
   builder's records and runs `--require-release-eligible` on every commit.
 - `sdk-release.yml` runs `--require-release-eligible` against the lock and

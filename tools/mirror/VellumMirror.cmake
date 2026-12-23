@@ -1056,6 +1056,10 @@ install(EXPORT VellumMirrorTargets
 # build plan's verified identity.
 install(FILES "${PROJECT_SOURCE_DIR}/${VELLUM_MIRROR_RECEIPT}"
     DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/share/provenance")
+if(VELLUM_MIRROR_PLATFORM_RECORD)
+    install(FILES "${PROJECT_SOURCE_DIR}/${VELLUM_MIRROR_PLATFORM_RECORD}"
+        DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/share/provenance/platform")
+endif()
 foreach(_closure IN LISTS VELLUM_MIRROR_CLOSURES)
     install(FILES "${PROJECT_SOURCE_DIR}/${_closure}"
         DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/share/provenance/closures")

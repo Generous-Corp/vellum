@@ -1,0 +1,22 @@
+{
+  "framework_path": "framework/core/view/src/midi_learn_menu.cpp",
+  "change": "scoped",
+  "target": "pulp-view-core",
+  "origin": "pulp",
+  "pulp_path": "core/view/src/midi_learn_menu.cpp",
+  "pulp_commits": [
+    "6e0f081beabfdda4fd4ab9b3dd880d713385df11",
+    "504ff1de985d661b9618d4718bf9558df884a12a",
+    "6a66ffabbee19fc4506ef5a9047acc806a93edaf",
+    "1ab010ceb5328df34a07a9290dd7157406a75243"
+  ],
+  "framework_blob": null,
+  "platforms": [
+    "macos-arm64",
+    "linux-x64",
+    "linux-arm64",
+    "windows-x64",
+    "windows-arm64"
+  ],
+  "reason": "The indexed platform closures compile this source."
+}

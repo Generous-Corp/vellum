@@ -1,5 +1,4 @@
 {
-  "schema": "vellum.framework-platform-index.v1",
   "platforms": {
     "android-arm64-v8a": "provenance/framework/platforms/android-arm64-v8a/record.json",
     "android-x86_64": "provenance/framework/platforms/android-x86_64/record.json",
@@ -7,7 +6,9 @@
     "ios-simulator-arm64": "provenance/framework/platforms/ios-simulator-arm64/record.json",
     "linux-arm64": "provenance/framework/platforms/linux-arm64/record.json",
     "linux-x64": "provenance/framework/platforms/linux-x64/record.json",
+    "macos-arm64": "provenance/framework/platforms/macos-arm64/record.json",
     "windows-arm64": "provenance/framework/platforms/windows-arm64/record.json",
     "windows-x64": "provenance/framework/platforms/windows-x64/record.json"
-  }
+  },
+  "schema": "vellum.framework-platform-index.v1"
 }

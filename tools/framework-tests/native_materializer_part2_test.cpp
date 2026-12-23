@@ -3,6 +3,37 @@
 
 #include "native_materializer_support.hpp"
 
+#include <vellum/canvas/font_resolver.hpp>
+#include <vellum/canvas/recording_canvas.hpp>
+
+FRAMEWORK_TEST(captured_text_accepts_the_exact_optical_instance) {
+#if defined(__APPLE__)
+    using vellum::canvas::FontSlant;
+    using vellum::canvas::resolved_face_identity;
+    const std::string family = "system-ui, sans-serif";
+    const auto base = resolved_face_identity(family, 700, FontSlant::Normal);
+    const auto optical = resolved_face_identity(family, 700, FontSlant::Normal, 18);
+    if (base.empty() || optical == base) return; // This host resolves no optical axis.
+    const auto check_face = [&](const std::string& face, bool accept) {
+        Label label("Pulse Gate");
+        label.set_bounds({0, 0, 95.55469f, 21.5f});
+        label.set_font_family(family);
+        label.set_font_size(18);
+        label.set_font_weight(700);
+        label.set_cached_line_boxes({{0, 0, 95.55469f, 21.5f, 0, 10}},
+                                    95.55469f, face, true);
+        vellum::canvas::RecordingCanvas canvas;
+        Label::reset_line_break_path_counts();
+        label.paint(canvas);
+        const auto paths = Label::line_break_path_counts();
+        CHECK((paths.cached > 0) == accept);
+        CHECK((paths.reflowed > 0) != accept);
+    };
+    check_face(optical, true);
+    check_face(optical + "-different-instance", false);
+#endif
+}
+
 namespace {
 // A trivial custom control used to prove the Tier-3 factory dispatch.
 struct TestCustomControl : vellum::view::View {};

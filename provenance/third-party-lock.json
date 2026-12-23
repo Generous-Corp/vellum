@@ -4,9 +4,9 @@
   "dependencies": [
     {
       "name": "Skia Graphite and Dawn renderer toolchain",
-      "version": "chrome/m158",
+      "version": "chrome/m161",
       "license": "multiple; see NOTICE.md and runtime_toolchain_dependencies",
-      "sha256": "598c45fe77d926925c7bc37c1e5e2e3dddfe08fad26f89fb0c3e3be6788f8cba",
+      "sha256": "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc",
       "surface": "byte-locked build input statically linked into the optional installed Vellum::SkiaDawnProvider shared library used by Vellum::Gpu and Vellum::MirrorCanvas; release eligibility rests on the builder's build-provenance attestation, legal manifest and toolchain receipt"
     },
     {
@@ -127,19 +127,19 @@
     },
     {
       "name": "V8",
-      "version": "v8-m158-15.8.62.6-38351a002e2c",
-      "v8_version": "15.8.62.6",
+      "version": "v8-m161-16.1.169.3-5d1ba66e5a59",
+      "v8_version": "16.1.169.3",
       "license": "BSD-3-Clause; bundles ICU (Unicode-3.0), zlib (Zlib) and Abseil (Apache-2.0)",
       "source": "https://github.com/danielraffel/v8-builder",
       "builder_ref": "bf4751122bf0c2c916336c73e7806e1d714536d6",
-      "built_revision": "38351a002e2c2890eca99d3abb6622728bfd7798",
-      "skia_release_tag": "chrome/m158",
-      "paired_skia": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
-      "paired_dawn": "1716e88cc9e58398fab5d4473f7f2e858667b677",
-      "url": "https://github.com/danielraffel/v8-builder/releases/download/v8-m158-15.8.62.6-38351a002e2c/v8-mac-arm64-m158-15.8.62.6-38351a002e2c.zip",
-      "sha256": "828ec374aad252afd284da044743c2099ce3c9401d5e914df79aec4713517eff",
-      "release_metadata_url": "https://github.com/danielraffel/v8-builder/releases/download/v8-m158-15.8.62.6-38351a002e2c/release-metadata.json",
-      "release_metadata_sha256": "5393fe41d2b16e39bed2e5e526dab8e08bc1d4b865eb13ea5b3056c05b67e6b1",
+      "built_revision": "5d1ba66e5a5929fe76644908f9560077593e3645",
+      "skia_release_tag": "chrome/m161",
+      "paired_skia": "140960a2cd66c39054175e602f777a818bc24432",
+      "paired_dawn": "34b40be8613254ef6e726db2c1f856707f9fbfb5",
+      "url": "https://github.com/danielraffel/v8-builder/releases/download/v8-m161-16.1.169.3-5d1ba66e5a59/v8-mac-arm64-m161-16.1.169.3-5d1ba66e5a59.zip",
+      "sha256": "189aa077e7f760b162c8b2916a245e71cb737a9645e011f0a9e212aa71eea4b1",
+      "release_metadata_url": "https://github.com/danielraffel/v8-builder/releases/download/v8-m161-16.1.169.3-5d1ba66e5a59/release-metadata.json",
+      "release_metadata_sha256": "65ae330937ccf22cb9e03b9f4efc1c592939367c8c04a5ab19faea63c71ddc24",
       "surface": "optional VELLUM_ENABLE_V8 only; the sealed shared libv8.dylib (exports only the v8:: and cppgc:: API; its ICU, zlib and Abseil stay internal) is linked by the installed Vellum::SkiaDawnProvider and installed beside it in lib/, with its manifest under share/vellum/v8/; the mirror's view-script unit compiles its V8 backend against the archive's headers and consumer_defines"
     },
     {
@@ -180,11 +180,11 @@
       "consumer_boundary": "selected static archive members are linked into the installed Vellum::SkiaDawnProvider shared library used by Vellum::Gpu and Vellum::MirrorCanvas; the prebuilt archive is not installed",
       "artifact": {
         "repository": "https://github.com/danielraffel/skia-builder",
-        "release_tag": "chrome/m158-attested.2",
+        "release_tag": "chrome/m161-attested.3",
         "name": "skia-build-mac-universal-gpu-release.zip",
-        "url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m158-attested.2/skia-build-mac-universal-gpu-release.zip",
-        "sha256": "598c45fe77d926925c7bc37c1e5e2e3dddfe08fad26f89fb0c3e3be6788f8cba",
-        "builder_commit": "a9c9f37255121d4b3d0fe8931fdd81c9eca97da2",
+        "url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.3/skia-build-mac-universal-gpu-release.zip",
+        "sha256": "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc",
+        "builder_commit": "df27b46b562fa60f758735ab9296f15c0045e056",
         "target": "macos-arm64",
         "configuration": "Release",
         "archive_root": "build/mac-gpu/lib/Release",
@@ -213,74 +213,74 @@
       "source_identities": {
         "skia": {
           "repository": "https://skia.googlesource.com/skia",
-          "ref": "refs/heads/chrome/m158",
-          "commit": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+          "ref": "refs/heads/chrome/m161",
+          "commit": "140960a2cd66c39054175e602f777a818bc24432",
           "license": "BSD-3-Clause",
           "evidence": "The release's legal manifest records this commit as the checked-out Skia revision (source_revisions.skia), and that manifest is covered with the archive by the builder's build-provenance attestation. The asset itself does not embed this exact Skia commit."
         },
         "dawn": {
           "repository": "https://dawn.googlesource.com/dawn",
-          "commit": "1716e88cc9e58398fab5d4473f7f2e858667b677",
+          "commit": "34b40be8613254ef6e726db2c1f856707f9fbfb5",
           "license": "BSD-3-Clause",
           "evidence": "The legal manifest records this Dawn checkout (source_revisions.dawn) and build/include/dawn/dawn_version.h embeds the same 20-byte commit."
         },
         "builder": {
           "repository": "https://github.com/danielraffel/skia-builder",
-          "commit": "a9c9f37255121d4b3d0fe8931fdd81c9eca97da2",
-          "evidence": "The build-provenance attestation for the archive was signed by build-skia.yml on refs/heads/main at this commit (skia-builder run 44466524149, attempt 1, GitHub-hosted)."
+          "commit": "df27b46b562fa60f758735ab9296f15c0045e056",
+          "evidence": "The build-provenance attestation for the archive was signed by build-skia.yml on refs/heads/main at this commit (skia-builder run 50560362869, attempt 1, GitHub-hosted)."
         }
       },
       "headers": {
         "root": "build/include",
-        "file_count": 811,
-        "construction_specific_sha256": "fb5e47c00c77719a284e2401de12cb0e8489686a0d32c5d2d903208f96407c2b",
+        "file_count": 812,
+        "construction_specific_sha256": "a9bd42db57d74043ab189c1c31d9f8154eb225dbaa67473f764d8325bf137b11",
         "digest_command": "from build/include: find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256",
         "canonical_tree_hash": false
       },
       "archives": [
         {
           "name": "libdawn_combined.a",
-          "sha256": "9012e32207a540c5eaa8f60afb3377381a3d5de66d3fa57e5ae029ec57b494bc"
+          "sha256": "dd3b0b925d35c05198e8a0b322cc8cd665c003b50a4072058d69796b67fdf060"
         },
         {
           "name": "libjsonreader.a",
-          "sha256": "e4e9295daaaf01798b5d68b78ff971b61d75e436955766551be11ac0b1ca189a"
+          "sha256": "6a6ddbd95fe2d5243475eb024465e2e7c87e3deb80e39141e541aa3a3dcfb4f7"
         },
         {
           "name": "libskia.a",
-          "sha256": "71fa2cf718d00382af61acf87093c24f32a2a5275cb317b11ebee2cf9a1e192e"
+          "sha256": "f68e4e0c816271d7d40e45b9b2de93c0e686cdf3971f84f2f031abff372e60c9"
         },
         {
           "name": "libskottie.a",
-          "sha256": "d0eace1a35784c62fa895f2196041be55c627136a91bb7878a6f38c546eaa36d"
+          "sha256": "5c429352ad1129b2f52167ba9109a20f25dac03239252a4f56403dc5337ade92"
         },
         {
           "name": "libskparagraph.a",
-          "sha256": "95d9c1855737b305fefe6e679cba1f0a7d214e3becd596a6b2192eed9a7453d9"
+          "sha256": "fbc0b241b60ad65c20d1dca8b9d9c44a579d97660fb98a4ac399b904a03a7277"
         },
         {
           "name": "libskresources.a",
-          "sha256": "ddff8c6c21b64b7643ba4ab8f2a23015b4312ef282a836e70481e89c3dd3ecb7"
+          "sha256": "343cfb749275ec4bf0d2a39cc9cc9302be8304c04327bfb40e2dd41f927b0cfd"
         },
         {
           "name": "libsksg.a",
-          "sha256": "8e82e099951c13f14433f1304ce2d236551b6f79d64b5f3ac31e63afcb0169b9"
+          "sha256": "324b543621f2c262ca6e0f9f2177acd0c95ae548ae2da279a090d6cd87b2e543"
         },
         {
           "name": "libskshaper.a",
-          "sha256": "ab334b26e6ac31a154bc7c8c3bf1ce427bc55ac8baa02c0ced4a675e85d0484f"
+          "sha256": "87c1ee40ad7580be5503d6ce4296d69c307ae13d517b7c60103915b4fb58eaf5"
         },
         {
           "name": "libskunicode_core.a",
-          "sha256": "4ebcb41364802254f371f3c26488e6d3fdf8d7e0b8e887b3616a0618d44ddff2"
+          "sha256": "a8ca84bc4993a5f9662e85dc503f9f09163ed3b742e74fb2ce85e89f51eeb8d0"
         },
         {
           "name": "libskunicode_icu.a",
-          "sha256": "9316494ba9deb86dfea0df6e8f35399fddeb4ea012901d21073d92859d63cf21"
+          "sha256": "4dd06d35748187e5c07c1276889764d478f170d8f4365840bf82828b9d315567"
         },
         {
           "name": "libsvg.a",
-          "sha256": "5048b40f9f27ffe09b04115ee18a00e1d601d6a107cf744d4e6f2265041658bc"
+          "sha256": "cb042004f0edb6974108083f3f9a41ee11674d33cfcf94eccea0c041c559d63e"
         }
       ],
       "observed_macho": {
@@ -389,7 +389,7 @@
       "bundled_components_completeness": {
         "claim": "exhaustive",
         "method": "the builder's content-addressed legal manifest, re-derived against every zip member and every static-archive member and symbol table of the locked archive",
-        "legal_manifest_sha256": "e45d0c3ae965ebd95f433b0cc266f61b55749b96741c8f491f1ffddd9ee6a898"
+        "legal_manifest_sha256": "c9bf1dedd80d79af45bfcfc2416ea8e66ec2419067c4f32889a8ba1477697c3d"
       },
       "identity_limits": [
         "Release eligibility rests on skia-builder's own records: the build-provenance attestation, the legal manifest and the toolchain receipt. No Vellum-side signature is added.",

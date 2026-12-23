@@ -1059,6 +1059,22 @@ class ChocV8PatchTest(unittest.TestCase):
             with self.assertRaises(mp.PlanError):
                 mp.apply_choc_v8_patch(root)
 
+    def test_callback_data_is_cast_to_a_value_after_digest_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = self.header(root, iterate=True)
+            before = "        auto data = info.Data()->Int32Value (localContext);\n"
+            after = "        auto data = info.Data().As<v8::Value>()->Int32Value (localContext);\n"
+            original = path.read_text(encoding="utf-8")
+            path.write_text(original + before, encoding="utf-8")
+            self.assertIn("v8-callback-data", mp.DEPENDENCIES["choc"]["post_patches"])
+            mp.apply_patch("choc", "v8-callback-data", root)
+            mp.apply_patch("choc", "v8-callback-data", root)
+            self.assertEqual(path.read_text(encoding="utf-8"), original + after)
+            path.write_text(original, encoding="utf-8")
+            with self.assertRaisesRegex(mp.PlanError, "callback data patch"):
+                mp.apply_patch("choc", "v8-callback-data", root)
+
 
 class ChocFileWatcherPatchTest(unittest.TestCase):
     def header(self, root: Path, edits) -> Path:
@@ -2106,6 +2122,26 @@ class PlatformRecordPlanTest(unittest.TestCase):
         sources = self.sources(plan)
         self.assertEqual(sources.count(self.planned(self.LINUX_HOST)), 1)  # once, though closure and row both name it
 
+    def test_the_emitted_origin_is_the_commit_the_build_info_names(self) -> None:
+        # The installed consumer compares this value with the header's kGitSha.
+        exported = "9" * 40
+        receipt_only = self.plan("macos-arm64")
+        self.assertNotIn("platform_pulp_sha", receipt_only)
+        self.write_record(record_platform="macos-arm64")
+        recorded = self.plan("macos-arm64")
+        self.assertEqual(recorded["platform_pulp_sha"], PULP_SHA)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "plan.cmake"
+            for plan in (receipt_only, recorded):
+                mp.write_cmake(plan, output)
+                self.assertIn('set(VELLUM_MIRROR_PLATFORM_RECORD "' +
+                              plan.get("platform_record", "") + '")', output.read_text())
+        for sha, plan in ((PULP_SHA, receipt_only), (exported, {**recorded, "platform_pulp_sha": exported})):
+            with self.subTest(sha=sha), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "plan.cmake"
+                mp.write_cmake(plan, output)
+                self.assertIn(f'set(VELLUM_MIRROR_ORIGIN_SHA "{sha}")', output.read_text(encoding="utf-8"))
+
     def test_macos_prefers_indexed_record_and_keeps_transfer_authority(self) -> None:
         before = self.plan("macos-arm64")
         receipt = self.fixture.repo / before["receipt"]
@@ -2154,7 +2190,8 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertEqual(plan["source_compile_options"]["core/runtime/src/macos_only.cpp"], ["-O3"])
 
     def test_macos_new_lock_requires_matching_closure(self) -> None:
-        self.fixture.skia_asset = "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc"
+        lock = json.loads((HERE.parents[1] / "gpu-runtime/renderer-lock.json").read_text())
+        self.fixture.skia_asset = lock["platforms"]["macos-arm64"]["sha256"]
         with self.assertRaises(mp.PlanError):
             self.plan("macos-arm64")
         self.write_record(record_platform="macos-arm64")

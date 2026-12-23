@@ -1,0 +1,13 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/platform/platform/mac/popup_window_mac.mm",
+  "origin": "native",
+  "platforms": [
+    "macos-arm64"
+  ],
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "The macOS platform closure exported this Pulp source at the authenticated m161 closure commit; the source is added through the ports ledger so the landed mirror matches the closure input.",
+  "target": "pulp-platform"
+}
