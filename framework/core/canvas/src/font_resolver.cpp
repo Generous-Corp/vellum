@@ -26,6 +26,7 @@
 #include <utility>
 
 #ifdef PULP_HAS_SKIA
+#include "font_tables.hpp"
 #include "include/core/SkFontMgr.h"
 #include "include/core/SkFontStyle.h"
 #include "include/core/SkTypeface.h"
@@ -890,6 +891,11 @@ bool ResolvedFont::color_font_active() const noexcept {
 
 std::string resolved_face_identity(const std::string& css_font_family,
                                    float weight, FontSlant slant) {
+    return resolved_face_identity(css_font_family, weight, slant, 0.0f);
+}
+
+std::string resolved_face_identity(const std::string& css_font_family,
+                                   float weight, FontSlant slant, float css_px) {
 #if PULP_FONT_RESOLVER_SKIA
     FontOptions options;
     options.weight = weight;
@@ -898,8 +904,10 @@ std::string resolved_face_identity(const std::string& css_font_family,
     options.family_stack = split_css_font_family_list(css_font_family);
     const auto resolved = FontResolver::instance().resolve_family_list(options);
     if (!resolved.typeface) return {};
+    const auto face = css_px > 0.0f && std::isfinite(css_px)
+        ? typeface_at_auto_optical_size(resolved.typeface, css_px) : resolved.typeface;
     SkString name;
-    resolved.typeface->getPostScriptName(&name);
+    face->getPostScriptName(&name);
     if (name.isEmpty()) {
         // Not every face carries one; fall back to the family so the answer is
         // still an identity rather than silently empty (which would read as
@@ -908,6 +916,7 @@ std::string resolved_face_identity(const std::string& css_font_family,
     }
     return std::string(name.c_str(), name.size());
 #elif defined(__APPLE__)
+    (void)css_px;
     // The lite stack measures and paints through CoreText, so the face that
     // decides line breaks is the one CoreText resolves.
     const int css_slant = slant == FontSlant::Oblique ? 2 : slant == FontSlant::Italic ? 1 : 0;
@@ -916,6 +925,7 @@ std::string resolved_face_identity(const std::string& css_font_family,
 #else
     (void)css_font_family;
     (void)weight;
+    (void)css_px;
     return {};
 #endif
 }
