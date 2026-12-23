@@ -8,6 +8,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <utility>
 
 namespace {
 
@@ -131,6 +132,49 @@ void check_alpha_and_effect(Scene scene) {
             "Blur must soften the edge and paint outside the rectangle");
 }
 
+void check_packaged_fallback_weight() {
+    const auto capture_weight = [](int weight) {
+        Scene scene;
+        scene.width = 240;
+        scene.height = 64;
+        scene.background = Color::hex(0x000000);
+        scene.root.id = "root";
+        scene.root.children.push_back({
+            .id = "mixed-script",
+            .kind = SceneNode::Kind::text,
+            .bounds = {8, 8, 224, 48},
+            .fill = Color::hex(0xFFFFFF),
+            .text = "Inter 日本語",
+            .font_size = 16.0F,
+            .font_family = "Inter",
+            .font_weight = weight,
+        });
+        std::string error;
+        const auto frame = render_skia_raster_rgba(scene, {}, &error);
+        require(error.empty(), error);
+        std::size_t ink = 0;
+        std::uint64_t darkness = 0;
+        for (std::size_t index = 0; index < frame.pixels.size(); index += 4U) {
+            const auto value = frame.pixels[index];
+            if (value == 0U) continue;
+            ++ink;
+            darkness += value;
+        }
+        return std::pair{ink, darkness};
+    };
+    const auto light = capture_weight(100);
+    const auto normal = capture_weight(400);
+    const auto bold = capture_weight(700);
+    constexpr std::size_t kPulpInk = 365U;
+    constexpr std::uint64_t kPulpDarkness = 46850U;
+    require(normal.first >= kPulpInk * 0.95 && normal.second >= kPulpDarkness * 0.95,
+            "Normal-weight packaged CJK fallback reaches the Pulp golden floor");
+    require(normal.first > light.first * 1.1 && normal.second > light.second * 1.1,
+            "Normal-weight packaged CJK fallback applies wght=400");
+    require(bold.first > normal.first * 1.1 && bold.second > normal.second * 1.1,
+            "Bold packaged CJK fallback applies wght=700");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -139,4 +183,5 @@ int main(int argc, char** argv) {
     check_capture(scene, argv[1]);
     check_empty_and_invalid(scene);
     check_alpha_and_effect(scene);
+    check_packaged_fallback_weight();
 }
