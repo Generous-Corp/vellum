@@ -2,13 +2,13 @@
   "schema": "vellum.importer-origin.v1",
   "importer": "claude-html-component-bundle",
   "origin_repository": "Generous-Corp/pulp",
-  "origin_commit": "8d1bccae23f30276132dcfadcad67c55d8dcca1a",
+  "origin_commit": "4ba959c2283b75c86aa0f95c29fd1ba78a734d23",
   "license": "MIT",
   "policy": "Behavioural reference only. The Vellum code is an independent Python implementation of the same rule (a dc-import component reference stages the project's .dc.html components and its _runtime/ files), written inside Vellum's own containment and size limits. No Pulp source was copied. Future edits are made in Vellum and do not synchronize back to Pulp.",
   "files": [
     {
       "pulp_path": "tools/import-design/claude_html_dependencies.cpp",
-      "pulp_sha256": "c76870662a755b8b52bc7710232d48645b79e87c3d8d79c4f293951ca78c6dff",
+      "pulp_sha256": "37b141899373978e23b5eeee57a9c69075af7046886d1e8f97c84001dcc9dfef",
       "vellum_path": "cli/vellum_html_source.py"
     }
   ]
