@@ -93,7 +93,8 @@ inline void hash_text_style(std::uint32_t& hash, const vellum::graphics::TextSty
     hash_float(hash, style.font_size);
     hash_float(hash, style.letter_spacing);
     hash_color(hash, style.color);
-    hash_u32(hash, (style.underline ? 1U : 0U) | (style.strikethrough ? 2U : 0U));
+    hash_u32(hash, (style.underline ? 1U : 0U) | (style.strikethrough ? 2U : 0U) |
+                       (style.italic ? 4U : 0U));
 }
 
 inline void hash_plot(std::uint32_t& hash, const vellum::graphics::PlotSpec& plot) {
@@ -200,12 +201,14 @@ inline void hash_extras(std::uint32_t& hash, const vellum::graphics::PaintComman
         }
     }
     if (command.font_family != defaults.font_family || command.font_weight != defaults.font_weight ||
-        command.letter_spacing != 0.0F || command.underline || command.strikethrough) {
+        command.letter_spacing != 0.0F || command.underline || command.strikethrough ||
+        command.italic) {
         hash_u32(hash, 0x74737479U);
         hash_string(hash, command.font_family);
         hash_u32(hash, static_cast<std::uint32_t>(command.font_weight));
         hash_float(hash, command.letter_spacing);
-        hash_u32(hash, (command.underline ? 1U : 0U) | (command.strikethrough ? 2U : 0U));
+        hash_u32(hash, (command.underline ? 1U : 0U) | (command.strikethrough ? 2U : 0U) |
+                           (command.italic ? 4U : 0U));
     }
     if (!command.text_runs.empty()) {
         hash_u32(hash, 0x72756E73U);
