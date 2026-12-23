@@ -2836,7 +2836,7 @@ jobs:
     if: >-
       github.event_name == 'push' &&
       (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
-    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["ubuntu-24.04-arm"]') }}
+    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["self-hosted","Linux","ARM64","vellum-build-linux-arm64"]') }}
     continue-on-error: true
     timeout-minutes: 60
     permissions:

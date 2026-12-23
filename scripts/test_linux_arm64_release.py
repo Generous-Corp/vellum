@@ -40,7 +40,7 @@ LIVE_JOB = {
     "head_sha": "6a4285403444a63895c445891b94d837d8182321",
     "status": "completed",
     "conclusion": "failure",
-    "labels": ["ubuntu-24.04-arm"],
+    "labels": ["self-hosted", "Linux", "ARM64", "vellum-build-linux-arm64"],
     "steps": [
         {"name": "Set up job", "number": 1, "status": "completed", "conclusion": "success"},
         {"name": "Build and validate the installed Linux ARM64 SDK smoke", "number": 5,
@@ -70,8 +70,8 @@ class ProducerContract(unittest.TestCase):
         job = workflow("gpu-macos.yml")["jobs"][select.LINUX_JOB]
         self.assertEqual(job["runs-on"], select.LINUX_RUNNER)
         self.assertTrue(select.trusted_producer(job, select.LINUX_JOB, select.LINUX_RUNNER))
-        for runner in (select.LINUX_RUNNER.replace("ubuntu-24.04-arm", "not-ubuntu-24.04-arm"),
-                       select.LINUX_RUNNER.replace('["ubuntu-24.04-arm"]', '["ubuntu-24.04-arm","extra"]')):
+        for runner in (select.LINUX_RUNNER.replace("vellum-build-linux-arm64", "not-vellum-build-linux-arm64"),
+                       select.LINUX_RUNNER.replace('["self-hosted","Linux","ARM64","vellum-build-linux-arm64"]', '["self-hosted","Linux","ARM64","vellum-build-linux-arm64","extra"]')):
             with self.subTest(runner=runner):
                 self.assertFalse(select.trusted_producer({**job, "runs-on": runner},
                                                         select.LINUX_JOB, select.LINUX_RUNNER))
@@ -130,7 +130,10 @@ class ProducerContract(unittest.TestCase):
             subprocess.run(["bash", "-e", "-c", record], check=True,
                            env={**env, "RELEASE_PLATFORM": "darwin-arm64"})
             self.assertFalse(receipt.exists())
-        self.assertEqual(validation["continue-on-error"], "${{ matrix.platform == 'linux-arm64' }}")
+        self.assertNotIn("continue-on-error", validation)
+        optional = jobs["validate-linux-arm64-sdk-artifact"]
+        self.assertEqual(optional["continue-on-error"], True)
+        self.assertNotIn("validate-linux-arm64-sdk-artifact", jobs["finalize-sdk-release"].get("needs", []))
         self.assertEqual(jobs["finalize-sdk-release"]["env"]["RELEASE_MATRIX"],
                          "${{ needs.release-platforms.outputs.matrix }}")
 
@@ -188,12 +191,12 @@ class PlatformSelection(unittest.TestCase):
     def test_exact_success_and_job_api_refusals(self):
         row = producer_row()
         source, run, attempt = (row[key] for key in ("head_sha", "run_id", "run_attempt"))
-        labels = ["ubuntu-24.04-arm"]
+        labels = ["self-hosted", "Linux", "ARM64", "vellum-build-linux-arm64"]
         self.assertEqual(select.linux_producer([{"jobs": [row]}], source, run, attempt, labels), row)
         bad_jobs = [[], [row, row], [{**row, "run_id": run + 1}], [{**row, "run_attempt": attempt + 1}],
                     [{**row, "head_sha": "f" * 40}], [{**row, "conclusion": "failure"}],
-                    [{**row, "conclusion": "skipped"}], [{**row, "labels": ["not-ubuntu-24.04-arm"]}],
-                    [{**row, "labels": ["ubuntu-24.04-arm", "extra"]}], [{**row, "steps": row["steps"][:2]}]]
+                    [{**row, "conclusion": "skipped"}], [{**row, "labels": ["self-hosted", "Linux", "ARM64", "not-vellum-build-linux-arm64"]}],
+                    [{**row, "labels": ["self-hosted", "Linux", "ARM64", "vellum-build-linux-arm64", "extra"]}], [{**row, "steps": row["steps"][:2]}]]
         failed_step = copy.deepcopy(row)
         failed_step["steps"][1]["conclusion"] = "failure"
         bad_jobs.append([failed_step])
@@ -353,6 +356,20 @@ class LinuxStaging(unittest.TestCase):
             linux.stage(self.root, lock)
         self.assertTrue((self.root / "gpu/linux-arm64" / self.archive_name).is_file())
         self.assertTrue(sdk.trusted_leg(self.root, "linux-arm64").is_dir())
+
+
+class DecisionStorage(unittest.TestCase):
+    setUp = LinuxStaging.setUp
+
+    def test_restore_treats_only_an_empty_artifact_listing_as_absent(self):
+        for pages in ([{"artifacts": []}], [], [{"artifacts": [{"expired": True}]}], [{"artifacts": [None]}], [{"wrong": []}]):
+            with self.subTest(pages=pages), patch.dict(os.environ, self.env), \
+                    patch.object(subprocess, "check_output", return_value=json.dumps(pages).encode()):
+                if pages == [{"artifacts": []}]:
+                    self.assertFalse(linux.restore(self.root))
+                else:
+                    with self.assertRaises((ValueError, TypeError, KeyError)):
+                        linux.restore(self.root)
 
 
 class DecisionRetry(unittest.TestCase):

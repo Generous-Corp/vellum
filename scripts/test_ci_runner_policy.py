@@ -172,13 +172,14 @@ STERILE_RUNS_ON = (
 )
 # Helper jobs in gpu-macos.yml, by name, with their exact runner. They never
 # run a proof, so they are not held to the GPU selector.
-LINUX_ARM64_RUNNER = """fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["ubuntu-24.04-arm"]')"""
+LINUX_ARM64_RUNNER = """fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["self-hosted","Linux","ARM64","vellum-build-linux-arm64"]')"""
 SDK_VALIDATOR_RUNNER = (
-    "${{ fromJSON(matrix.platform == 'linux-arm64' && (vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || "
-    """'["ubuntu-24.04-arm"]') || startsWith(matrix.platform, 'android-') && '["ubuntu-latest"]' || """
-    """matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || """
-    """vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}"""
+    "${{ fromJSON(startsWith(matrix.platform, 'android-') && "
+    """'[\"ubuntu-latest\"]' || """
+    """matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || """
+    """vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}"""
 )
+
 GPU_HOSTED_JOBS = {
     "sdk-android-release": "runs-on: ubuntu-latest",
     "sdk-intel-release": "runs-on: macos-15-intel",
@@ -923,9 +924,12 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
     expected_forms = [PULP_VIEW_AUDIO_FETCHES.get(workflow)]
     expected_forms.extend(PULP_VIEW_AUDIO_PLATFORM_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
     for form in expected_forms:
-        if form is not None and archive_fetch_forms.get(form, 0) != 1:
+        if form is not None and archive_fetch_forms.get(form, 0) != (2 if workflow == "sdk-release.yml" else 1):
             problems.append("missing or repeated view-audio archive fetch step")
-    if archive_fetches != len([form for form in expected_forms if form is not None]):
+    expected_fetches = len([form for form in expected_forms if form is not None])
+    if workflow == "sdk-release.yml":
+        expected_fetches *= 2
+    if archive_fetches != expected_fetches:
         problems.append("more than one or an unexpected view-audio archive fetch step")
     if pulp_checkout_steps != len(pulp_checkouts(text)):
         problems.append("a Pulp checkout is not visible to the checkout pin rule")
@@ -2828,6 +2832,7 @@ class RunnerPolicyTests(unittest.TestCase):
                     set(runs_on_lines),
                     {
                         "runs-on: " + SDK_VALIDATOR_RUNNER,
+                        "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"self-hosted\",\"Linux\",\"ARM64\",\"vellum-build-linux-arm64\"]') }}",
                         "runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || "
                         "'[\"ubuntu-latest\"]') }}",
                     },
@@ -4241,7 +4246,7 @@ class RunnerPolicyTests(unittest.TestCase):
         workflow = (WORKFLOWS / "sdk-release.yml").read_text()
         readers = [code for code in re.findall(r"python3 -c '([^']+)'", workflow)
                    if '"archive_sha256"' in code]
-        self.assertEqual(len(readers), 2)
+        self.assertEqual(len(readers), 4)
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "proof.json"
             for code in readers:
@@ -4282,7 +4287,7 @@ class RunnerPolicyTests(unittest.TestCase):
 
     def check_view_audio_fetch_bypasses(self, filename: str, fetch: str) -> None:
         workflow = (WORKFLOWS / filename).read_text(encoding="utf-8")
-        self.assertEqual(workflow.count(fetch + "\n"), 1)
+        self.assertEqual(workflow.count(fetch + "\n"), 2 if filename == "sdk-release.yml" else 1)
         problems, reaching = pulp_reach_problems(filename, workflow)
         self.assertEqual(problems, [])
         self.assertGreaterEqual(reaching, 1)
@@ -6463,7 +6468,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 39)
+        self.assertEqual(count, 47)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older
