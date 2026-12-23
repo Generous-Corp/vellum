@@ -624,7 +624,7 @@ class PlatformSelectorTest(unittest.TestCase):
         self.fixture_selector = scripts / self.selector.name
         self.source_code = self.selector.read_text()
         self.assertIn(f'LEGACY_BOUNDARY = "{self.PIN}"', self.source_code)
-        self.step = 'python3 -I "$GITHUB_WORKSPACE/scripts/select_sdk_release_platforms.py"'
+        self.step = fixture.step_script("sdk-release.yml", "Select release platforms")
 
     def git(self, *args: str) -> str:
         return subprocess.check_output(["git", *args], cwd=self.root, text=True,

@@ -810,7 +810,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
                          ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
                           "gpu-macos-arm64", "gpu-package-offslot", "sdk-android-release",
                           "sdk-intel-release", "sdk-ios-device-release", "sdk-ios-simulator-release",
-                          "sterile-consumer"])
+                          "sdk-linux-arm64-release", "sterile-consumer"])
         for job in ("gpu-macos-arm64", "sterile-consumer"):
             self.assertEqual(self.workflow["jobs"][job]["name"], job)
 

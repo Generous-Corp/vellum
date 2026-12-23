@@ -2831,6 +2831,89 @@ jobs:
           retention-days: 90
 
 
+  sdk-linux-arm64-release:
+    name: sdk-linux-arm64-release
+    if: >-
+      github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
+    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["ubuntu-24.04-arm"]') }}
+    continue-on-error: true
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Linux ARM64 SDK dependencies
+        run: bash scripts/install_linux_arm64_sdk_deps.sh
+
+      - name: Download the locked Linux ARM64 renderer
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py \
+            --workflow .github/workflows/linux.yml --job linux-arm64 \
+            --step "Download and verify the locked Skia and Dawn archive" \
+            --output "$RUNNER_TEMP/linux-renderer-download.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/linux-renderer-download.sh"
+
+      - name: Build both Linux ARM64 SDK archives
+        env:
+          CCACHE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          input="$RUNNER_TEMP/sdk-linux-arm64"
+          second="$RUNNER_TEMP/sdk-linux-arm64-second"
+          for output in "$input" "$second"; do
+            python3 -I scripts/build_sdk_artifact.py --target linux-arm64 \
+              --source-commit "$GITHUB_SHA" --graphics on \
+              --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$output"
+          done
+          archives=("$input"/vellum-sdk-*-linux-arm64.tar.gz)
+          test "${#archives[@]}" = 1 && test -f "${archives[0]}"
+          archive="${archives[0]##*/}"
+          python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive"
+          cmp "$input/SHA256SUMS" "$second/SHA256SUMS"
+          (cd scripts && sha256sum -c INSTALLER_SHA256SUMS)
+          cp scripts/install.sh scripts/install_core.py "$input/"
+          (cd "$input" && sha256sum "$archive" install.sh install_core.py | LC_ALL=C sort > SHA256SUMS)
+          python3 -I scripts/linux_arm64_release.py check-archive "$input/$archive"
+          python3 -I scripts/scan_sdk_builder_paths.py --archive "$input/$archive" \
+            --builder-roots-from-env --output "$input/sdk-builder-paths.json"
+          python3 -I scripts/build_sterile_acceptance_bundle.py \
+            --output "$input/vellum-sterile-acceptance.tar.gz"
+
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sdk-linux-arm64"
+          python3 tools/mirror/fetch_view_audio_archive.py \
+            --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp \
+            --output-dir "$RUNNER_TEMP/linux-sdk-inputs/pulp-view-audio" \
+            --json > "$RUNNER_TEMP/sdk-linux-arm64/pulp-view-audio-archive.json"
+
+      - name: Bind renderer evidence to the Linux ARM64 build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINUX_RUNS_ON_JSON: ${{ vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON }}
+        run: python3 -I scripts/linux_arm64_release.py bind
+
+      - name: Retain the Linux ARM64 SDK release evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-linux-arm64-evidence
+          path: ${{ runner.temp }}/sdk-linux-arm64/*
+          if-no-files-found: error
+          retention-days: 90
+
   # iOS release legs reuse the device/simulator proof and publish one SDK per
   # Apple SDK family. The release finalizer requires both artifacts together.
   sdk-ios-device-release:
