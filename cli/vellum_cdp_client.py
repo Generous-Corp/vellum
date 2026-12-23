@@ -31,6 +31,7 @@ CAPTURE_STYLE_NAMES = (
       for field in ("width", "style", "color")),
     *(f"border-{corner}-radius" for corner in
       ("top-left", "top-right", "bottom-right", "bottom-left")),
+    "letter-spacing",
 )
 DEFAULT_TIMEOUT = 15.0
 ALLOWED_COMMANDS = {
