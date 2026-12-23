@@ -27,5 +27,6 @@ int run_handoff(const std::vector<std::string>& rest);
 int run_variants(const std::vector<std::string>& rest);
 int run_tweak(const std::vector<std::string>& rest);
 int run_export_tokens(const std::vector<std::string>& rest);
+int run_scene(const std::vector<std::string>& rest);
 
 }  // namespace vellum::design_tool

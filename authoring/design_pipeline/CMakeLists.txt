@@ -61,15 +61,16 @@ install(FILES "${PROJECT_SOURCE_DIR}/product/source-detection.json"
 
 # The offline `vellum design` verbs (DESIGN.md lint and diff, manifest compile,
 # adherence lint, ledger, gallery inventory, handoff, variants, tweak, token
-# export). The CLI runs the installed binary with the verb's arguments.
+# export, scene). The CLI runs the installed binary with the verb's arguments.
 add_executable(vellum-design-tool src/design_tool_main.cpp src/design_tool_verbs.cpp
-    src/design_tool_project_verbs.cpp)
+    src/design_tool_project_verbs.cpp src/design_tool_scene.cpp)
 target_compile_features(vellum-design-tool PRIVATE cxx_std_20)
 target_include_directories(vellum-design-tool PRIVATE
     ${_vellum_mirror_public_includes}
     "${VELLUM_MIRROR_BUILD_INFO_DIR}"
     "${VELLUM_MIRROR_CHOC_ROOT}")
-target_link_libraries(vellum-design-tool PRIVATE Vellum::MirrorDesign_import)
+target_link_libraries(vellum-design-tool PRIVATE
+    Vellum::MirrorDesign_import vellum-design-ir-renderer Vellum::Gpu)
 set_target_properties(vellum-design-tool PROPERTIES
     OSX_ARCHITECTURES arm64
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}

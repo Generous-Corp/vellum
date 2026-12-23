@@ -11,14 +11,18 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 CLI = Path(__file__).resolve().parents[1] / "vellum_cli.py"
 PREFIX = os.environ.get("VELLUM_TEST_PREFIX")
 TOOL = os.environ.get("VELLUM_DESIGN_TOOL")
+
+SCENE_CASES = Path(__file__).resolve().parents[2] / "fixtures/design-ir/renderer-cases.json"
 
 VALID_DESIGN_MD = """---
 name: Sample
@@ -416,8 +420,245 @@ class DesignToolDiscoveryTests(unittest.TestCase):
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         for verb in ("check", "diff", "md-lint", "md-diff", "compile", "lint-adherence",
-                     "record", "gallery", "handoff", "variants", "tweak", "export-tokens"):
+                     "record", "gallery", "handoff", "variants", "tweak", "export-tokens", "scene"):
             self.assertIn(verb, completed.stdout)
+
+
+class Image:
+    """The straight-alpha pixels of an 8-bit RGBA PNG."""
+
+    def __init__(self, path: Path) -> None:
+        data = path.read_bytes()
+        chunks: dict[bytes, bytes] = {}
+        at = 8
+        while at < len(data):
+            size, kind = struct.unpack_from(">I4s", data, at)
+            chunks[kind] = chunks.get(kind, b"") + data[at + 8:at + 8 + size]
+            at += size + 12
+        self.width, self.height, *form = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
+        assert form == [8, 6, 0, 0, 0], form
+        raw, stride = zlib.decompress(chunks[b"IDAT"]), self.width * 4
+        above = bytearray(stride)
+        self.rows: list[list[tuple[int, ...]]] = []
+        for y in range(self.height):
+            start = y * (stride + 1)
+            method, row = raw[start], bytearray(raw[start + 1:start + 1 + stride])
+            for i in range(stride):
+                left, up, corner = (row[i - 4], above[i], above[i - 4]) if i >= 4 else (0, above[i], 0)
+                guess = left + up - corner
+                paeth = min((left, up, corner), key=lambda v: abs(guess - v))
+                row[i] = (row[i] + (0, left, up, (left + up) // 2, paeth)[method]) & 255
+            above = row
+            self.rows.append([tuple(row[i:i + 4]) for i in range(0, stride, 4)])
+
+    def box(self, colour: str, covered: int = 0) -> tuple[int, int, int, int] | None:
+        """x, y, width and height of the rectangle painted in `colour`, solid but for `covered` pixels."""
+        wanted = (*bytes.fromhex(colour[1:]), 255)
+        found = [(x, y) for y, row in enumerate(self.rows) for x, pixel in enumerate(row) if pixel == wanted]
+        if not found:
+            return None
+        left, top = min(x for x, _ in found), min(y for _, y in found)
+        width, height = max(x for x, _ in found) - left + 1, max(y for _, y in found) - top + 1
+        assert len(found) + covered == width * height, f"{colour} is not a solid rectangle"
+        return left, top, width, height
+
+    def text_lines(self) -> int:
+        """Bands of rows with dark ink on a light or clear ground."""
+        inked = [any(p[3] > 127 and min(p[:3]) < 128 for p in row) for row in self.rows]
+        return sum(now and not before for before, now in zip([False, *inked], inked))
+
+
+@unittest.skipUnless(PREFIX or TOOL, "set VELLUM_DESIGN_TOOL or VELLUM_TEST_PREFIX")
+class DesignSceneTests(unittest.TestCase):
+    """Draws DesignIR documents with the real tool and reads the PNG it writes."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="vellum-design-scene-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.out = self.root / "scene.png"
+        self.cases = json.loads(SCENE_CASES.read_text(encoding="utf-8"))
+
+    def scene(self, document: object, *args: str) -> subprocess.CompletedProcess[str]:
+        path = self.root / "document.json"
+        path.write_text(document if isinstance(document, str) else json.dumps(document), encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not (PREFIX and k == "VELLUM_DESIGN_TOOL")}
+        return subprocess.run([*command(), "design", "scene", str(path), "--out", str(self.out), *args],
+                              cwd=self.root, env=env, text=True, capture_output=True, check=False, encoding="utf-8")
+
+    def draw(self, document: object, *args: str) -> tuple[Image, list[str]]:
+        """The picture, and the findings a user reads on stderr."""
+        self.out.unlink(missing_ok=True)
+        done = self.scene(document, *args)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        findings = done.stderr.splitlines()
+        self.assertIn(f"(findings: {len(findings)})", done.stdout)
+        return Image(self.out), findings
+
+    def test_layout_is_painted_where_it_is_solved(self) -> None:
+        colours = ["#ff0000", "#00ff00", "#0000ff", "#ff00ff"]
+        for name, expected in {
+            "wrap": [(10, 5, 95, 40), (115, 5, 95, 40), (10, 245, 95, 40)],
+            "grow": [(0, 30, 40, 40), (60, 40, 180, 20), (260, 70, 40, 30)],
+            "sizing": [(0, 0, 60, 25), (0, 25, 200, 145), (0, 170, 60, 30)],
+            "limits": [(0, 0, 50, 15), (0, 15, 35, 10)],
+            "shrink": [(0, 0, 80, 20), (80, 0, 20, 20)],
+            "edges": [(143, 67, 40, 20), (108, 14, 30, 20), (176, 84, 20, 10)],
+            # The fourth child is display: none.
+            "grid": [(0, 0, 100, 100), (110, 110, 210, 100), (220, 0, 100, 100), None],
+            "constraints": [(100, 0, 100, 40), (200, 40, 100, 40), (0, 80, 100, 120)],
+        }.items():
+            with self.subTest(name):
+                document = self.cases[name]
+                for child, colour in zip(document["root"]["children"], colours):
+                    child["properties"]["paint"] = {"backgroundColor": colour}
+                image, _ = self.draw(document)
+                # The third child of "edges" lies over 7 by 3 pixels of the first.
+                covered = [21 if name == "edges" else 0, 0, 0, 0]
+                self.assertEqual([image.box(*each) for each in zip(colours[:len(expected)], covered)], expected)
+
+    def test_shapes_are_painted(self) -> None:
+        document = self.cases["shapes"]
+        bar, _, card = document["root"]["children"]
+        image, findings = self.draw(document)
+        self.assertEqual(findings, [])
+        for got, want in zip(image.rows[25][5], (136, 144, 153, 255)):
+            self.assertAlmostEqual(got, want, delta=2, msg="a translucent fill is blended")
+        bar["properties"]["paint"]["backgroundColor"] = "#0000ff"
+        card["children"][0]["properties"]["paint"] = {"backgroundColor": "#00ff00"}
+        rows = self.draw(document)[0].rows
+        red, green, blue, white = (255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255), (255,) * 4
+        for x, y, colour, what in (
+            (100, 145, blue, "the bar is turned upright"), (60, 100, white, "the bar is not drawn unturned"),
+            (92, 75, blue, "the bar turns about its centre"), (108, 75, blue, "the bar keeps its thickness"),
+            (112, 100, white, "the bar is no wider"), (100, 152, white, "the bar is no longer"),
+            (100, 40, red, "the ellipse is filled"), (125, 13, white, "the ellipse is round"),
+            (25, 25, green, "the card's child is drawn"), (48, 25, green, "up to the card's edge"),
+            (52, 40, red, "and is clipped to it"), (0, 0, white, "with rounded corners"),
+        ):
+            self.assertEqual(rows[y][x], colour, what)
+
+    def test_text_is_painted_and_missing_glyphs_are_listed(self) -> None:
+        document = self.cases["text"]
+        document["root"]["children"].pop()
+        image, findings = self.draw(document)
+        self.assertEqual(image.text_lines(), 2)
+        self.assertEqual({p[:3] for row in image.rows for p in row if p[3] == 255}, {(0, 0, 255)})
+        self.assertEqual(len(findings), 1, findings)
+        self.assertTrue(findings[0].startswith("[warning] VELLUM_TEXT_GLYPH_MISSING at renderer/1:46 text: "))
+        self.assertIn("U+1F600", findings[0])
+
+        fonts = self.cases["fonts"]
+        node = fonts["root"]["children"][0]
+        del fonts["root"]["children"][1:]
+        inter = self.draw(fonts)[0].rows
+        node["properties"]["text"]["fontFamily"] = "IBM Plex Mono"
+        plex, findings = self.draw(fonts)
+        self.assertEqual(plex.rows, inter)
+        self.assertTrue(any("IBM Plex Mono is not packaged; the text is drawn in Inter" in f for f in findings))
+        node["properties"]["text"]["fontFamily"] = "Jost"
+        self.assertNotEqual(self.draw(fonts)[0].rows, inter)
+
+    def test_every_finding_is_shown(self) -> None:
+        fonts = [("warning", "VELLUM_NODE_CONTENT_DROPPED", "", "source.provenance.fontFamilyAssets"),
+                 ("info", "VELLUM_STYLE_DROPPED", "renderer/1:83", "properties.text.fontWeight")]
+        for name, expected in (("fonts", fonts), ("unlowered", None)):
+            with self.subTest(name):
+                shown = self.draw(self.cases[name])[1]
+                done = self.scene(self.cases[name], "--json")
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                result = json.loads(done.stdout)
+                self.assertTrue(result["ok"])
+                found = result["diagnostics"]
+                self.assertEqual(shown, [f"[{d['severity']}] {d['code']} at {d['node'] or '<document>'} "
+                                         f"{d['property']}: {d['message']}" for d in found])
+                if expected:
+                    self.assertEqual([(d["severity"], d["code"], d["node"], d["property"]) for d in found], expected)
+                else:
+                    # Every node of this document has something that is not drawn.
+                    self.assertEqual({d["node"] for d in found}, {f"renderer/1:{n}" for n in range(49, 57)})
+
+    def test_another_size_follows_the_resize_constraints(self) -> None:
+        colours = ("#ff0000", "#00ff00", "#0000ff", "#000000", "#ff00ff", "#00ffff")
+        for size, panel, expected in (
+            ((200, 100), (10, 70, 180), [(10, 10, 20, 10), (170, 10, 20, 10), (90, 45, 20, 10), (180, 75, 5, 10),
+                                         (40, 20, 40, 10), (10, 30, 10, 30)]),
+            ((300, 160), (10, 130, 280), [(10, 10, 20, 10), (270, 10, 20, 10), (140, 75, 20, 10), (280, 135, 5, 10),
+                                          (60, 32, 60, 16), (10, 30, 10, 90)]),
+            ((160, 100), (10, 70, 140), [(10, 10, 20, 10), (130, 10, 20, 10), (70, 45, 20, 10), (140, 75, 5, 10),
+                                         (32, 20, 32, 10), (10, 30, 10, 30)]),
+        ):
+            with self.subTest(size):
+                image, findings = self.draw(self.cases["resize"], "--width", str(size[0]), "--height", str(size[1]))
+                self.assertEqual((image.width, image.height, findings), (*size, []))
+                self.assertEqual([image.box(colour) for colour in colours], expected)
+                left, top, width = panel
+                yellow = [x for x, pixel in enumerate(image.rows[top]) if pixel == (255, 255, 0, 255)]
+                self.assertEqual(yellow, list(range(left, left + width)))
+                self.assertNotEqual(image.rows[top - 1][left], (255, 255, 0, 255))
+
+        flow = self.cases["grow"]
+        for child, colour in zip(flow["root"]["children"], colours):
+            child["properties"]["paint"] = {"backgroundColor": colour}
+        image, _ = self.draw(flow, "--width", "600", "--height", "200")
+        self.assertEqual([image.box(colour) for colour in colours[:3]],
+                         [(0, 80, 40, 40), (60, 90, 480, 20), (560, 170, 40, 30)])
+        flow["root"]["extensions"]["dev.vellum.figma-plugin.v1"]["unmaterialized"]["style"] = {"max_width": 400}
+        image, findings = self.draw(flow, "--width", "600", "--height", "200")
+        self.assertEqual(image.box("#00ff00"), (60, 90, 480, 20))
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn("outside the root's own limits", findings[0])
+
+        self.assertEqual(self.draw(self.cases["reflow"])[0].text_lines(), 1)
+        self.assertEqual(self.draw(self.cases["reflow"], "--width", "100", "--height", "100")[0].text_lines(), 2)
+        doubled = self.draw(self.cases["resize"], "--scale", "2")[0]
+        self.assertEqual((doubled.width, doubled.box("#0000ff")), (400, (180, 90, 40, 20)))
+
+    def test_pulp_font_goldens(self) -> None:
+        """Pulp's macOS digests from test_font_rendering_goldens.cpp, to its 5%.
+
+        Its third string, Japanese in Inter, is left out: it does not match.
+        """
+        for index, size, ascent, descent, ink, darkness in (
+            (0, 14, 0.96875, 0.2412, 210, 30518), (2, 12, 1.02, 0.3, 355, 47560),
+        ):
+            document = self.cases["fonts"]
+            node = json.loads(json.dumps(document["root"]["children"][index]))
+            with self.subTest(node["text"]):
+                # Black on white from x 4, on a baseline at 22, as Pulp draws it.
+                baseline = (20 + size * (ascent - descent)) / 2
+                node["properties"]["layout"] = {"x": 4, "y": 22 - baseline}
+                node["properties"]["text"]["color"] = "#000000"
+                node["extensions"]["dev.vellum.figma-plugin.v1"]["unmaterialized"]["style"]["line_height"] = 20
+                root = {**document["root"], "children": [node]}
+                root["properties"] = {"layout": {"width": 128, "height": 32}, "paint": {"backgroundColor": "#ffffff"}}
+                rows = self.draw({**document, "root": root})[0].rows
+                self.assertEqual((len(rows[0]), len(rows)), (128, 32))
+                reds = [pixel[0] for row in rows for pixel in row]
+                self.assertAlmostEqual(sum(red < 255 for red in reds), ink, delta=ink * 0.05)
+                self.assertAlmostEqual(sum(255 - red for red in reds), darkness, delta=darkness * 0.05)
+
+    def test_refusals_write_nothing(self) -> None:
+        good = self.cases["shapes"]
+        token = json.dumps(good).replace("#ffffff", "{color.surface}")
+        for document, code in (("{", "VELLUM_INVALID_DESIGN_IR"), (token, "VELLUM_INVALID_TOKEN_REFERENCE")):
+            done = self.scene(document)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn(f"[error] {code} at ", done.stderr)
+            result = json.loads(self.scene(document, "--json").stdout)
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["diagnostics"][0]["code"], code)
+        huge = self.scene(good, "--scale", "1e6")
+        self.assertEqual(huge.returncode, 1)
+        self.assertIn("Error: cannot draw", huge.stderr)
+        for args in (("--width", "10"), ("--width", "0", "--height", "10"), ("--scale", "nan"), ("--scale",),
+                     ("--width", "10px", "--height", "10"), ("--unknown",), ("second.json",)):
+            self.assertEqual(self.scene(good, *args).returncode, 2, args)
+        self.assertFalse(self.out.exists())
+        missing = self.root / "missing" / "scene.png"
+        unwritable = self.scene(good, "--out", str(missing))
+        self.assertEqual((unwritable.returncode, missing.exists()), (1, False))
+        self.assertIn("cannot write", unwritable.stderr)
 
 
 if __name__ == "__main__":

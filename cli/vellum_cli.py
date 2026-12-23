@@ -2076,6 +2076,7 @@ DESIGN_TOOL_VERBS = {
     "variants": "collapse variant names into a component contract",
     "tweak": "read or update an artifact's EDITMODE parameters",
     "export-tokens": "export a theme as design tokens",
+    "scene": "draw a DesignIR document to a PNG",
 }
 
 

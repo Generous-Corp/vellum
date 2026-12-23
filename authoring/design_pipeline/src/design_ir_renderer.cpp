@@ -172,11 +172,18 @@ struct Plan final {
     bool ellipse = false;
     bool clips = false;
     bool in_grid = false;
+    /// The resize constraint on each axis of a child taken out of flow, or empty.
+    std::string pin_x;
+    std::string pin_y;
 };
 
 class Lowering final {
 public:
-    DesignIrLowering run(std::string_view json) {
+    DesignIrLowering run(std::string_view json, std::optional<DesignIrSize> size) {
+        if (size && !(size->width > 0.0F && size->height > 0.0F && size->width <= kMaxFloat32 &&
+                      size->height <= kMaxFloat32)) {
+            return refuse_document("the requested size is not a positive width and height");
+        }
         if (auto reason = unreadable_reason(json); !reason.empty()) return refuse_document(reason);
         const auto document = authoring::strict_json::parse_document(json);
         if (!document || !document->isObject()) return refuse_document("the document is not a JSON object");
@@ -205,7 +212,7 @@ public:
         auto plan = lower_node(*root, 0, nullptr);
         if (refused_) return {std::nullopt, std::move(diagnostics_)};
         if (!plan) return refuse_document("the root node is display: none");
-        place(*plan);
+        place(*plan, size);
         if (refused_) return {std::nullopt, std::move(diagnostics_)};
         Scene scene;
         scene.width = plan->node.bounds.width;
@@ -491,9 +498,14 @@ private:
         const std::pair<const char*, bool> axes[] = {{"horizontal", plan.width.has_value()},
                                                      {"vertical", plan.height.has_value()}};
         for (const auto& [axis, sized] : axes) {
-            // The importer would stretch to the whole parent. The captured
-            // rectangle already meets the constraint at the design's own size.
-            if (absolute && sized && text(constraints, axis) == "STRETCH") continue;
+            if (absolute) {
+                const auto pinned = text(constraints, axis);
+                // `pin` applies the constraint when the parent's size changes.
+                if (!plan.in_grid) (std::string_view(axis) == "horizontal" ? plan.pin_x : plan.pin_y) = pinned.value_or("");
+                // The importer would stretch to the whole parent. The captured
+                // rectangle already meets the constraint at the design's own size.
+                if (sized && pinned == "STRETCH") continue;
+            }
             copy_text(constraints, kept, axis, known);
         }
         report_rest(id_, constraints);
@@ -820,9 +832,64 @@ private:
         return {box.x - node.bounds.x, box.y - node.bounds.y};
     }
 
-    /// Solves the boxes with the design importer and copies them back.
-    void place(Plan& root) {
-        if (!root.width || !root.height) {
+    /// Anchors one axis of a child to the parent it was solved in, so that
+    /// solving again at another size keeps its resize constraint. `at` and
+    /// `extent` are the child's, `whole` the parent's.
+    struct Axis final {
+        float at, extent, whole;
+        view::Dimension& margin_start;
+        view::Dimension& margin_end;
+        float& own_start;
+        float& own_end;
+        view::Dimension& size;
+    };
+    template <typename Start, typename End>
+    static void pin(const std::string& constraint, const Axis& axis, Start set_start, End set_end) {
+        if (axis.whole <= 0.0F || !contains({"MAX", "CENTER", "STRETCH", "SCALE"}, constraint)) return;
+        const auto percent = view::DimensionUnit::percent;
+        // The importer expresses a constraint as automatic margins.
+        axis.margin_start = axis.margin_end = {0.0F, view::DimensionUnit::px};
+        axis.own_start = axis.own_end = 0.0F;
+        if (constraint == "STRETCH") {
+            set_start(axis.at, view::DimensionUnit::px);
+            set_end(axis.whole - axis.at - axis.extent, view::DimensionUnit::px);
+            axis.size = {0.0F, view::DimensionUnit::auto_};
+        } else if (constraint == "SCALE") {
+            set_start(axis.at / axis.whole * 100.0F, percent);
+            axis.size = {axis.extent / axis.whole * 100.0F, percent};
+        } else {
+            const float anchor = constraint == "MAX" ? 1.0F : 0.5F;
+            set_start(anchor * 100.0F, percent);
+            axis.margin_start.value = axis.at - axis.whole * anchor;
+        }
+    }
+    static void pin_children(view::View& solved, const Plan& plan) {
+        const auto whole = solved.bounds();
+        for (std::size_t i = 0; i < std::min(solved.child_count(), plan.children.size()); ++i) {
+            auto& child = *solved.child_at(i);
+            const auto box = child.bounds();
+            auto& flex = child.flex();
+            pin(plan.children[i].pin_x,
+                {box.x, box.width, whole.width, flex.dim_margin_left, flex.dim_margin_right, flex.margin_left,
+                 flex.margin_right, flex.dim_width},
+                [&](float v, view::DimensionUnit unit) { child.set_left(v, unit); },
+                [&](float v, view::DimensionUnit unit) { child.set_right(v, unit); });
+            pin(plan.children[i].pin_y,
+                {box.y, box.height, whole.height, flex.dim_margin_top, flex.dim_margin_bottom, flex.margin_top,
+                 flex.margin_bottom, flex.dim_height},
+                [&](float v, view::DimensionUnit unit) { child.set_top(v, unit); },
+                [&](float v, view::DimensionUnit unit) { child.set_bottom(v, unit); });
+            pin_children(child, plan.children[i]);
+        }
+    }
+
+    /// Solves the boxes with the design importer and copies them back. At
+    /// another size it solves the design's own first, which is what the
+    /// constraints are measured in.
+    void place(Plan& root, const std::optional<DesignIrSize>& size) {
+        const DesignIrSize own{root.width.value_or(size ? size->width : 800.0F),
+                               root.height.value_or(size ? size->height : 600.0F)};
+        if (!size && (!root.width || !root.height)) {
             report(kLayoutApproximatedCode, root.node.id, "properties.layout",
                    "a root without a size is laid out at 800 by 600");
         }
@@ -839,8 +906,25 @@ private:
                    finding.code + ": " + finding.message, failed ? Severity::error : Severity::warning);
         }
         if (refused_) return;
-        tree->set_bounds({0.0F, 0.0F, root.width.value_or(800.0F), root.height.value_or(600.0F)});
+        tree->set_bounds({0.0F, 0.0F, own.width, own.height});
         tree->layout_children();
+        if (size && (size->width != own.width || size->height != own.height)) {
+            pin_children(*tree, root);
+            tree->set_bounds({0.0F, 0.0F, size->width, size->height});
+            // The solver takes the root's own size and limits over its bounds.
+            auto& flex = tree->flex();
+            const auto outside = [](float v, float least, float most) { return v < least || (most > 0.0F && v > most); };
+            if (outside(size->width, flex.min_width, flex.max_width) ||
+                outside(size->height, flex.min_height, flex.max_height)) {
+                report(kLayoutApproximatedCode, root.node.id, "properties.layout",
+                       "the requested size is outside the root's own limits");
+            }
+            flex.min_width = flex.min_height = flex.max_width = flex.max_height = 0.0F;
+            flex.preferred_width = size->width;
+            flex.preferred_height = size->height;
+            flex.dim_width = flex.dim_height = {};
+            tree->layout_children();
+        }
         copy_boxes(*tree, root);
     }
 
@@ -900,9 +984,9 @@ private:
 
 }  // namespace
 
-DesignIrLowering lower_design_ir_json(std::string_view json) {
+DesignIrLowering lower_design_ir_json(std::string_view json, std::optional<DesignIrSize> size) {
     try {
-        return Lowering{}.run(json);
+        return Lowering{}.run(json, size);
     } catch (const std::exception& error) {
         return {std::nullopt, {{Severity::error, Disposition::unsupported, std::string(kInvalidDesignIrCode),
                                 "", "", std::string("the document cannot be lowered: ") + error.what()}}};
