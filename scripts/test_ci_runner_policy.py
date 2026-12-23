@@ -85,7 +85,10 @@ EXPECTED_RUNNERS = {
         '["macos-15"]',
     ),
     "sdk-release.yml": ("__mixed__", ""),
-    "sdk-linux-arm64.yml": ("__linux_arm64__", ""),
+    "sdk-linux-arm64.yml": (
+        "VELLUM_LINUX_ARM64_SDK_RUNS_ON_JSON",
+        '["ubuntu-24.04-arm"]',
+    ),
     "version-at-land.yml": ("__hosted__", "ubuntu-latest"),
     "windows.yml": ("__hosted__", "windows-2022"),
     "workflow-lint.yml": ("__hosted__", "ubuntu-latest"),
@@ -2819,11 +2822,6 @@ class RunnerPolicyTests(unittest.TestCase):
                         "'[\"ubuntu-latest\"]') }}",
                     },
                 )
-                continue
-            if variable == "__linux_arm64__":
-                self.assertEqual(runs_on_lines, [
-                    "runs-on: ${{ fromJSON('[\"self-hosted\",\"Linux\",\"ARM64\",\"vellum-build-linux-arm64\"]') }}",
-                ])
                 continue
             for line in runs_on_lines:
                 with self.subTest(workflow=path.name, selector=line):

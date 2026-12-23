@@ -2,12 +2,6 @@ name: Linux ARM64 SDK validation
 
 on:
   workflow_dispatch:
-    inputs:
-      ref:
-        description: Git ref to build
-        required: true
-        default: main
-        type: string
 
 permissions:
   actions: read
@@ -16,18 +10,28 @@ permissions:
 jobs:
   build-and-validate:
     name: Build and validate Linux ARM64 SDK
-    runs-on: ${{ fromJSON('["self-hosted","Linux","ARM64","vellum-build-linux-arm64"]') }}
+    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_SDK_RUNS_ON_JSON || '["ubuntu-24.04-arm"]') }}
     timeout-minutes: 60
     permissions:
       actions: read
       contents: read
     steps:
-      - name: Check out requested ref
+      - name: Check out dispatched commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify dispatch commit is on main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "workflow dispatch commit must be reachable from origin/main" >&2
+            exit 1
+          fi
 
       - name: Record source commit
         run: echo "SOURCE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
