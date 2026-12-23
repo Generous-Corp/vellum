@@ -514,6 +514,10 @@ else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES text_button_measure_test.cpp)
 endif()
 
+vellum_add_framework_test(captured-text-baseline
+    SOURCES captured_text_baseline_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 vellum_add_framework_test(react-materialization
     SOURCES react_materialization_test.cpp
     UNITS Vellum::MirrorView_script)

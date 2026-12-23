@@ -2251,10 +2251,14 @@ void Label::paint_text_(canvas::Canvas& canvas, Rect text_box) {
             ? 0.0f
             : (first_line_box_h - single_line_ink_height) * 0.5f;
     float baseline_y;
-    // Captured lines are placed and snapped by captured_baseline(); these
-    // carry its inputs from the first line to the rest.
     float captured_root_y = 0.0f;
     float captured_offset = 0.0f;
+    const auto captured_line_baseline = [&](float line_top) {
+        // Retain fractional CSS placement when the browser measured the
+        // run. Whole CSS pixel snapping loses a device pixel at DPR 2.
+        return cached_line_metrics_ ? line_top + captured_offset
+                                    : captured_baseline(line_top, captured_offset, captured_root_y);
+    };
     // Where a selection band sits relative to the baseline. A captured line
     // overrides both with the run rect Chromium reported, so the band covers
     // the box the text was laid out in rather than the worst-case glyph extent.
@@ -2284,20 +2288,10 @@ void Label::paint_text_(canvas::Canvas& canvas, Rect text_box) {
     }
     if (captured_cache_usable && shaped_layout != nullptr &&
         !shaped_layout->lines.empty()) {
-        // A cached browser line box already resolved padding, line-height and
-        // vertical-align, so the owner bounds are not centred a second time.
-        // The box is the rect Chromium gave the text run: its content area,
-        // round(fAscent) + round(fDescent) tall plus any ascent adjustment
-        // Blink applies to particular faces, with the baseline round(fDescent)
-        // above its bottom. Reading the baseline off the bottom keeps it right
-        // whatever the ascent side holds. Descending from the top by the
-        // worst-case extents `first_line_ascent` carries (fTop) painted faces
-        // whose tallest glyph rises above fAscent a device pixel or more high.
-        // Without real face metrics, fall back to centring the ink in the box
-        // (unclamped: negative leading lets glyphs overflow evenly).
+        // Browser line boxes already resolve padding, line-height and
+        // vertical alignment. Use their measured metrics when available,
+        // falling back to the face metrics for legacy captures.
         const auto& first_line = shaped_layout->lines.front();
-        // A descent the capture measured outranks the face's own: it already
-        // carries Chromium's rounding and any per-face adjustment.
         std::optional<float> css_descent;
         if (has_attributed_) {
             if (attributed_prepare_cache_.typographic_descent() > 0.0f)
@@ -2316,7 +2310,7 @@ void Label::paint_text_(canvas::Canvas& canvas, Rect text_box) {
                 (first_line.height - single_line_text_height) * 0.5f + first_line_ascent;
         }
         captured_root_y = captured_frame_y(*this) + (has_own_text_box() ? own_text_box().y : 0.0f);
-        baseline_y = captured_baseline(first_line.y, captured_offset, captured_root_y);
+        baseline_y = captured_line_baseline(first_line.y);
         selection_ascent = baseline_y - first_line.y;
         selection_height = first_line.height;
     }
@@ -2444,7 +2438,7 @@ void Label::paint_text_(canvas::Canvas& canvas, Rect text_box) {
                 }
                 const float line_baseline =
                     captured_cache_usable
-                        ? captured_baseline(shaped_line.y, captured_offset, captured_root_y)
+                        ? captured_line_baseline(shaped_line.y)
                         : y;
                 // Map the shaped line back to its origin in `display_text`.
                 // The shaper drops the whitespace it broke at, so byte spans

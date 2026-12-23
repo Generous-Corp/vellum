@@ -12,12 +12,8 @@ namespace vellum::view {
 /// for a rect `line_height` CSS px tall. `css_descent` is the face's own
 /// typographic descent, used only when `measured` is absent.
 ///
-/// Chromium's run rect is the text's content area whatever the line-height:
-/// round(fAscent) + round(fDescent), plus an ascent adjustment Blink applies to
-/// some faces on macOS (Times, Helvetica, Courier). Its baseline sits the
-/// descent above the rect's bottom: the measured descent when the capture
-/// recorded one, otherwise the face's descent rounded to a whole CSS px, as
-/// Chromium rounds it.
+/// Measured font metrics center the run's leading around the baseline.
+/// Legacy captures fall back to the rounded descent from the rect bottom.
 float captured_baseline_offset(float line_height, float css_descent,
                                const std::optional<LineMetrics>& measured);
 
