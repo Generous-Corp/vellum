@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-f80fd9b68eb1620aee9b633ae1c5dc9bf4388032",
+  "kind": "resolution",
+  "created_at": "2026-12-23T17:49:30Z",
+  "resolves": "vellum-f80fd9b68eb1620aee9b633ae1c5dc9bf4388032",
+  "disposition": "framework-only",
+  "rationale": "The commit fixes Vellum packaged-font fallback selection in graphics/src/text_paragraph.cpp and checks it in graphics/tests/skia_raster_surface_test.cpp. Frozen Pulp has no graphics/src/text_paragraph.cpp or packaged_fonts symbol. Its core/canvas/src/bundled_fonts.cpp does contain the separate Pulp font-registration instrument, which is the control showing the search reached the corresponding area. No Vellum file in this event is covered by a Pulp importer receipt.",
+  "owner": "@codex",
+  "linked_commits": [
+    "f80fd9b68eb1620aee9b633ae1c5dc9bf4388032"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
