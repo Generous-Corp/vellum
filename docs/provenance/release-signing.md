@@ -204,7 +204,8 @@ accepts exactly one of two closed shapes:
   "i agree with your recommendations"). `v0.2.7` ships the same way by the owner's decision (2026-12-15: the drain
   lead recommended waiving `v0.2.7`, and the owner replied "go with recommendation"). `v0.2.8` ships the same way
   by a Vellum lead ruling (2026-12-19) under the owner's delegation of release rulings to the drain lead, `v0.2.9`
-  by the same delegation (2026-12-20), and `v0.2.11` by the same delegation (2026-12-21; `v0.2.10` is retired). The list is
+  by the same delegation (2026-12-20), `v0.2.11` by the same delegation (2026-12-21; `v0.2.10` is retired), and
+  `v0.2.12` by the same delegation (2026-12-23; the parity ports are not finished, so it claims no parity). The list is
   exact tag names; every later release needs `parity-completion-1.json`.
   It binds:
   - the promoted commit and tree;
