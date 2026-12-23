@@ -213,6 +213,10 @@ std::string resolved_face_identity(const std::string& css_font_family,
                                    float weight,
                                    FontSlant slant = FontSlant::Normal);
 
+/// PostScript identity of the same face at the optical size used for painting.
+std::string resolved_face_identity(const std::string& css_font_family,
+                                   float weight, FontSlant slant, float css_px);
+
 struct ResolvedFont {
 #ifdef PULP_HAS_SKIA
     sk_sp<SkTypeface> typeface;

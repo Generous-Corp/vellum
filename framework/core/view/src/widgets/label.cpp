@@ -429,11 +429,13 @@ bool Label::cached_line_layout_usable(
     const auto slant = resolved_style.font_slant == 2 ? canvas::FontSlant::Oblique
                      : resolved_style.font_slant == 1 ? canvas::FontSlant::Italic
                                         : canvas::FontSlant::Normal;
-    if (canvas::resolved_face_identity(
-            family, static_cast<float>(effective_font_weight()), slant) !=
-        cached_line_basis_face_) {
+    const auto matches_face = [&](const std::string& name, float weight,
+                                  canvas::FontSlant face_slant, float size) {
+        return canvas::resolved_face_identity(name, weight, face_slant) == cached_line_basis_face_ ||
+               canvas::resolved_face_identity(name, weight, face_slant, size) == cached_line_basis_face_;
+    };
+    if (!matches_face(family, static_cast<float>(effective_font_weight()), slant, effective_font_size))
         return false;
-    }
     // A browser capture records one dominant resolved face. Reusing those
     // breaks is only sound when every attributed span resolves to that same
     // face; otherwise a secondary family may have different advances or may
@@ -446,10 +448,9 @@ bool Label::cached_line_layout_usable(
                 ? canvas::FontSlant::Oblique
                 : span_slant_value == 1 ? canvas::FontSlant::Italic
                                         : canvas::FontSlant::Normal;
-            if (canvas::resolved_face_identity(
-                    span.font_family.empty() ? family : span.font_family,
-                    static_cast<float>(span.font_weight), span_slant) !=
-                cached_line_basis_face_) {
+            if (!matches_face(span.font_family.empty() ? family : span.font_family,
+                              static_cast<float>(span.font_weight), span_slant,
+                              span.inherit_font_size ? effective_font_size : span.font_size)) {
                 return false;
             }
         }
