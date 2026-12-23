@@ -615,7 +615,10 @@ class DeriveTest(unittest.TestCase):
                     "--evidence", str(path), *selection]
             path.write_text(evidence.render(evidence.derive(fake.repository, fake.release, fake,
                                                             fake.keys)))
-            self.assertEqual(evidence.main(args, fetcher=fake), 0)
+            signature = SharedSignedSubjectsTest()
+            signature.setUp()
+            signature.fake = fake
+            self.assertEqual(evidence.main(args, fetcher=fake, runner=signature.runner()), 0)
             out = Path(temporary) / "derived.json"
             self.assertEqual(evidence.main(["derive", "--release", fake.release,
                 "--repository", fake.repository, "--out", str(out), *selection],
@@ -1048,8 +1051,8 @@ class SignedSubjectsTest(unittest.TestCase):
                                                runner=self.runner(returncode=1)), 2)
 
 
-class AndroidSignedSubjectsTest(unittest.TestCase):
-    """Selected Android rows verify both subjects against the shared bundle."""
+class SharedSignedSubjectsTest(unittest.TestCase):
+    """Explicit selections verify both subjects against the shared bundle."""
 
     def setUp(self) -> None:
         self.fake = FakeRelease({key: evidence.PLATFORM_ASSETS[key] for key in
@@ -1086,6 +1089,25 @@ class AndroidSignedSubjectsTest(unittest.TestCase):
                      for key in self.fake.keys]
         self.assertEqual(set(names), set(expected))
         self.assertEqual(len(self.calls), 4)
+
+    def test_linux_and_both_android_abis_verify_all_six_subjects(self) -> None:
+        self.fake = FakeRelease({key: evidence.PLATFORM_ASSETS[key] for key in
+                                 ("android-arm64-v8a", "android-x86_64", "linux-arm64")})
+        self.derived = evidence.derive(self.fake.repository, self.fake.release, self.fake, self.fake.keys)
+        self.assertEqual(len(self.verify(self.runner())), 6)
+        self.assertEqual(len(self.calls), 6)
+
+    def test_linux_selection_cannot_report_zero_verified_subjects(self) -> None:
+        key = "linux-arm64"
+        fake = FakeRelease({key: evidence.PLATFORM_ASSETS[key]})
+        derived = evidence.derive(fake.repository, fake.release, fake, fake.keys)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "evidence.json"
+            path.write_text(evidence.render(derived))
+            args = ["verify", "--release", fake.release, "--repository", fake.repository,
+                    "--evidence", str(path), "--platform", key, "--root", temporary]
+            with patch.object(evidence, "verify_signed_subjects", return_value=[]):
+                self.assertEqual(evidence.main(args, fetcher=fake), 1)
 
     def test_missing_shared_bundle_is_refused(self) -> None:
         key = "android-arm64-v8a"
