@@ -150,6 +150,39 @@ TextLayoutMetrics drawn(const SceneNode& node) {
 float middle(const SceneNode& node) { return node.bounds.y + node.bounds.height * 0.5F; }
 float bottom(const SceneNode& node) { return node.bounds.y + node.bounds.height; }
 
+/// The pixels a lowered text node paints, black on white, from its box's corner.
+SkiaRasterFrame painted(SceneNode node) {
+    node.fill = Color::hex(0x000000);
+    for (auto& run : node.text_runs) run.style.color = node.fill;
+    node.bounds.x = 0.0F;
+    node.bounds.y = 0.0F;
+    Scene scene;
+    scene.width = 200.0F;
+    scene.height = 100.0F;
+    scene.background = Color::hex(0xFFFFFF);
+    scene.root.bounds = {0.0F, 0.0F, 200.0F, 100.0F};
+    scene.root.children = {std::move(node)};
+    std::string error;
+    auto frame = render_skia_raster_rgba(scene, {}, &error);
+    check(frame.pixels.size() == 200U * 100U * 4U, "the text is painted: " + error);
+    return frame;
+}
+/// Whether any pixel of the rows from `top` up to `bottom` has ink.
+bool has_ink(const SkiaRasterFrame& frame, std::size_t top, std::size_t bottom) {
+    const auto row = std::size_t{frame.width} * 4U;
+    for (auto i = top * row; i < std::min(bottom * row, frame.pixels.size()); i += 4U) {
+        if (frame.pixels[i] < 128U) return true;
+    }
+    return false;
+}
+/// Whether a node paints what the same node does with every run in `family`.
+bool paints_in(const SceneNode& node, const std::string& family) {
+    auto named = node;
+    named.font_family = family;
+    for (auto& run : named.text_runs) run.style.font_family = family;
+    return painted(node).pixels == painted(named).pixels;
+}
+
 /// Pulp's text-runs.test.ts, from the nodes its exporter writes.
 void check_runs(const DesignIrLowering& result) {
     const auto& nodes = result.scene->root.children;
@@ -164,6 +197,7 @@ void check_runs(const DesignIrLowering& result) {
     check(near(middle(mixed), 30.0F) && near(mixed.bounds.x, 10.0F), "middle centres the line in its box");
     check(nodes[1].text_runs[1].style.font_family == "Inter" && reports(result, kStyleDroppedCode, "runs[0].fontFamily"),
           "a run in a family that is not packaged is drawn in Inter and reported");
+    check(paints_in(nodes[1], "Inter") && !paints_in(nodes[1], "Noto Sans Arabic"), "the run is painted in Inter");
     check(nodes[2].text_runs.empty() && near(nodes[2].bounds.y, 0.0F), "plain text has no runs and starts at the top");
     check(nodes[3].text_runs[0].style.letter_spacing == 4.0F && nodes[3].text_runs[1].style.letter_spacing == 0.0F,
           "a run resets letter spacing");
@@ -251,6 +285,16 @@ void check_run_ranges(const std::string& paragraphs) {
           "a run that ends inside a character ends after it");
 }
 
+void check_unpackaged_family(const std::string& fonts) {
+    // The first node is "Hello" in Inter.
+    for (const std::string asked : {"IBM Plex Mono", "inter"}) {
+        const auto result = lower_with(fonts, R"("fontFamily": "Inter")", R"("fontFamily": ")" + asked + "\"");
+        const auto& node = result.scene->root.children[0];
+        check(paints_in(node, "Inter") && !paints_in(node, "Noto Sans Arabic"), asked + " is painted in Inter");
+        check(reports(result, kStyleDroppedCode, "fontFamily") == (asked != "inter"), asked + " is reported when replaced");
+    }
+}
+
 /// Draws a node as Pulp's font goldens do: black on white in 128 by 32 pixels,
 /// from x 4 on a baseline at 22.
 SkiaRasterFrame golden_frame(SceneNode node) {
@@ -298,6 +342,7 @@ void check_fonts(const DesignIrLowering& result) {
     regular.font_weight = 400;
     check(nodes[3].font_family == "Jost" && drawn(nodes[3]).metrics.width > drawn(regular).metrics.width + 1.0F,
           "a quoted family list finds the packaged bold face");
+    check(!paints_in(nodes[3], "Inter") && !paints_in(nodes[3], "Noto Sans Arabic"), "the list is painted in Jost");
     check(std::count_if(result.diagnostics.begin(), result.diagnostics.end(), [](const auto& found) {
               return found.message.starts_with("no packaged Noto Sans JP face");
           }) == 1, "Japanese at a regular weight is reported");
@@ -307,6 +352,9 @@ void check_fonts(const DesignIrLowering& result) {
 
 void check_text(const SceneNode& root) {
     const auto& first = root.children[0];
+    // Two lines of 28 pixels.
+    const auto frame = painted(first);
+    check(has_ink(frame, 0U, 26U) && has_ink(frame, 30U, 56U) && !has_ink(frame, 58U, 100U), "both lines are painted");
     check(first.kind == SceneNode::Kind::text && first.text == "Line one\n\"H\xC3\xA9llo\" \xF0\x9F\x98\x80",
           "text keeps its newline, quotes and code points");
     check(first.font_size == 20.0F && first.font_weight == 700 && first.letter_spacing == 1.0F &&
@@ -384,6 +432,7 @@ int main(int argc, char** argv) {
     if (const auto runs = lower("runs"); runs.scene) check_runs(runs);
     if (const auto fonts = lower("fonts"); fonts.scene) check_fonts(fonts);
     if (const auto paragraphs = lower("paragraphs"); paragraphs.scene) check_paragraphs(paragraphs.scene->root);
+    check_unpackaged_family(choc::json::toString(cases["fonts"]));
     check_run_ranges(choc::json::toString(cases["paragraphs"]));
     const auto escaped = lower_with(choc::json::toString(cases["text"]), "\"Below\"", R"("{n}\t\u00e9\ud83d\ude00")");
     check(escaped.scene && escaped.scene->root.children[1].text == "{n}\t\xC3\xA9\xF0\x9F\x98\x80",
