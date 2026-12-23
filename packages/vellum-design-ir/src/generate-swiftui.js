@@ -370,6 +370,130 @@ function assetReference(properties, extension, attributes) {
     return (fallback && attributes[fallback]) || properties.image?.source || extension?.assetRef;
 }
 
+const CONTROL_VIEWS = new Map([
+    ['knob', 'PulpKnob'], ['fader', 'PulpSlider'], ['toggle', 'PulpToggle'], ['checkbox', 'PulpToggle'],
+    ['meter', 'PulpMeter'], ['xy_pad', 'PulpXYPad'], ['waveform', 'PulpWaveform'], ['spectrum', 'PulpSpectrum'],
+]);
+const CONTROL_TYPES = new Map([
+    ['toggle_button', 'toggle'], ['switch', 'toggle'], ['slider', 'fader'], ['range', 'fader'],
+    ['pan', 'fader'], ['panner', 'fader'], ['xypad', 'xy_pad'],
+]);
+const AUDIO_TYPES = new Map([
+    ['switch', 'toggle'], ['xypad', 'xy_pad'], ['xy-pad', 'xy_pad'],
+    ['select', 'selector'], ['segmented', 'selector'],
+]);
+const ROUTE_PAYLOAD = [
+    'pulpParamKey', 'pulpParamKeyX', 'pulpParamKeyY', 'pulpMeterSource', 'pulpMeterChannel',
+    'pulpMeterValueKey', 'pulpWaveformShape', 'pulpValueKey', 'pulpHostAction',
+];
+
+function controlKind(type, audioType, attributes) {
+    if (attributes.native_theme === 'native') {
+        const ua = attributes.ua_control;
+        if (ua === 'checkbox' || ua === 'radio') return 'checkbox';
+        if (ua === 'range' || ua === 'button') return null;
+    }
+    const audioId = typeof audioType === 'string' ? audioType.toLowerCase() : '';
+    const audioKind = AUDIO_TYPES.get(audioId) ?? audioId;
+    if (CONTROL_VIEWS.has(audioKind) && audioKind !== 'checkbox') return audioKind;
+    if (audioKind === 'selector' || audioKind === 'stepper') return null;
+    if (type === 'input') {
+        const subtype = attributes.type ?? attributes.inputType ?? attributes.html_type;
+        if (typeof subtype !== 'string') return null;
+        const lower = subtype.toLowerCase();
+        return lower === 'range' ? 'fader' : lower === 'checkbox' ? 'checkbox' : null;
+    }
+    const kind = CONTROL_TYPES.get(type) ?? type;
+    return CONTROL_VIEWS.has(kind) ? kind : null;
+}
+
+const nonempty = (value) => typeof value === 'string' && value !== '';
+
+function resolveControlName(node, kind, attributes, label, report) {
+    const attr = (key) => nonempty(attributes[key]) ? attributes[key] : '';
+    const key = attr('pulpParamKey');
+    const meterKey = attr('pulpMeterValueKey');
+    const route = attr('pulpRouteId');
+    const anchor = node.properties.stableAnchorId ?? node.identity.semanticId;
+    let hasInput;
+    switch (kind) {
+        case 'knob': case 'fader': case 'toggle': case 'checkbox':
+            hasInput = key;
+            break;
+        case 'xy_pad':
+            hasInput = attr('pulpParamKeyX') && attr('pulpParamKeyY');
+            break;
+        case 'meter':
+            hasInput = meterKey || (attr('pulpMeterSource') && attr('pulpMeterChannel'));
+            break;
+        case 'waveform':
+            hasInput = key && attr('pulpWaveformShape');
+            break;
+        default:
+            hasInput = false;
+    }
+    if (route && hasInput && nonempty(anchor)) return label || key || meterKey;
+
+    const needsRoute = ROUTE_PAYLOAD.some(attr);
+    if (!route) {
+        if (needsRoute) report('native-binding-missing-route',
+            'binding metadata has no pulpRouteId, so no binding callback was installed', true);
+    } else if (needsRoute || attr('pulpInitialValue')) {
+        if (!nonempty(anchor)) report('native-binding-missing-anchor',
+            'binding metadata cannot bind without a stable anchor', true);
+        else report('native-binding-not-applied',
+            'binding metadata did not match the materialized widget type or required fields', true);
+    }
+    return '';
+}
+
+function controlValue(audio, capturedValue) {
+    const float = (value, fallback) => {
+        if (typeof value === 'string' && DECIMAL.test(value.trim())) value = Number(value);
+        const rounded = typeof value === 'number' ? Math.fround(value) : NaN;
+        return Number.isFinite(rounded) ? rounded : fallback;
+    };
+    const min = float(audio?.min, 0);
+    const max = float(audio?.max, 1);
+    const initial = float(audio?.default, 0.5);
+    const fallback = max > min ? Math.fround(initial - min) / Math.fround(max - min) : initial;
+    return Math.max(0, Math.min(1, float(capturedValue, fallback)));
+}
+
+function emitControl(write, depth, node, { kind, audio, attributes }, report) {
+    const label = (nonempty(audio?.label) && audio.label) || node.name || '';
+    const name = resolveControlName(node, kind, attributes, label, report);
+    const parameter = name ? 'p' :
+        '.detached(name: ' + swiftString(label) + ', normalizedValue: ' + length(controlValue(audio, attributes.value)) + ')';
+    const layout = node.properties.layout;
+    const paint = node.properties.paint;
+    const size = kind === 'knob' ? ', size: ' + length(layout?.width ?? paint?.width ?? layout?.height ?? paint?.height ?? 60) : '';
+    const expression = CONTROL_VIEWS.get(kind) + '(parameter: ' + parameter + size + ')';
+    if (!name) {
+        write(depth, expression);
+        write(depth + 1, '.allowsHitTesting(false)');
+        return;
+    }
+    if (kind === 'xy_pad') {
+        report('swiftui-xypad-single-axis',
+            'xy_pad binds its X axis to the one parameter the IR carries; the Y axis is unbound visual state', true);
+    }
+    if (kind === 'waveform') {
+        report('swiftui-static-visualizer',
+            'waveform has no audio buffer in a baked import; rendered as a static shape scaled by the bound parameter', true);
+    }
+    const literal = swiftString(name);
+    write(depth, 'switch resolver.resolveParameter(named: ' + literal + ') {');
+    write(depth, 'case .resolved(let p): ' + expression);
+    write(depth, 'case .missing:');
+    write(depth + 1, 'Text("⚠︎ missing parameter: \\(' + literal + ')")');
+    write(depth + 2, '.font(.caption).foregroundColor(.red)');
+    write(depth, 'case .duplicate:');
+    write(depth + 1, 'Text("⚠︎ duplicate parameter: \\(' + literal + ')")');
+    write(depth + 2, '.font(.caption).foregroundColor(.orange)');
+    write(depth, '}');
+}
+
 /**
  * Lower a canonical DesignIR tree to a SwiftUI View and report fidelity losses.
  * Each emitted child gets its own opaque view expression for Swift type checking.
@@ -388,9 +512,19 @@ export function generateSwiftUI(document, {
         .map((asset) => [asset.contentHash, asset]));
     const lines = [];
     const subtrees = new Map();
+    const controls = new Map();
 
     function collectSubtrees(node) {
         if (node.kind === 'text' || node.kind === 'label') return;
+        const extension = node.extensions?.[FIGMA];
+        const { audioWidget, audio = audioWidget, attributes } = node.properties;
+        const capture = { ...extension?.unmaterialized?.attributes, ...attributes };
+        const type = extension?.sourceKind ?? node.properties.pulpSourceType ?? node.kind;
+        const kind = controlKind(type, audio?.type ?? audio?.kind ?? audio, capture);
+        if (kind) {
+            controls.set(node, { kind, audio, attributes: capture });
+            return;
+        }
         for (const child of node.children) {
             subtrees.set(child, `pulpImportedNode${subtrees.size}`);
             collectSubtrees(child);
@@ -415,14 +549,15 @@ export function generateSwiftUI(document, {
         const position = layout.position ?? preserved?.position;
         const absolute = position === 'absolute';
         const name = node.name ?? '';
-        const report = (kind, detail, informational = false) => fidelity.push({
-            node_id: node.identity.sourceId ?? name, node_name: name,
-            kind: 'swiftui-' + kind, detail, informational,
+        const reportIssue = (kind, detail, informational = false) => fidelity.push({
+            node_id: node.identity.sourceId ?? name, node_name: name, kind, detail, informational,
         });
+        const report = (kind, detail, informational) => reportIssue('swiftui-' + kind, detail, informational);
+        const control = controls.get(node);
         if (includeComments && name) {
             write(depth, '// ' + name.replace(/[\x00-\x1f\u007f\u2028\u2029]/g, ' '));
         }
-        reportCapture(paint, capture, extension?.sourceKind ?? node.kind, report);
+        reportCapture(paint, capture, control?.kind ?? extension?.sourceKind ?? node.kind, report);
         if (node.kind === 'text' || node.kind === 'label') {
             const runs = style.runs ?? extension?.sourceFields?.runs ?? [];
             const content = node.text ?? '';
@@ -430,6 +565,11 @@ export function generateSwiftUI(document, {
             const [first, ...rest] = textSegments(content, style, runs);
             write(depth, first);
             for (const segment of rest) write(depth + 1, '+ ' + segment);
+            return;
+        }
+
+        if (control) {
+            emitControl(write, depth, node, control, reportIssue);
             return;
         }
 
@@ -523,11 +663,23 @@ export function generateSwiftUI(document, {
     }
 
     if (includeComments) write(0, '// Generated SwiftUI view from DesignIR');
-    lines.push('import SwiftUI', '', `public struct ${viewTypeName(rootViewName)}: View {`);
-    write(1, 'public init() {}');
+    collectSubtrees(document.root);
+    const typeName = viewTypeName(rootViewName);
+    lines.push('import SwiftUI');
+    if (controls.size) {
+        lines.push('import PulpSwift', '',
+            'public struct ' + typeName + '<Resolver: PulpParameterResolving & ObservableObject>: View {');
+        write(1, '@ObservedObject private var resolver: Resolver');
+        lines.push('');
+        write(1, 'public init(resolver: Resolver) {');
+        write(2, 'self.resolver = resolver');
+        write(1, '}');
+    } else {
+        lines.push('', 'public struct ' + typeName + ': View {');
+        write(1, 'public init() {}');
+    }
     lines.push('');
     write(1, 'public var body: some View {');
-    collectSubtrees(document.root);
     emitNode(document.root, 2);
     write(1, '}');
     for (const [node, name] of subtrees) {
