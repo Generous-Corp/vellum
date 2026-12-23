@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-7ff0b8e7ae30d4648e2be3cbae1e51802588e95d",
+  "kind": "resolution",
+  "created_at": "2026-12-22T21:21:42Z",
+  "resolves": "vellum-7ff0b8e7ae30d4648e2be3cbae1e51802588e95d",
+  "disposition": "superseded",
+  "rationale": "The integrating merge carries the byte-identical sterile-consumer.mjs check for the installed material audit binary and adds a dedicated entrypoint regression.",
+  "owner": "@codex",
+  "linked_commits": [
+    "7ff0b8e7ae30d4648e2be3cbae1e51802588e95d",
+    "cbcb3b4cfb8c11f79c642054aa4b0c1de1934240"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

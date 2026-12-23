@@ -893,6 +893,23 @@ def deterministic_build_flags(target: str, temporary: Path,
     return flags
 
 
+def android_toolchain_options(target: str, ndk: Path | None) -> list[str]:
+    if not target.startswith("android-"):
+        if ndk is not None:
+            raise ArtifactError("--android-ndk requires an Android target")
+        return []
+    if target not in ("android-arm64-v8a", "android-x86_64"):
+        raise ArtifactError(f"unsupported Android target: {target}")
+    if ndk is None:
+        raise ArtifactError("Android SDK builds require --android-ndk")
+    toolchain = ndk.resolve() / "build/cmake/android.toolchain.cmake"
+    if not toolchain.is_file():
+        raise ArtifactError(f"Android NDK toolchain is missing: {toolchain}")
+    return [f"-DCMAKE_TOOLCHAIN_FILE={toolchain}",
+            f"-DANDROID_ABI={target.removeprefix('android-')}",
+            "-DANDROID_PLATFORM=android-26"]
+
+
 def generator_options(target: str) -> list[str]:
     """Ninja where it is on PATH, except on Windows, which uses the Visual Studio generator."""
 
@@ -1126,6 +1143,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     verify_cli_identity(repo)
     commit, source_tree_clean = source_identity(repo, args.source_commit, args.allow_dirty)
     target = args.target or target_name()
+    android_options = android_toolchain_options(target, getattr(args, "android_ndk", None))
     skia_archive = args.skia_archive.resolve() if args.skia_archive else None
     profile = sdk_profile(target) if skia_archive else None
     if getattr(args, "universal_application_leg", False):
@@ -1202,6 +1220,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 mirror_deps = os.environ.get("VELLUM_MIRROR_DEPS_DIR")
                 if mirror_deps:
                     configure.append(f"-DVELLUM_MIRROR_DEPS_DIR={Path(mirror_deps).resolve()}")
+            configure.extend(android_options)
             configure.extend(generator_options(target))
             run(configure)
             cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
@@ -1322,6 +1341,7 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="development/test only: build while recording source_tree_clean=false",
     )
+    value.add_argument("--android-ndk", type=Path, help="NDK root for an Android SDK build")
     value.add_argument("--target", help="override the detected artifact target (tests/release coordinator)")
     value.add_argument("--universal-application-leg", action="store_true",
                        help="build an intermediate macOS application payload for universal assembly")

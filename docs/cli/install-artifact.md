@@ -362,6 +362,14 @@ python3 scripts/validate_installed_sdk.py \
   --output dist/installed-validation.json --json
 ```
 
+Android SDK builds require `--android-ndk` and a target of
+`android-arm64-v8a` or `android-x86_64`. The builder selects that NDK's CMake
+toolchain, the matching ABI and API 26. It refuses a missing toolchain or an
+unsupported ABI before configuring. The `sdk-android-release` job builds
+both targets twice on Ubuntu for release and dry-run tags, compares the
+archives and retains separate per-ABI evidence. These archives do not prove
+installed consumption, lifecycle, input or Vulkan readback on a device.
+
 The normal builder refuses a dirty source tree so `source_commit` identifies
 the packaged bytes. Its explicit `--allow-dirty` mode exists for local testing
 and records `source_tree_clean=false` in metadata and evidence.

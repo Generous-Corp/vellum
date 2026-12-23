@@ -210,4 +210,5 @@ int main() {
     exercise_controller(true, true);
     exercise_controller(false, false);
     exercise_factory_queue();
+    std::puts("AUv3 attach, resize and teardown: ok");
 }
