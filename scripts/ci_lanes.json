@@ -24,6 +24,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_linux_arm64_sdk_workflow.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_release_latest_validation.py",
         "isolated": true
       },

@@ -61,7 +61,9 @@ jobs:
           sha256sum "$archive" > "$RUNNER_TEMP/linux-arm64-sdk-evidence/renderer.sha256"
 
       - name: Verify pinned renderer evidence
-        run: bash scripts/verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json linux-arm64 --platform linux-arm64
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json linux-arm64
 
       - name: Build and validate the SDK
         env:
@@ -78,6 +80,7 @@ jobs:
           python3 scripts/verify_sdk_artifact.py \
             --archive "${archive[0]}" --checksums "$evidence/SHA256SUMS" --json \
             > "$evidence/sdk-verification.json"
+          mkdir "$RUNNER_TEMP/linux-arm64-sdk-consumer"
           python3 - "${archive[0]}" "$evidence/sdk-verification.json" "$RUNNER_TEMP/linux-arm64-sdk-consumer" "$GITHUB_WORKSPACE" <<'PY'
           import json
           import platform
