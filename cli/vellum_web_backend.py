@@ -1095,6 +1095,9 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         weight = computed.get("font-weight", "")
         if re.fullmatch(r"[0-9]{1,4}", weight):
             typography["fontWeight"] = int(weight)
+        spacing = _computed_length(computed.get("letter-spacing", ""))
+        if spacing is not None:
+            typography["letterSpacing"] = spacing
         if typography:
             properties["text"] = typography
         return

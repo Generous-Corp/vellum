@@ -139,6 +139,7 @@ def material_values(tree: dict) -> dict:
         "titleColor": title.get("color"),
         "titleFont": title.get("fontFamily"),
         "titleWeight": title.get("fontWeight"),
+        "titleLetterSpacing": title.get("letterSpacing"),
         "buttonFill": button.get("backgroundColor"),
         "buttonGradients": button.get("backgroundGradients"),
     }
@@ -154,6 +155,7 @@ def check_material(node: str, design: Path, work: Path) -> None:
         "titleColor": "#b45309",
         "titleFont": '"Courier New", monospace',
         "titleWeight": 700,
+        "titleLetterSpacing": -1,
         "buttonFill": "#134e4a",
         "buttonGradients": [
             {"kind": "radial", "centerX": 0.5, "centerY": 0.2, "radiusX": 0.8, "radiusY": 0.6,
