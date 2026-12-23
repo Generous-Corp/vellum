@@ -392,7 +392,6 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         if(APPLE)
             target_compile_definitions("${_vellum_mirror_target}" PRIVATE
                 PULP_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}
-                VELLUM_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}
                 VellumMirrorEnvironmentObserver=VellumMirrorEnvironmentObserver_${VELLUM_RUNTIME_IDENTITY_TAG})
         endif()
         # VELLUM_ENABLE_TRACING: every mirrored target compiles with the same

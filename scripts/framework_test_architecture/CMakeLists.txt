@@ -15,7 +15,6 @@ foreach(unit IN ITEMS MirrorCanvas MirrorDesign_import MirrorFoundation MirrorRe
 endforeach()
 add_library(VellumGpuRuntime::Device INTERFACE IMPORTED)
 add_library(VellumGpuRuntime::Dawn INTERFACE IMPORTED)
-add_library(Vellum::DawnHeaders INTERFACE IMPORTED)
 add_library(vellum-mirror-render-2d INTERFACE IMPORTED)
 add_library(vellum-skia-dawn-provider SHARED IMPORTED)
 add_library(pulp-design-import STATIC IMPORTED)

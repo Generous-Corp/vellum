@@ -5,11 +5,11 @@
 // (skipped) when there is no Dawn adapter or the adapter is the Null backend,
 // which cannot produce raster output.
 
-#include "framework_dawn.hpp"
 #include "skia_surface_test_support.hpp"
 
 #include "include/core/SkMilestone.h"
 
+#include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/canvas/skia_canvas.hpp>
 #include <vellum/render/gpu_surface.hpp>
@@ -673,7 +673,7 @@ int main() {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
-    if (!framework_test::register_framework_dawn("framework-test", &bootstrap_error))
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     auto probe = GpuSurface::create_dawn();
     GpuSurface::Config config{};

@@ -8,7 +8,7 @@
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
-#include <vellum/render/gpu_surface.hpp>
+#include <gpu_runtime/gpu_surface.hpp>
 
 #include "webgpu/webgpu_cpp.h"
 
@@ -50,9 +50,9 @@ namespace skia_surface_test {
 // persistent-scene blit (which only runs when there is a drawable) can be
 // driven offscreen and each frame's drawable read back afterwards. Everything
 // else is the real Dawn device.
-class TextureDrawableGpu final : public vellum::render::GpuSurface {
+class TextureDrawableGpu final : public gpu_runtime::GpuSurface {
   public:
-    explicit TextureDrawableGpu(vellum::render::GpuSurface& inner) : inner_(inner) {}
+    explicit TextureDrawableGpu(gpu_runtime::GpuSurface& inner) : inner_(inner) {}
     void set_drawable(wgpu::Texture* texture) { drawable_ = texture; }
 
     bool initialize(const Config&) override { return inner_.is_initialized(); }
@@ -70,11 +70,11 @@ class TextureDrawableGpu final : public vellum::render::GpuSurface {
     AdapterInfo adapter_info() const override { return inner_.adapter_info(); }
 
   private:
-    vellum::render::GpuSurface& inner_;
+    gpu_runtime::GpuSurface& inner_;
     wgpu::Texture* drawable_ = nullptr;
 };
 
-inline wgpu::Texture make_drawable_texture(vellum::render::GpuSurface& gpu, uint32_t w, uint32_t h) {
+inline wgpu::Texture make_drawable_texture(gpu_runtime::GpuSurface& gpu, uint32_t w, uint32_t h) {
     auto* device = static_cast<wgpu::Device*>(gpu.dawn_device_handle());
     wgpu::TextureDescriptor desc{};
     desc.size = {w, h, 1};
@@ -113,7 +113,7 @@ bool wait_for_map(const MapState& state, Pump&& pump, std::chrono::milliseconds 
 
 // Reads a drawable texture back to tightly packed RGBA8 through a staging
 // buffer. The texture must be RGBA8Unorm with CopySrc usage.
-inline bool read_drawable(vellum::render::GpuSurface& gpu, wgpu::Texture& texture,
+inline bool read_drawable(gpu_runtime::GpuSurface& gpu, wgpu::Texture& texture,
                           std::vector<uint8_t>& out) {
     auto* device = static_cast<wgpu::Device*>(gpu.dawn_device_handle());
     auto* queue = static_cast<wgpu::Queue*>(gpu.dawn_queue_handle());

@@ -92,9 +92,6 @@ class MirrorRuntimeIdentityTest(unittest.TestCase):
         self.assertIn('OUTPUT_NAME "vellum-mirror-${_vellum_mirror_unit}${VELLUM_RUNTIME_IDENTITY_SUFFIX}"', cmake)
         self.assertIn('OUTPUT_NAME "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}"', cmake)
         self.assertIn("PULP_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}", cmake)
-        # metal_surface_objc_names.h falls back to no suffix, so a mirror that
-        # stopped setting this would collide with another runtime silently.
-        self.assertIn(" VELLUM_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}", cmake)
         self.assertIn("string(SHA256 _vellum_runtime_identity_hash", cmake)
 
     def test_recomputed_identity_replaces_a_stale_cache_entry(self) -> None:

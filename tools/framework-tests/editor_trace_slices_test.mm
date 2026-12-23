@@ -4,10 +4,10 @@
 // VELLUM_ENABLE_TRACING no session can run, so the test instead proves the
 // slice names are absent from its own executable. No window is involved.
 
-#include "framework_dawn.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
+#include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/runtime/trace.hpp>
@@ -146,7 +146,7 @@ int main() {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
-    if (!framework_test::register_framework_dawn("framework-test", &bootstrap_error))
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     @autoreleasepool {
         return framework_test::run_all();

@@ -8,11 +8,11 @@
 // click goes through the host view's own -mouseDown: and -mouseUp:, the path
 // AppKit delivers a click on.
 
-#include "framework_dawn.hpp"
 #include "frame_timing_environment.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
+#include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
@@ -196,7 +196,7 @@ int main() {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
-    if (!framework_test::register_framework_dawn("framework-test", &bootstrap_error))
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     framework_test::print_frame_timing_environment();
     @autoreleasepool {

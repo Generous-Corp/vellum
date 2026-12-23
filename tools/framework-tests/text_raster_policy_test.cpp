@@ -12,11 +12,11 @@
 // the plumbing assertions run everywhere. Offscreen only. The executable exits
 // 77 (skipped) when there is no Dawn adapter.
 
-#include "framework_dawn.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
-#include <vellum/render/gpu_surface.hpp>
+#include <gpu_runtime/dawn_native_bootstrap.hpp>
+#include <gpu_runtime/gpu_surface.hpp>
 #include <vellum/canvas/bundled_fonts.hpp>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/canvas/text_raster_policy.hpp>
@@ -184,7 +184,7 @@ FRAMEWORK_TEST(an_auto_span_on_a_chromium_surface_stays_within_the_ink_band) {
 
 // One frame of the label on `skia`, read back. With persistent scene on, the
 // frame is drawn into the retained scene target instead of the offscreen one.
-std::vector<uint8_t> skia_surface_frame(vellum::render::GpuSurface& gpu, vellum::render::SkiaSurface& skia) {
+std::vector<uint8_t> skia_surface_frame(gpu_runtime::GpuSurface& gpu, vellum::render::SkiaSurface& skia) {
     std::vector<uint8_t> pixels;
     if (!gpu.begin_frame())
         return pixels;
@@ -206,11 +206,11 @@ std::vector<uint8_t> skia_surface_frame(vellum::render::GpuSurface& gpu, vellum:
 
 FRAMEWORK_TEST(the_persistent_scene_frame_matches_the_offscreen_frame_under_each_policy) {
     CHECK(register_fixture_font());
-    auto gpu = vellum::render::GpuSurface::create_dawn();
+    auto gpu = gpu_runtime::GpuSurface::create_dawn();
     CHECK(gpu != nullptr);
     if (!gpu)
         return;
-    vellum::render::GpuSurface::Config gpu_config{};
+    gpu_runtime::GpuSurface::Config gpu_config{};
     gpu_config.width = kW;
     gpu_config.height = kH;
     CHECK(gpu->initialize(gpu_config));
@@ -241,11 +241,11 @@ FRAMEWORK_TEST(the_persistent_scene_frame_matches_the_offscreen_frame_under_each
 }
 
 FRAMEWORK_TEST(changing_a_skia_surfaces_policy_is_reported_back) {
-    auto gpu = vellum::render::GpuSurface::create_dawn();
+    auto gpu = gpu_runtime::GpuSurface::create_dawn();
     CHECK(gpu != nullptr);
     if (!gpu)
         return;
-    vellum::render::GpuSurface::Config gpu_config{};
+    gpu_runtime::GpuSurface::Config gpu_config{};
     gpu_config.width = kW;
     gpu_config.height = kH;
     CHECK(gpu->initialize(gpu_config));
@@ -269,7 +269,7 @@ int main() {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
-    if (!framework_test::register_framework_dawn("framework-test", &bootstrap_error))
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     std::string err;
     auto probe = HeadlessSurface::create(headless_config(TextRasterPolicy::legacy), &err);

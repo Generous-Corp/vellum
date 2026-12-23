@@ -9,10 +9,10 @@
 // through a real SkiaCanvas on a headless Dawn surface, as an editor's frame
 // does. The executable exits 77 (skipped) when there is no Dawn adapter.
 
-#include "framework_dawn.hpp"
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
+#include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/canvas/bundled_fonts.hpp>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/canvas/paragraph_cache.hpp>
@@ -278,7 +278,7 @@ int main() {
     std::string bootstrap_error;
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("forced by the required-GPU negative control");
-    if (!framework_test::register_framework_dawn("framework-test", &bootstrap_error))
+    if (!gpu_runtime::register_native_dawn_bootstrap("framework-test", &bootstrap_error))
         return framework_test::gpu_unavailable("Dawn bootstrap unavailable", bootstrap_error.c_str());
     if (!make_surface())
         return framework_test::gpu_unavailable("no headless GPU surface");
