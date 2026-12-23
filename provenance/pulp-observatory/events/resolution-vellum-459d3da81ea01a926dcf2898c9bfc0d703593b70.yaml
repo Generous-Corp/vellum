@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-459d3da81ea01a926dcf2898c9bfc0d703593b70",
+  "kind": "resolution",
+  "created_at": "2026-12-23T09:00:00Z",
+  "resolves": "vellum-459d3da81ea01a926dcf2898c9bfc0d703593b70",
+  "disposition": "ported",
+  "rationale": "provenance/importers/design-ir-renderer.json records the Pulp native DesignIR, JSON and label sources plus the renderer golden tests used by authoring/design_pipeline/src/design_ir_renderer.cpp and its fixtures.",
+  "owner": "@codex",
+  "linked_commits": [
+    "459d3da81ea01a926dcf2898c9bfc0d703593b70",
+    "752ce3e36d59a91b76e536595d7abfbcee305203"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-4877bea3ada802493d1c2646eb1f1258e8c3601e",
+  "kind": "resolution",
+  "created_at": "2026-12-23T09:00:00Z",
+  "resolves": "vellum-4877bea3ada802493d1c2646eb1f1258e8c3601e",
+  "disposition": "framework-only",
+  "rationale": "The commit only adds Vellum painted-line and painted-font assertions in authoring/design_pipeline/tests/design_ir_renderer_test.cpp. It changes no Pulp implementation or shared API.",
+  "owner": "@codex",
+  "linked_commits": [
+    "4877bea3ada802493d1c2646eb1f1258e8c3601e"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

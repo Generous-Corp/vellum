@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-2e9538cbcfac08c47b536ebc427f6d37eaf6ea69",
+  "kind": "resolution",
+  "created_at": "2026-12-23T09:00:00Z",
+  "resolves": "vellum-2e9538cbcfac08c47b536ebc427f6d37eaf6ea69",
+  "disposition": "framework-only",
+  "rationale": "The commit changes Vellum installed-app linkage in apps/minimal-scene/main.cpp and graphics/CMakeLists.txt. The frozen Pulp tree has no corresponding Vellum install-consumer target.",
+  "owner": "@codex",
+  "linked_commits": [
+    "2e9538cbcfac08c47b536ebc427f6d37eaf6ea69"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-7a2897bccf06ee501ba7a92b9edba0f6fa64cafa",
+  "kind": "resolution",
+  "created_at": "2026-12-23T09:00:00Z",
+  "resolves": "vellum-7a2897bccf06ee501ba7a92b9edba0f6fa64cafa",
+  "disposition": "ported",
+  "rationale": "provenance/importers/generate-swiftui.json records the exact Pulp SwiftUI codegen source and test port used by packages/vellum-design-ir/src/generate-swiftui.js.",
+  "owner": "@codex",
+  "linked_commits": [
+    "7a2897bccf06ee501ba7a92b9edba0f6fa64cafa",
+    "e25601f7aed8832789c4be5b7f65f8eec13ec6b5"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

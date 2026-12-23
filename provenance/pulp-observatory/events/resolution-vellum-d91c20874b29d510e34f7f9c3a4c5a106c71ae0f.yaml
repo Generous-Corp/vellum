@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-d91c20874b29d510e34f7f9c3a4c5a106c71ae0f",
+  "kind": "resolution",
+  "created_at": "2026-12-23T09:00:00Z",
+  "resolves": "vellum-d91c20874b29d510e34f7f9c3a4c5a106c71ae0f",
+  "disposition": "ported",
+  "rationale": "The commit extends the SwiftUI DesignIR adapter and control bindings already covered by provenance/importers/generate-swiftui-bindings.json, which records the exact Pulp codegen and binding sources and tests.",
+  "owner": "@codex",
+  "linked_commits": [
+    "d91c20874b29d510e34f7f9c3a4c5a106c71ae0f",
+    "fd6bb21305388369bdb4f3678f339687b98e70b0"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
