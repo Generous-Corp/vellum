@@ -68,13 +68,27 @@ function mapNode(value, path) {
     if (node.style !== undefined) properties.paint = node.style;
     if (node.layout !== undefined) properties.layout = node.layout;
     if (node.attributes !== undefined) properties.attributes = node.attributes;
-    if (node.audio_widget !== undefined && node.audio_widget !== 'none') {
+    if (typeof node.type === 'string' && node.type.toLowerCase() === 'input') {
+        properties.pulpSourceType = 'input';
+    }
+    const anchor = node.stable_anchor_id ?? node.stableAnchorId;
+    if (anchor !== undefined && node.source_node_id !== undefined) {
+        // Provider identity takes precedence during normalization.
+        properties.stableAnchorId = string(anchor, `${path}.stable_anchor_id`);
+    }
+    const widget = node.audioWidget ?? node.audio_widget;
+    const audioType = widget === 'none' ? undefined : widget;
+    const label = node.label ?? node.audio_label;
+    const min = node.min ?? node.audio_min;
+    const max = node.max ?? node.audio_max;
+    const initial = node.default ?? node.audio_default;
+    if ([audioType, label, min, max, initial].some((value) => value !== undefined)) {
         properties.audioWidget = {
-            type: node.audio_widget,
-            ...(node.audio_label === undefined ? {} : { label: node.audio_label }),
-            ...(node.has_audio_range ? {
-                min: node.audio_min, max: node.audio_max, default: node.audio_default,
-            } : {}),
+            ...(audioType === undefined ? {} : { type: audioType }),
+            ...(label === undefined ? {} : { label }),
+            ...(min === undefined ? {} : { min }),
+            ...(max === undefined ? {} : { max }),
+            ...(initial === undefined ? {} : { default: initial }),
         };
     }
     for (const field of ['render_mode', 'svg_asset_id', 'capture_asset_id', 'interactive_elements']) {
@@ -91,7 +105,7 @@ function mapNode(value, path) {
     };
     if (node.text_content !== undefined) result.text = string(node.text_content, `${path}.text_content`);
     if (node.source_node_id !== undefined) result.sourceId = string(node.source_node_id, `${path}.source_node_id`);
-    if (node.stable_anchor_id !== undefined) result.semanticId = string(node.stable_anchor_id, `${path}.stable_anchor_id`);
+    if (anchor !== undefined) result.semanticId = string(anchor, `${path}.stable_anchor_id`);
     if (node.meta?.role !== undefined) result.role = string(node.meta.role, `${path}.meta.role`);
     if (node.provenance !== undefined) result.extensions = { 'dev.pulp.provenance.v1': node.provenance };
     if (node.raw_source !== undefined) {

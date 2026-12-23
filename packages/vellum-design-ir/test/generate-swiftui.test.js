@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { generateSwiftUI } from '../src/generate-swiftui.js';
-import { decodeFigmaPluginExport, normalizeImport } from '../src/index.js';
+import { decodeFigmaPluginExport, normalizeImport, pulpV1ToDesignIR } from '../src/index.js';
 
 const source = {
     key: 'swiftui', adapter: 'test', adapterVersion: '1', formatVersion: '1', revision: '1',
@@ -220,6 +220,139 @@ test('generated wide and styled views type-check against SwiftUI', { skip: proce
         writeFileSync(path, generateSwiftUI(document).swiftSource);
         const result = spawnSync('xcrun', ['swiftc', '-typecheck', '-module-cache-path', join(directory, 'cache'), path],
             { encoding: 'utf8', timeout: 120_000 });
+        assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+});
+
+const control = (type, fields = {}) => ({
+    type: 'frame', audio_widget: type, layout: { width: 60, height: 60 }, ...fields,
+});
+const controlPanel = (children) => generateSwiftUI(pulpV1ToDesignIR({
+    version: 1, root: { type: 'frame', name: 'Panel', children },
+}));
+const nativeAttribute = (pulpRouteId, fields) => ({ pulpRouteId, ...fields });
+const drive = control('knob', {
+    name: 'Drive knob', audio_label: 'Drive', source_node_id: '1:2', stable_anchor_id: 'anchor-drive',
+    attributes: nativeAttribute('route.drive', { pulpParamKey: 'drive' }),
+});
+const keyOnlyFader = control('fader', {
+    stable_anchor_id: 'capture:drive:36', attributes: nativeAttribute('capture:drive:36', { pulpParamKey: 'drive' }),
+});
+const keyOnlyMeter = control('meter', {
+    stable_anchor_id: 'capture:out:38', attributes: nativeAttribute('capture:out:38', { pulpMeterValueKey: 'out' }),
+});
+const xOnlyPad = control('xy_pad', {
+    audio_label: 'Pan', stable_anchor_id: 'anchor-pan',
+    attributes: nativeAttribute('route.pan', { pulpParamKeyX: 'pan' }),
+});
+
+test('routes keyed controls by label, then node name, then key and shows resolver failures', () => {
+    const output = controlPanel([drive, keyOnlyFader, keyOnlyMeter, {
+        type: 'frame', name: 'Bypass', audioWidget: 'SWITCH', stableAnchorId: 'anchor-bypass',
+        attributes: nativeAttribute('route.bypass', { pulpParamKey: 'bypass' }),
+    }]);
+    assert.match(output.swiftSource, /import PulpSwift/);
+    assert.match(output.swiftSource, /ImportedPulpView<Resolver: PulpParameterResolving & ObservableObject>/);
+    assert.match(output.swiftSource, /@ObservedObject private var resolver: Resolver/);
+    assert.match(output.swiftSource, /public init\(resolver: Resolver\) \{\s+self\.resolver = resolver/);
+    for (const [name, expression] of [
+        ['Drive', 'PulpKnob(parameter: p, size: 60)'], ['drive', 'PulpSlider(parameter: p)'],
+        ['out', 'PulpMeter(parameter: p)'], ['Bypass', 'PulpToggle(parameter: p)'],
+    ]) {
+        assert.ok(output.swiftSource.includes(
+            `switch resolver.resolveParameter(named: "${name}") {\n        case .resolved(let p): ${expression}`));
+        assert.ok(output.swiftSource.includes(`missing parameter: \\\("${name}")`));
+        assert.ok(output.swiftSource.includes(`duplicate parameter: \\\("${name}")`));
+    }
+    assert.deepEqual(output.fidelity, []);
+});
+
+test('draws every design-only audio control inert at its captured or default value', () => {
+    const controls = [
+        [control('knob', { audio_label: 'Cutoff', attributes: { value: ' 0.75 ' },
+            layout: { height: 42 }, children: [{ type: 'text', text_content: 'Decorative tick' }] }),
+        'PulpKnob(parameter: .detached(name: "Cutoff", normalizedValue: 0.75), size: 42)'],
+        [control('fader', { name: 'Mix', has_audio_range: true, audio_min: -2, audio_max: 2, audio_default: -1 }),
+            'PulpSlider(parameter: .detached(name: "Mix", normalizedValue: 0.25))'],
+        [control('meter', { name: 'Level', attributes: { value: '1.3' } }),
+            'PulpMeter(parameter: .detached(name: "Level", normalizedValue: 1))'],
+        [control('xy_pad', { name: 'Pan' }), 'PulpXYPad(parameter: .detached(name: "Pan", normalizedValue: 0.5))'],
+        [control('waveform', { name: 'Scope' }), 'PulpWaveform(parameter: .detached(name: "Scope", normalizedValue: 0.5))'],
+        [control('spectrum', { name: 'Analyzer' }), 'PulpSpectrum(parameter: .detached(name: "Analyzer", normalizedValue: 0.5))'],
+        [{ type: 'toggle_button', name: 'Bypass' }, 'PulpToggle(parameter: .detached(name: "Bypass", normalizedValue: 0.5))'],
+        [{ type: 'input', name: 'Oversample', attributes: { type: 'checkbox' } },
+            'PulpToggle(parameter: .detached(name: "Oversample", normalizedValue: 0.5))'],
+    ];
+    const output = controlPanel(controls.map(([node]) => node));
+    for (const [, expression] of controls) {
+        assert.ok(output.swiftSource.includes(`${expression}\n            .allowsHitTesting(false)`), expression);
+    }
+    assert.doesNotMatch(output.swiftSource, /resolveParameter|unbound|Decorative tick/);
+    assert.deepEqual(output.fidelity, []);
+});
+
+test('uses native refusal codes and keeps refused controls outside strict fidelity failures', () => {
+    const output = controlPanel([
+        drive, control('knob', { audio_label: 'Tone' }), { type: 'toggle_button', name: 'Oversample' },
+        { ...keyOnlyMeter, audio_label: 'Out' }, xOnlyPad,
+        control('knob', { name: 'Mix', attributes: { pulpParamKey: 'mix' }, stable_anchor_id: 'anchor-mix' }),
+        { ...keyOnlyMeter, name: 'Unrouted', stable_anchor_id: 'anchor-unrouted', attributes: { pulpMeterValueKey: 'aux' } },
+        { ...drive, name: 'No Anchor', audio_label: 'No Anchor', stable_anchor_id: undefined, source_node_id: '1:3' },
+    ]);
+    assert.deepEqual(output.swiftSource.match(/resolveParameter\(named: "[^"]+"\)/g), [
+        'resolveParameter(named: "Drive")', 'resolveParameter(named: "Out")',
+    ]);
+    for (const label of ['Tone', 'Oversample', 'Pan', 'Mix', 'Unrouted', 'No Anchor']) {
+        assert.ok(output.swiftSource.includes(`.detached(name: "${label}"`));
+    }
+    assert.deepEqual(output.fidelity.map(({ kind, node_name, informational }) => [kind, node_name, informational]), [
+        ['native-binding-not-applied', '', true],
+        ['native-binding-missing-route', 'Mix', true],
+        ['native-binding-missing-route', 'Unrouted', true],
+        ['native-binding-missing-anchor', 'No Anchor', true],
+    ]);
+    assert.equal(output.fidelity.at(-1).node_id, '1:3');
+});
+
+test('keeps XY and visualizer fidelity advisory and escapes the exact resolver name', () => {
+    const output = controlPanel([
+        { ...xOnlyPad, attributes: { ...xOnlyPad.attributes, pulpParamKeyY: 'tilt' } },
+        control('waveform', {
+            audio_label: 'Gain\x1b\x07"\\(unsafe)', stable_anchor_id: 'anchor-scope',
+            attributes: nativeAttribute('route.scope', { pulpParamKey: 'gain', pulpWaveformShape: 'sine' }),
+        }),
+        control('spectrum', {
+            audio_label: 'Spectrum', stable_anchor_id: 'anchor-spectrum',
+            attributes: nativeAttribute('route.spectrum', { pulpParamKey: 'spectrum' }),
+        }),
+    ]);
+    assert.ok(output.swiftSource.includes(String.raw`resolveParameter(named: "Gain\u{1b}\u{7}\"\\(unsafe)")`));
+    assert.match(output.swiftSource, /\.resolved\(let p\): PulpXYPad\(parameter: p\)/);
+    assert.match(output.swiftSource, /\.resolved\(let p\): PulpWaveform\(parameter: p\)/);
+    assert.match(output.swiftSource, /PulpSpectrum\(parameter: \.detached/);
+    assert.deepEqual(issueWeights(output), {
+        'swiftui-xypad-single-axis': true, 'swiftui-static-visualizer': true, 'native-binding-not-applied': true,
+    });
+});
+
+test('generated controls type-check against PulpSwift', {
+    skip: process.platform !== 'darwin' || !process.env.VELLUM_PULP_SWIFT_MODULE_DIR,
+}, () => {
+    const directory = mkdtempSync(join(tmpdir(), 'vellum-swiftui-controls-'));
+    try {
+        const paths = [
+            controlPanel([drive, keyOnlyFader, keyOnlyMeter]).swiftSource,
+            controlPanel([control('knob'), control('toggle'), control('spectrum')]).swiftSource
+                .replace('struct ImportedPulpView<', 'struct InertPulpView<'),
+        ].map((source, index) => {
+            const path = join(directory, `View${index}.swift`);
+            writeFileSync(path, source);
+            return path;
+        });
+        const result = spawnSync('xcrun', ['swiftc', '-typecheck', '-I', process.env.VELLUM_PULP_SWIFT_MODULE_DIR,
+            '-module-cache-path', join(directory, 'cache'), ...paths], { encoding: 'utf8', timeout: 120_000 });
         assert.equal(result.status, 0, result.error?.message ?? result.stderr);
     } finally {
         rmSync(directory, { recursive: true, force: true });
