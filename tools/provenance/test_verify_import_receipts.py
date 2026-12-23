@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import hashlib
 import json
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 import sys
 sys.path.append(str(Path(__file__).resolve().parent))
 
+from git_test_environment import run_git
 from verify_import_receipts import ReceiptError, _rows, validate_format, validate_history
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,20 +25,39 @@ class ImportReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(ReceiptError, "64 lowercase"):
             _rows(record)
 
+    def test_missing_and_empty_files_are_rejected(self) -> None:
+        base = {"schema": "vellum.importer-origin.v1", "origin_commit": "a" * 40}
+        for files in (None, []):
+            record = dict(base)
+            if files is not None:
+                record["files"] = files
+            with self.subTest(files=files), self.assertRaisesRegex(ReceiptError, "nonempty files"):
+                _rows(record)
+
+    def test_declared_paths_require_exact_digest_coverage(self) -> None:
+        record = {
+            "schema": "vellum.importer-provenance.v1",
+            "pulp_commit": "a" * 40,
+            "pulp_paths": ["one.cpp", "two.cpp"],
+            "files": [{"pulp_path": "one.cpp", "pulp_sha256": "0" * 64}],
+        }
+        with self.assertRaisesRegex(ReceiptError, "cover pulp_paths exactly once"):
+            _rows(record)
+
     def test_per_file_source_commit_is_honoured(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
-            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            run_git(repo, "init", "-q")
             source = repo / "source.cpp"
             source.write_bytes(b"first\n")
-            subprocess.run(["git", "-C", str(repo), "add", "source.cpp"], check=True)
-            subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "first"], check=True)
-            first = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            run_git(repo, "add", "source.cpp")
+            run_git(repo, "commit", "-qm", "first")
+            first = run_git(repo, "rev-parse", "HEAD").strip()
             source.write_bytes(b"second\n")
-            subprocess.run(["git", "-C", str(repo), "add", "source.cpp"], check=True)
-            subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "second"], check=True)
-            second = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
-            record = {"schema": "vellum.importer-origin.v1", "origin_commit": first, "files": [{"pulp_path": "source.cpp", "source_commit": second, "pulp_sha256": __import__("hashlib").sha256(b"second\n").hexdigest()}]}
+            run_git(repo, "add", "source.cpp")
+            run_git(repo, "commit", "-qm", "second")
+            second = run_git(repo, "rev-parse", "HEAD").strip()
+            record = {"schema": "vellum.importer-origin.v1", "origin_commit": first, "files": [{"pulp_path": "source.cpp", "source_commit": second, "pulp_sha256": hashlib.sha256(b"second\n").hexdigest()}]}
             with tempfile.TemporaryDirectory() as records:
                 path = Path(records) / "receipt.json"
                 path.write_text(json.dumps(record))
@@ -53,12 +73,12 @@ class ImportReceiptTests(unittest.TestCase):
     def test_wrong_digest_is_rejected_against_history(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
-            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            run_git(repo, "init", "-q")
             source = repo / "source.cpp"
             source.write_bytes(b"correct\n")
-            subprocess.run(["git", "-C", str(repo), "add", "source.cpp"], check=True)
-            subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "source"], check=True)
-            commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            run_git(repo, "add", "source.cpp")
+            run_git(repo, "commit", "-qm", "source")
+            commit = run_git(repo, "rev-parse", "HEAD").strip()
             record = {"schema": "vellum.importer-origin.v1", "origin_commit": commit, "files": [{"pulp_path": "source.cpp", "pulp_sha256": "0" * 64}]}
             with tempfile.TemporaryDirectory() as records:
                 path = Path(records) / "receipt.json"
@@ -69,11 +89,11 @@ class ImportReceiptTests(unittest.TestCase):
     def test_missing_path_is_rejected_against_history(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
-            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            run_git(repo, "init", "-q")
             (repo / "present").write_bytes(b"present")
-            subprocess.run(["git", "-C", str(repo), "add", "present"], check=True)
-            subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "source"], check=True)
-            commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            run_git(repo, "add", "present")
+            run_git(repo, "commit", "-qm", "source")
+            commit = run_git(repo, "rev-parse", "HEAD").strip()
             record = {"schema": "vellum.importer-origin.v1", "origin_commit": commit, "files": [{"pulp_path": "missing", "pulp_sha256": "0" * 64}]}
             with tempfile.TemporaryDirectory() as records:
                 path = Path(records) / "receipt.json"
