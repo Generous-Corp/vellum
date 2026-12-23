@@ -12,9 +12,6 @@
 #include "vellum/canvas/bundled_fonts.hpp"
 #include "vellum/canvas/font_flight_recorder.hpp"
 #include "font_weight_match.hpp"
-#ifdef PULP_HAS_SKIA
-#include "font_tables.hpp"
-#endif
 #include "system_ui_typeface.hpp"
 
 #include <algorithm>
@@ -29,6 +26,7 @@
 #include <utility>
 
 #ifdef PULP_HAS_SKIA
+#include "font_tables.hpp"
 #include "include/core/SkFontMgr.h"
 #include "include/core/SkFontStyle.h"
 #include "include/core/SkTypeface.h"
