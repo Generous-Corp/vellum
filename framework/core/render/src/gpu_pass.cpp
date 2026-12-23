@@ -617,6 +617,25 @@ void GpuFrameState::release_writes() {
     writes.clear();
 }
 
+void GpuFrameState::track_writes(
+    const std::vector<std::shared_ptr<GpuTextureState>>& textures) {
+    for (const auto& texture : textures) {
+        if (!texture || std::find(writes.begin(), writes.end(), texture) != writes.end())
+            continue;
+        ++texture->unsubmitted_writes;
+        writes.push_back(texture);
+    }
+}
+
+void GpuFrameState::release_scopes() {
+    if (!owns_scopes || !device)
+        return;
+    std::lock_guard<std::mutex> lock(device->frame_mutex);
+    if (device->active_frame.lock().get() == this)
+        device->active_frame.reset();
+    owns_scopes = false;
+}
+
 } // namespace detail
 
 // ── GpuDevice ────────────────────────────────────────────────────────────
@@ -917,6 +936,8 @@ GpuResult<GpuBindGroup> make_bind_group(const std::shared_ptr<detail::GpuDeviceS
     if (!pipeline || pipeline->device != device)
         return Err(make_error(GpuError::Kind::invalid_argument,
                               "bind group needs a pipeline from this device"));
+    auto group_state = std::make_shared<detail::GpuBindGroupState>();
+    group_state->device = device;
     std::vector<wgpu::BindGroupEntry> entries;
     entries.reserve(bindings.size());
     for (const auto& binding : bindings) {
@@ -938,6 +959,8 @@ GpuResult<GpuBindGroup> make_bind_group(const std::shared_ptr<detail::GpuDeviceS
                                       "binding " + std::to_string(binding.binding) +
                                           ": texture is not from this device"));
             entry.textureView = GpuAccess::state(binding.texture)->view;
+            if (has_usage(binding.texture.usage(), GpuTextureUsage::storage))
+                group_state->writable_textures.push_back(GpuAccess::state(binding.texture));
             break;
         case GpuBinding::Kind::sampler:
             if (!same_device(binding.sampler, device))
@@ -950,8 +973,6 @@ GpuResult<GpuBindGroup> make_bind_group(const std::shared_ptr<detail::GpuDeviceS
         entries.push_back(entry);
     }
 
-    auto group_state = std::make_shared<detail::GpuBindGroupState>();
-    group_state->device = device;
     auto status = run_scoped(*device, [&] {
         wgpu::BindGroupDescriptor bd{};
         bd.layout = pipeline->pipeline.GetBindGroupLayout(group);
@@ -1225,8 +1246,11 @@ void GpuRenderPass::set_bind_group(std::uint32_t index, const GpuBindGroup& grou
         return;
     if (!same_device(group, impl_->device()))
         return impl_->misuse("set_bind_group: bind group is not from this device");
-    if (auto* enc = impl_->encoder("set_bind_group"))
+    if (auto* enc = impl_->encoder("set_bind_group")) {
         enc->SetBindGroup(index, GpuAccess::state(group)->group);
+        if (auto state = impl_->frame.lock())
+            state->track_writes(GpuAccess::state(group)->writable_textures);
+    }
 }
 
 void GpuRenderPass::set_vertex_buffer(std::uint32_t slot, const GpuBuffer& buffer,
@@ -1353,8 +1377,11 @@ void GpuComputePass::set_bind_group(std::uint32_t index, const GpuBindGroup& gro
         return;
     if (!same_device(group, impl_->device()))
         return impl_->misuse("set_bind_group: bind group is not from this device");
-    if (auto* enc = impl_->encoder("set_bind_group"))
+    if (auto* enc = impl_->encoder("set_bind_group")) {
         enc->SetBindGroup(index, GpuAccess::state(group)->group);
+        if (auto state = impl_->frame.lock())
+            state->track_writes(GpuAccess::state(group)->writable_textures);
+    }
 }
 
 void GpuComputePass::dispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z) {
@@ -1383,6 +1410,16 @@ GpuFrame::GpuFrame(const GpuDevice& device, std::string_view label)
     if (auto ok = check_device(state_->device); !ok) {
         state_->error = ok.error();
         return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(state_->device->frame_mutex);
+        if (auto active = state_->device->active_frame.lock(); active && !active->submitted) {
+            state_->record_error(GpuError::Kind::invalid_argument,
+                                 "another GpuFrame is already recording on this device");
+            return;
+        }
+        state_->device->active_frame = state_;
+        state_->owns_scopes = true;
     }
     push_scopes(state_->device->device);
     state_->scopes_open = true;
@@ -1501,13 +1538,7 @@ GpuRenderPass GpuFrame::render_pass(const GpuRenderPassDesc& desc) {
     if (!state_->render_pass)
         return fail("Dawn returned no render pass encoder");
 
-    for (auto& texture : written) {
-        if (std::find(state_->writes.begin(), state_->writes.end(), texture) ==
-            state_->writes.end()) {
-            ++texture->unsubmitted_writes;
-            state_->writes.push_back(texture);
-        }
-    }
+    state_->track_writes(written);
     impl->id = state_->next_pass++;
     state_->open_pass = impl->id;
     return GpuRenderPass(std::move(impl));
@@ -1576,9 +1607,13 @@ GpuResult<GpuSubmission> GpuFrame::submit() {
     auto submission = std::make_shared<detail::GpuSubmissionState>();
     submission->device = device;
     if (!recording_error && commands) {
+        const std::weak_ptr<detail::GpuSubmissionState> weak_submission = submission;
         device->queue.OnSubmittedWorkDone(
             wgpu::CallbackMode::AllowProcessEvents,
-            [submission](wgpu::QueueWorkDoneStatus status, wgpu::StringView) {
+            [weak_submission](wgpu::QueueWorkDoneStatus status, wgpu::StringView) {
+                auto submission = weak_submission.lock();
+                if (!submission)
+                    return;
                 std::lock_guard<std::mutex> lock(submission->mutex);
                 submission->work_done = true;
                 submission->work_ok = status == wgpu::QueueWorkDoneStatus::Success;
@@ -1591,6 +1626,7 @@ GpuResult<GpuSubmission> GpuFrame::submit() {
     state_->release_writes();
 
     auto scope_status = finish_scopes(*device, scopes);
+    state_->release_scopes();
     if (recording_error)
         return Err(std::move(*recording_error));
     if (!scope_status)
