@@ -2951,6 +2951,20 @@ class PlatformScopePlanTest(unittest.TestCase):
             self.fixture.plan()
         self.assertIn("cannot take it out of the macos-arm64 build", str(caught.exception))
 
+    def test_platform_targets_choose_the_target_that_compiles_the_source(self) -> None:
+        added = self.scoped_row(self.NEW, "pulp-elsewhere", ["linux-x64", "macos-arm64"])
+        moved = {**added, "change": "scoped", "framework_blob": None,
+                 "platform_targets": {"macos-arm64": "pulp-runtime"}}
+        self.fixture.write_ledger([added, moved])
+        plan = self.fixture.plan()
+        self.assertEqual([target["name"] for unit in plan["units"] for target in unit["targets"]
+                          if self.planned(self.NEW) in target["sources"]], ["pulp-runtime"])
+        # Control: without the override no macOS closure builds the row's target.
+        self.fixture.write_ledger([added])
+        with self.assertRaises(mp.PlanError) as caught:
+            self.fixture.plan()
+        self.assertIn("pulp-elsewhere", str(caught.exception))
+
     def test_a_removal_cannot_carry_a_source_out_of_the_macos_build(self) -> None:
         added = self.scoped_row(self.NEW, "pulp-runtime", None)
         removed = {**added, "change": "removed", "target": None, "framework_blob": None}
