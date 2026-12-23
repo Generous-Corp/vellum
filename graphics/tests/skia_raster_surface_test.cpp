@@ -3,11 +3,13 @@
 #include <vellum/graphics/skia_raster_surface.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <utility>
 
 namespace {
 
@@ -131,6 +133,60 @@ void check_alpha_and_effect(Scene scene) {
             "Blur must soften the edge and paint outside the rectangle");
 }
 
+/// Draws text as Pulp's font goldens do: 14 px, black on white, in 128 by 32
+/// pixels. Returns the pixels with ink and their summed darkness.
+std::pair<double, double> golden_ink(const std::string& text, int weight, float top) {
+    Scene scene;
+    scene.width = 128;
+    scene.height = 32;
+    scene.background = Color::hex(0xFFFFFF);
+    scene.root.id = "root";
+    scene.root.children.push_back({
+        .id = "text",
+        .kind = SceneNode::Kind::text,
+        .bounds = {4, top, 120, 24},
+        .fill = Color::hex(0x000000),
+        .text = text,
+        .font_size = 14.0F,
+        .font_family = "Inter",
+        .font_weight = weight,
+    });
+    std::string error;
+    const auto frame = render_skia_raster_rgba(scene, {}, &error);
+    require(error.empty(), error);
+    std::pair<double, double> found{0.0, 0.0};
+    for (std::size_t index = 0; index < frame.pixels.size(); index += 4U) {
+        found.first += frame.pixels[index] < 255U ? 1.0 : 0.0;
+        found.second += 255.0 - frame.pixels[index];
+    }
+    return found;
+}
+
+/// Pulp accepts a digest within 5%.
+[[maybe_unused]] void require_golden(std::pair<double, double> found, double ink, double darkness,
+                    const std::string& name) {
+    require(std::abs(found.first - ink) <= ink * 0.05 &&
+                std::abs(found.second - darkness) <= darkness * 0.05,
+            name + " must match Pulp's golden; found ink " + std::to_string(found.first) +
+                ", darkness " + std::to_string(found.second));
+}
+
+void check_packaged_fallback_weight() {
+    // Noto Sans JP sets its baseline 16.24 below the top at 14 px, which puts
+    // it at Pulp's 22.
+    const std::string text = "\u65e5\u672c\u8a9e";
+    const auto light = golden_ink(text, 100, 5.76F);
+    const auto normal = golden_ink(text, 400, 5.76F);
+    const auto bold = golden_ink(text, 700, 5.76F);
+#if defined(__APPLE__)
+    // These digests are Pulp's macOS ones; other platforms rasterize differently.
+    require_golden(normal, 365.0, 46850.0, "Regular Japanese");
+    require_golden(golden_ink("Hello", 400, 5.76F), 210.0, 30518.0, "Regular Inter");
+#endif
+    require(normal.second > light.second * 1.1, "Regular Japanese is heavier than thin");
+    require(bold.second > normal.second * 1.1, "Bold Japanese is heavier than regular");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -139,4 +195,5 @@ int main(int argc, char** argv) {
     check_capture(scene, argv[1]);
     check_empty_and_invalid(scene);
     check_alpha_and_effect(scene);
+    check_packaged_fallback_weight();
 }

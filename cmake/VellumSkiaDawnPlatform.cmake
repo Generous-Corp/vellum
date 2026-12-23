@@ -51,3 +51,18 @@ function(vellum_skia_dawn_ios_key processor output)
     endif()
     set(${output} "${_ios_key}" PARENT_SCOPE)
 endfunction()
+
+# Install search paths are written in Apple's spelling and translated for ELF.
+
+#   vellum_set_install_rpath(<target> <path>...)
+#
+# Sets INSTALL_RPATH. Off Apple, @loader_path and @executable_path become
+# $ORIGIN. ELF does not search a consumer's own path for a library's
+# dependencies, so every installed image must name the directories it needs.
+function(vellum_set_install_rpath target)
+    set(paths ${ARGN})
+    if(NOT APPLE)
+        list(TRANSFORM paths REPLACE "^@(loader|executable)_path" "$ORIGIN")
+    endif()
+    set_target_properties("${target}" PROPERTIES INSTALL_RPATH "${paths}")
+endfunction()
