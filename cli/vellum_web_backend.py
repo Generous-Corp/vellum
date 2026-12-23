@@ -1188,6 +1188,14 @@ def _promote_page_background(root: dict[str, Any]) -> None:
     paint = source.get("paint", {})
     background = {key: paint.pop(key) for key in ("backgroundColor", "backgroundGradients")
                   if key in paint}
+    if not background:
+        html_scheme = computed.get("color-scheme", "normal")
+        source_computed = source.get("computedStyles", {})
+        source_color = _computed_color(source_computed.get("background-color", ""))
+        if (html_scheme in {"normal", "light", "only light"} and
+                source_color == "#00000000" and
+                source_computed.get("background-image", "none") == "none"):
+            background["backgroundColor"] = "#ffffff"
     if background:
         root["properties"]["paint"] = background
 

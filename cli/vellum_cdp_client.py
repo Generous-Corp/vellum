@@ -26,7 +26,7 @@ MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024
 MAX_COMPUTED_STYLES = 128
 CAPTURE_STYLE_NAMES = (
     "display", "visibility", "color", "font-size", "background-image",
-    "list-style-image", "content", "background-color", "font-family", "font-weight", "box-shadow",
+    "list-style-image", "content", "background-color", "color-scheme", "font-family", "font-weight", "box-shadow",
     *(f"border-{side}-{field}" for side in ("top", "right", "bottom", "left")
       for field in ("width", "style", "color")),
     *(f"border-{corner}-radius" for corner in

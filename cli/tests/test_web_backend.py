@@ -370,6 +370,28 @@ class BrowserCaptureLoweringTests(unittest.TestCase):
             }],
         }
 
+    def test_transparent_light_page_keeps_browser_canvas_white(self) -> None:
+        promote = BACKEND_MODULE["_promote_page_background"]
+
+        def document(scheme: str, body_paint: dict) -> dict:
+            styles = {"background-color": "rgba(0, 0, 0, 0)", "background-image": "none"}
+            return {"properties": {}, "children": [{
+                "name": "html", "properties": {"computedStyles": {**styles, "color-scheme": scheme}},
+                "children": [{"name": "body", "properties": {
+                    "computedStyles": styles, "paint": body_paint,
+                }}],
+            }]}
+
+        for scheme, body_paint, expected in (
+            ("normal", {}, "#ffffff"),
+            ("light", {"backgroundColor": "#112233"}, "#112233"),
+            ("dark", {}, None),
+        ):
+            with self.subTest(scheme=scheme, expected=expected):
+                root = document(scheme, body_paint)
+                promote(root)
+                self.assertEqual(root["properties"].get("paint", {}).get("backgroundColor"), expected)
+
     def test_canvas_capture_becomes_a_hash_named_image_without_fallback_children(self) -> None:
         snapshot = self.canvas_snapshot()
         root, assets, _evidence = lower_dom_snapshot(
