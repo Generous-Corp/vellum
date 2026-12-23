@@ -26,10 +26,6 @@ jobs:
     outputs:
       matrix: ${{ steps.platforms.outputs.matrix }}
       legacy-only: ${{ steps.platforms.outputs.legacy-only }}
-      validation-matrix: ${{ steps.platforms.outputs.validation-matrix }}
-      linux-declared: ${{ steps.platforms.outputs.linux-declared }}
-      linux-candidate: ${{ steps.platforms.outputs.linux-candidate }}
-      linux-status: ${{ steps.platforms.outputs.linux-status }}
     steps:
       - name: Check out the release matrix controls
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -42,13 +38,177 @@ jobs:
         id: platforms
         env:
           SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}
-          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
-          SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-          LINUX_DECLARED: ${{ needs.release-platforms.outputs.linux-declared }}
-          LINUX_RUNS_ON_JSON: ${{ vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON }}
-          GH_TOKEN: ${{ github.token }}
         run: |
-          python3 -I "${GITHUB_WORKSPACE:-$PWD}/scripts/select_sdk_release_platforms.py"
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || exit 1
+          source_workflow="$(git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml")"
+          # Parse the tagged workflow's jobs mapping. A missing or unreadable
+          # declaration is an error; only a structurally verified historical file
+          # may select the ARM-only matrix.
+          intel=''
+          android=''
+          legacy_only=false
+          if printf '%s\n' "$source_workflow" | ruby -ryaml -e '
+            text = STDIN.read
+            begin
+              stream = Psych.parse_stream(text)
+              raise "expected exactly one YAML document" unless stream.children.length == 1
+              doc = YAML.safe_load(text, aliases: false)
+            rescue StandardError => error
+              warn "tagged gpu workflow is unreadable: #{error.message}"
+              exit 2
+            end
+            # Psych does not reject duplicate mapping keys by default. Walk
+            # the parsed node tree first so a duplicate cannot change which
+            # release job is selected.
+            check_duplicates = lambda do |node|
+              if node.is_a?(Psych::Nodes::Mapping)
+                keys = []
+                node.children.each_slice(2) do |key, value|
+                  name = key.respond_to?(:value) ? key.value : nil
+                  raise "duplicate YAML key: #{name}" if keys.include?(name)
+                  keys << name
+                  check_duplicates.call(value)
+                end
+              elsif node.respond_to?(:children) && node.children
+                node.children.each { |child| check_duplicates.call(child) }
+              end
+            end
+            begin
+              check_duplicates.call(stream.children.first.root)
+            rescue StandardError => error
+              warn "tagged gpu workflow has duplicate keys: #{error.message}"
+              exit 2
+            end
+            jobs = doc.is_a?(Hash) && doc["jobs"]
+            unless jobs.is_a?(Hash) && !jobs.empty?
+              warn "tagged gpu workflow has no readable jobs mapping"
+              exit 2
+            end
+            # 3 selects a positively identified legacy workflow; all other
+            # malformed or unknown shapes fail closed.
+            unless jobs.key?("sdk-intel-release")
+              legacy = jobs["gpu-macos-arm64"]
+              runner = legacy.is_a?(Hash) && legacy["runs-on"]
+              arm_runner = ->(label) { label.is_a?(String) && label.match?(/\A(?:macos-(?:latest|[0-9]+)|\$\{\{[[:space:]]*fromJSON\(.+\)[[:space:]]*\}\})\z/) }
+              steps = legacy.is_a?(Hash) && legacy["steps"]
+              executable = lambda do |step|
+                next false unless step.is_a?(Hash)
+                keys = step.keys & %w[run uses]
+                keys.length == 1 && step[keys.first].is_a?(String) && !step[keys.first].strip.empty?
+              end
+              if arm_runner.call(runner) && (%w[name runs-on steps] - legacy.keys).empty? &&
+                 legacy["name"] == "gpu-macos-arm64" && steps.is_a?(Array) && !steps.empty? &&
+                 steps.all?(&executable) && steps.any? { |step| step.key?("uses") } &&
+                 steps.any? { |step| step.key?("run") }
+                exit 3
+              end
+              warn "tagged gpu workflow is neither Intel nor recognized legacy"
+              exit 2
+            end
+            job = jobs["sdk-intel-release"]
+            unless job.is_a?(Hash)
+              warn "tagged gpu workflow has an unreadable sdk-intel-release declaration"
+              exit 2
+            end
+            steps = job["steps"]
+            executable = lambda do |step|
+              next false unless step.is_a?(Hash)
+              keys = step.keys & %w[run uses]
+              keys.length == 1 && step[keys.first].is_a?(String) && !step[keys.first].strip.empty?
+            end
+            trusted_identity = job["name"] == "sdk-intel-release" ||
+              (job["if"].is_a?(String) && job["if"].include?("startsWith(github.ref,") &&
+               job["timeout-minutes"] == 60 && job.dig("env", "CMAKE_OSX_ARCHITECTURES") == "x86_64")
+            trusted_steps = steps.is_a?(Array) && !steps.empty? && steps.all?(&executable) &&
+              steps.any? { |step| step.key?("uses") && step["uses"].to_s.start_with?("actions/checkout@") } &&
+              steps.any? { |step| step.key?("run") && step["run"].include?("compare_sdk_archives.py") } &&
+              steps.any? { |step| step.key?("uses") && step["uses"].to_s.start_with?("actions/upload-artifact@") }
+            unless job["runs-on"] == "macos-15-" + "intel" && trusted_identity && trusted_steps
+              warn "sdk-intel-release declaration is missing its Intel runner"
+              exit 2
+            end
+            android_job = jobs["sdk-android-release"]
+            unless android_job.nil? || android_job.is_a?(Hash)
+              warn "sdk-android-release declaration is unreadable"
+              exit 2
+            end
+            if jobs.key?("sdk-android-release")
+              android_steps = android_job["steps"]
+              android_executable = lambda do |step|
+                next false unless step.is_a?(Hash)
+                keys = step.keys & %w[run uses]
+                keys.length == 1 && step[keys.first].is_a?(String) && !step[keys.first].strip.empty?
+              end
+              android_identity = android_job["name"] == "sdk-android-release" &&
+                android_job["runs-on"] == "ubuntu-latest"
+              android_trusted_steps = android_steps.is_a?(Array) && !android_steps.empty? &&
+                android_steps.all?(&android_executable) &&
+                android_steps.any? { |step| step.key?("uses") && step["uses"].to_s.start_with?("actions/checkout@") } &&
+                android_steps.any? { |step| step.key?("uses") && step["uses"].to_s.start_with?("actions/upload-artifact@") }
+              unless android_identity && android_trusted_steps
+                warn "sdk-android-release declaration is missing its trusted producer steps"
+                exit 2
+              end
+              exit 4
+            end
+          '; then
+            intel='{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
+          else
+            status=$?
+            if test "$status" = 4; then
+              intel='{"platform":"darwin-x64","source_artifact":"vellum-gpu-macos-intel-evidence"}'
+              android='true'
+            else
+              test "$status" = 3 || exit "$status"
+            # Last commit before the Intel release job was introduced.
+            legacy_boundary=ba6155af35c659356d557b55a5def33d598f64b6
+            git merge-base --is-ancestor "$SOURCE_COMMIT" "$legacy_boundary" || {
+              echo "ARM-only release source is outside the pinned legacy history" >&2
+              exit 2
+            }
+            git diff --quiet "$SOURCE_COMMIT" "$legacy_boundary" -- .github/workflows/gpu-macos.yml || {
+              echo "ARM-only release source does not match the pinned legacy workflow" >&2
+              exit 2
+            }
+              legacy_only=true
+            fi
+          fi
+          ios_jobs="$(printf '%s\n' "$source_workflow" | ruby -ryaml -e '
+            value = YAML.safe_load(STDIN.read, aliases: false)
+            jobs = value.is_a?(Hash) && value["jobs"]
+            names = %w[sdk-ios-device-release sdk-ios-simulator-release]
+            present = names.select { |name| jobs.is_a?(Hash) && jobs[name].is_a?(Hash) }
+            abort "iOS release jobs must be declared together" if present.length == 1
+            puts present.length == names.length ? "both" : "none"
+          ')"
+          matrix="$(INTEL_LEG="$intel" ANDROID_LEG="$android" IOS_LEG="$ios_jobs" python3 - <<'PY'
+          import json
+          import os
+
+          entries = [
+              {"platform": "darwin-arm64", "source_artifact": "vellum-gpu-macos-arm64-evidence"},
+          ]
+          if os.environ["INTEL_LEG"]:
+              entries.append(json.loads(os.environ["INTEL_LEG"]))
+          if os.environ["ANDROID_LEG"]:
+              entries.extend([
+                  {"platform": "android-arm64-v8a", "source_artifact": "vellum-gpu-android-arm64-v8a-evidence"},
+                  {"platform": "android-x86_64", "source_artifact": "vellum-gpu-android-x86_64-evidence"},
+              ])
+          if os.environ["IOS_LEG"] == "both":
+              entries.extend([
+                  {"platform": "ios-device-arm64", "source_artifact": "vellum-gpu-ios-device-arm64-evidence"},
+                  {"platform": "ios-simulator-arm64", "source_artifact": "vellum-gpu-ios-simulator-arm64-evidence"},
+              ])
+          print(json.dumps({"include": entries}, separators=(",", ":")))
+          PY
+          )"
+          if [[ -n "$android" ]]; then
+            python3 -I "$GITHUB_WORKSPACE/scripts/sdk_release_matrix.py" require-android --matrix "$matrix"
+          fi
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+          printf 'legacy-only=%s\n' "$legacy_only" >> "$GITHUB_OUTPUT"
 
   validate-sdk-artifacts:
     name: validate-sdk-artifacts (${{ matrix.platform }})
@@ -56,7 +216,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}
-    timeout-minutes: 360
     runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-latest"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
@@ -88,22 +247,15 @@ jobs:
             echo "RELEASE_ARCHIVE=vellum-sdk-$version-$RELEASE_PLATFORM.tar.gz"
           } >> "$GITHUB_ENV"
 
-      - name: Install Linux ARM64 SDK dependencies
-        if: matrix.platform == 'linux-arm64'
-        run: |
-          set -euo pipefail
-          bash scripts/install_linux_arm64_sdk_deps.sh
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
-
       - name: Install the pinned Chrome browser
-        if: matrix.platform != 'darwin-x64' && matrix.platform != 'linux-arm64'
+        if: matrix.platform != 'darwin-x64'
         id: setup-chrome
         uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
         with:
           chrome-version: 151.0.7922.47
 
       - name: Export the pinned Chrome browser path
-        if: matrix.platform != 'darwin-x64' && matrix.platform != 'linux-arm64'
+        if: matrix.platform != 'darwin-x64'
         env:
           CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: |
@@ -220,23 +372,10 @@ jobs:
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
           if [ "$RELEASE_PLATFORM" = darwin-x64 ]; then
             test "$(uname -m)" = x86_64
-          elif [ "$RELEASE_PLATFORM" = linux-arm64 ]; then
-            test "$(uname -m)" = aarch64
-            # The Pulp view-audio symbol floor comes from a Mach-O archive.
-            mkdir "$RUNNER_TEMP/linux-tools"
-            ln -s "$(command -v llvm-nm)" "$RUNNER_TEMP/linux-tools/nm"
-            export PATH="$RUNNER_TEMP/linux-tools:$PATH"
-            drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-            test "${#drivers[@]}" = 1 && test -f "${drivers[0]}" || exit 1
-            export VK_DRIVER_FILES="${drivers[0]}"
-            export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
           else
             test -x "$VELLUM_CHROME_PATH"
           fi
           input="$RUNNER_TEMP/gpu"
-          if [ "$RELEASE_PLATFORM" = linux-arm64 ]; then
-            python3 -I scripts/linux_arm64_release.py check-archive "$input/$RELEASE_ARCHIVE"
-          fi
           python3 scripts/verify_sdk_artifact.py \
             --archive "$input/$RELEASE_ARCHIVE" \
             --checksums "$input/SHA256SUMS" --json \
@@ -307,11 +446,6 @@ jobs:
                                   view_audio_dir=root / "pulp-view-audio")
           PY
 
-          if [ "$RELEASE_PLATFORM" = linux-arm64 ]; then
-            printf '%s\n' '{"requested_vulkan_driver":"lavapipe","hardware_readback":"omitted"}' \
-              > "$RUNNER_TEMP/linux-arm64-installed-rendering.json"
-          fi
-
       - name: Validate provider debug symbols against the trusted SDK
         run: |
           python3 - <<'PYTHON'
@@ -374,344 +508,6 @@ jobs:
             ${{ runner.temp }}/trusted-provider-debug.json
             ${{ runner.temp }}/trusted-sdk-installed-validation.json
             ${{ runner.temp }}/trusted-sdk-installed-validation.stdout.json
-            ${{ runner.temp }}/linux-arm64-installed-rendering.json
-            ${{ runner.temp }}/trusted-sterile-bundle.json
-            ${{ runner.temp }}/validation-release-trust.json
-            ${{ runner.temp }}/trusted-release-source.json
-            ${{ runner.temp }}/trusted-source-artifact.json
-            ${{ runner.temp }}/pulp-view-audio-archive.json
-            ${{ runner.temp }}/trusted-gpu-runtime-verification.json
-            ${{ runner.temp }}/trusted-rmlui-sdk-verification.json
-          if-no-files-found: error
-          retention-days: 90
-
-  validate-linux-arm64-sdk-artifact:
-    name: validate-linux-arm64-sdk-artifact
-    needs: release-platforms
-    if: needs.release-platforms.outputs.linux-candidate == 'true'
-    strategy:
-      fail-fast: false
-      matrix: { include: [{ platform: linux-arm64, source_artifact: vellum-gpu-linux-arm64-evidence }] }
-    continue-on-error: true
-    timeout-minutes: 45
-    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["self-hosted","Linux","ARM64","vellum-build-linux-arm64"]') }}
-    env:
-      RELEASE_PLATFORM: ${{ matrix.platform }}
-      SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
-      RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
-      SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}
-    steps:
-      - name: Check out trusted artifact validators
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          # workflow_run binds github.sha to the default branch at the event.
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Derive the release archive from the tag
-        run: |
-          set -euo pipefail
-          # A release tag is v<version>; a dry-run tag rehearses v<version>.
-          if [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            version="${BASH_REMATCH[1]}"
-          elif [[ "$RELEASE_TAG" =~ ^dry-run/v([0-9]+\.[0-9]+\.[0-9]+)/[1-9][0-9]*-[1-9][0-9]*$ ]]; then
-            version="${BASH_REMATCH[1]}"
-          else
-            exit 1
-          fi
-          {
-            echo "RELEASE_VERSION=$version"
-            echo "RELEASE_ARCHIVE=vellum-sdk-$version-$RELEASE_PLATFORM.tar.gz"
-          } >> "$GITHUB_ENV"
-
-      - name: Install Linux ARM64 SDK dependencies
-        if: matrix.platform == 'linux-arm64'
-        run: |
-          set -euo pipefail
-          bash scripts/install_linux_arm64_sdk_deps.sh
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
-
-      - name: Install the pinned Chrome browser
-        if: matrix.platform != 'darwin-x64' && matrix.platform != 'linux-arm64'
-        id: setup-chrome
-        uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
-        with:
-          chrome-version: 151.0.7922.47
-
-      - name: Export the pinned Chrome browser path
-        if: matrix.platform != 'darwin-x64' && matrix.platform != 'linux-arm64'
-        env:
-          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
-        run: |
-          set -euo pipefail
-          test -x "$CHROME_PATH"
-          printf 'VELLUM_CHROME_PATH=%s\n' "$CHROME_PATH" >> "$GITHUB_ENV"
-
-      - name: Bind the artifact run to an owner-signed tag before execution
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REPOSITORY" = Generous-Corp/vellum
-          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::SOURCE_RUN_ID has an unexpected form"; exit 1; }
-          [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; }
-          [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" \
-            > "$RUNNER_TEMP/validation-source-run.json"
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          run = json.loads(Path(os.environ["RUNNER_TEMP"]).joinpath(
-              "validation-source-run.json").read_text())
-          expected = {
-              "id": int(os.environ["SOURCE_RUN_ID"]),
-              "name": "Locked macOS GPU proof",
-              "path": ".github/workflows/gpu-macos.yml",
-              "event": "push",
-              "head_branch": os.environ["RELEASE_TAG"],
-              "head_sha": os.environ["SOURCE_COMMIT"],
-              "status": "completed",
-              "conclusion": "success",
-          }
-          def matches_source_run(run, expected):
-              expected_id = expected["id"]
-              if type(run.get("id")) is not int or run["id"] != expected_id:
-                  return False
-              return all(type(run.get(key)) is type(value) and run.get(key) == value
-                         for key, value in expected.items() if key != "id")
-
-          if not matches_source_run(run, expected):
-              raise SystemExit("validation source run differs")
-          PY
-          remote_row="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '[.object.type, .object.sha] | @tsv')"
-          read -r remote_type tag_object_sha <<EOF
-          $remote_row
-          EOF
-          test "$remote_type" = tag
-          git fetch --no-tags origin "refs/tags/$RELEASE_TAG"
-          test "$(git rev-parse "$tag_object_sha^{commit}")" = "$SOURCE_COMMIT"
-          # Trust inputs come from the tagged commit, not from main: a change that
-          # lands on main while a release is in flight must not change its answer.
-          mkdir -p "$RUNNER_TEMP/source-trust"
-          git show "$SOURCE_COMMIT:provenance/release-signers.allowed_signers" \
-            > "$RUNNER_TEMP/source-trust/release-signers.allowed_signers"
-          python3 scripts/verify_release_tag.py \
-            --repo "$GITHUB_WORKSPACE" --repository "$GITHUB_REPOSITORY" \
-            --tag-name "$RELEASE_TAG" --tag-object-sha "$tag_object_sha" \
-            --source-commit "$SOURCE_COMMIT" \
-            --allowed-signers "$RUNNER_TEMP/source-trust/release-signers.allowed_signers" \
-            --expected-principal vellum-release-ci \
-            --expected-fingerprint \
-              SHA256:yPC5V994gP+0WBk2haLnDFFr6b4pNRcWIB3GbBv34k8 \
-            --output "$RUNNER_TEMP/validation-release-trust.json"
-          TAG_OBJECT_SHA="$tag_object_sha" python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          value = {
-              "schema": "vellum.trusted-release-source.v1",
-              "source_run_id": int(os.environ["SOURCE_RUN_ID"]),
-              "release_tag": os.environ["RELEASE_TAG"],
-              "source_commit": os.environ["SOURCE_COMMIT"],
-              "tag_object_sha": os.environ["TAG_OBJECT_SHA"],
-          }
-          Path(os.environ["RUNNER_TEMP"]).joinpath(
-              "trusted-release-source.json"
-          ).write_text(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
-          PY
-
-      - name: Download the exact source-run GPU artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_MATRIX: ${{ needs.release-platforms.outputs.validation-matrix }}
-        run: |
-          set -euo pipefail
-          python3 -I scripts/sdk_release_matrix.py download-source --platform "$RELEASE_PLATFORM"
-
-      # The pinned verifier reads the tagged commit's view-audio pin because
-      # that pin was used to build the SDK archive.
-      - name: Materialize the release source's view-audio pin
-        run: |
-          set -euo pipefail
-          python3 -I scripts/sdk_release_matrix.py materialize-pin
-
-      - name: Fetch and verify the pinned Pulp view-audio archive
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python3 tools/mirror/fetch_view_audio_archive.py \
-            --root "$RUNNER_TEMP/release-source-pin" \
-            --repository Generous-Corp/pulp \
-            --output-dir "$RUNNER_TEMP/pulp-view-audio" \
-            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
-          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
-            "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
-
-      - name: Rebuild trusted controls and run the complete installed journey
-        run: |
-          set -euo pipefail
-          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::SOURCE_RUN_ID has an unexpected form"; exit 1; }
-          [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; }
-          [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
-          if [ "$RELEASE_PLATFORM" = darwin-x64 ]; then
-            test "$(uname -m)" = x86_64
-          elif [ "$RELEASE_PLATFORM" = linux-arm64 ]; then
-            test "$(uname -m)" = aarch64
-            # The Pulp view-audio symbol floor comes from a Mach-O archive.
-            mkdir "$RUNNER_TEMP/linux-tools"
-            ln -s "$(command -v llvm-nm)" "$RUNNER_TEMP/linux-tools/nm"
-            export PATH="$RUNNER_TEMP/linux-tools:$PATH"
-            drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-            test "${#drivers[@]}" = 1 && test -f "${drivers[0]}" || exit 1
-            export VK_DRIVER_FILES="${drivers[0]}"
-            export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
-          else
-            test -x "$VELLUM_CHROME_PATH"
-          fi
-          input="$RUNNER_TEMP/gpu"
-          if [ "$RELEASE_PLATFORM" = linux-arm64 ]; then
-            python3 -I scripts/linux_arm64_release.py check-archive "$input/$RELEASE_ARCHIVE"
-          fi
-          python3 scripts/verify_sdk_artifact.py \
-            --archive "$input/$RELEASE_ARCHIVE" \
-            --checksums "$input/SHA256SUMS" --json \
-            > "$RUNNER_TEMP/trusted-sdk-verification.json"
-          python3 - <<'PY'
-          import os, sys
-          from pathlib import Path
-          sys.path.insert(0, "scripts")
-          from sdk_release_matrix import read_json, assess_sdk, RECEIPTS
-          root = Path(os.environ["RUNNER_TEMP"])
-          value = read_json(root / "trusted-sdk-verification.json")
-          assess_sdk(value, RECEIPTS[0][1], value["sha256"], os.environ["RELEASE_VERSION"],
-                     os.environ["RELEASE_PLATFORM"], os.environ["SOURCE_COMMIT"])
-          PY
-          python3 scripts/build_sterile_acceptance_bundle.py \
-            --output "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" --json \
-            > "$RUNNER_TEMP/trusted-sterile-bundle.json"
-          # Same tar stream, not same gzip bytes: the two runners' zlib builds
-          # may compress identical input differently.
-          if ! python3 -I scripts/build_sterile_acceptance_bundle.py --compare \
-            "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" \
-            "$input/vellum-sterile-acceptance.tar.gz"; then
-            echo "::error::Source sterile payload does not match this run's pinned controls. A retry needs an existing compatible SDK release run and retained inputs."
-            exit 1
-          fi
-          mkdir "$RUNNER_TEMP/trusted-sterile"
-          tar -xzf "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" \
-            -C "$RUNNER_TEMP/trusted-sterile"
-          view_audio="$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a"
-          test "$VELLUM_VIEW_AUDIO_ARCHIVE" = "$view_audio"
-          if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" = true ]; then
-            # The source run validated against the archive its proof job fetched;
-            # the release must have independently fetched the same bytes.
-            view_audio_expected="$(
-              python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
-                "$RUNNER_TEMP/pulp-view-audio-archive.json"
-            )"
-            view_audio_source="$(
-              python3 -c 'import sys; from pathlib import Path; from scripts.sdk_release_matrix import read_json; print(read_json(Path(sys.argv[1]))["archive_sha256"])' \
-                "$input/pulp-view-audio-archive.json"
-            )"
-            test "$(shasum -a 256 "$view_audio" | awk '{print $1}')" = "$view_audio_expected"
-            test "$view_audio_source" = "$view_audio_expected"
-            cmp "$view_audio" "$input/pulp-view-audio/libpulp-view-audio.a"
-          fi
-          validator="$RUNNER_TEMP/trusted-sterile/vellum-sterile-acceptance/validate_installed_sdk.py"
-          python3 "$validator" \
-            --archive "$input/$RELEASE_ARCHIVE" \
-            --checksums "$input/SHA256SUMS" \
-            --forbid-path "$GITHUB_WORKSPACE" \
-            --runner-search-root "$RUNNER_TEMP/trusted-sterile" \
-            --view-audio-archive "$view_audio" \
-            --require-gpu-claims \
-            --output "$RUNNER_TEMP/trusted-sdk-installed-validation.json" \
-            --json > "$RUNNER_TEMP/trusted-sdk-installed-validation.stdout.json"
-          python3 - <<'PY'
-          import os, sys, tarfile
-          from pathlib import Path
-          sys.path.insert(0, "scripts")
-          from sdk_release_matrix import read_json, verify_sdk_receipts
-          root = Path(os.environ["RUNNER_TEMP"])
-          artifact = read_json(root / "trusted-sdk-verification.json")
-          with tarfile.open(root / "gpu" / os.environ["RELEASE_ARCHIVE"], "r:gz") as archive:
-              verify_sdk_receipts(root, os.environ["RELEASE_VERSION"], os.environ["RELEASE_PLATFORM"],
-                                  os.environ["SOURCE_COMMIT"], artifact["sha256"], archive,
-                                  root / "release-source-pin",
-                                  source_fetch_receipt=root / "gpu/pulp-view-audio-archive.json",
-                                  view_audio_dir=root / "pulp-view-audio")
-          PY
-
-          if [ "$RELEASE_PLATFORM" = linux-arm64 ]; then
-            printf '%s\n' '{"requested_vulkan_driver":"lavapipe","hardware_readback":"omitted"}' \
-              > "$RUNNER_TEMP/linux-arm64-installed-rendering.json"
-          fi
-
-      - name: Validate provider debug symbols against the trusted SDK
-        run: |
-          python3 - <<'PYTHON'
-          import json, os, sys
-          from pathlib import Path
-          sys.path.insert(0, "scripts")
-          from sdk_release_matrix import sdk_assets, validate_provider_sidecar
-          root = Path(os.environ["RUNNER_TEMP"])
-          assets = sdk_assets(os.environ["RELEASE_VERSION"], os.environ["RELEASE_PLATFORM"])
-          if len(assets) > 1:
-              receipt = validate_provider_sidecar(root / "gpu" / assets[0], root / "gpu" / assets[1])
-              (root / "trusted-provider-debug.json").write_text(json.dumps(receipt) + "\n")
-          PYTHON
-
-      - name: Hold the gpu-runtime archive to the release source
-        run: |
-          set -euo pipefail
-          if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then
-            exit 0
-          fi
-          [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
-          # The gpu-runtime archive ships beside the SDK under the same version.
-          # main's verifiers hold it to a detached checkout of the release
-          # source: the renderer that source locks, every file and regenerated
-          # package file, the audio-only consumer with a GPU adapter, and the
-          # device API closure. The record is the one the release publishes.
-          source_root="$RUNNER_TEMP/release-source"
-          git worktree add --detach "$source_root" "$SOURCE_COMMIT"
-          python3 scripts/verify_gpu_runtime_release.py validate \
-            --gpu-dir "$RUNNER_TEMP/gpu" --source-root "$source_root" \
-            --version "$RELEASE_VERSION" --platform "$RELEASE_PLATFORM" --source-commit "$SOURCE_COMMIT" \
-            --output "$RUNNER_TEMP/trusted-gpu-runtime-verification.json"
-          git worktree remove --force "$source_root"
-
-      - name: Hold the RmlUi SDK archive to the release source
-        run: |
-          set -euo pipefail
-          if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then
-            exit 0
-          fi
-          [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
-          # The optional RmlUi SDK ships beside the SDK under the same version.
-          # main's verifier holds it to the release commit and version: its
-          # files, manifest digests, notices and canonical archive stream. The
-          # record is the one the release publishes.
-          rmlui_archive="${RELEASE_ARCHIVE/vellum-sdk-/vellum-rmlui-sdk-}"
-          python3 scripts/verify_rmlui_sdk_artifact.py \
-            --archive "$RUNNER_TEMP/gpu/$rmlui_archive" \
-            --source-commit "$SOURCE_COMMIT" --version "$RELEASE_VERSION" \
-            --output "$RUNNER_TEMP/trusted-rmlui-sdk-verification.json"
-
-      - name: Retain trusted SDK validation
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          # One bundle per platform and attempt, never overwritten: the finalizer
-          # selects the newest, and an earlier attempt's bundle stays as evidence.
-          name: vellum-trusted-sdk-validation-${{ matrix.platform }}-attempt-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/trusted-sdk-verification.json
-            ${{ runner.temp }}/trusted-provider-debug.json
-            ${{ runner.temp }}/trusted-sdk-installed-validation.json
-            ${{ runner.temp }}/trusted-sdk-installed-validation.stdout.json
-            ${{ runner.temp }}/linux-arm64-installed-rendering.json
             ${{ runner.temp }}/trusted-sterile-bundle.json
             ${{ runner.temp }}/validation-release-trust.json
             ${{ runner.temp }}/trusted-release-source.json
@@ -1060,6 +856,8 @@ jobs:
           verify_sdk(root, os.environ["RELEASE_VERSION"], "darwin-universal", os.environ["SOURCE_COMMIT"])
           PYTHON
           fi
+          python3 -I scripts/sdk_release_matrix.py checksums
+          python3 -I scripts/sdk_release_matrix.py bind-trust
           # Whether releases are immutable is read live now, with the finalizer
           # token's Administration access, and recorded for the release evidence;
           # the publish step below reads it live again before every mutation.
@@ -1197,14 +995,35 @@ jobs:
             fi
             proof+=("--$flag" "$lock_root/renderer-$flag")
           done < "$lock_root/renderer-assets.tsv"
-          legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
+          # Verify each selected iOS archive against its Sigstore bundle and each
+          # Android archive and legal manifest against the shared Sigstore bundle.
+          # Read both release and digest from the same source lock row consumed by
+          # the binding verifier, so the signed archive cannot drift from the
+          # digest accepted below.
           while read -r platform _; do
             case "$platform" in
-              ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64|linux-arm64)
-                bash scripts/verify_sdk_renderer_platform.sh "$lock_root/renderer-lock.json" "$platform"
+              ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64)
+                IFS=$'\t' read -r platform_release platform_digest < <(python3 -I - "$lock_root/renderer-lock.json" "$platform" <<'PY'
+          import json, re, sys
+          lock = json.load(open(sys.argv[1]))
+          platform = lock.get("platforms", {}).get(sys.argv[2])
+          if not isinstance(platform, dict):
+              raise SystemExit(f"renderer lock has no {sys.argv[2]} row")
+          release = platform.get("release", lock.get("milestone"))
+          digest = platform.get("sha256")
+          if not re.fullmatch(r"chrome/m[0-9]+(-attested\.[0-9]+)?", str(release)):
+              raise SystemExit(f"renderer lock has an invalid release for {sys.argv[2]}")
+          if not re.fullmatch(r"[0-9a-f]{64}", str(digest)):
+              raise SystemExit(f"renderer lock has an invalid digest for {sys.argv[2]}")
+          print(f"{release}\t{digest}")
+          PY
+                )
+                python3 -I scripts/renderer_platform_evidence.py verify \
+                  --release "$platform_release" --platform "$platform" \
+                  --expected-digest "$platform_digest"
                 ;;
             esac
-          done <<< "$legs"
+          done <<< "$(python3 -I scripts/sdk_release_matrix.py legs)"
           # Each selected leg must carry a renderer binding produced by its
           # successful source job. The binding ties the renderer archive and
           # tagged lock digest to that leg's build evidence. iOS bindings use
@@ -1220,77 +1039,6 @@ jobs:
             ${proof[@]+"${proof[@]}"} \
             --require-release-eligible --json \
             > "$RUNNER_TEMP/release-renderer-eligibility.json"
-
-      - name: Resolve the optional Linux ARM64 release leg
-        id: linux-release
-        if: needs.release-platforms.outputs.linux-declared == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-          LINUX_DECLARED: ${{ needs.release-platforms.outputs.linux-declared }}
-          LINUX_RUNS_ON_JSON: ${{ vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON }}
-          LINUX_CANDIDATE: ${{ needs.release-platforms.outputs.linux-candidate }}
-          LINUX_STATUS: ${{ needs.release-platforms.outputs.linux-status }}
-        run: |
-          set -euo pipefail
-          if [ "$LINUX_DECLARED" = true ] && [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
-            for retry in 1 2 3; do
-              status=0
-              python3 -I scripts/linux_arm64_release.py restore || status=$?
-              case "$status" in
-                0) exit 0 ;;
-                4) break ;;
-              esac
-              [ "$retry" -lt 3 ] || exit "$status"
-              sleep 2
-            done
-          fi
-          lock_root="$RUNNER_TEMP/release-source-renderer-lock"
-          selected=false
-          if [ "$LINUX_CANDIDATE" = true ]; then
-            if git show "$SOURCE_COMMIT:provenance/renderer-platform-evidence.json" > "$lock_root/renderer-platform-evidence.json" &&
-               python3 -I scripts/linux_arm64_release.py stage --lock "$lock_root/renderer-lock.json" &&
-               bash scripts/verify_sdk_renderer_platform.sh "$lock_root/renderer-lock.json" linux-arm64 --evidence "$lock_root/renderer-platform-evidence.json"; then
-              selected=true
-              LINUX_STATUS="Linux ARM64 selected after installed validation and Sigstore verification. Lavapipe requested. Hardware readback omitted."
-            else
-              LINUX_STATUS="Linux ARM64 omitted after producer success (trusted validation or renderer verification failed)"
-              echo "::warning::$LINUX_STATUS"
-            fi
-          fi
-          python3 -I scripts/linux_arm64_release.py record --selected "$selected" --status "$LINUX_STATUS"
-          echo "fresh=true" >> "$GITHUB_OUTPUT"
-
-      - name: Retain the Linux ARM64 publication decision
-        if: steps.linux-release.outputs.fresh == 'true'
-        continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: vellum-linux-arm64-release-decision
-          path: ${{ runner.temp }}/vellum-linux-arm64-release-decision/
-          if-no-files-found: error
-          retention-days: 90
-
-      - name: Bind the publication matrix
-        env:
-          SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-          LINUX_DECLARED: ${{ needs.release-platforms.outputs.linux-declared }}
-          LINUX_STATUS: ${{ needs.release-platforms.outputs.linux-status }}
-        run: |
-          set -euo pipefail
-          # A draft's notes and asset allowlist must survive a failed-job rerun.
-          if [ "$LINUX_DECLARED" = true ]; then
-            resolved="$(python3 -I scripts/linux_arm64_release.py apply)"
-            if [ -n "$resolved" ]; then
-              export RELEASE_MATRIX="$resolved"
-              printf 'RELEASE_MATRIX=%s\n' "$RELEASE_MATRIX" >> "$GITHUB_ENV"
-            fi
-          else
-            printf '%s\n' "$LINUX_STATUS" > "$RUNNER_TEMP/linux-arm64-release-status.txt"
-          fi
-          cat "$RUNNER_TEMP/linux-arm64-release-status.txt" >> "$GITHUB_STEP_SUMMARY"
-          python3 -I scripts/sdk_release_matrix.py checksums
-          python3 -I scripts/sdk_release_matrix.py bind-trust
 
       - name: Publish only through live no-bypass controls
         env:
@@ -1740,7 +1488,6 @@ jobs:
           path: |
             ${{ runner.temp }}/source-run.json
             ${{ runner.temp }}/source-run-jobs.json
-            ${{ runner.temp }}/linux-arm64-release-status.txt
             ${{ runner.temp }}/release-trust.json
             ${{ runner.temp }}/immutable-release-preflight.json
             ${{ runner.temp }}/release-tag-protection.json

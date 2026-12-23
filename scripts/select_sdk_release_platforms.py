@@ -16,8 +16,8 @@ LEGACY_BOUNDARY = "ba6155af35c659356d557b55a5def33d598f64b6"
 LINUX_JOB = "sdk-linux-arm64-release"
 LINUX_ARTIFACT = "vellum-gpu-linux-arm64-evidence"
 LINUX_UPLOAD = "Retain the Linux ARM64 SDK release evidence"
-LINUX_RUNNER = """${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["self-hosted","Linux","ARM64","vellum-build-linux-arm64"]') }}"""
-HOSTED_LABELS = '["self-hosted","Linux","ARM64","vellum-build-linux-arm64"]'
+LINUX_RUNNER = """${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["ubuntu-24.04-arm"]') }}"""
+HOSTED_LABELS = '["ubuntu-24.04-arm"]'
 
 
 def workflow_jobs(source):
