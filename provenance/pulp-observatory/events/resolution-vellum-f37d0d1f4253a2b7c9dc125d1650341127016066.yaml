@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-f37d0d1f4253a2b7c9dc125d1650341127016066",
+  "kind": "resolution",
+  "created_at": "2026-12-23T09:00:00Z",
+  "resolves": "vellum-f37d0d1f4253a2b7c9dc125d1650341127016066",
+  "disposition": "ported",
+  "rationale": "The commit updates the native DesignIR emitter and generate-cpp adapter already covered by provenance/importers/generate-cpp.json, whose Pulp origin is core/view/src/design_cpp_codegen.cpp and whose test port is test/test_design_cpp_codegen_golden.cpp.",
+  "owner": "@codex",
+  "linked_commits": [
+    "86cceb91a4f058f367cbaf3b498aa78f6791a64e",
+    "f37d0d1f4253a2b7c9dc125d1650341127016066"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
