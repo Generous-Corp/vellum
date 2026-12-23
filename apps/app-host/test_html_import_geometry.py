@@ -311,7 +311,9 @@ canvas { position: absolute; left: 40px; top: 40px; width: 64px; height: 64px; }
 <script>
 const context = document.getElementById('plot').getContext('2d');
 context.fillStyle = '#ff0000';
-context.fillRect(0, 0, 32, 64);
+context.fillRect(0, 0, 32, 32);
+context.fillStyle = '#00ff00';
+context.fillRect(0, 32, 32, 32);
 </script>
 </body></html>
 """
@@ -320,9 +322,9 @@ context.fillRect(0, 0, 32, 64);
 def check_canvas(host: str, node: str, work: Path) -> None:
     """A canvas's own pixels survive HTML import, bundling and native paint.
 
-    The page paints the left half of a canvas red and leaves the right half
-    transparent over a blue page. Natively, the left half must be red and the
-    right half must show the page through it.
+    The canvas paints red at top left and green at bottom left, leaving the
+    right half transparent. Distinct rows catch vertical inversion, and the
+    transparent half must show the page through it.
     """
     source = work / "canvas-page"
     source.mkdir()
@@ -364,10 +366,11 @@ def check_canvas(host: str, node: str, work: Path) -> None:
     painted, bundle = paint(design, "canvas")
     sidecar = json.loads(Path(f"{bundle}.images.json").read_text(encoding="utf-8"))
     assert canvas["properties"]["image"]["source"] in sidecar, sorted(sidecar)
-    red, through, page = pixel(painted, 56, 72), pixel(painted, 88, 72), pixel(painted, 20, 300)
-    assert red == (255, 0, 0, 255), red
+    top, bottom = pixel(painted, 56, 56), pixel(painted, 56, 88)
+    through, page = pixel(painted, 88, 72), pixel(painted, 20, 300)
+    assert (top, bottom) == ((255, 0, 0, 255), (0, 255, 0, 255)), (top, bottom)
     assert through == page, (through, page)
-    print(f"canvas: red={red} transparent-half={through} page={page}")
+    print(f"canvas: top={top} bottom={bottom} transparent-half={through} page={page}")
 
     # Control: the same import with the canvas lowered as a plain element, as
     # it was before canvas capture, paints no red where the canvas drew it.
