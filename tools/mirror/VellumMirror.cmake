@@ -17,6 +17,7 @@
 # mirror_package.py refuses a platform without a verified record, so a platform
 # is enabled only by landing one.
 include("${CMAKE_CURRENT_LIST_DIR}/VellumMirrorPlatform.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/VellumProviderLink.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/VellumWindowsExports.cmake")
 vellum_mirror_platform_args(_vellum_mirror_platform_args)
 # The Apple-only link rules below apply to macOS alone, not to the other Apple
@@ -776,8 +777,7 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         list(FILTER _third_party EXCLUDE REGEX "^gpu-runtime-device$")
         list(REMOVE_DUPLICATES _provider_whole)
         list(REMOVE_DUPLICATES _provider_unit_links)
-        target_link_libraries(vellum-skia-dawn-provider PRIVATE
-            "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_provider_whole}>")
+        vellum_mirror_provider_link_whole(vellum-skia-dawn-provider ${_provider_whole})
         if(_provider_unit_links)
             target_link_libraries(vellum-skia-dawn-provider PRIVATE
                 ${_provider_unit_links})
