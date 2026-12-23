@@ -3,15 +3,19 @@
 #include <vellum/graphics/limits.hpp>
 #include <vellum/graphics/scene_acceptance.hpp>
 
+#include <vellum/canvas/font_resolver.hpp>
 #include <vellum/view/css_effect_parse.hpp>
 #include <vellum/view/css_gradient.hpp>
 #include <vellum/view/design_import.hpp>
 #include <vellum/view/design_ir_io.hpp>
 #include <vellum/view/view.hpp>
+#include <vellum/view/widgets.hpp>
 
 #include "strict_json.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <cmath>
 #include <initializer_list>
 #include <memory>
@@ -86,6 +90,37 @@ bool grid_line_supported(std::string_view text) {
     return text.size() <= kMaxGridText && std::regex_match(text.begin(), text.end(), whole);
 }
 
+std::string lowered(std::string_view text) {
+    std::string out(text);
+    for (auto& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+/// The packaged family a CSS `font-family` entry names, spelled as the scene's
+/// shaper knows it, or empty. The shaper skips any other spelling and family.
+std::string_view packaged_family(std::string_view entry) {
+    const auto name = lowered(canvas::parse_css_font_family(entry).name);
+    if (contains({"inter", "sans-serif", "system-ui"}, name)) return "Inter";
+    if (contains({"jetbrains mono", "monospace", "ui-monospace"}, name)) return "JetBrains Mono";
+    for (const std::string_view family : {"Jost", "Noto Sans JP", "Noto Sans Arabic"}) {
+        if (lowered(family) == name) return family;
+    }
+    return {};
+}
+
+/// Applies a CSS `text-transform` to ASCII letters. No character changes
+/// length, so byte offsets into the text stay valid. The importer would write
+/// "école" as "éCole"; here an accented letter starts its word too.
+void transform_text(std::string& text, std::string_view transform) {
+    bool starts_word = true;
+    for (auto& c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (transform == "lowercase") c = static_cast<char>(std::tolower(byte));
+        else if (transform == "uppercase" || starts_word) c = static_cast<char>(std::toupper(byte));
+        starts_word = std::isspace(byte) != 0 || (starts_word && byte < 0x80U && std::isalpha(byte) == 0);
+    }
+}
+
 /// One object of the document and the members read from it so far. Whatever is
 /// never taken is reported by `Lowering::report_rest`, so a field nobody reads
 /// cannot disappear.
@@ -129,6 +164,11 @@ struct Plan final {
     std::optional<float> width;
     std::optional<float> height;
     float rotation = 0.0F;
+    /// Text only: pixels between lines, the most lines drawn (zero for all),
+    /// and whether text that does not fit ends in an ellipsis.
+    float line_height = 0.0F;
+    std::uint32_t max_lines = 0;
+    bool ellipsis = false;
     bool ellipse = false;
     bool clips = false;
     bool in_grid = false;
@@ -149,7 +189,13 @@ public:
         }
         // Provenance, the importer's own findings and the token table. Token
         // references are refused where they are used.
-        top.ignore({"compiler", "source", "diagnostics", "lossReport", "tokens"});
+        top.ignore({"compiler", "diagnostics", "lossReport", "tokens"});
+        Fields origin = group(top, "source");
+        Fields provenance = group(origin, "provenance");
+        if (const auto fonts = provenance.take("fontFamilyAssets"); fonts && fonts->size() > 0) {
+            report(kNodeContentDroppedCode, "", provenance.path("fontFamilyAssets"),
+                   "the document's fonts are not loaded; text is drawn in packaged fonts");
+        }
         if (const auto assets = top.take("assets"); assets && assets->size() > 0) {
             report(kNodeContentDroppedCode, "", "assets", "the document's assets are not loaded");
         }
@@ -348,6 +394,7 @@ private:
         Fields aside = group(figma, "unmaterialized");
         Fields aside_layout = group(aside, "layout");
         Fields aside_style = group(aside, "style");
+        Fields attributes = group(aside, "attributes");
         Fields source = group(figma, "sourceFields");
         Fields scene_facts = group(figma, "figma");
         plan.in_grid = parent != nullptr && is_grid(parent->box["layout"]);
@@ -363,7 +410,7 @@ private:
         lower_paint(paint, plan, style, is_text);
         Fields type = group(properties, "text");
         const auto content = text(fields, "text", true);
-        if (is_text) lower_text(type, content.value_or(""), plan.node, plan.box, style);
+        if (is_text) lower_text(type, aside_style, attributes, source, content.value_or(""), plan, style);
 
         // Normalization keeps a source node it cannot carry as a plain view.
         const std::string drawn = fields.has("plot") ? std::string("plot") : kind == "view" ? source_kind : kind;
@@ -376,7 +423,7 @@ private:
         if (!is_text && content && !content->empty()) {
             report(kNodeContentDroppedCode, id_, "text", "a " + kind + " draws no text");
         }
-        for (Fields* seen : {&layout, &paint, &type, &aside_layout, &aside_style, &source,
+        for (Fields* seen : {&layout, &paint, &type, &aside_layout, &aside_style, &attributes, &source,
                              &scene_facts, &aside, &figma, &extensions, &properties}) {
             report_rest(id_, *seen);
         }
@@ -495,25 +542,282 @@ private:
         }
     }
 
-    /// Text defaults are written into the box as well, so the importer measures
-    /// the type the scene draws.
-    void lower_text(Fields& type, const std::string& content, SceneNode& node, Value& box, Value& style) {
+    /// The first packaged family of a CSS list, or Inter.
+    std::string drawn_family(const Fields& from, std::string_view list) {
+        const auto entries = canvas::split_css_font_family_list(list);
+        for (const auto& entry : entries) {
+            const auto family = packaged_family(entry);
+            if (family.empty()) continue;
+            if (&entry != &entries.front()) report_family(from, entries.front(), family);
+            return std::string(family);
+        }
+        report_family(from, list, "Inter");
+        return "Inter";
+    }
+    void report_family(const Fields& from, std::string_view wanted, std::string_view drawn) {
+        report(kStyleDroppedCode, id_, from.path("fontFamily"),
+               std::string(wanted) + " is not packaged; the text is drawn in " + std::string(drawn));
+    }
+
+    /// The typography a text node and each of its runs spell alike.
+    void lower_type(Fields& from, TextRun& run) {
+        auto& style = run.style;
+        const auto family = text(from, "fontFamily");
+        const auto weight = number(from, "fontWeight", 1.0, 1000.0);
+        if (family) style.font_family = drawn_family(from, *family);
+        if (weight) style.font_weight = static_cast<int>(*weight);
+        // Noto Sans JP is a variable font, drawn at its default, thin weight.
+        const bool has_face = style.font_weight == (style.font_family == "Noto Sans JP" ? 100 : 400) ||
+            (style.font_family == "Jost" && (style.font_weight == 500 || style.font_weight == 600 ||
+                                             style.font_weight == 700));
+        if ((family || weight) && !has_face) {
+            report(kStyleDroppedCode, id_, from.path("fontWeight"), "no packaged " + style.font_family +
+                   " face has this weight; the nearest is drawn", Severity::info, Disposition::lowered);
+        }
+        style.font_size = number(from, "fontSize").value_or(style.font_size);
+        style.letter_spacing = number(from, "letterSpacing", -kMaxFloat32).value_or(style.letter_spacing);
+        if (const auto ink = color(from, "color")) {
+            style.color = *ink;
+            run.inherits_color = false;
+        }
+        if (const auto slant = text(from, "fontStyle"); slant && *slant != "normal") {
+            drop(from, "fontStyle", "the text is drawn upright");
+        }
+    }
+    void lower_decoration(Fields& from, std::string_view name, TextStyle& style) {
+        const auto value = text(from, name);
+        if (!value) return;
+        style.underline = value->find("underline") != std::string::npos;
+        style.strikethrough = value->find("line-through") != std::string::npos;
+        const bool drawn = style.underline || style.strikethrough || *value == "none";
+        if (!drawn || value->find("overline") != std::string::npos) drop(from, name, *value + " is not drawn in full");
+    }
+
+    /// Splits `content` at the styled ranges, whose offsets count UTF-8 bytes.
+    /// As in the importer, the earlier of two overlapping ranges wins and an
+    /// offset inside a character moves past it.
+    std::vector<TextRun> lower_runs(Fields& source, const std::string& content, const TextStyle& base) {
+        const auto listed = source.take("runs");
+        if (!listed) return {};
+        if (!listed->isArray()) {
+            drop(source, "runs", "must be an array");
+            return {};
+        }
+        struct Range final { std::size_t start, end; TextRun run; std::string path; };
+        std::vector<Range> ranges;
+        for (std::uint32_t i = 0; i < listed->size(); ++i) {
+            const auto path = source.path("runs") + "[" + std::to_string(i) + "]";
+            if (!(*listed)[i].isObject()) {
+                report(kStyleDroppedCode, id_, path, "must be an object");
+                continue;
+            }
+            Fields fields((*listed)[i], path);
+            const auto start = number(fields, "start", 0.0, kMaxDesignIrBytes);
+            const auto end = number(fields, "end", 0.0, kMaxDesignIrBytes);
+            TextRun run{.style = base};
+            lower_type(fields, run);
+            lower_decoration(fields, "textDecoration", run.style);
+            if (const auto italic = fields.take("italic"); italic && !(italic->isBool() && !italic->getBool())) {
+                drop(fields, "italic", "the text is drawn upright");
+            }
+            report_rest(id_, fields);
+            if (start && end && *start < *end && *start < static_cast<float>(content.size())) {
+                ranges.push_back({static_cast<std::size_t>(*start), static_cast<std::size_t>(*end),
+                                  std::move(run), path});
+            } else {
+                report(kStyleDroppedCode, id_, path, "the range covers no text");
+            }
+        }
+        std::stable_sort(ranges.begin(), ranges.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
+        const auto snap = [&](std::size_t at) {
+            at = std::min(at, content.size());
+            while (at < content.size() && (static_cast<unsigned char>(content[at]) & 0xC0U) == 0x80U) ++at;
+            return at;
+        };
+        std::vector<TextRun> runs;
+        std::size_t cursor = 0;
+        const auto append = [&](std::size_t end, TextRun run) {
+            if (end <= cursor) return;
+            run.text = content.substr(cursor, end - cursor);
+            runs.push_back(std::move(run));
+            cursor = end;
+        };
+        for (auto& range : ranges) {
+            const auto start = std::max(cursor, snap(range.start));
+            const auto end = std::max(start, snap(range.end));
+            if (start != range.start || end != range.end) {
+                report(kStyleDroppedCode, id_, range.path, "the range is drawn over bytes " +
+                       std::to_string(start) + " to " + std::to_string(end));
+            }
+            append(start, {.style = base});
+            append(end, std::move(range.run));
+        }
+        if (cursor > 0) append(content.size(), {.style = base});
+        return runs;
+    }
+
+    /// Reads a text node and writes what the scene will draw into its box, so
+    /// the importer measures that and not what the document asked for.
+    void lower_text(Fields& type, Fields& aside, Fields& attributes, Fields& source, std::string content,
+                    Plan& plan, Value& style) {
+        auto& node = plan.node;
+        TextRun base;
+        lower_type(type, base);
+        lower_decoration(aside, "text_decoration", base.style);
+        if (const auto transform = text(aside, "text_transform"); transform && *transform != "none") {
+            if (contains({"uppercase", "lowercase", "capitalize"}, *transform)) transform_text(content, *transform);
+            else drop(aside, "text_transform", *transform + " is not a transform the renderer applies");
+        }
+        auto space = text(aside, "white_space");
+        if (space && !contains({"normal", "nowrap", "pre", "pre-wrap", "pre-line", "break-spaces"}, *space)) {
+            drop(aside, "white_space", *space + " is not a white-space mode");
+            space.reset();
+        }
+        if (space == "nowrap") std::replace(content.begin(), content.end(), '\n', ' ');
+        // Without a mode the importer would measure a line break as a glyph.
+        else if (!space && content.find('\n') != std::string::npos) space = "pre";
+        if (space) style.addMember("white_space", *space);
+        lower_line_limits(aside, attributes, plan);
+
         node.kind = SceneNode::Kind::text;
         node.text = content;
-        node.fill = color(type, "color").value_or(TextStyle{}.color);
-        node.font_family = text(type, "fontFamily").value_or(node.font_family);
-        node.font_size = number(type, "fontSize").value_or(node.font_size);
-        node.font_weight = static_cast<int>(number(type, "fontWeight", 1.0, 1000.0)
-                                                .value_or(static_cast<float>(node.font_weight)));
-        node.letter_spacing = number(type, "letterSpacing", -kMaxFloat32).value_or(0.0F);
-        box.addMember("type", std::string("text"));
-        box.addMember("content", content);
-        // The scene breaks a line only where the text does.
-        if (content.find('\n') != std::string::npos) style.addMember("white_space", std::string("pre"));
-        style.addMember("font_family", node.font_family);
-        style.addMember("font_size", static_cast<double>(node.font_size));
-        style.addMember("font_weight", static_cast<std::int64_t>(node.font_weight));
-        style.addMember("letter_spacing", static_cast<double>(node.letter_spacing));
+        node.fill = base.style.color;
+        node.font_family = base.style.font_family;
+        node.font_size = base.style.font_size;
+        node.font_weight = base.style.font_weight;
+        node.letter_spacing = base.style.letter_spacing;
+        node.underline = base.style.underline;
+        node.strikethrough = base.style.strikethrough;
+        node.text_runs = lower_runs(source, content, base.style);
+
+        const auto describe = [](Value& to, const TextStyle& from, Names names) {
+            const auto name = names.begin();
+            to.addMember(std::string(name[0]), from.font_family);
+            to.addMember(std::string(name[1]), static_cast<double>(from.font_size));
+            to.addMember(std::string(name[2]), static_cast<std::int64_t>(from.font_weight));
+            to.addMember(std::string(name[3]), static_cast<double>(from.letter_spacing));
+        };
+        plan.box.addMember("type", std::string("text"));
+        plan.box.addMember("content", content);
+        describe(style, base.style, {"font_family", "font_size", "font_weight", "letter_spacing"});
+        Value runs = choc::value::createEmptyArray();
+        std::int64_t offset = 0;
+        for (const auto& run : node.text_runs) {
+            Value range = choc::value::createObject({});
+            range.addMember("start", offset);
+            offset += static_cast<std::int64_t>(run.text.size());
+            range.addMember("end", offset);
+            describe(range, run.style, {"fontFamily", "fontSize", "fontWeight", "letterSpacing"});
+            runs.addArrayElement(range);
+        }
+        plan.box.addMember("runs", runs);
+        if (plan.line_height > 0.0F) style.addMember("line_height", static_cast<double>(plan.line_height));
+        const auto aligned = [&](std::string_view name, std::string_view as, Names known) {
+            const auto value = text(type, name);
+            if (value && contains(known, *value)) style.addMember(std::string(as), *value);
+            else if (value) drop(type, name, *value + " is not an alignment the renderer applies");
+        };
+        aligned("textAlign", "text_align", {"left", "start", "center", "right", "end", "justify"});
+        aligned("verticalAlign", "vertical_align", {"top", "middle", "bottom"});
+    }
+
+    /// Pulp keeps the exporter's line limits as attributes and draws every
+    /// line. The scene can honour them, so they are lowered here.
+    void lower_line_limits(Fields& aside, Fields& attributes, Plan& plan) {
+        plan.line_height = number(aside, "line_height").value_or(0.0F);
+        if (const auto overflow = text(aside, "text_overflow")) {
+            plan.ellipsis = *overflow == "ellipsis";
+            if (!plan.ellipsis && *overflow != "clip") drop(aside, "text_overflow", *overflow + " is not applied");
+        }
+        if (const auto cut = text(attributes, "figma:text_truncation"); cut && *cut != "disabled") {
+            if (*cut == "ending") plan.ellipsis = true;
+            else drop(attributes, "figma:text_truncation", *cut + " is not a truncation mode");
+        }
+        if (const auto lines = text(attributes, "figma:max_lines")) {
+            const auto* end = lines->data() + lines->size();
+            const auto parsed = std::from_chars(lines->data(), end, plan.max_lines);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || plan.max_lines == 0U) {
+                plan.max_lines = 0;
+                drop(attributes, "figma:max_lines", *lines + " is not a number of lines");
+            }
+        }
+        // The captured box already has the size this mode gave it.
+        if (const auto mode = text(attributes, "figma:text_auto_resize");
+            mode && !contains({"none", "height", "width_and_height", "truncate"}, *mode)) {
+            drop(attributes, "figma:text_auto_resize", *mode + " is not a resize mode");
+        }
+    }
+
+    /// Lays the paragraph out over the lines the solved label has, and moves
+    /// the node from its box to where the first of them starts. A scene draws
+    /// text from the top of its node and wraps it at the node's width. Returns
+    /// where the box's origin is from the node's.
+    Point place_text(const view::Label& label, Plan& plan) {
+        auto& node = plan.node;
+        const auto box = node.bounds;
+        const bool wraps = label.soft_wraps();
+        float largest = node.text_runs.empty() ? node.font_size : 0.0F;
+        float smallest = kMaxFloat32;
+        for (const auto& run : node.text_runs) {
+            largest = std::max(largest, run.style.font_size);
+            smallest = std::min(smallest, run.style.font_size);
+        }
+        largest = std::max(largest, 1.0F);
+        const auto breaks = std::count(node.text.begin(), node.text.end(), '\n') - (node.text.ends_with('\n') ? 1 : 0);
+        const float own_lines = wraps ? static_cast<float>(breaks + 1) : 1.0F;
+        // What the label's wrapped, wrapped rich and single lines measure.
+        float line = plan.line_height;
+        if (line <= 0.0F && wraps && node.text_runs.empty()) line = largest * (largest < 12.0F ? 1.6F : 1.4F);
+        else if (line <= 0.0F) line = label.intrinsic_height() / own_lines;
+        line = std::max(line, 1.0F);
+        float block = wraps ? label.measured_height(box.width) : line;
+        const auto lines = std::max(1.0F, std::round(block / line));
+
+        TextLayout layout{.line_height = line / largest};
+        if (label.text_align() == view::LabelAlign::center) layout.align = TextAlign::center;
+        else if (label.text_align() == view::LabelAlign::right) layout.align = TextAlign::end;
+        else if (label.text_align() == view::LabelAlign::justify && wraps) layout.align = TextAlign::justify;
+        const auto approximate = [&](const char* property, const char* why) {
+            report(kLayoutApproximatedCode, node.id, property, why, Severity::warning, Disposition::lowered);
+        };
+        if (lines > 1.0F && smallest < largest) {
+            approximate("runs", "a line of smaller text is set closer than the others");
+        }
+        if (wraps || node.text.empty()) {
+            layout.max_lines = plan.max_lines;
+            layout.ellipsis = plan.ellipsis && plan.max_lines > 0U;
+        }
+        if (node.text.empty()) {
+            // Nothing to place, but text set later has its style.
+            node.text_layout = layout;
+            return {};
+        }
+        const float width = label.max_content_width();
+        if (wraps) {
+            if (plan.ellipsis && !layout.ellipsis) approximate("ellipsis", "wrapped text without a line limit is not cut");
+            if (plan.max_lines > 0U && lines > static_cast<float>(plan.max_lines)) {
+                block = line * static_cast<float>(plan.max_lines);
+                if (!plan.height) approximate("figma:max_lines", "the box has room for the lines that are cut");
+            }
+        } else if (plan.ellipsis && width > box.width) {
+            layout.max_lines = 1U;
+            layout.ellipsis = true;
+        }
+        if (const float room = width * 1.25F + largest; lines <= own_lines && !layout.ellipsis && room > box.width) {
+            // The scene's shaper may measure a little wider than the importer's.
+            // A line that fits has to stay whole, so it gets room on its loose
+            // sides.
+            const float spare = room - box.width;
+            node.bounds.width = room;
+            if (layout.align == TextAlign::center) node.bounds.x -= spare * 0.5F;
+            else if (layout.align == TextAlign::end) node.bounds.x -= spare;
+        }
+        const float slack = box.height - block;
+        if (label.vertical_align() == canvas::TextVerticalAlign::center) node.bounds.y += slack * 0.5F;
+        else if (label.vertical_align() == canvas::TextVerticalAlign::bottom) node.bounds.y += slack;
+        node.bounds.height = block;
+        node.text_layout = layout;
+        return {box.x - node.bounds.x, box.y - node.bounds.y};
     }
 
     /// Solves the boxes with the design importer and copies them back.
@@ -546,6 +850,12 @@ private:
         const float cx = box.width * 0.5F;
         const float cy = box.height * 0.5F;
         node.bounds = {box.x, box.y, box.width, box.height};
+        Point origin;
+        if (node.kind == SceneNode::Kind::text) {
+            const auto* label = dynamic_cast<const view::Label*>(&solved);
+            if (label == nullptr) return refuse("the importer did not keep a text node");
+            origin = place_text(*label, plan);
+        }
         if (plan.in_grid && (std::abs(plan.width.value_or(box.width) - box.width) > kPlacementTolerance ||
                              std::abs(plan.height.value_or(box.height) - box.height) > kPlacementTolerance)) {
             report(kLayoutApproximatedCode, node.id, "properties.layout",
@@ -560,7 +870,7 @@ private:
             node.path = outline;
         }
         if (plan.clips) {
-            node.clip = NodeClip{.rect = {0.0F, 0.0F, box.width, box.height},
+            node.clip = NodeClip{.rect = {origin.x, origin.y, box.width, box.height},
                                  .radii = resolved_corner_radii(node),
                                  .clips_own_paint = node.kind == SceneNode::Kind::text,
                                  .path = node.path};
@@ -569,7 +879,9 @@ private:
             // CSS turns about the box's centre, a scene about its origin.
             const float angle = plan.rotation * std::numbers::pi_v<float> / 180.0F;
             const Affine2D turn{std::cos(angle), std::sin(angle), -std::sin(angle), std::cos(angle)};
-            node.transform = concat(translation(cx, cy), concat(turn, translation(-cx, -cy)));
+            const float px = origin.x + cx;
+            const float py = origin.y + cy;
+            node.transform = concat(translation(px, py), concat(turn, translation(-px, -py)));
         }
         if (solved.child_count() != plan.children.size()) return refuse("the importer did not keep every node");
         node.children.reserve(plan.children.size());

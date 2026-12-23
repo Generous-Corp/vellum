@@ -28,7 +28,9 @@ struct DesignIrLowering final {
 ///
 /// Boxes are placed by the framework's design importer, so flex, grid,
 /// absolute positions, resize constraints and sizing modes mean what they mean
-/// in a native import. Every field of the document is lowered, known to carry
+/// in a native import. Text is measured by the importer in the packaged font the
+/// scene draws; a text node's bounds are its lines, which may start outside the
+/// box the document gives it. Every field of the document is lowered, known to carry
 /// no paint, or named by a diagnostic. A document with a colour or number that
 /// is still a `{token}` reference is refused, never drawn with a default.
 [[nodiscard]] DesignIrLowering lower_design_ir_json(std::string_view json);
