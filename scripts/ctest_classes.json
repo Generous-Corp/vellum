@@ -67,6 +67,7 @@
       "vellum.framework.atspi-mapping",
       "vellum.framework.binary-unique-name",
       "vellum.framework.canvas-raster-parity",
+      "vellum.framework.captured-text-baseline",
       "vellum.framework.child-process-input-session",
       "vellum.framework.codegen-breakout",
       "vellum.framework.codegen-breakout-missing-node",
