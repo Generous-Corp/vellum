@@ -1814,7 +1814,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 self.assertIn(f'--output-dir "$RUNNER_TEMP/{output_dir}/pulp-view-audio"', section)
 
     def test_finalizer_checks_platform_renderer_bindings(self) -> None:
-        finalizer = step_script("sdk-release.yml", "Require renderer release eligibility at the release source")
+        finalizer = step_script("sdk-release.yml", "Bind each renderer leg to its source job")
         command = next(line.strip() for line in finalizer.splitlines()
                        if " verify-renderer-binding " in line)
         lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text())
