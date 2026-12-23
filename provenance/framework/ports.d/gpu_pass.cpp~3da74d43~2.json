@@ -4,6 +4,7 @@
   "framework_path": "framework/core/render/src/gpu_pass.cpp",
   "origin": "native",
   "platforms": [
+    "linux-arm64",
     "macos-arm64"
   ],
   "pulp_commits": [],
