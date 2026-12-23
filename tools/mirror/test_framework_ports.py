@@ -717,15 +717,15 @@ class PlatformScopeTest(unittest.TestCase):
         self.assertNotEqual(ignores_post, text)
         self.assertTrue(any("PostMessageW" in f for f in self.win32_rule_failures(ignores_post)))
 
-    def test_main_thread_scope_includes_windows_x64(self) -> None:
+    def test_main_thread_scope_includes_linux_and_windows(self) -> None:
         # Pulp compiles main_thread.cpp on every platform. The platform
-        # records currently use it on macOS, Linux x64, and Windows x64.
+        # records currently use it on macOS, both Linux architectures, and both Windows architectures.
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
         self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
-                         frozenset({"macos-arm64", "linux-x64", "windows-x64"}))
+                         frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"}))
 
-    def test_main_thread_dependent_sources_include_linux_and_windows_x64(self) -> None:
+    def test_main_thread_dependent_sources_include_linux_arm64_and_windows_x64(self) -> None:
         # These sources are compiled by the platform records for all three
         # platforms that provide the current main-thread backend.
         scopes, errors = fp.scopes(HERE.parents[1], set())
@@ -733,16 +733,16 @@ class PlatformScopeTest(unittest.TestCase):
         for name in ("file_drag.cpp", "file_drag_stub.cpp", "popup_window_stub.cpp"):
             with self.subTest(name=name):
                 self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"),
-                                 frozenset({"macos-arm64", "linux-x64", "windows-x64"}))
+                                 frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"}))
 
     def test_platform_extensions_preserve_prior_scope_rows(self) -> None:
         rows, errors = fp.load(HERE.parents[1])
         self.assertEqual(errors, [])
         prior_scopes = {
-            "file_drag.cpp": {"macos-arm64"},
-            "file_drag_stub.cpp": {"macos-arm64"},
-            "main_thread.cpp": {"macos-arm64", "linux-x64"},
-            "popup_window_stub.cpp": {"macos-arm64"},
+            "file_drag.cpp": {"macos-arm64", "linux-x64", "windows-x64"},
+            "file_drag_stub.cpp": {"macos-arm64", "linux-x64", "windows-x64"},
+            "main_thread.cpp": {"macos-arm64", "linux-x64", "windows-x64"},
+            "popup_window_stub.cpp": {"macos-arm64", "linux-x64", "windows-x64"},
         }
         for name, prior_scope in prior_scopes.items():
             with self.subTest(name=name):
@@ -866,6 +866,34 @@ class CheckedInLedgerIsAppendOnlyTest(unittest.TestCase):
 
 class ShippedLedgerScopeTest(unittest.TestCase):
     """The committed ledger compiles each view-script source on every platform that builds the target."""
+
+    @staticmethod
+    def closure_scope_mismatches(repo: Path, platforms: tuple[str, ...]) -> list[str]:
+        """List selected closure sources whose active ledger scope omits that platform."""
+        rows, errors = fp.load(repo)
+        if errors:
+            return [f"ports ledger: {error}" for error in errors]
+        _, _, scopes, errors = fp.replay_scoped(rows, set())
+        if errors:
+            return [f"ports ledger: {error}" for error in errors]
+        mismatches = []
+        for platform in platforms:
+            if platform not in platform_closures.index(repo):
+                continue
+            _, units = platform_closures.load_record(repo, platform)
+            for _, closure in units:
+                for target in closure.get("targets", []):
+                    for source in target.get("sources", []):
+                        if not isinstance(source, str) or source.startswith("@"):
+                            continue
+                        framework_path = "framework/" + fp.relocated(source)
+                        if (fp.compiled(framework_path) and framework_path in scopes
+                                and platform not in scopes[framework_path]):
+                            mismatches.append(f"{platform}: {framework_path}")
+        return mismatches
+
+    def test_linux_arm64_closure_sources_have_matching_ledger_scopes(self) -> None:
+        self.assertEqual(self.closure_scope_mismatches(HERE.parents[1], ("linux-arm64",)), [])
 
     def test_error_scopes_are_compiled_beside_the_binding_that_calls_them(self) -> None:
         repo = HERE.parent.parent

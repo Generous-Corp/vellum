@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-f4bffe55dd3dcf2cd5ada4ad19f3884e5be6b588",
+  "kind": "resolution",
+  "created_at": "2026-12-22T21:21:42Z",
+  "resolves": "vellum-f4bffe55dd3dcf2cd5ada4ad19f3884e5be6b588",
+  "disposition": "ported",
+  "rationale": "provenance/importers/chromium-project-stager.json joins the Vellum staging and containment code to Pulp's HTML stager and capture containment modules and names their proof inputs. This event records the completed Vellum port.",
+  "owner": "@codex",
+  "linked_commits": [
+    "39547cc63baacac08da2f82e13bcba272779eb01",
+    "f4bffe55dd3dcf2cd5ada4ad19f3884e5be6b588"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
