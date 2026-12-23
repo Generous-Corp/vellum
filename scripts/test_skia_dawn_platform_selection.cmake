@@ -480,3 +480,19 @@ execute_process(
 if(_unknown_result EQUAL 0 OR NOT _unknown_error MATCHES "unsupported GPU platform")
     message(FATAL_ERROR "unknown platform was accepted: ${_unknown_error}")
 endif()
+
+# Installed images name their search directories in the target's own spelling.
+# A script has no targets, so record the property the function would set.
+function(set_target_properties target)
+    set_property(GLOBAL PROPERTY VELLUM_TEST_RPATH "${ARGN}")
+endfunction()
+foreach(_case IN ITEMS "TRUE|@loader_path;@loader_path/../mirror/lib"
+                       "FALSE|$ORIGIN;$ORIGIN/../mirror/lib")
+    string(REPLACE "|" ";" _parts "${_case}")
+    list(POP_FRONT _parts APPLE)
+    vellum_set_install_rpath(image "@loader_path" "@loader_path/../mirror/lib")
+    get_property(_actual GLOBAL PROPERTY VELLUM_TEST_RPATH)
+    if(NOT _actual STREQUAL "PROPERTIES;INSTALL_RPATH;${_parts}")
+        message(FATAL_ERROR "APPLE=${APPLE} install search path: ${_actual}")
+    endif()
+endforeach()

@@ -57,6 +57,13 @@ int main() {
             std::abs(metrics.ascent - expected_metrics.ascent) > 0.01F) return 1;
     }
 #if defined(VELLUM_CONSUMER_HAS_GPU_NATIVE_BOOTSTRAP)
+#if defined(__APPLE__)
+    constexpr const char* kExpectedBackend = "Metal";
+#elif defined(_WIN32)
+    constexpr const char* kExpectedBackend = "D3D12";
+#else
+    constexpr const char* kExpectedBackend = "Vulkan";
+#endif
     if (!vellum::app_host::register_native_dawn_bootstrap(&error)) return 1;
     auto surface = SkiaDawnSurface::create(
         {.width = 240,
@@ -64,7 +71,7 @@ int main() {
          .scale = 1.0F},
         &error);
     if (!surface || !surface->evidence().available ||
-        surface->evidence().fallback || surface->evidence().backend != "Metal") {
+        surface->evidence().fallback || surface->evidence().backend != kExpectedBackend) {
         return 1;
     }
     Scene scene{
