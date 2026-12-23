@@ -198,7 +198,38 @@ PackagedFontSet* packaged_fonts(const std::filesystem::path& directory,
             typeface->getFamilyName(&family);
             loaded.families.push_back(std::move(family));
             loaded.typefaces.push_back(typeface);
-            provider->registerTypeface(std::move(typeface));
+            provider->registerTypeface(typeface);
+
+            // SkParagraph matches a provider's faces by SkFontStyle and does
+            // not instance a variable face's wght axis itself. Register the
+            // common CSS weight steps as clones so direct and fallback runs
+            // select the requested design position. The axis range belongs to
+            // each face, so out-of-range requests are clamped to its endpoint.
+            const int axis_count = typeface->getVariationDesignParameters(
+                SkSpan<SkFontParameters::Variation::Axis>{});
+            if (axis_count <= 0) continue;
+            std::vector<SkFontParameters::Variation::Axis> axes(
+                static_cast<std::size_t>(axis_count));
+            if (typeface->getVariationDesignParameters(SkSpan(axes)) != axis_count) continue;
+            constexpr SkFourByteTag kWght = SkSetFourByteTag('w', 'g', 'h', 't');
+            const auto axis = std::find_if(axes.begin(), axes.end(),
+                                           [](const auto& candidate) {
+                                               return candidate.tag == kWght;
+                                           });
+            if (axis == axes.end()) continue;
+            float last = -1.0F;
+            for (const float requested : {100.0F, 200.0F, 300.0F, 400.0F, 500.0F,
+                                          600.0F, 700.0F, 800.0F, 900.0F}) {
+                const float weight = std::clamp(requested, axis->min, axis->max);
+                if (weight == last) continue;
+                last = weight;
+                const SkFontArguments::VariationPosition::Coordinate coordinate{kWght, weight};
+                SkFontArguments arguments;
+                arguments.setVariationDesignPosition({&coordinate, 1});
+                if (auto clone = typeface->makeClone(arguments)) {
+                    provider->registerTypeface(std::move(clone));
+                }
+            }
         }
         if (!has_packaged_glyph(static_cast<std::uint32_t>('?'), loaded.typefaces)) {
             set_error(error, "Vellum packaged fonts have no unsupported-text placeholder");
