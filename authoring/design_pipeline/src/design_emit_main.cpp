@@ -38,6 +38,8 @@ struct Options {
     fs::path input;
     std::string emit;
     std::string output;
+    std::string cpp_function;
+    std::string cpp_namespace;
     bool dry_run = false;
     bool strict_fidelity = false;
     bool include_comments = true;
@@ -110,7 +112,8 @@ void usage(std::ostream& out) {
     out << "usage: vellum-design-emit --source-type <design-ir|figma|figma-plugin|pencil|v0|designmd|claude-design|html>\n"
            "                          --input <file> --emit <cpp|swiftui> [--output <path>]\n"
            "                          [--dry-run] [--strict-fidelity] [--no-comments]\n"
-           "                          [--no-tokens] [--json]\n";
+           "                          [--no-tokens] [--json]\n"
+           "                          [--cpp-function <name>] [--cpp-namespace <name>]\n";
 }
 
 bool write_file(const fs::path& path, const std::string& content) {
@@ -202,10 +205,34 @@ bool has_blocking_asset_diagnostic(const vellum::view::IRAssetManifest& manifest
     return false;
 }
 
+bool valid_identifier(std::string_view name) {
+    constexpr std::string_view first =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_";
+    constexpr std::string_view rest =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789";
+    return !name.empty() && first.find(name.front()) != std::string_view::npos &&
+           name.find_first_not_of(rest) == std::string_view::npos;
+}
+
+bool valid_namespace(std::string_view name) {
+    while (true) {
+        const auto separator = name.find("::");
+        if (!valid_identifier(name.substr(0, separator))) return false;
+        if (separator == std::string_view::npos) return true;
+        name.remove_prefix(separator + 2);
+    }
+}
+
 int run(const Options& options) {
     const bool swift = options.emit == "swiftui";
     if (options.emit != "cpp" && !swift)
         return report(options, 2, "invalid_arguments", "--emit must be cpp or swiftui", {}, {});
+    if ((swift && (!options.cpp_function.empty() || !options.cpp_namespace.empty())) ||
+        (!options.cpp_function.empty() && !valid_identifier(options.cpp_function)) ||
+        (!options.cpp_namespace.empty() && !valid_namespace(options.cpp_namespace))) {
+        return report(options, 2, "invalid_arguments",
+                      "C++ function and namespace options require C++ identifiers", {}, {});
+    }
     if (options.source_type == "designmd") {
         return report(options, 2, "source_refused",
                       std::string("DESIGN.md is a token spec and cannot emit a baked ") +
@@ -284,6 +311,8 @@ int run(const Options& options) {
                                     fs::absolute(options.input).parent_path(), options.dry_run))
             return report(options, 1, "asset_localization_failed", localization_error, {}, {});
         emit_options.cpp.header_filename = paths.include_name;
+        if (!options.cpp_function.empty()) emit_options.cpp.function_name = options.cpp_function;
+        emit_options.cpp.namespace_name = options.cpp_namespace;
         emit_options.cpp.include_comments = options.include_comments;
         emit_options.cpp.emit_named_tokens = options.include_tokens;
         emit_options.cpp.emit_asset_constants = true;
@@ -362,6 +391,8 @@ int main(int argc, char** argv) {
         else if (arg == "--input") { ok = value(input); options.input = input; }
         else if (arg == "--emit") ok = value(options.emit);
         else if (arg == "--output") ok = value(options.output);
+        else if (arg == "--cpp-function") ok = value(options.cpp_function);
+        else if (arg == "--cpp-namespace") ok = value(options.cpp_namespace);
         else if (arg == "--dry-run") options.dry_run = true;
         else if (arg == "--strict-fidelity") options.strict_fidelity = true;
         else if (arg == "--no-comments") options.include_comments = false;

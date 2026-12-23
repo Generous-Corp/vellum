@@ -142,6 +142,23 @@ class ContaminationScannerTests(unittest.TestCase):
                 "pulp-named-payload", {finding["rule"] for finding in scan(prefix)}
             )
 
+    def test_design_ir_pulp_adapter_is_allowed_in_authoring_payload(self) -> None:
+        scripts_path = str(REPO / "scripts")
+        sys.path.insert(0, scripts_path)
+        try:
+            install_core = runpy.run_path(str(REPO / "scripts" / "install_core.py"))
+        finally:
+            sys.path.remove(scripts_path)
+        scan = install_core["payload_contamination_findings"]
+        content = b"export function pulpV1ToDesignIR() {}\n"
+        for name in ("design-ir/src/pulp-v1.js", "design-ir/test/pulp-v1.test.js"):
+            with self.subTest(name=name):
+                self.assertEqual(scan(name, content), [])
+        self.assertEqual(
+            [finding["rule"] for finding in scan("other/pulp-v1.js", content)],
+            ["pulp-named-payload"],
+        )
+
     def test_installed_tree_scans_text_and_paths_but_not_binary_content(
         self,
     ) -> None:

@@ -1,0 +1,30 @@
+{
+  "framework_path": "framework/core/view/platform/linux/accessibility_linux.cpp",
+  "change": "scoped",
+  "target": "pulp-view-core",
+  "origin": "pulp",
+  "pulp_path": "core/view/platform/linux/accessibility_linux.cpp",
+  "pulp_commits": [
+    "128963148254baca63322422b235b05534c25a65",
+    "93eaaa306af0cc5f1d163e5ba86c6d3e1845bd70",
+    "32184fdc2d811004157d53dd30304fafd0990de2",
+    "1af113e8df3166dc017f091c872acf84b5e022d1",
+    "e4a38da27d30898b009da427c1a17a06a656faeb",
+    "e4dc4579c32efbf296d66570d4613f8437f6ba6b",
+    "ff6e529991f99b21e77f60d7ec41661520e92e57",
+    "cd6cb7a3fbfee8129f39e17c29a03b78665bdce4",
+    "b255fba1ce8fe22ac1745814ba57822bc8d416df",
+    "ccbbc32aa6d82469c9e37136b86f76f24174b5c1",
+    "6dcd52c7dd98c6fd07e198b47ba05fd24f1a3e9e",
+    "d42b36757edc8fb31fbc58e1f032e2f7d21dc600",
+    "70dcb51394e80cba9f65c53d95cc61c021a06c5c",
+    "dea26646879007087943a8429241799836535bf2",
+    "17a4ba368b6eaacd25443c50cc7b3440dfa7c611"
+  ],
+  "framework_blob": null,
+  "platforms": [
+    "linux-arm64",
+    "linux-x64"
+  ],
+  "reason": "The linux-arm64 closure compiles this Linux platform source alongside linux-x64."
+}

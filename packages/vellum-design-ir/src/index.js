@@ -50,6 +50,7 @@ export {
 } from './browser-capture.js';
 export { applyAuthoredOverlay, emptyAuthoredOverlay, resolveReference } from './overlay.js';
 export { reimportDesign } from './reimport.js';
+export { generateBakedCpp, generateCpp, generatePulpCpp } from './generate-cpp.js';
 export { designIRVersionProblem, findVectorAssetField, requiredDesignIRVersion } from './versions.js';
 export {
     DEFAULT_SVG_NODE_BUDGET,
@@ -61,6 +62,8 @@ export {
 } from './svg-asset.js';
 export { canonicalize, deepClone, fnv1a32, jsonEqual, stableStringify } from './stable-json.js';
 export { diffTokens, normalizeTokens, resolveTokenLayers } from './tokens.js';
+export { adaptPulpV1, pulpV1ToDesignIR } from './pulp-v1.js';
+export { classifyTokenTweak, lockTokenInDesignMd } from './token-lock.js';
 export {
     parseAuthoredOverlay,
     parseDesignIR,

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-a37217d9e2de0d71d08313c17cc0caedb0d50d38",
+  "kind": "resolution",
+  "created_at": "2026-12-22T21:21:42Z",
+  "resolves": "vellum-a37217d9e2de0d71d08313c17cc0caedb0d50d38",
+  "disposition": "framework-only",
+  "rationale": "The merge resolution in packages/vellum-design-ir/package.json adds the Chromium lowering test to the combined Vellum Figma and adapter test command. Both parent test groups survive.",
+  "owner": "@codex",
+  "linked_commits": [
+    "a37217d9e2de0d71d08313c17cc0caedb0d50d38"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
