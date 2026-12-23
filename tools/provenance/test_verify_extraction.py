@@ -4481,16 +4481,7 @@ class RendererPinTests(unittest.TestCase):
                         "chrome/m158-attested.2/skia-build-mac-universal-gpu-release.zip")
 
     def use_m161_lock(self, **overrides: str) -> None:
-        pin = {
-            "skia_branch": "chrome/m161",
-            "skia_commit": "140960a2cd66c39054175e602f777a818bc24432",
-            "built_dawn": "34b40be8613254ef6e726db2c1f856707f9fbfb5",
-            "skia_builder_ref": "df27b46b562fa60f758735ab9296f15c0045e056",
-            "archive_url": "https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.3/"
-                           "skia-build-mac-universal-gpu-release.zip",
-            "archive_sha256": "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc",
-        }
-        self.set_renderer_pin(**(pin | overrides))
+        self.set_renderer_pin(**(verify_extraction.M161_TRANSFER_PIN | overrides))
 
     def prior_pin_receipt(self, **overrides: object) -> str:
         pin = json.loads(json.dumps(self.matching_pin))
