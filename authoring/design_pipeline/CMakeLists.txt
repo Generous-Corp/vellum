@@ -29,6 +29,14 @@ target_include_directories(vellum-design-pipeline
         "${VELLUM_MIRROR_CHOC_ROOT}")
 target_link_libraries(vellum-design-pipeline PUBLIC Vellum::MirrorDesign_import)
 
+# Lowers DesignIR JSON to a graphics scene, with the importer's layout.
+add_library(vellum-design-ir-renderer STATIC src/design_ir_renderer.cpp)
+target_include_directories(vellum-design-ir-renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(vellum-design-ir-renderer PUBLIC Vellum::Graphics PRIVATE Vellum::DesignPipeline)
+set_target_properties(vellum-design-ir-renderer PROPERTIES
+    OSX_ARCHITECTURES arm64
+    MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
+
 # The design-import source detector: matches a file or directory against the
 # fingerprints in a detection manifest. It links nothing from the view layer.
 add_library(vellum-import-detect STATIC src/import_detect.cpp src/import_detect_report.cpp)
@@ -89,6 +97,15 @@ if(VELLUM_BUILD_TESTS)
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
     add_test(NAME vellum.design-pipeline COMMAND vellum-design-pipeline-test)
+
+    add_executable(vellum-design-ir-renderer-test tests/design_ir_renderer_test.cpp)
+    target_link_libraries(vellum-design-ir-renderer-test PRIVATE vellum-design-ir-renderer Vellum::DesignPipeline)
+    set_target_properties(vellum-design-ir-renderer-test PROPERTIES
+        OSX_ARCHITECTURES arm64
+        MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
+        BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
+    add_test(NAME vellum.design-ir-renderer COMMAND vellum-design-ir-renderer-test
+        "${PROJECT_SOURCE_DIR}/fixtures/design-ir/renderer-cases.json")
 
     add_executable(vellum-import-detect-unit-test tests/import_detect_unit_test.cpp)
     target_link_libraries(vellum-import-detect-unit-test PRIVATE vellum-import-detect)
