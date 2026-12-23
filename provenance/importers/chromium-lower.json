@@ -32,7 +32,7 @@
       },
       {
         "pulp_path": "test/test_design_import_native_materializer.cpp",
-        "pulp_sha256": "0334cb95e43c115cfbfc566489fbfdae7cd219370e9902c8a1ff9934f92089d7",
+        "pulp_sha256": "229ddcba9cec54bd41c2e9069582c5133c49ae2775892812ce37a32201c8c0b8",
         "vellum_path": "authoring/chromium/lower.test.js"
       }
     ]
