@@ -1,0 +1,68 @@
+{
+"wrap":
+  {"type":"frame","name":"frame","figma_node_id":"1:4","style":{"width":220,"height":300},"layout":{"display":"flex","direction":"row","gap":10,"rowGap":30,"wrap":true,"alignContent":"space-between","align":"flex_start","padding":{"top":5,"right":10,"bottom":15,"left":10}}, "children": [
+    {"type":"frame","name":"frame","figma_node_id":"1:1","style":{"width":95,"height":40},"layout":{}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:2","style":{"width":95,"height":40},"layout":{}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:3","style":{"width":95,"height":40},"layout":{}, "children": []}]},
+"grow":
+  {"type":"frame","name":"frame","figma_node_id":"1:8","style":{"width":300,"height":100},"layout":{"display":"flex","direction":"row","gap":20,"align":"center","justify":"flex_start"}, "children": [
+    {"type":"frame","name":"frame","figma_node_id":"1:5","style":{"width":40,"height":40},"layout":{}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:6","style":{"width":40,"height":20},"layout":{"flexGrow":1}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:7","style":{"width":40,"height":30},"layout":{"alignSelf":"flex-end"}, "children": []}]},
+"sizing":
+  {"type":"frame","name":"frame","figma_node_id":"1:14","style":{"width":200,"height":200},"layout":{"display":"flex","direction":"column","align":"flex_start"}, "children": [
+    {"type":"frame","name":"frame","figma_node_id":"1:11","style":{},"layout":{"display":"flex","direction":"row","width_mode":"hug","height_mode":"hug","alignSelf":"flex-start"}, "children": [
+      {"type":"frame","name":"frame","figma_node_id":"1:9","style":{"width":30,"height":20},"layout":{}, "children": []},
+      {"type":"frame","name":"frame","figma_node_id":"1:10","style":{"width":30,"height":25},"layout":{}, "children": []}]},
+    {"type":"frame","name":"frame","figma_node_id":"1:12","style":{},"layout":{"width_mode":"fill","height_mode":"fill"}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:13","style":{"width":60},"layout":{"aspectRatio":2,"alignSelf":"flex-start"}, "children": []}]},
+"limits":
+  {"type":"frame","name":"frame","figma_node_id":"1:17","style":{"width":100,"height":100},"layout":{"display":"flex","direction":"column"}, "children": [
+    {"type":"frame","name":"frame","figma_node_id":"1:15","style":{"width":80,"height":40,"max_width":50,"max_height":15},"layout":{}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:16","style":{"width":20,"height":5,"min_width":35,"min_height":10},"layout":{}, "children": []}]},
+"shrink":
+  {"type":"frame","name":"frame","figma_node_id":"1:20","style":{"width":100,"height":50},"layout":{"display":"flex","direction":"row"}, "children": [
+    {"type":"frame","name":"frame","figma_node_id":"1:18","style":{"width":80,"height":20},"layout":{"flexShrink":0}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:19","style":{"width":80,"height":20},"layout":{"flexShrink":1}, "children": []}]},
+"edges":
+  {"type":"frame","name":"frame","figma_node_id":"1:24","style":{"width":200,"height":100},"layout":{"display":"flex","direction":"row","padding":10,"justify":"flex_end","align":"flex_end"}, "children": [
+    {"type":"frame","name":"frame","figma_node_id":"1:21","style":{"width":40,"height":20},"layout":{"marginLeft":5,"marginRight":7,"marginBottom":3}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:22","style":{"width":30,"height":20},"layout":{"order":-1,"alignSelf":"flex-start","marginTop":4}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:23","style":{"width":20,"height":10,"position":"absolute","right":4,"bottom":6},"layout":{}, "children": []}]},
+"grid":
+  {"type":"frame","name":"frame","figma_node_id":"1:29","style":{"width":320,"height":210},"layout":{"display":"grid","gridTemplateColumns":"repeat(3, 1fr)","gridTemplateRows":"repeat(2, 1fr)","columnGap":10,"rowGap":10}, "children": [
+    {"type":"frame","name":"frame","figma_node_id":"1:25","style":{"width":100,"height":100},"layout":{"gridColumn":"1","gridRow":"1"}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:26","style":{"width":210,"height":100},"layout":{"gridColumn":"2 / span 2","gridRow":"2"}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:27","style":{"width":50,"height":50},"layout":{"gridColumn":"3","gridRow":"1"}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:28","style":{"width":9,"height":9},"layout":{"display":"none"}, "children": []}]},
+"absolute":
+  {"type":"frame","name":"frame","figma_node_id":"1:36","style":{"width":400,"height":300},"layout":{"display":"flex","direction":"column","gap":10}, "children": [
+    {"type":"frame","name":"frame","figma_node_id":"1:30","style":{"width":100,"height":50},"layout":{}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:31","style":{"width":80,"height":40,"position":"absolute","left":20,"top":200},"layout":{},"constraints":{"horizontal":"MIN","vertical":"MAX"}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:32","style":{"width":100,"height":60},"layout":{}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:33","style":{"width":120,"height":30,"position":"absolute","left":140,"top":10},"layout":{},"constraints":{"horizontal":"CENTER","vertical":"MIN"}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:34","style":{"width":90,"height":30,"position":"absolute","left":30,"top":40},"layout":{},"constraints":{"horizontal":"STRETCH","vertical":"SCALE"}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:35","style":{"width":80,"height":20,"position":"absolute","left":300,"top":270},"layout":{},"constraints":{"horizontal":"MAX","vertical":"MAX"}, "children": []}]},
+"constraints":
+  {"type":"frame","name":"frame","figma_node_id":"1:40","style":{"width":300,"height":200},"layout":{"display":"flex","direction":"column"}, "children": [
+    {"type":"frame","name":"frame","figma_node_id":"1:37","style":{"width":100,"height":40},"layout":{},"constraints":{"horizontal":"CENTER","vertical":"MIN"}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:38","style":{"width":100,"height":40},"layout":{},"constraints":{"horizontal":"MAX","vertical":"MIN"}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:39","style":{"width":100,"height":20},"layout":{},"constraints":{"horizontal":"MIN","vertical":"SCALE"}, "children": []}]},
+"shapes":
+  {"type":"frame","name":"frame","figma_node_id":"1:45","style":{"width":200,"height":200,"background_color":"#ffffff"},"layout":{}, "children": [
+    {"type":"frame","name":"frame","figma_node_id":"1:41","style":{"width":100,"height":20,"position":"absolute","left":50,"top":90,"transform":"rotate(90deg)"},"layout":{}, "children": []},
+    {"type":"ellipse","name":"ellipse","figma_node_id":"1:42","style":{"width":120,"height":60,"position":"absolute","left":10,"top":10,"background_color":"#ff0000"},"layout":{}, "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:44","style":{"width":50,"height":50,"position":"absolute","left":0,"top":0,"overflow":"hidden","border_radius":8,"background_color":"#11223380"},"layout":{},"figma":{"visible":true,"blend_mode":"NORMAL","z_order":2}, "children": [
+      {"type":"frame","name":"frame","figma_node_id":"1:43","style":{"width":100,"height":100},"layout":{}, "children": []}]}]},
+"text":
+  {"type":"frame","name":"frame","figma_node_id":"1:48","style":{"width":400,"height":200},"layout":{"display":"flex","direction":"column","gap":4,"align":"flex_start"}, "children": [
+    {"type":"text","name":"text","figma_node_id":"1:46","style":{"font_size":20,"font_weight":700,"letter_spacing":1,"color":"#0000ff"},"layout":{},"content":"Line one\n\"Héllo\" 😀", "children": []},
+    {"type":"text","name":"text","figma_node_id":"1:47","style":{"width":200,"height":20,"font_family":"Inter"},"layout":{},"content":"Below", "children": []}]},
+"unlowered":
+  {"type":"frame","name":"frame","figma_node_id":"1:54","style":{"width":100,"height":100},"layout":{"justify":"space_evenly","gridTemplateColumns":"minmax(1px, 1fr)"}, "children": [
+    {"type":"text","name":"text","figma_node_id":"1:49","style":{"font_style":"italic","vertical_align":"middle","text_align":"center","line_height":20,"text_decoration":"underline"},"layout":{},"content":"Mixed","runs":[{"start":0,"end":2,"fontWeight":700}], "children": []},
+    {"type":"frame","name":"frame","figma_node_id":"1:50","style":{"width":10,"height":10,"transform":"scale(2)","box_shadow":"0px 4px 20px #00000088","filter":"blur(4px)","background_gradient":"linear-gradient(90deg, #ff0000 0%, #0000ff 100%)","overflow":"scroll","z_index":3,"clip_path":"path(\"M0 0L1 1Z\")"},"layout":{},"asset_ref":"photo","figma":{"visible":false,"blend_mode":"LINEAR_BURN"}, "children": []},
+    {"type":"button","name":"button","figma_node_id":"1:51","style":{"width":10,"height":10,"border":"2px solid #00ff00","opacity":0.5,"border_top_left_radius":2},"layout":{},"content":"Go", "children": []},
+    {"type":"image","name":"image","figma_node_id":"1:52","style":{"width":10,"height":10},"layout":{}, "children": []},
+    {"type":"vector","name":"vector","figma_node_id":"1:53","style":{"width":10,"height":10},"layout":{},"path_data":"M0 0L9 9", "children": []}]}
+}
