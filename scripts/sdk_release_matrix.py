@@ -597,7 +597,7 @@ APPLICATION_PROFILES = {
 
 IOS_PLATFORMS = ("ios-device-arm64", "ios-simulator-arm64")
 ANDROID_PLATFORMS = ("android-arm64-v8a", "android-x86_64")
-PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS))
+PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, "linux-arm64"))
 
 
 def validate_platform_pair(platforms: list[str]) -> None:
@@ -617,12 +617,12 @@ def application_profile(platform: str) -> bool:
 def publication_contract(platform: str) -> dict[str, bool]:
     """Return the companion assets and web evidence this target publishes.
 
-    Intel macOS and iOS publish only the SDK. Other targets keep the full
+    Intel macOS, Linux ARM64 and iOS publish only the SDK. Other targets keep the full
     asset set, whether or not they have a pinned-Skia build profile yet.
     """
     if platform == UNIVERSAL_PLATFORM:
         return {"companions": False, "web_payload": False}
-    sdk_only = platform == "darwin-x64" or platform in IOS_PLATFORMS
+    sdk_only = platform in {"darwin-x64", "linux-arm64"} or platform in IOS_PLATFORMS
     return {"companions": not sdk_only, "web_payload": not sdk_only}
 
 
@@ -944,6 +944,7 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
         "ios-simulator-arm64": "sdk-ios-simulator-release",
         "android-arm64-v8a": "sdk-android-release",
         "android-x86_64": "sdk-android-release",
+        "linux-arm64": "sdk-linux-arm64-release",
     }.get(platform, "gpu-macos-arm64")
     matches = [row for row in jobs if row.get("name") == expected_name]
     expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()

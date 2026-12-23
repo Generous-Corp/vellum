@@ -87,7 +87,7 @@ TOOLCHAIN_PLATFORMS = frozenset({"wasm32", "wasm32-simd"})
 
 # A release may carry a separate iOS statement. All other platforms share one.
 SEPARATE_ATTESTATION_PLATFORMS = frozenset({"ios-device-arm64", "ios-simulator-arm64"})
-SHARED_ATTESTATION_PLATFORMS = frozenset({"android-arm64-v8a", "android-x86_64"})
+SHARED_ATTESTATION_PLATFORMS = frozenset({"android-arm64-v8a", "android-x86_64", "linux-arm64"})
 
 
 def platform_keys(root: Path) -> set[str]:
@@ -406,7 +406,7 @@ def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher
                            selected: set[str] | None = None) -> list[str]:
     """Sigstore-verify selected platform bundles against their ZIP and legal manifest.
 
-    Explicit Android selections use the release's shared attestation bundle. A
+    Explicit Android and Linux ARM64 selections use the release's shared attestation bundle. A
     full verification (no selection) retains the existing iOS-only checks.
     """
     trusted = trusted_verifier()
@@ -531,6 +531,9 @@ def main(argv: list[str] | None = None, fetcher: Fetcher | None = None,
     except (DeriveError, OSError, ValueError, KeyError) as error:
         print(f"renderer platform evidence: {error}", file=sys.stderr)
         return 2
+    if args.platform and set(args.platform) & (SEPARATE_ATTESTATION_PLATFORMS | SHARED_ATTESTATION_PLATFORMS) and not verified:
+        print("renderer platform evidence: no requested subjects were verified", file=sys.stderr)
+        return 1
     print(f"renderer platform evidence: {path} matches {args.release}; Sigstore verified "
           f"{len(verified)} subjects")
     return 0

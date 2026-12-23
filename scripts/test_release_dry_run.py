@@ -61,10 +61,13 @@ def release_matrix(*platforms: str) -> str:
 
 
 def step_script(workflow: str, title: str) -> str:
-    """The `run: |` text of the named step, dedented, read without a YAML library."""
+    """The shell body of the named step, read without a YAML library."""
     lines = (WORKFLOWS / workflow).read_text().splitlines()
     start = next(index for index, line in enumerate(lines) if line.strip() == f"- name: {title}")
-    run = next(index for index in range(start, len(lines)) if lines[index].strip() == "run: |")
+    run = next(index for index in range(start, len(lines)) if lines[index].strip().startswith("run: "))
+    value = lines[run].strip().removeprefix("run: ")
+    if value != "|":
+        return value + "\n"
     body = []
     for line in lines[run + 1:]:
         if line.strip() and len(line) - len(line.lstrip()) < 10:
@@ -450,7 +453,7 @@ class PublishStep(unittest.TestCase):
         for platform in platforms:
             suffix = "" if platform == "darwin-arm64" else f"-{platform}"
             expected_assets.update({f"vellum-sdk-0.1.10-{platform}.tar.gz"})
-            if platform != "darwin-x64":
+            if platform not in {"darwin-x64", "linux-arm64"}:
                 expected_assets.update({f"vellum-gpu-runtime-0.1.10-{platform}.tar.gz",
                                         f"vellum-rmlui-sdk-0.1.10-{platform}.tar.gz",
                                         f"gpu-runtime-verification{suffix}.json",
@@ -460,11 +463,11 @@ class PublishStep(unittest.TestCase):
             expected_assets.update({f"sdk-verification{suffix}.json", f"sdk-installed-validation{suffix}.json"})
             if platform.startswith("darwin-"):
                 expected_assets.add(f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip")
-            if platform != "darwin-x64":
+            if platform not in {"darwin-x64", "linux-arm64"}:
                 expected_assets.add(f"web-payload{suffix}.json")
         expected_assets.add("release-assets-verification.json")
         self.assertEqual(len(release["assets"]), len(expected_assets))
-        self.assertEqual(len(release["assets"]), 62)
+        self.assertEqual(len(release["assets"]), 55)
         for platform in ("darwin-arm64", "darwin-x64"):
             self.assertIn(f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip",
                           {asset["name"] for asset in release["assets"]})
@@ -1497,9 +1500,9 @@ class Wiring(unittest.TestCase):
                                                         *matrix.ANDROID_PLATFORMS, *matrix.IOS_PLATFORMS)))
             self.assertEqual(outputs["legacy-only"], "false")
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
-        self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
+        self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.validation-matrix) }}", validation)
         self.assertIn("RELEASE_PLATFORM: ${{ matrix.platform }}", validation)
-        self.assertIn("RELEASE_MATRIX: ${{ needs.release-platforms.outputs.matrix }}", validation)
+        self.assertIn("RELEASE_MATRIX: ${{ needs.release-platforms.outputs.validation-matrix }}", validation)
         rehearsal = (WORKFLOWS / "release-publish-rehearsal.yml").read_text()
         selector = rehearsal.split("- name: Load the finalizer's release matrix", 1)[1].split("- name:", 1)[0]
         self.assertIn("SOURCE_COMMIT: ${{ github.sha }}", selector)
@@ -1757,11 +1760,6 @@ class IOSSdkReleaseContract(unittest.TestCase):
         self.assertIn("sdk-ios-simulator-release:", workflow)
         self.assertIn("vellum-gpu-ios-device-arm64-evidence", workflow)
         self.assertIn("vellum-gpu-ios-simulator-arm64-evidence", workflow)
-        selector = step_script("sdk-release.yml", "Select release platforms")
-        self.assertIn("sdk-ios-device-release", selector)
-        self.assertIn("sdk-ios-simulator-release", selector)
-        self.assertIn("ios-device-arm64", selector)
-        self.assertIn("ios-simulator-arm64", selector)
 
     def test_ios_view_audio_fetch_creates_output_directory_before_redirect(self) -> None:
         for family in ("device", "simulator"):
@@ -1832,7 +1830,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
                                   ("ios-device-arm64", "sdk-ios-device-release"),
                                   ("ios-simulator-arm64", "sdk-ios-simulator-release"),
                                   ("android-arm64-v8a", "sdk-android-release"),
-                                  ("android-x86_64", "sdk-android-release")):
+                                  ("android-x86_64", "sdk-android-release"),
+                                  ("linux-arm64", "sdk-linux-arm64-release")):
                 with self.subTest(platform=platform):
                     leg = root / "gpu" / platform
                     leg.mkdir(parents=True)

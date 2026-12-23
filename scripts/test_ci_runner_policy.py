@@ -172,11 +172,19 @@ STERILE_RUNS_ON = (
 )
 # Helper jobs in gpu-macos.yml, by name, with their exact runner. They never
 # run a proof, so they are not held to the GPU selector.
+LINUX_ARM64_RUNNER = """fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["ubuntu-24.04-arm"]')"""
+SDK_VALIDATOR_RUNNER = (
+    "${{ fromJSON(matrix.platform == 'linux-arm64' && (vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || "
+    """'["ubuntu-24.04-arm"]') || startsWith(matrix.platform, 'android-') && '["ubuntu-latest"]' || """
+    """matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || """
+    """vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}"""
+)
 GPU_HOSTED_JOBS = {
     "sdk-android-release": "runs-on: ubuntu-latest",
     "sdk-intel-release": "runs-on: macos-15-intel",
     "sdk-ios-device-release": "runs-on: macos-15",
     "sdk-ios-simulator-release": "runs-on: macos-15",
+    "sdk-linux-arm64-release": "runs-on: ${{ " + LINUX_ARM64_RUNNER + " }}",
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
     "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
@@ -495,10 +503,8 @@ PULP_VIEW_AUDIO_FETCHES = {
     PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH,
     "sdk-release.yml": PULP_VIEW_AUDIO_RELEASE_FETCH,
 }
-# The iOS release legs run as independent jobs, so each materializes the same
-# attested archive in its own output directory. Keep both forms byte-for-byte
-# reviewed just like the shared fetch above.
-PULP_VIEW_AUDIO_IOS_FETCHES = {
+# Each platform release job fetches the attested archive into its own directory.
+PULP_VIEW_AUDIO_PLATFORM_FETCHES = {
     "sdk-ios-device-release": '''      - name: Fetch and verify the pinned Pulp view-audio archive
         shell: bash
         env:
@@ -523,9 +529,21 @@ PULP_VIEW_AUDIO_IOS_FETCHES = {
             --repository Generous-Corp/pulp \\
             --output-dir "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio" \\
             --json > "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio-archive.json"''',
+    "sdk-linux-arm64-release": r'''      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sdk-linux-arm64"
+          python3 tools/mirror/fetch_view_audio_archive.py \
+            --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp \
+            --output-dir "$RUNNER_TEMP/linux-pulp-view-audio" \
+            --json > "$RUNNER_TEMP/sdk-linux-arm64/pulp-view-audio-archive.json"''',
 }
-PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW = {
-    PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_IOS_FETCHES,
+PULP_VIEW_AUDIO_PLATFORM_FETCHES_BY_WORKFLOW = {
+    PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_PLATFORM_FETCHES,
 }
 # The single use of the pinned repository outside the fetch step.
 PINNED_PULP_GIT_DIR_USE = f"            --mirror-edge-pulp-root {PINNED_PULP_GIT_DIR} \\"
@@ -844,7 +862,7 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
             reaching += 1
             form = step_text(step)
             allowed = {PULP_VIEW_AUDIO_FETCHES.get(workflow)}
-            allowed.update(PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
+            allowed.update(PULP_VIEW_AUDIO_PLATFORM_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
             if form not in allowed:
                 problems.append(f"{label} is not the canonical view-audio archive fetch")
             else:
@@ -903,7 +921,7 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
     if fetches > 1:
         problems.append("more than one pinned Pulp fetch step")
     expected_forms = [PULP_VIEW_AUDIO_FETCHES.get(workflow)]
-    expected_forms.extend(PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
+    expected_forms.extend(PULP_VIEW_AUDIO_PLATFORM_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
     for form in expected_forms:
         if form is not None and archive_fetch_forms.get(form, 0) != 1:
             problems.append("missing or repeated view-audio archive fetch step")
@@ -1036,10 +1054,7 @@ INTEL_RUNNER_SCOPE = {("gpu-macos-intel.yml", "darwin-x64"), ("gpu-macos.yml", "
 # The SDK validator picks the Intel runner only for its darwin-x64 matrix entry,
 # so its job-level runs-on is this exact expression and nothing else.
 INTEL_CONDITIONAL_RUNS_ON = {
-    ("sdk-release.yml", "validate-sdk-artifacts"):
-        "${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
-        "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
-        "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
+    ("sdk-release.yml", "validate-sdk-artifacts"): SDK_VALIDATOR_RUNNER,
 }
 
 
@@ -2093,9 +2108,12 @@ class RunnerPolicyTests(unittest.TestCase):
         for needle in ("renderer-binding.json", "renderer_lock_sha256",
                        "renderer_archive_sha256", "renderer binding does not match the tagged source"):
             self.assertIn(needle, verifier)
-        self.assertIn("python3 -I scripts/renderer_platform_evidence.py verify", eligibility)
-        self.assertIn('--release "$platform_release" --platform "$platform"', eligibility)
-        self.assertIn('--expected-digest "$platform_digest"', eligibility)
+        self.assertIn('bash scripts/verify_sdk_renderer_platform.sh "$lock_root/renderer-lock.json" "$platform"',
+                      eligibility)
+        verifier = (ROOT / "scripts/verify_sdk_renderer_platform.sh").read_text()
+        self.assertIn("python3 -I scripts/renderer_platform_evidence.py verify", verifier)
+        self.assertIn('--release "$platform_release" --platform "$platform"', verifier)
+        self.assertIn('--expected-digest "$platform_digest"', verifier)
         self.assertIn('renderer-lock.json" "$platform"', eligibility)
         self.assertIn("ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64", eligibility)
         # Negative control: the leg-binding loop is required in addition to the
@@ -2189,10 +2207,8 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn('{builder}/releases/download/{tag}/{name}', eligibility_step)
         self.assertNotIn('asset["url"]', eligibility_step)
         self.assertIn("python3 -I tools/provenance/verify_renderer_dependency.py", eligibility_step)
-        self.assertIn("python3 -I scripts/renderer_platform_evidence.py verify", eligibility_step)
-        self.assertIn('--release "$platform_release" --platform "$platform"', eligibility_step)
-        self.assertIn('--expected-digest "$platform_digest"', eligibility_step)
-        self.assertIn('renderer-lock.json" "$platform"', eligibility_step)
+        self.assertIn('bash scripts/verify_sdk_renderer_platform.sh "$lock_root/renderer-lock.json" "$platform"',
+                      eligibility_step)
         self.assertIn("ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64", eligibility_step)
         # The release JSON comes from the authenticated API, not plain curl.
         self.assertIn('gh api "${url#api:}"', eligibility_step)
@@ -2811,9 +2827,7 @@ class RunnerPolicyTests(unittest.TestCase):
                 self.assertEqual(
                     set(runs_on_lines),
                     {
-                        "runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
-                        "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
-                        "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
+                        "runs-on: " + SDK_VALIDATOR_RUNNER,
                         "runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || "
                         "'[\"ubuntu-latest\"]') }}",
                     },
@@ -3532,7 +3546,7 @@ class RunnerPolicyTests(unittest.TestCase):
             output = root / "output"
             output.write_text("")
             subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                           env={**os.environ, "SOURCE_COMMIT": boundary, "GITHUB_OUTPUT": str(output)})
+                           env={**os.environ, "GITHUB_WORKSPACE": str(ROOT), "SOURCE_COMMIT": boundary, "GITHUB_OUTPUT": str(output)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs["legacy-only"], "true")
             self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
@@ -3545,7 +3559,7 @@ class RunnerPolicyTests(unittest.TestCase):
 
             output.write_text("")
             subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                           env={**os.environ, "SOURCE_COMMIT": new, "GITHUB_OUTPUT": str(output)})
+                           env={**os.environ, "GITHUB_WORKSPACE": str(ROOT), "SOURCE_COMMIT": new, "GITHUB_OUTPUT": str(output)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs["legacy-only"], "false")
             matrix = json.loads(outputs["matrix"])
@@ -3559,8 +3573,7 @@ class RunnerPolicyTests(unittest.TestCase):
             android_source = git("rev-parse", "HEAD")
             output.write_text("")
             subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                           env={**os.environ, "SOURCE_COMMIT": android_source, "GITHUB_OUTPUT": str(output),
-                                "GITHUB_WORKSPACE": str(ROOT)})
+                           env={**os.environ, "GITHUB_WORKSPACE": str(ROOT), "SOURCE_COMMIT": android_source, "GITHUB_OUTPUT": str(output)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
                              ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64",
@@ -3571,13 +3584,13 @@ class RunnerPolicyTests(unittest.TestCase):
             missing_intel = git("rev-parse", "HEAD")
             output.write_text("")
             result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True, text=True,
-                                    env={**os.environ, "SOURCE_COMMIT": missing_intel, "GITHUB_OUTPUT": str(output)})
+                                    env={**os.environ, "GITHUB_WORKSPACE": str(ROOT), "SOURCE_COMMIT": missing_intel, "GITHUB_OUTPUT": str(output)})
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("outside the pinned legacy history", result.stderr)
             self.assertEqual(output.read_text(), "")
             output.write_text("")
             result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True,
-                                    env={**os.environ, "SOURCE_COMMIT": "0" * 40, "GITHUB_OUTPUT": str(output)})
+                                    env={**os.environ, "GITHUB_WORKSPACE": str(ROOT), "SOURCE_COMMIT": "0" * 40, "GITHUB_OUTPUT": str(output)})
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(output.read_text(), "")
 
@@ -3670,7 +3683,7 @@ class RunnerPolicyTests(unittest.TestCase):
         jobs = workflow_jobs(gpu)
         self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
                                         "gpu-macos-arm64", "gpu-package-offslot", "sdk-android-release", "sdk-intel-release",
-                                        "sdk-ios-device-release", "sdk-ios-simulator-release", "sterile-consumer"])
+                                        "sdk-ios-device-release", "sdk-ios-simulator-release", "sdk-linux-arm64-release", "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
         # needs only decide, and runs whatever it concluded.
@@ -3721,6 +3734,7 @@ class RunnerPolicyTests(unittest.TestCase):
             "Build matching universal application payload",
             "Build both Android SDKs",
             "Build the Intel SDK twice and compare the archives",
+            "Build both Linux ARM64 SDK archives",
             "Build the device SDK release artifact",
             "Build the simulator SDK release artifact",
         ])
@@ -5195,6 +5209,9 @@ class ReleaseShapeTests(unittest.TestCase):
             run_block(finalizer, "Download exact release-shaped artifacts"),
             "set -euo pipefail",
             "# Whether releases are immutable is read live now", through=False)
+        release_matrix = run_block(finalizer, "Resolve the optional Linux ARM64 release leg")
+        script += "\n" + script_span(release_matrix, "python3 -I scripts/sdk_release_matrix.py checksums",
+                                       "python3 -I scripts/sdk_release_matrix.py bind-trust")
         runner = self.root / "runner"
         trusted = runner / f"trusted/vellum-trusted-sdk-validation-{self.platform}"
         trusted.mkdir(parents=True)
