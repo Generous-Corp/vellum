@@ -3,6 +3,7 @@
 
 #include "native_materializer_support.hpp"
 
+#include <vellum/render/headless_surface.hpp>
 #include <vellum/view/design_ir_io.hpp>
 
 #include <cstdlib>
@@ -263,6 +264,65 @@ FRAMEWORK_TEST(native_background_layers_retain_css_list_pairing_in_portable_pain
     require(apply_css_background_gradient(
         overflow_position, "linear-gradient(to right, #ff0000, #0000ff)"));
     CHECK(shader_count(overflow_position) == 0);
+}
+
+FRAMEWORK_TEST(captured_backing_preserves_png_row_orientation) {
+    if (!raw_rgba_render_available())
+        SKIP("Skia raw RGBA raster backend unavailable");
+
+    using vellum::render::HeadlessSurface;
+    const std::vector<uint8_t> upright{
+        255, 0, 0, 255, 0, 255, 0, 255,
+        0, 0, 255, 255, 255, 255, 0, 255,
+    };
+    auto inverted = upright;
+    std::rotate(inverted.begin(), inverted.begin() + 8, inverted.end());
+    const TempDir document("captured-backing");
+    const auto render = [&](const std::vector<uint8_t>& pixels, const char* name) {
+        HeadlessSurface::Rgba source;
+        source.width = 2;
+        source.height = 2;
+        source.pixels = pixels;
+        const auto png = HeadlessSurface::encode_png(source);
+        require(!png.empty());
+        const auto path = document.path / name;
+        {
+            std::ofstream stream(path, std::ios::binary);
+            stream.write(reinterpret_cast<const char*>(png.data()), png.size());
+            require(stream.good());
+        }
+
+        DesignIR ir;
+        ir.root.type = "frame";
+        ir.root.render_mode = NodeRenderMode::faithful_capture;
+        ir.root.style.width = 2;
+        ir.root.style.height = 2;
+        ir.root.capture_asset_id = "reference:browser-static";
+        ir.root.attributes["asset_ref"] = *ir.root.capture_asset_id;
+        ir.root.attributes["asset_path"] = name;
+        IRAssetRef asset;
+        asset.asset_id = *ir.root.capture_asset_id;
+        asset.original_uri = "pulp-capture:///browser-static.png";
+        asset.local_path = name;
+        asset.mime = "image/png";
+        asset.content_hash = vellum::runtime::sha256_hex(std::string_view(
+            reinterpret_cast<const char*>(png.data()), png.size()));
+        asset.width = 2;
+        asset.height = 2;
+        ir.asset_manifest.assets.push_back(asset);
+
+        auto root = build_native_view_tree(
+            ir, ir.asset_manifest, {.asset_base_directory = document.path});
+        require(root != nullptr);
+        root->set_bounds({0, 0, 2, 2});
+        uint32_t width = 0, height = 0;
+        auto result = render_to_rgba(*root, 2, 2, 1.0f, &width, &height);
+        require(width == 2);
+        require(height == 2);
+        return result;
+    };
+    CHECK(render(upright, "upright.png") == upright);
+    CHECK(render(inverted, "inverted.png") == inverted);
 }
 
 FRAMEWORK_TEST(native_background_size_repeat_and_position_retain_browser_pixels) {
