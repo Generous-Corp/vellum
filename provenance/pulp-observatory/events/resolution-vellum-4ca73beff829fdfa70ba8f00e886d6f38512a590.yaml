@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-4ca73beff829fdfa70ba8f00e886d6f38512a590",
+  "kind": "resolution",
+  "created_at": "2026-12-23T09:00:00Z",
+  "resolves": "vellum-4ca73beff829fdfa70ba8f00e886d6f38512a590",
+  "disposition": "framework-only",
+  "rationale": "The commit changes authoring/source-detect.js and its Vellum source-detect/source-router tests. The frozen Pulp tree has no corresponding authoring/source-detect.js path, so this test-only source fingerprint refinement has no Pulp consumer.",
+  "owner": "@codex",
+  "linked_commits": [
+    "4ca73beff829fdfa70ba8f00e886d6f38512a590"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

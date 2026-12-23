@@ -200,6 +200,31 @@ observatory:
     write(root / observatory.REPORT_MD_PATH, observatory.render_markdown(initial))
 
 
+class ImporterResolutionTests(unittest.TestCase):
+    def test_effective_resolution_links_match_importer_receipts(self) -> None:
+        cases = (
+            ("2c80450621bd148e6620294d5f753f2bf61fe346", "skia-raster-surface"),
+            ("cfe23962dbb66bd7d2dfdd683f639ddc0c3c8526", "chromium-lower"),
+        )
+        effective = {
+            event["event_id"]: event
+            for event in observatory.effective_observations(
+                observatory.load_events(observatory.ROOT)
+            )
+        }
+        for source_commit, importer in cases:
+            with self.subTest(importer=importer):
+                event = effective[f"vellum-{source_commit}"]
+                receipt = observatory.load_json(
+                    observatory.ROOT / "provenance/importers" / f"{importer}.json"
+                )
+                for commit in event["linked_commits"]:
+                    self.assertRegex(commit, r"^[0-9a-f]{40}$")
+                self.assertEqual(
+                    event["linked_commits"], sorted({source_commit, receipt["origin_commit"]})
+                )
+
+
 class GitInputTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = self.enterContext(tempfile.TemporaryDirectory())

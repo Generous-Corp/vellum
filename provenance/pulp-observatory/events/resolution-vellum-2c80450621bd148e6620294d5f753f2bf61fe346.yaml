@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-2c80450621bd148e6620294d5f753f2bf61fe346",
+  "kind": "resolution",
+  "created_at": "2026-12-23T09:00:00Z",
+  "resolves": "vellum-2c80450621bd148e6620294d5f753f2bf61fe346",
+  "disposition": "ported",
+  "rationale": "provenance/importers/skia-raster-surface.json records the Vellum CPU Skia screenshot port from Pulp core/view/src/screenshot_skia.cpp and the test port from test/test_screenshot.cpp at the frozen Pulp provenance.",
+  "owner": "@codex",
+  "linked_commits": [
+    "2c80450621bd148e6620294d5f753f2bf61fe346",
+    "39547cc63baac08da2f82e13bcba272779eb01"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

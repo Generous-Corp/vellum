@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-f0d19d5283d8bc921c26a1e369068e4c78726fb4",
+  "kind": "resolution",
+  "created_at": "2026-12-23T09:00:00Z",
+  "resolves": "vellum-f0d19d5283d8bc921c26a1e369068e4c78726fb4",
+  "disposition": "ported",
+  "rationale": "provenance/importers/generate-js.json records the exact Pulp DesignIR emitter sources and test blobs used by packages/vellum-design-ir/src/generate-js.js and its test.",
+  "owner": "@codex",
+  "linked_commits": [
+    "13c409bb655d5ae1da61121ea6c4f51b6ad78dcb",
+    "f0d19d5283d8bc921c26a1e369068e4c78726fb4"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
