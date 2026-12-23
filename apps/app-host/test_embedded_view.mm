@@ -196,6 +196,16 @@ int main() {
             std::cerr << "pointer capture survived window deactivation\n";
             return 1;
         }
+        const auto beforeAction = observed.size();
+        if (vellum::app_host::dispatch_application_action(parent, "adjust", "null", error) ||
+            observed.size() != beforeAction ||
+            !vellum::app_host::dispatch_application_action(view, "adjust", R"({"deltaY":25})", error) ||
+            observed.size() != beforeAction + 1 ||
+            observed.back() != R"({"pressure":1.3,"held":false,"cancelled":true})") {
+            std::cerr << "Embedded host action did not publish the updated model: " << error << '\n';
+            return 1;
+        }
+
         [view removeFromSuperview];
         NSWindow* window = [[NSWindow alloc]
             initWithContentRect:NSMakeRect(0, 0, 100, 60)

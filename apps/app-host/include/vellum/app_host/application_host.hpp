@@ -31,6 +31,11 @@ NSView* create_application_view(NSRect frame, const std::filesystem::path& bundl
 bool capture_application_view(NSView* view, std::vector<std::uint8_t>& png,
                               std::string& error);
 
+/// Dispatches a named application action with a JSON payload on the UI thread.
+/// Call outside the view's state observer.
+bool dispatch_application_action(NSView* view, std::string_view action,
+                                 std::string_view payload_json, std::string& error);
+
 enum class PointerPhase { down, move, up, cancel };
 
 /// Uses the view's normal native hit testing and pointer capture.
