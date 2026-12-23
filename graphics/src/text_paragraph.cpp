@@ -117,9 +117,12 @@ SkFontStyle font_style(const ParagraphRunStyle& style) {
 
 struct PackagedFontSet {
     sk_sp<skia::textlayout::FontCollection> collection;
+    sk_sp<skia::textlayout::TypefaceFontProvider> provider;
+    sk_sp<SkFontMgr> platform;
     std::vector<sk_sp<SkTypeface>> typefaces;
     /// The family name of each of `typefaces`.
     std::vector<SkString> families;
+    std::vector<SkString> local_families;
     /// The code points each run text was found to miss, by policy, family and
     /// text, so an unchanged text is not scanned again every frame.
     std::unordered_map<std::string, std::vector<std::uint32_t>> missing;
@@ -237,9 +240,9 @@ PackagedFontSet* packaged_fonts(const std::filesystem::path& directory,
         }
         loaded.collection = sk_make_sp<skia::textlayout::FontCollection>();
         loaded.collection->setAssetFontManager(provider);
-        // The packaged asset manager wins for matching families. Explicit
-        // names may then resolve locally without enabling glyph fallback.
-        loaded.collection->setDefaultFontManager(manager, std::vector<SkString>{
+        loaded.provider = provider;
+        loaded.platform = manager;
+        loaded.collection->setDefaultFontManager(provider, std::vector<SkString>{
             SkString("Inter"), SkString("Noto Sans JP"), SkString("Noto Sans Arabic")});
         loaded.collection->disableFontFallback();
         cached = font_cache.emplace(cache_key, std::move(loaded)).first;
@@ -297,6 +300,39 @@ std::vector<SkString> run_families(std::string_view font_family) {
     return families;
 }
 
+// SkParagraph applies the asset families first. Register exact local CSS
+// families in that same provider so a packaged fallback cannot outrank them.
+void register_local_families(const std::vector<SkString>& families, PackagedFontSet& fonts) {
+    const auto same_family = [](const SkString& a, const SkString& b) {
+        return std::equal(a.c_str(), a.c_str() + a.size(), b.c_str(), b.c_str() + b.size(),
+            [](unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); });
+    };
+    bool added = false;
+    for (const auto& family : families) {
+        const auto named = [&](const SkString& known) { return same_family(family, known); };
+        if (std::any_of(fonts.families.begin(), fonts.families.end(), named) ||
+            std::any_of(fonts.local_families.begin(), fonts.local_families.end(), named))
+            continue;
+        auto styles = fonts.platform->matchFamily(family.c_str());
+        if (!styles) continue;
+        bool registered = false;
+        for (int index = 0; index < styles->count(); ++index) {
+            auto face = styles->createTypeface(index);
+            if (!face) continue;
+            SkString actual;
+            face->getFamilyName(&actual);
+            if (!same_family(family, actual)) continue;
+            fonts.provider->registerTypeface(std::move(face), family);
+            registered = true;
+        }
+        if (registered) {
+            fonts.local_families.push_back(family);
+            added = true;
+        }
+    }
+    if (added) fonts.collection->clearCaches();
+}
+
 // Whether a face of one of `families` has a glyph for `code_point`.
 bool families_cover(std::uint32_t code_point, const std::vector<SkString>& families,
                     const PackagedFontSet& fonts) {
@@ -331,7 +367,8 @@ void collect_missing_glyphs(const GlyphQuery& query, MissingGlyphs policy,
         return;
     }
     const auto families = run_families(family);
-    const auto faces = fonts.collection->findTypefaces(families, SkFontStyle::Normal());
+    register_local_families(families, fonts);
+    const auto named_faces = fonts.collection->findTypefaces(families, SkFontStyle::Normal());
     const auto& unicode = text_unicode();
     std::vector<std::uint32_t> found;
     for (std::size_t offset = 0U; offset < text.size();) {
@@ -342,7 +379,7 @@ void collect_missing_glyphs(const GlyphQuery& query, MissingGlyphs policy,
             ? families_cover(decoded.code_point, families, fonts) ||
                   (unicode && unicode->isDefaultIgnorable(static_cast<SkUnichar>(decoded.code_point)))
             : has_packaged_glyph(decoded.code_point, fonts.typefaces);
-        if (!covered && !has_packaged_glyph(decoded.code_point, faces))
+        if (!covered && !has_packaged_glyph(decoded.code_point, named_faces))
             found.push_back(decoded.code_point);
     }
     constexpr std::size_t kMissingBudget = 8U * 1024U * 1024U;
@@ -376,9 +413,11 @@ bool shape_paragraph(const ParagraphRequest& request, ShapedParagraph& shaped,
         set_error(error, "Vellum could not create the ICU text segmenter");
         return false;
     }
-    const auto* fonts = packaged_fonts(font_directory(request.font_directory), error);
+    auto* fonts = packaged_fonts(font_directory(request.font_directory), error);
     if (fonts == nullptr) return false;
 
+    for (const auto& run : request.runs)
+        register_local_families(run_families(run.style.font_family), *fonts);
     const auto& wrap = request.wrap;
     skia::textlayout::ParagraphStyle paragraph_style;
     if (wrap) {
