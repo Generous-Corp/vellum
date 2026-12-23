@@ -496,7 +496,9 @@ class DesignSceneTests(unittest.TestCase):
         return Image(self.out), findings
 
     def test_layout_is_painted_where_it_is_solved(self) -> None:
-        colours = ["#ff0000", "#00ff00", "#0000ff", "#ff00ff"]
+        colours = ["#ff0000", "#00ff00", "#0000ff", "#ff00ff", "#00ffff", "#ffff00"]
+        # Pixels a later child lies over.
+        covered = {"edges": {0: 21}, "absolute": {0: 700, 2: 700}}
         for name, expected in {
             "wrap": [(10, 5, 95, 40), (115, 5, 95, 40), (10, 245, 95, 40)],
             "grow": [(0, 30, 40, 40), (60, 40, 180, 20), (260, 70, 40, 30)],
@@ -507,15 +509,16 @@ class DesignSceneTests(unittest.TestCase):
             # The fourth child is display: none.
             "grid": [(0, 0, 100, 100), (110, 110, 210, 100), (220, 0, 100, 100), None],
             "constraints": [(100, 0, 100, 40), (200, 40, 100, 40), (0, 80, 100, 120)],
+            "absolute": [(0, 0, 100, 50), (20, 200, 80, 40), (0, 60, 100, 60), (140, 10, 120, 30),
+                         (30, 40, 90, 30), (300, 270, 80, 20)],
         }.items():
             with self.subTest(name):
                 document = self.cases[name]
                 for child, colour in zip(document["root"]["children"], colours):
                     child["properties"]["paint"] = {"backgroundColor": colour}
                 image, _ = self.draw(document)
-                # The third child of "edges" lies over 7 by 3 pixels of the first.
-                covered = [21 if name == "edges" else 0, 0, 0, 0]
-                self.assertEqual([image.box(*each) for each in zip(colours[:len(expected)], covered)], expected)
+                self.assertEqual([image.box(colour, covered.get(name, {}).get(i, 0))
+                                  for i, colour in enumerate(colours[:len(expected)])], expected)
 
     def test_shapes_are_painted(self) -> None:
         document = self.cases["shapes"]
@@ -547,6 +550,19 @@ class DesignSceneTests(unittest.TestCase):
         self.assertEqual(len(findings), 1, findings)
         self.assertTrue(findings[0].startswith("[warning] VELLUM_TEXT_GLYPH_MISSING at renderer/1:46 text: "))
         self.assertIn("U+1F600", findings[0])
+
+        def ink(picture: Image) -> tuple[int, int]:
+            """The last column with ink in the first line, and its painted pixels."""
+            found = [x for row in picture.rows[:28] for x, pixel in enumerate(row) if pixel[3] > 127]
+            return max(found), len(found)
+
+        style = document["root"]["children"][0]["properties"]["text"]
+        right, pixels = ink(image)
+        style["letterSpacing"] = 0
+        tight = self.draw(document)[0]
+        self.assertAlmostEqual(right - ink(tight)[0], 7, delta=1, msg="each of 8 letters is a pixel apart")
+        style["fontWeight"] = 400
+        self.assertGreater(ink(tight)[1], ink(self.draw(document)[0])[1] * 1.2, "bold text has more ink")
 
         fonts = self.cases["fonts"]
         node = fonts["root"]["children"][0]
