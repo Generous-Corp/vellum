@@ -251,6 +251,9 @@ vellum::graphics::TextStyle text_style(
         fallback.font_weight = static_cast<int>(std::lround(std::clamp(weight, 100.0F, 900.0F)));
     }
     if (const auto color = parse_color(style[@"color"])) fallback.color = *color;
+    if ([style[@"fontStyle"] isKindOfClass:NSString.class]) {
+        fallback.italic = [style[@"fontStyle"] isEqualToString:@"italic"];
+    }
     if ([style[@"textDecoration"] isKindOfClass:NSString.class]) {
         NSString* decoration = style[@"textDecoration"];
         fallback.underline = [decoration containsString:@"underline"];
@@ -2793,6 +2796,7 @@ bool materialize_node(
         output.fill = base_style.color;
         output.underline = base_style.underline;
         output.strikethrough = base_style.strikethrough;
+        output.italic = base_style.italic;
         if ([type isEqualToString:@"text"]) {
             for (id child_value in array_or_empty(source[@"children"])) {
                 if (![child_value isKindOfClass:NSDictionary.class]) continue;

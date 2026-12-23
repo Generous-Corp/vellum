@@ -226,6 +226,7 @@ struct TextStyleFields final {
     Color color;
     bool underline;
     bool strikethrough;
+    bool italic;
 };
 struct TextRunFields final {
     std::string text;
@@ -241,7 +242,8 @@ inline bool same_style(const TextStyle& a, const TextStyle& b) noexcept {
     return a.font_family == b.font_family && a.font_weight == b.font_weight &&
            same_bits(a.font_size, b.font_size) &&
            same_bits(a.letter_spacing, b.letter_spacing) && same_bits(a.color, b.color) &&
-           a.underline == b.underline && a.strikethrough == b.strikethrough;
+           a.underline == b.underline && a.strikethrough == b.strikethrough &&
+           a.italic == b.italic;
 }
 
 inline bool same_text_layout(const std::optional<TextLayout>& a,
@@ -289,6 +291,7 @@ struct ParagraphKeyHash final {
             hasher.add_value(run.style.font_weight);
             hasher.add_value(run.style.font_size);
             hasher.add_value(run.style.letter_spacing);
+            hasher.add_value(run.style.italic);
             hasher.add_value(run.style.color);
             hasher.add_value(run.style.underline);
             hasher.add_value(run.style.strikethrough);

@@ -345,6 +345,7 @@ void paragraph_keys() {
     differs("size", [](ParagraphKey& key) { key.runs[0].style.font_size = 13.5F; });
     differs("letter spacing sign",
             [](ParagraphKey& key) { key.runs[0].style.letter_spacing = -0.0F; });
+    differs("italic", [](ParagraphKey& key) { key.runs[0].style.italic = true; });
     differs("colour", [](ParagraphKey& key) { key.runs[0].style.color.alpha = 0.5F; });
     differs("red", [](ParagraphKey& key) { key.runs[1].style.color.red = 0.5F; });
     differs("underline", [](ParagraphKey& key) { key.runs[1].style.underline = false; });

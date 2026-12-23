@@ -144,7 +144,7 @@ bool same_style(const TextStyle& a, const TextStyle& b) {
     return a.font_family == b.font_family && a.font_weight == b.font_weight &&
            same_float(a.font_size, b.font_size) && same_float(a.letter_spacing, b.letter_spacing) &&
            same_color(a.color, b.color) && a.underline == b.underline &&
-           a.strikethrough == b.strikethrough;
+           a.strikethrough == b.strikethrough && a.italic == b.italic;
 }
 
 bool same_text_layout(const std::optional<TextLayout>& a, const std::optional<TextLayout>& b) {
@@ -353,6 +353,7 @@ SceneNode paint_fields(const SceneNode& node) {
     copy.font_family = node.font_family;
     copy.font_weight = node.font_weight;
     copy.letter_spacing = node.letter_spacing;
+    copy.italic = node.italic;
     copy.underline = node.underline;
     copy.strikethrough = node.strikethrough;
     copy.text_runs = node.text_runs;
@@ -1223,6 +1224,7 @@ bool paint_differs(const SceneNode& previous, const SceneNode& next) {
                !same_float(previous.letter_spacing, next.letter_spacing) ||
                previous.underline != next.underline ||
                previous.strikethrough != next.strikethrough ||
+               previous.italic != next.italic ||
                !same_text_layout(previous.text_layout, next.text_layout) ||
                !same_gradients(previous.fill_gradients, next.fill_gradients) ||
                !same_shadows(previous.box_shadows, next.box_shadows) ||

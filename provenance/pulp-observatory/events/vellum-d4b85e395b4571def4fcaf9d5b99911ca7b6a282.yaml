@@ -1,0 +1,48 @@
+{
+  "class": "importer",
+  "contract_keys": [
+    "canvas-kernel",
+    "capture-primitives",
+    "macos-shell"
+  ],
+  "contract_tests": [
+    "vellum.authoring",
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-23T22:35:24Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-d4b85e395b4571def4fcaf9d5b99911ca7b6a282",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "canvas-kernel",
+    "capture-primitives",
+    "macos-shell"
+  ],
+  "mapped_paths": [
+    "apps/app-host/test_html_import_geometry.py",
+    "graphics/src/skia_dawn_surface.cpp",
+    "graphics/tests/device_recovery_gpu_test.cpp"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "30f8dada74654fe626548ba5d31f0bfc6e79a6c0",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "4ea05dbaf077961aa7a1aa4ab6cb138f86ac8ce1",
+    "to_commit": "d4b85e395b4571def4fcaf9d5b99911ca7b6a282"
+  },
+  "schema_api_deltas": [],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "d4b85e395b4571def4fcaf9d5b99911ca7b6a282",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
