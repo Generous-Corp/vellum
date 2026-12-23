@@ -28,6 +28,7 @@ constexpr Verb kVerbs[] = {
     {"variants", vellum::design_tool::run_variants, "collapse variant names into a component contract"},
     {"tweak", vellum::design_tool::run_tweak, "read or update an artifact's EDITMODE parameters"},
     {"export-tokens", vellum::design_tool::run_export_tokens, "export a theme as design tokens"},
+    {"scene", vellum::design_tool::run_scene, "draw a DesignIR document to a PNG"},
 };
 
 void print_usage(std::ostream& out) {

@@ -4548,6 +4548,11 @@ std::uint32_t internal_sample_count() noexcept { return internal_samples; }
 
 }  // namespace testing
 
+std::vector<LoweringDiagnostic> skia_missing_glyph_diagnostics(const Scene& scene,
+                                                              std::string_view font_directory) {
+    return missing_glyph_diagnostics(scene, font_directory);
+}
+
 const std::vector<LoweringDiagnostic>& SkiaDawnSurface::diagnostics() const noexcept {
     return impl_->diagnostics();
 }

@@ -18,6 +18,7 @@
       {"pulp_path": "tools/figma-plugin/test/transform.test.ts", "pulp_sha256": "f238f28b63ddccecbc36eee99527a34962f6eb253821329eb35259642832e1cc", "vellum_path": "fixtures/design-ir/renderer-sources.json"},
       {"pulp_path": "tools/figma-plugin/test/text-runs.test.ts", "pulp_sha256": "c1bd2ac2eaaf21465cc3992c15ff6f16deb7dccf38dfd0463f271d72f08aedaa", "vellum_path": "fixtures/design-ir/renderer-sources.json"},
       {"pulp_path": "test/test_font_rendering_goldens.cpp", "pulp_sha256": "603a8bf95faff9743ef469813c78334bc3ddf1e9075d1e3f768f4d8d098b57ba", "vellum_path": "authoring/design_pipeline/tests/design_ir_renderer_test.cpp"},
+      {"pulp_path": "test/test_font_rendering_goldens.cpp", "pulp_sha256": "603a8bf95faff9743ef469813c78334bc3ddf1e9075d1e3f768f4d8d098b57ba", "vellum_path": "cli/tests/test_design_tool.py"},
       {"pulp_path": "test/test_import_object_coverage.cpp", "pulp_sha256": "207a1824609c24da3312b7db98345c5d57c8747f1c6d9e687df6f22c4e63578e", "vellum_path": "authoring/design_pipeline/tests/design_ir_renderer_test.cpp"}
     ]
   }

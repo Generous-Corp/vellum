@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 
 namespace {
@@ -383,6 +384,11 @@ void check_refusals(const ValueView& document) {
     const auto child = choc::json::toString(document["root"]["children"][0]["id"]);
     check(refused(swapped(child, choc::json::toString(document["root"]["id"])), kInvalidDesignIrCode), "a repeated id");
     check(refused(lower_design_ir_json(std::string(100000, '[')), kInvalidDesignIrCode), "refuses deep nesting");
+    for (const float bad : {0.0F, -1.0F, std::numeric_limits<float>::infinity(), std::nanf("")}) {
+        check(refused(lower_design_ir_json(text, DesignIrSize{bad, 10.0F}), kInvalidDesignIrCode) &&
+                  refused(lower_design_ir_json(text, DesignIrSize{10.0F, bad}), kInvalidDesignIrCode),
+              "a size of " + std::to_string(bad) + " is refused");
+    }
     check(refused(swapped("\"schemaVersion\": ", "\"schemaVersion\": 9"), kInvalidDesignIrCode), "a newer schema");
 }
 

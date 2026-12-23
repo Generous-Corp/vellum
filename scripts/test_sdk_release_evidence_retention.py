@@ -602,6 +602,205 @@ class RendererBindingTest(unittest.TestCase):
             self.assertIn("strict receipt", done.stderr)
 
 
+class InlinePlatformSelectorTest(unittest.TestCase):
+    def test_selector_checks_out_full_history(self) -> None:
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["release-platforms"]["steps"]
+        selector, = [step for step in steps if step.get("id") == "platforms"]
+        checkout, = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+        self.assertLess(steps.index(checkout), steps.index(selector))
+        self.assertEqual(checkout["with"]["fetch-depth"], 0)
+
+    def test_only_a_valid_legacy_mapping_omits_intel(self) -> None:
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        steps = workflow["jobs"]["release-platforms"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "platforms"]
+        pin = "ba6155af35c659356d557b55a5def33d598f64b6"
+        self.assertIn("legacy_boundary=" + pin, body)
+        legacy = ("jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n"
+                  "    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo fixture\n")
+        cases = [
+            ("intel", "jobs:\n  sdk-intel-release:\n    name: sdk-intel-release\n    runs-on: macos-15-intel\n    steps:\n      - uses: actions/checkout@v4\n      - run: compare_sdk_archives.py\n      - uses: actions/upload-artifact@v4\n", 0, 2),
+            ("legacy", legacy, 0, 1),
+            ("multiple documents", legacy + "---\n" + legacy, 2, None),
+            ("null runner", legacy.replace("macos-15", "null"), 2, None),
+            ("mapping runner", legacy.replace("macos-15", "{}"), 2, None),
+            ("missing steps", legacy.split("    steps:")[0], 2, None),
+            ("malformed legacy declaration", "jobs:\n  gpu-macos-arm64: []\n", 2, None),
+            ("unnamed legacy declaration", "jobs:\n  gpu-macos-arm64:\n    runs-on: macos-15\n", 2, None),
+            ("missing jobs", "name: build\n", 2, None),
+            ("malformed jobs", "jobs: []\n", 2, None),
+            ("null jobs", "jobs: null\n", 2, None),
+            ("non-hash declaration", "jobs:\n  sdk-intel-release: []\n", 2, None),
+            ("null declaration", "jobs:\n  sdk-intel-release: null\n", 2, None),
+            ("wrong runner", "jobs:\n  sdk-intel-release:\n    runs-on: macos-15\n", 2, None),
+            ("missing runner", "jobs:\n  sdk-intel-release: {}\n", 2, None),
+            ("invalid YAML", "jobs: [\n", 2, None),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=root, text=True,
+                                               stderr=subprocess.PIPE).strip()
+            git("init", "-q")
+            git("config", "user.name", "Selector Test")
+            git("config", "user.email", "selector@example.invalid")
+            tagged = root / ".github/workflows/gpu-macos.yml"
+            tagged.parent.mkdir(parents=True)
+            tagged.write_text(legacy)
+            git("add", ".github")
+            git("commit", "-qm", "legacy source")
+            legacy_source = git("rev-parse", "HEAD")
+            git("commit", "-qm", "legacy boundary", "--allow-empty")
+            boundary = git("rev-parse", "HEAD")
+            body = body.replace(pin, boundary)
+            output = root / "output"
+            for name, text, status, count in cases:
+                with self.subTest(case=name):
+                    tagged.write_text(text)
+                    git("add", ".github")
+                    git("commit", "-qm", "workflow fixture", "--allow-empty")
+                    source = legacy_source if name == "legacy" else git("rev-parse", "HEAD")
+                    output.write_text("")
+                    env = {**os.environ, "SOURCE_COMMIT": source,
+                           "GITHUB_OUTPUT": str(output)}
+                    done = subprocess.run(["bash", "-euo", "pipefail", "-c", body], cwd=root,
+                                          env=env, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(done.returncode, status, done.stderr)
+                    if count is None:
+                        self.assertEqual(output.read_text(), "")
+                    else:
+                        outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                        self.assertEqual(outputs["legacy-only"], "true" if count == 1 else "false")
+                        matrix = json.loads(outputs["matrix"])
+                        self.assertEqual(len(matrix["include"]), count)
+                        self.assertEqual(matrix["include"][0]["platform"], "darwin-arm64")
+                        if count == 2:
+                            self.assertEqual(matrix["include"][1]["platform"], "darwin-x64")
+
+    def test_legacy_requires_pinned_ancestry(self) -> None:
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["release-platforms"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "platforms"]
+        pin = "ba6155af35c659356d557b55a5def33d598f64b6"
+        self.assertIn("legacy_boundary=" + pin, body)
+        legacy = ("jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n"
+                  "    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo fixture\n")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=root, text=True,
+                                               stderr=subprocess.PIPE).strip()
+            git("init", "-q")
+            git("config", "user.name", "Selector Test")
+            git("config", "user.email", "selector@example.invalid")
+            tagged = root / ".github/workflows/gpu-macos.yml"
+            tagged.parent.mkdir(parents=True)
+            commits = []
+            def commit(text: str) -> str:
+                tagged.write_text(text)
+                git("add", ".github")
+                git("commit", "-qm", f"fixture {len(commits)}", "--allow-empty")
+                commits.append(text)
+                return git("rev-parse", "HEAD")
+            ancestor = commit(legacy)
+            boundary = commit(legacy)
+            deleted = commit(legacy)
+            renamed = commit(legacy + "  renamed-intel: {}\n")
+            git("checkout", "--orphan", "unrelated")
+            unrelated = commit(legacy)
+            body = body.replace(pin, boundary)
+            for source, succeeds in ((ancestor, True), (boundary, True), (deleted, False),
+                                      (renamed, False), (unrelated, False), ("a" * 40, False)):
+                with self.subTest(source=source):
+                    output = root / "output"
+                    output.write_text("")
+                    result = subprocess.run(["bash", "-c", body], cwd=root, text=True,
+                        capture_output=True, timeout=10,
+                        env={**os.environ, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output)})
+                    self.assertEqual(result.returncode == 0, succeeds, result.stderr)
+                    if succeeds:
+                        self.assertIn("legacy-only=true", output.read_text())
+                    else:
+                        self.assertEqual(output.read_text(), "")
+
+    def test_legacy_requires_the_pinned_workflow_content(self) -> None:
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["release-platforms"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "platforms"]
+        pin = "ba6155af35c659356d557b55a5def33d598f64b6"
+        legacy = ("jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n"
+                  "    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo fixture\n")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=root, text=True,
+                                               stderr=subprocess.PIPE).strip()
+            git("init", "-q")
+            git("config", "user.name", "Selector Test")
+            git("config", "user.email", "selector@example.invalid")
+            tagged = root / ".github/workflows/gpu-macos.yml"
+            tagged.parent.mkdir(parents=True)
+            tagged.write_text(legacy)
+            git("add", ".github")
+            git("commit", "-qm", "legacy")
+            source = git("rev-parse", "HEAD")
+            tagged.write_text(legacy.replace("echo fixture", "echo changed"))
+            git("add", ".github")
+            git("commit", "-qm", "changed legacy workflow")
+            boundary = git("rev-parse", "HEAD")
+            git("merge-base", "--is-ancestor", source, boundary)
+            output = root / "output"
+            output.write_text("")
+            result = subprocess.run(
+                ["bash", "-c", body.replace(pin, boundary)], cwd=root, text=True,
+                capture_output=True, timeout=10,
+                env={**os.environ, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output)})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("does not match the pinned legacy workflow", result.stderr)
+            self.assertEqual(output.read_text(), "")
+
+    def test_duplicate_yaml_key_is_rejected(self) -> None:
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        steps = workflow["jobs"]["release-platforms"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "platforms"]
+        body = body.replace('git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml"', 'cat "$TAGGED_WORKFLOW"')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tagged, output = root / "workflow.yml", root / "output"
+            tagged.write_text(
+                "jobs:\n  sdk-intel-release: {}\n  sdk-intel-release:\n"
+                "    name: sdk-intel-release\n    runs-on: macos-15-intel\n"
+                "    steps:\n      - uses: actions/checkout@v4\n"
+                "      - run: compare_sdk_archives.py\n      - uses: actions/upload-artifact@v4\n"
+            )
+            output.write_text("")
+            env = {**os.environ, "SOURCE_COMMIT": "a" * 40,
+                   "TAGGED_WORKFLOW": str(tagged), "GITHUB_OUTPUT": str(output)}
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", body],
+                                  env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(done.returncode, 2)
+            self.assertEqual(output.read_text(), "")
+
+    def test_a_selector_crash_never_reads_as_legacy(self) -> None:
+        # Ruby exits 1 on an uncaught error or a failed require; that must fail
+        # the job instead of selecting the ARM-only matrix.
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        steps = workflow["jobs"]["release-platforms"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "platforms"]
+        body = body.replace('git show "$SOURCE_COMMIT:.github/workflows/gpu-macos.yml"', 'cat "$TAGGED_WORKFLOW"')
+        self.assertIn("ruby -ryaml", body)
+        body = body.replace("ruby -ryaml", "ruby -rvellum_missing_library_for_test")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tagged, output = root / "workflow.yml", root / "output"
+            tagged.write_text("jobs:\n  gpu-macos-arm64: {}\n")
+            output.write_text("")
+            env = {**os.environ, "SOURCE_COMMIT": "a" * 40,
+                   "TAGGED_WORKFLOW": str(tagged), "GITHUB_OUTPUT": str(output)}
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", body],
+                                  env=env, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(output.read_text(), "")
+
+
 class PlatformSelectorTest(unittest.TestCase):
     PIN = "ba6155af35c659356d557b55a5def33d598f64b6"
     LEGACY = ("jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n"

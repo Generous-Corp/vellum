@@ -3,7 +3,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#include <vellum/graphics/lowering_diagnostic.hpp>
 
 namespace vellum::graphics {
 
@@ -30,6 +33,11 @@ struct SkiaRasterFrame final {
 
 [[nodiscard]] std::vector<std::uint8_t> render_skia_raster_png(
     const Scene& scene, const SkiaRasterOptions& options = {}, std::string* error = nullptr);
+
+/// One `kTextGlyphMissingCode` warning for each text node with characters no
+/// packaged font can draw, which a raster capture draws as a box or nothing.
+[[nodiscard]] std::vector<LoweringDiagnostic> skia_missing_glyph_diagnostics(
+    const Scene& scene, std::string_view font_directory = {});
 
 /// Encodes before opening the destination. A write or close failure returns false.
 [[nodiscard]] bool write_skia_raster_png(
