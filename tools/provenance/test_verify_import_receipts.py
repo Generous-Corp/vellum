@@ -16,6 +16,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ImportReceiptTests(unittest.TestCase):
+    def test_provenance_workflow_does_not_skip_history_verification(self) -> None:
+        workflow = (ROOT / ".github/workflows/provenance.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            'python3 -I tools/provenance/verify_import_receipts.py \\\n            ${MIRROR_PULP_ROOT:+--pulp-root "$MIRROR_PULP_ROOT"}',
+            workflow,
+        )
+        self.assertNotIn('if [ -n "$MIRROR_PULP_ROOT" ]; then', workflow)
+
     def test_repository_receipts_are_format_valid(self) -> None:
         validate_format()
 

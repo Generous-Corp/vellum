@@ -177,10 +177,8 @@ jobs:
           python3 -I tools/provenance/verify_extraction.py \
             ${MIRROR_PULP_ROOT:+--pulp-root "$MIRROR_PULP_ROOT"} \
             --output "$RUNNER_TEMP/forbidden-deps-report.json"
-          if [ -n "$MIRROR_PULP_ROOT" ]; then
-            python3 -I tools/provenance/verify_import_receipts.py \
-              --pulp-root "$MIRROR_PULP_ROOT"
-          fi
+          python3 -I tools/provenance/verify_import_receipts.py \
+            ${MIRROR_PULP_ROOT:+--pulp-root "$MIRROR_PULP_ROOT"}
           python3 -I tools/provenance/review_generated_paths.py
 
       - name: Retain forbidden-dependency evidence
