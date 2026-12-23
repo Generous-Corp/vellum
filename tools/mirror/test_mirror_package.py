@@ -2130,6 +2130,12 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.write_record(record_platform="macos-arm64")
         recorded = self.plan("macos-arm64")
         self.assertEqual(recorded["platform_pulp_sha"], PULP_SHA)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "plan.cmake"
+            for plan in (receipt_only, recorded):
+                mp.write_cmake(plan, output)
+                self.assertIn('set(VELLUM_MIRROR_PLATFORM_RECORD "' +
+                              plan.get("platform_record", "") + '")', output.read_text())
         for sha, plan in ((PULP_SHA, receipt_only), (exported, {**recorded, "platform_pulp_sha": exported})):
             with self.subTest(sha=sha), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "plan.cmake"

@@ -2516,6 +2516,7 @@ def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
     lines.append(f"set(VELLUM_MIRROR_ORIGIN_SHA {cmake_quote(origin)})")
     lines.append(f"set(VELLUM_MIRROR_SHA {cmake_quote(build_plan['mirror_sha'])})")
     lines.append(f"set(VELLUM_MIRROR_RECEIPT {cmake_path(build_plan['receipt'])})")
+    lines.append(f"set(VELLUM_MIRROR_PLATFORM_RECORD {cmake_path(build_plan.get('platform_record', ''))})")
     lines += cmake_list("VELLUM_MIRROR_CLOSURES", build_plan["closures"])
     # The packaged units' source root: framework/ after the 8b transfer.
     lines.append(f"set(VELLUM_MIRROR_SOURCE_DIR {cmake_path(build_plan['source_dir'])})")
