@@ -945,6 +945,7 @@
     "tools/tracing/test_check_tracing.py": "cmake:CMakeLists.txt",
     "web/tests/test_browser_process_cleanup.py": "cmake:web/CMakeLists.txt",
     "web/tests/test_browser_proof_wait.py": "cmake:web/CMakeLists.txt",
+    "web/tests/backend_capability_test.mjs": "cmake:CMakeLists.txt",
     "web/tests/test_layout_contract.py": "cmake:web/CMakeLists.txt",
     "web/tests/test_make_native_reference.py": "cmake:web/CMakeLists.txt",
     "web/tests/test_superconvolver_negative_control.py": "cmake:web/CMakeLists.txt",
