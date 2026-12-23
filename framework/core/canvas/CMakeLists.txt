@@ -161,12 +161,12 @@ if(PULP_HAS_SKIA OR APPLE)
     # Keep the SOURCES list aligned with the bundled_blobs() table in
     # src/bundled_font_blobs.cpp; the C++ side names the symbols directly.
     #
-    # PulpEmbedData provides pulp_add_binary_data() in isolation from the
+    # PulpEmbedData provides vellum_add_binary_data() in isolation from the
     # rest of PulpUtils.cmake (which fails fast unless format/view targets
     # already exist). Pulled in directly so the canvas subdir doesn't have
     # to wait for the parent to inject the helper.
     include("${PULP_ROOT_DIR}/tools/cmake/PulpEmbedData.cmake")
-    pulp_add_binary_data(pulp-bundled-fonts
+    vellum_add_binary_data(pulp-bundled-fonts
         SOURCES
             ${PULP_ROOT_DIR}/external/fonts/Inter-Regular.ttf
             ${PULP_ROOT_DIR}/external/fonts/JetBrainsMono-Regular.ttf
@@ -238,32 +238,32 @@ if(PULP_HAS_SKIA)
 
 
     # Optional bundled Noto Color Emoji typeface — gated by the
-    # PULP_BUNDLE_NOTO_COLOR_EMOJI option so macOS / Windows release
+    # VELLUM_BUNDLE_NOTO_COLOR_EMOJI option so macOS / Windows release
     # builds can drop the ~5 MB payload and delegate to the platform
     # color-emoji typeface instead. Defaults ON for Linux, Android,
     # headless / CI builds, and developer builds that want deterministic
     # emoji rendering across platforms.
-    set(_pulp_default_noto ON)
+    set(_vellum_default_noto ON)
     if(APPLE OR WIN32)
         # Platform color-emoji typeface ("Apple Color Emoji" / "Segoe UI
         # Emoji") covers the release path; default off to avoid bloat.
-        set(_pulp_default_noto OFF)
+        set(_vellum_default_noto OFF)
     endif()
-    option(PULP_BUNDLE_NOTO_COLOR_EMOJI
+    option(VELLUM_BUNDLE_NOTO_COLOR_EMOJI
            "Embed Noto Color Emoji as the cross-platform color-emoji fallback"
-           ${_pulp_default_noto})
+           ${_vellum_default_noto})
 
-    if(PULP_BUNDLE_NOTO_COLOR_EMOJI)
-        pulp_add_binary_data(pulp-bundled-noto-color-emoji
+    if(VELLUM_BUNDLE_NOTO_COLOR_EMOJI)
+        vellum_add_binary_data(vellum-bundled-noto-color-emoji
             SOURCES
                 ${PULP_ROOT_DIR}/external/fonts/NotoColorEmoji.ttf
-            NAMESPACE pulp_bundled_noto_color_emoji
+            NAMESPACE vellum_bundled_noto_color_emoji
         )
-        set_target_properties(pulp-bundled-noto-color-emoji PROPERTIES
+        set_target_properties(vellum-bundled-noto-color-emoji PROPERTIES
             EXPORT_NAME bundled-noto-color-emoji)
-        target_link_libraries(pulp-canvas PRIVATE pulp-bundled-noto-color-emoji)
+        target_link_libraries(pulp-canvas PRIVATE vellum-bundled-noto-color-emoji)
         target_sources(pulp-canvas PRIVATE src/noto_color_emoji.cpp)
-        target_compile_definitions(pulp-canvas PRIVATE PULP_BUNDLE_NOTO_COLOR_EMOJI=1)
+        target_compile_definitions(pulp-canvas PRIVATE VELLUM_BUNDLE_NOTO_COLOR_EMOJI=1)
     else()
         target_sources(pulp-canvas PRIVATE src/noto_color_emoji_stub.cpp)
     endif()
@@ -308,7 +308,7 @@ if(PULP_HAS_SKIA)
         target_link_libraries(pulp-canvas PUBLIC pulp-arm64ec-stl-thunks)
     endif()
     unset(_pulp_canvas_arm64ec)
-    target_compile_definitions(pulp-canvas PUBLIC PULP_HAS_SKIA=1)
+    target_compile_definitions(pulp-canvas PUBLIC PULP_HAS_SKIA=1 VELLUM_HAS_SKIA=1)
     target_include_directories(pulp-canvas PRIVATE ${SKIA_INCLUDE_DIRS})
 
     # skresources — the module that owns skresources::ResourceProvider and its

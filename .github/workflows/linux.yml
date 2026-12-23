@@ -95,6 +95,15 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
+      # The Linux closure embeds Noto Color Emoji. Planning never downloads
+      # it, so fetch and verify the pinned font into the mirror dependency
+      # directory before configuring (tools/mirror/noto-input.md).
+      - name: Prepare the pinned Noto Color Emoji input
+        run: |
+          set -euo pipefail
+          python3 -I tools/mirror/noto_input.py prepare \
+            --deps-dir "$RUNNER_TEMP/vellum-mirror-deps"
+
       - name: Configure
         run: |
           set -euo pipefail
@@ -106,6 +115,7 @@ jobs:
             -DVELLUM_ENABLE_GRAPHICS=ON \
             -DVELLUM_ENABLE_AUTHORING=OFF \
             -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_MIRROR_DEPS_DIR="$RUNNER_TEMP/vellum-mirror-deps" \
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 

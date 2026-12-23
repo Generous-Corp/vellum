@@ -46,8 +46,10 @@ def download_with_retry(
     timeout: float = 120.0,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    opener: urllib.request.OpenerDirector | None = None,
 ) -> int:
     """Download url to destination; returns the number of attempts made."""
+    open_url = urllib.request.urlopen if opener is None else opener.open
     started = clock()
     delay = first_delay
     attempt = 0
@@ -56,7 +58,7 @@ def download_with_retry(
         partial = destination.with_name(destination.name + ".partial")
         try:
             request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(request, timeout=timeout) as response, \
+            with open_url(request, timeout=timeout) as response, \
                     partial.open("wb") as out:
                 shutil.copyfileobj(response, out)
                 # read(n) returns a short body without raising, so a connection

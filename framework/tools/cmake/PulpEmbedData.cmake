@@ -1,14 +1,14 @@
-# PulpEmbedData.cmake — `pulp_add_binary_data()` extracted into a standalone
+# PulpEmbedData.cmake - `vellum_add_binary_data()` extracted into a standalone
 # include so it can run *before* the Pulp targets exist (e.g. inside
 # core/canvas/CMakeLists.txt for bundled fonts).
 #
 # `PulpUtils.cmake` itself fails fast unless the plug-in adapter targets
 # already exist, because most of its other helpers (pulp_add_plugin /
-# pulp_add_app) wire those adapters into a target. `pulp_add_binary_data` has no such
+# pulp_add_app) wire those adapters into a target. `vellum_add_binary_data` has no such
 # requirement — it just generates a static C++ array library — so it lives
 # in its own file with no preconditions. PulpUtils.cmake `include()`s this
 # file as well, so the public surface is unchanged: callers continue to use
-# `pulp_add_binary_data(...)` and the function definition is identical.
+# `vellum_add_binary_data(...)` and the function definition is identical.
 #
 # Implementation notes for binary-data embedding:
 #   * The legacy implementation walked a hex-encoded file inside a CMake
@@ -30,10 +30,10 @@
 
 include_guard(GLOBAL)
 
-# ── pulp_add_binary_data ────────────────────────────────────────────────
+# ── vellum_add_binary_data ────────────────────────────────────────────────
 # Embed binary assets as C++ arrays.
 # Usage:
-#   pulp_add_binary_data(MyResources
+#   vellum_add_binary_data(MyResources
 #       SOURCES logo.png preset.json font.ttf
 #       NAMESPACE myresources
 #   )
@@ -63,7 +63,7 @@ include_guard(GLOBAL)
 # build of the host's Python (see encode_binary_data.py), not across builds,
 # so leave COMPRESS off for a target whose artifacts are byte-compared across
 # hosts or built as a reproducible release.
-function(pulp_add_binary_data target)
+function(vellum_add_binary_data target)
     cmake_parse_arguments(DATA "COMPRESS" "NAMESPACE" "SOURCES" ${ARGN})
 
     if(NOT DATA_NAMESPACE)
@@ -72,7 +72,7 @@ function(pulp_add_binary_data target)
 
     if(NOT DATA_SOURCES)
         message(FATAL_ERROR
-            "pulp_add_binary_data(${target}): SOURCES is required.")
+            "vellum_add_binary_data(${target}): SOURCES is required.")
     endif()
 
     # Python is already a hard build dependency for pulp (tools/cli,
@@ -84,7 +84,7 @@ function(pulp_add_binary_data target)
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scripts/encode_binary_data.py")
     if(NOT EXISTS "${_pulp_encoder}")
         message(FATAL_ERROR
-            "pulp_add_binary_data: encode_binary_data.py not found at "
+            "vellum_add_binary_data: encode_binary_data.py not found at "
             "${_pulp_encoder}.\n"
             "If you're consuming Pulp via find_package(Pulp), the SDK install "
             "should have placed the encoder alongside PulpUtils.cmake under "
@@ -112,7 +112,7 @@ function(pulp_add_binary_data target)
 
         if(NOT EXISTS "${abs_path}")
             message(FATAL_ERROR
-                "pulp_add_binary_data(${target}): source file not found: "
+                "vellum_add_binary_data(${target}): source file not found: "
                 "${source_file} (resolved to ${abs_path}).")
         endif()
 

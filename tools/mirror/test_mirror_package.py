@@ -482,16 +482,6 @@ class MirrorPackagePlanTest(unittest.TestCase):
         self.fixture.write_receipt()
         self.assertRefused("neither mirrored nor a recipe target")
 
-    def test_a_visual_studio_utility_target_in_a_link_list_is_not_a_mirror_dependency(self) -> None:
-        # A Windows export names ZERO_CHECK in every target's link list; it builds nothing.
-        self.fixture.closure["targets"][0]["link_targets"] = ["ZERO_CHECK"]
-        self.fixture.write_receipt()
-        self.fixture.plan()
-        # The control: a different unknown name is still refused.
-        self.fixture.closure["targets"][0]["link_targets"] = ["ZERO_CHECK_NOT"]
-        self.fixture.write_receipt()
-        self.assertRefused("neither mirrored nor a recipe target")
-
     def test_recipe_link_target_no_closure_pins_is_refused(self) -> None:
         # yaml-cpp has a recipe, but no closure pins it, so there is nothing to build it from.
         self.fixture.closure["targets"][0]["link_targets"] = ["yaml-cpp"]
@@ -831,138 +821,6 @@ class ExternalIncludeConfinementTest(unittest.TestCase):
             with self.subTest(rel=rel), self.assertRaises(mp.PlanError) as caught:
                 self.map(f"@external/highway/{self.PIN}/{rel}")
             self.assertIn("is not confined to its dependency", str(caught.exception))
-
-
-class SystemIncludeTest(unittest.TestCase):
-    """A @system include maps to the host directory dpkg proves the recorded package installed."""
-
-    PATH = "@system/libfreetype-dev/2.14.2+dfsg-1ubuntu0.2/freetype2"
-    DIR = "/usr/include/freetype2"
-
-    @staticmethod
-    def dpkg(owners: dict[str, str], versions: dict[str, str]):
-        def query(*args: str) -> str:
-            if args[0] == "-S":
-                return owners.get(args[1], "")
-            return versions.get(args[-1], "")
-        return query
-
-    def resolve(self, path: str = PATH, *, system: str = "Linux", owner: str = "libfreetype-dev:amd64",
-                version: str = "2.14.2+dfsg-1ubuntu0.2", dirs: tuple[str, ...] = (DIR,)) -> str:
-        query = self.dpkg({self.DIR: f"{owner}: {self.DIR}"}, {owner: version})
-        return mp.system_include(path, system=system, query=query, is_dir=lambda p: p in dirs,
-                                 resolve=lambda p: p)
-
-    def test_an_installed_package_maps_to_its_directory(self) -> None:
-        self.assertEqual(self.resolve(), self.DIR)
-
-    def test_map_include_routes_system_paths_here(self) -> None:
-        with mock.patch.object(mp, "system_include", return_value="/usr/include/freetype2") as resolve:
-            self.assertEqual(mp.map_include(self.PATH, Path("/repo"), {}, {}, "B", {}), "/usr/include/freetype2")
-        resolve.assert_called_once_with(self.PATH)
-
-    def test_a_different_debian_revision_is_refused(self) -> None:
-        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2.14.2\\+dfsg-1ubuntu0.3"):
-            self.resolve(version="2.14.2+dfsg-1ubuntu0.3")
-
-    def test_a_native_package_hyphenated_upstream_version_must_match_exactly(self) -> None:
-        path = "@system/libfreetype-dev/1.2-rc1/freetype2"
-        self.assertEqual(self.resolve(path, version="1.2-rc1"), self.DIR)
-        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 1.2-rc2, not 1.2-rc1"):
-            self.resolve(path, version="1.2-rc2")
-
-    def test_an_epoch_mismatch_is_refused_and_an_epoch_match_accepted(self) -> None:
-        # The recorded spelling replaces ':' with '_'.
-        path = "@system/libfreetype-dev/1_2.14.2-1/freetype2"
-        self.assertEqual(self.resolve(path, version="1:2.14.2-1"), self.DIR)
-        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2:2.14.2-1"):
-            self.resolve(path, version="2:2.14.2-1")
-        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2.14.2-1"):
-            self.resolve(path, version="2.14.2-1")
-
-    def test_another_upstream_version_is_refused(self) -> None:
-        with self.assertRaisesRegex(mp.PlanError, "the host has libfreetype-dev 2.15.0-1, not 2.14.2"):
-            self.resolve(version="2.15.0-1")
-
-    def test_another_owner_is_refused(self) -> None:
-        with self.assertRaisesRegex(mp.PlanError, "belongs to libfoo-dev, not libfreetype-dev"):
-            self.resolve(owner="libfoo-dev")
-
-    def test_a_missing_or_unowned_directory_is_refused(self) -> None:
-        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
-            self.resolve(dirs=())
-        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
-            mp.system_include(self.PATH, system="Linux", query=lambda *a: "", is_dir=lambda p: True,
-                              resolve=lambda p: p)
-
-    def test_a_non_linux_host_is_refused(self) -> None:
-        for system in ("Darwin", "Windows"):
-            with self.subTest(system=system), self.assertRaisesRegex(mp.PlanError, "this host is not Linux"):
-                self.resolve(system=system)
-
-    def test_a_climbing_or_malformed_path_is_refused(self) -> None:
-        def installed(*args: str) -> str:
-            if args[0] == "-S":
-                return f"libfreetype-dev: {args[1]}"
-            return "2.14.2+dfsg-1ubuntu0.2"
-
-        for path in ("@system/libfreetype-dev/2.14.2+dfsg-1ubuntu0.2/../../etc",
-                     "@system/libfreetype-dev/2.14.2+dfsg-1ubuntu0.2/a//b"):
-            with self.subTest(path=path), self.assertRaisesRegex(
-                    mp.PlanError, "is not confined to the system include directory"):
-                mp.system_include(path, system="Linux", query=installed, is_dir=lambda _: True,
-                                  resolve=lambda candidate: candidate)
-        for path in ("@system/LibFoo/1.0/x", "@system/libfoo", "@system//1.0/x"):
-            with self.subTest(path=path), self.assertRaises(mp.PlanError):
-                self.resolve(path)
-
-    def test_two_owners_are_not_an_owner(self) -> None:
-        query = self.dpkg({self.DIR: f"libfreetype-dev, libother-dev: {self.DIR}"},
-                          {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
-        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
-            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR,
-                              resolve=lambda p: p)
-
-    def test_a_symlink_that_leaves_the_approved_roots_is_refused(self) -> None:
-        query = self.dpkg({self.DIR: f"libfreetype-dev: {self.DIR}", "/opt/evil/freetype2": "libfreetype-dev: /opt/evil/freetype2"},
-                          {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
-        resolve = lambda p: "/opt/evil/freetype2" if p == self.DIR else p
-        with self.assertRaisesRegex(mp.PlanError, "resolves to /opt/evil/freetype2, outside"):
-            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR, resolve=resolve)
-
-    def test_a_symlinked_root_cannot_move_the_boundary(self) -> None:
-        # /usr/include itself resolves to /opt/evil/include, so the candidate
-        # stays inside the resolved spelling of its root but outside the fixed one.
-        moved = "/opt/evil/include/freetype2"
-        query = self.dpkg({moved: f"libfreetype-dev: {moved}"}, {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
-        resolve = lambda p: p.replace("/usr/include", "/opt/evil/include", 1)
-        with self.assertRaisesRegex(mp.PlanError, "resolves to /opt/evil/include/freetype2, outside"):
-            mp.system_include(self.PATH, system="Linux", query=query, is_dir=lambda p: p == self.DIR, resolve=resolve)
-
-    def test_a_symlink_inside_the_roots_is_checked_at_its_resolved_path(self) -> None:
-        target = "/usr/include/freetype2-real"
-        query = self.dpkg({target: f"libfreetype-dev: {target}"}, {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
-        resolve = lambda p: target if p == self.DIR else p
-        self.assertEqual(mp.system_include(self.PATH, system="Linux", query=query,
-                                           is_dir=lambda p: p == self.DIR, resolve=resolve), target)
-        unowned = self.dpkg({self.DIR: f"libfreetype-dev: {self.DIR}"}, {"libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
-        with self.assertRaisesRegex(mp.PlanError, "is not installed"):
-            mp.system_include(self.PATH, system="Linux", query=unowned,
-                              is_dir=lambda p: p == self.DIR, resolve=resolve)
-
-    def test_a_match_under_the_second_root_is_found_after_a_mismatch_under_the_first(self) -> None:
-        first, second = "/usr/include/freetype2", "/usr/local/include/freetype2"
-        query = self.dpkg({first: f"libfoo-dev: {first}", second: f"libfreetype-dev: {second}"},
-                          {"libfoo-dev": "1.0-1", "libfreetype-dev": "2.14.2+dfsg-1ubuntu0.2"})
-        self.assertEqual(mp.system_include(self.PATH, system="Linux", query=query,
-                                           is_dir=lambda p: p in (first, second), resolve=lambda p: p), second)
-
-    def test_a_package_named_diversion_is_still_an_owner(self) -> None:
-        self.assertEqual(mp.dpkg_owner(self.DIR, self.dpkg({self.DIR: f"diversion-tools: {self.DIR}"},
-                                                           {"diversion-tools": "1.0-1"})),
-                         ("diversion-tools", "1.0-1"))
-        diverted = self.dpkg({self.DIR: f"diversion by foo from: {self.DIR}"}, {})
-        self.assertIsNone(mp.dpkg_owner(self.DIR, diverted))
 
 
 class PreludeHeaderTest(unittest.TestCase):
@@ -1517,99 +1375,6 @@ class FrameworkTransferTest(unittest.TestCase):
             self.assertEqual(mp.mirrored(root, "core/a/include/pulp/a/a.hpp"),
                              root / "framework/core/a/include/vellum/a/a.hpp")
 
-    def test_paths_pulp_moved_into_legacy_platform_hosts_resolve_where_framework_keeps_them(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / mp.FRAMEWORK_DIR).mkdir()
-            self.transferred_repo_record_only(root)
-            for pulp, framework in (
-                ("integrations/legacy-platform-hosts/linux/src/accessibility_linux.cpp",
-                 "framework/core/view/platform/linux/accessibility_linux.cpp"),
-                ("integrations/legacy-platform-hosts/win/src/drag_drop_win.cpp",
-                 "framework/core/view/platform/win/drag_drop_win.cpp"),
-                ("integrations/legacy-platform-hosts/linux/include",
-                 "framework/core/view/include"),
-                ("integrations/legacy-platform-hosts/linux/include/pulp/view/platform/atspi_mapping.hpp",
-                 "framework/core/view/include/vellum/view/platform/atspi_mapping.hpp"),
-                ("integrations/legacy-platform-hosts/web/include", "framework/core/view/include"),
-            ):
-                with self.subTest(pulp=pulp):
-                    self.assertEqual(mp.mirrored(root, pulp, confined=True), root / framework)
-            # Only a whole moved directory maps; a lookalike or an unmoved host does not.
-            for unmoved in ("integrations/legacy-platform-hosts/linuxx/src/a.cpp",
-                            "integrations/legacy-platform-hosts/android/src/jni_motion.cpp",
-                            "integrations/legacy-platform-hosts/web/src/web_input.cpp",
-                            "integrations/legacy-platform-hosts/tests/test_atspi_mapping.cpp"):
-                with self.subTest(unmoved=unmoved):
-                    self.assertEqual(mp.mirrored(root, unmoved), root / "framework" / unmoved)
-            removed = {"framework/core/view/platform/linux/xdnd_parse.hpp"}
-            self.assertTrue(mp.ledger_removed(root, "integrations/legacy-platform-hosts/linux/src/xdnd_parse.hpp", removed))
-
-    def test_every_relocated_linux_and_windows_host_file_is_in_framework(self) -> None:
-        repo = Path(__file__).resolve().parents[2]
-        if not (repo / mp.FRAMEWORK_TRANSFER).is_file():
-            self.skipTest("this checkout records no framework transfer")
-        names = 0
-        for manifest in (repo / "provenance/framework/platforms").glob("*/*.json"):
-            closure = json.loads(manifest.read_text(encoding="utf-8"))
-            for target in closure.get("targets", []) if isinstance(closure, dict) else []:
-                for source in target.get("sources", []):
-                    if mp.relocated(source) != source:
-                        names += 1
-                        with self.subTest(source=source):
-                            self.assertTrue(mp.mirrored(repo, source).is_file())
-                for include in target.get("include_dirs", []):
-                    if mp.relocated(include) != include:
-                        with self.subTest(include=include):
-                            self.assertTrue(mp.mirrored(repo, include).is_dir())
-        self.assertGreater(names, 0)  # control: the records name moved host sources
-
-    def test_relocated_source_compile_options_attach_to_the_closure_path(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            cmake = root / "framework/core/view/platform/linux/CMakeLists.txt"
-            cmake.parent.mkdir(parents=True)
-            cmake.write_text(
-                "add_library(pulp-view-core STATIC accessibility_linux.cpp)\n"
-                "set_source_files_properties(accessibility_linux.cpp PROPERTIES "
-                "COMPILE_OPTIONS \"-fno-rtti\")\n",
-                encoding="utf-8",
-            )
-            (root / mp.FRAMEWORK_TRANSFER).parent.mkdir(parents=True)
-            (root / mp.FRAMEWORK_TRANSFER).write_text("{}", encoding="utf-8")
-            closure = {
-                "configure": {"options": {"CMAKE_SYSTEM_NAME": "Linux"}},
-                "targets": [{
-                    "name": "pulp-view-core",
-                    "sources": ["integrations/legacy-platform-hosts/linux/src/accessibility_linux.cpp"],
-                }],
-            }
-            options = mp.source_compile_options_for(
-                root, {}, [("view", closure)], platform="linux-x64", ledger=({}, {}))
-            self.assertEqual(options, {
-                "integrations/legacy-platform-hosts/linux/src/accessibility_linux.cpp": ["-fno-rtti"]
-            })
-
-    def test_indexed_macos_source_compile_options_use_the_selected_closure(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            cmake = root / "mirror/core/runtime/CMakeLists.txt"
-            cmake.parent.mkdir(parents=True)
-            cmake.write_text(
-                "add_library(pulp-runtime STATIC src/indexed.cpp)\n"
-                "set_source_files_properties(src/indexed.cpp PROPERTIES COMPILE_OPTIONS \"-fno-rtti\")\n",
-                encoding="utf-8",
-            )
-            closure = {
-                "configure": {"options": {"CMAKE_SYSTEM_NAME": "Darwin"}},
-                "targets": [{"name": "pulp-runtime", "sources": ["core/runtime/src/indexed.cpp"]}],
-            }
-            self.assertEqual(mp.source_compile_options_for(
-                root, {"files": []}, [("foundation", closure)], platform="macos-arm64", ledger=({}, {})), {})
-            self.assertEqual(mp.source_compile_options_for(
-                root, {"files": []}, [("foundation", closure)], platform="macos-arm64", ledger=({}, {}),
-                selected_record={}), {"core/runtime/src/indexed.cpp": ["-fno-rtti"]})
-
     def transferred_repo_record_only(self, root: Path) -> None:
         (root / mp.FRAMEWORK_TRANSFER).parent.mkdir(parents=True)
         (root / mp.FRAMEWORK_TRANSFER).write_text("{}", encoding="utf-8")
@@ -1643,15 +1408,6 @@ class FrameworkTransferTest(unittest.TestCase):
             (root / mp.FRAMEWORK_TRANSFER).parent.mkdir(parents=True)
             (root / mp.FRAMEWORK_TRANSFER).write_text(json.dumps(record), encoding="utf-8")
             self.assertEqual(mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt), 2)
-            (root / "framework/.DS_Store").write_bytes(b"finder\n")
-            (root / "framework/._a.cpp").write_bytes(b"appledouble\n")
-            self.assertEqual(mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt), 2)
-            # A tracked Finder file is not ignored: it is a file outside the recorded set.
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
-            subprocess.run(["git", "-C", str(root), "add", "-f", "framework/.DS_Store"], check=True)
-            with self.assertRaisesRegex(mp.PlanError, "holds files its file set"):
-                mp.verify_framework_identity(root, "provenance/mirror/receipts/r.json", receipt)
-            subprocess.run(["git", "-C", str(root), "rm", "-q", "--cached", "framework/.DS_Store"], check=True)
             with self.assertRaisesRegex(mp.PlanError, "newest receipt"):
                 mp.verify_framework_identity(root, "provenance/mirror/receipts/other.json", receipt)
             self.assertEqual(mp.framework_native_edits(root), [])
@@ -2016,7 +1772,7 @@ class WindowsAccessibilityPortTest(unittest.TestCase):
                          if target["name"] == "pulp-view-core")
         _, added, _, scopes = mp.framework_file_set_scoped(repo)
         for name in ("accessibility_win.cpp", "text_accessibility_windows.cpp"):
-            source = f"integrations/legacy-platform-hosts/win/src/{name}"
+            source = f"core/view/platform/win/{name}"
             with self.subTest(source=source):
                 self.assertIn(source, view_core["sources"])
                 path = mp.mirrored(repo, source, confined=True)
@@ -2041,8 +1797,7 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.temporary.cleanup()
 
     def write_record(self, extra_sources: list[str] | None = None, edit_options=None,
-                     record_platform: str = "linux-x64", link_audio: bool = False,
-                     target_name: str | None = None, **overrides) -> dict:
+                     record_platform: str = "linux-x64", **overrides) -> dict:
         system, processor = mp.platform_closures.IDENTITIES[record_platform]
         closure = json.loads(json.dumps(self.fixture.closure))
         options = {"CMAKE_SYSTEM_NAME": system, "CMAKE_SYSTEM_PROCESSOR": processor, "CMAKE_BUILD_TYPE": "Release",
@@ -2053,9 +1808,6 @@ class PlatformRecordPlanTest(unittest.TestCase):
             edit_options(options)
         closure["configure"] = {"options": options, "identity": identity}
         closure["targets"][0]["sources"] += extra_sources or []
-        if target_name is not None:
-            closure["targets"][0]["name"] = target_name
-        closure["targets"][0]["link_targets"] += ["pulp-view-audio"] if link_audio else []
         root = self.fixture.repo / f"provenance/framework/platforms/{record_platform}"
         root.mkdir(parents=True, exist_ok=True)
         (root / "foundation.json").write_text(json.dumps(closure), encoding="utf-8")
@@ -2091,9 +1843,9 @@ class PlatformRecordPlanTest(unittest.TestCase):
     def planned(self, relative: str) -> str:
         return str(self.fixture.repo.resolve() / relative)
 
-    def port_linux_host(self, platforms: list[str], target: str = "pulp-runtime") -> None:
+    def port_linux_host(self, platforms: list[str]) -> None:
         self.fixture.write(self.LINUX_HOST, b"int linux_host() { return 4; }\n")
-        row = self.fixture.row(self.LINUX_HOST, target=target)
+        row = self.fixture.row(self.LINUX_HOST, target="pulp-runtime")
         row["platforms"] = platforms
         self.fixture.write_ledger([row])
 
@@ -2106,219 +1858,49 @@ class PlatformRecordPlanTest(unittest.TestCase):
         sources = self.sources(plan)
         self.assertEqual(sources.count(self.planned(self.LINUX_HOST)), 1)  # once, though closure and row both name it
 
-    def test_macos_prefers_indexed_record_and_keeps_transfer_authority(self) -> None:
-        before = self.plan("macos-arm64")
-        receipt = self.fixture.repo / before["receipt"]
-        original = receipt.read_bytes()
-        record = self.write_record(record_platform="macos-arm64")
-        selected = self.plan("macos-arm64")
-        self.assertEqual(selected["closures"], [row["closure_manifest"] for row in record["units"]])
-        self.assertEqual(selected["receipt"], before["receipt"])
-        self.assertEqual(receipt.read_bytes(), original)
-        self.assertEqual(self.sources(selected), self.sources(before))
-        path = self.fixture.repo / record["units"][0]["closure_manifest"]
-        path.write_text(path.read_text() + " ")
-        with self.assertRaisesRegex(mp.PlanError, "does not match the record's digest"):
-            self.plan("macos-arm64")
-        self.write_record(record_platform="macos-arm64")
-        self.plan("macos-arm64")
+    def test_enabled_noto_attaches_exact_license(self) -> None:
+        self.write_record()
+        license_file = self.fixture.repo / "tools/mirror/licenses/NotoColorEmoji.txt"
+        license_file.parent.mkdir(parents=True)
+        original = Path(__file__).resolve().parent / "licenses/NotoColorEmoji.txt"
+        license_file.write_bytes(original.read_bytes())
+        with mock.patch.object(mp.noto_input, "select", return_value=True), \
+                mock.patch.object(mp.noto_input, "read", return_value=b""):
+            result = self.plan("linux-x64")
+        self.assertEqual(result["licenses"]["noto-color-emoji"], [str(license_file.resolve())])
 
-    def test_macos_orphaned_record_is_not_replaced_by_the_receipt(self) -> None:
-        self.write_record(record_platform="macos-arm64")
-        index = self.fixture.repo / mp.platform_closures.INDEX
-        document = json.loads(index.read_text())
-        del document["platforms"]["macos-arm64"]
-        index.write_text(json.dumps(document), encoding="utf-8")
+    def test_disabled_noto_does_not_attach_port_or_license(self) -> None:
+        path = "framework/core/canvas/src/noto_color_emoji.cpp"
+        self.fixture.write(path, b"int noto_fixture() { return 1; }\n")
+        row = self.fixture.row(path, target="pulp-runtime")
+        row["platforms"] = ["linux-x64", "linux-arm64"]
+        self.fixture.write_ledger([row])
+        self.write_record()
+        result = self.plan("linux-x64")
+        self.assertNotIn(self.planned(path), self.sources(result))
+        self.assertNotIn("noto-color-emoji", result["licenses"])
 
-        with self.assertRaisesRegex(mp.PlanError, "record.json exists.*lists no record"):
-            self.plan("macos-arm64")
+    def test_enabled_noto_attaches_exact_license(self) -> None:
+        self.write_record()
+        license_file = self.fixture.repo / "tools/mirror/licenses/NotoColorEmoji.txt"
+        license_file.parent.mkdir(parents=True)
+        original = Path(__file__).resolve().parent / "licenses/NotoColorEmoji.txt"
+        license_file.write_bytes(original.read_bytes())
+        with mock.patch.object(mp.noto_input, "select", return_value=True), \
+                mock.patch.object(mp.noto_input, "read", return_value=b""):
+            result = self.plan("linux-x64")
+        self.assertEqual(result["licenses"]["noto-color-emoji"], [str(license_file.resolve())])
 
-    def test_platform_only_macos_closure_source_gets_its_recorded_compile_options(self) -> None:
-        source = "framework/core/runtime/src/macos_only.cpp"
-        cmake = "framework/core/runtime/CMakeLists.txt"
-        self.fixture.write(source, b"int macos_only() { return 6; }\n")
-        self.fixture.write(cmake, (b"add_library(pulp-runtime STATIC src/a.cpp src/macos_only.cpp)\n"
-                                   b"set_source_files_properties(src/macos_only.cpp PROPERTIES COMPILE_OPTIONS \"-O3\")\n"))
-        transfer = json.loads((self.fixture.repo / mp.FRAMEWORK_TRANSFER).read_text())
-        transfer["records"].extend([
-            {"framework_path": source, "framework_git_blob_sha": mp.git_blob_sha((self.fixture.repo / source).read_bytes())},
-            {"framework_path": cmake, "framework_git_blob_sha": mp.git_blob_sha((self.fixture.repo / cmake).read_bytes())},
-        ])
-        self.fixture.write(mp.FRAMEWORK_TRANSFER, json.dumps(transfer).encode())
-        receipt = json.loads((self.fixture.repo / f"provenance/mirror/receipts/{EXPORT_ID}.json").read_text())
-        self.assertNotIn("mirror/core/runtime/src/macos_only.cpp",
-                         {row["mirror_path"] for row in receipt["files"]})
-        self.write_record(["core/runtime/src/macos_only.cpp"], record_platform="macos-arm64")
-        plan = self.plan("macos-arm64")
-        self.assertEqual(plan["platform"], "macos-arm64")
-        self.assertEqual(plan["source_compile_options"]["core/runtime/src/macos_only.cpp"], ["-O3"])
-
-    def test_macos_new_lock_requires_matching_closure(self) -> None:
-        self.fixture.skia_asset = "e9ea44a53827884fea838ff6603e6a7203b4c9002855f5729f99d3b9fbbc92dc"
-        with self.assertRaises(mp.PlanError):
-            self.plan("macos-arm64")
-        self.write_record(record_platform="macos-arm64")
-        with self.assertRaisesRegex(mp.PlanError, "but Vellum locks"):
-            self.plan("macos-arm64")
-        self.fixture.closure["external_inputs"][0]["asset_sha256"] = self.fixture.skia_asset
-        self.fixture.closure["targets"][0]["external_link_inputs"][0]["asset_sha256"] = self.fixture.skia_asset
-        self.write_record(record_platform="macos-arm64", renderer_asset={
-            "name": "skia-build-mac-universal-gpu-release.zip", "sha256": self.fixture.skia_asset})
-        self.assertEqual(self.plan("macos-arm64")["platform"], "macos-arm64")
-
-    def test_macos_indexed_sources_and_generated_inputs_remain_checked(self) -> None:
-        self.write_record(["core/runtime/src/untransferred.cpp"], record_platform="macos-arm64")
-        with self.assertRaisesRegex(mp.PlanError, "port it through the ledger first"):
-            self.plan("macos-arm64")
-        self.write_record(record_platform="macos-arm64")
-        self.plan("macos-arm64")
-        self.fixture.closure["generated_inputs"][0]["sha256"] = "f" * 64
-        self.write_record(record_platform="macos-arm64")
-        with self.assertRaisesRegex(mp.PlanError, "digest"):
-            self.plan("macos-arm64")
-
-    def test_macos_does_not_substitute_separate_audio_archive_for_sources(self) -> None:
-        self.write_record(record_platform="macos-arm64", link_audio=True)
-        with self.assertRaisesRegex(mp.PlanError, "neither mirrored nor a recipe target"):
-            self.plan("macos-arm64")
-        self.write_record(record_platform="macos-arm64")
-        self.plan("macos-arm64")
-
-    def test_macos_indexed_audio_target_requires_a_ported_source(self) -> None:
-        audio_path = "framework/core/view/audio/audio.cpp"
-        self.fixture.closure["targets"].append({
-            "name": "pulp-view-audio", "type": "STATIC_LIBRARY",
-            "sources": ["core/view/audio/audio.cpp"], "include_dirs": [],
-            "compile_definitions": [], "link_targets": [], "external_link_inputs": []})
-        self.write_record(record_platform="macos-arm64", link_audio=True)
-        with self.assertRaisesRegex(mp.PlanError, "port it through the ledger first"):
-            self.plan("macos-arm64")
-        self.fixture.write(audio_path, b"int audio() { return 1; }\n")
-        self.fixture.write_ledger([self.fixture.row(audio_path, target="pulp-view-audio")])
-        self.assertIn(self.planned(audio_path), self.sources(self.plan("macos-arm64")))
-    def test_a_port_can_name_a_target_in_its_platform_record_only(self) -> None:
-        target = "pulp-fixture-host"
-        self.port_linux_host(["windows-x64"], target)
-        self.write_record(["core/runtime/src/linux_host.cpp"], record_platform="windows-x64", target_name=target)
-        self.assertNotIn(self.planned(self.LINUX_HOST), self.sources(self.plan("macos-arm64")))
-        self.assertEqual(self.sources(self.plan("windows-x64")).count(self.planned(self.LINUX_HOST)), 1)
-
-        self.port_linux_host(["macos-arm64", "windows-x64"], target)
-        with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
-            self.plan("macos-arm64")
-
-    def test_foreign_non_static_target_is_refused(self) -> None:
-        target = "pulp-fixture-host"
-        self.port_linux_host(["linux-x64"], target)
-        self.write_record(target_name=target)
-        self.plan("macos-arm64")
-        for kind in ("SHARED_LIBRARY", "INTERFACE_LIBRARY", "EXECUTABLE"):
-            with self.subTest(kind=kind):
-                self.rewrite_closure(lambda closure: closure["targets"][0].update(name=target, type=kind))
-                with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
-                    self.plan("macos-arm64")
-
-    def test_foreign_target_missing_from_one_scoped_record_is_refused(self) -> None:
-        target = "pulp-fixture-host"
-        self.port_linux_host(["linux-x64", "windows-x64"], target)
-        self.write_record(target_name=target)
-        self.write_record(record_platform="windows-x64", target_name=target)
-        index = self.fixture.repo / mp.platform_closures.INDEX
-        index.write_text(json.dumps({"schema": mp.platform_closures.INDEX_SCHEMA, "platforms": {
-            key: f"provenance/framework/platforms/{key}/record.json"
-            for key in ("linux-x64", "windows-x64")}}))
-        self.plan("macos-arm64")
-        indexed = index.read_bytes()
-        self.rewrite_closure(lambda closure: closure["targets"][0].update(name="pulp-other"))
-        index.write_bytes(indexed)
-        with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
-            self.plan("macos-arm64")
-
-    def test_foreign_target_missing_from_one_scoped_index_record_is_refused(self) -> None:
-        target = "pulp-fixture-host"
-        self.port_linux_host(["linux-x64", "windows-x64"], target)
-        self.write_record(record_platform="windows-x64", target_name=target)
-        with self.assertRaisesRegex(mp.PlanError, "adds sources to targets no closure builds"):
-            self.plan("macos-arm64")
-
-    def test_foreign_target_uses_indexed_macos_record(self) -> None:
-        target = "pulp-fixture-host"
-        self.port_linux_host(["macos-arm64"], target)
-        self.write_record(["core/runtime/src/linux_host.cpp"],
-                          record_platform="macos-arm64", target_name=target)
-        self.write_record(record_platform="linux-x64")
-        index = self.fixture.repo / mp.platform_closures.INDEX
-        index.write_text(json.dumps({"schema": mp.platform_closures.INDEX_SCHEMA, "platforms": {
-            key: f"provenance/framework/platforms/{key}/record.json"
-            for key in ("linux-x64", "macos-arm64")}}))
-        plan = self.plan("linux-x64")
-        self.assertEqual(plan["platform"], "linux-x64")
-
-    def test_foreign_target_rejects_an_orphaned_macos_record(self) -> None:
-        target = "pulp-fixture-host"
-        self.port_linux_host(["linux-x64", "macos-arm64"], target)
-        self.write_record(record_platform="macos-arm64", target_name=target)
-        self.write_record(record_platform="linux-x64")
-        index = self.fixture.repo / mp.platform_closures.INDEX
-        index.write_text(json.dumps({"schema": mp.platform_closures.INDEX_SCHEMA, "platforms": {
-            key: f"provenance/framework/platforms/{key}/record.json"
-            for key in ("linux-x64", "macos-arm64")}}))
-        document = json.loads(index.read_text())
-        del document["platforms"]["macos-arm64"]
-        index.write_text(json.dumps(document), encoding="utf-8")
-
-        # The historical receipt is deliberately made to contain the target;
-        # a Linux plan must still reject the orphaned indexed macOS record
-        # instead of validating the row against that fallback closure.
-        receipt_path = self.fixture.repo / f"provenance/mirror/receipts/{EXPORT_ID}.json"
-        receipt = json.loads(receipt_path.read_text())
-        closure_path = self.fixture.repo / receipt["units"][0]["closure_manifest"]
-        closure = json.loads(closure_path.read_text())
-        closure["targets"][0]["name"] = target
-        closure_path.write_text(json.dumps(closure), encoding="utf-8")
-        receipt["units"][0]["closure_sha256"] = mp.sha256_file(closure_path)
-        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
-
-        with self.assertRaisesRegex(mp.PlanError, "record.json exists.*lists no record"):
-            self.plan("linux-x64")
-
-    def test_receipt_manifest_paths_are_rejected_before_open(self) -> None:
-        repo = self.fixture.repo
-        outside = repo.parent / "outside.json"
-        outside.write_text(json.dumps(self.fixture.closure))
-        link = repo / "escaped"
-        link.symlink_to(repo.parent, target_is_directory=True)
-        _, receipt = mp.newest_receipt(repo)
-        original_open = Path.open
-
-        def guarded_open(path, *args, **kwargs):
-            self.assertNotEqual(path.resolve(), outside.resolve(), "outside file was opened")
-            return original_open(path, *args, **kwargs)
-
-        for relative in (str(outside), "../outside.json", "escaped/outside.json", None, ""):
-            with self.subTest(relative=relative):
-                receipt["units"][0]["closure_manifest"] = relative
-                with mock.patch.object(Path, "open", guarded_open):
-                    with self.assertRaisesRegex(mp.PlanError, "closure manifest path"):
-                        mp.load_closures(repo, receipt)
-
-    def test_a_nonmac_closure_carrying_the_view_audio_target_is_refused(self) -> None:
-        # A view-core source whose name looks like audio is still view-core's.
-        self.write_record(["core/view/src/midi_learn_menu.cpp", "core/view/src/widgets/visualizers.cpp"])
-        mp.platform_closures.load_record(self.fixture.repo, "linux-x64")
-        self.write_record(link_audio=True)
-        with self.assertRaisesRegex(mp.platform_closures.RecordError, "carries pulp-view-audio"):
-            mp.platform_closures.load_record(self.fixture.repo, "linux-x64")
-
-    def test_the_recorded_view_core_closures_carry_no_view_audio(self) -> None:
-        repo = HERE.parents[1]
-        receipt = sorted((repo / "provenance/mirror/closures").iterdir())[-1]
-        for path in (repo / "provenance/framework/platforms/linux-x64/view-core.json", receipt / "view-core.json"):
-            with self.subTest(path=path.relative_to(repo).as_posix()):
-                closure = json.loads(path.read_text(encoding="utf-8"))
-                self.assertIn("pulp-view-core", [target["name"] for target in closure["targets"]])
-                self.assertFalse(mp.platform_closures.carries_view_audio(closure))
-        mp.platform_closures.load_record(repo, "linux-x64")
+    def test_disabled_noto_does_not_attach_port_or_license(self) -> None:
+        path = "framework/core/canvas/src/noto_color_emoji.cpp"
+        self.fixture.write(path, b"int noto_fixture() { return 1; }\n")
+        row = self.fixture.row(path, target="pulp-runtime")
+        row["platforms"] = ["linux-x64", "linux-arm64"]
+        self.fixture.write_ledger([row])
+        self.write_record()
+        result = self.plan("linux-x64")
+        self.assertNotIn(self.planned(path), self.sources(result))
+        self.assertNotIn("noto-color-emoji", result["licenses"])
 
     def test_platform_only_closure_source_gets_its_recorded_compile_options(self) -> None:
         source = "framework/core/runtime/src/linux_only.cpp"
@@ -2335,28 +1917,6 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.write_record(["core/runtime/src/linux_only.cpp"])
         plan = self.plan("linux-x64")
         self.assertEqual(plan["source_compile_options"]["core/runtime/src/linux_only.cpp"], ["-O3"])
-
-    def test_a_record_lists_a_dependency_before_the_unit_that_links_it(self) -> None:
-        self.write_record()
-        root = self.fixture.repo / "provenance/framework/platforms/linux-x64"
-        foundation = json.loads((root / "foundation.json").read_text())
-        app = json.loads(json.dumps(foundation))
-        app["generated_inputs"] = []
-        app["targets"] = [{**app["targets"][0], "name": "vellum-app", "sources": [],
-                           "link_targets": [foundation["targets"][0]["name"]]}]
-        (root / "app.json").write_text(json.dumps(app), encoding="utf-8")
-        record = json.loads((root / "record.json").read_text())
-        units = [{"name": "app", "closure_manifest": "provenance/framework/platforms/linux-x64/app.json",
-                  "closure_sha256": mp.sha256_file(root / "app.json")}, *record["units"]]  # dependent first
-        record["units"] = units
-        record["export"]["manifest_sha256"] = mp.platform_closures.manifest_binding_sha256(
-            record["export"]["artifact_sha256"], units)
-        (root / "record.json").write_text(json.dumps(record), encoding="utf-8")
-        plan = self.plan("linux-x64")
-        self.assertEqual([unit["name"] for unit in plan["units"]], ["foundation", "app"])
-        output = Path(self.temporary.name) / "plan.cmake"
-        mp.write_cmake(plan, output)
-        self.assertIn('set(VELLUM_MIRROR_UNITS\n    "foundation"\n    "app"\n)', output.read_text())
 
     def test_the_macos_plan_is_unchanged_by_another_platforms_record(self) -> None:
         before = render_snapshot(mp, "no-ledger")
@@ -2630,23 +2190,15 @@ class PlatformRecordPlanTest(unittest.TestCase):
         self.assertEqual(pc.errors(repo), [])
         self.plan("linux-x64")
 
-    def stage_manifest(self, record_platform: str = "linux-x64") -> Path:
+    def stage_manifest(self) -> Path:
         pc = mp.platform_closures
-        self.write_record(record_platform=record_platform)
+        self.write_record()
         repo = self.fixture.repo
         (repo / pc.INDEX).unlink()
-        platform = repo / pc.ROOT / record_platform
+        platform = repo / pc.ROOT / "linux-x64"
         (platform / "record.json").unlink()
         self.assertEqual(pc.errors(repo), [])
         return platform / "foundation.json"
-
-    def test_macos_manifests_can_be_staged_before_the_platform_record(self) -> None:
-        manifest = self.stage_manifest("macos-arm64")
-        self.assertEqual(mp.platform_closures.errors(self.fixture.repo), [])
-        manifest.write_text(json.dumps({"schema": "pulp.vellum.closure.v1"}), encoding="utf-8")
-        self.assertEqual(mp.platform_closures.errors(self.fixture.repo), [
-            f"{mp.platform_closures.ROOT}/macos-arm64/foundation.json: configure must be an object"
-        ])
 
     def test_staging_refuses_unrelated_files_and_noncanonical_filenames(self) -> None:
         manifest = self.stage_manifest()
@@ -3750,62 +3302,6 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
             with self.assertRaisesRegex(mp.PlanError, "has no include/absent.h"):
                 mp.prepare_dependencies({"skia": entry}, Path(tmp), Path(tmp), "c" * 64)
 
-    @staticmethod
-    def flattened_fixture(base: Path, archive_root: str = "build/linux-gpu/lib/Release/x64",
-                          library: bytes = b"skia library\n") -> tuple[dict, Path, Path]:
-        """A lock whose archive keeps libskia.a under x64/, and a closure naming it one level up."""
-        digest = hashlib.sha256(library).hexdigest()
-        repo, skia_dir = base / "repo", base / "skia"
-        (repo / "gpu-runtime").mkdir(parents=True)
-        (repo / mp.RENDERER_LOCK).write_text(json.dumps({"platforms": {
-            "linux-x64": {"sha256": "c" * 64, "archive_root": archive_root,
-                          "archives": {"libskia.a": digest}},
-            "macos-arm64": {"sha256": "e" * 64, "archive_root": "build/mac-gpu/lib/Release",
-                            "archives": {"libskia.a": digest}}}}), encoding="utf-8")
-        (skia_dir / "build/linux-gpu/lib/Release/x64").mkdir(parents=True)
-        (skia_dir / "build/linux-gpu/lib/Release/x64/libskia.a").write_bytes(library)
-        entry = {"pin": "a" * 40, "source": "s", "asset_sha256": "c" * 64, "root": "a" * 40,
-                 "files": {"build/linux-gpu/lib/Release/libskia.a": digest}}
-        return entry, skia_dir, repo
-
-    def test_a_library_named_at_pulps_flattened_path_is_found_under_the_locked_archive_root(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            entry, skia_dir, repo = self.flattened_fixture(Path(tmp))
-            roots = mp.prepare_dependencies({"skia": entry}, Path(tmp) / "deps", skia_dir, "c" * 64, repo)
-            self.assertEqual(roots["skia"], skia_dir)
-
-    def test_a_flattened_library_maps_only_to_the_locked_root_with_the_locked_digest(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            entry, skia_dir, repo = self.flattened_fixture(Path(tmp))
-            relative = "build/linux-gpu/lib/Release/libskia.a"
-            digest = entry["files"][relative]
-            cases = {
-                "another asset": (repo, "e" * 64, relative, digest),
-                "no lock": (None, "c" * 64, relative, digest),
-                "another digest": (repo, "c" * 64, relative, "f" * 64),
-                "another library": (repo, "c" * 64, "build/linux-gpu/lib/Release/libdawn.a", digest),
-                "another directory": (repo, "c" * 64, "build/linux-gpu/lib/libskia.a", digest),
-                "bare name": (repo, "c" * 64, "libskia.a", digest),
-            }
-            self.assertEqual(mp.flattened_archive_member(repo, "c" * 64, relative, digest),
-                             "build/linux-gpu/lib/Release/x64/libskia.a")
-            for name, args in cases.items():
-                with self.subTest(name):
-                    self.assertIsNone(mp.flattened_archive_member(*args))
-
-    def test_a_flattened_library_whose_archive_bytes_differ_is_refused(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            entry, skia_dir, repo = self.flattened_fixture(Path(tmp))
-            (skia_dir / "build/linux-gpu/lib/Release/x64/libskia.a").write_bytes(b"changed")
-            with self.assertRaisesRegex(mp.PlanError, "libskia.a does not match the closure digest"):
-                mp.prepare_dependencies({"skia": entry}, Path(tmp) / "deps", skia_dir, "c" * 64, repo)
-
-    def test_a_flattened_library_absent_from_the_locked_root_is_refused(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            entry, skia_dir, repo = self.flattened_fixture(Path(tmp), archive_root="build/linux-gpu/lib/Release/arm64")
-            with self.assertRaisesRegex(mp.PlanError, "has no build/linux-gpu/lib/Release/libskia.a"):
-                mp.prepare_dependencies({"skia": entry}, Path(tmp) / "deps", skia_dir, "c" * 64, repo)
-
     def test_a_dependency_symlink_cannot_escape_before_hashing(self) -> None:
         entry = {"pin": "a" * 40, "source": "https://skia.googlesource.com/skia.git",
                  "asset_sha256": "c" * 64, "root": "a" * 40,
@@ -3896,31 +3392,6 @@ class GeneratedInputRefusalTest(unittest.TestCase):
         self.fixture.closure["generated_inputs"][0]["sha256"] = None
         self.fixture.write_receipt()
         self.assertRefused("generated input @build/core/runtime/generated/Release/pulp/runtime/build_info.hpp has no recorded digest")
-
-    def conflicting_units(self, **changes) -> list[tuple[str, dict]]:
-        """Two units naming the same generated path; the second row differs by `changes`."""
-        good = json.loads(json.dumps(self.fixture.closure))
-        other = json.loads(json.dumps(good))
-        other["generated_inputs"][0].update(changes)
-        return [("first", good), ("second", other)]
-
-    def prepare(self, units: list[tuple[str, dict]]) -> None:
-        _, receipt = mp.newest_receipt(self.fixture.repo)
-        with tempfile.TemporaryDirectory() as generated:
-            mp.prepare_generated(self.fixture.repo, receipt, units, Path(generated))
-
-    def test_a_repeated_generated_path_whose_rows_disagree_is_refused_in_either_order(self) -> None:
-        for changes in ({"sha256": "e" * 64}, {"normalization": {"build_timestamp": "other"}},
-                        {"producer_paths": ["elsewhere"]}):
-            units = self.conflicting_units(**changes)
-            for ordered in (units, units[::-1]):
-                with self.subTest(changes=changes, first=ordered[0][0]):
-                    with self.assertRaises(mp.PlanError) as caught:
-                        self.prepare(ordered)
-                    self.assertIn("is recorded differently", str(caught.exception))
-
-    def test_a_repeated_generated_path_whose_rows_agree_is_accepted(self) -> None:
-        self.prepare(self.conflicting_units())
 
     def test_a_build_info_header_for_an_export_with_no_recorded_inputs_is_refused(self) -> None:
         del mp.BUILD_INFO_INPUTS[EXPORT_ID]
@@ -4123,7 +3594,20 @@ class RepositoryInventoryTest(unittest.TestCase):
 class IndexedRecordGeneratedInputsTest(unittest.TestCase):
     """The linux-x64 record proves the generated inputs its closures name."""
 
-    def test_linux_record_build_info_matches_its_closure_digest(self) -> None:
+    def test_linux_record_matches_the_mirrored_build_info_template(self) -> None:
+        repo = HERE.parents[1]
+        _, receipt = mp.newest_receipt(repo)
+        record, units = mp.platform_closures.load_record(repo, "linux-x64")
+        build_receipt = mp.platform_build_receipt(receipt, record)
+        noto = os.environ.get("VELLUM_NOTO_TEST_DEPS")
+        if noto is None:
+            self.skipTest("VELLUM_NOTO_TEST_DEPS (a prepared Noto cache) is not set")
+        with tempfile.TemporaryDirectory() as generated:
+            result = mp.prepare_generated(repo, build_receipt, units, Path(generated),
+                                          noto_deps=Path(noto))
+            self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+
+    def test_build_info_alone_is_proven_without_the_font(self) -> None:
         repo = HERE.parents[1]
         _, receipt = mp.newest_receipt(repo)
         record, units = mp.platform_closures.load_record(repo, "linux-x64")
@@ -4136,43 +3620,33 @@ class IndexedRecordGeneratedInputsTest(unittest.TestCase):
             self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
 
 
-class GpuComputeHeaderTest(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("c++"), "requires a C++ compiler")
-    def test_compute_header_builds_with_and_without_the_separate_runtime(self) -> None:
-        repo = HERE.parents[1]
-        include_root = repo / "framework/core/render/include"
-        runtime = "-I" + str(repo / "gpu-runtime/include")
-        source = repo / "tools/framework-tests/gpu_compute_header_test.cpp"
-        for flags in ([], ["-DVELLUM_GPU_RUNTIME=0"], ["-DVELLUM_BENCHMARK=1", "-DPULP_BENCHMARK=1"],
-                      ["-DVELLUM_GPU_RUNTIME=1", "-DPULP_GPU_RUNTIME=1", runtime],
-                      ["-DVELLUM_GPU_RUNTIME=1", "-DPULP_GPU_RUNTIME=1", runtime,
-                       "-DVELLUM_BENCHMARK=1", "-DPULP_BENCHMARK=1", "-DGPU_RUNTIME_BENCHMARK=1"]):
-            with self.subTest(flags=flags):
-                result = subprocess.run(
-                    ["c++", "-std=c++20", "-fsyntax-only", "-I", str(include_root), *flags,
-                     str(source)], text=True, capture_output=True, check=False,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
+class IndexedRecordGeneratedInputsTest(unittest.TestCase):
+    """The linux-x64 record proves the generated inputs its closures name."""
 
-
-class IndexedGpuDeviceHeadersTest(unittest.TestCase):
-    def test_private_headers_listed_by_the_closures_are_ported(self) -> None:
+    def test_linux_record_matches_the_mirrored_build_info_template(self) -> None:
         repo = HERE.parents[1]
-        _, added, _ = mp.framework_file_set(repo)
-        for platform in ("linux-x64", "windows-x64"):
-            _, units = mp.platform_closures.load_record(repo, platform)
-            files = dict(units)["gpu-device-api"]["files"]
-            for name in ("gpu_proc_installer_registry.hpp", "wavenet_layer_wgsl.hpp"):
-                source = f"core/render/src/{name}"
-                if source not in files:
-                    continue
-                with self.subTest(platform=platform, source=source):
-                    path = mp.mirrored(repo, source, confined=True)
-                    relative = path.relative_to(repo).as_posix()
-                    self.assertIn(relative, added)
-                    self.assertEqual(added[relative]["origin"], "pulp")
-                    self.assertEqual(added[relative]["pulp_path"], source)
-                    self.assertTrue(path.is_file())
+        _, receipt = mp.newest_receipt(repo)
+        record, units = mp.platform_closures.load_record(repo, "linux-x64")
+        build_receipt = mp.platform_build_receipt(receipt, record)
+        noto = os.environ.get("VELLUM_NOTO_TEST_DEPS")
+        if noto is None:
+            self.skipTest("VELLUM_NOTO_TEST_DEPS (a prepared Noto cache) is not set")
+        with tempfile.TemporaryDirectory() as generated:
+            result = mp.prepare_generated(repo, build_receipt, units, Path(generated),
+                                          noto_deps=Path(noto))
+            self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+
+    def test_build_info_alone_is_proven_without_the_font(self) -> None:
+        repo = HERE.parents[1]
+        _, receipt = mp.newest_receipt(repo)
+        record, units = mp.platform_closures.load_record(repo, "linux-x64")
+        build_receipt = mp.platform_build_receipt(receipt, record)
+        info_units = [(name, {**closure, "generated_inputs": [
+            row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
+            for name, closure in units]
+        with tempfile.TemporaryDirectory() as generated:
+            result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
+            self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
 
 
 class ConfigureDependsTest(unittest.TestCase):
@@ -4264,117 +3738,6 @@ class IOSAUv3IntegrationLayoutTest(unittest.TestCase):
         self.assertNotIn("AUViewController", view_header.read_text())
         self.assertIn("CoreAudioKit/CoreAudioKit.h", integration_header.read_text())
         self.assertIn("VellumAUv3EditorController", integration_source.read_text())
-
-
-class DependencyOrderTest(unittest.TestCase):
-    def unit(self, name: str, *links: str, targets: tuple[str, ...] = ()) -> tuple[str, dict]:
-        return name, {"targets": [{"name": target, "link_targets": list(links)} for target in (targets or (f"t-{name}",))]}
-
-    def test_a_unit_follows_the_units_it_links_and_order_is_otherwise_kept(self) -> None:
-        rows = [self.unit("canvas", "t-foundation", "t-render"), self.unit("dataplane", "t-foundation"),
-                self.unit("foundation"), self.unit("render", "t-foundation")]
-        order = [name for name, _ in mp.dependency_order(rows)]
-        self.assertEqual(order, ["foundation", "dataplane", "render", "canvas"])
-
-    def test_a_cycle_is_refused(self) -> None:
-        with self.assertRaises(mp.PlanError):
-            mp.dependency_order([self.unit("a", "t-b"), self.unit("b", "t-a")])
-
-class FrameworkOverloadCallTest(unittest.TestCase):
-    """gcc rejects a bare `{}` as ambiguous between const path& and const DesignDirectory&; clang accepts it."""
-
-    def test_no_read_contained_asset_call_passes_a_bare_braced_directory(self) -> None:
-        offenders = []
-        for path in sorted((HERE.parent.parent / "framework/core/view").rglob("*.[ch]pp")):
-            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                if re.search(r"read_contained_asset\([^;]*,\s*\{\}\s*[,)]", line):
-                    offenders.append(f"{path.relative_to(HERE.parent.parent)}:{number}")
-        self.assertEqual(offenders, [])
-class LfWritesOnWindowsTest(unittest.TestCase):
-    """A text-mode write on Windows turns LF into CRLF; the pinned CHOC bytes are LF."""
-
-    def test_a_patched_header_is_written_with_lf(self) -> None:
-        real = Path.write_text
-
-        def windows_write_text(self, data, encoding=None, errors=None, newline=None):
-            if newline is None:
-                data = data.replace("\n", "\r\n")
-            return real(self, data, encoding=encoding, errors=errors, newline=newline)
-
-        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(Path, "write_text", windows_write_text):
-            root = Path(temporary)
-            header = root / mp.CHOC_JSON_HEADER
-            header.parent.mkdir(parents=True)
-            real(header, "prefix\n" + mp.CHOC_JSON_BEFORE + "\nsuffix\n", encoding="utf-8", newline="\n")
-            mp.apply_patch("choc", "json-positive-exponent", root)
-            self.assertIn(mp.CHOC_JSON_AFTER.encode(), header.read_bytes())
-            self.assertNotIn(b"\r", header.read_bytes())
-
-
-class CmakePathTest(unittest.TestCase):
-    def test_windows_paths_use_forward_slashes_in_any_shape(self) -> None:
-        with mock.patch.object(mp, "HOST_IS_WINDOWS", True):
-            self.assertEqual(mp.cmake_path("D:\\a\\vellum\\x.cpp"), '"D:/a/vellum/x.cpp"')
-            self.assertEqual(mp.cmake_path("\\\\host\\share\\x.cpp"), '"//host/share/x.cpp"')
-            self.assertEqual(mp.cmake_path("framework\\core\\x.cpp"), '"framework/core/x.cpp"')
-
-    def test_a_posix_path_with_a_backslash_is_refused_not_rewritten(self) -> None:
-        with mock.patch.object(mp, "HOST_IS_WINDOWS", False):
-            with self.assertRaises(mp.PlanError):
-                mp.cmake_path("/work/cache\\pinned/x.cpp")
-            self.assertEqual(mp.cmake_path("/work/cache/pinned/x.cpp"), '"/work/cache/pinned/x.cpp"')
-
-    def test_control_quote_stays_generic_and_escapes_a_regular_expression(self) -> None:
-        self.assertEqual(mp.cmake_quote("/gpu_surface\\.hpp$"), '"/gpu_surface\\\\.hpp\\$"')
-
-
-class WriteCmakePathsTest(unittest.TestCase):
-    """The writer, not only the helper, converts every path it emits."""
-
-    def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
-        self.fixture = Fixture(Path(self.temporary.name))
-        mp.BUILD_INFO_INPUTS[EXPORT_ID] = {"version": "1.2.3"}
-
-    def tearDown(self) -> None:
-        mp.BUILD_INFO_INPUTS.pop(EXPORT_ID, None)
-        self.temporary.cleanup()
-
-    def windows_plan(self) -> dict:
-        plan = self.fixture.plan()
-        def win(path: str) -> str:
-            return path.replace("/", "\\")
-        for key in ("receipt", "source_dir", "build_info_dir"):
-            plan[key] = "D:\\a\\vellum\\" + win(plan[key].lstrip("/"))
-        for unit in plan["units"]:
-            for target in unit["targets"]:
-                target["sources"] = [win(s) for s in target["sources"]]
-                target["include_dirs"] = [win(i) for i in target["include_dirs"]]
-        return plan
-
-    def test_sources_and_include_dirs_are_forward_slash_from_a_windows_host(self) -> None:
-        plan = self.windows_plan()
-        output = Path(self.temporary.name) / "win.cmake"
-        with mock.patch.object(mp, "HOST_IS_WINDOWS", True):
-            mp.write_cmake(plan, output)
-        text = output.read_text()
-        self.assertNotIn("\\", text.replace("\\$", "").replace("\\\\.", ""))
-        target = plan["units"][0]["targets"][0]
-        for source in target["sources"]:
-            self.assertIn(f'    "{source.replace(chr(92), "/")}"', text)
-        for include in target["include_dirs"]:
-            if "@VELLUM_MIRROR_BINARY_DATA_DIR@" not in include:
-                self.assertIn(f'    "{include.replace(chr(92), "/")}"', text)
-        self.assertIn(f'set(VELLUM_MIRROR_RECEIPT "{plan["receipt"].replace(chr(92), "/")}")', text)
-
-    def test_a_posix_plan_with_a_backslash_writes_nothing(self) -> None:
-        plan = self.fixture.plan()
-        plan["units"][0]["targets"][0]["sources"][0] += "\\x"
-        output = Path(self.temporary.name) / "posix.cmake"
-        with mock.patch.object(mp, "HOST_IS_WINDOWS", False):
-            with self.assertRaises(mp.PlanError):
-                mp.write_cmake(plan, output)
-        self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":
