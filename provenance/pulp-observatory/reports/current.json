@@ -14433,7 +14433,7 @@
       "class": "schema",
       "deadline": "2026-12-23T10:00:07Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "framework-only",
       "event_id": "vellum-7370feb678469ad4ed943bbde88933646c8354ee",
       "mapped_contracts": [
         "design-schema-compiler"
@@ -14687,7 +14687,7 @@
       "class": "schema",
       "deadline": "2026-12-24T07:27:01Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "framework-only",
       "event_id": "vellum-01e1b1d1bce055681a465d0e6f5a5a2b2eb4ef4a",
       "mapped_contracts": [
         "design-schema-compiler"
@@ -14699,7 +14699,7 @@
       "class": "schema",
       "deadline": "2026-12-24T07:27:01Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "framework-only",
       "event_id": "vellum-5b7f4ada47d5eac87bb2c1fa3c962f9e29ae7d58",
       "mapped_contracts": [
         "canvas-kernel",
@@ -14863,7 +14863,7 @@
       "class": "rendering",
       "deadline": "2026-12-25T14:01:26Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "ported",
       "event_id": "vellum-2c80450621bd148e6620294d5f753f2bf61fe346",
       "mapped_contracts": [
         "canvas-kernel"
@@ -14899,7 +14899,7 @@
       "class": "test",
       "deadline": "2026-12-29T14:56:20Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "framework-only",
       "event_id": "vellum-4ca73beff829fdfa70ba8f00e886d6f38512a590",
       "mapped_contracts": [
         "retained-ui-kernel"
@@ -14911,7 +14911,7 @@
       "class": "schema",
       "deadline": "2026-12-25T15:18:33Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "ported",
       "event_id": "vellum-f0d19d5283d8bc921c26a1e369068e4c78726fb4",
       "mapped_contracts": [
         "design-schema-compiler"
@@ -14935,7 +14935,7 @@
       "class": "test",
       "deadline": "2026-12-29T16:08:37Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "framework-only",
       "event_id": "vellum-3842c7a1bc08fd177bb588e854285698c633bb42",
       "mapped_contracts": [
         "retained-ui-kernel"
@@ -14972,7 +14972,7 @@
       "class": "schema",
       "deadline": "2026-12-25T17:04:40Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "ported",
       "event_id": "vellum-725eb1b4364ceb6cdb20443cb3b9ad0ee2a1f7a8",
       "mapped_contracts": [
         "design-schema-compiler"
@@ -14984,7 +14984,7 @@
       "class": "schema",
       "deadline": "2026-12-25T17:04:40Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "ported",
       "event_id": "vellum-f37d0d1f4253a2b7c9dc125d1650341127016066",
       "mapped_contracts": [
         "design-schema-compiler",
@@ -15034,7 +15034,7 @@
       "class": "schema",
       "deadline": "2026-12-25T18:40:07Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "ported",
       "event_id": "vellum-cfe23962dbb66bd7d2dfdd683f639ddc0c3c8526",
       "mapped_contracts": [
         "design-schema-compiler",
@@ -15047,7 +15047,7 @@
       "class": "schema",
       "deadline": "2026-12-25T18:59:52Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "ported",
       "event_id": "vellum-7a2897bccf06ee501ba7a92b9edba0f6fa64cafa",
       "mapped_contracts": [
         "design-schema-compiler"
@@ -15071,7 +15071,7 @@
       "class": "schema",
       "deadline": "2026-12-25T21:24:44Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "ported",
       "event_id": "vellum-459d3da81ea01a926dcf2898c9bfc0d703593b70",
       "mapped_contracts": [
         "design-schema-compiler",
@@ -15084,7 +15084,7 @@
       "class": "build",
       "deadline": "2026-12-29T22:12:40Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "framework-only",
       "event_id": "vellum-6e84cb220e700de952209b4fcad8b6ce2b8c7705",
       "mapped_contracts": [
         "retained-ui-kernel"
@@ -15096,21 +15096,159 @@
       "class": "schema",
       "deadline": "2026-12-25T22:16:25Z",
       "direction": "framework-to-Pulp",
-      "disposition": "pending",
+      "disposition": "ported",
       "event_id": "vellum-889f179d6df4a71543452b33f7436f546106ded0",
       "mapped_contracts": [
         "design-schema-compiler"
       ],
       "source_commit": "889f179d6df4a71543452b33f7436f546106ded0",
       "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "schema",
+      "deadline": "2026-12-25T23:28:46Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "ported",
+      "event_id": "vellum-506d69df1302e0e38a641c4a948e483b2ffd7d70",
+      "mapped_contracts": [
+        "design-schema-compiler",
+        "retained-ui-kernel"
+      ],
+      "source_commit": "506d69df1302e0e38a641c4a948e483b2ffd7d70",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "schema",
+      "deadline": "2026-12-25T23:28:46Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "framework-only",
+      "event_id": "vellum-5513f889c3a7f6f8f704af52a108364594e2705e",
+      "mapped_contracts": [
+        "retained-ui-kernel"
+      ],
+      "source_commit": "5513f889c3a7f6f8f704af52a108364594e2705e",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "schema",
+      "deadline": "2026-12-28T00:48:56Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "framework-only",
+      "event_id": "vellum-4877bea3ada802493d1c2646eb1f1258e8c3601e",
+      "mapped_contracts": [
+        "retained-ui-kernel"
+      ],
+      "source_commit": "4877bea3ada802493d1c2646eb1f1258e8c3601e",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "schema",
+      "deadline": "2026-12-28T01:09:51Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-82759e9d5b6287300456ae8d1bd3e1176325c4d8",
+      "mapped_contracts": [
+        "canvas-kernel",
+        "design-schema-compiler",
+        "retained-ui-kernel"
+      ],
+      "source_commit": "82759e9d5b6287300456ae8d1bd3e1176325c4d8",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "rendering",
+      "deadline": "2026-12-28T02:47:43Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "framework-only",
+      "event_id": "vellum-59a992da6d635049fc9e62e84468e15b64bc6e17",
+      "mapped_contracts": [
+        "canvas-kernel"
+      ],
+      "source_commit": "59a992da6d635049fc9e62e84468e15b64bc6e17",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "rendering",
+      "deadline": "2026-12-28T02:47:43Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "framework-only",
+      "event_id": "vellum-f80fd9b68eb1620aee9b633ae1c5dc9bf4388032",
+      "mapped_contracts": [
+        "canvas-kernel"
+      ],
+      "source_commit": "f80fd9b68eb1620aee9b633ae1c5dc9bf4388032",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "schema",
+      "deadline": "2026-12-28T04:00:46Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-a7eec5b0e371e84b8bc1d7987eed3296a9190ade",
+      "mapped_contracts": [
+        "design-schema-compiler",
+        "retained-ui-kernel"
+      ],
+      "source_commit": "a7eec5b0e371e84b8bc1d7987eed3296a9190ade",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "rendering",
+      "deadline": "2026-12-28T04:01:16Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-51335c10cb3631ce6125f0bd92e95e1ec56a15df",
+      "mapped_contracts": [
+        "canvas-kernel"
+      ],
+      "source_commit": "51335c10cb3631ce6125f0bd92e95e1ec56a15df",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "rendering",
+      "deadline": "2026-12-28T04:44:53Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "framework-only",
+      "event_id": "vellum-2e9538cbcfac08c47b536ebc427f6d37eaf6ea69",
+      "mapped_contracts": [
+        "canvas-kernel",
+        "capture-primitives"
+      ],
+      "source_commit": "2e9538cbcfac08c47b536ebc427f6d37eaf6ea69",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "schema",
+      "deadline": "2026-12-28T05:48:56Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "ported",
+      "event_id": "vellum-d91c20874b29d510e34f7f9c3a4c5a106c71ae0f",
+      "mapped_contracts": [
+        "design-schema-compiler"
+      ],
+      "source_commit": "d91c20874b29d510e34f7f9c3a4c5a106c71ae0f",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "importer",
+      "deadline": "2026-12-28T18:24:44Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "pending",
+      "event_id": "vellum-ac84f7ac43256ef922123ef607f7a0c357edfcca",
+      "mapped_contracts": [
+        "capture-primitives",
+        "macos-shell"
+      ],
+      "source_commit": "ac84f7ac43256ef922123ef607f7a0c357edfcca",
+      "source_repository": "Generous-Corp/vellum"
     }
   ],
-  "generated_at": "2026-12-23T04:27:22Z",
+  "generated_at": "2026-12-23T21:19:31Z",
   "health": "pass",
-  "maximum_pending_age_days": 4.769,
+  "maximum_pending_age_days": 1.192,
   "observatory_effort_percent": 0.0,
   "overdue": 0,
-  "pending": 17,
+  "pending": 7,
   "release_blockers": [],
   "repeated_generic_fixes": {},
   "schema_version": 2,
