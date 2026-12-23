@@ -2601,6 +2601,125 @@ jobs:
             fi
           } >> "$GITHUB_OUTPUT"
           echo "::notice::In-VM sterile-consumer journey: $result (mode $MODE; seal $SEAL, journey $JOURNEY, evidence $EVIDENCE, restore $RESTORE)"
+  sdk-android-release:
+    name: sdk-android-release
+    if: >-
+      github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
+    env:
+      ANDROID_NDK_VERSION: 30.0.14904198
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      CCACHE_DISABLE: "1"
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the pinned NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          (set +o pipefail; yes | "$sdkmanager" --licenses > /dev/null) || true
+          "$sdkmanager" --install "ndk;${ANDROID_NDK_VERSION}"
+          test -f "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/build/cmake/android.toolchain.cmake"
+          grep -Fx "Pkg.Revision = $ANDROID_NDK_VERSION" "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/source.properties"
+
+      - name: Download both locked Android renderer archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py \
+            --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
+            --step "Download and verify the locked Skia and Dawn archive" \
+            --output "$RUNNER_TEMP/android-renderer-download.sh"
+          for abi in arm64-v8a x86_64; do
+            VELLUM_RENDERER_PLATFORM="android-$abi" bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/android-renderer-download.sh"
+            read -r url asset sha256 < "$RUNNER_TEMP/renderer-lock-asset.txt"
+            printf '%s\n' "$RUNNER_TEMP/$asset" > "$RUNNER_TEMP/android-$abi-renderer-path.txt"
+          done
+
+      - name: Build both Android SDKs
+        env:
+          CCACHE_DISABLE: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a x86_64; do
+            renderer="$(cat "$RUNNER_TEMP/android-$abi-renderer-path.txt")"
+            input="$RUNNER_TEMP/sdk-android-$abi"
+            second="$RUNNER_TEMP/sdk-android-$abi-second"
+            for output in "$input" "$second"; do
+              python3 -I scripts/build_sdk_artifact.py --target "android-$abi" \
+                --android-ndk "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" \
+                --skia-archive "$renderer" --output-dir "$output"
+            done
+            archives=("$input"/vellum-sdk-*-android-"$abi".tar.gz)
+            test "${#archives[@]}" = 1
+            archive="${archives[0]##*/}"
+            python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive"
+            cmp "$input/SHA256SUMS" "$second/SHA256SUMS"
+            (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
+            cp scripts/install.sh scripts/install_core.py "$input/"
+            (cd "$input" && shasum -a 256 "$archive" install.sh install_core.py | LC_ALL=C sort > SHA256SUMS)
+            python3 -I scripts/scan_sdk_builder_paths.py --archive "$input/$archive" \
+              --builder-roots-from-env --output "$input/sdk-builder-paths.json"
+            python3 -I scripts/build_sterile_acceptance_bundle.py \
+              --output "$input/vellum-sterile-acceptance.tar.gz"
+          done
+
+      - name: Bind renderer evidence to the Android build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" > "$RUNNER_TEMP/android-source-jobs.json"
+          python3 -I - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          pages = json.loads((root / "android-source-jobs.json").read_text())
+          jobs = [job for page in pages for job in page["jobs"] if job["name"] == "sdk-android-release"]
+          if len(jobs) != 1 or type(jobs[0]["id"]) is not int or jobs[0]["id"] <= 0:
+              raise SystemExit("expected exactly one Android producer job")
+          lock = Path("gpu-runtime/renderer-lock.json")
+          for abi in ("arm64-v8a", "x86_64"):
+              renderer = Path((root / f"android-{abi}-renderer-path.txt").read_text().strip())
+              value = {"schema": "vellum.renderer-leg-binding.v1", "platform": f"android-{abi}",
+                       "source_job": "sdk-android-release", "source_job_id": jobs[0]["id"],
+                       "source_run_id": int(os.environ["GITHUB_RUN_ID"]),
+                       "source_run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                       "source_commit": os.environ["GITHUB_SHA"],
+                       "renderer_archive_sha256": hashlib.sha256(renderer.read_bytes()).hexdigest(),
+                       "renderer_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest()}
+              (root / f"sdk-android-{abi}" / "renderer-binding.json").write_text(json.dumps(value, sort_keys=True) + "\n")
+          PY
+
+      - name: Retain the Android arm64-v8a SDK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-android-arm64-v8a-evidence
+          path: ${{ runner.temp }}/sdk-android-arm64-v8a/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Retain the Android x86_64 SDK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-gpu-android-x86_64-evidence
+          path: ${{ runner.temp }}/sdk-android-x86_64/*
+          if-no-files-found: error
+          retention-days: 90
+
   sdk-intel-release:
     if: >-
       github.event_name == 'push' &&
