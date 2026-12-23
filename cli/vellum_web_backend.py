@@ -1095,6 +1095,8 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         weight = computed.get("font-weight", "")
         if re.fullmatch(r"[0-9]{1,4}", weight):
             typography["fontWeight"] = int(weight)
+        if computed.get("font-style") == "italic":
+            typography["fontStyle"] = "italic"
         if typography:
             properties["text"] = typography
         return

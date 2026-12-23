@@ -37,6 +37,7 @@ struct ParagraphRunStyle final {
     SkColor4f color{0.0F, 0.0F, 0.0F, 1.0F};
     bool underline = false;
     bool strikethrough = false;
+    bool italic = false;
 };
 
 struct ParagraphRun final {

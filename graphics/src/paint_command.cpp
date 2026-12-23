@@ -197,6 +197,7 @@ void append_node(const ImageAssetIndex& images, const SceneNode& node, float par
             .letter_spacing = node.letter_spacing,
             .underline = node.underline,
             .strikethrough = node.strikethrough,
+            .italic = node.italic,
             .text_runs = node.text_runs,
             .text_layout = node.text_layout,
             .transform = transform,

@@ -556,7 +556,8 @@ bool build_text_paragraph(
                       .letter_spacing = run.style.letter_spacing,
                       .color = sk_color(run.style.color),
                       .underline = run.style.underline,
-                      .strikethrough = run.style.strikethrough},
+                      .strikethrough = run.style.strikethrough,
+                      .italic = run.style.italic},
         });
     }
     if (key.layout) {
@@ -784,6 +785,7 @@ std::vector<TextRun> runs_of(const PaintCommand& command) {
             .color = command.fill,
             .underline = command.underline,
             .strikethrough = command.strikethrough,
+            .italic = command.italic,
         },
     }};
 }

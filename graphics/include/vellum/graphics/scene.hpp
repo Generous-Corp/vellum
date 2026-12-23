@@ -106,6 +106,7 @@ struct TextStyle final {
     Color color = Color::hex(0x111827);
     bool underline = false;
     bool strikethrough = false;
+    bool italic = false;
 };
 
 struct TextRun final {
@@ -1064,6 +1065,7 @@ struct SceneNode final {
     float letter_spacing = 0.0F;
     bool underline = false;
     bool strikethrough = false;
+    bool italic = false;
     std::vector<TextRun> text_runs;
     std::string custom_component;
     std::string custom_properties_json;
