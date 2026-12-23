@@ -2122,6 +2122,20 @@ class PlatformRecordPlanTest(unittest.TestCase):
         sources = self.sources(plan)
         self.assertEqual(sources.count(self.planned(self.LINUX_HOST)), 1)  # once, though closure and row both name it
 
+    def test_the_emitted_origin_is_the_commit_the_build_info_names(self) -> None:
+        # The installed consumer compares this value with the header's kGitSha.
+        exported = "9" * 40
+        receipt_only = self.plan("macos-arm64")
+        self.assertNotIn("platform_pulp_sha", receipt_only)
+        self.write_record(record_platform="macos-arm64")
+        recorded = self.plan("macos-arm64")
+        self.assertEqual(recorded["platform_pulp_sha"], PULP_SHA)
+        for sha, plan in ((PULP_SHA, receipt_only), (exported, {**recorded, "platform_pulp_sha": exported})):
+            with self.subTest(sha=sha), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "plan.cmake"
+                mp.write_cmake(plan, output)
+                self.assertIn(f'set(VELLUM_MIRROR_ORIGIN_SHA "{sha}")', output.read_text(encoding="utf-8"))
+
     def test_macos_prefers_indexed_record_and_keeps_transfer_authority(self) -> None:
         before = self.plan("macos-arm64")
         receipt = self.fixture.repo / before["receipt"]
