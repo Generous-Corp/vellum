@@ -2,6 +2,7 @@
   "build_dir": null,
   "compile_definitions": [
     "PULP_ENABLE_TEST_SEAMS=0",
+    "PULP_GPU_RUNTIME=1",
     "PULP_RT_WORK_COUNTERS=1",
     "PULP_SIMD_DEFAULT_BACKEND_ACCELERATE=1",
     "PULP_SIMD_HAS_ACCELERATE=1",
@@ -124,7 +125,7 @@
       "PULP_UI": "",
       "PULP_UI_FROM_VELLUM_IN_TREE": "OFF",
       "PULP_USE_CCACHE": "ON",
-      "PULP_USE_GPU_RUNTIME": "OFF",
+      "PULP_USE_GPU_RUNTIME": "ON",
       "PULP_USE_SHARED_FETCHCONTENT_SOURCES": "ON",
       "PULP_VALIDATE_V8_PROVIDER_STRICT": "OFF",
       "PULP_VELLUM": "",
@@ -132,7 +133,7 @@
       "PULP_VIEW_JS_DIR": "core/view/js",
       "PULP_VULKAN_AVAILABLE": "OFF"
     },
-    "options_sha256": "bfbe7ff17240392a20d4fd5b22f5d98ccea6a209e6d03c6d6faba6e241b319fd"
+    "options_sha256": "64ed728acd879bba661e8f195d762c4d9359ab2bc2c8ae3d850541bea9f6fc4c"
   },
   "external_inputs": [
     {
@@ -295,6 +296,7 @@
   "public_include_dirs": [
     "@build/core/runtime/generated/Release",
     "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-1b50003b8c40f6a0",
+    "@external/vellum-gpu-runtime/89ec9a7588014c65dbaf41e328bce6cdc9a206e6/gpu-runtime/include",
     "core/dataplane/include",
     "core/platform/include",
     "core/runtime/include",
@@ -316,6 +318,7 @@
     {
       "compile_definitions": [
         "PULP_ENABLE_TEST_SEAMS=0",
+        "PULP_GPU_RUNTIME=1",
         "PULP_RT_WORK_COUNTERS=1",
         "PULP_SIMD_DEFAULT_BACKEND_ACCELERATE=1",
         "PULP_SIMD_HAS_ACCELERATE=1",
@@ -325,6 +328,7 @@
       "include_dirs": [
         "@build/core/runtime/generated/Release",
         "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-1b50003b8c40f6a0",
+        "@external/vellum-gpu-runtime/89ec9a7588014c65dbaf41e328bce6cdc9a206e6/gpu-runtime/include",
         "core/dataplane/include",
         "core/platform/include",
         "core/runtime/include",

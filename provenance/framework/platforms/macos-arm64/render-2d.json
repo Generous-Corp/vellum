@@ -2,6 +2,7 @@
   "build_dir": null,
   "compile_definitions": [
     "PULP_ENABLE_TEST_SEAMS=0",
+    "PULP_GPU_RUNTIME=1",
     "PULP_HAS_DAWN=1",
     "PULP_HAS_SDL3=1",
     "PULP_HAS_SKIA=1",
@@ -132,7 +133,7 @@
       "PULP_UI": "",
       "PULP_UI_FROM_VELLUM_IN_TREE": "OFF",
       "PULP_USE_CCACHE": "ON",
-      "PULP_USE_GPU_RUNTIME": "OFF",
+      "PULP_USE_GPU_RUNTIME": "ON",
       "PULP_USE_SHARED_FETCHCONTENT_SOURCES": "ON",
       "PULP_VALIDATE_V8_PROVIDER_STRICT": "OFF",
       "PULP_VELLUM": "",
@@ -140,7 +141,7 @@
       "PULP_VIEW_JS_DIR": "core/view/js",
       "PULP_VULKAN_AVAILABLE": "OFF"
     },
-    "options_sha256": "bfbe7ff17240392a20d4fd5b22f5d98ccea6a209e6d03c6d6faba6e241b319fd"
+    "options_sha256": "64ed728acd879bba661e8f195d762c4d9359ab2bc2c8ae3d850541bea9f6fc4c"
   },
   "external_inputs": [
     {
@@ -1258,6 +1259,18 @@
       "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "f68e4e0c816271d7d40e45b9b2de93c0e686cdf3971f84f2f031abff372e60c9",
       "source": "https://skia.googlesource.com/skia.git"
+    },
+    {
+      "path": "@external/vellum-gpu-runtime/89ec9a7588014c65dbaf41e328bce6cdc9a206e6/gpu-runtime/include/gpu_runtime/gpu_render_time.hpp",
+      "pin": "89ec9a7588014c65dbaf41e328bce6cdc9a206e6",
+      "sha256": "f11412d95c65a1314cc7e14ca87809ea9d6ef810ad54749135941293780d5e26",
+      "source": "https://github.com/Generous-Corp/vellum.git"
+    },
+    {
+      "path": "@external/vellum-gpu-runtime/89ec9a7588014c65dbaf41e328bce6cdc9a206e6/gpu-runtime/include/gpu_runtime/gpu_surface.hpp",
+      "pin": "89ec9a7588014c65dbaf41e328bce6cdc9a206e6",
+      "sha256": "e4f9257e01ffc414af1fc7cb42aa48247fd9b4c6cc1cfa947211ef91181c4d53",
+      "source": "https://github.com/Generous-Corp/vellum.git"
     }
   ],
   "files": [
@@ -1322,6 +1335,7 @@
     "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build",
     "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include",
     "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/third_party/externals/dawn/include",
+    "@external/vellum-gpu-runtime/89ec9a7588014c65dbaf41e328bce6cdc9a206e6/gpu-runtime/include",
     "core/canvas/include",
     "core/platform/include",
     "core/render/include",
@@ -1343,6 +1357,7 @@
     {
       "compile_definitions": [
         "PULP_ENABLE_TEST_SEAMS=0",
+        "PULP_GPU_RUNTIME=1",
         "PULP_HAS_DAWN=1",
         "PULP_HAS_SDL3=1",
         "PULP_HAS_SKIA=1",
@@ -1376,6 +1391,7 @@
         "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build",
         "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include",
         "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/third_party/externals/dawn/include",
+        "@external/vellum-gpu-runtime/89ec9a7588014c65dbaf41e328bce6cdc9a206e6/gpu-runtime/include",
         "core/canvas/include",
         "core/platform/include",
         "core/render/include",
@@ -1386,6 +1402,9 @@
         "SDL3-static",
         "SheenBidi",
         "everest",
+        "gpu-runtime-bootstrap",
+        "gpu-runtime-device",
+        "gpu-runtime-skia-log-bridge",
         "hwy",
         "mbedcrypto",
         "mbedtls",
@@ -1420,6 +1439,9 @@
     "SDL3-static",
     "SheenBidi",
     "everest",
+    "gpu-runtime-bootstrap",
+    "gpu-runtime-device",
+    "gpu-runtime-skia-log-bridge",
     "hwy",
     "mbedcrypto",
     "mbedtls",

@@ -358,8 +358,8 @@ BUILD_INFO_INPUTS = {
 # header carries that commit's SDK version, not the receipt's. The closure
 # digest proves each entry: a wrong version fails the digest check.
 PLATFORM_BUILD_INFO_VERSIONS = {
-    # Darwin arm64 m161 export: Pulp ca7a55caccbf and its 1.303.0 SDK.
-    "ca7a55caccbf5db38cf9c1c041a2ae12a09cf929": "1.303.0",
+    # Darwin arm64 m161 export: Pulp 1a5a21161cc7 and its 1.305.2 SDK.
+    "1a5a21161cc746a9b67f67b3ff438ead0602dbc6": "1.305.2",
     "5634b008db55543aa9a1e6812317198356ed88da": "1.300.0",
     "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
     "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
@@ -368,6 +368,13 @@ PLATFORM_BUILD_INFO_VERSIONS = {
     "5f4faf4d03d91e7c6f99989c49330a5f411eb877": "1.299.0",
     "b6e63c404d49778cae843cee5ad4ab2adc3091a4": "1.300.0",
 }
+
+# Exports that chose a GPU runtime commit. Pulp writes that commit into two
+# tracked pin files before it configures, so the exported header says the
+# checkout was dirty. The digest check expects that for these commits only.
+STAGED_PIN_EXPORTS = frozenset({
+    "1a5a21161cc746a9b67f67b3ff438ead0602dbc6",
+})
 
 # Pulp's CHOC standards patch, re-expressed: the JSON number parser accepts a
 # positive exponent sign. Proved by the closure digest of choc_JSON.h.
@@ -1585,13 +1592,14 @@ def check_skia_link(row: dict[str, Any], target: str, skia_asset_sha256: str | N
                     f"but Vellum locks {skia_asset_sha256}")
 
 
-def render_build_info(template: str, receipt: dict[str, Any], version: str, config: str, timestamp: str) -> str:
-    stamp = f"{version} ({config}, {receipt['pulp_sha']}, {timestamp})"
+def render_build_info(template: str, receipt: dict[str, Any], version: str, config: str, timestamp: str,
+                      dirty: bool = False) -> str:
+    stamp = f"{version} ({config}, {receipt['pulp_sha']}{'+dirty' if dirty else ''}, {timestamp})"
     values = {
         "PULP_BUILD_TYPE": config,
         "PULP_BUILD_ISO8601": timestamp,
         "PULP_GIT_SHA": receipt["pulp_sha"],
-        "PULP_GIT_DIRTY": "false",
+        "PULP_GIT_DIRTY": "true" if dirty else "false",
         "PULP_VERSION": version,
         "PULP_BUILD_STAMP": stamp,
     }
@@ -1719,13 +1727,15 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
                 if "build_info_version" in receipt:
                     inputs = {**inputs, "version": receipt["build_info_version"]}
                 template = read_producer(repo, "core/runtime/include/pulp/runtime/build_info.hpp.in")
-                normalized = render_build_info(template, receipt, inputs["version"], config, BUILD_TIMESTAMP_PLACEHOLDER)
+                normalized = render_build_info(template, receipt, inputs["version"], config, BUILD_TIMESTAMP_PLACEHOLDER,
+                                               dirty=receipt["pulp_sha"] in STAGED_PIN_EXPORTS)
                 if (row.get("normalization") or {}).get("build_timestamp") != BUILD_TIMESTAMP_PLACEHOLDER:
                     raise PlanError(f"{path} is not timestamp-normalized")
                 if not generated_matches(repo, normalized.encode("utf-8"), digest):
                     raise PlanError(f"{path} rendered from the mirrored template does not match the closure digest")
                 # The export time stands in for the configure time, so two
-                # builds of one receipt carry the same bytes.
+                # builds of one receipt carry the same bytes. The pin files are
+                # not part of the mirror, so the header Vellum builds is clean.
                 rendered = render_build_info(template, receipt, inputs["version"], config, receipt["created_at"])
                 target = build_info_dir / ("vellum" if transferred(repo) else "pulp") / "runtime/build_info.hpp"
                 target.parent.mkdir(parents=True, exist_ok=True)

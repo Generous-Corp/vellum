@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("mirror_package", HERE / "mirror_package.py")
@@ -17,7 +18,7 @@ spec.loader.exec_module(mirror_package)
 WINDOWS_EXPORT_SHA = "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"  # Pulp closure run 49550815072
 ANDROID_EXPORT_SHA = "5f4faf4d03d91e7c6f99989c49330a5f411eb877"
 ANDROID_X86_EXPORT_SHA = "b6e63c404d49778cae843cee5ad4ab2adc3091a4"
-MACOS_EXPORT_SHA = "ca7a55caccbf5db38cf9c1c041a2ae12a09cf929"
+MACOS_EXPORT_SHA = "1a5a21161cc746a9b67f67b3ff438ead0602dbc6"  # Pulp closure run 51228238004
 
 
 class PlatformBuildInfoVersionsTest(unittest.TestCase):
@@ -26,7 +27,30 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
         self.assertEqual(len(units), 9)
         self.assertEqual(record["pulp_sha"], MACOS_EXPORT_SHA)
         receipt = mirror_package.platform_build_receipt({"build_info_version": "0.0.0"}, record)
-        self.assertEqual(receipt, {"pulp_sha": MACOS_EXPORT_SHA, "build_info_version": "1.303.0"})
+        self.assertEqual(receipt, {"pulp_sha": MACOS_EXPORT_SHA, "build_info_version": "1.305.2"})
+
+    def test_a_staged_pin_export_must_be_dirty_and_ships_a_clean_header(self) -> None:
+        repo = HERE.parent.parent
+        _, receipt = mirror_package.newest_receipt(repo)
+        record, units = mirror_package.platform_closures.load_record(repo, "macos-arm64")
+        build_receipt = mirror_package.platform_build_receipt(receipt, record)
+        headers = [
+            (name, {**closure, "generated_inputs": [
+                row for row in closure.get("generated_inputs", []) if "build_info.hpp" in row["path"]
+            ]})
+            for name, closure in units
+        ]
+        self.assertTrue(any(closure["generated_inputs"] for _, closure in headers))
+        with tempfile.TemporaryDirectory() as generated:
+            mirror_package.prepare_generated(repo, build_receipt, headers, Path(generated))
+            text = next(Path(generated).rglob("build_info.hpp")).read_text(encoding="utf-8")
+            self.assertRegex(text, r"kGitDirty\s*= false;")
+            self.assertNotIn("+dirty", text)
+        # Control: without the staged-pin row the same export is refused.
+        with tempfile.TemporaryDirectory() as generated, \
+                mock.patch.object(mirror_package, "STAGED_PIN_EXPORTS", frozenset()), \
+                self.assertRaisesRegex(mirror_package.PlanError, "does not match the closure digest"):
+            mirror_package.prepare_generated(repo, build_receipt, headers, Path(generated))
 
     def test_the_windows_x64_export_commit_has_its_sdk_version(self) -> None:
         self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(WINDOWS_EXPORT_SHA), "1.294.6")

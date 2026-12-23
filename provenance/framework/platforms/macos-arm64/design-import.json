@@ -3,6 +3,7 @@
   "compile_definitions": [
     "PULP_ENABLE_JS=1",
     "PULP_ENABLE_TEST_SEAMS=0",
+    "PULP_GPU_RUNTIME=1",
     "PULP_HAS_DAWN=1",
     "PULP_HAS_DESIGN_IMPORT=1",
     "PULP_HAS_SKIA=1",
@@ -134,7 +135,7 @@
       "PULP_UI": "",
       "PULP_UI_FROM_VELLUM_IN_TREE": "OFF",
       "PULP_USE_CCACHE": "ON",
-      "PULP_USE_GPU_RUNTIME": "OFF",
+      "PULP_USE_GPU_RUNTIME": "ON",
       "PULP_USE_SHARED_FETCHCONTENT_SOURCES": "ON",
       "PULP_VALIDATE_V8_PROVIDER_STRICT": "OFF",
       "PULP_VELLUM": "",
@@ -142,7 +143,7 @@
       "PULP_VIEW_JS_DIR": "core/view/js",
       "PULP_VULKAN_AVAILABLE": "OFF"
     },
-    "options_sha256": "bfbe7ff17240392a20d4fd5b22f5d98ccea6a209e6d03c6d6faba6e241b319fd"
+    "options_sha256": "64ed728acd879bba661e8f195d762c4d9359ab2bc2c8ae3d850541bea9f6fc4c"
   },
   "external_inputs": [
     {
@@ -1066,6 +1067,7 @@
     "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build",
     "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include",
     "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/third_party/externals/dawn/include",
+    "@external/vellum-gpu-runtime/89ec9a7588014c65dbaf41e328bce6cdc9a206e6/gpu-runtime/include",
     "@external/yaml-cpp/56e3bb550c91fd7005566f19c079cb7a503223cf/include",
     "core/canvas/include",
     "core/dataplane/include",
@@ -1096,6 +1098,7 @@
       "compile_definitions": [
         "PULP_ENABLE_JS=1",
         "PULP_ENABLE_TEST_SEAMS=0",
+        "PULP_GPU_RUNTIME=1",
         "PULP_HAS_DAWN=1",
         "PULP_HAS_DESIGN_IMPORT=1",
         "PULP_HAS_SKIA=1",
@@ -1128,6 +1131,7 @@
         "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build",
         "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include",
         "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/third_party/externals/dawn/include",
+        "@external/vellum-gpu-runtime/89ec9a7588014c65dbaf41e328bce6cdc9a206e6/gpu-runtime/include",
         "@external/yaml-cpp/56e3bb550c91fd7005566f19c079cb7a503223cf/include",
         "core/canvas/include",
         "core/dataplane/include",
@@ -1146,6 +1150,9 @@
         "SDL3-static",
         "SheenBidi",
         "everest",
+        "gpu-runtime-bootstrap",
+        "gpu-runtime-device",
+        "gpu-runtime-skia-log-bridge",
         "hwy",
         "mbedcrypto",
         "mbedtls",
@@ -1249,6 +1256,9 @@
     "SDL3-static",
     "SheenBidi",
     "everest",
+    "gpu-runtime-bootstrap",
+    "gpu-runtime-device",
+    "gpu-runtime-skia-log-bridge",
     "hwy",
     "mbedcrypto",
     "mbedtls",

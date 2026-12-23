@@ -2,10 +2,10 @@
   "schema": "vellum.framework-platform-closure.v1",
   "platform": "macos-arm64",
   "pulp_repository": "Generous-Corp/pulp",
-  "pulp_sha": "ca7a55caccbf5db38cf9c1c041a2ae12a09cf929",
+  "pulp_sha": "1a5a21161cc746a9b67f67b3ff438ead0602dbc6",
   "tool": {
     "path": "tools/scripts/vellum_closure.py",
-    "pulp_blob": "34dd636113b946356e189b0db2fedca8c1728c9e"
+    "pulp_blob": "024e8dd5a918807a55b4731e3a071d9d085bff61"
   },
   "configure": {
     "identity": {
@@ -16,7 +16,7 @@
       "system": "Darwin",
       "text_shaping": true
     },
-    "options_sha256": "bfbe7ff17240392a20d4fd5b22f5d98ccea6a209e6d03c6d6faba6e241b319fd"
+    "options_sha256": "64ed728acd879bba661e8f195d762c4d9359ab2bc2c8ae3d850541bea9f6fc4c"
   },
   "runner_image": {
     "name": "macos-15",
@@ -30,52 +30,52 @@
     {
       "name": "canvas",
       "closure_manifest": "provenance/framework/platforms/macos-arm64/canvas.json",
-      "closure_sha256": "fa1a937f3c61c1117dd8fc50d82ac722715221f09b6b7037f2f7482b0f41c702"
+      "closure_sha256": "5a8c21d97d3281a2be108020b0b8b38f299a9a8f7bac128c4bfc76eb263665f7"
     },
     {
       "name": "dataplane",
       "closure_manifest": "provenance/framework/platforms/macos-arm64/dataplane.json",
-      "closure_sha256": "109f2004d0dd891c80c99a43bc462cca2341c2e25af63fc336a608e7a4632fcc"
+      "closure_sha256": "d4eadf247717aa4141650986614eb777573617b547fb3517dbfa5c16902d39c6"
     },
     {
       "name": "design-import",
       "closure_manifest": "provenance/framework/platforms/macos-arm64/design-import.json",
-      "closure_sha256": "1ab4e4718088b173546122f026fbd3fc706f85c32b871a8a38a53648b48b65f3"
+      "closure_sha256": "b8c660508157b7a337345750751f65accff7d98d7c15a6591bfca4fa936b9f29"
     },
     {
       "name": "foundation",
       "closure_manifest": "provenance/framework/platforms/macos-arm64/foundation.json",
-      "closure_sha256": "a9cf2acaf2d6cea1361d5618dc1e26d837d67c4332cfee3a1a6efc42100873b8"
+      "closure_sha256": "e21e7df18f00db156eaa9d0ecfdc376f9ae903b5b936a65c3da504708acda45c"
     },
     {
       "name": "gpu-device-api",
       "closure_manifest": "provenance/framework/platforms/macos-arm64/gpu-device-api.json",
-      "closure_sha256": "eab92d5ef3876227da7075dc5ac0a42c0e5610687d7e477b751bd663bc7fa7e8"
+      "closure_sha256": "ffe0ba0a1804f888c46153f5b8aa899e11638c0a8b5ac9b1b473c85946968705"
     },
     {
       "name": "render-2d",
       "closure_manifest": "provenance/framework/platforms/macos-arm64/render-2d.json",
-      "closure_sha256": "79cc47f0174e594dbdd75f39a187101e01d641ad9b1086b798083758a35aae1a"
+      "closure_sha256": "32b85c612f0a4eefb6589169ad1d4c5c02227f05bfb5c2cd76494be04a9ca160"
     },
     {
       "name": "state-core",
       "closure_manifest": "provenance/framework/platforms/macos-arm64/state-core.json",
-      "closure_sha256": "9a8713a56a2ab88757471f521560dc3d03c219141f90fb7869533ce6585d0bcf"
+      "closure_sha256": "3e55e6fac1637ea63a3b87dfb3939657c32ab2ce4b6ee97385935fc115067e23"
     },
     {
       "name": "view-core",
       "closure_manifest": "provenance/framework/platforms/macos-arm64/view-core.json",
-      "closure_sha256": "889eaba992fe2e0064f2564ef8d3959ff856011fdef640387ebf905a3f9aef3f"
+      "closure_sha256": "1c379735dab5a5c0b28ac959bee8a9d95f96eb5f9baf9b66cb9a120b2a0a9f23"
     },
     {
       "name": "view-script",
       "closure_manifest": "provenance/framework/platforms/macos-arm64/view-script.json",
-      "closure_sha256": "71810a12163c053158d6f836e3af598966b9d9d356d9381b189e4915428a1e04"
+      "closure_sha256": "ea23a48dd506300a9058758614f0e3cccf6c8d05d3320fda01990e83578d59c5"
     }
   ],
   "export": {
-    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/50946589333",
-    "artifact_sha256": "fe783bbf5d4424fb4da2533cb17e5503b98e9dfead839b23e498dfef6b2a1cb3",
-    "manifest_sha256": "daf7423a49f4014b7357dded36cb2bf3f7715b90bc92f5341e773e152d8c758f"
+    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/51228238004",
+    "artifact_sha256": "433658a76e993c3cd858ae03ad392c65ebda753337827ca4cc8ab24c47077930",
+    "manifest_sha256": "c7f4cb2eacfe2d4b2f4a6c58de4a3e6514ff8ab639f429912bccc64621842648"
   }
 }
