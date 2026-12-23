@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-01e1b1d1bce055681a465d0e6f5a5a2b2eb4ef4a",
+  "kind": "resolution",
+  "created_at": "2026-12-23T17:49:30Z",
+  "resolves": "vellum-01e1b1d1bce055681a465d0e6f5a5a2b2eb4ef4a",
+  "disposition": "framework-only",
+  "rationale": "The commit adds Vellum browser SVG label anchoring, local filter dependency capture, drop-shadow retention and SVG asset sanitization in packages/vellum-design-ir/src/browser-capture.js, browser-svg-gradients.js and svg-asset.js, with matching tests. Frozen Pulp aa630815630ca259b743651dacdc335f3d94a39a has no markSvgLabelPositions, browserSvgDefinitionDependencies, retainDropShadows or extractBrowserSvgLabels consumer. Pulp browser_capture and SVG controls exist, so the absence search reaches the relevant instrument.",
+  "owner": "@codex",
+  "linked_commits": [
+    "01e1b1d1bce055681a465d0e6f5a5a2b2eb4ef4a"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
