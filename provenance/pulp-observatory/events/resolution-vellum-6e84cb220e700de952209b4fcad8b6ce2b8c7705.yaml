@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-6e84cb220e700de952209b4fcad8b6ce2b8c7705",
+  "kind": "resolution",
+  "created_at": "2026-12-23T09:00:00Z",
+  "resolves": "vellum-6e84cb220e700de952209b4fcad8b6ce2b8c7705",
+  "disposition": "framework-only",
+  "rationale": "The commit only changes authoring/design_pipeline/CMakeLists.txt to register a Vellum package test when Node exists. It adds no runtime contract or Pulp source counterpart.",
+  "owner": "@codex",
+  "linked_commits": [
+    "6e84cb220e700de952209b4fcad8b6ce2b8c7705"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-725eb1b4364ceb6cdb20443cb3b9ad0ee2a1f7a8",
+  "kind": "resolution",
+  "created_at": "2026-12-23T09:00:00Z",
+  "resolves": "vellum-725eb1b4364ceb6cdb20443cb3b9ad0ee2a1f7a8",
+  "disposition": "ported",
+  "rationale": "provenance/importers/generate-cpp.json records the exact Pulp DesignIR C++ emitter sources and golden test used by packages/vellum-design-ir/src/generate-cpp.js and its test.",
+  "owner": "@codex",
+  "linked_commits": [
+    "725eb1b4364ceb6cdb20443cb3b9ad0ee2a1f7a8",
+    "86cceb91a4f058f367cbaf3b498aa78f6791a64e"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
