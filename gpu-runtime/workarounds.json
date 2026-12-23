@@ -6,9 +6,9 @@
       "kind": "source",
       "marker": "dawn-software-adapter-selection",
       "validated": {
-        "skia": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
-        "dawn": "1716e88cc9e58398fab5d4473f7f2e858667b677",
-        "builder": "a9c9f37255121d4b3d0fe8931fdd81c9eca97da2"
+        "skia": "140960a2cd66c39054175e602f777a818bc24432",
+        "dawn": "34b40be8613254ef6e726db2c1f856707f9fbfb5",
+        "builder": "df27b46b562fa60f758735ab9296f15c0045e056"
       },
       "reason": "Explicit software proof backends need Dawn CPU adapter enumeration because the fallback hint can select an unavailable SwiftShader path.",
       "remove_when": "Dawn's adapter request reliably selects the requested software backend on every supported host."

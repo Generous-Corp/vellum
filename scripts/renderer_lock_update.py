@@ -33,6 +33,13 @@ M158_V8_DIGESTS = (
     "5393fe41d2b16e39bed2e5e526dab8e08bc1d4b865eb13ea5b3056c05b67e6b1",
     "828ec374aad252afd284da044743c2099ce3c9401d5e914df79aec4713517eff",
 )
+# M158 predates the builder's Sigstore bundles, so keep its historical tag
+# target pinned alongside the two recorded release-asset digests.
+M158_V8_PIN = {
+    "builder_commit": "bf4751122bf0c2c916336c73e7806e1d714536d6",
+    "metadata_sha256": M158_V8_DIGESTS[0],
+    "archive_sha256": M158_V8_DIGESTS[1],
+}
 PLATFORMS = {
     "macos-arm64": ("mac", ["arm64", "x86_64"], ""),
     "linux-x64": ("linux", ["x64"], "/x64"),
@@ -135,7 +142,7 @@ def archive_digests(key: str, archive: Path, manifest: dict) -> tuple[str, dict]
     if key == "wasm32-simd":
         cell["variant"] = "gpu-simd"
     if key.startswith("wasm32"):
-        archive_dir = "wasm-wasm32-gpu" + ("-simd" if key == "wasm32-simd" else "")
+        archive_dir = "wasm-gpu" + ("-simd" if key == "wasm32-simd" else "")
     else:
         archive_dir = f"{platform}-gpu" + ("-x86_64" if key == "android-x86_64" else "")
     if platform == "ios":
@@ -144,6 +151,8 @@ def archive_digests(key: str, archive: Path, manifest: dict) -> tuple[str, dict]
     root = f"build/{archive_dir}/lib/Release{suffix}"
     apple = platform in {"mac", "ios"}
     libraries = lock.REQUIRED_LIBRARIES
+    if platform == "wasm":
+        libraries = tuple(name for name in libraries if name != "dawn_combined")
     if apple:
         libraries = sorted((*libraries, "jsonreader", "skottie", "sksg"))
     paths = [f"{root}/{name}.lib" if platform == "win" else f"{root}/lib{name}.a"
@@ -161,19 +170,28 @@ def archive_digests(key: str, archive: Path, manifest: dict) -> tuple[str, dict]
     return root, digests
 
 
-def verify_v8(release: Release, milestone: str, sources: dict) -> None:
+def verify_v8(release: Release, milestone: str, sources: dict) -> dict:
     match = V8_TAG.fullmatch(release.tag)
     require(match and f"chrome/{match[1]}" == milestone, "V8 tag names another milestone")
     asset = f"v8-mac-arm64-{release.tag.removeprefix('v8-')}.zip"
     metadata, metadata_sha = release.download("release-metadata.json")
     archive, archive_sha = release.download(asset)
     if release.tag == M158_V8:
-        require((metadata_sha, archive_sha) == M158_V8_DIGESTS, "recorded M158 V8 bytes differ")
+        # The historical release has no attestation.  Keep its recorded asset
+        # digests and builder identity together; the live tag is only a
+        # consistency check and never becomes the identity we return.
+        live_commit = tag_commit(V8, release.tag)
+        commit = M158_V8_PIN["builder_commit"]
+        require(live_commit == commit,
+                "recorded M158 V8 builder commit differs")
+        require((metadata_sha, archive_sha) == (M158_V8_PIN["metadata_sha256"],
+                                                M158_V8_PIN["archive_sha256"]),
+                "recorded M158 V8 bytes differ")
     else:
+        commit = tag_commit(V8, release.tag)
         stem = asset.removesuffix(".zip")
         bundle, _ = release.download(release.record(stem, "provenance-attestation", r"sigstore\.json"))
         statement = proof.bundle_statement(bundle.read_bytes())
-        commit = tag_commit(V8, release.tag)
         subjects = [(row["name"], row["digest"]["sha256"]) for row in statement["subject"]]
         for path, digest in ((metadata, metadata_sha), (archive, archive_sha)):
             require([item for item in subjects if item[0] == path.name] == [(path.name, digest)],
@@ -196,9 +214,40 @@ def verify_v8(release: Release, milestone: str, sources: dict) -> None:
             and pair["skia_release_tag"] == milestone and pair["validated_skia_release"] == milestone
             and {name: pair[f"built_{name}"] for name in sources} == sources,
             "V8 metadata does not pair with the Skia/Dawn source tuple")
+    return {"tag": release.tag, "asset": asset, "archive_sha256": archive_sha,
+            "metadata_sha256": metadata_sha, "built_revision": pair["built_revision"],
+            "v8_version": match[2], "skia_release_tag": pair["skia_release_tag"],
+            "source": f"https://github.com/{V8}", "builder_ref": commit,
+            "skia": sources["skia"], "dawn": sources["dawn"]}
 
 
-def generate(tag: str, v8_tag: str, upstream_commit: str, scratch: Path) -> bytes:
+def check_consumed_v8(v8: dict, sources: dict, lock_path: Path = ROOT /
+                      "provenance/third-party-lock.json") -> None:
+    """Bind the signed replay to the V8 pin consumed by the checked-in build."""
+    data = decode(lock_path.read_bytes())
+    rows = [row for row in data["dependencies"] if row.get("name") == "V8"]
+    require(len(rows) == 1, "the dependency lock has no single V8 row")
+    row = rows[0]
+    expected_url = f"https://github.com/{V8}/releases/download/{v8['tag']}/{v8['asset']}"
+    require(row.get("version") == v8["tag"] and row.get("url") == expected_url
+            and row.get("sha256") == v8["archive_sha256"],
+            "the consumed V8 archive pin differs from the verified release")
+    metadata_url = f"https://github.com/{V8}/releases/download/{v8['tag']}/release-metadata.json"
+    require(row.get("release_metadata_url") == metadata_url
+            and row.get("release_metadata_sha256") == v8["metadata_sha256"],
+            "the consumed V8 metadata pin differs from the verified release")
+    require(row.get("built_revision") == v8["built_revision"]
+            and row.get("v8_version") == v8["v8_version"]
+            and row.get("skia_release_tag") == v8["skia_release_tag"]
+            and row.get("paired_skia") == sources["skia"]
+            and row.get("paired_dawn") == sources["dawn"],
+            "the consumed V8 source identities differ from the verified release")
+    require(row.get("source") == v8["source"] and row.get("builder_ref") == v8["builder_ref"],
+            "the consumed V8 builder identity differs from the verified release")
+
+
+def generate(tag: str, v8_tag: str, upstream_commit: str, scratch: Path,
+             *, include_v8: bool = False) -> bytes | tuple[bytes, dict]:
     require(ATTESTED.fullmatch(tag), "Skia release must be chrome/mNNN-attested.N")
     require(proof.HEX_40.fullmatch(upstream_commit) and upstream_commit != "0" * 40,
             "upstream binding must name a full Pulp commit")
@@ -215,6 +264,8 @@ def generate(tag: str, v8_tag: str, upstream_commit: str, scratch: Path) -> byte
         archive, digest = release.download(asset)
         manifest = verified_manifest(release, asset, archive, digest, commit)
         for name in ("skia", "dawn"):
+            require(name in manifest.get("source_revisions", {}),
+                    f"{key}: legal manifest has no {name} source revision")
             revision = manifest["source_revisions"][name]
             built = revision["commit"]
             require(proof.HEX_40.fullmatch(built) and built != "0" * 40
@@ -229,10 +280,11 @@ def generate(tag: str, v8_tag: str, upstream_commit: str, scratch: Path) -> byte
         lock.check_platform_row(key, row, milestone, seen, seen_assets, problems)
         rows[key] = row
     require(not problems, "\n".join(problems))
-    verify_v8(Release(V8, v8_tag, scratch), milestone, sources)
+    v8 = verify_v8(Release(V8, v8_tag, scratch), milestone, sources)
     result = {"schema": lock.SCHEMA, "milestone": milestone, "builder": builder, "sources": sources,
               "upstream_binding": {"upstream_commit": upstream_commit}, "platforms": rows}
-    return (json.dumps(result, indent=2) + "\n").encode("utf-8")
+    encoded = (json.dumps(result, indent=2) + "\n").encode("utf-8")
+    return (encoded, v8) if include_v8 else encoded
 
 
 def main() -> None:
@@ -246,8 +298,14 @@ def main() -> None:
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="renderer-lock-") as directory:
-            candidate = generate(args.release, args.v8_release, args.upstream_commit, Path(directory))
+            generated = generate(args.release, args.v8_release, args.upstream_commit,
+                                 Path(directory), include_v8=args.check)
+            if args.check:
+                candidate, v8 = generated
+            else:
+                candidate = generated
         if args.check:
+            check_consumed_v8(v8, json.loads(candidate)["sources"])
             require(candidate == (ROOT / lock.LOCK).read_bytes(), "generated bytes differ from the lock")
             print(f"{lock.LOCK} matches {args.release} byte for byte")
         else:

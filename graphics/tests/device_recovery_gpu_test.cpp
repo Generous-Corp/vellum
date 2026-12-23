@@ -651,6 +651,9 @@ void oom_retries_once_and_preserves_output_size() {
                error.find("ran out of GPU memory") != std::string::npos &&
                surface->frame_stats().frame == before + 1,
            "a second OOM fails the frame after one retry", error);
+    const auto rejected = capture(*surface);
+    expect(rejected.ok && image.ok && rejected.result.rgba == image.result.rgba,
+           "a rejected frame preserves the committed degraded quality", rejected.error);
     if (!render(*surface, scene, "the next frame renders after repeated pressure")) return;
     expect(device->recovery_stats().generation == generation &&
                device->recovery_stats().losses == 0,
@@ -696,13 +699,14 @@ void two_editors_keep_distinct_devices_and_drop_stale_readback() {
     auto second_device = make_device();
     auto first = first_device ? make_surface(first_device) : nullptr;
     auto second = second_device ? make_surface(second_device) : nullptr;
-    const Scene first_scene = base_scene();
+    Scene first_scene = base_scene();
     Scene second_scene = base_scene();
     second_scene.background = Color::hex(0x1D4ED8);
     if (!first || !second || !render(*first, first_scene, "the first editor renders") ||
         !render(*second, second_scene, "the second editor renders")) return;
 
     const auto before = capture(*first);
+    node(first_scene, "mover").bounds.x += 23.0F;
     hooks::oom_during_submits(2);
     std::string error;
     expect(!first->render_incremental(first_scene, &error),

@@ -23,12 +23,12 @@ release the row names, field by field:
             offline gates; run it when evidence or a row changes.
 
 The offline check cannot tell a signed digest from an edited one, so the
-  signature is checked by `verify`: for every platform selected explicitly it
-  runs `gh attestation verify`, pinned to the builder's repository, workflow,
-  ref and commit by tools/provenance/verify_renderer_dependency.py, for the ZIP
-  and legal manifest against that platform's bundle. Android uses the release's
-  shared bundle for both subjects. With no platform selection, the existing
-  full verification checks the separate iOS bundles.
+signature is checked by `verify`: for every platform selected explicitly it
+runs `gh attestation verify`, pinned to the builder's repository, workflow,
+ref and commit by tools/provenance/verify_renderer_dependency.py, for the ZIP
+and legal manifest against that platform's bundle. Android, Linux ARM64 and
+WASM use the release's shared bundle. WASM also verifies its emsdk receipt.
+With no platform selection, `verify` checks the separate iOS bundles and WASM.
 iOS derivation also verifies the complete ZIP and legal inventory before selecting a
 supported archive root. Derive and verify cover every platform; repeat --platform to select some.
 Derivation never changes lock rows.
@@ -83,11 +83,12 @@ PLATFORM_ASSETS = {
     "wasm32-simd": "skia-build-wasm-wasm32-gpu-simd-release.zip",
 }
 
-TOOLCHAIN_PLATFORMS = frozenset({"wasm32", "wasm32-simd"})
+WASM_PLATFORMS = frozenset({"wasm32", "wasm32-simd"})
+TOOLCHAIN_PLATFORMS = WASM_PLATFORMS
 
 # A release may carry a separate iOS statement. All other platforms share one.
 SEPARATE_ATTESTATION_PLATFORMS = frozenset({"ios-device-arm64", "ios-simulator-arm64"})
-SHARED_ATTESTATION_PLATFORMS = frozenset({"android-arm64-v8a", "android-x86_64", "linux-arm64"})
+SHARED_ATTESTATION_PLATFORMS = frozenset({"android-arm64-v8a", "android-x86_64", "linux-arm64"}) | WASM_PLATFORMS
 
 
 def platform_keys(root: Path) -> set[str]:
@@ -150,7 +151,7 @@ def check_evidence_record(key: str, record: object, problems: list[str]) -> None
         if not isinstance(toolchain, dict) or not is_digest(toolchain.get("sha256")) \
                 or toolchain.get("name") != f"{stem}.emsdk-toolchain.sha256-{toolchain.get('sha256')}.json":
             problems.append(f"{label} emsdk toolchain manifest name does not carry its own digest")
-    elif "toolchain_manifest" in record:
+    elif "toolchain_manifest" in record and key not in WASM_PLATFORMS:
         problems.append(f"{label} must not declare an emsdk toolchain manifest")
     if record.get("configuration") != "Release":
         problems.append(f"{label} configuration is {record.get('configuration')!r}, not Release")
@@ -299,11 +300,13 @@ def derive(repository: str, release: str, fetcher: Fetcher,
         manifest_names = [n for n in published if n.startswith(f"{stem}.legal-manifest.sha256-")]
         toolchain_names = [n for n in published if n.startswith(f"{stem}.emsdk-toolchain.sha256-")]
         expected_toolchains = 1 if key in TOOLCHAIN_PLATFORMS else 0
-        if len(attestation_names) != 1 or len(manifest_names) != 1 or len(toolchain_names) != expected_toolchains:
+        if len(attestation_names) != 1 or len(manifest_names) != 1 \
+                or len(toolchain_names) != expected_toolchains:
             raise DeriveError(f"{asset}: expected one attestation and one legal manifest, found "
                               f"{len(attestation_names)} and {len(manifest_names)} plus "
                               f"{len(toolchain_names)} emsdk toolchain manifests")
-        attestation_name, manifest_name = attestation_names[0], manifest_names[0]
+        attestation_name = attestation_names[0]
+        manifest_name = manifest_names[0]
         attestation = fetcher.get(repository, release, attestation_name)
         attestation_digest = sha256_hex(attestation)
         if f".sha256-{attestation_digest}." not in attestation_name or \
@@ -327,7 +330,8 @@ def derive(repository: str, release: str, fetcher: Fetcher,
         toolchain_name = toolchain_names[0] if toolchain_names else None
         toolchain_digest = (toolchain_name.rsplit(".sha256-", 1)[1].removesuffix(".json")
                             if toolchain_name else None)
-        if subjects.get(asset) != zip_digest or subjects.get(manifest_name) != manifest_digest \
+        if subjects.get(asset) != zip_digest \
+                or subjects.get(manifest_name) != manifest_digest \
                 or published.get(manifest_name) != manifest_digest \
                 or (toolchain_name and (subjects.get(toolchain_name) != toolchain_digest
                                          or published.get(toolchain_name) != toolchain_digest)):
@@ -406,18 +410,19 @@ def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher
                            selected: set[str] | None = None) -> list[str]:
     """Sigstore-verify selected platform bundles against their ZIP and legal manifest.
 
-    Explicit Android and Linux ARM64 selections use the release's shared attestation bundle. A
-    full verification (no selection) retains the existing iOS-only checks.
+    iOS has per-platform bundles. Android, Linux ARM64 and WASM use the
+    release's shared bundle. WASM also verifies its emsdk receipt. With no
+    platform selection, verify iOS and WASM.
     """
     trusted = trusted_verifier()
     runner = runner or trusted.run_gh
     published = fetcher.assets(repository, release)
     commit = derived["builder"]["commit"]
     verified: list[str] = []
-    keys = set(derived["platforms"]) if selected is None else set(selected)
     if selected is None:
-        keys &= SEPARATE_ATTESTATION_PLATFORMS
-    keys &= SEPARATE_ATTESTATION_PLATFORMS | SHARED_ATTESTATION_PLATFORMS
+        keys = SEPARATE_ATTESTATION_PLATFORMS | WASM_PLATFORMS
+    else:
+        keys = set(selected) & (SEPARATE_ATTESTATION_PLATFORMS | SHARED_ATTESTATION_PLATFORMS)
     for key in sorted(keys & set(derived["platforms"])):
         record = derived["platforms"][key]
         stem = record["asset"].removesuffix(".zip")
@@ -427,10 +432,18 @@ def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher
             digest = (derived.get("attestation") or {}).get("sha256")
             if not isinstance(digest, str):
                 raise DeriveError(f"{key}: the release has no shared attestation bundle")
+        suffix = f".provenance-attestation.sha256-{digest}.sigstore.json"
+        # WASM accepts the shared bundle under whichever asset name it was published.
         bundle_name = next((n for n in published
-                            if n == f"{stem}.provenance-attestation.sha256-{digest}.sigstore.json"), None)
+                            if n == stem + suffix or (key in WASM_PLATFORMS and n.endswith(suffix))), None)
         if bundle_name is None:
             raise DeriveError(f"{key}: the release publishes no attestation bundle {digest}")
+        subjects = [("archive", record["asset"], record["sha256"]),
+                    ("legal manifest", record["legal_manifest"]["name"],
+                     record["legal_manifest"]["sha256"])]
+        if key in WASM_PLATFORMS:
+            subjects.append(("emsdk toolchain manifest", record["toolchain_manifest"]["name"],
+                             record["toolchain_manifest"]["sha256"]))
         bundle = fetcher.get(repository, release, bundle_name)
         if sha256_hex(bundle) != digest:
             raise DeriveError(f"{bundle_name}: bytes do not match the digest in its name")
@@ -440,9 +453,7 @@ def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher
             scratch_path = Path(scratch)
             bundle_json = scratch_path / "build-provenance.sigstore.json"
             bundle_json.write_bytes(bundle)
-            for label, name, want in (("archive", record["asset"], record["sha256"]),
-                                      ("legal manifest", record["legal_manifest"]["name"],
-                                       record["legal_manifest"]["sha256"])):
+            for label, name, want in subjects:
                 subject = scratch_path / name
                 subject.write_bytes(fetcher.get(repository, release, name))
                 if sha256_hex(subject.read_bytes()) != want:

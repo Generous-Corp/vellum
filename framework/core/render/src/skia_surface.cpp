@@ -182,6 +182,7 @@ class SkiaSurfaceImpl : public SkiaSurface {
 
         auto context_options = detail::graphite_raster_options();
 #if SK_MILESTONE >= 160
+        pressure_.policy = {};
         pressure_.reserve_budget();
         context_options.fGpuBudgetInBytes = pressure_.context_budget();
 #endif

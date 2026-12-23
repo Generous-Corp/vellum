@@ -268,7 +268,7 @@ foreach(_platform IN ITEMS macos-arm64 linux-x64 linux-arm64 windows-x64 windows
         message(FATAL_ERROR "the repository lock has no ${_platform} row")
     endif()
     gpu_runtime_read_renderer_lock(PLATFORM ${_platform} PREFIX _r)
-    if(NOT _r_URL MATCHES "^https://github\\.com/danielraffel/skia-builder/releases/download/chrome/m158(-attested\\.2)?/skia-build-[a-z0-9_.-]+-gpu-release\\.zip$")
+    if(NOT _r_URL MATCHES "^https://github\\.com/danielraffel/skia-builder/releases/download/chrome/m161-attested\\.3/skia-build-[a-z0-9_.-]+-gpu-release\\.zip$")
         message(FATAL_ERROR "${_platform} URL is ${_r_URL}")
     endif()
     if(_platform MATCHES "^windows-")

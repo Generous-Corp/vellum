@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import inspect
+import importlib.util
 import json
 import os
 import shutil
@@ -1533,6 +1534,94 @@ class TargetProfiles(unittest.TestCase):
             contents["web/index.html"] = b"<html>"
             with self.assertRaisesRegex(builder.InstallError, "web payload is partial"):
                 derived_capabilities(contents, records, "darwin-arm64")
+
+
+class InstalledMirrorBuildOrigin(unittest.TestCase):
+    def test_platform_header_matches_the_sterile_consumer_argument(self):
+        repo = SCRIPT_DIR.parent
+        spec = importlib.util.spec_from_file_location(
+            "mirror_origin_package", repo / "tools/mirror/mirror_package.py")
+        package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(package)
+        _, receipt = package.newest_receipt(repo)
+        record, units = package.platform_closures.load_record(repo, "macos-arm64")
+        self.assertNotEqual(receipt["pulp_sha"], record["pulp_sha"])
+        headers = [(name, {**closure, "generated_inputs": [
+            row for row in closure.get("generated_inputs", []) if "build_info.hpp" in row["path"]
+        ]}) for name, closure in units]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            prefix = root / "sdk"
+            mirror = prefix / "mirror"
+            provenance = mirror / "share/provenance"
+            provenance.mkdir(parents=True)
+            (provenance / "receipt.json").write_text(json.dumps(receipt))
+            (mirror / "lib/cmake/VellumMirror").mkdir(parents=True)
+            package.prepare_generated(repo, package.platform_build_receipt(receipt, record),
+                                      headers, root / "generated")
+            header = next((root / "generated").rglob("build_info.hpp")).read_text()
+            self.assertRegex(header, r'kGitSha\s*= "' + record["pulp_sha"] + '"')
+            self.assertRegex(header, r"kGitDirty\s*= false;")
+
+            # Exercise the package's install rule without building a GUI or renderer.
+            cmake = (repo / "tools/mirror/VellumMirror.cmake").read_text()
+            start = cmake.index('install(FILES "${PROJECT_SOURCE_DIR}/${VELLUM_MIRROR_RECEIPT}"')
+            end = cmake.index("foreach(_closure IN LISTS VELLUM_MIRROR_CLOSURES)", start)
+            source = root / "source"
+            source.mkdir()
+            (source / "CMakeLists.txt").write_text(
+                'cmake_minimum_required(VERSION 3.24)\nproject(origin NONE)\n'
+                f'set(PROJECT_SOURCE_DIR "{repo}")\n'
+                f'set(VELLUM_MIRROR_RECEIPT "{package.newest_receipt(repo)[0]}")\n'
+                'set(VELLUM_MIRROR_PLATFORM_RECORD '
+                '"provenance/framework/platforms/macos-arm64/record.json")\n'
+                'set(VELLUM_MIRROR_INSTALL_DIR mirror)\n' + cmake[start:end])
+            build = root / "install-build"
+            subprocess.run(["cmake", "-S", str(source), "-B", str(build),
+                            f"-DCMAKE_INSTALL_PREFIX={prefix}"], check=True, capture_output=True)
+            subprocess.run(["cmake", "--install", str(build)], check=True, capture_output=True)
+            (provenance / "receipt.json").unlink()
+
+            class ConsumerReached(Exception):
+                pass
+
+            def run(command, **kwargs):
+                if Path(command[0]).name == "vellum-mirror-consumer":
+                    self.assertEqual(command[1], record["pulp_sha"])
+                    raise ConsumerReached
+                return subprocess.CompletedProcess(command, 0, '{"includes": []}', '')
+
+            with mock.patch.object(consumer, "run", side_effect=run), \
+                    mock.patch.object(consumer, "runtime_images", return_value={}), \
+                    mock.patch.object(consumer, "check_resolved_from"), \
+                    mock.patch.object(consumer, "built_executable", return_value=root / "vellum-mirror-consumer"), \
+                    self.assertRaises(ConsumerReached):
+                consumer.validate_installed_mirror(prefix, root, "darwin-arm64")
+
+    def test_receipt_only_packages_keep_the_receipt_origin(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            self.assertEqual(consumer.mirror_build_origin(Path(temporary), "darwin-arm64", "a" * 40),
+                             "a" * 40)
+
+    def test_invalid_platform_records_do_not_fall_back_to_the_receipt(self):
+        record = {"schema": "vellum.framework-platform-closure.v1", "platform": "macos-arm64",
+                  "pulp_repository": "Generous-Corp/pulp", "pulp_sha": "b" * 40}
+        with tempfile.TemporaryDirectory() as temporary:
+            mirror = Path(temporary)
+            directory = mirror / "share/provenance/platform"
+            directory.mkdir(parents=True)
+            for key in record:
+                for value in (None, "unknown"):
+                    with self.subTest(key=key, value=value):
+                        (directory / "record.json").write_text(json.dumps({**record, key: value}))
+                        with self.assertRaises(ValidationError):
+                            consumer.mirror_build_origin(mirror, "darwin-arm64", "a" * 40)
+            (directory / "record.json").write_text("{")
+            with self.assertRaises(ValueError):
+                consumer.mirror_build_origin(mirror, "darwin-arm64", "a" * 40)
+            (directory / "record.json").unlink()
+            with self.assertRaises(OSError):
+                consumer.mirror_build_origin(mirror, "darwin-arm64", "a" * 40)
 
 
 class InstalledSdkLauncher(unittest.TestCase):

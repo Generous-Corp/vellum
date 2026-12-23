@@ -1,0 +1,17 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/render/src/gpu_readback.cpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+    "31829c27eeafaface56831aa38c9a7b5c62892c9",
+    "2127ecd31b93d0f53785cab60c81b4cd4a28fdf8"
+  ],
+  "pulp_path": "core/render/src/gpu_readback.cpp",
+  "platforms": [
+    "macos-arm64"
+  ],
+  "reason": "GPU readback the render unit compiles on Linux and Windows. The m161 macOS closure compiles this source.",
+  "target": "pulp-render"
+}

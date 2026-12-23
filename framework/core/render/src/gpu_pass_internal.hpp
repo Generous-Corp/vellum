@@ -39,6 +39,8 @@ struct GpuDeviceState {
     bool has_lost_future = false;
     mutable bool lost = false;
     GpuDeviceCapabilities capabilities;
+    std::mutex frame_mutex;
+    std::weak_ptr<GpuFrameState> active_frame;
 
     /// Non-blocking: polls the device-lost future once. Sticky.
     bool is_lost() const;
@@ -84,6 +86,7 @@ struct GpuComputePipelineState {
 struct GpuBindGroupState {
     std::shared_ptr<GpuDeviceState> device;
     wgpu::BindGroup group;
+    std::vector<std::shared_ptr<GpuTextureState>> writable_textures;
 };
 
 struct GpuTargetState {
@@ -116,10 +119,13 @@ struct GpuFrameState {
     std::optional<GpuError> error;
     /// Textures this frame writes as attachments; each counted once.
     std::vector<std::shared_ptr<GpuTextureState>> writes;
+    bool owns_scopes = false;
 
     void record_error(GpuError::Kind kind, std::string message);
     void end_open_pass();
     void release_writes();
+    void release_scopes();
+    void track_writes(const std::vector<std::shared_ptr<GpuTextureState>>& textures);
 };
 
 #else // !VELLUM_GPU_PASS_HAS_DAWN

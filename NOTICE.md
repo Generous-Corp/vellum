@@ -6,7 +6,7 @@ installed `vellum-gpu` library. Apple system frameworks and developer-supplied
 build tools are not redistributed.
 
 The renderer inventory comes from the builder's content-addressed legal
-manifest for the byte-locked `chrome/m158` macOS universal artifact. The
+manifest for the byte-locked `chrome/m161` macOS universal artifact. The
 manifest maps every zip member and every object member of every static
 archive to the license files it resolves to, and the verifier re-derives that
 inventory from the archive bytes; the builder's build-provenance attestation
@@ -27,7 +27,7 @@ particular `vellum-gpu` binary.
 
 ### Dawn and Tint
 
-Revision: `1716e88cc9e58398fab5d4473f7f2e858667b677`
+Revision: `34b40be8613254ef6e726db2c1f856707f9fbfb5`
 
 Dawn's `LICENSE` also carries Apache-2.0 sections for
 `generator/templates/art/*` and `tools/android/webgpu/*`, Android-only sources
@@ -62,7 +62,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Skia and skcms
 
-Revision: `be7d7c3e996e567eda7dc9774274f7a0103cdb8c`
+Revision: `140960a2cd66c39054175e602f777a818bc24432`
 
 Copyright (c) 2011 Google Inc. All rights reserved.
 
@@ -1395,8 +1395,8 @@ which draws from its Mbed TLS CTR-DRBG instance.
 ## Optional V8 provider
 
 With `VELLUM_ENABLE_V8=ON` the SDK installs `lib/libv8.dylib`, the sealed V8
-15.8.62.6 shared library built by danielraffel/v8-builder
-(`v8-m158-15.8.62.6-38351a002e2c`), and links it from
+16.1.169.3 shared library built by danielraffel/v8-builder
+(`v8-m161-16.1.169.3-5d1ba66e5a59`), and links it from
 `Vellum::SkiaDawnProvider`. The default Vellum build and SDK do not carry it.
 
 Copyright 2014 the V8 project authors. All rights reserved.

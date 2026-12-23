@@ -264,7 +264,7 @@ DEPENDENCIES: dict[str, dict[str, Any]] = {
         "kind": "headers",
         "sources": ["https://github.com/danielraffel/choc.git"],
         "patches": ["v8-compatibility", "json-positive-exponent", "file-watcher-lifetime"],
-        "post_patches": ["v8-module-resolution"],
+        "post_patches": ["v8-module-resolution", "v8-callback-data"],
     },
     "brotli": {"kind": "sources", "sources": ["https://github.com/google/brotli.git"]},
     "woff2": {"kind": "sources", "sources": ["https://github.com/google/woff2.git"]},
@@ -358,6 +358,8 @@ BUILD_INFO_INPUTS = {
 # header carries that commit's SDK version, not the receipt's. The closure
 # digest proves each entry: a wrong version fails the digest check.
 PLATFORM_BUILD_INFO_VERSIONS = {
+    # Darwin arm64 m161 export: Pulp 1a5a21161cc7 and its 1.305.2 SDK.
+    "1a5a21161cc746a9b67f67b3ff438ead0602dbc6": "1.305.2",
     "5634b008db55543aa9a1e6812317198356ed88da": "1.300.0",
     "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
     "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
@@ -366,6 +368,13 @@ PLATFORM_BUILD_INFO_VERSIONS = {
     "5f4faf4d03d91e7c6f99989c49330a5f411eb877": "1.299.0",
     "b6e63c404d49778cae843cee5ad4ab2adc3091a4": "1.300.0",
 }
+
+# Exports that chose a GPU runtime commit. Pulp writes that commit into two
+# tracked pin files before it configures, so the exported header says the
+# checkout was dirty. The digest check expects that for these commits only.
+STAGED_PIN_EXPORTS = frozenset({
+    "1a5a21161cc746a9b67f67b3ff438ead0602dbc6",
+})
 
 # Pulp's CHOC standards patch, re-expressed: the JSON number parser accepts a
 # positive exponent sign. Proved by the closure digest of choc_JSON.h.
@@ -378,6 +387,7 @@ PATCHED_PATHS = {
     "json-positive-exponent": CHOC_JSON_HEADER,
     "file-watcher-lifetime": CHOC_FILE_WATCHER_HEADER,
     "v8-module-resolution": CHOC_V8_HEADER,
+    "v8-callback-data": CHOC_V8_HEADER,
 }
 CHOC_JSON_BEFORE = (
     "                    hadExponent = true;\n"
@@ -1078,6 +1088,17 @@ def apply_patch(name: str, patch: str, root: Path) -> None:
     if patch == "v8-module-resolution":
         apply_choc_v8_module_patch(root)
         return
+    if patch == "v8-callback-data":
+        header = root / CHOC_V8_HEADER
+        text = header.read_text(encoding="utf-8")
+        before = "auto data = info.Data()->Int32Value (localContext);"
+        after = "auto data = info.Data().As<v8::Value>()->Int32Value (localContext);"
+        if after in text:
+            return
+        if text.count(before) != 1:
+            raise PlanError("choc V8 callback data patch did not match reviewed source")
+        write_utf8_lf(header, text.replace(before, after))
+        return
     header = root / CHOC_JSON_HEADER
     text = header.read_text(encoding="utf-8")
     if CHOC_JSON_AFTER in text:
@@ -1571,13 +1592,14 @@ def check_skia_link(row: dict[str, Any], target: str, skia_asset_sha256: str | N
                     f"but Vellum locks {skia_asset_sha256}")
 
 
-def render_build_info(template: str, receipt: dict[str, Any], version: str, config: str, timestamp: str) -> str:
-    stamp = f"{version} ({config}, {receipt['pulp_sha']}, {timestamp})"
+def render_build_info(template: str, receipt: dict[str, Any], version: str, config: str, timestamp: str,
+                      dirty: bool = False) -> str:
+    stamp = f"{version} ({config}, {receipt['pulp_sha']}{'+dirty' if dirty else ''}, {timestamp})"
     values = {
         "PULP_BUILD_TYPE": config,
         "PULP_BUILD_ISO8601": timestamp,
         "PULP_GIT_SHA": receipt["pulp_sha"],
-        "PULP_GIT_DIRTY": "false",
+        "PULP_GIT_DIRTY": "true" if dirty else "false",
         "PULP_VERSION": version,
         "PULP_BUILD_STAMP": stamp,
     }
@@ -1705,13 +1727,15 @@ def prepare_generated(repo: Path, receipt: dict[str, Any], units: list[tuple[str
                 if "build_info_version" in receipt:
                     inputs = {**inputs, "version": receipt["build_info_version"]}
                 template = read_producer(repo, "core/runtime/include/pulp/runtime/build_info.hpp.in")
-                normalized = render_build_info(template, receipt, inputs["version"], config, BUILD_TIMESTAMP_PLACEHOLDER)
+                normalized = render_build_info(template, receipt, inputs["version"], config, BUILD_TIMESTAMP_PLACEHOLDER,
+                                               dirty=receipt["pulp_sha"] in STAGED_PIN_EXPORTS)
                 if (row.get("normalization") or {}).get("build_timestamp") != BUILD_TIMESTAMP_PLACEHOLDER:
                     raise PlanError(f"{path} is not timestamp-normalized")
                 if not generated_matches(repo, normalized.encode("utf-8"), digest):
                     raise PlanError(f"{path} rendered from the mirrored template does not match the closure digest")
                 # The export time stands in for the configure time, so two
-                # builds of one receipt carry the same bytes.
+                # builds of one receipt carry the same bytes. The pin files are
+                # not part of the mirror, so the header Vellum builds is clean.
                 rendered = render_build_info(template, receipt, inputs["version"], config, receipt["created_at"])
                 target = build_info_dir / ("vellum" if transferred(repo) else "pulp") / "runtime/build_info.hpp"
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -2271,6 +2295,18 @@ def plan(repo: Path, deps_dir: Path, generated_dir: Path, skia_dir: Path | None,
             ported = sorted(path for path, row in ports_added.items() if row["target"] == name)
             sources.extend(str(repo / path) for path in ported)
             ported_targets.update(ported)
+            if name == "pulp-platform" and platform.startswith("macos-"):
+                # Older closures need the ledger fallbacks. Native macOS
+                # implementations in the selected closure own the same symbols.
+                platform_dir = repo / FRAMEWORK_DIR / "core/platform"
+                for native, fallback in (
+                    ("platform/mac/file_drag_mac.mm", "src/file_drag_stub.cpp"),
+                    ("platform/mac/popup_window_mac.mm", "src/popup_window_stub.cpp"),
+                ):
+                    native_source = str(platform_dir / native)
+                    fallback_source = str(platform_dir / fallback)
+                    if native_source in sources and fallback_source in sources:
+                        sources.remove(fallback_source)
             include_dirs = [map_include(p, repo, roots, generated, binary_dir_token, deps) for p in target.get("include_dirs", [])]
             # Compilable inputs the closure attributes to a dependency whose
             # headers only this target reads are compiled into it.
@@ -2475,9 +2511,12 @@ def cmake_list(name: str, values: list[str]) -> list[str]:
 def write_cmake(build_plan: dict[str, Any], output: Path) -> None:
     lines = ["# GENERATED by tools/mirror/mirror_package.py from the landed receipt; do not edit."]
     lines.append(f"set(VELLUM_MIRROR_EXPORT_ID {cmake_quote(build_plan['export_id'])})")
-    lines.append(f"set(VELLUM_MIRROR_ORIGIN_SHA {cmake_quote(build_plan['pulp_sha'])})")
+    # The build-info header names the commit the platform was exported at.
+    origin = build_plan.get("platform_pulp_sha", build_plan["pulp_sha"])
+    lines.append(f"set(VELLUM_MIRROR_ORIGIN_SHA {cmake_quote(origin)})")
     lines.append(f"set(VELLUM_MIRROR_SHA {cmake_quote(build_plan['mirror_sha'])})")
     lines.append(f"set(VELLUM_MIRROR_RECEIPT {cmake_path(build_plan['receipt'])})")
+    lines.append(f"set(VELLUM_MIRROR_PLATFORM_RECORD {cmake_path(build_plan.get('platform_record', ''))})")
     lines += cmake_list("VELLUM_MIRROR_CLOSURES", build_plan["closures"])
     # The packaged units' source root: framework/ after the 8b transfer.
     lines.append(f"set(VELLUM_MIRROR_SOURCE_DIR {cmake_path(build_plan['source_dir'])})")

@@ -2641,9 +2641,11 @@ class RunnerPolicyTests(unittest.TestCase):
         reader = step.split("<<'PY'\n", 1)[1].split("\n          PY\n", 1)[0]
         reader = "\n".join(line.removeprefix("          ") for line in reader.splitlines())
         source = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
-        for release, expected in ((None, source["milestone"]),
-                                  ("chrome/m158-attested.2", "chrome/m158-attested.2"),
-                                  (source["milestone"], source["milestone"])):
+        milestone = source["milestone"]
+        synthetic_attested = f"{milestone}-attested.9"
+        for release, expected in ((None, milestone),
+                                  (synthetic_attested, synthetic_attested),
+                                  (milestone, milestone)):
             with self.subTest(release=release), tempfile.TemporaryDirectory() as temporary:
                 lock = json.loads(json.dumps(source))
                 row = lock["platforms"]["macos-arm64"]
