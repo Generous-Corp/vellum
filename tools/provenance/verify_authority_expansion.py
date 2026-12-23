@@ -34,6 +34,10 @@ BOUNDARY_AMENDMENT_PATH = Path(
     "provenance/authority/expansions/"
     "full-design-import-render-v1/exact-boundary-amendment-1.json"
 )
+SUCCESSOR_BOUNDARY_AMENDMENT_PATH = Path(
+    "provenance/authority/expansions/"
+    "full-design-import-render-v1/exact-boundary-amendment-2.json"
+)
 EXPANSIONS_ROOT = Path("provenance/authority/expansions")
 EXPECTED_FILES = {
     "README.md",
@@ -47,6 +51,7 @@ OPTIONAL_FUTURE_FILES = {
     "full-design-import-render-v1/delivery-repository-retirement-1.json",
     "full-design-import-render-v1/exact-boundary-acknowledgement-1.json",
     "full-design-import-render-v1/parity-completion-1.json",
+    "full-design-import-render-v1/exact-boundary-amendment-2.json",
 }
 PARITY_COMPLETION_PATH = EXPANSIONS_ROOT / (
     "full-design-import-render-v1/parity-completion-1.json"
@@ -565,7 +570,13 @@ def safe_path(value: Any, where: str, errors: list[str]) -> None:
 def exact_route_path(value: Any, where: str, errors: list[str]) -> None:
     safe_path(value, where, errors)
     if isinstance(value, str) and (
-        value.endswith("/") or any(marker in value for marker in ("*", "?", "[", "]"))
+        value.endswith("/")
+        or any(marker in value for marker in ("*", "?"))
+        or ("[" in value or "]" in value)
+        and value not in {
+            "assets/fonts/NotoSansArabic[wdth,wght].ttf",
+            "assets/fonts/NotoSansJP[wght].ttf",
+        }
     ):
         errors.append(f"{where}: expected exact path without prefix or glob semantics")
 
@@ -3087,6 +3098,87 @@ def validate_boundary_amendment(data: Any, matrix: Any) -> list[str]:
     return errors
 
 
+def validate_boundary_amendment_successor(data: Any, predecessor: Any) -> list[str]:
+    """Validate the proposed append-only successor without activating it."""
+    errors: list[str] = []
+    if not isinstance(data, dict) or not isinstance(predecessor, dict):
+        return ["boundary amendment successor: expected object records"]
+
+    def validate_key_sets(candidate: Any, reference: Any, where: str) -> None:
+        if isinstance(reference, dict):
+            if not exact_keys(candidate, set(reference), where, errors):
+                return
+            for key in reference:
+                validate_key_sets(candidate[key], reference[key], f"{where}.{key}")
+        elif isinstance(reference, list) and isinstance(candidate, list):
+            for index, (candidate_item, reference_item) in enumerate(
+                zip(candidate, reference)
+            ):
+                validate_key_sets(
+                    candidate_item, reference_item, f"{where}[{index}]"
+                )
+
+    validate_key_sets(data, predecessor, "boundary amendment successor")
+    if data.get("kind") != predecessor.get("kind"):
+        errors.append("boundary amendment successor.kind: differs from predecessor")
+    if data.get("proposal_id") != predecessor.get("proposal_id"):
+        errors.append("boundary amendment successor.proposal_id: differs from predecessor")
+    if data.get("amendment_id") != "full-design-import-render-v1-exact-boundary-amendment-2":
+        errors.append("boundary amendment successor.amendment_id: expected version 2")
+    if data.get("state") != "proposed":
+        errors.append("boundary amendment successor.state: expected proposed")
+    if data.get("proposed_by") != "@danielraffel":
+        errors.append("boundary amendment successor.proposed_by: expected owner")
+    try:
+        stamp = data["proposed_at"]
+        parsed = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if not stamp.endswith("Z") or parsed.utcoffset() != dt.timedelta(0):
+            raise ValueError
+    except (AttributeError, TypeError, ValueError, KeyError):
+        errors.append("boundary amendment successor.proposed_at: expected UTC timestamp")
+    for key, value in predecessor.items():
+        if key in {"amendment_id", "proposed_at", "exact_path_expansions", "repository_roles"}:
+            continue
+        if data.get(key) != value:
+            errors.append(f"boundary amendment successor.{key}: differs from predecessor")
+    roles = data.get("repository_roles")
+    if not isinstance(roles, dict) or roles.get(
+        "required_exact_boundary_acknowledgement_id"
+    ) != "full-design-import-render-v1-exact-boundary-acknowledgement-2":
+        errors.append(
+            "boundary amendment successor.repository_roles: expected acknowledgement version 2"
+        )
+    elif {
+        key: value for key, value in roles.items()
+        if key != "required_exact_boundary_acknowledgement_id"
+    } != {
+        key: value for key, value in predecessor["repository_roles"].items()
+        if key != "required_exact_boundary_acknowledgement_id"
+    }:
+        errors.append("boundary amendment successor.repository_roles: differs from predecessor")
+    expected_paths = [
+        "assets/fonts/Inter-Regular.ttf",
+        "assets/fonts/Jost-Bold.ttf",
+        "assets/fonts/Jost-Medium.ttf",
+        "assets/fonts/Jost-Regular.ttf",
+        "assets/fonts/Jost-SemiBold.ttf",
+        "assets/fonts/NotoSansArabic[wdth,wght].ttf",
+        "assets/fonts/NotoSansJP[wght].ttf",
+    ]
+    expected_expansions = [{
+        "cell_id": "render.text-runs-fonts-fallback",
+        "matrix_path": "runtime/assets/fonts",
+        "repository": "Generous-Corp/vellum",
+        "role": "vellum_future_implementation",
+        "exact_paths": expected_paths,
+    }]
+    if data.get("exact_path_expansions") != expected_expansions:
+        errors.append("boundary amendment successor.exact_path_expansions: differs from canonical assets")
+    for index, path in enumerate(expected_paths):
+        exact_route_path(path, f"boundary amendment successor.exact_paths[{index}]", errors)
+    return errors
+
+
 def validate_matrix_repository_paths(root: Path, data: Any) -> list[str]:
     """Resolve supported Vellum evidence at the matrix's pinned audit commit.
 
@@ -3632,6 +3724,12 @@ def verify(
         acknowledgement_data = load_json(acknowledgement)
         matrix_data = load_json(matrix)
         boundary_amendment_data = load_json(boundary_amendment)
+        successor_amendment_path = root / SUCCESSOR_BOUNDARY_AMENDMENT_PATH
+        successor_amendment_data = (
+            load_json(successor_amendment_path)
+            if successor_amendment_path.is_file()
+            else None
+        )
         open_pr_audit = open_pr_audit_mode(
             release_readiness=release_readiness, release_tag=release_tag,
             dry_run_tag=dry_run_tag,
@@ -3695,6 +3793,13 @@ def verify(
             + validate_acknowledgement(acknowledgement_data)
             + validate_matrix(matrix_data)
             + validate_boundary_amendment(boundary_amendment_data, matrix_data)
+            + (
+                validate_boundary_amendment_successor(
+                    successor_amendment_data, boundary_amendment_data
+                )
+                if successor_amendment_data is not None
+                else []
+            )
             + promotion_errors
             + (
                 validate_matrix_repository_paths(root, matrix_data)

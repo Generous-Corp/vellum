@@ -617,7 +617,7 @@ class DeriveTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "evidence.json"
             fake = FakeRelease({k: v for k, v in evidence.PLATFORM_ASSETS.items()
-                                if not k.startswith("ios-") and k not in evidence.TOOLCHAIN_PLATFORMS})
+                                if k in {"linux-x64", "linux-arm64", "windows-x64", "windows-arm64"}})
             selection = [arg for key in fake.keys for arg in ("--platform", key)]
             args = ["verify", "--release", fake.release, "--repository", fake.repository,
                     "--evidence", str(path), *selection]
@@ -1075,6 +1075,74 @@ class SignedSubjectsTest(unittest.TestCase):
                 self.assertEqual(len(self.calls), 2)
                 self.assertEqual(evidence.main(args, fetcher=self.fake,
                                                runner=self.runner(returncode=1)), 2)
+
+
+class AndroidSignedSubjectsTest(unittest.TestCase):
+    """Selected Android rows verify both subjects against the shared bundle."""
+
+    def setUp(self) -> None:
+        self.fake = FakeRelease({key: evidence.PLATFORM_ASSETS[key] for key in
+                                 ("android-arm64-v8a", "android-x86_64")})
+        self.derived = evidence.derive(self.fake.repository, self.fake.release, self.fake,
+                                       self.fake.keys)
+        self.calls = []
+        self.trusted = evidence.trusted_verifier()
+
+    def runner(self, mutate=None, returncode=0):
+        def run(args):
+            self.calls.append(args)
+            bundle = Path(args[args.index("--bundle") + 1])
+            statement = evidence.statement_of(bundle.read_bytes())
+            certificate = dict(self.trusted.CERTIFICATE_FIELDS,
+                               sourceRepositoryDigest=self.fake.commit,
+                               runInvocationURI="fixture")
+            result = {"verificationResult": {"signature": {"certificate": certificate},
+                                             "statement": statement}}
+            if mutate:
+                mutate(result["verificationResult"])
+            return subprocess.CompletedProcess(args, returncode, json.dumps([result]), "")
+        return run
+
+    def verify(self, runner):
+        return evidence.verify_signed_subjects(self.fake.repository, self.fake.release,
+                                               self.derived, self.fake, runner,
+                                               set(self.fake.keys))
+
+    def test_both_android_abis_verify_archive_and_manifest(self) -> None:
+        names = self.verify(self.runner())
+        expected = [self.derived["platforms"][key]["asset"] for key in self.fake.keys]
+        expected += [self.derived["platforms"][key]["legal_manifest"]["name"]
+                     for key in self.fake.keys]
+        self.assertEqual(set(names), set(expected))
+        self.assertEqual(len(self.calls), 4)
+
+    def test_missing_shared_bundle_is_refused(self) -> None:
+        key = "android-arm64-v8a"
+        bundle = next(name for name in self.fake.digests
+                      if name.startswith(evidence.PLATFORM_ASSETS[key].removesuffix(".zip")
+                                         + ".provenance-attestation."))
+        del self.fake.digests[bundle]
+        with self.assertRaisesRegex(evidence.DeriveError, "publishes no attestation bundle"):
+            self.verify(self.runner())
+
+    def test_altered_shared_bundle_is_refused(self) -> None:
+        key = "android-arm64-v8a"
+        bundle = next(name for name in self.fake.files
+                      if name.startswith(evidence.PLATFORM_ASSETS[key].removesuffix(".zip")
+                                         + ".provenance-attestation."))
+        self.fake.files[bundle] += b"altered"
+        with self.assertRaisesRegex(evidence.DeriveError, "bytes do not match the digest"):
+            self.verify(self.runner())
+
+    def test_failed_android_verifier_is_refused(self) -> None:
+        with self.assertRaisesRegex(evidence.DeriveError, "does not cover"):
+            self.verify(self.runner(returncode=1))
+
+    def test_wrong_android_subject_digest_is_refused(self) -> None:
+        key = "android-x86_64"
+        self.derived["platforms"][key]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(evidence.DeriveError, "do not match the evidence digest"):
+            self.verify(self.runner())
 
 
 if __name__ == "__main__":

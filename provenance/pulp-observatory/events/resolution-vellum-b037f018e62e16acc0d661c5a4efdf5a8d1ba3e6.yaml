@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-b037f018e62e16acc0d661c5a4efdf5a8d1ba3e6",
+  "kind": "resolution",
+  "created_at": "2026-12-22T21:21:42Z",
+  "resolves": "vellum-b037f018e62e16acc0d661c5a4efdf5a8d1ba3e6",
+  "disposition": "ported",
+  "rationale": "The initial provenance/importers/source-ingest-adapters.json names Pulp's detector and source contract. The Vellum commit adds the fingerprint vocabulary, router and six adapter entrypoints. The follow-up admission changes have their own event.",
+  "owner": "@codex",
+  "linked_commits": [
+    "34f879e1a71aec8a34cea13f62600586d0eb79a7",
+    "613c8af5d9ccc5d0810bc114ddedd8ead253ac59",
+    "b037f018e62e16acc0d661c5a4efdf5a8d1ba3e6"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer",
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-613c8af5d9ccc5d0810bc114ddedd8ead253ac59",
+  "kind": "resolution",
+  "created_at": "2026-12-22T21:21:42Z",
+  "resolves": "vellum-613c8af5d9ccc5d0810bc114ddedd8ead253ac59",
+  "disposition": "ported",
+  "rationale": "The updated provenance/importers/source-ingest-adapters.json points to Pulp's constrained importer. The Vellum diff adds admission and rejection tests for Claude Design, DESIGN.md, Pencil, React Native, Stitch and v0.",
+  "owner": "@codex",
+  "linked_commits": [
+    "4c666abe68eb48e7b9896a766d49ec97cadb24d5",
+    "613c8af5d9ccc5d0810bc114ddedd8ead253ac59"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

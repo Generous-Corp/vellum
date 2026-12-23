@@ -165,6 +165,22 @@ def declared_generated_paths(root: Path) -> tuple[set[str], list[str]]:
     return {row["path"] for row in entries if isinstance(row.get("path"), str)}, []
 
 
+def pending_declared_paths(root: Path) -> tuple[set[str], list[str]]:
+    """Return declared framework paths whose source is not present yet."""
+    entries, errors = declared_generated_entries(root)
+    if errors:
+        return set(), errors
+    pending = set()
+    for row in entries:
+        path = row.get("path")
+        if not isinstance(path, str) or not path.startswith(FRAMEWORK_PREFIX):
+            continue
+        source = root / path
+        if not source.exists() and not source.is_symlink():
+            pending.add(path)
+    return pending, []
+
+
 def verify_declared_paths(root: Path) -> list[str]:
     """Fail closed when a declared exemption is not an exact-origin import."""
     manifest_errors = ports_manifest_errors(root)
@@ -193,7 +209,10 @@ def verify_declared_paths(root: Path) -> list[str]:
     exact, errors = exact_origin_paths(root)
     if errors:
         return errors
-    missing = sorted(framework - exact)
+    pending, errors = pending_declared_paths(root)
+    if errors:
+        return errors
+    missing = sorted(framework - exact - pending)
     if missing:
         return [f"{path}: declared review exemption is not an exact Pulp-origin import"
                 for path in missing]
@@ -201,11 +220,19 @@ def verify_declared_paths(root: Path) -> list[str]:
 
 
 def main() -> int:
-    errors = verify_declared_paths(Path.cwd())
+    root = Path.cwd()
+    errors = verify_declared_paths(root)
     if errors:
         for error in errors:
             print(error, file=sys.stderr)
         return 1
+    pending, errors = pending_declared_paths(root)
+    if errors:
+        for error in errors:
+            print(error, file=sys.stderr)
+        return 1
+    for path in sorted(pending):
+        print(f"pending: {path}")
     return 0
 
 

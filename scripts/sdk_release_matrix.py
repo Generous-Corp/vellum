@@ -596,6 +596,8 @@ APPLICATION_PROFILES = {
 
 
 IOS_PLATFORMS = ("ios-device-arm64", "ios-simulator-arm64")
+ANDROID_PLATFORMS = ("android-arm64-v8a", "android-x86_64")
+PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS))
 
 
 def validate_platform_pair(platforms: list[str]) -> None:
@@ -945,8 +947,8 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
     }.get(platform, "gpu-macos-arm64")
     matches = [row for row in jobs if row.get("name") == expected_name]
     expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()
-    if platform in IOS_PLATFORMS:
-        # iOS producers use their platform row, not the attested macOS archive.
+    if platform in PLATFORM_RENDERER_DIGESTS:
+        # Platform-specific producers use their lock row, not the common archive.
         lock = read_json(Path(lock_path))
         platforms = lock.get("platforms")
         row = platforms.get(platform) if isinstance(platforms, dict) else None

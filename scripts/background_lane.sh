@@ -36,7 +36,13 @@ case "$action" in
     waited=0
     while [ ! -f "$status" ]; do
       if [ "$waited" -ge "$timeout" ]; then
-        pkill -P "$(cat "$pidfile")" 2>/dev/null; kill "$(cat "$pidfile")" 2>/dev/null
+        # Stop the wrapper before its command. Killing the command first lets the
+        # wrapper wake up and write a status file after this join has returned.
+        wrapper="$(cat "$pidfile")"
+        children="$(pgrep -P "$wrapper" 2>/dev/null)"
+        # shellcheck disable=SC2086 # one pid per word
+        kill "$wrapper" $children 2>/dev/null
+        for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$wrapper" 2>/dev/null || break; sleep 0.1; done
         cat "$log"
         echo "background_lane: $name did not finish within ${timeout}s" >&2
         exit 124

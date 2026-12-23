@@ -4822,6 +4822,34 @@ class ReviewGeneratedPathTests(unittest.TestCase):
             ["framework/exact.cpp: declared review exemption is not an exact Pulp-origin import"],
         )
 
+    def test_absent_declared_framework_source_is_pending(self) -> None:
+        self.declare_path("framework/pending.cpp")
+        self.assertEqual(review_generated_paths.verify_declared_paths(self.root), [])
+        self.assertEqual(
+            review_generated_paths.pending_declared_paths(self.root),
+            ({"framework/pending.cpp"}, []),
+        )
+        output = io.StringIO()
+        with mock.patch.object(Path, "cwd", return_value=self.root), contextlib.redirect_stdout(output):
+            self.assertEqual(review_generated_paths.main(), 0)
+        self.assertEqual(output.getvalue(), "pending: framework/pending.cpp\n")
+
+    def test_present_declared_native_source_is_rejected(self) -> None:
+        self.write_row("framework/native.cpp", b"native\n", origin="native")
+        self.declare_path("framework/native.cpp")
+        self.assertEqual(
+            review_generated_paths.verify_declared_paths(self.root),
+            ["framework/native.cpp: declared review exemption is not an exact Pulp-origin import"],
+        )
+
+    def test_present_declared_rowless_source_is_rejected(self) -> None:
+        self.declare_path("framework/rowless.cpp")
+        (self.root / "framework/rowless.cpp").write_bytes(b"rowless\n")
+        self.assertEqual(
+            review_generated_paths.verify_declared_paths(self.root),
+            ["framework/rowless.cpp: declared review exemption is not an exact Pulp-origin import"],
+        )
+
     def test_framework_exemption_rejects_an_unrelated_proof(self) -> None:
         self.write_row("framework/exact.cpp", b"exact\n")
         self.declare_path("framework/exact.cpp")

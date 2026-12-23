@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-b23ff17761c406869dbd512943ed93d8780e21e0",
+  "kind": "resolution",
+  "created_at": "2026-12-22T21:21:42Z",
+  "resolves": "vellum-b23ff17761c406869dbd512943ed93d8780e21e0",
+  "disposition": "framework-only",
+  "rationale": "The Vellum SDK builder installs the Vellum launchers, and sdk_installed_consumer.py runs the installed launcher through its backend discovery path. Pulp has a separate pulp-import-design target in tools/import-design/CMakeLists.txt.",
+  "owner": "@codex",
+  "linked_commits": [
+    "b23ff17761c406869dbd512943ed93d8780e21e0"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
