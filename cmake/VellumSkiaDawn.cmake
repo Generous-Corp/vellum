@@ -330,20 +330,14 @@ endfunction()
 file(RELATIVE_PATH _vellum_provider_to_mirror_lib
     "${CMAKE_INSTALL_FULL_LIBDIR}"
     "${CMAKE_INSTALL_PREFIX}/mirror/lib")
-if(APPLE)
-    set(_vellum_provider_install_rpath "@loader_path")
-    if(NOT _vellum_provider_to_mirror_lib STREQUAL ".")
-        list(APPEND _vellum_provider_install_rpath
-            "@loader_path/${_vellum_provider_to_mirror_lib}")
-    endif()
-elseif(UNIX)
-    set(_vellum_provider_install_rpath "$ORIGIN")
-else()
-    set(_vellum_provider_install_rpath "")
+set(_vellum_provider_install_rpath "@loader_path")
+if(NOT _vellum_provider_to_mirror_lib STREQUAL ".")
+    list(APPEND _vellum_provider_install_rpath
+        "@loader_path/${_vellum_provider_to_mirror_lib}")
 endif()
+vellum_set_install_rpath(vellum-skia-dawn-provider ${_vellum_provider_install_rpath})
 set_target_properties(vellum-skia-dawn-provider PROPERTIES
     EXPORT_NAME SkiaDawnProvider
-    INSTALL_RPATH "${_vellum_provider_install_rpath}"
     INTERFACE_VELLUM_SKIA_DAWN_PROVIDER vellum-skia-dawn-provider)
 if(APPLE)
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
