@@ -171,7 +171,8 @@ def main():
     required, legacy_only = required_legs(jobs, source)
     linux = False
     reason = "tagged workflow has no Linux ARM64 release job"
-    if not legacy_only and LINUX_JOB in jobs:
+    linux_declared = not legacy_only and LINUX_JOB in jobs
+    if linux_declared:
         try:
             if not trusted_producer(jobs[LINUX_JOB], LINUX_JOB, LINUX_RUNNER):
                 raise ValueError("Linux ARM64 producer declaration differs")
@@ -191,6 +192,7 @@ def main():
         print(f"matrix={matrix(required)}", file=output)
         print(f"validation-matrix={matrix(candidates)}", file=output)
         print(f"legacy-only={str(legacy_only).lower()}", file=output)
+        print(f"linux-declared={str(linux_declared).lower()}", file=output)
         print(f"linux-candidate={str(linux).lower()}", file=output)
         print(f"linux-status={reason}", file=output)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):

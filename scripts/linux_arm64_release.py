@@ -16,11 +16,13 @@ from zipfile import BadZipFile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sdk_release_matrix as sdk
 from sdk_native_binaries import ArtifactError, check_elf_image
-from select_sdk_release_platforms import LINUX_ARTIFACT, LINUX_JOB, attempt_jobs, linux_labels, linux_producer
+from select_sdk_release_platforms import LINUX_ARTIFACT, LINUX_JOB, attempt_jobs, linux_labels, linux_producer, matrix
 
 PLATFORM = "linux-arm64"
 EVIDENCE = {"hardware_readback": "omitted"}
-INSTALLED_RENDERING = {**EVIDENCE, "vulkan_driver": "lavapipe"}
+INSTALLED_RENDERING = {**EVIDENCE, "requested_vulkan_driver": "lavapipe"}
+DECISION_ARTIFACT = "vellum-linux-arm64-release-decision"
+MISSING_DECISION = 4
 
 
 def renderer_binding():
@@ -77,12 +79,10 @@ def stage(root, lock):
         scratch = Path(directory)
         sdk.download_validation(scratch, [PLATFORM], repository, os.environ["GITHUB_RUN_ID"])
         validation_attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
-        attempts = sdk.select_validation(scratch, [PLATFORM], validation_attempt)
-        if attempts[PLATFORM] != validation_attempt:
-            raise ValueError("Linux ARM64 validation has no current-attempt receipt")
+        sdk.select_validation(scratch, [PLATFORM], validation_attempt)
         trusted = sdk.trusted_leg(scratch, PLATFORM)
         if sdk.read_json(trusted / "linux-arm64-installed-rendering.json") != INSTALLED_RENDERING:
-            raise ValueError("Linux ARM64 validation has no lavapipe rendering receipt")
+            raise ValueError("Linux ARM64 validation has no receipt for the lavapipe request")
         if sdk.read_json(trusted / "trusted-release-source.json") != sdk.read_json(
                 sdk.trusted_leg(root, "darwin-arm64") / "trusted-release-source.json"):
             raise ValueError("Linux ARM64 validation source differs from the signed tag")
@@ -104,12 +104,65 @@ def stage(root, lock):
         trusted.rename(sdk.trusted_leg(root, PLATFORM))
 
 
+def decision_coordinates(root):
+    return {
+        "schema": "vellum.linux-arm64-release-decision.v1",
+        "source": sdk.read_json(sdk.trusted_leg(root, "darwin-arm64") / "trusted-release-source.json"),
+        "finalizer_run_id": os.environ["GITHUB_RUN_ID"],
+        "source_run_attempt": os.environ["SOURCE_RUN_ATTEMPT"],
+    }
+
+
+def record(root, selected, status):
+    decision = root / DECISION_ARTIFACT
+    decision.mkdir()
+    if selected:
+        (root / "gpu" / PLATFORM).rename(decision / "gpu")
+        sdk.trusted_leg(root, PLATFORM).rename(decision / "trusted")
+    value = {**decision_coordinates(root), "selected": selected, "status": status}
+    (decision / "decision.json").write_text(json.dumps(value) + "\n")
+
+
+def restore(root):
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        scratch = Path(directory)
+        if not sdk.download_source(scratch, os.environ["GITHUB_REPOSITORY"],
+                                   int(os.environ["GITHUB_RUN_ID"]), DECISION_ARTIFACT, PLATFORM,
+                                   validated=False, missing_ok=True):
+            return False
+        (scratch / "gpu").rename(root / DECISION_ARTIFACT)
+    return True
+
+
+def apply_decision(root):
+    decision = root / DECISION_ARTIFACT
+    value = sdk.read_json(decision / "decision.json")
+    selected, status = value.pop("selected"), value.pop("status")
+    if (value != decision_coordinates(root) or type(selected) is not bool
+            or not isinstance(status, str) or not status or len(status.splitlines()) != 1):
+        raise ValueError("Linux ARM64 publication decision differs from this release run")
+    if selected:
+        trusted = decision / "trusted"
+        if sdk.read_json(trusted / "validation-release-trust.json") != sdk.read_json(root / "release-trust.json"):
+            raise ValueError("Retained Linux ARM64 validation trust differs from the signed tag")
+        (decision / "gpu").rename(root / "gpu" / PLATFORM)
+        trusted.rename(sdk.trusted_leg(root, PLATFORM))
+        entries = sdk.legs(os.environ["RELEASE_MATRIX"])
+        print(matrix([*entries, (PLATFORM, LINUX_ARTIFACT)]))
+    (root / "linux-arm64-release-status.txt").write_text(status + "\n")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("bind")
     commands.add_parser("check-archive").add_argument("archive", type=Path)
     commands.add_parser("stage").add_argument("--lock", type=Path, required=True)
+    record_args = commands.add_parser("record")
+    record_args.add_argument("--selected", choices=("true", "false"), required=True)
+    record_args.add_argument("--status", required=True)
+    commands.add_parser("restore")
+    commands.add_parser("apply")
     args = parser.parse_args()
     try:
         if args.command == "bind":
@@ -117,7 +170,16 @@ if __name__ == "__main__":
         elif args.command == "check-archive":
             check_architecture(args.archive)
         else:
-            stage(Path(os.environ["RUNNER_TEMP"]), args.lock)
+            root = Path(os.environ["RUNNER_TEMP"])
+            if args.command == "stage":
+                stage(root, args.lock)
+            elif args.command == "record":
+                record(root, args.selected == "true", args.status)
+            elif args.command == "restore":
+                if not restore(root):
+                    sys.exit(MISSING_DECISION)
+            else:
+                apply_decision(root)
     except (ArtifactError, KeyError, OSError, ValueError, TypeError, tarfile.TarError, BadZipFile,
             subprocess.SubprocessError) as error:
         print(f"Linux ARM64 release: {error}", file=sys.stderr)

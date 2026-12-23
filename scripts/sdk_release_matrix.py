@@ -166,7 +166,7 @@ def download_validation(root: Path, platforms: list[str], repository: str, run_i
 
 
 def download_source(root: Path, repository: str, run_id: int, name: str, platform: str,
-                    *, validated: bool) -> None:
+                    *, validated: bool, missing_ok: bool = False) -> bool:
     endpoint = f"repos/{repository}/actions"
     identity_name = "trusted-source-artifact.json"
     listing = subprocess.check_output([
@@ -177,8 +177,13 @@ def download_source(root: Path, repository: str, run_id: int, name: str, platfor
     if not isinstance(pages, list) or not all(
             isinstance(page, dict) and isinstance(page.get("artifacts"), list) for page in pages):
         raise ValueError("invalid source artifact listing")
-    rows = [row for page in pages for row in page["artifacts"]
-            if isinstance(row, dict) and row.get("expired") is not True]
+    artifacts = [row for page in pages for row in page["artifacts"]]
+    if missing_ok:
+        if pages and not artifacts:
+            return False
+        if len(artifacts) != 1:
+            raise ValueError(f"expected one source artifact for {name}")
+    rows = [row for row in artifacts if isinstance(row, dict) and row.get("expired") is not True]
     if len(rows) != 1 or rows[0].get("expired") is not False:
         raise ValueError(f"expected one active source artifact for {name}")
     row = rows[0]
@@ -224,6 +229,7 @@ def download_source(root: Path, repository: str, run_id: int, name: str, platfor
             archive.extractall(target)
     if not validated:
         (root / identity_name).write_text(json.dumps(identity, sort_keys=True) + "\n", encoding="utf-8")
+    return True
 
 
 def download_universal(root: Path, repository: str, run_id: int, run_attempt: int) -> None:

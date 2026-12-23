@@ -539,7 +539,7 @@ PULP_VIEW_AUDIO_PLATFORM_FETCHES = {
           python3 tools/mirror/fetch_view_audio_archive.py \
             --root "$GITHUB_WORKSPACE" \
             --repository Generous-Corp/pulp \
-            --output-dir "$RUNNER_TEMP/linux-pulp-view-audio" \
+            --output-dir "$RUNNER_TEMP/linux-sdk-inputs/pulp-view-audio" \
             --json > "$RUNNER_TEMP/sdk-linux-arm64/pulp-view-audio-archive.json"''',
 }
 PULP_VIEW_AUDIO_PLATFORM_FETCHES_BY_WORKFLOW = {
@@ -5209,7 +5209,7 @@ class ReleaseShapeTests(unittest.TestCase):
             run_block(finalizer, "Download exact release-shaped artifacts"),
             "set -euo pipefail",
             "# Whether releases are immutable is read live now", through=False)
-        release_matrix = run_block(finalizer, "Resolve the optional Linux ARM64 release leg")
+        release_matrix = run_block(finalizer, "Bind the publication matrix")
         script += "\n" + script_span(release_matrix, "python3 -I scripts/sdk_release_matrix.py checksums",
                                        "python3 -I scripts/sdk_release_matrix.py bind-trust")
         runner = self.root / "runner"

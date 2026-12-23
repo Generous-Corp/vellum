@@ -2897,7 +2897,7 @@ jobs:
           python3 tools/mirror/fetch_view_audio_archive.py \
             --root "$GITHUB_WORKSPACE" \
             --repository Generous-Corp/pulp \
-            --output-dir "$RUNNER_TEMP/linux-pulp-view-audio" \
+            --output-dir "$RUNNER_TEMP/linux-sdk-inputs/pulp-view-audio" \
             --json > "$RUNNER_TEMP/sdk-linux-arm64/pulp-view-audio-archive.json"
 
       - name: Bind renderer evidence to the Linux ARM64 build

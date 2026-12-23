@@ -27,6 +27,7 @@ jobs:
       matrix: ${{ steps.platforms.outputs.matrix }}
       legacy-only: ${{ steps.platforms.outputs.legacy-only }}
       validation-matrix: ${{ steps.platforms.outputs.validation-matrix }}
+      linux-declared: ${{ steps.platforms.outputs.linux-declared }}
       linux-candidate: ${{ steps.platforms.outputs.linux-candidate }}
       linux-status: ${{ steps.platforms.outputs.linux-status }}
     steps:
@@ -306,11 +307,10 @@ jobs:
                                   view_audio_dir=root / "pulp-view-audio")
           PY
 
-      - name: Record Linux ARM64 software rendering
-        if: matrix.platform == 'linux-arm64'
-        run: |
-          printf '%s\n' '{"vulkan_driver":"lavapipe","hardware_readback":"omitted"}' \
-            > "$RUNNER_TEMP/linux-arm64-installed-rendering.json"
+          if [ "$RELEASE_PLATFORM" = linux-arm64 ]; then
+            printf '%s\n' '{"requested_vulkan_driver":"lavapipe","hardware_readback":"omitted"}' \
+              > "$RUNNER_TEMP/linux-arm64-installed-rendering.json"
+          fi
 
       - name: Validate provider debug symbols against the trusted SDK
         run: |
@@ -885,6 +885,8 @@ jobs:
             > "$RUNNER_TEMP/release-renderer-eligibility.json"
 
       - name: Resolve the optional Linux ARM64 release leg
+        id: linux-release
+        if: needs.release-platforms.outputs.linux-declared == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
@@ -893,21 +895,61 @@ jobs:
           LINUX_STATUS: ${{ needs.release-platforms.outputs.linux-status }}
         run: |
           set -euo pipefail
+          if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+            for retry in 1 2 3; do
+              status=0
+              python3 -I scripts/linux_arm64_release.py restore || status=$?
+              case "$status" in
+                0) exit 0 ;;
+                4) break ;;
+              esac
+              [ "$retry" -lt 3 ] || exit "$status"
+              sleep 2
+            done
+          fi
           lock_root="$RUNNER_TEMP/release-source-renderer-lock"
+          selected=false
           if [ "$LINUX_CANDIDATE" = true ]; then
             if git show "$SOURCE_COMMIT:provenance/renderer-platform-evidence.json" > "$lock_root/renderer-platform-evidence.json" &&
                python3 -I scripts/linux_arm64_release.py stage --lock "$lock_root/renderer-lock.json" &&
                bash scripts/verify_sdk_renderer_platform.sh "$lock_root/renderer-lock.json" linux-arm64 --evidence "$lock_root/renderer-platform-evidence.json"; then
-              RELEASE_MATRIX="$(python3 -I -c 'import json,sys; matrix=json.loads(sys.argv[1]); matrix["include"].append({"platform":"linux-arm64","source_artifact":"vellum-gpu-linux-arm64-evidence"}); print(json.dumps(matrix, separators=(",",":")))' "$RELEASE_MATRIX")"
-              export RELEASE_MATRIX
-              printf 'RELEASE_MATRIX=%s\n' "$RELEASE_MATRIX" >> "$GITHUB_ENV"
-              LINUX_STATUS="Linux ARM64 selected after software Vulkan validation (lavapipe) and Sigstore verification. Hardware readback omitted."
+              selected=true
+              LINUX_STATUS="Linux ARM64 selected after installed validation and Sigstore verification. Lavapipe requested. Hardware readback omitted."
             else
               LINUX_STATUS="Linux ARM64 omitted after producer success (trusted validation or renderer verification failed)"
               echo "::warning::$LINUX_STATUS"
             fi
           fi
-          printf '%s\n' "$LINUX_STATUS" | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/linux-arm64-release-status.txt"
+          python3 -I scripts/linux_arm64_release.py record --selected "$selected" --status "$LINUX_STATUS"
+          echo "fresh=true" >> "$GITHUB_OUTPUT"
+
+      - name: Retain the Linux ARM64 publication decision
+        if: steps.linux-release.outputs.fresh == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: vellum-linux-arm64-release-decision
+          path: ${{ runner.temp }}/vellum-linux-arm64-release-decision/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Bind the publication matrix
+        env:
+          SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          LINUX_DECLARED: ${{ needs.release-platforms.outputs.linux-declared }}
+          LINUX_STATUS: ${{ needs.release-platforms.outputs.linux-status }}
+        run: |
+          set -euo pipefail
+          # A draft's notes and asset allowlist must survive a failed-job rerun.
+          if [ "$LINUX_DECLARED" = true ]; then
+            resolved="$(python3 -I scripts/linux_arm64_release.py apply)"
+            if [ -n "$resolved" ]; then
+              export RELEASE_MATRIX="$resolved"
+              printf 'RELEASE_MATRIX=%s\n' "$RELEASE_MATRIX" >> "$GITHUB_ENV"
+            fi
+          else
+            printf '%s\n' "$LINUX_STATUS" > "$RUNNER_TEMP/linux-arm64-release-status.txt"
+          fi
+          cat "$RUNNER_TEMP/linux-arm64-release-status.txt" >> "$GITHUB_STEP_SUMMARY"
           python3 -I scripts/sdk_release_matrix.py checksums
           python3 -I scripts/sdk_release_matrix.py bind-trust
 
