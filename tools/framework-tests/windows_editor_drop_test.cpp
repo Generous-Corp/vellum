@@ -163,7 +163,7 @@ using Drag = DWORD (*)(const Editor&, IDataObject*, int, int, DWORD);
 
 void check_drops_at_every_scale(Drag drag) {
     OleInitialize(nullptr);
-    for (const float scale : {1.0f, 1.5f}) {
+    for (const float scale : {1.0f, 1.5f, 2.0f}) {
         Editor e(scale);
         IDataObject* data = files({"C:\\samples\\kick.wav", "C:\\samples\\gro\xC3\x9F.wav"});
         CHECK(drag(e, data, 120, 110, DROPEFFECT_COPY | DROPEFFECT_LINK) == DROPEFFECT_COPY);
