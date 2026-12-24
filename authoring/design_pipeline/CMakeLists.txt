@@ -2,16 +2,6 @@ if(NOT TARGET Vellum::MirrorDesign_import)
     return()
 endif()
 
-# Every target below is pinned to arm64 and links the design-import image, which
-# follows the configured architecture. Refuse the mixed build here, where it
-# would be created, so a CPU-only Intel configure (no mirror) is unaffected.
-if(VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64")
-    message(FATAL_ERROR
-        "Vellum: the design pipeline is arm64-only; configure an x86_64 build "
-        "without the mirror (VELLUM_ENABLE_MIRROR=OFF) or with "
-        "-DVELLUM_ENABLE_AUTHORING=OFF")
-endif()
-
 add_library(vellum-design-pipeline STATIC src/design_pipeline.cpp src/tweak_store.cpp)
 add_library(Vellum::DesignPipeline ALIAS vellum-design-pipeline)
 set_target_properties(vellum-design-pipeline PROPERTIES
@@ -19,7 +9,7 @@ set_target_properties(vellum-design-pipeline PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
-    OSX_ARCHITECTURES arm64
+    OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 target_include_directories(vellum-design-pipeline
     PUBLIC
@@ -34,7 +24,7 @@ add_library(vellum-design-ir-renderer STATIC src/design_ir_renderer.cpp)
 target_include_directories(vellum-design-ir-renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(vellum-design-ir-renderer PUBLIC Vellum::Graphics PRIVATE Vellum::DesignPipeline)
 set_target_properties(vellum-design-ir-renderer PROPERTIES
-    OSX_ARCHITECTURES arm64
+    OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 
 # The design-import source detector: matches a file or directory against the
@@ -45,14 +35,14 @@ target_include_directories(vellum-import-detect PUBLIC
 target_include_directories(vellum-import-detect PRIVATE "${VELLUM_MIRROR_CHOC_ROOT}")
 target_compile_features(vellum-import-detect PUBLIC cxx_std_20)
 set_target_properties(vellum-import-detect PROPERTIES
-    OSX_ARCHITECTURES arm64
+    OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
 
 add_executable(vellum-source-adapter src/source_adapter_main.cpp src/source_detect_cli.cpp)
 target_compile_features(vellum-source-adapter PRIVATE cxx_std_20)
 target_link_libraries(vellum-source-adapter PRIVATE Vellum::DesignPipeline vellum-import-detect)
 set_target_properties(vellum-source-adapter PROPERTIES
-    OSX_ARCHITECTURES arm64
+    OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     INSTALL_RPATH "@loader_path/../mirror/${CMAKE_INSTALL_LIBDIR};@loader_path/../${CMAKE_INSTALL_LIBDIR}")
 install(TARGETS vellum-source-adapter RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -72,7 +62,7 @@ target_include_directories(vellum-design-tool PRIVATE
 target_link_libraries(vellum-design-tool PRIVATE
     Vellum::MirrorDesign_import vellum-design-ir-renderer Vellum::Gpu)
 set_target_properties(vellum-design-tool PROPERTIES
-    OSX_ARCHITECTURES arm64
+    OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     INSTALL_RPATH "@loader_path/../mirror/${CMAKE_INSTALL_LIBDIR};@loader_path/../${CMAKE_INSTALL_LIBDIR}")
 install(TARGETS vellum-design-tool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -82,7 +72,7 @@ add_executable(vellum-design-ab src/design_ab_main.cpp)
 target_compile_features(vellum-design-ab PRIVATE cxx_std_20)
 target_link_libraries(vellum-design-ab PRIVATE Vellum::DesignPipeline)
 set_target_properties(vellum-design-ab PROPERTIES
-    OSX_ARCHITECTURES arm64
+    OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
 
@@ -94,7 +84,7 @@ if(VELLUM_BUILD_TESTS)
     set_target_properties(vellum-design-pipeline-test PROPERTIES
         CXX_STANDARD 20
         CXX_STANDARD_REQUIRED ON
-        OSX_ARCHITECTURES arm64
+        OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
     add_test(NAME vellum.design-pipeline COMMAND vellum-design-pipeline-test)
@@ -103,7 +93,7 @@ if(VELLUM_BUILD_TESTS)
     target_link_libraries(vellum-design-ir-renderer-test PRIVATE
         vellum-design-ir-renderer Vellum::DesignPipeline Vellum::Gpu)
     set_target_properties(vellum-design-ir-renderer-test PROPERTIES
-        OSX_ARCHITECTURES arm64
+        OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
     add_test(NAME vellum.design-ir-renderer COMMAND vellum-design-ir-renderer-test
@@ -114,14 +104,14 @@ if(VELLUM_BUILD_TESTS)
     target_include_directories(vellum-import-detect-unit-test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src" "${VELLUM_MIRROR_CHOC_ROOT}")
     set_target_properties(vellum-import-detect-unit-test PROPERTIES
-        OSX_ARCHITECTURES arm64
+        OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
     add_test(NAME vellum.import-detect-unit COMMAND vellum-import-detect-unit-test)
 
     add_executable(vellum-import-detect-report-test tests/import_detect_report_test.cpp)
     target_link_libraries(vellum-import-detect-report-test PRIVATE vellum-import-detect)
     set_target_properties(vellum-import-detect-report-test PROPERTIES
-        OSX_ARCHITECTURES arm64
+        OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
     add_test(NAME vellum.import-detect-report COMMAND vellum-import-detect-report-test)
 
@@ -133,7 +123,7 @@ if(VELLUM_BUILD_TESTS)
         VELLUM_SOURCE_DETECTION_JSON="${PROJECT_SOURCE_DIR}/product/source-detection.json"
         VELLUM_SOURCE_DETECTION_FIXTURES="${PROJECT_SOURCE_DIR}/fixtures/source-detection")
     set_target_properties(vellum-import-detect-data-test PROPERTIES
-        OSX_ARCHITECTURES arm64
+        OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
     add_test(NAME vellum.import-detect-data COMMAND vellum-import-detect-data-test)
 
@@ -143,7 +133,7 @@ if(VELLUM_BUILD_TESTS)
         VELLUM_SOURCE_DETECTION_JSON="${PROJECT_SOURCE_DIR}/product/source-detection.json"
         VELLUM_SOURCE_DETECTION_FIXTURES="${PROJECT_SOURCE_DIR}/fixtures/source-detection")
     set_target_properties(vellum-import-detect-behavior-test PROPERTIES
-        OSX_ARCHITECTURES arm64
+        OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
     add_test(NAME vellum.import-detect-behavior COMMAND vellum-import-detect-behavior-test)
 
@@ -152,7 +142,7 @@ if(VELLUM_BUILD_TESTS)
     add_executable(vellum-design-tool-io-test tests/design_tool_io_test.cpp)
     target_compile_features(vellum-design-tool-io-test PRIVATE cxx_std_20)
     set_target_properties(vellum-design-tool-io-test PROPERTIES
-        OSX_ARCHITECTURES arm64
+        OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
     add_test(NAME vellum.design-tool-io COMMAND vellum-design-tool-io-test)
 
@@ -171,7 +161,7 @@ if(VELLUM_BUILD_TESTS)
     set_target_properties(vellum-tweak-store-test PROPERTIES
         CXX_STANDARD 20
         CXX_STANDARD_REQUIRED ON
-        OSX_ARCHITECTURES arm64
+        OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
     add_test(NAME vellum.tweak-store COMMAND vellum-tweak-store-test)
@@ -246,7 +236,7 @@ target_compile_features(vellum-design-emit PRIVATE cxx_std_20)
 target_include_directories(vellum-design-emit PRIVATE "${PROJECT_SOURCE_DIR}/framework/core/view/src")
 target_link_libraries(vellum-design-emit PRIVATE Vellum::DesignPipeline)
 set_target_properties(vellum-design-emit PROPERTIES
-    OSX_ARCHITECTURES arm64
+    OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     INSTALL_RPATH "@loader_path/../mirror/${CMAKE_INSTALL_LIBDIR};@loader_path/../${CMAKE_INSTALL_LIBDIR}")
 install(TARGETS vellum-design-emit RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -293,7 +283,7 @@ if(VELLUM_BUILD_TESTS)
     set_target_properties(vellum-design-emit-compile-test PROPERTIES
         CXX_STANDARD 20
         CXX_STANDARD_REQUIRED ON
-        OSX_ARCHITECTURES arm64
+        OSX_ARCHITECTURES ${VELLUM_TARGET_ARCHITECTURE}
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
     add_test(NAME vellum.design-emit-compile COMMAND vellum-design-emit-compile-test)
