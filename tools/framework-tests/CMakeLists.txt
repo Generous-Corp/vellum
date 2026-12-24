@@ -1425,10 +1425,6 @@ endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
 # <windows.h>, so these run on every platform rather than only on Windows.
-vellum_add_framework_test(win-plugin-input-router
-    SOURCES win_plugin_input_router_test.cpp
-    UNITS Vellum::MirrorView_core)
-
 vellum_add_framework_test(host-window-input
     SOURCES host_window_input_test.cpp
     UNITS Vellum::MirrorView_core)

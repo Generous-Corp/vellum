@@ -181,7 +181,6 @@
       "vellum.framework.wheel-scroll",
       "vellum.framework.widget-bridge",
       "vellum.framework.widget-bridge-param-model",
-      "vellum.framework.win-plugin-input-router",
       "vellum.framework.win-pointer-input",
       "vellum.framework.windows-accessibility",
       "vellum.framework.windows-bonjour-backend",

@@ -366,6 +366,10 @@
       "sha256": "c21110d6a0667f3ab63e7a4de31250fbfbeffe596ea07b1d716cdbda8e9c2e1a"
     },
     {
+      "file": "provenance/framework/ports.d/win_plugin_input_router.hpp~04aeba92~1.json",
+      "sha256": "05bdc06856039dfa949819baee79781ba9f97004e4a2d90d2910f150db1eec65"
+    },
+    {
       "file": "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~1.json",
       "sha256": "99f7b1bf36821e4ceac27fceee68b412a11461763a8599873742ddd0dcfd6252"
     },
