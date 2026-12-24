@@ -100,13 +100,8 @@ struct PixelComparison final {
 [[nodiscard]] Verdict assert_identical(
     const CaptureResult& expected, const CaptureResult& actual);
 
-/// The most pixels a software adapter may round differently between two ways of
-/// drawing one frame. Direct3D's WARP rounds one or two of 307,200 to 480,000.
-inline constexpr std::size_t kSoftwareRoundingPixels = 2U;
-
-/// Compares exactly, except that a software adapter may differ by one level on
-/// `kSoftwareRoundingPixels` pixels, and on no more than 0.01% of the image.
-/// That difference is then left out of the result and printed as a NOTE.
+/// Compares exactly, except for what `rounding_allowance` grants a software
+/// adapter. That difference is left out of the result and printed as a NOTE.
 [[nodiscard]] PixelComparison compare_redraw(
     const CaptureResult& expected, const CaptureResult& actual);
 

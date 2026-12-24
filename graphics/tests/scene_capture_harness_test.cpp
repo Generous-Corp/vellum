@@ -1,4 +1,5 @@
 #include "support/scene_capture_harness.hpp"
+#include "support/software_adapter.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -119,7 +120,7 @@ void software_rounding() {
         }
         return static_cast<bool>(harness::assert_redraw_identical(expected, actual));
     };
-    const auto most = harness::kSoftwareRoundingPixels;
+    const auto most = harness::software_rounding(200U * 200U).pixels;
     expect(matches(kSoftware, most, 1), "a software adapter may round a few pixels by one level");
     expect(!matches(kSoftware, 1U, 2), "a two-level difference fails on a software adapter");
     expect(!matches(kSoftware, most + 1U, 1), "one pixel too many fails on a software adapter");

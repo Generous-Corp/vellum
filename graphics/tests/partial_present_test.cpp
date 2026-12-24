@@ -2,6 +2,7 @@
 #include "../src/skia_dawn_surface_test_access.hpp"
 #include "../src/skia_dawn_surface_testing.hpp"
 #include "support/scene_capture_harness.hpp"
+#include "support/software_adapter.hpp"
 
 #include <vellum/graphics/damage.hpp>
 #include <vellum/graphics/image_asset.hpp>
@@ -936,8 +937,7 @@ Scene plain_scene(float width, float height) {
     return scene;
 }
 
-bool identical(SkiaDawnSurface& full, SkiaDawnSurface& partial, std::string& message) {
-    const auto expected = capture(full);
+bool identical(const Capture& expected, SkiaDawnSurface& partial, std::string& message) {
     const auto actual = capture(partial);
     if (!expected.ok || !actual.ok) {
         message = expected.error + actual.error;
@@ -946,6 +946,48 @@ bool identical(SkiaDawnSurface& full, SkiaDawnSurface& partial, std::string& mes
     const auto verdict = harness::assert_redraw_identical(expected.result, actual.result);
     message = verdict.message;
     return static_cast<bool>(verdict);
+}
+
+bool identical(SkiaDawnSurface& full, SkiaDawnSurface& partial, std::string& message) {
+    return identical(capture(full), partial, message);
+}
+
+// Set by main. A software adapter takes about 20 ms for one edge of a sweep, and
+// the sweeps have more than 100,000, so it takes a part of them: every 16th, and
+// those beside the bounds of anything drawn, where a cut is most likely to show.
+bool software_adapter = false;
+constexpr std::int32_t kSoftwareEdgeStep = 16;
+
+// What a sweep is for. A negative control needs one frame that differs, so on a
+// software adapter it takes every edge but stops at the first such frame.
+enum class SweepKind { check, control };
+
+// The positions in [first, last) a damage edge takes across `scene`.
+std::vector<std::int32_t> swept_edges(const Scene& scene, float scale, bool vertical,
+                                      std::int32_t first, std::int32_t last, SweepKind kind) {
+    std::vector<std::int32_t> edges;
+    if (!software_adapter || kind == SweepKind::control) {
+        for (std::int32_t edge = first; edge < last; ++edge) edges.push_back(edge);
+        return edges;
+    }
+    for (std::int32_t edge = first; edge < last; edge += kSoftwareEdgeStep) edges.push_back(edge);
+    for (const auto& command : make_paint_commands(scene)) {
+        const auto& box = command.bounds;
+        for (const Point corner : {Point{box.x, box.y}, Point{box.x + box.width, box.y},
+                                   Point{box.x, box.y + box.height},
+                                   Point{box.x + box.width, box.y + box.height}}) {
+            const Point at = apply(command.transform, corner);
+            const float position = (vertical ? at.x : at.y) * scale;
+            if (!(position >= 0.0F && position <= static_cast<float>(last))) continue;
+            const auto nearest = static_cast<std::int32_t>(std::lround(position));
+            for (std::int32_t edge = nearest - 1; edge <= nearest + 1; ++edge) {
+                if (edge >= first && edge < last) edges.push_back(edge);
+            }
+        }
+    }
+    std::sort(edges.begin(), edges.end());
+    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    return edges;
 }
 
 struct EditOutcome final {
@@ -1072,39 +1114,44 @@ void empty_path_extent() {
 }
 
 void interpolated_fill_sweep() {
-    const auto sweep = [](std::string& first) {
+    const auto sweep = [](std::string& first, std::size_t& edges, SweepKind kind) {
         auto full = make_surface(400, 300, 2.0F);
         auto partial = make_surface(400, 300, 2.0F);
         if (!full || !partial) return -1;
         const Scene scene = base_scene(400.0F, 300.0F);
         std::string error;
         if (!full->render(scene, &error)) return -1;
+        const auto expected = capture(*full);
         int differing = 0;
-        for (std::int32_t edge = 20; edge <= 280; ++edge) {
+        for (const auto edge : swept_edges(scene, 2.0F, true, 20, 281, kind)) {
             DamageRegion damage(frame_rect(scene, 2.0F), {.full_repaint_fraction = 2.0});
             damage.add({edge, 0, 800, 600});
             if (!partial->render(scene, &error) || !partial->render(scene, damage, &error)) {
                 return -1;
             }
+            ++edges;
             std::string message;
-            if (!identical(*full, *partial, message)) {
+            if (!identical(expected, *partial, message)) {
                 if (differing == 0) first = "edge " + std::to_string(edge) + ": " + message;
                 ++differing;
+                if (software_adapter && kind == SweepKind::control) break;
             }
         }
         return differing;
     };
     std::string first;
-    const int enclosed = sweep(first);
+    std::size_t edges = 0;
+    const int enclosed = sweep(first, edges, SweepKind::check);
     expect(enclosed == 0,
            "a damage edge swept across gradient and mesh fills leaves every frame byte-identical",
-           std::to_string(enclosed) + " of 261 edges differ " + first);
+           std::to_string(enclosed) + " of " + std::to_string(edges) + " edges differ " + first);
     RulesOverride off({.enclose_interpolated_fills = false});
     first.clear();
-    const int cut = sweep(first);
+    edges = 0;
+    const int cut = sweep(first, edges, SweepKind::control);
     expect(cut > 0,
            "negative control: without fill enclosure some swept edges are not byte-identical",
-           std::to_string(cut) + " of 261 edges differ; first " + first);
+           std::to_string(cut) + " of " + std::to_string(edges) + " edges differ; first " + first);
 }
 
 struct SweepCount final {
@@ -1115,9 +1162,9 @@ struct SweepCount final {
 };
 
 // Cuts `scene` with a damage rectangle whose left edge, then top edge, steps
-// across the frame one device pixel at a time, comparing each frame with a
-// full redraw.
-SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache = false) {
+// across the positions of `swept_edges`, comparing each frame with a full redraw.
+SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache = false,
+                              SweepKind kind = SweepKind::check) {
     SweepCount count;
     const auto width = static_cast<std::uint32_t>(scene.width);
     const auto height = static_cast<std::uint32_t>(scene.height);
@@ -1126,10 +1173,11 @@ SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache 
     if (!full || !partial) return {.differing = -1};
     std::string error;
     if (!full->render(scene, &error)) return {.differing = -1, .first = error};
+    const auto expected = capture(*full);
     const PixelRect frame = frame_rect(scene, scale);
     for (const bool vertical : {true, false}) {
         const std::int32_t extent = vertical ? frame.right : frame.bottom;
-        for (std::int32_t edge = 1; edge < extent; ++edge) {
+        for (const auto edge : swept_edges(scene, scale, vertical, 1, extent, kind)) {
             DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
             damage.add(vertical ? PixelRect{edge, 0, frame.right, frame.bottom}
                                 : PixelRect{0, edge, frame.right, frame.bottom});
@@ -1139,12 +1187,13 @@ SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache 
             ++count.edges;
             if (!partial->frame_stats().full_repaint) ++count.partial;
             std::string message;
-            if (!identical(*full, *partial, message)) {
+            if (!identical(expected, *partial, message)) {
                 if (count.differing == 0) {
                     count.first = std::string(vertical ? "x=" : "y=") + std::to_string(edge) +
                                   ": " + message;
                 }
                 ++count.differing;
+                if (software_adapter && kind == SweepKind::control) return count;
             }
         }
     }
@@ -1281,7 +1330,7 @@ void gradient_kind_sweeps() {
     for (const auto kind :
          {GradientKind::radial, GradientKind::two_circle_radial, GradientKind::conic}) {
         const Scene scene = gradient_kind_scene(kind, GradientSpread::pad);
-        const auto cut = sweep_damage_edges(scene, 2.0F, false);
+        const auto cut = sweep_damage_edges(scene, 2.0F, false, SweepKind::control);
         expect(cut.partial > 0 && cut.differing > 0,
                "negative control: without fill enclosure a swept edge cuts the " +
                    std::string(kind == GradientKind::radial              ? "radial"
@@ -1314,7 +1363,7 @@ void grouping_sweeps() {
                        " leaves every frame byte-identical",
                    sweep_detail(enclosed));
             RulesOverride off(sweep.off);
-            const auto cut = sweep_damage_edges(sweep.scene, scale);
+            const auto cut = sweep_damage_edges(sweep.scene, scale, false, SweepKind::control);
             expect(cut.differing > 0,
                    size + "negative control: without its enclosure rule a swept edge cuts " +
                        sweep.what + " visibly",
@@ -1775,7 +1824,8 @@ void blend_sweeps() {
         for (const auto mode :
              {BlendMode::multiply, BlendMode::difference, BlendMode::destination_in}) {
             RulesOverride off({.enclose_group_layers = false});
-            const auto cut = sweep_damage_edges(blend_scene(400.0F, 300.0F, mode), scale);
+            const auto cut = sweep_damage_edges(blend_scene(400.0F, 300.0F, mode), scale, false,
+                                                SweepKind::control);
             expect(cut.differing > 0,
                    size + "negative control: without its enclosure rule a swept edge cuts a " +
                        std::string(to_string(mode)) + " group visibly",
@@ -2565,6 +2615,16 @@ int main(int argc, char** argv) {
         if (!harness::prepare_device(&error)) {
             std::cerr << "FAIL device bootstrap: " << error << '\n';
             return 1;
+        }
+        if (const auto surface = make_surface(16, 16, 1.0F)) {
+            const auto& adapter = surface->evidence().adapter;
+            software_adapter = harness::is_software_adapter(adapter);
+            std::cout << "SWEEPS on " << adapter << ": "
+                      << (software_adapter
+                              ? "every " + std::to_string(kSoftwareEdgeStep) +
+                                    "th edge and those beside drawn bounds (software adapter)"
+                              : std::string("every edge"))
+                      << '\n';
         }
         scripted_sequence(400, 300, 1.0F);
         scripted_sequence(400, 300, 2.0F);
