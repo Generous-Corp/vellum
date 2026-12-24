@@ -8,6 +8,8 @@
 #include <vellum/state/store.hpp>
 #include <vellum/value/in_memory_param_model.hpp>
 #include <vellum/value/param_metadata.hpp>
+#include <vellum/view/frame_clock.hpp>
+#include <vellum/view/host_frame_pump.hpp>
 #include <vellum/view/scripted_ui.hpp>
 #include <vellum/view/parameter_binding.hpp>
 #include <vellum/view/design_codegen.hpp>
@@ -15,6 +17,7 @@
 #include <vellum/view/widgets.hpp>
 
 #include <cmath>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -466,6 +469,22 @@ FRAMEWORK_TEST(the_probe_sees_the_live_metadata_of_a_model_with_it) {
     CHECK(error.empty());
     CHECK(session.reload(&error));
     CHECK(error.empty());
+}
+
+FRAMEWORK_TEST(a_clock_destroyed_by_its_own_callback_stops_the_frame) {
+    // A callback that keeps nothing: the clock is destroyed as it runs.
+    int later = 0;
+    view::View root;
+    view::HostFramePump pump;
+    auto clock = std::make_unique<view::FrameClock>();
+    clock->subscribe([&](float) { clock.reset(); return true; });
+    clock->subscribe([&](float) { ++later; return true; });
+    CHECK(!view::advance_host_frame(&root, *clock, 0.016f));
+    clock = std::make_unique<view::FrameClock>();
+    clock->subscribe_activity([&](float) { clock.reset(); });
+    clock->subscribe_activity([&](float) { ++later; });
+    CHECK(view::begin_host_frame(&root, *clock, pump, 1.0, true).closed);
+    CHECK(later == 0);
 }
 
 }  // namespace

@@ -371,8 +371,12 @@ class SdlWindowHostImpl : public SdlWindowHost {
 #endif
             accessibility_pump(accessibility_.get());
 
-            if (idle_callback_)
-                idle_callback_();
+            // A callback may destroy this host, and the clock with it.
+            const auto alive = alive_;
+            if (const auto idle = idle_callback_)
+                idle();
+            if (!*alive)
+                return;
 
             // One measured dt per loop iteration, from SDL's monotonic
             // performance counter — never the 16 ms the delay below ASKS for
@@ -385,8 +389,11 @@ class SdlWindowHostImpl : public SdlWindowHost {
                 static_cast<double>(SDL_GetPerformanceFrequency());
             const auto tick = begin_host_frame(&root_, frame_clock_, frame_pump_,
                                                now, needs_repaint_);
+            if (tick.closed)
+                return;
             if (tick.should_render) {
-                advance_host_frame(&root_, frame_clock_, tick.dt);
+                if (!advance_host_frame(&root_, frame_clock_, tick.dt))
+                    return;
                 render_frame();
                 needs_repaint_ = false;
             }
