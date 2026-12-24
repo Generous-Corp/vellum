@@ -89,7 +89,8 @@ public:
         failure_logged_ = false;
         layout();
         mark_dirty();
-        if (resize_callback_) resize_callback_(content_width(), content_height());
+        // The callback may replace itself or destroy the host.
+        if (auto callback = resize_callback_) callback(content_width(), content_height());
         return true;
     }
 
@@ -349,6 +350,23 @@ private:
             frame_pump_.note_frame_skipped();
     }
 
+    // Marks the time a frame's canvas is open, also when a View throws or destroys the host.
+    class Drawing {
+    public:
+        explicit Drawing(AndroidWindowHost& host) : host_(host), alive_(host.alive_) {
+            host_.drawing_ = true;
+        }
+        ~Drawing() {
+            if (*alive_) host_.drawing_ = false;
+        }
+        Drawing(const Drawing&) = delete;
+        Drawing& operator=(const Drawing&) = delete;
+
+    private:
+        AndroidWindowHost& host_;
+        std::shared_ptr<bool> alive_;
+    };
+
     template <typename Capture> void draw(Capture capture) {
         last_outcome_ = render::FrameOutcome::failed;
         if (drawing_ || !skia_) return;
@@ -360,10 +378,11 @@ private:
         if (!gpu->begin_frame()) return;
         auto* canvas = skia->begin_frame();
         if (canvas) {
-            drawing_ = true;
-            paint(*canvas);
+            {
+                const Drawing drawing(*this);
+                paint(*canvas);
+            }
             if (!*alive) return;
-            drawing_ = false;
             if (std::exchange(cancel_touches_after_paint_, false)) {
                 cancel_touches();
                 if (!*alive) return;
@@ -374,6 +393,8 @@ private:
         if (canvas) capture(*skia);
         last_outcome_ = skia->present_frame(*gpu, submitted);
         if (render::settle_frame(last_outcome_).retire_damage) clear_pending_dirty();
+        // A View that hides the host while it paints is too early for hide() to do this.
+        if (!visible_) skia->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
     }
 
     void paint(canvas::Canvas& canvas) {

@@ -389,6 +389,9 @@ ships no Java classes, and no released name is removed:
 | `com.vellum.VellumPermissions` | `nativeOnPermissionResult(int, boolean)` |
 | `com.vellum.render.VellumGpuSurface` | `nativeCreate(Surface, int, int, float)`, `nativeResize(int, int)`, `nativeDestroy()` |
 
+Pass the application context to `nativeInitAssets`. The libraries keep using its
+assets, so an Activity as context can go away too early.
+
 The libraries also export three `com.pulp` names. They are for Pulp's own app and
 are not public API.
 

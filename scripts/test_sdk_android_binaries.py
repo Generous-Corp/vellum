@@ -27,7 +27,7 @@ SHUTDOWN = "_ZN6vellum4view22shutdown_accessibilityEPv"
 
 
 def make_library(*, defines=("vellum_anchor",), needs=(), weak=(), local=(), hidden=(),
-                 debug=b"", build_id=b"\xaa" * 20, machine=183) -> bytes:
+                 loads=(), debug=b"", build_id=b"\xaa" * 20, machine=183) -> bytes:
     """An ELF64 shared object; `local` names dynamic local symbols, `hidden` static ones."""
 
     strings = bytearray(b"\0")
@@ -42,10 +42,14 @@ def make_library(*, defines=("vellum_anchor",), needs=(), weak=(), local=(), hid
     dynamic = table([*((name, 0x02, 1) for name in local), *((name, 0x12, 1) for name in defines),
                      *((name, 0x10, 0) for name in needs), *((name, 0x20, 0) for name in weak)])
     static = table([(name, 0x02, 1) for name in hidden])
+    libraries = b""
+    for name in loads:
+        libraries += struct.pack("<QQ", 1, len(strings))
+        strings.extend(name.encode() + b"\0")
     names = b"\0.debug_info\0"
     note = struct.pack("<III", 4, len(build_id), 3) + b"GNU\0" + build_id
     bodies = [(0, b"", 0, 0), (7, note, 0, 0), (3, bytes(strings), 0, 0), (11, dynamic, 2, 0),
-              (2, static, 2, 0), (1, debug, 0, 1), (3, names, 0, 0)]
+              (2, static, 2, 0), (1, debug, 0, 1), (6, libraries, 2, 0), (3, names, 0, 0)]
     data, headers = bytearray(64), b""
     for kind, body, link, name in bodies:
         data += bytes(-len(data) % 8)
@@ -80,8 +84,20 @@ class InstalledLibraries(AndroidTree):
 
     def test_libraries_that_resolve_one_another_pass(self):
         self.write("lib/libprovider.so", make_library(defines=(DRAW,), needs=("malloc",)))
-        self.write("mirror/lib/libcanvas.so", make_library(needs=(DRAW,), weak=("_ZN6vellum4hookEv",)))
+        self.write("mirror/lib/libcanvas.so", make_library(
+            needs=(DRAW,), weak=("_ZN6vellum4hookEv",), loads=("libc.so", "libprovider.so")))
+        self.write("mirror/lib/libview.so", make_library(needs=(DRAW,), loads=("libcanvas.so",)))
         android.check_android_libraries(self.install, TARGET)
+
+    def test_a_symbol_of_a_library_that_is_not_loaded_is_refused(self):
+        self.write("lib/libprovider.so", make_library(defines=(DRAW,)))
+        self.write("lib/libcanvas.so", make_library(needs=(DRAW,), loads=("libc.so",)))
+        self.refuse(f"lib/libcanvas.so needs symbols no installed library it loads exports: {DRAW}")
+
+    def test_two_libraries_of_one_name_are_refused(self):
+        for directory in ("lib", "mirror/lib"):
+            self.write(f"{directory}/libcanvas.so", make_library())
+        self.refuse("carries two libraries named libcanvas.so")
 
     def test_an_exported_jni_load_hook_is_refused(self):
         for hook in ("JNI_OnLoad", "JNI_OnUnload", "JNI_OnLoad_vellum"):
@@ -106,7 +122,7 @@ class InstalledLibraries(AndroidTree):
         for name in (DRAW, "_ZN11gpu_runtime6attachEv", "_ZNSt6vectorIN6vellum4viewEE4pushEv"):
             with self.subTest(name=name):
                 self.write("lib/libprovider.so", make_library(needs=(name,), local=(name,)))
-                self.refuse(f"needs symbols no installed library exports: {name}")
+                self.refuse(f"needs symbols no installed library it loads exports: {name}")
 
     def test_view_core_without_the_editor_host_entry_points_is_refused(self):
         window, editor = android.WINDOW_HOST_CREATE, android.EDITOR_HOST_CREATE

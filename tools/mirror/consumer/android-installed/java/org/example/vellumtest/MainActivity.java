@@ -42,7 +42,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         super.onCreate(state);
         Log.i(TAG, "libraries loaded=true");
         Log.i(TAG, "hooks before " + nativeCheckHooks(0));
-        VellumFileProvider.nativeInitAssets(this);
+        VellumFileProvider.nativeInitAssets(getApplicationContext());
         VellumFileProvider.nativeSetAppDataDir(getFilesDir().getAbsolutePath());
         VellumPermissions.nativeOnPermissionResult(0, true);
         Log.i(TAG, "hooks after " + nativeCheckHooks(1));
