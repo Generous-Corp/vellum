@@ -362,7 +362,7 @@ class UniversalAssemblyTest(unittest.TestCase):
         for target in ("darwin-arm64", "darwin-x64"):
             path = self.root / f"vellum-sdk-1.2.3-{target}-provider.dSYM.zip"
             with ZipFile(path, "w") as bundle:
-                for name, data in {"Contents/Info.plist": b"com.apple.xcode.dsym." + path.stem.encode(),
+                for name, data in {"Contents/Info.plist": b"com.apple.xcode.dsym." + path.name.removesuffix(".dSYM.zip").encode(),
                                    dwarf: b"\xcf\xfa\xed\xfe" + target.encode()}.items():
                     info = ZipInfo(path.name.removesuffix(".zip") + "/" + name)
                     info.external_attr = (stat.S_IFREG | 0o644) << 16
@@ -376,7 +376,7 @@ class UniversalAssemblyTest(unittest.TestCase):
             self.assertIn(b"darwin-arm64", data)
             self.assertIn(b"darwin-x64", data)
             self.assertEqual(bundle.read(output.name.removesuffix(".zip") + "/Contents/Info.plist"),
-                             b"com.apple.xcode.dsym." + output.stem.encode())
+                             b"com.apple.xcode.dsym.vellum-sdk-1.2.3-darwin-universal-provider")
             self.assertEqual(len(bundle.namelist()), 2)
 
     def test_universal_node_rejects_changed_binary_and_source_version(self):
@@ -447,7 +447,7 @@ class UniversalAssemblyTest(unittest.TestCase):
             subprocess.run(["dsymutil", "--flat", str(provider), "-o", str(dwarf)], check=True)
             sidecar = prefix / f"vellum-sdk-1.2.3-{target}-provider.dSYM.zip"
             with ZipFile(sidecar, "w") as bundle:
-                for name, data in {"Contents/Info.plist": b"com.apple.xcode.dsym." + sidecar.stem.encode(),
+                for name, data in {"Contents/Info.plist": b"com.apple.xcode.dsym." + sidecar.name.removesuffix(".dSYM.zip").encode(),
                                    "Contents/Resources/DWARF/" + provider.name: dwarf.read_bytes()}.items():
                     info = ZipInfo(sidecar.name.removesuffix(".zip") + "/" + name)
                     info.external_attr = (stat.S_IFREG | 0o644) << 16

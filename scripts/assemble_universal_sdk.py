@@ -227,7 +227,7 @@ def combine_sidecar(arm: Path, intel: Path, output: Path) -> None:
                     name for name in files if name.startswith("Contents/Resources/DWARF/")]) != 1:
                 raise ValueError(f"incomplete provider dSYM: {sorted(files)}")
             # dsymutil derives the bundle identifier from the bundle's own name.
-            own, joined = (name.removesuffix(".zip").encode() for name in (path.name, output.name))
+            own, joined = (name.removesuffix(".dSYM.zip").encode() for name in (path.name, output.name))
             plist, mode = files["Contents/Info.plist"]
             if plist.count(own) != 1:
                 raise ValueError("provider dSYM identifier does not name its own bundle")
