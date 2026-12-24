@@ -57,8 +57,7 @@ emcmake cmake -S . -B build-web-view -G Ninja \
   -DVELLUM_ENABLE_GPU=OFF \
   -DVELLUM_ENABLE_AUTHORING=OFF \
   -DVELLUM_BUILD_SMOKE_NATIVE=OFF
-cmake --build build-web-view --target \
-  vellum-web-page-services-test vellum-web-input-router-test vellum-web-view-tree-test
+cmake --build build-web-view --target vellum-web-view-tests
 ctest --test-dir build-web-view -R 'vellum\.web\.(page-services|input-router|view-tree)$'
 ```
 
@@ -98,6 +97,31 @@ Known limits:
   pasted in the page.
 - The tree is not exposed to screen readers.
 
+### Using it from an SDK
+
+An SDK with the web payload carries the library in `web/view/`, with its
+headers, the Skia, Yoga and font archives it links, and a CMake package. Point
+CMake at the folder:
+
+```cmake
+find_package(VellumWebView CONFIG REQUIRED
+    PATHS "/path/to/sdk/web/view" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+target_link_libraries(editor PRIVATE Vellum::WebView)
+```
+
+`web/host/tests/consumer` is a complete example. `scripts/build_web_payload.py`
+builds it against the folder it is about to ship and runs it, so a missing
+header or symbol fails the payload. The package refuses other Emscripten
+releases.
+
+Not in the folder: headers of the Dawn device (`render/gpu_surface.hpp`,
+`render/skia_surface.hpp` and those around them), the script engine's headers (`js_engine.hpp`,
+`js_engine_recommend.hpp`, `script_engine.hpp`, `scripted_ui.hpp`,
+`widget_bridge.hpp`, `hot_reload.hpp`), `parameter_binding.hpp`,
+`param_json.hpp`, the two `value_channel_json.hpp` files, and two headers for
+iOS and Android. Some shipped headers declare services a page does not have, such as
+sockets and child processes; using one is a link error.
+
 ## Installed application lane
 
 Release assembly is deliberately split into two toolchains. First build a
@@ -105,7 +129,8 @@ source-commit-bound Wasm payload with an activated Emscripten SDK. Then compose
 that payload and an explicit pinned Node executable into the host SDK artifact:
 
 ```sh
-python3 scripts/build_web_payload.py \
+web_skia="$(python3 scripts/fetch_pinned_renderer.py --platform wasm32)" &&
+python3 scripts/build_web_payload.py --skia-archive "$web_skia" \
   --output /tmp/vellum-web-payload --source-commit "$(git rev-parse HEAD)"
 python3 scripts/build_sdk_artifact.py \
   --web-payload /tmp/vellum-web-payload \

@@ -58,3 +58,7 @@ add_test(NAME vellum.web.window-host
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/window_host_test.py"
         "${CMAKE_CURRENT_BINARY_DIR}/window-host")
 set_tests_properties(vellum.web.input-web vellum.web.window-host PROPERTIES SKIP_RETURN_CODE 77)
+
+add_custom_target(vellum-web-view-tests DEPENDS
+    vellum-web-page-services-test vellum-web-input-router-test vellum-web-view-tree-test
+    vellum-web-skia-surface-test vellum-web-input-web-test vellum-web-window-host-test)

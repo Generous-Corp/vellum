@@ -39,9 +39,12 @@ foreach(_archive IN ITEMS
     if(NOT _actual STREQUAL "${_vellum_web_skia_SHA256_${_archive}}")
         message(FATAL_ERROR "Vellum: ${_path} does not match the renderer lock")
     endif()
-    target_link_libraries(vellum-web-skia INTERFACE "${_path}")
+    target_link_libraries(vellum-web-skia INTERFACE
+        "$<BUILD_INTERFACE:${_path}>" "$<INSTALL_INTERFACE:$<INSTALL_PREFIX>/lib/${_archive}>")
+    list(APPEND _vellum_web_skia_archives "${_path}")
 endforeach()
-target_include_directories(vellum-web-skia SYSTEM INTERFACE "${_vellum_web_skia_dir}/build/include")
+target_include_directories(vellum-web-skia SYSTEM INTERFACE
+    "$<BUILD_INTERFACE:${_vellum_web_skia_dir}/build/include>" "$<INSTALL_INTERFACE:include/skia>")
 # The archive is built with is_trivial_abi. Without the same setting here,
 # every sk_sp passed to Skia links to a trapping stub.
 target_compile_definitions(vellum-web-skia INTERFACE
@@ -61,6 +64,8 @@ FetchContent_Declare(yoga
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(choc yoga)
 target_compile_options(yogacore PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+# Yoga installs its headers at an absolute path, and no public header needs them.
+set_target_properties(yogacore PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "$<BUILD_INTERFACE:${yoga_SOURCE_DIR}>")
 
 set(_vellum_web_framework "${PROJECT_SOURCE_DIR}/framework")
 include("${_vellum_web_framework}/tools/cmake/PulpEmbedData.cmake")
@@ -72,6 +77,7 @@ list(TRANSFORM _vellum_web_fonts APPEND ".ttf")
 pulp_add_binary_data(pulp-bundled-fonts
     SOURCES ${_vellum_web_fonts}
     NAMESPACE pulp_bundled_fonts)
+set_target_properties(pulp-bundled-fonts PROPERTIES OUTPUT_NAME vellum_bundled_fonts)
 
 # Sources under framework/core that need no thread, socket, script engine or
 # Dawn device. The whole-archive link in tests/ fails when one of them starts
@@ -124,12 +130,17 @@ set(_vellum_web_view_sources
     canvas/src/text_shaper.cpp
     dataplane/src/value_channel_telemetry.cpp
     dataplane/src/value_source.cpp
+    events/src/event_loop.cpp
     events/src/main_thread_dispatcher.cpp
     platform/src/clipboard_common.cpp
+    runtime/src/high_resolution_timer.cpp
+    runtime/src/identity.cpp
     runtime/src/runtime.cpp
     runtime/src/scoped_no_alloc.cpp
     runtime/src/sha256.cpp
     runtime/src/trace.cpp
+    state/src/state_migration.cpp
+    state/src/store.cpp
     view/src/accessibility.cpp
     view/src/accessibility_tree.cpp
     view/src/appearance_tracker.cpp
@@ -209,14 +220,16 @@ add_library(vellum-web-view STATIC
     src/skia_surface_web.cpp
     src/window_host_web.cpp)
 foreach(_unit IN ITEMS platform runtime events simd state dataplane canvas render view)
-    target_include_directories(vellum-web-view PUBLIC "${_vellum_web_framework}/core/${_unit}/include")
+    target_include_directories(vellum-web-view PUBLIC
+        "$<BUILD_INTERFACE:${_vellum_web_framework}/core/${_unit}/include>")
 endforeach()
-target_include_directories(vellum-web-view PUBLIC include)
+target_include_directories(vellum-web-view PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:include>")
 target_include_directories(vellum-web-view PRIVATE
     "${_vellum_web_framework}/core/render/src"
     "${_vellum_web_framework}/external/nanosvg")
 # Public: the task dispatcher's header reads it.
-target_include_directories(vellum-web-view SYSTEM PUBLIC "${choc_SOURCE_DIR}")
+target_include_directories(vellum-web-view SYSTEM PUBLIC "$<BUILD_INTERFACE:${choc_SOURCE_DIR}>")
 target_compile_features(vellum-web-view PUBLIC cxx_std_20)
 # Public: the headers read these too. Framework sources test both spellings of
 # the Skia switch.
@@ -230,6 +243,8 @@ target_link_libraries(vellum-web-view PUBLIC
 target_link_options(vellum-web-view INTERFACE
     "-sMIN_WEBGL_VERSION=2" "-sMAX_WEBGL_VERSION=2" "-sGROWABLE_ARRAYBUFFERS=0")
 set_target_properties(vellum-web-view PROPERTIES OUTPUT_NAME vellum_web_view)
+
+include(cmake/InstallWebView.cmake)
 
 if(VELLUM_BUILD_TESTS)
     add_subdirectory(tests)

@@ -2,7 +2,7 @@
 // skia_surface_web.cpp and pacing in render_loop_web.cpp; the frame follows the
 // same steps as the native hosts (host_frame_pump.hpp).
 
-#include <vellum/view/web/browser_window_host.hpp>
+#include <vellum/web/browser_window_host.hpp>
 
 #include "input_web.hpp"
 
@@ -409,14 +409,18 @@ private:
 };
 
 } // namespace
+} // namespace vellum::view::web
+
+namespace vellum::web {
 
 void install_browser_window_host(std::string canvas_selector) {
+    using namespace view;
     WindowHost::set_factory(
         [selector = std::move(canvas_selector)](
             View& root, const WindowOptions& options) -> std::unique_ptr<WindowHost> {
-            auto host = std::make_unique<BrowserWindowHost>(root, options, selector);
+            auto host = std::make_unique<view::web::BrowserWindowHost>(root, options, selector);
             return host->init() ? std::move(host) : nullptr;
         });
 }
 
-} // namespace vellum::view::web
+} // namespace vellum::web

@@ -1,6 +1,6 @@
 // An editor in a browser window, for window_host_test.py to drive.
 
-#include <vellum/view/web/browser_window_host.hpp>
+#include <vellum/web/browser_window_host.hpp>
 
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/events/main_thread_dispatcher.hpp>
@@ -66,7 +66,7 @@ const char* hold(const std::string& text) {
 extern "C" {
 
 EMSCRIPTEN_KEEPALIVE int host_open(const char* selector) {
-    web::install_browser_window_host(selector);
+    vellum::web::install_browser_window_host(selector);
     auto next = std::make_unique<Editor>();
     auto lamp = std::make_unique<Lamp>();
     next->lamp = lamp.get();
@@ -91,7 +91,7 @@ EMSCRIPTEN_KEEPALIVE int host_open(const char* selector) {
 
 /// Whether a second window can open while the first is there.
 EMSCRIPTEN_KEEPALIVE int host_open_second(const char* selector) {
-    web::install_browser_window_host(selector);
+    vellum::web::install_browser_window_host(selector);
     View root;
     return WindowHost::create(root, WindowOptions{}) != nullptr;
 }

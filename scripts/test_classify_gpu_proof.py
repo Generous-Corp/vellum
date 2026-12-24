@@ -109,7 +109,7 @@ class EarlyProofTests(unittest.TestCase):
 
     def test_gpu_sources_and_workflow_controls_stay_early(self) -> None:
         for path in ("graphics/src/canvas.cpp", "gpu-runtime/src/dawn_native_bootstrap.cpp",
-                     "shaders/blur.wgsl", "gpu-runtime/cmake-lock.json",
+                     "shaders/blur.wgsl", "gpu-runtime/cmake-lock.json", "web/host/src/input_web.cpp",
                      "cmake/VellumSkiaDawn.cmake", ".github/workflows/gpu-macos.yml",
                      "scripts/select_reusable_gpu_proof.py"):
             with self.subTest(path=path):

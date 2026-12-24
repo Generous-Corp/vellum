@@ -826,8 +826,10 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     evidence = None
     if publication_contract(platform)["web_payload"]:
         evidence = read_json(gpu / "web-payload.json")
-        if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "output"}:
+        if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "view", "output"}:
             raise ValueError("web payload evidence fields differ")
+        if not isinstance(evidence["view"], dict) or not evidence["view"]:
+            raise ValueError("web payload evidence has no View library")
         if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
             raise ValueError("web payload evidence source differs")
     with tarfile.open(archive, "r:gz") as handle:

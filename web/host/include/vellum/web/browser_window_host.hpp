@@ -9,11 +9,11 @@
 
 #include <string>
 
-namespace vellum::view::web {
+namespace vellum::web {
 
 /// Makes WindowHost::create() put its window in the canvas `canvas_selector`
 /// finds. Creation fails, with the reason in the log, when there is no such
 /// canvas, another window still has it, or the browser has no WebGL2.
 void install_browser_window_host(std::string canvas_selector = "#canvas");
 
-} // namespace vellum::view::web
+} // namespace vellum::web

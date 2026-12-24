@@ -1290,7 +1290,7 @@
       "web/tests/run_vector_canvas_oracle.py"
     ],
     "vellum.web.window-host": [
-      "web/host/include/vellum/view/web/browser_window_host.hpp",
+      "web/host/include/vellum/web/browser_window_host.hpp",
       "web/host/src/window_host_web.cpp",
       "web/host/tests/window_host_test.cpp",
       "web/host/tests/window_host_test.html",
