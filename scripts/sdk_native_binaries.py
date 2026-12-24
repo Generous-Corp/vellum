@@ -13,6 +13,7 @@ to a file the scan reads, inside the install tree.
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 import re
 import struct
@@ -100,37 +101,61 @@ def clear_macho_signature_padding(path: Path) -> None:
 NEUTRAL_ROOT = "V:\\vellum-root"
 
 
-def builder_root_patterns(root: str) -> list[tuple[re.Pattern[bytes], str]]:
-    """How a build writes `root` into a binary: either separator, any case, UTF-8 or UTF-16.
+def windows_path_forms(path: str) -> list[str]:
+    """`path` with its long and its short (8.3) spelling, where Windows gives them."""
+    forms = [path]
+    if os.name == "nt":
+        import ctypes
 
-    The match ends at a separator or a terminator, so a sibling whose name only
-    starts with the root is left alone.
+        buffer = ctypes.create_unicode_buffer(32768)
+        for convert in (ctypes.windll.kernel32.GetLongPathNameW, ctypes.windll.kernel32.GetShortPathNameW):
+            if convert(path, buffer, len(buffer)):
+                forms.append(buffer.value)
+    return list(dict.fromkeys(forms))
+
+
+def builder_root_patterns(forms: list[str]) -> list[tuple[re.Pattern[bytes], re.Pattern[bytes], str]]:
+    """(replace, detect, encoding) for one directory, given its spellings.
+
+    A build writes it with either separator, doubled when escaped, in any case,
+    in UTF-8 or UTF-16, and each component long or short. `replace` matches only
+    a whole directory prefix: a separator or the end of a string follows.
+    `detect` is wider, any occurrence that does not run on into a longer name,
+    so a spelling `replace` passes over is refused rather than shipped.
     """
-    parts = [part for part in re.split(r"[\\/]+", root) if part]
-    if len(parts) < 3:
-        raise ArtifactError(f"builder root is too broad to rewrite: {root!r}")
+    split = [[part for part in re.split(r"[\\/]+", form) if part] for form in forms]
+    if len(split[0]) < 3 or any(len(parts) != len(split[0]) for parts in split):
+        raise ArtifactError(f"builder root is too broad or its spellings disagree: {forms!r}")
     patterns = []
     for encoding in ("utf-8", "utf-16-le"):
-        separator = b"(?:" + b"|".join(re.escape(mark.encode(encoding)) for mark in ("\\", "/")) + b")+"
-        body = separator.join(re.escape(part.encode(encoding)) for part in parts)
-        continued = b"(?!(?:" + b"|".join(
-            re.escape(mark.encode(encoding)) for mark in "abcdefghijklmnopqrstuvwxyz0123456789_-") + b"))"
-        patterns.append((re.compile(body + continued, re.IGNORECASE), encoding))
+        def one_of(texts):
+            return b"(?:" + b"|".join(re.escape(text.encode(encoding)) for text in texts) + b")"
+
+        separator = one_of(("\\", "/")) + b"+"
+        body = separator.join(one_of(sorted(set(component), key=len, reverse=True)) for component in zip(*split))
+        end = b"(?=" + one_of(("\\", "/", "\0", '"', "'", ";", "\r", "\n")) + b"|\\Z)"
+        runs_on = b"(?!" + one_of("abcdefghijklmnopqrstuvwxyz0123456789_-") + b")"
+        patterns.append((re.compile(body + end, re.IGNORECASE), re.compile(body + runs_on, re.IGNORECASE),
+                         encoding))
     return patterns
 
 
-def rewrite_builder_roots(install_tree: Path, roots: Iterable[str], keep: Iterable[str] = ()) -> None:
+def rewrite_builder_roots(install_tree: Path, roots: Iterable[str], keep: Iterable[str] = (),
+                          forms=windows_path_forms) -> dict[str, int]:
     """Replace builder directories in every shipped file, then refuse any left.
 
     cl.exe writes each object's full path into the object (and lib.exe into the
     member names), and __FILE__ expands to the full source path; MSVC has no
     supported prefix map for either, third-party sources included. The
-    replacement has the match's length, so no offset or size moves. `keep` names
+    replacement has the match's length, so no offset or size moves. Runs before
+    anything derives a checksum, identity or digest from the files. `keep` names
     signed vendor files, which are not ours to change (and are still checked).
+    Returns the replacements per file.
     """
     patterns = [pattern for root in sorted(set(roots), key=len, reverse=True)
-                for pattern in builder_root_patterns(root)]
+                for pattern in builder_root_patterns(forms(root))]
     kept = set(keep)
+    replaced: dict[str, int] = {}
     left = []
     for path in sorted(install_tree.rglob("*")):
         if path.is_symlink() or not path.is_file():
@@ -138,16 +163,21 @@ def rewrite_builder_roots(install_tree: Path, roots: Iterable[str], keep: Iterab
         relative = path.relative_to(install_tree).as_posix()
         data = original = path.read_bytes()
         if relative not in kept:
-            for pattern, encoding in patterns:
+            count = 0
+            for replace, _, encoding in patterns:
                 unit = len("a".encode(encoding))
-                data = pattern.sub(lambda match: (NEUTRAL_ROOT + "_" * len(match.group()))[
+                data, found = replace.subn(lambda match: (NEUTRAL_ROOT + "_" * len(match.group()))[
                     :len(match.group()) // unit].encode(encoding), data)
+                count += found
             if data != original:
                 path.write_bytes(data)
-        if any(pattern.search(data) for pattern, _ in patterns):
+                replaced[relative] = count
+                print(f"{relative}: {count} builder paths replaced")
+        if any(detect.search(data) for _, detect, _ in patterns):
             left.append(relative)
     if left:
         raise ArtifactError(f"shipped files still name a builder directory: {', '.join(left)}")
+    return replaced
 
 
 def native_identity(kind: str, relative: str, commit: str, target: str) -> bytes:
@@ -445,6 +475,13 @@ def normalize_pe_binary(path: Path, relative: str, commit: str, target: str) -> 
                 if size < 24 or pointer + size > len(data) or data[pointer:pointer + 4] != b"RSDS":
                     raise ArtifactError(f"installed PE file has a malformed CodeView record: {path}")
                 data[pointer + 4:pointer + 20] = identity[4:20]
+                # The record ends in the program database's full path; no
+                # database ships, so only its name stays, in the same space.
+                path_end = data.find(b"\0", pointer + 24, pointer + size)
+                if path_end >= 0:
+                    database = bytes(data[pointer + 24:path_end])
+                    name = database[max(database.rfind(b"\\"), database.rfind(b"/")) + 1:]
+                    data[pointer + 24:pointer + size] = name.ljust(size - 24, b"\0")
     checksum_offset = optional + 64
     struct.pack_into("<I", data, checksum_offset, pe_checksum(data, checksum_offset))
     path.write_bytes(data)

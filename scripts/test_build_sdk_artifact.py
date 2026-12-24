@@ -2108,8 +2108,9 @@ class SignedVendorBinaries(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             tree = Path(temporary)
             (tree / "a.lib").write_bytes(content)
-            sdk_native_binaries.rewrite_builder_roots(tree, [temp, repo])
+            replaced = sdk_native_binaries.rewrite_builder_roots(tree, [temp, repo])
             rewritten = (tree / "a.lib").read_bytes()
+        self.assertEqual(replaced, {"a.lib": 4})
         self.assertEqual(len(rewritten), len(content))
         self.assertNotIn(b"runner", rewritten.lower())
         self.assertIn(b"SDL_gpu.c", rewritten)
@@ -2146,6 +2147,52 @@ class SignedVendorBinaries(unittest.TestCase):
         self.assertEqual(seen[0], seen[1])
         with builder.build_root("linux-x64") as first, builder.build_root("linux-x64") as second:
             self.assertNotEqual(first, second)
+
+    def test_short_escaped_and_mixed_spellings_are_replaced(self):
+        long = r"C:\Users\runneradmin\AppData\Local\Temp\vellum-sdk-artifact-windows-build"
+        short = long.replace("runneradmin", "RUNNER~1")
+        content = b"\0".join(text.encode() for text in (
+            short + r"\a.cpp", long.replace("Local", "LOCAL") + "/b.cpp",
+            short.replace("\\", "\\\\") + r"\\c.cpp", long))
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "a.dll").write_bytes(content)
+            replaced = sdk_native_binaries.rewrite_builder_roots(tree, [long], forms=lambda _: [long, short])
+            rewritten = (tree / "a.dll").read_bytes()
+        self.assertEqual(replaced, {"a.dll": 4})
+        self.assertEqual(len(rewritten), len(content))
+        self.assertNotIn(b"runner", rewritten.lower())
+
+    def test_a_prefix_that_does_not_end_a_directory_name_is_not_replaced(self):
+        root = r"D:\a\vellum\vellum"
+        content = (root + "-other\\x\0" + root + "2\0" + root + ".old\0").encode()
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "a.lib").write_bytes(content)
+            # ".old" is not replaced by chance, and is refused rather than shipped.
+            with self.assertRaisesRegex(builder.ArtifactError, "still name a builder directory: a.lib"):
+                sdk_native_binaries.rewrite_builder_roots(tree, [root])
+            self.assertEqual((tree / "a.lib").read_bytes(), content)
+
+    def test_no_program_database_path_is_left_and_the_checksum_holds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            image = Path(temporary) / "a.dll"
+            image.write_bytes(make_pe())
+            builder.normalize_pe_binary(image, "bin/a.dll", COMMIT, "windows-x64")
+            data = image.read_bytes()
+        record = data.index(b"RSDS")
+        self.assertNotIn(b"vellum-sdk-artifact", data[record:record + 200].split(b"\0\0")[0])
+        optional = struct.unpack_from("<I", data, 0x3C)[0] + 24
+        self.assertEqual(struct.unpack_from("<I", data, optional + 64)[0],
+                         builder.pe_checksum(bytearray(data), optional + 64))
+
+    def test_paths_are_replaced_before_anything_is_derived_from_the_bytes(self):
+        source = inspect.getsource(builder)
+        build = source[source.index("with build_root(target) as temporary:"):]
+        order = [build.index(step) for step in (
+            "rewrite_builder_roots(", "normalize_static_archive(", "normalize_native_binaries(",
+            "copy_payload(")]
+        self.assertEqual(order, sorted(order))
 
 
 if __name__ == "__main__":
