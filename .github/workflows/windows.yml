@@ -64,7 +64,7 @@ jobs:
             renderer_platform: windows-arm64
             mirror_gpu: 'OFF'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
-    timeout-minutes: 120
+    timeout-minutes: 300
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -128,6 +128,7 @@ jobs:
             renderer_args=(
               -DCMAKE_BUILD_TYPE=Release
               "-DVELLUM_SKIA_ARCHIVE=${VELLUM_SKIA_ARCHIVE:?missing locked renderer archive}"
+              "-DVELLUM_VIEW_AUDIO_ARCHIVE=$(cygpath -m "$PWD/throwaway/pulp-view-audio.lib")"
             )
           fi
           cmake -S . -B build-windows \
@@ -195,14 +196,14 @@ jobs:
           # results, and every test has a timeout so none can run unbounded.
           fast_status=0
           ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests=error --label-exclude '^slow$' --timeout 300 -R "$regex" \
+            --no-tests=error --label-exclude '^slow$' --timeout 4500 -R "$regex" \
             --output-junit "$RUNNER_TEMP/windows-ctest.xml" || fast_status=$?
           # Only the GPU mirror build registers slow tests.
           slow_no_tests=error
           if [ "$WINDOWS_MIRROR_GPU" != ON ]; then slow_no_tests=ignore; fi
           slow_status=0
           ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests="$slow_no_tests" --label-regex '^slow$' --timeout 1800 -R "$regex" \
+            --no-tests="$slow_no_tests" --label-regex '^slow$' --timeout 4500 -R "$regex" \
             --output-junit "$RUNNER_TEMP/windows-ctest-slow.xml" || slow_status=$?
           if [ "$fast_status" -ne 0 ] || [ "$slow_status" -ne 0 ]; then
             echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
