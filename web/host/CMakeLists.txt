@@ -200,7 +200,8 @@ set_source_files_properties("${_vellum_web_framework}/core/canvas/src/css_weight
 add_library(vellum-web-view STATIC
     ${_vellum_web_view_sources}
     src/clipboard_web.cpp
-    src/render_loop_web.cpp)
+    src/render_loop_web.cpp
+    src/skia_surface_web.cpp)
 foreach(_unit IN ITEMS platform runtime events simd state dataplane canvas render view)
     target_include_directories(vellum-web-view PUBLIC "${_vellum_web_framework}/core/${_unit}/include")
 endforeach()
@@ -216,6 +217,10 @@ target_compile_definitions(vellum-web-view PUBLIC
     PULP_ENABLE_JS=0 PULP_VIEW_HAS_RENDER_LOOP=1)
 target_link_libraries(vellum-web-view PUBLIC
     vellum-value pulp-bundled-fonts yogacore vellum-web-skia)
+# WebGL2 for every consumer. Browsers refuse uploads from a growable buffer,
+# which Emscripten otherwise uses when memory may grow.
+target_link_options(vellum-web-view INTERFACE
+    "-sMIN_WEBGL_VERSION=2" "-sMAX_WEBGL_VERSION=2" "-sGROWABLE_ARRAYBUFFERS=0")
 set_target_properties(vellum-web-view PROPERTIES OUTPUT_NAME vellum_web_view)
 
 if(VELLUM_BUILD_TESTS)

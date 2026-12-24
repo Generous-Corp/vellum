@@ -1,4 +1,5 @@
-# Node tests of the browser view library. They need no browser.
+# Tests of the browser view library. Those from vellum_add_web_view_test run in
+# Node; those that run run_browser_test.py need a browser with WebGL2.
 
 function(vellum_add_web_view_test name)
     string(REPLACE "-" "_" _source "${name}")
@@ -20,3 +21,24 @@ target_include_directories(vellum-web-view-tree-test PRIVATE
 target_link_options(vellum-web-view-tree-test PRIVATE
     "-Wl,--no-gc-sections"
     "-Wl,--whole-archive" "$<TARGET_FILE:vellum-web-view>" "-Wl,--no-whole-archive")
+
+# Links a module that a page loads, into the folder the page is served from.
+function(vellum_web_page_module target directory page)
+    target_link_libraries(${target} PRIVATE vellum-web-view)
+    target_link_options(${target} PRIVATE
+        "-sENVIRONMENT=web" "-sMODULARIZE=1" "-sEXPORT_ES6=1" "-sALLOW_MEMORY_GROWTH=1"
+        "-sASSERTIONS=1" "-sEXPORTED_RUNTIME_METHODS=ccall" "--no-entry")
+    set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${directory}")
+    configure_file(${page} "${directory}/index.html" COPYONLY)
+endfunction()
+
+find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+
+add_executable(vellum-web-skia-surface-test skia_surface_test.cpp)
+vellum_web_page_module(vellum-web-skia-surface-test
+    "${CMAKE_CURRENT_BINARY_DIR}/skia-surface" skia_surface_test.html)
+target_include_directories(vellum-web-skia-surface-test PRIVATE
+    "${PROJECT_SOURCE_DIR}/framework/core/render/src")
+add_test(NAME vellum.web.skia-surface
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/run_browser_test.py"
+        --root "${CMAKE_CURRENT_BINARY_DIR}/skia-surface" --page index.html)

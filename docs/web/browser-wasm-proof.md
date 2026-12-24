@@ -63,7 +63,9 @@ ctest --test-dir build-web-view -R 'vellum\.web\.(page-services|view-tree)$'
 ```
 
 Both tests run in Node. `vellum.web.view-tree` lays out and paints with Skia's
-CPU surface, so it says nothing about WebGL. It also links every object of the
+CPU surface, so it says nothing about WebGL. `vellum.web.skia-surface` does: it
+draws through Skia on WebGL2 in headless Chrome, and covers resizing, two canvases
+on a page, and context loss and recovery. `vellum.web.view-tree` also links every object of the
 library, which fails if a listed source needs one that is not. The archive
 carries its own ICU data, so no `icudtl.dat` is shipped or loaded.
 

@@ -1,0 +1,111 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Browser Skia surface</title>
+<canvas id="first"></canvas>
+<canvas id="second"></canvas>
+<script type="module">
+const PRESENTED = 0, RECREATE = 2;
+const failures = [];
+let checks = 0;
+let latest = 'the start';
+const check = (ok, what) => { ++checks; latest = what; if (!ok) failures.push(what); };
+const report = (error) => fetch('/result', {
+  method: 'POST', body: JSON.stringify({ checks, failures, error: error ? String(error.stack || error) : null }),
+});
+
+// An event that never comes would otherwise leave only the runner's timeout.
+setTimeout(() => report(`stalled after: ${latest}`), 20000);
+
+// What the page shows, read back through a 2D canvas: [red, blue] at (x, y).
+const shown = (canvas, x, y) => {
+  const copy = document.createElement('canvas');
+  copy.width = canvas.width;
+  copy.height = canvas.height;
+  const context = copy.getContext('2d');
+  context.drawImage(canvas, 0, 0);
+  const [red, , blue] = context.getImageData(x, y, 1, 1).data;
+  return [red, blue];
+};
+const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
+// Resolves in a later task: a context cannot be restored until the dispatch of
+// its lost event is over.
+const event = (target, type) => new Promise((resolve) =>
+  target.addEventListener(type, () => setTimeout(resolve), { once: true }));
+
+try {
+  const { default: create } = await import('./vellum-web-skia-surface-test.js');
+  const module = await create();
+  const call = (name, result, ...args) => module.ccall(name, result, args.map((a) => typeof a), args);
+  const make = (...args) => call('surface_create', 'number', ...args);
+  const begin = (s, red) => call('surface_begin', 'number', s, red);
+  const end = (s) => call('surface_end', 'number', s);
+  const draw = (s, red) => (begin(s, red) ? end(s) : -1);
+  const outcome = (s) => call('surface_outcome', 'number', s);
+  const available = (s) => call('surface_available', 'number', s);
+  const red = (s, x, y) => call('surface_read_red', 'number', s, x, y);
+  const first = document.getElementById('first');
+  const second = document.getElementById('second');
+
+  check(make('#absent', 8, 8, 1) === 0, 'a missing canvas gives no surface');
+
+  const a = make('#first', 16, 12, 2);
+  check(a !== 0 && available(a) === 1, 'a surface is created');
+  check(red(a, 0, 0) === -1, 'there is nothing to read before the first frame');
+  check(draw(a, 200) === PRESENTED, 'a frame is presented');
+  check(first.width === 32 && first.height === 24, 'the canvas is sized in device pixels');
+  // (7, 7) is inside the 4-unit square at scale 2, and (8, 8) outside it. The
+  // bottom left corner tells a frame drawn upside down from one that is not.
+  check(same(shown(first, 7, 7), [200, 0]) && same(shown(first, 8, 8), [0, 255]) &&
+        same(shown(first, 0, 23), [0, 255]), 'the page shows the frame, scaled and upright');
+  check(red(a, 7, 7) === 200 && red(a, 8, 8) === 0, 'read-back matches');
+  check(end(a) === PRESENTED, 'ending twice repeats the outcome');
+
+  call('surface_resize', null, a, 20, 10, 1);
+  check(first.width === 32 && same(shown(first, 7, 7), [200, 0]), 'a resize keeps the old frame until the next');
+  check(draw(a, 100) === PRESENTED && first.width === 20 && first.height === 10, 'the next frame has the new size');
+  check(same(shown(first, 3, 3), [100, 0]) && same(shown(first, 4, 4), [0, 255]), 'and the new scale');
+
+  // Two surfaces: work on one must not use the other's context.
+  const b = make('#second', 8, 8, 1);
+  check(draw(b, 50) === PRESENTED, 'a second surface draws');
+  call('surface_resize', null, a, 20, 10, 2);
+  check(draw(a, 60) === PRESENTED && draw(b, 70) === PRESENTED, 'both draw in turn');
+  check(same(shown(first, 7, 7), [60, 0]) && same(shown(second, 3, 3), [70, 0]), 'each on its own canvas');
+
+  check(begin(a, 10) === 1, 'a frame opens');
+  call('surface_abandon', null, a);
+  check(available(a) === 0 && red(a, 0, 0) === -1, 'abandoned by Skia, the surface is unavailable');
+  check(end(a) === RECREATE, 'and its open frame is not reported as shown');
+  check(draw(a, 90) === PRESENTED && same(shown(first, 7, 7), [90, 0]), 'the next frame recovers');
+
+  const loss = first.getContext('webgl2').getExtension('WEBGL_lose_context');
+  let seen = event(first, 'webglcontextlost');
+  loss.loseContext();
+  await seen;
+  check(available(a) === 0 && red(a, 0, 0) === -1, 'a lost context makes the surface unavailable');
+  check(begin(a, 1) === 0 && outcome(a) === RECREATE, 'a lost context opens no frame');
+  check(end(a) === RECREATE, 'ending a frame that never opened does not report it shown');
+  check(draw(b, 80) === PRESENTED && same(shown(second, 3, 3), [80, 0]), 'the other surface still draws');
+  seen = event(first, 'webglcontextrestored');
+  loss.restoreContext();
+  await seen;
+  check(available(a) === 1, 'a restored context makes it available again');
+  check(draw(a, 110) === PRESENTED && first.width === 40 && same(shown(first, 7, 7), [110, 0]),
+        'and it draws at its size');
+
+  check(draw(b, 20) === PRESENTED, 'the second surface is current');
+  call('surface_destroy', null, a);
+  check(draw(b, 30) === PRESENTED && same(shown(second, 3, 3), [30, 0]), 'destroying one leaves the other');
+  const again = make('#first', 8, 8, 1);
+  check(again !== 0 && draw(again, 120) === PRESENTED && same(shown(first, 3, 3), [120, 0]),
+        'a canvas can be used again');
+  // Destroyed while lost, it must not make GL calls or hear the restore.
+  loss.loseContext();
+  await event(first, 'webglcontextlost');
+  call('surface_destroy', null, again);
+  call('surface_destroy', null, b);
+  await report();
+} catch (error) {
+  await report(error);
+}
+</script>
