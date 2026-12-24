@@ -1365,6 +1365,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
         set_tests_properties(vellum.framework.${_linux_host_test} PROPERTIES
             SKIP_RETURN_CODE 77 LABELS "framework;linux-host" TIMEOUT 90)
     endforeach()
+    # They share one X server, whose pointer, focus and top window belong to one
+    # test at a time.
+    foreach(_linux_display_test IN ITEMS linux-sdl-window-x11 linux-sdl-window-x11-control
+            linux-plugin-view-host-x11 linux-plugin-view-host-x11-pixels)
+        set_property(TEST vellum.framework.${_linux_display_test} APPEND PROPERTY
+            RESOURCE_LOCK vellum-x11-display)
+    endforeach()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES ${_vellum_linux_host_sources})
 endif()
