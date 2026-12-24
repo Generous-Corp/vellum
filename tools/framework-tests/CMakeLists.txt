@@ -873,6 +873,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
         SOURCES skia_surface_frames_test.cpp
         UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
     target_include_directories(vellum-framework-skia-surface-frames-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios"
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     vellum_framework_gpu_probe(skia-surface-frames)
     # Canvas path fills and strokes rasterized on the device and read back.
