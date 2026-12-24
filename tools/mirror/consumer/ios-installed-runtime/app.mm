@@ -79,7 +79,9 @@ struct Page {
     vv::View* card = nullptr;
     vv::View* strip = nullptr;
     Slider* slider = nullptr;
+    vv::View* button = nullptr;
     bool pressed = false;
+    bool ended = false;
     int ticks = 0;
 
     explicit Page(const std::string& mode) {
@@ -95,7 +97,7 @@ struct Page {
         if (mode == "dropdown") {
             auto child = std::make_unique<vv::ComboBox>();
             child->set_items({"One", "Two", "Three"});
-            child->on_change = [this](int index) { if (index == 1) recolour(*slider, 0x00FFFF); };
+            child->on_change = [this](int index) { recolour(*slider, index == 1 ? 0x00FFFF : 0xFF8000); };
             child->set_bounds({20, 60, 200, 40});
             card->add_child(std::move(child));
         } else if (mode == "popover") {
@@ -109,13 +111,17 @@ struct Page {
                 root.request_repaint();
             };
         }
-        auto* button = add(*card, std::make_unique<vv::View>(), 0x808080);
+        button = add(*card, std::make_unique<vv::View>(), 0x808080);
         button->set_bounds({20, 110, 200, 40});
-        button->on_click = [this, button] {
+        button->on_click = [this] {
             pressed = !pressed;
             std::fprintf(stderr, "%.2f click\n", CACurrentMediaTime());
             recolour(*button, pressed ? 0xFF00FF : 0x808080);
         };
+        // Under the popover, so it must not hear touches there.
+        if (popover)
+            button->add_gesture_recognizer(std::make_unique<vv::LongPressRecognizer>())
+                .on_began = [this](vv::GestureRecognizer&) { recolour(*slider, 0xFF8000); };
         // A recognizer that has not claimed the touch must not stop the drag.
         auto child = std::make_unique<Slider>();
         slider = child.get();
@@ -153,6 +159,11 @@ struct Page {
         if (++ticks % 30 == 0) std::fprintf(stderr, "%.2f tick %d\n", CACurrentMediaTime(), ticks);
         if (ticks % 30 == 0)
             recolour(*strip, ticks % 60 == 0 ? 0x000000 : 0xFF8000);
+        // Once the finger is up, no press may remain, even one a recognizer took.
+        if (slider->held && !ended && root.tree_interaction().pressed_targets.empty()) {
+            ended = true;
+            recolour(*button, 0x00FFFF);
+        }
     }
 };
 
