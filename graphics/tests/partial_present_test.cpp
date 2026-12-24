@@ -1326,6 +1326,15 @@ void expect_sweep(const ControlledSweep& test,
                         sweep_detail(cut));
 }
 
+// A sweep that has no control of its own.
+void expect_identical_sweep(const std::string& what, const SweepCount& count) {
+    if (count.differing == 0 && count.rounded > 0) {
+        not_tested(what, sweep_detail(count));
+        return;
+    }
+    expect(count.differing == 0 && count.partial > 0, what, sweep_detail(count));
+}
+
 void interpolated_fill_sweep() {
     const auto sweep = [](const SweepOptions& options) -> SweepCount {
         SweepCount count;
@@ -1346,17 +1355,29 @@ void interpolated_fill_sweep() {
         }
         return count;
     };
-    // The scene also has mesh fills and shadows, so a control past the allowance
-    // could have come from those: the gradients need an exact check.
+    // These edges cross the gradients and shadows and stop short of the meshes.
+    // A control past the allowance could have come from a shadow, so the
+    // gradients need an exact check.
     expect_sweep(
-        {.what = "a damage edge swept across gradient and mesh fills leaves every frame "
-                 "byte-identical",
+        {.what = "a damage edge swept across gradient fills leaves every frame byte-identical",
          .control = "negative control: without fill enclosure some swept edges are not "
                     "byte-identical",
          .off = {.enclose_interpolated_fills = false},
          .needs_partial = false,
          .needs_exact = true},
         sweep);
+    Scene meshes = plain_scene(400.0F, 300.0F);
+    for (const auto& child : harness::fixtures::combined(400.0F, 300.0F).root.children) {
+        if (child.kind == SceneNode::Kind::mesh) meshes.root.children.push_back(child);
+    }
+    expect(!meshes.root.children.empty(), "the mesh sweep has meshes to cut");
+    expect_sweep({.what = "a damage edge swept across mesh fills leaves every frame byte-identical",
+                  .control = "negative control: without fill enclosure a swept edge cuts a mesh",
+                  .off = {.enclose_interpolated_fills = false},
+                  .needs_exact = true},
+                 [&](const SweepOptions& options) {
+                     return sweep_damage_edges(meshes, 2.0F, options);
+                 });
 }
 
 Scene grouped_version(Scene scene) {
@@ -1364,7 +1385,7 @@ Scene grouped_version(Scene scene) {
     return scene;
 }
 
-Scene plain_mask_scene(float width, float height) {
+Scene plain_mask_scene(float width, float height, MaskMode mode) {
     Scene scene = plain_scene(width, height);
     SceneNode masked{.id = "masked", .kind = SceneNode::Kind::group,
                      .bounds = {60.0F, 50.0F, 220.0F, 180.0F}};
@@ -1379,7 +1400,7 @@ Scene plain_mask_scene(float width, float height) {
                                .bounds = {20.25F, 15.5F, 170.0F, 130.0F},
                                .fill = Color::rgba(1.0F, 1.0F, 1.0F, 0.6F),
                                .corner_radius = 40.0F,
-                               .mask = MaskMode::alpha});
+                               .mask = mode});
     scene.root.children.push_back(std::move(masked));
     return scene;
 }
@@ -1491,12 +1512,7 @@ void gradient_kind_sweeps() {
                                  sweep);
                     continue;
                 }
-                const auto count = sweep({});
-                if (count.differing == 0 && count.rounded > 0) {
-                    not_tested(what, sweep_detail(count));
-                } else {
-                    expect(count.differing == 0 && count.partial > 0, what, sweep_detail(count));
-                }
+                expect_identical_sweep(what, sweep({}));
             }
         }
     }
@@ -1508,9 +1524,10 @@ void grouping_sweeps() {
          {.enclose_images = false}},
         {"nested clips", grouped_version(harness::fixtures::clip_nested(400.0F, 300.0F)),
          {.enclose_clips = false}},
-        {"an alpha mask", plain_mask_scene(400.0F, 300.0F), {.enclose_group_layers = false}},
-        {"a luminance mask", grouped_version(harness::fixtures::mask_luminance(400.0F, 300.0F)),
-         {.enclose_interpolated_fills = false, .enclose_group_layers = false}},
+        {"an alpha mask", plain_mask_scene(400.0F, 300.0F, MaskMode::alpha),
+         {.enclose_group_layers = false}},
+        {"a luminance mask", plain_mask_scene(400.0F, 300.0F, MaskMode::luminance),
+         {.enclose_group_layers = false}},
         {"an isolated group", grouped_version(harness::fixtures::isolated_overlap(400.0F, 300.0F)),
          {.enclose_group_layers = false}},
     };
@@ -1526,6 +1543,13 @@ void grouping_sweeps() {
                              return sweep_damage_edges(sweep.scene, scale, options);
                          });
         }
+        // Its gradients cover the mask, so their own rule redraws it whole and a
+        // control of the mask's rule could show nothing.
+        expect_identical_sweep(
+            size + "a damage edge swept across a luminance mask of gradients leaves every frame "
+                   "byte-identical",
+            sweep_damage_edges(grouped_version(harness::fixtures::mask_luminance(400.0F, 300.0F)),
+                               scale));
     }
 }
 
@@ -1899,6 +1923,19 @@ bool contains(const PixelRect& outer, const PixelRect& inner) {
 // Each damage rule for clips and masks, with a control that drops the area
 // the rule adds and leaves stale pixels.
 
+// A half-faded group whose second member blends into the first.
+SceneNode fading_group(BlendMode nested_mode) {
+    SceneNode fade{.id = "fade", .kind = SceneNode::Kind::group,
+                   .bounds = {280.0F, 14.0F, 100.0F, 64.0F}, .opacity = 0.8F};
+    fade.children.push_back(translucent_box("fade/base", {0.0F, 0.0F, 70.0F, 44.0F},
+                                            Color::hex(0x10B981), 1.0F, 8.0F));
+    auto nested = translucent_box("fade/nested", {30.0F, 14.0F, 66.0F, 46.0F},
+                                  Color::hex(0xF43F5E), 0.9F, 10.0F);
+    nested.blend_mode = nested_mode;
+    fade.children.push_back(std::move(nested));
+    return fade;
+}
+
 // A frame of varied backdrops under a blended group: a vertical gradient, a
 // rounded opaque card, a translucent chip, a text line, and
 // the group itself, two overlapping discs and a bar blended by `mode`.
@@ -1945,15 +1982,7 @@ Scene blend_scene(float width, float height, BlendMode mode,
     group.children.push_back(translucent_box("blend/c", {20.0F, 100.0F, 190.0F, 28.0F},
                                              Color::hex(0xE2E8F0), 1.0F, 6.0F));
     scene.root.children.push_back(std::move(group));
-    SceneNode fade{.id = "fade", .kind = SceneNode::Kind::group,
-                   .bounds = {280.0F, 14.0F, 100.0F, 64.0F}, .opacity = 0.8F};
-    fade.children.push_back(translucent_box("fade/base", {0.0F, 0.0F, 70.0F, 44.0F},
-                                            Color::hex(0x10B981), 1.0F, 8.0F));
-    auto nested = translucent_box("fade/nested", {30.0F, 14.0F, 66.0F, 46.0F},
-                                  Color::hex(0xF43F5E), 0.9F, 10.0F);
-    nested.blend_mode = nested_mode;
-    fade.children.push_back(std::move(nested));
-    scene.root.children.push_back(std::move(fade));
+    scene.root.children.push_back(fading_group(nested_mode));
     return scene;
 }
 
@@ -1963,29 +1992,81 @@ const std::vector<BlendMode> kTierOneModes{
     BlendMode::destination_in, BlendMode::destination_out,
 };
 
-// Cuts every Tier 1 blend over varied backdrops with a damage edge swept across
-// the frame, at 1x and 2x, with the layer cache off and on, and compares each
-// frame with a full redraw.
+// Solid backdrops lighter and darker than what lies on them. No rule but the
+// one for group layers applies here, so nothing hides or stands in for its fault.
+Scene solid_backdrops() {
+    Scene scene = plain_scene(400.0F, 300.0F);
+    scene.background = Color::hex(0x4A6070);
+    scene.root.children.push_back({.id = "light", .kind = SceneNode::Kind::rectangle,
+                                   .bounds = {24.0F, 20.0F, 190.0F, 130.0F},
+                                   .fill = Color::hex(0xF1DDB3)});
+    scene.root.children.push_back({.id = "dark", .kind = SceneNode::Kind::rectangle,
+                                   .bounds = {170.0F, 110.0F, 200.0F, 160.0F},
+                                   .fill = Color::hex(0x1B1238)});
+    return scene;
+}
+
+// A blended group of translucent rounded members at fractional positions. Each
+// lies over both backdrops.
+Scene blend_control_scene(BlendMode mode) {
+    Scene scene = solid_backdrops();
+    SceneNode group{.id = "blend", .kind = SceneNode::Kind::group,
+                    .bounds = {60.3F, 44.7F, 270.0F, 210.0F}, .blend_mode = mode};
+    group.children.push_back(translucent_box("blend/a", {0.4F, 0.6F, 170.3F, 120.7F},
+                                             Color::hex(0x3B82F6), 0.7F, 40.0F));
+    group.children.push_back(translucent_box("blend/b", {70.6F, 40.3F, 180.2F, 110.4F},
+                                             Color::hex(0xF97316), 0.6F, 30.0F));
+    group.children.push_back(translucent_box("blend/c", {20.7F, 90.2F, 210.5F, 100.6F},
+                                             Color::hex(0xA3E635), 0.5F, 36.0F));
+    scene.root.children.push_back(std::move(group));
+    return scene;
+}
+
+// Cuts every Tier 1 blend with a damage edge swept across the frame, at 1x and
+// 2x, with the layer cache off and on, and compares each frame with a full
+// redraw. A blended group is never cached, so its control needs the cache on in
+// one mode only.
 void blend_sweeps() {
     for (const float scale : {1.0F, 2.0F}) {
         const std::string size = "@" + std::to_string(static_cast<int>(scale)) + " ";
         for (const bool cached : {false, true}) {
+            const std::string prefix = size + (cached ? "cache on " : "cache off ");
             for (const auto mode : kTierOneModes) {
-                const Scene scene = blend_scene(400.0F, 300.0F, mode);
-                const std::string prefix = size + (cached ? "cache on " : "cache off ");
                 const std::string name(to_string(mode));
-                expect_sweep({.what = prefix + "a damage edge swept across a " + name +
-                                      " group over varied backdrops leaves every frame "
-                                      "byte-identical",
-                              .control = prefix + "negative control: without its enclosure rule a "
-                                                  "swept edge cuts a " + name + " group visibly",
-                              .off = {.enclose_group_layers = false}},
-                             [&](SweepOptions options) {
-                                 options.layer_cache = cached;
-                                 return sweep_damage_edges(scene, scale, options);
-                             });
+                const Scene scene = blend_control_scene(mode);
+                const auto sweep = [&](SweepOptions options) {
+                    options.layer_cache = cached;
+                    return sweep_damage_edges(scene, scale, options);
+                };
+                const std::string what = prefix + "a damage edge swept across a " + name +
+                                         " group leaves every frame byte-identical";
+                if (!cached || mode == BlendMode::multiply) {
+                    expect_sweep({.what = what,
+                                  .control = prefix + "negative control: without its enclosure "
+                                                      "rule a swept edge cuts a " + name +
+                                             " group visibly",
+                                  .off = {.enclose_group_layers = false}},
+                                 sweep);
+                } else {
+                    expect_identical_sweep(what, sweep({}));
+                }
+                expect_identical_sweep(
+                    prefix + "a damage edge swept across a " + name +
+                        " group over varied backdrops leaves every frame byte-identical",
+                    sweep_damage_edges(blend_scene(400.0F, 300.0F, mode), scale,
+                                       {.layer_cache = cached}));
             }
         }
+        Scene fading = solid_backdrops();
+        fading.root.children.push_back(fading_group(BlendMode::difference));
+        expect_sweep({.what = size + "a damage edge swept across a faded group with a blended "
+                                     "member leaves every frame byte-identical",
+                      .control = size + "negative control: without its enclosure rule a swept "
+                                        "edge cuts the faded group visibly",
+                      .off = {.enclose_group_layers = false}},
+                     [&](const SweepOptions& options) {
+                         return sweep_damage_edges(fading, scale, options);
+                     });
     }
 }
 
