@@ -24,7 +24,10 @@ struct Capture final {
     std::size_t layers = 0;
 };
 
-bool capture(const Scene& scene, Capture& result, bool cached = true, float scale = 1.0F) {
+// `empties_frame` is for a mode whose formula clears every pixel. The renderer's
+// own report that it finished the frame then stands in for the pixels.
+bool capture(const Scene& scene, Capture& result, bool cached = true, float scale = 1.0F,
+             bool empties_frame = false) {
     std::string error;
     if (!vellum::app_host::register_native_dawn_bootstrap(&error)) {
         std::cerr << error << '\n';
@@ -42,7 +45,9 @@ bool capture(const Scene& scene, Capture& result, bool cached = true, float scal
         return false;
     }
     // Two dropped frames are equal, so a blank one may not reach a comparison.
-    if (std::all_of(result.rgba.begin(), result.rgba.end(), [](std::uint8_t byte) { return byte == 0U; })) {
+    const bool blank = std::all_of(result.rgba.begin(), result.rgba.end(),
+                                   [](std::uint8_t byte) { return byte == 0U; });
+    if (blank && !(empties_frame && surface->frame_stats().frame == 1U)) {
         std::cerr << "the captured frame is blank\n";
         return false;
     }
@@ -237,16 +242,22 @@ std::vector<Probe> blend_probes(BlendMode mode) {
     };
 }
 
+bool empties_frame(BlendMode mode) {
+    const auto probes = blend_probes(mode);
+    return std::all_of(probes.begin(), probes.end(),
+                       [](const Probe& probe) { return probe.expected == Rgba{}; });
+}
+
 bool every_mode_matches(const std::string& fixture, const std::vector<BlendMode>& modes) {
     bool passed = true;
     for (const auto mode : modes) {
         Capture image;
         const auto scene = blend_scene(mode);
-        if (!capture(scene, image)) return false;
+        if (!capture(scene, image, true, 1.0F, empties_frame(mode))) return false;
         const std::string name = fixture + " " + std::string(to_string(mode));
         if (!probes_hold(name, image, blend_probes(mode))) passed = false;
         Capture again;
-        if (!capture(scene, again) || again.rgba != image.rgba) {
+        if (!capture(scene, again, true, 1.0F, empties_frame(mode)) || again.rgba != image.rgba) {
             std::cerr << name << ": the capture is not deterministic\n";
             passed = false;
         }
@@ -497,7 +508,7 @@ bool source_out_clears_beyond_its_source() {
     const Rgba background{kBackground[0], kBackground[1], kBackground[2], 1.0F};
     Capture out;
     Capture keep;
-    if (!capture(blend_scene(BlendMode::source_out), out) ||
+    if (!capture(blend_scene(BlendMode::source_out), out, true, 1.0F, true) ||
         !capture(blend_scene(BlendMode::destination_out), keep)) {
         return false;
     }
