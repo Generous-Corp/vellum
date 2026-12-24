@@ -123,7 +123,10 @@ jobs:
       - name: Test GPU pixel readback
         run: |
           set -euo pipefail
-          ctest --test-dir build-linux --output-on-failure --no-tests=error \
+          # The hosted runners have no GPU, so Mesa's software adapter renders
+          # this frame. A pass proves the pixels on that adapter only, not on a
+          # Linux GPU. --verbose prints the adapter's name when the test passes.
+          ctest --test-dir build-linux --verbose --no-tests=error \
             -R '^vellum\.gpu\.frame_readback_has_pixels$' \
             | tee build-linux/gpu-pixel-readback-ctest.log
           skip_status=0
@@ -135,6 +138,10 @@ jobs:
           elif [[ "$skip_status" -ne 1 ]]; then
             echo "::error::could not inspect the GPU pixel readback CTest log" >&2
             exit "$skip_status"
+          fi
+          if ! grep -E 'adapter=.' build-linux/gpu-pixel-readback-ctest.log; then
+            echo "::error::the GPU pixel readback probe did not name its adapter" >&2
+            exit 1
           fi
 
       - name: Test Linux hosts
@@ -306,11 +313,26 @@ jobs:
             exit 1
           fi
 
-      - name: Test native Vulkan pixel readback
+      - name: Test GPU pixel readback
         run: |
           set -euo pipefail
-          ./build-linux-arm64/vellum-gpu-frame-readback-test 2>&1 | tee build-linux-arm64/vulkan-pixel-readback.log
-          if grep -Eiq 'software|llvmpipe|lavapipe|swiftshader' build-linux-arm64/vulkan-pixel-readback.log; then
-            echo "::error::software Vulkan adapter was used for the Linux ARM64 pixel proof" >&2
+          # The hosted runners have no GPU, so Mesa's software adapter renders
+          # this frame. A pass proves the pixels on that adapter only, not on a
+          # Linux GPU. --verbose prints the adapter's name when the test passes.
+          ctest --test-dir build-linux-arm64 --verbose --no-tests=error \
+            -R '^vellum\.gpu\.frame_readback_has_pixels$' \
+            | tee build-linux-arm64/gpu-pixel-readback-ctest.log
+          skip_status=0
+          grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' \
+            build-linux-arm64/gpu-pixel-readback-ctest.log || skip_status=$?
+          if [[ "$skip_status" -eq 0 ]]; then
+            echo "::error::the GPU pixel readback probe was skipped; this lane requires it to pass" >&2
+            exit 1
+          elif [[ "$skip_status" -ne 1 ]]; then
+            echo "::error::could not inspect the GPU pixel readback CTest log" >&2
+            exit "$skip_status"
+          fi
+          if ! grep -E 'adapter=.' build-linux-arm64/gpu-pixel-readback-ctest.log; then
+            echo "::error::the GPU pixel readback probe did not name its adapter" >&2
             exit 1
           fi

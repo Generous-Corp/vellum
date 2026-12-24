@@ -2537,7 +2537,7 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("--platform linux-arm64 ", job[fetch:smoke])
         self.assertIn('"$VELLUM_VIEW_AUDIO_ARCHIVE" <<\'PY\'', job[smoke:])
         self.assertIn("view_audio_archive=Path(sys.argv[5])", job[smoke:])
-        self.assertIn("software Vulkan adapter", job)
+        self.assertIn("frame_readback_has_pixels", job)
         self.assertIn("-L linux-host --no-tests=error", job)
         index = json.loads(
             (ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8")
