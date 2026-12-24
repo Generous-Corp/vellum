@@ -1,0 +1,35 @@
+{
+  "schema": "vellum.pulp-view-audio-archive.v1",
+  "platform": "linux-x64",
+  "pulp_repository": "Generous-Corp/pulp",
+  "source_sha": "c7de27c5224eaa47fce71ec8cdb49b636b593318",
+  "platform_record": "provenance/framework/platforms/linux-x64/record.json",
+  "release_tag": "artifact/pulp-view-audio-linux-x64/c7de27c5224eaa47fce71ec8cdb49b636b593318",
+  "workflow_run_id": 51565342778,
+  "workflow_sha": "c7de27c5224eaa47fce71ec8cdb49b636b593318",
+  "archive": {
+    "name": "libpulp-view-audio.a",
+    "sha256": "a4e67e8c2118cb30e442756dce496d8115a88b7232b4853d0ba09d9f16d11250",
+    "size": 2267712
+  },
+  "manifest": {
+    "name": "pulp-view-audio-archive.manifest.json",
+    "sha256": "dfd21cfcfc9e0bb326a84d26669a2d91c12b24c20622906c1ad8d30319d3d50e"
+  },
+  "symbol_floor": {
+    "name": "pulp-view-audio-symbol-floor.txt",
+    "sha256": "ef99ff92412c99256b19baf2afb074ee3807008bb9501afb8839ebb1640d039d"
+  },
+  "symbol_floor_gate": {
+    "name": "pulp-view-audio-symbol-floor-gate.txt",
+    "sha256": "5c322cbce8198c88f7145c46c1e2c51efe97683d2bdf026a2946257454b4f614"
+  },
+  "checksums": {
+    "name": "SHA256SUMS",
+    "sha256": "3a3ff61e6bbb042cad538b1bc9f652a7148ad3a7e9f0cdd3ceb9519bb8313f31"
+  },
+  "attestation_bundle": {
+    "name": "pulp-view-audio-archive.sigstore.json",
+    "sha256": "e84464df07ebf69bbff143c84c732a376ff86777337444b4c71cfe098431223f"
+  }
+}
