@@ -172,10 +172,14 @@ std::unique_ptr<SkiaDawnSurface> make_surface(std::uint32_t width, std::uint32_t
     return surface;
 }
 
+// Set by main. A software adapter takes a part of each sweep's edges.
+bool software_adapter = false;
+
 // A difference small enough for a software adapter's allowance counts neither as
 // passed nor as failed where the check could not have seen the fault it is for.
 void not_tested(const std::string& what, const std::string& detail) {
-    std::cout << "NOT TESTED on this software adapter: " << what << ": " << detail << '\n';
+    std::cout << "NOT TESTED on this " << (software_adapter ? "software " : "")
+              << "adapter: " << what << ": " << detail << '\n';
 }
 
 // A software adapter draws a gradient cut without its enclosure rule within its
@@ -971,7 +975,8 @@ Scene plain_scene(float width, float height) {
 // control, so `match` reports it as a failure of the test.
 enum class Match { exact, rounded, different, failed };
 
-Match match(const Capture& expected, SkiaDawnSurface& partial, std::string& message) {
+Match match(const Capture& expected, SkiaDawnSurface& partial, std::string& message,
+            harness::PixelComparison* difference = nullptr) {
     const auto actual = capture(partial);
     const auto drawn = [](const Capture& frame) {
         return frame.ok && harness::has_drawn_pixels(frame.result.rgba);
@@ -984,7 +989,14 @@ Match match(const Capture& expected, SkiaDawnSurface& partial, std::string& mess
     }
     const auto verdict = harness::assert_redraw_identical(expected.result, actual.result);
     message = verdict.message;
-    if (!verdict) return Match::different;
+    if (!verdict) {
+        if (difference != nullptr) {
+            *difference = harness::compare_pixels(
+                expected.result.rgba, expected.result.pixel_width, expected.result.pixel_height,
+                actual.result.rgba, actual.result.pixel_width, actual.result.pixel_height);
+        }
+        return Match::different;
+    }
     return expected.result.rgba == actual.result.rgba ? Match::exact : Match::rounded;
 }
 
@@ -992,9 +1004,6 @@ bool identical(SkiaDawnSurface& full, SkiaDawnSurface& partial, std::string& mes
     const auto result = match(capture(full), partial, message);
     return result == Match::exact || result == Match::rounded;
 }
-
-// Set by main. A software adapter takes a part of each sweep's edges.
-bool software_adapter = false;
 
 // A negative control needs one frame that differs, so on a software adapter it
 // stops at the first. It takes the check's edges, then all others.
@@ -1155,6 +1164,9 @@ struct SweepCount final {
     // within a software adapter's allowance.
     std::optional<Edge> first_edge;
     bool first_rounded = false;
+    // The most pixels and the largest channel difference in any frame that differs.
+    std::size_t most_pixels = 0;
+    int most_levels = 0;
     [[nodiscard]] bool exact() const { return differing == 0 && rounded == 0; }
 };
 
@@ -1207,7 +1219,10 @@ bool count_frame(SweepCount& count, const SweepOptions& options, const Capture& 
     count.visited.insert(edge);
     if (!partial.frame_stats().full_repaint) ++count.partial;
     std::string message;
-    const auto result = match(expected, partial, message);
+    harness::PixelComparison difference;
+    const auto result = match(expected, partial, message, &difference);
+    count.most_pixels = std::max(count.most_pixels, difference.differing_pixels);
+    count.most_levels = std::max(count.most_levels, difference.max_channel_delta);
     if (result == Match::failed) {
         count.differing = -1;
         count.first = name_of(edge) + ": " + message;
@@ -1254,7 +1269,9 @@ SweepCount sweep_damage_edges(const Scene& scene, float scale, const SweepOption
 std::string sweep_detail(const SweepCount& count) {
     return std::to_string(count.differing) + " of " + std::to_string(count.edges) +
            " edges differ, " + std::to_string(count.rounded) + " rounded, " +
-           std::to_string(count.partial) + " partial; first " + count.first;
+           std::to_string(count.partial) + " partial; at most " +
+           std::to_string(count.most_pixels) + " pixels and " +
+           std::to_string(count.most_levels) + " levels; first " + count.first;
 }
 
 struct ControlledSweep final {
@@ -1265,6 +1282,9 @@ struct ControlledSweep final {
     bool needs_partial = true;
     // The allowance hides the fault, so a check that needs it tests nothing.
     bool needs_exact = false;
+    // An adapter may draw this content the same however it is cut. Then the
+    // check could not have failed either.
+    bool may_show_nothing = false;
 };
 
 // Runs `sweep` as a check, then as its control. The check also has to hold at
@@ -1290,6 +1310,10 @@ void expect_sweep(const ControlledSweep& test,
     if (holds && !held.exact() && test.needs_exact) {
         not_tested(test.what,
                    "the check needed the rounding allowance (" + sweep_detail(held) + ")");
+        return;
+    }
+    if (holds && test.may_show_nothing && cut.differing == 0) {
+        not_tested(test.what, "the control shows nothing (" + sweep_detail(cut) + ")");
         return;
     }
     // Rounding at the control's edge makes a control that only rounds useless.
@@ -1348,7 +1372,8 @@ void interpolated_fill_sweep() {
     expect_sweep({.what = "a damage edge swept across mesh fills leaves every frame byte-identical",
                   .control = "negative control: without fill enclosure a swept edge cuts a mesh",
                   .off = {.enclose_interpolated_fills = false},
-                  .needs_exact = true},
+                  .needs_exact = true,
+                  .may_show_nothing = true},
                  [&](const SweepOptions& options) {
                      return sweep_damage_edges(meshes, 2.0F, options);
                  });
