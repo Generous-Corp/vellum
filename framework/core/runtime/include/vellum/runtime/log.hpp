@@ -3,7 +3,7 @@
 // Logging.
 //
 // `log_info(...)` and friends write to the platform log (os_log, the debugger
-// output window, stderr) and then hand the message to the registered sink, if
+// output window, logcat, stderr) and then hand the message to the registered sink, if
 // any. The sink registry and the per-thread reentry flag are defined once, in
 // the runtime library, so every image that links it shares one registry; the
 // rest is inline.
@@ -28,7 +28,8 @@
 // (a usage requirement of the libraries): logging reaches the registry
 // defined once, out of line, in the runtime library. Without it, as for a
 // consumer that only includes this header and links no runtime, the registry
-// is an inline local of the image and nothing needs linking. Each build lives
+// is an inline local of the image and nothing needs linking; on Android such a
+// consumer writes to stderr only. Each build lives
 // in its own inline namespace, so the two never share a definition, even
 // inside one image.
 
@@ -91,6 +92,11 @@ struct LogSinkRegistry {
 // static destruction stays valid.
 LogSinkRegistry& log_sink_registry();
 bool& in_log_sink_dispatch();
+#if defined(__ANDROID__)
+// Writes to logcat under the tag "Vellum". Out of line, so that only the runtime
+// library links liblog.
+void write_logcat(LogLevel level, std::string_view message);
+#endif
 #else
 inline LogSinkRegistry& log_sink_registry() {
     static LogSinkRegistry* registry = new LogSinkRegistry;
@@ -158,6 +164,8 @@ inline void log_impl(LogLevel level, std::string_view category, std::string_view
 #elif defined(_WIN32)
     auto full = std::string(prefix) + std::string(message) + "\n";
     OutputDebugStringA(full.c_str());
+#elif defined(__ANDROID__) && defined(VELLUM_RUNTIME_LOG_SHARED_STATE)
+    write_logcat(level, message);
 #endif
     // Always also write to stderr
     std::fprintf(stderr, "%s%.*s\n", prefix,
