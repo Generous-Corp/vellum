@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -53,6 +54,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+from extract_workflow_step import StepError, step_script  # noqa: E402
 import release_request as rr  # noqa: E402
 import version_at_land as val  # noqa: E402
 
@@ -107,12 +109,12 @@ FINALIZER_JOBS = (f"{VALIDATE_JOB}darwin-arm64)", f"{VALIDATE_JOB}darwin-x64)", 
 SOURCE_JOB = "release-platforms"
 SOURCE_STEP = "Check out the release matrix controls for source run {}"
 SIGN_JOB = "sign-dry-run-tag"
-INTEL_JOB = "sdk-intel-release"
 # sdk-release.yml's legacy_boundary: the last commit before the Intel job.
 LEGACY_BOUNDARY = "ba6155af35c659356d557b55a5def33d598f64b6"
 # GitHub ends a hosted job at six hours; the content checks before the wait take minutes.
 WAIT_SECONDS = 5 * 3600
 POLL_SECONDS = 300
+READ_SECONDS = 120
 # Run states GitHub reports before a run completes; dry-run-gate reads each.
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 # Runs of these, on a release tag (or any finalizer run, whose branch is main),
@@ -292,11 +294,11 @@ def equivalent_commits(root: Path, commit: str) -> list[str]:
     return found
 
 
-def gh_rows(path: str, key: str) -> list[dict]:
+def gh_rows(path: str, key: str, timeout: float = READ_SECONDS) -> list[dict]:
     """Every `key` row of a paginated GitHub API listing."""
     done = subprocess.run(["gh", "api", "--method", "GET", "--paginate", "--slurp",
                            f"repos/{rr.REPOSITORY}/actions/{path}"],
-                          check=True, capture_output=True, text=True, timeout=120)
+                          check=True, capture_output=True, text=True, timeout=timeout)
     return [row for page in json.loads(done.stdout) for row in page[key]]
 
 
@@ -371,23 +373,40 @@ def judge(tag: str, runs: list[dict], read: Callable[[str, str], list[dict]]) ->
     return ("pending", f"{tag} has not finished " + ", ".join(waiting)) if waiting else ("passed", tag)
 
 
+def finalizer_selection(root: Path, commit: str) -> dict[str, str]:
+    """What sdk-release.yml's own selection step, run as written, answers for `commit`."""
+    body = step_script((ROOT / FINALIZER_PATH).read_text(encoding="utf-8"), SOURCE_JOB, "Select release platforms")
+    with tempfile.TemporaryDirectory() as temporary:
+        output = Path(temporary) / "output"
+        subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body], cwd=root, check=True,
+                       capture_output=True, text=True, timeout=READ_SECONDS,
+                       env={**os.environ, "SOURCE_COMMIT": rr.git(root, "rev-parse", f"{commit}^{{commit}}"),
+                            "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT)})
+        return dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+
+
 def refuse_legacy_source(root: Path, commit: str) -> None:
-    """Refuse a commit that sdk-release.yml could finalize without the Intel and universal SDKs."""
+    """Refuse a commit that sdk-release.yml would not finalize with the Intel and universal SDKs."""
     try:
-        workflow = rr.git(root, "show", f"{commit}:{GPU_PATH}")
-        old = rr.is_ancestor(root, commit, LEGACY_BOUNDARY)
-    except (OSError, ValueError, subprocess.SubprocessError, rr.ReleaseRequestError) as error:
-        raise DryRunError(f"cannot tell whether {commit} builds the Intel SDK ({type(error).__name__}), "
-                          "so it gets no release tag") from error
-    jobs = workflow.partition("\njobs:\n")[2]
-    if old or not re.search(rf"(?m)^  {INTEL_JOB}:\s*$", jobs):
-        reason = f"is {LEGACY_BOUNDARY} or older" if old else f"has no {INTEL_JOB} job in {GPU_PATH}"
+        reason = f"is {LEGACY_BOUNDARY} or older" if rr.is_ancestor(root, commit, LEGACY_BOUNDARY) else ""
+        if not reason:
+            found = finalizer_selection(root, commit)
+            platforms = {f"{VALIDATE_JOB}{row['platform']})" for row in json.loads(found["matrix"])["include"]}
+            missing = [job for job in FINALIZER_JOBS if job.startswith(VALIDATE_JOB) and job not in platforms]
+            if found["legacy-only"] != "false" or missing:
+                reason = "selects no Intel SDK in the finalizer"
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError, StepError,
+            rr.ReleaseRequestError) as error:
+        said = str(getattr(error, "stderr", None) or error).strip().splitlines()[-1:]
+        reason = f"cannot be shown to build the Intel SDK ({rr.one_line(''.join(said))})"
+    if reason:
         raise DryRunError(f"{commit} {reason}. A new release must ship the Intel and universal SDKs; the "
                           "finalizer's legacy-only path only serves tags that already exist")
 
 
 def require_green(root: Path, commit: str, version: str, run_id: str,
-                  read: Callable[[str, str], list[dict]] = gh_rows, clock: Callable[[], float] = time.monotonic,
+                  read: Callable[[str, str, float], list[dict]] = gh_rows,
+                  clock: Callable[[], float] = time.monotonic,
                   sleep: Callable[[float], None] = time.sleep) -> str:
     """The green dry run that lets `version` be tagged on `commit`; raises DryRunError without one.
 
@@ -395,21 +414,34 @@ def require_green(root: Path, commit: str, version: str, run_id: str,
     waits for the one workflow run `run_id` starts beside this job
     (dry-run-gate, SIGN_JOB), so that run then signs the commit it rehearsed
     and no later reconcile is needed. An answer that cannot be read is asked
-    for again until the deadline and never counts as green. A legacy source,
+    for again until the deadline and never counts as green. Nothing counts
+    after the deadline: it bounds every read and sleep. A legacy source,
     whether the commit itself or one a dry run could have tagged, is refused
     before any run is read.
     """
+    deadline, reason = clock() + WAIT_SECONDS, "nothing was read"
+
+    def remaining() -> float:
+        left = deadline - clock()
+        if left <= 0:
+            raise DryRunError(f"no green dry run in {WAIT_SECONDS // 3600} hours; last seen: {reason}")
+        return left
+
+    def rows(path: str, key: str) -> list[dict]:
+        return read(path, key, min(READ_SECONDS, remaining()))
+
     refuse_legacy_source(root, commit)
-    commits, deadline = equivalent_commits(root, commit), clock() + WAIT_SECONDS
+    commits = equivalent_commits(root, commit)
     for source in commits:
         refuse_legacy_source(root, source)
     while True:
         try:
-            tag, runs = newest_dry_run(commits, version, read)
-            state, reason = judge(tag, runs, read) if runs else ("missing", "no dry run of equivalent source exists")
+            tag, runs = newest_dry_run(commits, version, rows)
+            state, reason = judge(tag, runs, rows) if runs else ("missing", "no dry run of equivalent source exists")
             if state == "passed":
+                remaining()  # the last read can end after the deadline
                 return tag
-            sign = next((row for row in read(f"runs/{run_id}/jobs?per_page=100", "jobs") if row["name"] == SIGN_JOB),
+            sign = next((row for row in rows(f"runs/{run_id}/jobs?per_page=100", "jobs") if row["name"] == SIGN_JOB),
                         {"status": "missing"})
             if sign["status"] == "completed" and sign["conclusion"] != "success" and state != "pending":
                 raise DryRunError(f"{reason}; this run started no dry run ({SIGN_JOB}: {sign['conclusion']}): "
@@ -420,10 +452,8 @@ def require_green(root: Path, commit: str, version: str, run_id: str,
                 raise DryRunError(reason)
         except (subprocess.SubprocessError, KeyError, TypeError, ValueError) as error:
             reason = f"the result is unknown: GitHub's answer could not be read ({type(error).__name__})"
-        if clock() >= deadline:
-            raise DryRunError(f"no green dry run in {WAIT_SECONDS // 3600} hours; last seen: {reason}")
         print(f"waiting for a green dry run of v{version}: {rr.one_line(reason)}", flush=True)
-        sleep(POLL_SECONDS)
+        sleep(min(POLL_SECONDS, remaining()))
 
 
 def main(argv: list[str]) -> int:

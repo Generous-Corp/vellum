@@ -1380,12 +1380,13 @@ class GreenRehearsal(unittest.TestCase):
 
     SIGNED = "2026-12-24T01:00:00Z"
     BOUNDARY = dry.LEGACY_BOUNDARY
+    GPU = (WORKFLOWS / "gpu-macos.yml").read_text()
 
     def setUp(self) -> None:
         import test_release_request as trr  # noqa: PLC0415
         self.history = trr.History(self)
-        self.legacy = self.history.land(self.history.reconcile(self.workflow("  gpu-macos-arm64:\n")))
-        self.workflow("  gpu-macos-arm64:\n  sdk-intel-release:\n")
+        self.legacy = self.history.land(self.history.reconcile(self.workflow("jobs:\n  gpu-macos-arm64:\n")))
+        self.workflow(self.GPU)
         self.commit = self.history.land(self.history.reconcile(self.history.bump()))
         boundary = mock.patch.object(dry, "LEGACY_BOUNDARY", self.legacy)
         boundary.start()
@@ -1396,10 +1397,10 @@ class GreenRehearsal(unittest.TestCase):
         self.slept = 0
         self.sign("completed", "success")
 
-    def workflow(self, jobs: str) -> str:
-        """Land a GPU workflow with these jobs on the scratch main."""
+    def workflow(self, text: str) -> str:
+        """Land this GPU workflow on the scratch main."""
         self.history.branch(self.history.main)
-        self.history.write(GPU_RUN, f"on:\n  push:\njobs:\n{jobs}")
+        self.history.write(GPU_RUN, text)
         return self.history.land(self.history.commit("workflow"))
 
     def sign(self, status: str, conclusion: str | None) -> None:
@@ -1446,7 +1447,8 @@ class GreenRehearsal(unittest.TestCase):
             *self.rows((*dry.FINALIZER_JOBS, *extra), conclusions)]
         return number
 
-    def read(self, path: str, key: str) -> list[dict]:
+    def read(self, path: str, key: str, timeout: float = 1) -> list[dict]:
+        self.assertTrue(0 < timeout <= dry.READ_SECONDS)
         if key == "jobs":
             return self.jobs[int(path.split("/")[1])]
         if path.startswith("workflows/"):
@@ -1569,7 +1571,7 @@ class GreenRehearsal(unittest.TestCase):
         for broken in ("workflows/", "runs/500/"):
             self.slept = 0
 
-            def read(path: str, key: str, prefix: str = broken) -> list[dict]:
+            def read(path: str, key: str, timeout: float, prefix: str = broken) -> list[dict]:
                 if path.startswith(prefix):
                     raise subprocess.CalledProcessError(1, "gh")
                 return self.read(path, key)
@@ -1583,7 +1585,7 @@ class GreenRehearsal(unittest.TestCase):
         self.dry_run(commit="f" * 40)
         self.assertIn("no dry run of equivalent source exists", self.refusal())
         # Even when the API returns it for this commit.
-        with mock.patch.object(self, "read", side_effect=lambda path, key: self.runs if key == "workflow_runs"
+        with mock.patch.object(self, "read", side_effect=lambda path, key, _: self.runs if key == "workflow_runs"
                                else self.jobs[int(path.split("/")[1])]):
             self.assertIn("no dry run of equivalent source exists", self.refusal())
 
@@ -1719,17 +1721,18 @@ class GreenRehearsal(unittest.TestCase):
 
     def test_a_legacy_source_is_refused_before_any_run_is_read(self) -> None:
         # Each has a green dry run, so only the source check can refuse it.
-        dropped = self.workflow("  gpu-macos-arm64:\n  # sdk-intel-release:\n")
+        dropped = self.workflow(self.GPU.replace("\n  sdk-intel-release:\n", "\n  # sdk-intel-release:\n  other:\n"))
         history = self.history
         history.branch(history.main)
         history.git("rm", "-q", GPU_RUN)
         missing = history.land(history.commit("no workflow"))
         # One that has the job is still refused at or before the boundary.
         for commit, boundary, reason in (
-                (self.legacy, self.legacy, f"is {self.legacy} or older"), (history.base, self.legacy, "cannot tell"),
+                (self.legacy, self.legacy, f"is {self.legacy} or older"), (history.base, self.legacy, "or older"),
                 (self.commit, self.commit, "or older"), (self.commit, history.main, "or older"),
-                (dropped, self.legacy, "has no sdk-intel-release job"), (missing, self.legacy, "cannot tell"),
-                (self.commit, "f" * 40, "cannot tell"), ("f" * 40, self.legacy, "cannot tell")):
+                (dropped, self.legacy, "outside the pinned legacy history"),
+                (missing, self.legacy, "cannot be shown"), (self.commit, "f" * 40, "cannot be shown"),
+                ("f" * 40, self.legacy, "cannot be shown")):
             self.runs, self.finalizers = [], []
             self.dry_run(commit=commit)
             with self.subTest(commit=commit, boundary=boundary, reason=reason), \
@@ -1740,6 +1743,80 @@ class GreenRehearsal(unittest.TestCase):
         self.runs, self.finalizers = [], []
         self.dry_run()
         self.assertEqual(self.require(), DRY_TAG)
+
+    def test_the_intel_job_is_found_as_the_finalizer_finds_it(self) -> None:
+        job, end = "\n  sdk-intel-release:\n", self.GPU.rstrip("\n")
+        shapes = {
+            "comment on jobs": (self.GPU.replace("\njobs:\n", "\njobs:  # every job\n"), None),
+            "quoted key": (self.GPU.replace(job, '\n  "sdk-intel-release":  # Intel\n'), None),
+            "malformed": (end + "\n  broken: [\n", "unreadable"),
+            "duplicate": (end + job + "    runs-on: macos-15-intel\n", "duplicate"),
+            "only in a string": (end.replace(job, "\n  other:\n") + "\nnotes: |1" + job,
+                                 "outside the pinned legacy history"),
+        }
+        for shape, (text, reason) in shapes.items():
+            with self.subTest(shape=shape):
+                self.assertNotEqual(text, self.GPU)
+                commit = self.workflow(text)
+                if reason:
+                    with self.assertRaisesRegex(dry.DryRunError, f"{commit} cannot be shown .*{reason}"):
+                        dry.refuse_legacy_source(self.history.root, commit)
+                else:
+                    dry.refuse_legacy_source(self.history.root, commit)
+        # An answer without the Intel SDK refuses, whatever led to it.
+        both = json.dumps({"include": [{"platform": "darwin-arm64"}, {"platform": "darwin-x64"}]})
+        for answer, accepted in (({"legacy-only": "false", "matrix": both}, True),
+                                 ({"legacy-only": "true", "matrix": both}, False),
+                                 ({"legacy-only": "false", "matrix": '{"include":[{"platform":"darwin-arm64"}]}'}, False),
+                                 ({"matrix": both}, False), ({}, False)):
+            with self.subTest(answer=answer), mock.patch.object(dry, "finalizer_selection", return_value=answer), \
+                    contextlib.nullcontext() if accepted else self.assertRaises(dry.DryRunError):
+                dry.refuse_legacy_source(self.history.root, self.commit)
+
+    def test_nothing_is_accepted_after_the_deadline(self) -> None:
+        self.dry_run(status="in_progress", sdk_intel_release=None)
+
+        def late(seconds: float) -> None:
+            # The sleep overran, and the dry run turned green meanwhile.
+            self.slept += dry.WAIT_SECONDS
+            self.runs, self.finalizers = [], []
+            self.dry_run()
+
+        with self.assertRaisesRegex(dry.DryRunError, "no green dry run in 5 hours"):
+            self.require(sleep=late)
+        # Reads that are each in time can still end after it, the last one included.
+        for spent, accepted in ((1, True), (dry.WAIT_SECONDS / 4, False)):
+            self.slept, reads = 0, []
+
+            def slow(path: str, key: str, timeout: float) -> list[dict]:
+                reads.append(timeout)
+                self.slept += spent
+                return GreenRehearsal.read(self, path, key, timeout)
+
+            with mock.patch.object(self, "read", slow):
+                if accepted:
+                    self.assertEqual(self.require(), DRY_TAG)
+                    count = len(reads)
+                else:
+                    self.refusal()
+        self.slept, spent = 0, dry.WAIT_SECONDS / count
+        with mock.patch.object(self, "read", slow):
+            self.assertIn("no green dry run", self.refusal())
+        self.assertEqual(self.slept, dry.WAIT_SECONDS)
+
+    def test_reads_and_sleeps_end_by_the_deadline(self) -> None:
+        self.dry_run(status="in_progress", sdk_intel_release=None)
+        sleeps, reads = [], []
+
+        def read(path: str, key: str, timeout: float) -> list[dict]:
+            reads.append((self.slept, timeout))
+            return GreenRehearsal.read(self, path, key, timeout)
+
+        with mock.patch.object(dry, "WAIT_SECONDS", 650), mock.patch.object(self, "read", read), \
+                self.assertRaises(dry.DryRunError):
+            self.require(sleep=lambda seconds: (sleeps.append(seconds), self.sleep(seconds)))
+        self.assertEqual(sleeps, [300, 300, 50])
+        self.assertEqual({at: timeout for at, timeout in reads}, {0: 120, 300: 120, 600: 50})
 
     def test_a_legacy_dry_run_source_is_refused_too(self) -> None:
         # The commit is current, and an equivalent one a dry run could have tagged is not.
