@@ -456,6 +456,6 @@ FRAMEWORK_TEST(a_close_after_the_gestures_ended_ends_none_twice_and_writes_nothi
 
 }  // namespace
 
-int main() {
-    return framework_test::run_all();
+int main(int argc, char** argv) {
+    return framework_test::run_all(argc, argv);
 }
