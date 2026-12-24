@@ -2669,7 +2669,8 @@ public:
         if (evidence_.adapter.empty()) {
             evidence_.adapter = "Dawn " + evidence_.backend + " adapter";
         }
-        evidence_.texture_format = "bgra8unorm";
+        // configure_surface has already named a window's format.
+        if (!surface_) evidence_.texture_format = "bgra8unorm";
         if (evidence_.backend != platform_backend_name()) {
             set_error(error, "requested " + std::string(platform_backend_name()) +
                       " backend but Dawn selected " + evidence_.backend);
