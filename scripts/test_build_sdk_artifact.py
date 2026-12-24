@@ -299,11 +299,11 @@ class ProviderDsym(unittest.TestCase):
             with zipfile.ZipFile(sidecar) as archive:
                 dwarf_name = "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM/Contents/Resources/DWARF/" + provider.name
                 dwarf = archive.read(dwarf_name)
-                relocations = archive.read(
-                    "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM/Contents/Resources/Relocations/aarch64/provider.yml")
+                names = archive.namelist()
             self.assertNotIn(random_root, dwarf)
             self.assertIn(builder.MACHO_TEMP_ROOT + b"/src/provider.cpp\0", dwarf)
-            self.assertEqual(relocations, b"binary-path: '/tmp/" + builder.MACHO_TEMP_ROOT + b"/install/p.dylib'\n")
+            # The release's sidecar check refuses any file but the DWARF and Info.plist.
+            self.assertFalse([name for name in names if "Relocations" in name])
 
     def test_archive_ignores_dsym_file_mtimes_and_modes(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1476,13 +1476,24 @@ class TargetsAndToolchains(unittest.TestCase):
                 self.assertEqual(builder.target_name(), expected)
 
     def test_darwin_keeps_the_prefix_map_flags_for_every_language(self):
-        temporary = Path("/tmp/vellum-sdk-artifact-abcdefgh")
+        temporary = Path("/nowhere/vellum-sdk-artifact-abcdefgh")
         flags = builder.deterministic_build_flags("darwin-arm64", temporary, "/vellum-sdk-artifact")
         expected = (f"-ffile-prefix-map={temporary}=/vellum-sdk-artifact "
                     f"-fmacro-prefix-map={temporary}=/vellum-sdk-artifact "
                     f"-fdebug-prefix-map={temporary}=/vellum-sdk-artifact")
         self.assertEqual(flags, {f"CMAKE_{language}_FLAGS": expected
                                  for language in ("C", "CXX", "OBJC", "OBJCXX")})
+
+    def test_a_temporary_root_behind_a_link_is_mapped_in_both_spellings(self):
+        # A macOS temporary directory is under /var, which links to /private/var.
+        with tempfile.TemporaryDirectory() as text:
+            real = Path(text).resolve() / "real"
+            real.mkdir()
+            link = real.with_name("link")
+            link.symlink_to(real)
+            flags = builder.deterministic_build_flags("darwin-x64", link, "/c")["CMAKE_CXX_FLAGS"].split()
+        self.assertEqual(flags, [f"-f{kind}-prefix-map={root}=/c" for root in (link, real)
+                                 for kind in ("file", "macro", "debug")])
 
     def test_linux_always_links_a_build_id(self):
         flags = builder.deterministic_build_flags("linux-x64", Path("/t"), "/c")
@@ -1692,6 +1703,22 @@ class InstalledMirrorBuildOrigin(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             self.assertEqual(consumer.mirror_build_origin(Path(temporary), "darwin-arm64", "a" * 40),
                              "a" * 40)
+
+    def test_every_macos_sdk_names_the_one_macos_export(self):
+        record = {"schema": "vellum.framework-platform-closure.v1", "platform": "macos-arm64",
+                  "pulp_repository": "Generous-Corp/pulp", "pulp_sha": "b" * 40}
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "share/provenance/platform"
+            directory.mkdir(parents=True)
+            (directory / "record.json").write_text(json.dumps(record))
+            for target in ("darwin-arm64", "darwin-x64", "darwin-universal"):
+                self.assertEqual(consumer.mirror_build_origin(Path(temporary), target, "a" * 40), "b" * 40)
+            with self.assertRaises(ValidationError):
+                consumer.mirror_build_origin(Path(temporary), "linux-x64", "a" * 40)
+            for platform, target in (("linux-x64", "darwin-x64"), ("ios-device-arm64", "darwin-arm64")):
+                (directory / "record.json").write_text(json.dumps({**record, "platform": platform}))
+                with self.assertRaises(ValidationError):
+                    consumer.mirror_build_origin(Path(temporary), target, "a" * 40)
 
     def test_invalid_platform_records_do_not_fall_back_to_the_receipt(self):
         record = {"schema": "vellum.framework-platform-closure.v1", "platform": "macos-arm64",

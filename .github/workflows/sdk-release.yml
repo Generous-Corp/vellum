@@ -27,7 +27,9 @@ jobs:
       matrix: ${{ steps.platforms.outputs.matrix }}
       legacy-only: ${{ steps.platforms.outputs.legacy-only }}
     steps:
-      - name: Check out the release matrix controls
+      # release_dry_run.require_green finds a dry run's finalizer by this step
+      # name: GitHub's API does not say which run started a workflow_run run.
+      - name: Check out the release matrix controls for source run ${{ github.event.workflow_run.id }} attempt ${{ github.event.workflow_run.run_attempt }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
@@ -590,11 +592,14 @@ jobs:
         startsWith(github.event.workflow_run.head_branch, 'dry-run/v')) &&
       github.event.workflow_run.conclusion == 'success'
     # The finalizer mutates repository-wide release state (including `latest`),
-    # so every tag must share one exclusion window from draft selection through
-    # publication and recovery. Dry-run cleanup shares this lock so a rerun
-    # cannot finalize a draft while another run deletes it.
+    # so every release tag must share one exclusion window from draft selection
+    # through publication and recovery. A dry run touches only its own tag's draft
+    # and never `latest`, so its finalizer and cleanup share a lock of their own:
+    # a rerun cannot finalize a draft while another run deletes it. GitHub cancels
+    # a job waiting in a group when another arrives, so a dry run in the release
+    # group could cancel a waiting release.
     concurrency:
-      group: sdk-release-finalize
+      group: ${{ startsWith(github.event.workflow_run.head_branch, 'dry-run/v') && format('sdk-release-finalize-{0}', github.event.workflow_run.head_branch) || 'sdk-release-finalize' }}
       cancel-in-progress: false
     environment: app-key
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
@@ -823,6 +828,11 @@ jobs:
               SHA256:yPC5V994gP+0WBk2haLnDFFr6b4pNRcWIB3GbBv34k8 \
             --output "$RUNNER_TEMP/release-trust.json"
           printf 'tag-object=%s\n' "$tag_object_sha" >> "$GITHUB_OUTPUT"
+
+      # The tag object this run checked; release_dry_run.require_green reads it here.
+      - name: Signed tag object ${{ steps.source.outputs.tag-object }}
+        run: |
+          true
 
       - name: Download exact release-shaped artifacts
         env:
@@ -1170,9 +1180,7 @@ jobs:
           # endpoint returns 404 for a draft, so it can neither confirm a
           # draft just created nor detect one left by an interrupted run.
           select_existing_release() {
-            gh api --paginate --slurp \
-              "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-              > "$RUNNER_TEMP/releases.json" || return 1
+            bash scripts/read_releases.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/releases.json" || return 1
             python3 scripts/select_release.py \
               --releases-json "$RUNNER_TEMP/releases.json" \
               --tag "$RELEASE_TAG" --expected-name "$RELEASE_NAME" \
@@ -1310,8 +1318,7 @@ jobs:
           # passed. Only a real, canonical, non-prerelease semver release that
           # is newest among published releases may become latest.
           if [ "$DRY_RUN" = false ] && [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-              > "$RUNNER_TEMP/releases-for-latest.json"
+            bash scripts/read_releases.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/releases-for-latest.json"
             latest_status=0
             # The validator rejects malformed IDs, timestamps, duplicate members,
             # and any published record that does not match the verified release.
@@ -1451,8 +1458,7 @@ jobs:
               # Every operation after the mutation is part of one recovery
               # path. A failed scan, latest read, or readback must restore the
               # prior winner before the job exits.
-              if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-                > "$RUNNER_TEMP/releases-after-latest.json"; then
+              if ! bash scripts/read_releases.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/releases-after-latest.json"; then
                 restore_latest "latest promotion re-check could not read releases"
               fi
               post_latest_status=0
@@ -1522,11 +1528,17 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       startsWith(github.event.workflow_run.head_branch, 'dry-run/v')
     concurrency:
-      group: sdk-release-finalize
+      group: ${{ startsWith(github.event.workflow_run.head_branch, 'dry-run/v') && format('sdk-release-finalize-{0}', github.event.workflow_run.head_branch) || 'sdk-release-finalize' }}
       cancel-in-progress: false
     environment: app-key
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     steps:
+      - name: Check out main's release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
       - name: Mint one-repository cleanup token
         id: cleanup-token
         uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3
@@ -1561,7 +1573,7 @@ jobs:
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" --jq .object.sha)" = "$SOURCE_SHA"
             tag_present=true
           fi
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          bash scripts/read_releases.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/releases.json"
           rows="$(jq -r --arg tag "$DRY_RUN_TAG" '[.[][] | select(.tag_name == $tag)] | .[] | "\(.id) \(.draft)"' \
             "$RUNNER_TEMP/releases.json")"
           while read -r id draft; do
