@@ -38,11 +38,13 @@ def run(command: list[str], **options) -> str:
     return result.stdout
 
 
-def newest_ios_runtime(listing: str) -> str:
+def newest_ios_runtime(listing: str, model: str) -> str:
+    """Return the newest iOS runtime that can run the model. Some runtimes are for one iPhone only."""
     runtimes = [entry for entry in json.loads(listing)["runtimes"]
-                if entry["isAvailable"] and ".iOS-" in entry["identifier"]]
+                if entry["isAvailable"] and ".iOS-" in entry["identifier"]
+                and any(kind["identifier"] == DEVICE_TYPE + model for kind in entry["supportedDeviceTypes"])]
     if not runtimes:
-        raise RuntimeError("no iOS simulator runtime is installed")
+        raise RuntimeError(f"no installed iOS simulator runtime can run {model}")
     return max(runtimes, key=lambda entry: [int(part) for part in entry["version"].split(".")])["identifier"]
 
 
@@ -123,7 +125,7 @@ def main() -> None:
     work = args.work_directory.resolve()
     work.mkdir(parents=True)
     products = build(args.prefix.resolve(), work)
-    runtime = newest_ios_runtime(run(["xcrun", "simctl", "list", "runtimes", "-j"]))
+    listing = run(["xcrun", "simctl", "list", "runtimes", "-j"])
     expected = test_names((SOURCES / "ui_tests.m").read_text())
     failures = {}
     unstarted = {}
@@ -131,7 +133,7 @@ def main() -> None:
         evidence = work / model
         evidence.mkdir()
         device = run(["xcrun", "simctl", "create", f"vellum-runtime-{os.getpid()}-{model}",
-                      DEVICE_TYPE + model, runtime]).split()[-1]
+                      DEVICE_TYPE + model, newest_ios_runtime(listing, model)]).split()[-1]
         try:
             missing = unmet(expected, drive(device, products, evidence))
         except RunnerDidNotStart as error:
