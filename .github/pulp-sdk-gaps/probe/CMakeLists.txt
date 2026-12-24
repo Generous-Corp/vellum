@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.24)
+project(PlatformProbe LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+find_package(Pulp REQUIRED)
+add_executable(platform_probe probe.cpp)
+target_link_libraries(platform_probe PRIVATE Pulp::platform)

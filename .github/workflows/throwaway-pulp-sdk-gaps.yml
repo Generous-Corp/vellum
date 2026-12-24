@@ -1,0 +1,42 @@
+name: Throwaway Pulp SDK gaps
+
+# Throwaway branch only, never merged: shows what the released Pulp SDK does on
+# clean Linux and Windows machines. Publishes nothing.
+on:
+  push:
+    branches: [throwaway/pulp-sdk-gaps]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: throwaway-pulp-sdk-gaps
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: fault (${{ matrix.distro }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu, image: "ubuntu:24.04" }
+          - { distro: fedora, image: "fedora:latest" }
+          - { distro: arch, image: "archlinux:latest" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: docker run --rm -v "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps:/gaps:ro" ${{ matrix.image }} bash /gaps/linux-fault.sh ${{ matrix.distro }}
+  windows:
+    name: fault (windows)
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: bash .github/pulp-sdk-gaps/windows-fault.sh
