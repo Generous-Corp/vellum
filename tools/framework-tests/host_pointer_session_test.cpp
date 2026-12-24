@@ -8,9 +8,13 @@
 #include "framework_test.hpp"
 
 #include <vellum/view/accessibility_provider.hpp>
+#include <vellum/view/color_picker.hpp>
+#include <vellum/view/gap_widgets.hpp>
 #include <vellum/view/gesture.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
+#include <vellum/view/reorder_list.hpp>
 #include <vellum/view/view.hpp>
+#include <vellum/view/widgets.hpp>
 
 #include <array>
 #include <atomic>
@@ -615,6 +619,96 @@ FRAMEWORK_TEST(owner_destroyed_in_a_resync_cancel_with_both_releases_lost_leaves
 }
 FRAMEWORK_TEST(owner_destroyed_in_the_hover_after_a_resync_leaves_no_press) {
     check_site(Site::resync_follow_on_hover);
+}
+
+// A control the pointer holds when its editor closes.
+struct Heard {
+    int begins = 0;
+    int ends = 0;
+    int writes = 0;
+};
+
+template <typename T>
+void count_gestures(T& control, Heard& heard) {
+    control.on_gesture_begin = [&heard] { ++heard.begins; };
+    control.on_gesture_end = [&heard] { ++heard.ends; };
+}
+
+template <typename T>
+void check_cancelled_drag(bool has_gesture, const std::function<void(T&, Heard&)>& listen) {
+    for (const bool dragged : {false, true}) {
+        View root;
+        root.set_bounds({0, 0, 200, 100});
+        T* control = add<T>(root, {0, 0, 200, 100});
+        Heard heard;
+        listen(*control, heard);
+        HostPointerSession session(root);
+        CHECK(session.press({100, 50}, MouseButton::left, 0, 1));
+        if (dragged) session.motion({150, 20}, 0);
+        CHECK(heard.begins == (has_gesture ? 1 : 0));
+        CHECK(heard.ends == 0);
+        // Without a write to begin with, the check below would prove nothing.
+        if (dragged) CHECK(heard.writes > 0);
+        const int written = heard.writes;
+        session.cancel(0, /*buttons_lost=*/true);
+        session.cancel(0, /*buttons_lost=*/true);
+        CHECK(heard.ends == heard.begins);
+        CHECK(heard.writes == written);
+    }
+}
+
+FRAMEWORK_TEST(a_cancel_ends_a_controls_gesture_once_and_writes_nothing) {
+    check_cancelled_drag<Knob>(true, [](Knob& knob, Heard& heard) {
+        count_gestures(knob, heard);
+        knob.on_change = [&heard](float) { ++heard.writes; };
+    });
+    check_cancelled_drag<Fader>(true, [](Fader& fader, Heard& heard) {
+        count_gestures(fader, heard);
+        fader.on_change = [&heard](float) { ++heard.writes; };
+    });
+    check_cancelled_drag<RangeSlider>(true, [](RangeSlider& slider, Heard& heard) {
+        count_gestures(slider, heard);
+        slider.on_change = [&heard](float) { ++heard.writes; };
+    });
+    check_cancelled_drag<XYPad>(true, [](XYPad& pad, Heard& heard) {
+        count_gestures(pad, heard);
+        pad.on_change = [&heard](float, float) { ++heard.writes; };
+    });
+    check_cancelled_drag<DualRangeSlider>(false, [](DualRangeSlider& slider, Heard& heard) {
+        slider.on_change = [&heard](float, float) { ++heard.writes; };
+    });
+    check_cancelled_drag<NumberBox>(false, [](NumberBox& box, Heard& heard) {
+        box.on_change = [&heard](double) { ++heard.writes; };
+    });
+}
+
+// Only a release drops the lifted item. When the press is taken away instead,
+// as when the editor closes, the list keeps its order.
+FRAMEWORK_TEST(a_cancelled_drag_does_not_reorder_a_list) {
+    for (const bool cancelled : {false, true}) {
+        View root;
+        root.set_bounds({0, 0, 200, 200});
+        ReorderList* list = add<ReorderList>(root, {0, 0, 200, 200});
+        View* first = nullptr;
+        for (int i = 0; i < 3; ++i) {
+            auto item = std::make_unique<View>();
+            if (i == 0) first = item.get();
+            list->add_item(std::move(item));
+        }
+        list->layout_children();
+        int reorders = 0;
+        list->on_reorder = [&](int, int) { ++reorders; };
+        HostPointerSession session(root);
+        CHECK(session.press({100, 10}, MouseButton::left, 0, 1));
+        session.motion({100, 110}, 0);
+        CHECK(list->drop_target_index() == 2);
+        if (cancelled) session.cancel(0, /*buttons_lost=*/true);
+        else session.release({100, 110}, MouseButton::left, 0);
+        CHECK(reorders == (cancelled ? 0 : 1));
+        CHECK(list->index_of(first) == (cancelled ? 0 : 2));
+        CHECK(list->dragging_index() == -1);
+        if (cancelled) CHECK(first->bounds().y == 0);
+    }
 }
 
 } // namespace
