@@ -1227,6 +1227,7 @@ TARGET_CAPABILITIES = {
     "darwin-universal": frozenset({"gpu_renderer", "native_application"}),
     "linux-x64": frozenset({"gpu_renderer"}),
     "windows-x64": frozenset({"gpu_renderer"}),
+    "windows-arm64": frozenset({"gpu_renderer"}),
 }
 
 

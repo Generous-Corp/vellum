@@ -1079,6 +1079,28 @@ class WindowsInertnessTest(unittest.TestCase):
         self.assertIn(self.provider.name, proof["evidence"]["images"])
         self.assertTrue(self.run_verify(target=None)["inert"])
 
+    def test_each_windows_target_reads_only_its_own_machine(self):
+        def set_machine(machine):
+            for image in self.prefix.rglob("*.dll"):
+                self.set_image_machine(image, machine)
+            self.set_image_machine(self.consumer, machine)
+
+        with self.assertRaisesRegex(vi.EvidenceError, "expected a windows-arm64 PE32"):
+            self.run_verify(target="windows-arm64")
+        set_machine(0xAA64)
+        self.assertTrue(self.run_verify(target="windows-arm64")["inert"])
+        for target in ("windows-x64", None):
+            with self.subTest(target=target), self.assertRaisesRegex(vi.EvidenceError, "expected a windows-x64 PE32"):
+                self.run_verify(target=target)
+        with self.assertRaisesRegex(vi.EvidenceError, "unknown SDK target 'windows-arm64ec'"):
+            self.run_verify(target="windows-arm64ec")
+
+    @staticmethod
+    def set_image_machine(path, machine):
+        data = bytearray(path.read_bytes())
+        struct.pack_into("<H", data, 0x84, machine)
+        path.write_bytes(data)
+
     def test_wrong_target_and_missing_archive_are_refused(self):
         with self.assertRaisesRegex(vi.EvidenceError, "target and runtime image manifest disagree"):
             self.run_verify(target="linux-x64")

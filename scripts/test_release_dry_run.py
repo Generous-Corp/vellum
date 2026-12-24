@@ -470,7 +470,7 @@ class PublishStep(unittest.TestCase):
         for platform in platforms:
             suffix = "" if platform == "darwin-arm64" else f"-{platform}"
             expected_assets.update({f"vellum-sdk-0.1.10-{platform}.tar.gz"})
-            if platform not in {"darwin-x64", "linux-arm64"}:
+            if platform not in {"darwin-x64", "linux-arm64", "windows-arm64"}:
                 expected_assets.update({f"vellum-gpu-runtime-0.1.10-{platform}.tar.gz",
                                         f"vellum-rmlui-sdk-0.1.10-{platform}.tar.gz",
                                         f"gpu-runtime-verification{suffix}.json",
@@ -480,11 +480,11 @@ class PublishStep(unittest.TestCase):
             expected_assets.update({f"sdk-verification{suffix}.json", f"sdk-installed-validation{suffix}.json"})
             if platform.startswith("darwin-"):
                 expected_assets.add(f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip")
-            if platform not in {"darwin-x64", "linux-arm64"}:
+            if platform not in {"darwin-x64", "linux-arm64", "windows-arm64"}:
                 expected_assets.add(f"web-payload{suffix}.json")
         expected_assets.add("release-assets-verification.json")
         self.assertEqual(len(release["assets"]), len(expected_assets))
-        self.assertEqual(len(release["assets"]), 55)
+        self.assertEqual(len(release["assets"]), 48)
         for platform in ("darwin-arm64", "darwin-x64"):
             self.assertIn(f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip",
                           {asset["name"] for asset in release["assets"]})
@@ -2567,7 +2567,7 @@ class Wiring(unittest.TestCase):
 
 class IOSSdkReleaseContract(unittest.TestCase):
     def test_publication_companion_gate_matches_each_platform_contract(self) -> None:
-        for platform in ("darwin-x64", *matrix.IOS_PLATFORMS, "darwin-arm64"):
+        for platform in ("darwin-x64", *matrix.IOS_PLATFORMS, "windows-arm64", "darwin-arm64"):
             with self.subTest(platform=platform):
                 done = subprocess.run(
                     [sys.executable, "-I", "scripts/sdk_release_matrix.py", "publication-companions",
@@ -2722,8 +2722,9 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 ))
         self.assertTrue(matrix.application_profile("darwin-universal"))
 
-    def test_ios_publication_has_only_sdk_assets_and_receipts(self) -> None:
-        for platform in matrix.IOS_PLATFORMS:
+    def test_sdk_only_publication_has_only_sdk_assets_and_receipts(self) -> None:
+        # The gpu-runtime and RmlUi companions are built for darwin-arm64 only.
+        for platform in (*matrix.IOS_PLATFORMS, "windows-arm64"):
             with self.subTest(platform=platform):
                 self.assertEqual(matrix.publication_contract(platform),
                                  {"companions": False, "web_payload": False})
