@@ -22,6 +22,7 @@
 #include "accessibility_win_internal.hpp"
 #include "editor_drop_target.hpp"
 #include "software_adapter_policy.hpp"
+#include "wheel_setting.hpp"
 
 #include <bitset>
 #include <chrono>
@@ -600,10 +601,7 @@ public:
         POINT position{client_x(lparam), client_y(lparam)};
         if (!ScreenToClient(hwnd_, &position)) return;
         const float steps = win_input::wheel_steps(static_cast<uint32_t>(wparam), horizontal);
-        UINT lines = 3;
-        SystemParametersInfoW(horizontal ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0,
-                              &lines, 0);
-        const auto distance = win_input::wheel_distance(lines);
+        const auto distance = win_input::user_wheel_distance(horizontal);
         const auto alive = pointer_.alive_token();
         deliver_mouse_wheel(root_, root_point(position.x, position.y), horizontal ? steps : 0.0f,
                             horizontal ? 0.0f : steps,

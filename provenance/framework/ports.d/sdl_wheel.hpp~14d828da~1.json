@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/view/src/sdl_wheel.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Gives the SDL window's wheel events the distance and direction the other window hosts have. Written for Vellum.",
+  "target": null
+}

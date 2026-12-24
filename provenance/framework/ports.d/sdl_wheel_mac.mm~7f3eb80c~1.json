@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/view/platform/mac/sdl_wheel_mac.mm",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Finds the AppKit scroll event behind an SDL wheel event, which SDL reports without saying whether a trackpad sent it. Written for Vellum.",
+  "target": "pulp-view-core"
+}

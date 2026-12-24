@@ -310,6 +310,14 @@
       "sha256": "806dfe3dd4d401992f714271488c34cd7c3e694a2193c590f45cb10c3d88f08e"
     },
     {
+      "file": "provenance/framework/ports.d/sdl_wheel.hpp~14d828da~1.json",
+      "sha256": "57321c8d19663885e51c7b9d1f32b524ed6b1c7a5eb1f3365a68f7aa826e4dc3"
+    },
+    {
+      "file": "provenance/framework/ports.d/sdl_wheel_mac.mm~7f3eb80c~1.json",
+      "sha256": "4abc491efb0e27377635be9cca59794e83095877b303a3ab8d692cb59212fa7a"
+    },
+    {
       "file": "provenance/framework/ports.d/skia_chromium_raw_ptr_compat.cpp~0e3f90e3~1.json",
       "sha256": "43295daa6531aef7311b26afc005a32e6767dc656d574f2e9d6179ba1c8cd5e8"
     },
@@ -364,6 +372,10 @@
     {
       "file": "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~3.json",
       "sha256": "c21110d6a0667f3ab63e7a4de31250fbfbeffe596ea07b1d716cdbda8e9c2e1a"
+    },
+    {
+      "file": "provenance/framework/ports.d/wheel_setting.hpp~cd9aa155~1.json",
+      "sha256": "51cd1ddc1019ecfd9fd7fb5a6ad78b8ab42d63ced92a94eba0637ef2557e7852"
     },
     {
       "file": "provenance/framework/ports.d/win_plugin_input_router.hpp~04aeba92~1.json",
