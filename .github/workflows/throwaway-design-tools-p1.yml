@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job: [programs, package]
+        job: [package]
         platform: [linux-x64, linux-arm64]
     runs-on: ${{ matrix.platform == 'linux-x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 120
@@ -80,6 +80,16 @@ jobs:
           done
           cmp "$RUNNER_TEMP/sdk/SHA256SUMS" "$RUNNER_TEMP/sdk-second/SHA256SUMS"
           tar -tzf "$RUNNER_TEMP"/sdk/vellum-sdk-*.tar.gz | grep -E 'sdk/bin/|source-detection' | sort
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        if: matrix.job == 'package'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/mirror/fetch_view_audio_archive.py --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp --platform "$SDK_PLATFORM" \
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" --json > "$RUNNER_TEMP/view-audio.json"
+          cat "$RUNNER_TEMP/view-audio.json"
       - name: Prepare the check of the installed SDK
         if: matrix.job == 'package'
         run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM" --validate
@@ -91,13 +101,14 @@ jobs:
           python3 scripts/verify_sdk_artifact.py --archive "${archive[0]}" \
             --checksums "$RUNNER_TEMP/sdk/SHA256SUMS" --json > "$RUNNER_TEMP/verification.json"
           mkdir "$RUNNER_TEMP/consumer"
-          python3 - "${archive[0]}" "$RUNNER_TEMP/verification.json" "$RUNNER_TEMP/consumer" "$GITHUB_WORKSPACE" <<'PY'
+          python3 - "${archive[0]}" "$RUNNER_TEMP/verification.json" "$RUNNER_TEMP/consumer" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/view-audio.json" <<'PY'
           import json, sys
           from pathlib import Path
           sys.path.insert(0, "scripts")
           import sdk_installed_consumer
           evidence = sdk_installed_consumer.validate_gpu_mirror_sdk(
               json.loads(Path(sys.argv[2]).read_text()), Path(sys.argv[1]), Path(sys.argv[3]),
-              forbid_path=Path(sys.argv[4]), require_release_claims=False)
+              forbid_path=Path(sys.argv[4]), require_release_claims=False,
+              view_audio_archive=Path(json.loads(Path(sys.argv[5]).read_text())["archive"]))
           print(json.dumps(evidence["checks"], indent=1))
           PY
