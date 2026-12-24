@@ -19,11 +19,20 @@ on:
         type: choice
         options: ['off', 'split', 'on']
         default: 'off'
+      release_legs:
+        description: >-
+          Also build the Intel, iOS and Android release legs, to rehearse a
+          branch before it lands. It signs nothing, and a release still needs
+          its own dry run.
+        required: false
+        type: boolean
+        default: false
   pull_request:
   # The nightly run is the reproducibility backstop: a pull request or queue
   # run builds the SDK once (unless VELLUM_SDK_REPRO_PER_CHANGE is `on`), and
   # merge-queue proofs are reused by the push to main, so this run is what
-  # builds the SDK twice on main's tip.
+  # builds the SDK twice on main's tip. It also builds every release leg, which
+  # otherwise run only on a tag; release-watchdog.yml reports a red one.
   schedule:
     - cron: '23 9 * * *'
   # Merge-queue builds: the queue merges main's tip with the PR head on a
@@ -2606,8 +2615,9 @@ jobs:
   sdk-android-release:
     name: sdk-android-release
     if: >-
-      github.event_name == 'push' &&
-      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
+      (github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))) ||
+      github.event_name == 'schedule' || inputs.release_legs
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -2724,8 +2734,9 @@ jobs:
 
   sdk-intel-release:
     if: >-
-      github.event_name == 'push' &&
-      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
+      (github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))) ||
+      github.event_name == 'schedule' || inputs.release_legs
     runs-on: macos-15-intel
     timeout-minutes: 60
     env:
@@ -2836,8 +2847,9 @@ jobs:
   sdk-ios-device-release:
     name: sdk-ios-device-release
     if: >-
-      github.event_name == 'push' &&
-      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
+      (github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))) ||
+      github.event_name == 'schedule' || inputs.release_legs
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -2936,8 +2948,9 @@ jobs:
   sdk-ios-simulator-release:
     name: sdk-ios-simulator-release
     if: >-
-      github.event_name == 'push' &&
-      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
+      (github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))) ||
+      github.event_name == 'schedule' || inputs.release_legs
     runs-on: macos-15
     timeout-minutes: 60
     steps:

@@ -168,6 +168,12 @@ failed leg, its step and its run. Then:
   run's own GPU run cannot work, because its tag is already deleted;
 - when the dry run was green and a later job failed, use **Re-run failed jobs**, which keeps the green dry run.
 
+A dry run can only tag a reconciled commit on `main`: the release key signs nothing else, and a tag runs the workflows
+of the commit it names, so signing a branch would run unreviewed code under a release-key signature. To rehearse a
+change before it lands, run `gpu-macos.yml` by hand on its branch with `release_legs` on. It builds the same legs with no
+tag, key or draft. It does not count as the green dry run; the push that would sign the release starts that itself.
+Every release leg also builds nightly on `main`.
+
 The SDK finalizer is not required. It runs `main`'s code, so it can be fixed and re-run after the tag exists.
 
 1. `sign-dry-run-tag`, in the `release` environment, picks the newest observatory-reconciled commit on `main`
