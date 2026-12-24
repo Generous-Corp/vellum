@@ -190,6 +190,7 @@ jobs:
           run() { "$(find build-windows -name vellum-framework-widget-bridge-test.exe | head -1)" > out.txt 2>&1; c=$?; echo "$1 exit $c"; grep -aE 'failed|FAIL|runs, hook' out.txt | cut -c1-300; tail -2 out.txt; }
           run "=== with the fix"; status=$c
           git checkout -q 8719f56b51121c63526fe8a93ef5f96bc3aa745e -- framework/core/view/src/widget_bridge/bridge_dispatch.cpp framework/core/view/src/widget_bridge.cpp framework/core/view/js/web-compat-document.js
+          cmake build-windows > configure.txt 2>&1 || { tail -30 configure.txt; exit 1; }
           cmake --build build-windows --config Release --parallel 4 --target vellum-framework-widget-bridge-test > build.txt 2>&1 || { tail -30 build.txt; exit 1; }
           run "=== without the fix"; [ "$c" != 0 ] || status=1
           exit $status
