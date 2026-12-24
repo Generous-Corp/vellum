@@ -1034,6 +1034,7 @@ class VerifyExtractionTests(unittest.TestCase):
             "tools/mirror/consumer/threejs_v8_main.cpp",
             "tools/mirror/consumer/v8_main.cpp",
             "tools/mirror/consumer/android-installed/app.cpp",
+            "tools/mirror/consumer/android-installed/window_host.cpp",
             "tools/mirror/canvas_provider_anchor.cpp",
             "cmake/vellum_js_bytecode_main.cpp",
             "tools/mirror/js-bytecode-consumer/main.cpp",
