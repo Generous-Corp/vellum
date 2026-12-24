@@ -281,11 +281,14 @@ bool is_string(BSTR value, std::wstring_view expected) {
     return value && std::wstring_view(value, SysStringLen(value)) == expected;
 }
 
-void check_name(IUIAutomationElement& element, std::wstring_view expected) {
+bool check_name(IUIAutomationElement& element, std::wstring_view expected) {
     BSTR name = nullptr;
     CHECK(SUCCEEDED(element.get_CurrentName(&name)));
-    CHECK(is_string(name, expected));
+    const bool right = is_string(name, expected);
+    CHECK(right);
+    if (!right) std::printf("  the name is \"%ls\"\n", name ? name : L"");
     SysFreeString(name);
+    return right;
 }
 
 class TestMeter : public View, public AccessibilityValueInterface {
@@ -396,6 +399,30 @@ std::string control_at(void* handle, HWND hwnd, POINT point) {
     return found;
 }
 
+void print_window(const char* what, HWND window) {
+    wchar_t kind[128] = {}, title[128] = {}, program[MAX_PATH] = {};
+    GetClassNameW(window, kind, 128);
+    GetWindowTextW(window, title, 128);
+    DWORD process = 0, length = MAX_PATH;
+    GetWindowThreadProcessId(window, &process);
+    if (const HANDLE owner = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process)) {
+        QueryFullProcessImageNameW(owner, 0, program, &length);
+        CloseHandle(owner);
+    }
+    std::printf("  %s: window %p \"%ls\", class %ls, process %lu %ls\n", what,
+                static_cast<void*>(window), title, kind, process, program);
+}
+
+// The window at the point, and those above `hwnd` that could hide it there.
+void print_windows_in_front(HWND hwnd, POINT point) {
+    print_window("at the point", WindowFromPoint(point));
+    for (HWND above = GetWindow(hwnd, GW_HWNDPREV); above; above = GetWindow(above, GW_HWNDPREV)) {
+        RECT area{};
+        if (IsWindowVisible(above) && GetWindowRect(above, &area) && PtInRect(&area, point))
+            print_window("above the test's window", above);
+    }
+}
+
 void check_bounds_and_hit_testing(bool behind_another_window) {
     View root;
     root.set_bounds({0, 0, 100, 100});
@@ -446,17 +473,15 @@ void check_bounds_and_hit_testing(bool behind_another_window) {
             const HWND front = WindowFromPoint(hit);
             CHECK(!behind_another_window || front != hwnd);
             if (front != hwnd) {
-                wchar_t kind[64] = {}, title[64] = {};
-                GetClassNameW(front, kind, 64);
-                GetWindowTextW(front, title, 64);
-                std::printf("  not checked: the element under a point, behind \"%ls\" (%ls)\n",
-                            title, kind);
+                std::printf("  not checked: the element under a point, another window is there\n");
+                print_windows_in_front(hwnd, hit);
                 continue;
             }
             ComPtr<IUIAutomationElement> from_point;
             CHECK(SUCCEEDED(client.ElementFromPoint(hit, from_point.GetAddressOf())));
             CHECK(from_point != nullptr);
-            if (from_point) check_name(*from_point.Get(), L"Target");
+            if (from_point && !check_name(*from_point.Get(), L"Target"))
+                print_windows_in_front(hwnd, hit);
         }
         if (cover) on_window_thread(hwnd, [&] { DestroyWindow(cover); });
     }, [&] { return UiaClientTransform{dpi, dpi, 30 * dpi, 20 * dpi}; });
