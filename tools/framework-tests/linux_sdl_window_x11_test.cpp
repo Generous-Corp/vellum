@@ -173,7 +173,6 @@ int main(int argc, char** argv) {
         std::printf("SKIP no X display (run under xvfb-run)\n");
         return 77;
     }
-    // Stays open to the end, so the server does not reset before the cases connect.
     Display* probe = framework_test::open_x_display();
     if (!probe) {
         std::printf("SKIP the X display cannot be opened\n");
@@ -181,6 +180,7 @@ int main(int argc, char** argv) {
     }
     int event_base = 0, error_base = 0, major = 0, minor = 0;
     const bool has_xtest = XTestQueryExtension(probe, &event_base, &error_base, &major, &minor);
+    XCloseDisplay(probe);
     if (!has_xtest) {
         std::printf("SKIP the X server has no XTest extension\n");
         return 77;
