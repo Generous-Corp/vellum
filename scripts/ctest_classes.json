@@ -109,6 +109,7 @@
       "vellum.framework.host-param-surface-model",
       "vellum.framework.host-pointer-session",
       "vellum.framework.host-run-loop",
+      "vellum.framework.host-window-input",
       "vellum.framework.interaction-router",
       "vellum.framework.js-bytecode-embed",
       "vellum.framework.jsx-lock",
