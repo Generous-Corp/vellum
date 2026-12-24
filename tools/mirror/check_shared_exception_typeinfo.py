@@ -28,6 +28,9 @@ import sys
 # catch of std::exception still matches. Those two are excluded.
 STD_TYPEINFO = re.compile(r"^_?_ZT[IS](?P<scope>St|NSt3__1)(?P<length>\d+)(?P<rest>.*)$")
 LIBCXX_HIDDEN = frozenset({"bad_function_call", "format_error"})
+# libstdc++'s <bits/shared_ptr_base.h> names this tag's typeinfo in every
+# make_shared caller. It is not an exception, and no code throws or catches it.
+LIBSTDCXX_TAGS = frozenset({"_Sp_make_shared_tag"})
 
 
 def is_local_std_typeinfo(name: str) -> bool:
@@ -40,7 +43,7 @@ def is_local_std_typeinfo(name: str) -> bool:
         return False
     if tail != ("" if match["scope"] == "St" else "E"):
         return False
-    return class_name not in LIBCXX_HIDDEN
+    return class_name not in LIBCXX_HIDDEN | LIBSTDCXX_TAGS
 
 
 def darwin_definitions(listing: str) -> list[str]:
