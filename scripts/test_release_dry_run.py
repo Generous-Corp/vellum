@@ -1728,7 +1728,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                     pass
                 for name in ("SHA256SUMS", "provider.dSYM.zip", "sdk-builder-paths.json"):
                     (gpu / name).write_text("unrelated output\n")
-                script = step_script("gpu-macos.yml", f"Build the {family} SDK release artifact")
+                script = step_script("sdk-mobile-qualification.yml", f"Build the {family} SDK release artifact")
                 checksum = next(line for line in script.splitlines()
                                 if "sort > SHA256SUMS" in line)
                 subprocess.run(["bash", "-euo", "pipefail", "-c", checksum], check=True,
@@ -1751,8 +1751,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "both iOS SDK legs"):
             matrix.legs(missing)
 
-    def test_tagged_source_selects_both_ios_legs(self) -> None:
-        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+    def test_the_selector_reads_the_ios_legs_the_qualification_builds(self) -> None:
+        workflow = (WORKFLOWS / "sdk-mobile-qualification.yml").read_text()
         self.assertIn("sdk-ios-device-release:", workflow)
         self.assertIn("sdk-ios-simulator-release:", workflow)
         self.assertIn("vellum-gpu-ios-device-arm64-evidence", workflow)
@@ -1774,7 +1774,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 fake_python.chmod(0o755)
                 job = f"sdk-ios-{family}-release"
                 section = re.split(r"\n  [A-Za-z0-9_-]+:\n",
-                                   (WORKFLOWS / "gpu-macos.yml").read_text().split(f"  {job}:\n", 1)[1],
+                                   (WORKFLOWS / "sdk-mobile-qualification.yml").read_text().split(f"  {job}:\n", 1)[1],
                                    maxsplit=1)[0]
                 lines = section.splitlines()
                 start = next(i for i, line in enumerate(lines)
@@ -1794,8 +1794,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertTrue((root / f"sdk-ios-{family}" / "pulp-view-audio-archive.json").is_file())
 
-    def test_ios_release_legs_retain_complete_release_evidence(self) -> None:
-        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+    def test_ios_sdk_legs_retain_complete_release_evidence(self) -> None:
+        workflow = (WORKFLOWS / "sdk-mobile-qualification.yml").read_text()
         for job, platform, label in (("sdk-ios-device-release", "ios-device-arm64", "iOS device"),
                                      ("sdk-ios-simulator-release", "ios-simulator-arm64", "iOS simulator")):
             with self.subTest(job=job):
