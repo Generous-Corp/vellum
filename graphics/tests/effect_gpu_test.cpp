@@ -1,6 +1,7 @@
 #include "../src/damage_testing.hpp"
 #include "../src/skia_dawn_surface_test_access.hpp"
 #include "../src/skia_dawn_surface_testing.hpp"
+#include "support/damage_edges.hpp"
 #include "support/scene_capture_harness.hpp"
 #include "support/software_adapter.hpp"
 
@@ -17,6 +18,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -249,9 +251,12 @@ struct SweepCount final {
 };
 
 // Cuts `scene` with a damage rectangle whose left edge, then top edge, steps
-// across the frame one device pixel at a time, comparing each frame with a
-// full redraw.
-SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache) {
+// across the positions of `checked_edges`, comparing each frame with a full
+// redraw.
+// At the edge `stale`, the frame before shows another background, so the pixels
+// outside the damage are wrong there.
+SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache,
+                              std::optional<harness::Edge> stale = {}) {
     SweepCount count;
     auto full = make_surface(scale);
     auto partial = make_surface(scale, layer_cache);
@@ -259,13 +264,17 @@ SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache)
     std::string error;
     if (!full->render(scene, &error)) return {.differing = -1, .first = error};
     const PixelRect frame = frame_rect(scene, scale);
+    const bool software = harness::is_software_adapter(full->evidence().adapter);
     for (const bool vertical : {true, false}) {
         const std::int32_t extent = vertical ? frame.right : frame.bottom;
-        for (std::int32_t edge = 1; edge < extent; ++edge) {
+        for (const auto& [_, edge] :
+             harness::checked_edges(scene, scale, vertical, 1, extent, software)) {
             DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
             damage.add(vertical ? PixelRect{edge, 0, frame.right, frame.bottom}
                                 : PixelRect{0, edge, frame.right, frame.bottom});
-            if (!partial->render(scene, &error) || !partial->render(scene, damage, &error)) {
+            Scene before = scene;
+            if (stale == harness::Edge{vertical, edge}) before.background = Color::hex(0xFFFFFF);
+            if (!partial->render(before, &error) || !partial->render(scene, damage, &error)) {
                 return {.differing = -1, .first = error};
             }
             ++count.edges;
@@ -296,6 +305,10 @@ void sweeps() {
     const auto bare = sweep_damage_edges(control, 2.0F, false);
     expect(bare.differing == 0 && bare.partial > 0,
            "control: the stripes and the front node sweep byte-identical", sweep_detail(bare));
+    const auto stale = sweep_damage_edges(control, 2.0F, false, harness::Edge{true, 1});
+    expect(stale.differing == 1 && stale.partial > 0 && stale.first.starts_with("x=1:"),
+           "negative control: one stale column at one edge fails that edge alone",
+           sweep_detail(stale));
     for (const auto& sweep : effect_scenes()) {
         for (const float scale : {1.0F, 2.0F}) {
             for (const bool cached : {false, true}) {
@@ -1099,6 +1112,15 @@ int main() {
             std::cerr << "FAIL device bootstrap: " << error << '\n';
             return 1;
         }
+        if (const auto surface = make_surface(1.0F)) {
+            const auto& adapter = surface->evidence().adapter;
+            std::cout << "SWEEPS on " << adapter << ": "
+                      << (harness::is_software_adapter(adapter)
+                              ? "every " + std::to_string(harness::kSoftwareEdgeStep) +
+                                    "th edge and those beside drawn bounds (software adapter)"
+                              : std::string("every edge"))
+                      << '\n';
+        }
         pass_captures();
         budget_fallback();
         cached_layers();
@@ -1114,6 +1136,7 @@ int main() {
         std::cerr << "FAIL " << exception.what() << '\n';
         return 1;
     }
+    std::cout << harness::describe_edge_totals() << '\n';
     std::cout << "effects on the GPU " << (failures == 0 ? "passed" : "failed") << '\n';
     return failures == 0 ? 0 : 1;
 }

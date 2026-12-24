@@ -1,6 +1,7 @@
 #include "../src/damage_testing.hpp"
 #include "../src/skia_dawn_surface_test_access.hpp"
 #include "../src/skia_dawn_surface_testing.hpp"
+#include "support/damage_edges.hpp"
 #include "support/scene_capture_harness.hpp"
 #include "support/software_adapter.hpp"
 
@@ -28,6 +29,9 @@ namespace {
 
 using namespace vellum::graphics;
 namespace harness = vellum::graphics::capture_harness;
+using harness::Edge;
+using harness::checked_edges;
+using harness::name_of;
 namespace hooks = vellum::graphics::testing;
 
 int failures = 0;
@@ -989,11 +993,8 @@ bool identical(SkiaDawnSurface& full, SkiaDawnSurface& partial, std::string& mes
     return result == Match::exact || result == Match::rounded;
 }
 
-// Set by main. A software adapter takes about 20 ms for one edge of a sweep, and
-// the sweeps have more than 100,000, so it takes a part of them: every 16th, and
-// those beside the bounds of anything drawn, where a cut is most likely to show.
+// Set by main. A software adapter takes a part of each sweep's edges.
 bool software_adapter = false;
-constexpr std::int32_t kSoftwareEdgeStep = 16;
 
 // A negative control needs one frame that differs, so on a software adapter it
 // stops at the first. It takes the check's edges, then all others.
@@ -1013,41 +1014,6 @@ void expect_with_control(bool holds, bool exact, const std::string& what,
     }
     expect(holds, what, detail);
     expect(control_differs, control, control_detail);
-}
-
-// Where the damage of a swept frame starts: x for a vertical edge, else y.
-struct Edge final {
-    bool vertical = true;
-    std::int32_t at = 0;
-    auto operator<=>(const Edge&) const = default;
-};
-
-std::string name_of(const Edge& edge) {
-    return (edge.vertical ? "x=" : "y=") + std::to_string(edge.at);
-}
-
-// The positions in [first, last) a check's damage edge takes across `scene`.
-std::set<Edge> checked_edges(const Scene& scene, float scale, bool vertical, std::int32_t first,
-                             std::int32_t last) {
-    std::set<Edge> edges;
-    const std::int32_t step = software_adapter ? kSoftwareEdgeStep : 1;
-    for (std::int32_t edge = first; edge < last; edge += step) edges.insert({vertical, edge});
-    if (!software_adapter) return edges;
-    for (const auto& command : make_paint_commands(scene)) {
-        const auto& box = command.bounds;
-        for (const Point corner : {Point{box.x, box.y}, Point{box.x + box.width, box.y},
-                                   Point{box.x, box.y + box.height},
-                                   Point{box.x + box.width, box.y + box.height}}) {
-            const Point at = apply(command.transform, corner);
-            const float position = (vertical ? at.x : at.y) * scale;
-            if (!(position >= 0.0F && position <= static_cast<float>(last))) continue;
-            const auto nearest = static_cast<std::int32_t>(std::lround(position));
-            for (std::int32_t edge = nearest - 1; edge <= nearest + 1; ++edge) {
-                if (edge >= first && edge < last) edges.insert({vertical, edge});
-            }
-        }
-    }
-    return edges;
 }
 
 struct EditOutcome final {
@@ -1201,6 +1167,9 @@ struct SweepOptions final {
     bool against_cache = false;
     // Take this edge alone.
     std::optional<Edge> only{};
+    // At this edge the frame before shows another background, so the pixels
+    // outside the damage are wrong there.
+    std::optional<Edge> stale{};
 };
 
 struct EdgeRange final {
@@ -1216,7 +1185,8 @@ std::vector<Edge> swept_edges(const Scene& scene, float scale,
     std::vector<Edge> edges;
     std::set<Edge> checked;
     for (const auto& range : ranges) {
-        const auto part = checked_edges(scene, scale, range.vertical, range.first, range.last);
+        const auto part = checked_edges(
+            scene, scale, range.vertical, range.first, range.last, software_adapter);
         edges.insert(edges.end(), part.begin(), part.end());
         checked.insert(part.begin(), part.end());
     }
@@ -1271,7 +1241,9 @@ SweepCount sweep_damage_edges(const Scene& scene, float scale, const SweepOption
         DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
         damage.add(edge.vertical ? PixelRect{edge.at, 0, frame.right, frame.bottom}
                                  : PixelRect{0, edge.at, frame.right, frame.bottom});
-        if (!partial->render(scene, &error) || !partial->render(scene, damage, &error)) {
+        Scene before = scene;
+        if (options.stale == edge) before.background = Color::hex(0xFFFFFF);
+        if (!partial->render(before, &error) || !partial->render(scene, damage, &error)) {
             return {.differing = -1, .first = error};
         }
         if (!count_frame(count, options, expected, *partial, edge)) return count;
@@ -1516,6 +1488,16 @@ void gradient_kind_sweeps() {
             }
         }
     }
+}
+
+// Every sweep has to notice a fault at a single edge it takes, however few that is.
+void one_stale_edge_control() {
+    const Edge edge{true, 1};
+    const auto count = sweep_damage_edges(plain_mask_scene(400.0F, 300.0F, MaskMode::alpha), 1.0F,
+                                          {.stale = edge});
+    expect(count.differing == 1 && count.partial > 0 && count.first_edge == edge,
+           "negative control: one stale column at one edge fails that edge alone",
+           sweep_detail(count));
 }
 
 void grouping_sweeps() {
@@ -2931,7 +2913,7 @@ int main(int argc, char** argv) {
             software_adapter = harness::is_software_adapter(adapter);
             std::cout << "SWEEPS on " << adapter << ": "
                       << (software_adapter
-                              ? "every " + std::to_string(kSoftwareEdgeStep) +
+                              ? "every " + std::to_string(harness::kSoftwareEdgeStep) +
                                     "th edge and those beside drawn bounds (software adapter)"
                               : std::string("every edge"))
                       << '\n';
@@ -2962,6 +2944,7 @@ int main(int argc, char** argv) {
         multisampling_cross_pass();
         large_path();
         transformed_blur_reach_sweep();
+        one_stale_edge_control();
         grouping_sweeps();
         faded_group_shadow_tails();
         for (const bool cached : {false, true}) {
@@ -2983,6 +2966,7 @@ int main(int argc, char** argv) {
         std::cerr << "FAIL " << exception.what() << '\n';
         return 1;
     }
+    std::cout << harness::describe_edge_totals() << '\n';
     std::cout << "partial presentation " << (failures == 0 ? "passed" : "failed") << '\n';
     return failures == 0 ? 0 : 1;
 }
