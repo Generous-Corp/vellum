@@ -154,7 +154,7 @@ FRAMEWORK_TEST(a_click_that_still_waits_is_dropped) {
 
 // A view callback can run the event loop itself, as a menu does, and input can
 // be stopped meanwhile. The event it belongs to still finishes afterwards.
-FRAMEWORK_TEST(a_callback_that_waits_in_the_event_loop_survives_the_stop) {
+void check_callback_that_ends_the_input(bool close) {
     enum class In { press, drag, release, gesture_begin, gesture_end, key };
     for (const In in : {In::press, In::drag, In::release, In::gesture_begin, In::gesture_end,
                         In::key}) {
@@ -186,19 +186,26 @@ FRAMEWORK_TEST(a_callback_that_waits_in_the_event_loop_survives_the_stop) {
                 ++calls;
                 if (now != in || stopped) return;
                 stopped = true;
+                if (close) {
+                    driver.close();
+                    return;
+                }
                 CHECK(driver.host->stop_input());
                 const int before = calls;
                 driver.frames();
                 driver.move(20, 20);
                 CHECK(calls == before);
             };
+            // A closed editor's view gets no more events.
+            const auto go_on = [&] { return !(close && stopped); };
             driver.press(60, 40);
-            driver.drag(60, 30);
-            driver.frames();
-            driver.drag(60, 20);
-            driver.release(60, 20);
+            if (go_on()) driver.drag(60, 30);
+            if (go_on()) driver.frames();
+            if (go_on()) driver.drag(60, 20);
+            if (go_on()) driver.release(60, 20);
             if (in == In::key) driver.key();
             CHECK(stopped);
+            if (close) return;
             driver.frames();
             const int before = calls;
             driver.press(60, 40);
@@ -207,6 +214,14 @@ FRAMEWORK_TEST(a_callback_that_waits_in_the_event_loop_survives_the_stop) {
             CHECK(calls == before);
         });
     }
+}
+
+FRAMEWORK_TEST(a_callback_that_waits_in_the_event_loop_survives_the_stop) {
+    check_callback_that_ends_the_input(/*close=*/false);
+}
+
+FRAMEWORK_TEST(a_callback_may_close_the_editor) {
+    check_callback_that_ends_the_input(/*close=*/true);
 }
 
 FRAMEWORK_TEST(a_screen_reader_still_reads_a_stopped_editor) {
