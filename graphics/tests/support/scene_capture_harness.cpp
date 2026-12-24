@@ -370,6 +370,10 @@ PixelComparison compare_pixels(
     return comparison;
 }
 
+bool has_drawn_pixels(std::span<const std::uint8_t> rgba) {
+    return std::any_of(rgba.begin(), rgba.end(), [](std::uint8_t byte) { return byte != 0U; });
+}
+
 Verdict assert_identical(const CaptureResult& expected, const CaptureResult& actual) {
     if (!expected.ok || !actual.ok) {
         return fail("capture failed: " + (expected.ok ? actual.error : expected.error));
@@ -381,6 +385,7 @@ Verdict assert_identical(const CaptureResult& expected, const CaptureResult& act
     if (comparison.differing_pixels != 0) {
         return fail("captures are not byte-identical: " + describe(comparison));
     }
+    if (!has_drawn_pixels(expected.rgba)) return fail("nothing was drawn in either capture");
     return pass();
 }
 
