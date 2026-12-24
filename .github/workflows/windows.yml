@@ -47,3 +47,28 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" commits
+
+  consumer:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - name: Keep line endings as committed
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Pulp at its base with the patch
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" fetch
+      - name: Ninja and cl
+        shell: powershell
+        working-directory: ${{ runner.temp }}/pulp
+        run: tools/ci/windows_build_env.ps1
+      - name: consumer
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" consumer

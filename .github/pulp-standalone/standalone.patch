@@ -82,6 +82,65 @@ index 1f1e0c40b9..3ddc453cac 100644
  bool standalone_text_input_has_focus();
  
  /// Open the processor's contract editor in a native window and run until the
+diff --git a/core/format/include/pulp/format/editor_drop_target.hpp b/core/format/include/pulp/format/editor_drop_target.hpp
+new file mode 100644
+index 0000000000..39b4dd21f2
+--- /dev/null
++++ b/core/format/include/pulp/format/editor_drop_target.hpp
+@@ -0,0 +1,53 @@
++#pragma once
++
++/// @file editor_drop_target.hpp
++/// Files and text the user drags from another application onto an editor.
++///
++/// Most hosts need none of this: an editor's native view takes drops itself.
++/// A host whose own window receives them instead, as the standalone's SDL
++/// window does on Linux, hands them on through this interface. An editor that
++/// takes drops implements it beside `Editor` on the same object, and a host
++/// finds it with `editor_drop_target_of()`. It is a separate interface rather
++/// than new `Editor` members so an editor built against an earlier header
++/// keeps its vtable; without it, the host drops nothing on the editor.
++
++#include <pulp/format/editor_host.hpp>
++
++#include <string>
++#include <vector>
++
++namespace pulp::format {
++
++/// What was dropped: files or text, never both.
++struct EditorDrop {
++    std::vector<std::string> files; ///< absolute paths, UTF-8
++    std::string text;               ///< UTF-8, "\n" between lines; blank lines may be missing
++};
++
++/// One drag at a time: any number of `drag_moved()`, then one `dropped()` or
++/// one `drag_left()`. A host that closes the editor during a drag calls
++/// `drag_left()` before `detach()`.
++///
++/// Positions count from the top left of the parent the editor is attached to,
++/// in that window's own units: pixels on Windows and X11, whatever the display
++/// scale. Every member runs on the host's main thread.
++class EditorDropTarget {
++  public:
++    /// A drag is over the editor. What it carries is known only at the drop.
++    virtual void drag_moved(double x, double y) = 0;
++    /// The user let go. True when the editor used the drop; the standalone
++    /// ignores the answer.
++    virtual bool dropped(const EditorDrop& drop, double x, double y) = 0;
++    /// The drag left the editor or was given up.
++    virtual void drag_left() = 0;
++
++  protected:
++    ~EditorDropTarget() = default;
++};
++
++/// The drop interface of `editor`, or null when it takes no drops this way.
++inline EditorDropTarget* editor_drop_target_of(Editor* editor) {
++    return dynamic_cast<EditorDropTarget*>(editor);
++}
++
++} // namespace pulp::format
 diff --git a/core/format/src/standalone_contract_editor_mac.mm b/core/format/src/standalone_contract_editor_mac.mm
 index 21cfd14092..de722335a1 100644
 --- a/core/format/src/standalone_contract_editor_mac.mm
@@ -900,10 +959,10 @@ index 0000000000..4ab6f2a2f9
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_window.cpp b/core/format/src/standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..c865bb948b
+index 0000000000..951f09fd11
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,602 @@
+@@ -0,0 +1,668 @@
 +#include "standalone_contract_editor_sdl_window.hpp"
 +
 +#include "standalone_contract_editor_rules.hpp"
@@ -911,6 +970,7 @@ index 0000000000..c865bb948b
 +#include "standalone_contract_editor_sdl_platform.hpp"
 +
 +#include <pulp/format/contract_editor_session.hpp>
++#include <pulp/format/editor_drop_target.hpp>
 +#include <pulp/format/processor.hpp>
 +#include <pulp/format/standalone_panel.hpp>
 +#include <pulp/platform/test_visibility.hpp>
@@ -999,6 +1059,7 @@ index 0000000000..c865bb948b
 +    void close() {
 +        if (session_) {
 +            closing_ = true;
++            end_drag();
 +            if (shown_)
 +                session_->visibility_changed(false);
 +            session_->detach();
@@ -1057,6 +1118,48 @@ index 0000000000..c865bb948b
 +        }
 +    }
 +
++    /// Pass on a drag from another application. SDL's window receives it even
++    /// when it is over the editor's child window.
++    void handle_drop(const SDL_DropEvent& event) {
++        if (window_ == nullptr || !session_ || closing_ ||
++            event.windowID != SDL_GetWindowID(window_))
++            return;
++        auto* target = editor_drop_target_of(session_->editor());
++        if (target == nullptr)
++            return;
++        switch (event.type) {
++        case SDL_EVENT_DROP_BEGIN:
++            // Nothing of an earlier drag whose end never came.
++            drop_ = {};
++            break;
++        case SDL_EVENT_DROP_POSITION:
++            dragging_ = true;
++            target->drag_moved(event.x, event.y);
++            break;
++        case SDL_EVENT_DROP_FILE:
++            if (event.data != nullptr)
++                drop_.files.emplace_back(event.data);
++            break;
++        case SDL_EVENT_DROP_TEXT:
++            // SDL sends dropped text one line at a time.
++            if (event.data != nullptr)
++                drop_.text += (drop_.text.empty() ? "" : "\n") + std::string(event.data);
++            break;
++        case SDL_EVENT_DROP_COMPLETE: {
++            const auto drop = std::exchange(drop_, {});
++            if (drop.files.empty() && drop.text.empty()) {
++                end_drag();
++                break;
++            }
++            dragging_ = false;
++            target->dropped(drop, event.x, event.y);
++            break;
++        }
++        default:
++            break;
++        }
++    }
++
 +    /// Take the size the window has now, ahead of the event that reports it.
 +    void follow_window() {
 +        int width = 0, height = 0;
@@ -1069,8 +1172,13 @@ index 0000000000..c865bb948b
 +
 +    /// Bring the window in front of the app's others.
 +    void raise() {
-+        if (shown_)
-+            SDL_RaiseWindow(window_);
++        if (!shown_)
++            return;
++        // Raising alone leaves a minimized window where it is. Restoring any
++        // other would undo a maximized one.
++        if ((SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0)
++            SDL_RestoreWindow(window_);
++        SDL_RaiseWindow(window_);
 +    }
 +
 +    /// The editor's session, or null while there is none to call.
@@ -1085,6 +1193,14 @@ index 0000000000..c865bb948b
 +    }
 +
 +  private:
++    void end_drag() {
++        drop_ = {};
++        if (!std::exchange(dragging_, false))
++            return;
++        if (auto* target = editor_drop_target_of(session_->editor()))
++            target->drag_left();
++    }
++
 +    double window_scale() const {
 +        const double scale =
 +            seams_.window_scale ? seams_.window_scale(window_) : sdl_window_scale(window_);
@@ -1183,6 +1299,8 @@ index 0000000000..c865bb948b
 +    NativeParent parent_;
 +    double scale_ = 1.0;
 +    std::optional<std::pair<int, int>> echo_;
++    EditorDrop drop_;
++    bool dragging_ = false;
 +    bool shown_ = false;
 +    bool closing_ = false;
 +};
@@ -1285,6 +1403,9 @@ index 0000000000..c865bb948b
 +/// The system then keeps the thread in a loop of its own and SDL returns no
 +/// events, but it tells event watches, at timer rate, that the window wants
 +/// drawing. Without this the editor stands still until the button is let go.
++/// SDL does the same while a popup menu owned by the window is open, so an
++/// editor that shows one is ticked from inside its own menu call, as a plug-in
++/// host's timer does too.
 +class SdlLiveFrames {
 +  public:
 +    explicit SdlLiveFrames(std::function<void(SDL_WindowID)> frame) : frame_(std::move(frame)) {
@@ -1453,6 +1574,10 @@ index 0000000000..c865bb948b
 +                    event.window.windowID == settings_id())
 +                    settings->request_close();
 +            }
++        } else if (event.type >= SDL_EVENT_DROP_FILE && event.type <= SDL_EVENT_DROP_POSITION) {
++            window.handle_drop(event.drop);
++            if (settings)
++                settings->window().handle_drop(event.drop);
 +        }
 +        waiting = true;
 +    };
@@ -1550,11 +1675,23 @@ index 0000000000..fe503849e6
 +                             const SdlStandaloneSeams& seams = {});
 +
 +} // namespace pulp::format::detail
+diff --git a/docs/guides/editor-host-contract.md b/docs/guides/editor-host-contract.md
+index d603bdc744..049f774d4c 100644
+--- a/docs/guides/editor-host-contract.md
++++ b/docs/guides/editor-host-contract.md
+@@ -27,6 +27,7 @@ choose at run time.
+ | `VisualPort` | Read access to the lock-free values and meters the audio thread publishes. |
+ | `EditorAutomation` | Optional `capture_png` / `inject_input` / `observe` provider, so tooling can see and drive any editor. |
+ | `EditorAutomationRequests` | Optional status-reporting form of `observe` and `inject_input` on the same object (`editor_automation_requests.hpp`): each returns an `AutomationResult` with a status, a JSON reply, and a reason. Found with `automation_requests_of()`. |
++| `EditorDropTarget` | Optional interface on the same object as `Editor` (`editor_drop_target.hpp`) for files and text that a host's own window receives: `drag_moved`, then one `dropped` or `drag_left`. Found with `editor_drop_target_of()`. The standalone's SDL window uses it. |
+ 
+ Roles are `editor`, `inspector` and `settings`; several editors, of one role or
+ several, can be alive at once over one processor.
 diff --git a/docs/guides/platforms/linux.md b/docs/guides/platforms/linux.md
-index 5016178628..fd5f7cfa33 100644
+index 5016178628..f534641fdd 100644
 --- a/docs/guides/platforms/linux.md
 +++ b/docs/guides/platforms/linux.md
-@@ -47,6 +47,12 @@ sudo dnf install gcc-c++ cmake git alsa-lib-devel
+@@ -47,6 +47,14 @@ sudo dnf install gcc-c++ cmake git alsa-lib-devel
  sudo pacman -S base-devel cmake git alsa-lib
  ```
  
@@ -1563,10 +1700,24 @@ index 5016178628..fd5f7cfa33 100644
 +A standalone app whose editor comes from a UI package opens an X11 window. On a
 +Wayland desktop it needs XWayland, which most distributions install by default;
 +without it the app logs an error that names XWayland and opens no window.
++Native Wayland support is tracked in
++[issue 14115](https://github.com/Generous-Corp/pulp/issues/14115).
 +
  ## External SDKs
  
  ```bash
+diff --git a/docs/status/consumption-profiles.json b/docs/status/consumption-profiles.json
+index 0155179946..9e65edfccf 100644
+--- a/docs/status/consumption-profiles.json
++++ b/docs/status/consumption-profiles.json
+@@ -347,6 +347,7 @@
+       "pulp/format/editor_automation.hpp",
+       "pulp/format/editor_automation_requests.hpp",
+       "pulp/format/editor_automation_result.hpp",
++      "pulp/format/editor_drop_target.hpp",
+       "pulp/format/editor_host.hpp",
+       "pulp/format/editor_host_kind.hpp",
+       "pulp/format/editor_idle_pump.hpp",
 diff --git a/test/cmake/core_runtime_canvas_signal_tests.cmake b/test/cmake/core_runtime_canvas_signal_tests.cmake
 index 9761c58edd..710d8bfedf 100644
 --- a/test/cmake/core_runtime_canvas_signal_tests.cmake
@@ -1637,6 +1788,18 @@ index 9761c58edd..710d8bfedf 100644
  # Test signal source (sine tone, file playback)
  pulp_add_test_suite(pulp-test-test-signal GROUP pulp-test-group-core-standalone
      LIBRARIES ${PULP_TEST_STANDALONE})
+diff --git a/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json b/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
+index 96fedc931e..2c93a05f6e 100644
+--- a/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
++++ b/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
+@@ -75,6 +75,7 @@
+    "core/format/include/pulp/format/editor_automation.hpp",
+    "core/format/include/pulp/format/editor_automation_requests.hpp",
+    "core/format/include/pulp/format/editor_automation_result.hpp",
++   "core/format/include/pulp/format/editor_drop_target.hpp",
+    "core/format/include/pulp/format/editor_host.hpp",
+    "core/format/include/pulp/format/editor_host_kind.hpp",
+    "core/format/include/pulp/format/editor_owner.hpp",
 diff --git a/test/support/plain_contract_processor.hpp b/test/support/plain_contract_processor.hpp
 new file mode 100644
 index 0000000000..e19eee0fd1
@@ -1701,6 +1864,19 @@ index 0000000000..e19eee0fd1
 +};
 +
 +} // namespace pulp::test_support
+diff --git a/test/support/recording_contract_editor.hpp b/test/support/recording_contract_editor.hpp
+index 1fa7b65289..fb3a649bc8 100644
+--- a/test/support/recording_contract_editor.hpp
++++ b/test/support/recording_contract_editor.hpp
+@@ -185,7 +185,7 @@ class RecordingAutomationRequests final : public format::EditorAutomation,
+ 
+ /// 400x300 preferred, 200x150 to 800x600, holds 4:3, refuses anything under
+ /// 200x150, forwards Space and consumes every other key.
+-class RecordingContractEditor final : public format::Editor {
++class RecordingContractEditor : public format::Editor {
+   public:
+     explicit RecordingContractEditor(format::EditorContext& context, format::EditorRole role)
+         : role_(role), context_(context) {
 diff --git a/test/test_standalone_contract_editor_rules.cpp b/test/test_standalone_contract_editor_rules.cpp
 new file mode 100644
 index 0000000000..5f50aebaca
@@ -2147,10 +2323,10 @@ index 0000000000..ba4129cd0b
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_native.cpp b/test/test_standalone_contract_editor_sdl_native.cpp
 new file mode 100644
-index 0000000000..90ab4e90f5
+index 0000000000..b64d450564
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_native.cpp
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,466 @@
 +// test_standalone_contract_editor_sdl_native.cpp: the contract-editor standalone on
 +// Windows and Linux with a real window and a real child window in it. The
 +// child treats the keyboard as an editor that owns it does: on Linux it takes
@@ -2202,11 +2378,13 @@ index 0000000000..90ab4e90f5
 +    bool parent_at_detach = false;
 +};
 +ChildLog g_child;
++ChildLog g_settings; // the plug-in settings editor's child
 +
 +// The platform's child window.
 +#if defined(_WIN32)
 +class Child {
 +  public:
++    explicit Child(ChildLog& log) : log_(&log) {}
 +    bool open(const format::NativeParent& parent, Extent size) {
 +        if (parent.kind != format::NativeParentKind::win32_window)
 +            return false;
@@ -2221,10 +2399,13 @@ index 0000000000..90ab4e90f5
 +                                  static_cast<int>(size.first * scale),
 +                                  static_cast<int>(size.second * scale), parent_, nullptr,
 +                                  cls.hInstance, nullptr);
-+        return window_ != nullptr;
++        if (window_ == nullptr)
++            return false;
++        SetWindowLongPtrW(window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(log_));
++        return true;
 +    }
 +    void close() {
-+        g_child.parent_at_detach = IsWindow(parent_) != 0;
++        log_->parent_at_detach = IsWindow(parent_) != 0;
 +        if (window_ != nullptr)
 +            DestroyWindow(window_);
 +        window_ = nullptr;
@@ -2235,7 +2416,7 @@ index 0000000000..90ab4e90f5
 +                     static_cast<int>(size.second * scale), SWP_NOZORDER | SWP_NOACTIVATE);
 +    }
 +    void idle() {
-+        g_child.focused = GetFocus() == window_;
++        log_->focused = GetFocus() == window_;
 +    }
 +    // Its size in the app window's units, and that window's own size.
 +    std::pair<Extent, Extent> extents() const {
@@ -2244,13 +2425,16 @@ index 0000000000..90ab4e90f5
 +        GetClientRect(parent_, &parent);
 +        return {{child.right, child.bottom}, {parent.right, parent.bottom}};
 +    }
-+    // Press and release a key as a keyboard would, with Ctrl held or not.
-+    void type(char key, bool control) {
++    // Press and release a key as a keyboard would, with Ctrl or Alt held or not.
++    void type(char key, bool control, bool alt = false) {
 +        BYTE keys[256] = {};
 +        GetKeyboardState(keys);
 +        keys[VK_CONTROL] = control ? 0x80 : 0;
++        keys[VK_MENU] = alt ? 0x80 : 0;
 +        SetKeyboardState(keys);
-+        const WPARAM code = key == ' ' ? VK_SPACE : static_cast<WPARAM>(key - 'a' + 'A');
++        const WPARAM code = key == ' '   ? VK_SPACE
++                            : key == ',' ? VK_OEM_COMMA
++                                         : static_cast<WPARAM>(key - 'a' + 'A');
 +        const LPARAM scan =
 +            static_cast<LPARAM>(MapVirtualKeyW(static_cast<UINT>(code), MAPVK_VK_TO_VSC)) << 16;
 +        PostMessageW(window_, WM_KEYDOWN, code, scan | 1);
@@ -2273,18 +2457,21 @@ index 0000000000..90ab4e90f5
 +
 +  private:
 +    static LRESULT CALLBACK proc(HWND window, UINT message, WPARAM w, LPARAM l) {
-+        if (message == WM_KEYDOWN && w == VK_SPACE)
-+            ++g_child.spaces;
-+        if (message == WM_CHAR && w >= 0x20)
-+            g_child.typed += static_cast<char>(w);
++        auto* log = reinterpret_cast<ChildLog*>(GetWindowLongPtrW(window, GWLP_USERDATA));
++        if (log != nullptr && message == WM_KEYDOWN && w == VK_SPACE)
++            ++log->spaces;
++        if (log != nullptr && message == WM_CHAR && w >= 0x20)
++            log->typed += static_cast<char>(w);
 +        return DefWindowProcW(window, message, w, l);
 +    }
++    ChildLog* log_;
 +    HWND parent_ = nullptr;
 +    HWND window_ = nullptr;
 +};
 +#else
 +class Child {
 +  public:
++    explicit Child(ChildLog& log) : log_(&log) {}
 +    bool open(const format::NativeParent& parent, Extent size) {
 +        if (parent.kind != format::NativeParentKind::x11_window)
 +            return false;
@@ -2302,7 +2489,7 @@ index 0000000000..90ab4e90f5
 +    }
 +    void close() {
 +        XWindowAttributes attributes{};
-+        g_child.parent_at_detach = XGetWindowAttributes(display_, parent_, &attributes) != 0;
++        log_->parent_at_detach = XGetWindowAttributes(display_, parent_, &attributes) != 0;
 +        XDestroyWindow(display_, window_);
 +        XCloseDisplay(display_);
 +        display_ = nullptr;
@@ -2323,9 +2510,9 @@ index 0000000000..90ab4e90f5
 +            XEvent event;
 +            XNextEvent(display_, &event);
 +            if (event.type == FocusIn)
-+                g_child.focused = true;
++                log_->focused = true;
 +            if (event.type == FocusOut)
-+                g_child.focused = false;
++                log_->focused = false;
 +            if (event.type == KeyPress || event.type == KeyRelease)
 +                key(event);
 +        }
@@ -2338,7 +2525,7 @@ index 0000000000..90ab4e90f5
 +        return {{child.width, child.height}, {parent.width, parent.height}};
 +    }
 +    // Through the X server, to whichever window has the keyboard.
-+    void type(char key, bool control) {
++    void type(char key, bool control, bool alt = false) {
 +        const auto press = [this](KeySym symbol, bool down) {
 +            XTestFakeKeyEvent(display_, XKeysymToKeycode(display_, symbol), down ? True : False,
 +                              CurrentTime);
@@ -2346,8 +2533,12 @@ index 0000000000..90ab4e90f5
 +        const auto symbol = static_cast<KeySym>(key);
 +        if (control)
 +            press(XK_Control_L, true);
++        if (alt)
++            press(XK_Alt_L, true);
 +        press(symbol, true);
 +        press(symbol, false);
++        if (alt)
++            press(XK_Alt_L, false);
 +        if (control)
 +            press(XK_Control_L, false);
 +        XFlush(display_);
@@ -2359,16 +2550,17 @@ index 0000000000..90ab4e90f5
 +        const KeySym symbol = XLookupKeysym(&event.xkey, 0);
 +        const bool letter = symbol >= XK_a && symbol <= XK_z;
 +        if (event.type == KeyPress && symbol == XK_space)
-+            ++g_child.spaces;
++            ++log_->spaces;
 +        if (letter && (event.xkey.state & ControlMask) == 0) {
 +            if (event.type == KeyPress)
-+                g_child.typed += static_cast<char>(symbol);
++                log_->typed += static_cast<char>(symbol);
 +            return;
 +        }
 +        event.xkey.window = parent_;
 +        event.xkey.subwindow = window_;
 +        XSendEvent(display_, parent_, False, NoEventMask, &event);
 +    }
++    ChildLog* log_;
 +    Display* display_ = nullptr;
 +    Window parent_ = 0;
 +    Window window_ = 0;
@@ -2377,31 +2569,36 @@ index 0000000000..90ab4e90f5
 +#endif
 +
 +Child* g_open_child = nullptr;
++Child* g_open_settings = nullptr;
 +
 +class ChildEditor final : public format::Editor {
 +  public:
++    explicit ChildEditor(format::EditorRole role)
++        : log_(role == format::EditorRole::settings ? g_settings : g_child),
++          open_(role == format::EditorRole::settings ? g_open_settings : g_open_child),
++          child_(log_) {}
 +    bool supports_parent(format::NativeParentKind) const override {
 +        return true;
 +    }
 +    bool attach(const format::NativeParent& parent) override {
 +        if (!child_.open(parent, {static_cast<int>(size_.width), static_cast<int>(size_.height)}))
 +            return false;
-+        g_open_child = &child_;
++        open_ = &child_;
 +        return true;
 +    }
 +    void detach() override {
-+        if (std::exchange(g_open_child, nullptr) != nullptr)
++        if (std::exchange(open_, nullptr) != nullptr)
 +            child_.close();
 +    }
 +    void invalidate() override {
-+        g_open_child = nullptr;
++        open_ = nullptr;
 +    }
 +    format::EditorSize size() const override {
 +        return size_;
 +    }
 +    bool set_size(const format::EditorSize& size) override {
 +        size_ = size;
-+        if (g_open_child != nullptr)
++        if (open_ != nullptr)
 +            child_.resize({static_cast<int>(size.width), static_cast<int>(size.height)});
 +        return true;
 +    }
@@ -2426,23 +2623,25 @@ index 0000000000..90ab4e90f5
 +    }
 +    format::KeyDisposition offer_key(const format::EditorKeyEvent& event) override {
 +        if (event.key == format::EditorKey::space && event.is_down)
-+            ++g_child.offered;
++            ++log_.offered;
 +        return format::KeyDisposition::forward;
 +    }
 +
 +  private:
 +    format::EditorSize size_{400, 300, 1.0};
++    ChildLog& log_;
++    Child*& open_;
 +    Child child_;
 +};
 +
 +class ChildFactory final : public format::EditorFactory {
 +  public:
 +    bool supports(format::EditorRole role) const override {
-+        return role == format::EditorRole::editor;
++        return role == format::EditorRole::editor || role == format::EditorRole::settings;
 +    }
 +    std::unique_ptr<format::Editor> create(format::Processor&, format::EditorContext&,
-+                                           format::EditorRole) override {
-+        return std::make_unique<ChildEditor>();
++                                           format::EditorRole role) override {
++        return std::make_unique<ChildEditor>(role);
 +    }
 +};
 +
@@ -2459,6 +2658,7 @@ index 0000000000..90ab4e90f5
 +TEST_CASE("the standalone hosts a real child window, its size, its focus and its keys",
 +          "[standalone][standalone-sdl-native]") {
 +    g_child = {};
++    g_settings = {};
 +    test_support::PlainContractProcessor processor;
 +    state::StateStore store;
 +    ChildFactory factory;
@@ -2474,6 +2674,17 @@ index 0000000000..90ab4e90f5
 +    const auto fills = [](Extent size) {
 +        const auto [child, parent] = g_open_child->extents();
 +        return child == size && parent == size;
++    };
++    // The settings window: the app's only other one.
++    const auto settings_window = [&]() -> SDL_Window* {
++        SDL_Window* other = nullptr;
++        int count = 0;
++        SDL_Window** windows = SDL_GetWindows(&count);
++        for (int i = 0; i < count; ++i)
++            if (windows[i] != window)
++                other = windows[i];
++        SDL_free(windows);
++        return other;
 +    };
 +    Extent grown{};
 +#if defined(_WIN32)
@@ -2510,6 +2721,35 @@ index 0000000000..90ab4e90f5
 +#endif
 +        {"text still goes to the child", [] { g_open_child->type('b', false); },
 +         [] { return g_child.typed.back() == 'b'; }},
++        {"Ctrl+Alt+comma opens the settings, with the keyboard",
++         [] { g_open_child->type(',', true, true); },
++         [] {
++             if (g_open_settings == nullptr)
++                 return false;
++             const auto [child, parent] = g_open_settings->extents();
++             return child == parent && child.first >= 400 && g_settings.focused;
++         }},
++        {"text goes to the settings", [] { g_open_settings->type('s', false); },
++         [] { return g_settings.typed == "s"; }},
++        // `plays` is checked at the end.
++        {"Space reaches the settings", [] { g_open_settings->type(' ', false); },
++         [] { return g_settings.spaces == 1; }},
++#if defined(_WIN32)
++        // Xvfb has no window manager to minimize a window.
++        {"the shortcut brings minimized settings back",
++         [&] {
++             SDL_MinimizeWindow(settings_window());
++             g_open_child->type(',', true, true);
++         },
++         [&] { return (SDL_GetWindowFlags(settings_window()) & SDL_WINDOW_MINIMIZED) == 0; }},
++#endif
++        {"the settings close alone",
++         [&] {
++             SDL_Event close{.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED};
++             close.window.windowID = SDL_GetWindowID(settings_window());
++             SDL_PushEvent(&close);
++         },
++         [&] { return g_open_settings == nullptr && settings_window() == nullptr; }},
 +    };
 +    std::size_t step = 0;
 +    int waited = 0;
@@ -2551,13 +2791,14 @@ index 0000000000..90ab4e90f5
 +#endif
 +    CHECK(panel.toggles == 1);
 +    CHECK(g_child.parent_at_detach);
++    CHECK(g_settings.parent_at_detach);
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_window.cpp b/test/test_standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..cb4f36d2dc
+index 0000000000..bc15b6aeec
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,618 @@
+@@ -0,0 +1,767 @@
 +// test_standalone_contract_editor_sdl_window.cpp: the contract-editor standalone's SDL window,
 +// on SDL's dummy video driver with a recording editor. No display is needed, so
 +// it runs on every desktop platform, macOS included, where the app itself uses
@@ -2572,6 +2813,7 @@ index 0000000000..cb4f36d2dc
 +
 +#include <pulp/events/main_thread_dispatcher.hpp>
 +#include <pulp/format/contract_editor_session.hpp>
++#include <pulp/format/editor_drop_target.hpp>
 +#include <pulp/state/store.hpp>
 +
 +#include <algorithm>
@@ -2626,7 +2868,7 @@ index 0000000000..cb4f36d2dc
 +            if (frame >= kLastFrame)
 +                close_app();
 +        };
-+        return run_sdl_contract_editor(processor, store, factory, options, seams);
++        return run_sdl_contract_editor(processor, store, *factory_used, options, seams);
 +    }
 +
 +    void push(SDL_Event event) {
@@ -2640,6 +2882,15 @@ index 0000000000..cb4f36d2dc
 +    void close_app() {
 +        id = main_id;
 +        close();
++    }
++    void drop(SDL_EventType type, const char* data = nullptr, float x = 0, float y = 0) {
++        SDL_Event event{};
++        event.type = type;
++        event.drop.windowID = id;
++        event.drop.data = data;
++        event.drop.x = x;
++        event.drop.y = y;
++        SDL_PushEvent(&event);
 +    }
 +    void key(SDL_Scancode scancode, SDL_Keymod mod = SDL_KMOD_NONE, bool down = true,
 +             bool repeat = false) {
@@ -2662,6 +2913,7 @@ index 0000000000..cb4f36d2dc
 +    test_support::PlainContractProcessor processor;
 +    state::StateStore store;
 +    test_support::RecordingContractFactory factory;
++    format::EditorFactory* factory_used = &factory;
 +    StandaloneContractEditorOptions options;
 +    SdlStandaloneSeams seams;
 +    std::function<void(int)> on_frame;
@@ -2673,6 +2925,49 @@ index 0000000000..cb4f36d2dc
 +};
 +
 +using WindowSize = std::pair<int, int>;
++
++// The recording editor, taking drops as well.
++class DropEditor final : public test_support::RecordingContractEditor,
++                         public format::EditorDropTarget {
++  public:
++    DropEditor(format::EditorContext& context, format::EditorRole role)
++        : RecordingContractEditor(context, role),
++          who_(role == format::EditorRole::settings ? "settings " : "") {}
++    void drag_moved(double x, double y) override {
++        note("move " + at(x, y));
++    }
++    bool dropped(const format::EditorDrop& drop, double x, double y) override {
++        std::string what = "drop " + at(x, y);
++        for (const auto& file : drop.files)
++            what += " " + file;
++        if (!drop.text.empty())
++            what += " text:" + drop.text;
++        note(what);
++        return true;
++    }
++    void drag_left() override {
++        note("left");
++    }
++
++  private:
++    static std::string at(double x, double y) {
++        return std::to_string(static_cast<int>(x)) + "," + std::to_string(static_cast<int>(y));
++    }
++    void note(const std::string& call) const {
++        contract_log().calls.push_back(who_ + call);
++    }
++    std::string who_;
++};
++class DropFactory final : public format::EditorFactory {
++  public:
++    bool supports(format::EditorRole role) const override {
++        return role == format::EditorRole::editor || role == format::EditorRole::settings;
++    }
++    std::unique_ptr<format::Editor> create(format::Processor&, format::EditorContext& context,
++                                           format::EditorRole role) override {
++        return std::make_unique<DropEditor>(context, role);
++    }
++};
 +
 +#if defined(__APPLE__)
 +// The session's resize timer as Windows and Linux run it: over the window's own
@@ -3111,6 +3406,101 @@ index 0000000000..cb4f36d2dc
 +    CHECK(contract_log().settings_created == 1);
 +    CHECK(contract_log().settings_idles == 0);
 +    CHECK(contract_log().live == 0);
++}
++
++TEST_CASE("the SDL standalone hands each drag to an editor that takes drops",
++          "[standalone][standalone-sdl-window]") {
++    Run run;
++    DropFactory factory;
++    run.factory_used = &factory;
++    run.scale = 2.0; // positions stay in window units
++    const auto seen = [&] { return std::exchange(contract_log().calls, {}); };
++    run.on_frame = [&](int frame) {
++        if (frame == 1) {
++            seen();
++            run.drop(SDL_EVENT_DROP_BEGIN);
++            run.drop(SDL_EVENT_DROP_POSITION, nullptr, 10, 20);
++            run.drop(SDL_EVENT_DROP_POSITION, nullptr, 30, 40);
++            run.drop(SDL_EVENT_DROP_FILE, "/a.wav", 30, 40);
++            run.drop(SDL_EVENT_DROP_FILE, "/b.wav", 30, 40);
++            run.drop(SDL_EVENT_DROP_COMPLETE, nullptr, 30, 40);
++        }
++        if (frame == 3) {
++            CHECK(seen() ==
++                  std::vector<std::string>{"move 10,20", "move 30,40", "drop 30,40 /a.wav /b.wav"});
++            // Text of three lines is one drop, with nothing left of the last.
++            run.drop(SDL_EVENT_DROP_BEGIN);
++            for (const char* line : {"one", "two", "three"})
++                run.drop(SDL_EVENT_DROP_TEXT, line, 5, 6);
++            run.drop(SDL_EVENT_DROP_COMPLETE, nullptr, 5, 6);
++        }
++        if (frame == 5) {
++            CHECK(seen() == std::vector<std::string>{"drop 5,6 text:one\ntwo\nthree"});
++            // A drag that leaves, and one over another window.
++            run.drop(SDL_EVENT_DROP_BEGIN);
++            run.drop(SDL_EVENT_DROP_POSITION, nullptr, 1, 2);
++            run.drop(SDL_EVENT_DROP_COMPLETE);
++            run.id += 1000;
++            run.drop(SDL_EVENT_DROP_POSITION, nullptr, 3, 4);
++            run.id = run.main_id;
++        }
++        if (frame == 7) {
++            CHECK(seen() == std::vector<std::string>{"move 1,2", "left"});
++            run.drop(SDL_EVENT_DROP_BEGIN);
++            run.drop(SDL_EVENT_DROP_POSITION, nullptr, 7, 8);
++        }
++        if (frame == 9)
++            run.close_app(); // in the middle of a drag
++    };
++    REQUIRE(run());
++    CHECK(count_calls("left") == 1);
++    CHECK(index_of("left") < index_of("detach"));
++}
++
++TEST_CASE("the SDL standalone's settings window takes its own drops and no lost ones",
++          "[standalone][standalone-sdl-window]") {
++    Run run;
++    DropFactory factory;
++    run.factory_used = &factory;
++    run.options.test_open_plugin_settings_frame = 1;
++    run.on_frame = [&](int frame) {
++        if (frame == 4) {
++            REQUIRE(run.id != run.main_id);
++            contract_log().calls.clear();
++            // The first drag never ends; its file must not join the second.
++            run.drop(SDL_EVENT_DROP_BEGIN);
++            run.drop(SDL_EVENT_DROP_FILE, "/lost.wav", 1, 2);
++            run.drop(SDL_EVENT_DROP_BEGIN);
++            run.drop(SDL_EVENT_DROP_FILE, "/a.wav", 3, 4);
++            run.drop(SDL_EVENT_DROP_COMPLETE, nullptr, 3, 4);
++        }
++        if (frame == 6) {
++            CHECK(contract_log().calls == std::vector<std::string>{"settings drop 3,4 /a.wav"});
++            run.close_app();
++        }
++    };
++    REQUIRE(run());
++}
++
++TEST_CASE("an SDL standalone editor without the drop interface hears nothing of a drag",
++          "[standalone][standalone-sdl-window]") {
++    Run run;
++    run.on_frame = [&](int frame) {
++        if (frame == 1) {
++            contract_log().calls.clear();
++            run.drop(SDL_EVENT_DROP_BEGIN);
++            run.drop(SDL_EVENT_DROP_POSITION, nullptr, 10, 20);
++            run.drop(SDL_EVENT_DROP_FILE, "/a.wav", 10, 20);
++            run.drop(SDL_EVENT_DROP_COMPLETE, nullptr, 10, 20);
++        }
++        if (frame == 4) {
++            CHECK(contract_log().calls.empty());
++            run.close();
++        }
++    };
++    REQUIRE(run());
++    CHECK(run.frames == 4);
++    CHECK(count_calls("detach") == 1);
 +}
 +
 +TEST_CASE("a headless SDL standalone run captures its frame and ends",

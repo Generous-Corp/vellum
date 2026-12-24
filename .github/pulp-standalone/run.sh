@@ -65,6 +65,8 @@ controls)
   if [ "${RUNNER_OS:-}" = Windows ]; then
     control "no frames while the window is moved" ${P}_window.cpp \
       "            live.frame_();" "            (void)live;"
+    control "minimized settings are only raised" ${P}_window.cpp \
+      "SDL_RestoreWindow(window_);" "{}"
   else
     control "Ctrl shortcuts are not taken" ${P}_events.cpp \
       "        if (!event.is_repeat && item.action)" "        if (false)"
@@ -76,9 +78,37 @@ controls)
     grep -q "tests failed out of" noxtst.log
     sudo apt-get install -y -qq libxtst-dev > /dev/null
   fi ;;
+consumer)
+  # Install the SDK, hide the checkout, and build and run a project outside it.
+  args=(-DPULP_BUILD_TESTS=OFF -DPULP_ENABLE_GPU=OFF)
+  [ "${RUNNER_OS:-}" = Windows ] && args+=(-DFETCHCONTENT_BASE_DIR="$PWD/fc" -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl)
+  configure build-sdk "${args[@]}"
+  cmake --build build-sdk --parallel 4 --target pulp-sdk-install-dependencies -- -k 0 > sdk.log 2>&1 || {
+    grep -nE "error|FAILED|undefined|unresolved" sdk.log | cut -c1-400 | head -40; exit 1; }
+  work=$(cd .. && pwd)/outside; mkdir -p "$work"
+  [ "${RUNNER_OS:-}" = Windows ] && work=$(cygpath -m "$work")
+  cmake --install build-sdk --prefix "$work/sdk" > install.log 2>&1 || { tail -40 install.log; exit 1; }
+  cp -R "$here/consumer" "$work/src"
+  cd "$work"
+  mv ../pulp ../pulp-hidden || echo "NOT HIDDEN: the checkout is still in place"
+  compilers=(); [ "${RUNNER_OS:-}" = Windows ] && compilers=(-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl)
+  cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$work/sdk" \
+    ${compilers[@]+"${compilers[@]}"} 2>&1 | tail -30
+  cmake --build build 2>&1 | tail -40 | cut -c1-600
+  exe=$(find build -type f \( -name "*ConsumerApp*" -o -name "Consumer App*" \) \( -name "*.exe" -o -perm -u+x ! -name "*.*" \) | head -1)
+  echo "app: $exe"
+  export PULP_AUDIO_DEVICE=null
+  run=(); [ "${RUNNER_OS:-}" = Linux ] && run=(xvfb-run -a)
+  for n in 1 2; do
+    timeout 120 ${run[@]+"${run[@]}"} "$exe" > "run-$n.log" 2>&1 || { cat "run-$n.log"; echo "run $n failed"; exit 1; }
+    echo "=== run $n"; cat "run-$n.log"
+  done
+  grep -q "native window: yes, saved value 0.25" run-1.log
+  grep -q "native window: yes, saved value 0.75" run-2.log
+  grep -q "detached after" run-2.log ;;
 commits)
   # Each commit below the last one, by itself: it must build and pass.
-  for i in 1 2 3 4; do
+  for i in 1 2 3 4 5 6; do
     git reset -q --hard "$base"
     git apply --index "$here/commit-$i.patch"
     test "$(git write-tree)" = "$(tr -d '\r\n' < "$here/commit-$i.tree")"
