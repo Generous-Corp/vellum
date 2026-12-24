@@ -864,6 +864,10 @@ _CSS_RGB = re.compile(
     rf"rgba?\(\s*({_CSS_NUMBER}),\s*({_CSS_NUMBER}),\s*({_CSS_NUMBER})"
     rf"(?:,\s*({_CSS_NUMBER}))?\s*\)"
 )
+_CSS_OKLAB = re.compile(
+    rf"oklab\(\s*({_CSS_NUMBER})\s+({_CSS_NUMBER})\s+({_CSS_NUMBER})"
+    rf"(?:\s*/\s*({_CSS_NUMBER}))?\s*\)"
+)
 _BOX_CORNERS = (
     ("top-left", "TopLeft"), ("top-right", "TopRight"),
     ("bottom-right", "BottomRight"), ("bottom-left", "BottomLeft"),
@@ -878,6 +882,31 @@ def _computed_color(value: str) -> str | None:
     alpha = float(match[4]) if match[4] else 1
     channels.append(alpha * 255)
     encoded = "".join(f"{int(min(255, max(0, channel)) + 0.5):02x}" for channel in channels)
+    return "#" + (encoded[:6] if encoded.endswith("ff") else encoded)
+
+
+def _oklab_stop_color(match: re.Match[str]) -> str | None:
+    lightness, a, b = (float(value) for value in match.groups()[:3])
+    alpha = float(match[4]) if match[4] else 1.0
+    if not 0 <= lightness <= 1 or not 0 <= alpha <= 1 or max(abs(a), abs(b)) > 1:
+        return None
+    # CSS Color 4 OKLab to linear sRGB conversion. The native ramp stores
+    # sRGB stops and converts them back to OKLab for interpolation.
+    l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3
+    m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3
+    s = (lightness - 0.0894841775 * a - 1.2914855480 * b) ** 3
+    channels = (
+        +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    )
+    # Permit excursions that encode to the same 8-bit endpoint after rounding.
+    # Keep wider-gamut stops explicit rather than clipping them silently.
+    if any(not -0.00015 <= value <= 1.00446 for value in channels):
+        return None
+    rgb = [12.92 * value if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
+           for value in channels]
+    encoded = "".join(f"{int(min(1, max(0, value)) * 255 + 0.5):02x}" for value in (*rgb, alpha))
     return "#" + (encoded[:6] if encoded.endswith("ff") else encoded)
 
 
@@ -915,14 +944,26 @@ def _css_components(value: str) -> list[str]:
     return parts
 
 
-def _computed_gradient(layer: str) -> dict[str, Any] | None:
-    match = re.fullmatch(r"(linear|radial)-gradient\((.*)\)", layer)
+def _computed_gradient(layer: str, box: tuple[float, ...] | None = None) -> dict[str, Any] | None:
+    match = re.fullmatch(r"(linear|radial|conic)-gradient\((.*)\)", layer)
     if not match:
         return None
     kind, value = match.groups()
     parts = _css_components(value)
     gradient: dict[str, Any] = {"kind": kind}
-    if kind == "linear":
+    if kind == "conic":
+        preamble = re.fullmatch(
+            rf"(?:from ({_CSS_NUMBER})deg)?(?:\s*at ({_CSS_NUMBER})% ({_CSS_NUMBER})%)?",
+            parts[0],
+        )
+        if preamble:
+            angle, x, y = preamble.groups()
+            gradient.update(angle=float(angle or 0) % 360,
+                            centerX=float(x or 50) / 100, centerY=float(y or 50) / 100)
+            parts.pop(0)
+        else:
+            gradient["angle"] = 0
+    elif kind == "linear":
         directions = {"to top": 0, "to right": 90, "to bottom": 180, "to left": 270}
         if parts[0].startswith("to ") and parts[0] not in directions:
             return None
@@ -969,6 +1010,13 @@ def _computed_gradient(layer: str) -> dict[str, Any] | None:
             if len(position) != 2 or not all(re.fullmatch(percent, value) for value in position):
                 return None
             center = tuple(float(value[:-1]) / 100 for value in position)
+        if looks_like_preamble and radius_values is None:
+            if shape_name != "circle" or box is None or min(box[2:4]) <= 0:
+                return None
+            dx = max(abs(center[0]), abs(1 - center[0])) * box[2]
+            dy = max(abs(center[1]), abs(1 - center[1])) * box[3]
+            radius = math.hypot(dx, dy)
+            radii = (radius / box[2], radius / box[3])
         gradient.update(radiusX=radii[0], radiusY=radii[1], centerX=center[0], centerY=center[1])
         if not looks_like_preamble:
             gradient["_defaultRadialRadius"] = True
@@ -980,11 +1028,25 @@ def _computed_gradient(layer: str) -> dict[str, Any] | None:
     positions = []
     for part in parts:
         color_match = _CSS_RGB.match(part)
-        if color_match is None:
+        if color_match is not None:
+            color = _computed_color(color_match[0])
+        else:
+            color_match = _CSS_OKLAB.match(part)
+            if color_match is None:
+                return None
+            color = _oklab_stop_color(color_match)
+            gradient["interpolation"] = "oklab"
+        if color is None:
             return None
-        color = _computed_color(color_match[0])
         suffix = part[color_match.end():].strip()
         position = _computed_length(suffix, "%")
+        if position is None and kind == "conic" and (angle := _computed_length(suffix, "deg")) is not None:
+            position = angle / 360 * 100
+        if position is None and kind == "linear" and box and (length := _computed_length(suffix)) is not None:
+            radians = math.radians(gradient["angle"])
+            line = abs(math.sin(radians)) * box[2] + abs(math.cos(radians)) * box[3]
+            if line > 0:
+                position = length / line * 100
         if suffix and (position is None or not 0 <= position <= 100):
             return None
         stops.append({"color": color})
@@ -1032,11 +1094,17 @@ def _computed_repeating_linear_gradient(layer: str) -> dict[str, Any] | None:
         return None
     positions = []
     colors = []
+    uses_oklab = False
     for part in parts:
         color_match = _CSS_RGB.match(part)
-        if not color_match:
-            return None
-        color = _computed_color(color_match[0])
+        if color_match:
+            color = _computed_color(color_match[0])
+        else:
+            color_match = _CSS_OKLAB.match(part)
+            if color_match is None:
+                return None
+            color = _oklab_stop_color(color_match)
+            uses_oklab = True
         position = _computed_length(part[color_match.end():].strip())
         if color is None or position is None or position < 0:
             return None
@@ -1052,6 +1120,7 @@ def _computed_repeating_linear_gradient(layer: str) -> dict[str, Any] | None:
         "angle": 180 if angle is None else angle % 360,
         "repeating": True,
         "repeatLength": period,
+        **({"interpolation": "oklab"} if uses_oklab else {}),
         "stops": [{"position": position / period, "color": color}
                   for position, color in zip(positions, colors)],
     }
@@ -1128,7 +1197,7 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         layers = _css_components(computed.get("background-image", "none"))
         gradients = []
         for layer in reversed(layers):
-            gradient = _computed_gradient(layer) or _computed_repeating_linear_gradient(layer)
+            gradient = _computed_gradient(layer, box) or _computed_repeating_linear_gradient(layer)
             if gradient is None:
                 if re.match(r"(?:repeating-)?(?:linear|radial|conic)-gradient\(", layer):
                     raise BackendFailure(
