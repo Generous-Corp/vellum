@@ -92,6 +92,14 @@ void negative_controls(const harness::CaptureResult& empty) {
            "failed capture fails the content floor");
     expect(!harness::assert_identical(failed, empty),
            "failed capture is never identical");
+
+    auto undrawn = empty;
+    std::fill(undrawn.rgba.begin(), undrawn.rgba.end(), std::uint8_t{0});
+    const auto blank = harness::assert_identical(undrawn, undrawn);
+    expect(!blank && blank.message.find("nothing was drawn") != std::string::npos,
+           "two captures with nothing drawn are not a match", blank.message);
+    expect(static_cast<bool>(harness::assert_identical(empty, empty)),
+           "control: a background-only capture matches itself");
 }
 
 void determinism(const harness::CaptureResult& text, const harness::CaptureResult& mesh) {

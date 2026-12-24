@@ -3,6 +3,7 @@
 
 #include <vellum/graphics/dawn_native_bootstrap.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -38,6 +39,11 @@ bool capture(const Scene& scene, Capture& result, bool cached = true) {
     if (!surface || !surface->render(scene, &error) ||
         !surface->capture_rgba(result.rgba, result.width, result.height, &error)) {
         std::cerr << error << '\n';
+        return false;
+    }
+    // Two dropped frames are equal, so a blank one may not reach a comparison.
+    if (std::all_of(result.rgba.begin(), result.rgba.end(), [](std::uint8_t byte) { return byte == 0U; })) {
+        std::cerr << "the captured frame is blank\n";
         return false;
     }
     result.layers = surface->telemetry().layer_count;

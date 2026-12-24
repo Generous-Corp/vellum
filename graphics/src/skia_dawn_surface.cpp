@@ -2289,16 +2289,17 @@ public:
         wgpu::DeviceDescriptor device_descriptor{};
         device_descriptor.label = "Vellum Skia/Dawn Device";
         const wgpu::FeatureName timestamp_feature[] = {wgpu::FeatureName::TimestampQuery};
-        // Timestamp queries wrap the frame's passes. On a software adapter
-        // (Windows WARP) that wrapped recording is dropped, and every frame
-        // reads back empty, so GPU timing is requested for hardware only.
         wgpu::AdapterInfo timing_info{};
         adapter.GetInfo(&timing_info);
         PROBE("adapter type=%d backend=%d device='%s' desc='%s' timestamp_available=%d",
               static_cast<int>(timing_info.adapterType), static_cast<int>(timing_info.backendType),
               string_view(timing_info.device).c_str(), string_view(timing_info.description).c_str(),
               static_cast<int>(static_cast<bool>(adapter.HasFeature(wgpu::FeatureName::TimestampQuery))));
-        if ((timing_info.adapterType != wgpu::AdapterType::CPU || probe_env("VELLUM_PROBE_TIMESTAMP")) &&
+        // Skia times a frame with WriteTimestamp on every backend but Metal, and
+        // Dawn rejects that call, and the whole command buffer with it, unless
+        // the device allows unsafe APIs. Asking for the feature there would blank
+        // every frame, so GPU time is reported on Metal only.
+        if ((platform_backend() == wgpu::BackendType::Metal || probe_env("VELLUM_PROBE_TIMESTAMP")) &&
             adapter.HasFeature(wgpu::FeatureName::TimestampQuery)) {
             device_descriptor.requiredFeatureCount = 1;
             device_descriptor.requiredFeatures = timestamp_feature;
@@ -4620,6 +4621,8 @@ void fail_surface_rebuilds(std::uint32_t count) noexcept { failing_rebuilds = co
 void lose_device_during_frames(std::uint32_t count) noexcept { losing_frames = count; }
 
 void invalidate_submits(std::uint32_t count) noexcept { invalid_submits = count; }
+
+const void* renderer_material_registry() noexcept { return &MaterialRegistry::shared(); }
 
 UncapturedErrors uncaptured_errors_reported() {
     const std::lock_guard lock(uncaptured_errors_mutex);

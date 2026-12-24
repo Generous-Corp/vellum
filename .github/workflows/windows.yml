@@ -154,7 +154,7 @@ jobs:
       - name: Probe
         shell: bash
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           bin=build-windows/bin/Release
           export VELLUM_PROBE=1
           ls -la "$bin" | head -400
@@ -174,7 +174,6 @@ jobs:
       - name: Failing and skipped tests
         shell: bash
         run: |
-          export VELLUM_PROBE=1
           ctest --test-dir build-windows -C Release --output-on-failure --timeout 600 \
             --output-junit "$RUNNER_TEMP/windows-ctest.xml" \
             -E '^vellum\.(install-consumer-nested-libdir|mirror-install-consumer)$' \
