@@ -348,7 +348,9 @@ set(_ios "${_work}/ios-provider")
 file(MAKE_DIRECTORY "${_ios}/cmake" "${_ios}/gpu-runtime")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/../gpu-runtime/cmake" DESTINATION "${_ios}/gpu-runtime")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/../cmake/VellumSkiaDawn.cmake"
-    "${CMAKE_CURRENT_LIST_DIR}/../cmake/skia_dawn_provider.exports" DESTINATION "${_ios}/cmake")
+    "${CMAKE_CURRENT_LIST_DIR}/../cmake/VellumIosStaticProvider.cmake"
+    "${CMAKE_CURRENT_LIST_DIR}/../cmake/skia_dawn_provider_ios.exports"
+    "${CMAKE_CURRENT_LIST_DIR}/../cmake/skia_dawn_provider_ios_anchor.cpp" DESTINATION "${_ios}/cmake")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/../cmake/VellumSkiaDawnPlatform.cmake"
     DESTINATION "${_ios}/cmake")
 set(_ios_key ios-simulator-arm64)
@@ -370,10 +372,10 @@ endfunction()
 file(WRITE "${_ios}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.25)
 project(ios_provider NONE)
-# NONE avoids compiler and SDK discovery. Supply the shared-linker variables
+# NONE avoids compiler and SDK discovery. Supply the static-linker variables
 # that language initialization would normally provide to the host generator.
 include(CMakeInitializeConfigs)
-cmake_initialize_per_config_variable(CMAKE_SHARED_LINKER_FLAGS "Fixture shared linker flags")
+cmake_initialize_per_config_variable(CMAKE_STATIC_LINKER_FLAGS "Fixture static linker flags")
 set(CMAKE_INSTALL_FULL_LIBDIR "${CMAKE_INSTALL_PREFIX}/lib")
 set(CMAKE_INSTALL_INCLUDEDIR include)
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
@@ -392,7 +394,24 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0)
 include(cmake/VellumSkiaDawn.cmake)
 include(gpu-runtime/cmake/GpuRuntimeDawn.cmake)
 gpu_runtime_find_dawn(PLATFORM ios-simulator-arm64 SKIA_DIR "${VELLUM_SKIA_DIR}" REQUIRED)
-get_target_property(_provider vellum-skia-dawn-provider LINK_LIBRARIES)
+# A static archive passes its frameworks on to the consumer's link.
+get_target_property(_provider vellum-skia-dawn-provider INTERFACE_LINK_LIBRARIES)
+get_target_property(_provider_type vellum-skia-dawn-provider TYPE)
+if(NOT _provider_type STREQUAL "STATIC_LIBRARY")
+    message(FATAL_ERROR "The iOS provider is a ${_provider_type}, not a static archive")
+endif()
+if(_provider MATCHES "d3d12|fontconfig|vulkan")
+    message(FATAL_ERROR "The iOS provider links another platform's libraries: ${_provider}")
+endif()
+if(_provider MATCHES "[.]a(;|$)")
+    message(FATAL_ERROR "A consumer would link the renderer archives twice: ${_provider}")
+endif()
+get_target_property(_whole vellum-skia-dawn-provider-code VELLUM_IOS_WHOLE_ARCHIVES)
+get_target_property(_lazy vellum-skia-dawn-provider-code VELLUM_IOS_ARCHIVES)
+if(NOT _whole MATCHES "libskia[.]a" OR NOT _whole MATCHES "libdawn_combined[.]a" OR
+   _whole MATCHES "libsvg[.]a" OR NOT _lazy MATCHES "libsvg[.]a")
+    message(FATAL_ERROR "The iOS provider object is not built from the locked archives: ${_whole} / ${_lazy}")
+endif()
 get_target_property(_dawn VellumGpuRuntime::Dawn INTERFACE_LINK_LIBRARIES)
 if(NOT VELLUM_HAS_SKIA_DAWN OR NOT GPU_RUNTIME_HAS_DAWN)
     message(FATAL_ERROR "iOS renderer inputs were not selected")
@@ -409,13 +428,12 @@ get_target_property(_deployment vellum-skia-dawn-provider MACOSX_DEPLOYMENT_TARG
 if(_deployment)
     message(FATAL_ERROR "The iOS provider inherited a macOS deployment target")
 endif()
-set_target_properties(vellum-skia-dawn-provider PROPERTIES LINKER_LANGUAGE CXX)
-set(CMAKE_LINK_LIBRARY_USING_WHOLE_ARCHIVE "<LINK_ITEM>")
-set(CMAKE_LINK_LIBRARY_USING_WHOLE_ARCHIVE_SUPPORTED TRUE)
+set_target_properties(vellum-skia-dawn-provider-code PROPERTIES LINKER_LANGUAGE CXX)
+set(CMAKE_CXX_CREATE_STATIC_LIBRARY "<CMAKE_AR> <TARGET> <OBJECTS>")
 # Visual Studio requires these even though this fixture never compiles or links.
-foreach(_flag IN ITEMS CMAKE_SHARED_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS_DEBUG
-        CMAKE_SHARED_LINKER_FLAGS_RELEASE CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL
-        CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO)
+foreach(_flag IN ITEMS CMAKE_STATIC_LINKER_FLAGS CMAKE_STATIC_LINKER_FLAGS_DEBUG
+        CMAKE_STATIC_LINKER_FLAGS_RELEASE CMAKE_STATIC_LINKER_FLAGS_MINSIZEREL
+        CMAKE_STATIC_LINKER_FLAGS_RELWITHDEBINFO)
     if(NOT DEFINED ${_flag})
         message(FATAL_ERROR "Configure-only provider lacks ${_flag}")
     endif()
