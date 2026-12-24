@@ -1678,7 +1678,7 @@ def gpu_mirror_tree(tree: Path, suffix: str = ".so", directory: str = "lib", pre
                  for unit in ("canvas", "foundation", "state-core")}}
     manifest = {**images, "compile_definitions": ["VELLUM_RUNTIME_LOG_SHARED_STATE=1"]}
     touch(tree, builder.RUNTIME_IMAGES_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
-    for relative in images.values():
+    for relative in (*images.values(), "bin/vellum-gpu-adapter-probe"):
         touch(tree, relative)
 
 
@@ -2047,6 +2047,18 @@ class ProfileInstallChecks(unittest.TestCase):
             (tree / "mirror/lib/libvellum-mirror-canvas-abc123.so").unlink()
             with self.assertRaisesRegex(builder.ArtifactError, "landed mirror's units"):
                 builder.check_profile_install(tree, builder.sdk_profile("linux-x64"), "linux-x64")
+
+    def test_only_a_linux_tree_needs_the_gpu_adapter_probe(self):
+        for target, layout in (("linux-x64", ()), ("linux-arm64", ()), ("windows-x64", (".dll", "bin", ""))):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
+                tree = Path(text)
+                gpu_mirror_tree(tree, *layout)
+                (tree / "bin/vellum-gpu-adapter-probe").unlink()
+                if target.startswith("windows-"):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
+                    continue
+                with self.assertRaisesRegex(builder.ArtifactError, "did not install bin/vellum-gpu-adapter-probe"):
+                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
 
     def test_a_tree_without_the_gpu_renderer_is_refused(self):
         with tempfile.TemporaryDirectory() as text:
