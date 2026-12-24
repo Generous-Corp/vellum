@@ -1448,6 +1448,7 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
     counts = {"svg": 0, "button": 0}
     lost_box_shadows = 0
     buttons = []
+    controls = []
     pending = [(root, 0, 0)]
     while pending:
         node, parent_x, parent_y = pending.pop()
@@ -1463,7 +1464,14 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
         if layout.get("width", 0) > 0 and layout.get("height", 0) > 0 and shadow != "none":
             lost_box_shadows += len(_css_components(shadow)) - len(
                 properties.get("paint", {}).get("boxShadow", []))
-        role = properties.get("attributes", {}).get("role", "").split()
+        attributes = properties.get("attributes", {})
+        input_type = attributes.get("type", "").lower()
+        if (name == "input" and input_type in {"range", "checkbox", "radio"} and
+                "disabled" not in attributes and
+                styles.get("visibility") not in {"hidden", "collapse"} and
+                layout.get("width", 0) > 0 and layout.get("height", 0) > 0):
+            controls.append({"type": input_type, "domNodeIndex": properties.get("domNodeIndex")})
+        role = attributes.get("role", "").split()
         category = "button" if name == "button" or role[:1] == ["button"] else name
         if category not in counts:
             continue
@@ -1501,6 +1509,14 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
             "disposition": "web-only",
             "message": f"{counts['button']} visible browser buttons have no imported native button behavior.",
             "detail": buttons,
+        })
+    if controls:
+        losses.append({
+            "code": "browser-form-control-unmaterialized",
+            "severity": "warning",
+            "disposition": "unsupported",
+            "message": f"{len(controls)} browser form controls have no native control semantics.",
+            "detail": controls[:32],
         })
     return losses
 

@@ -173,6 +173,26 @@ class LiveBrowserGateTests(unittest.TestCase):
         lower_uniform_dashed_border(skipped)
         self.assertEqual(skipped["children"], [])
 
+    def test_browser_capture_reports_visible_active_form_controls(self) -> None:
+        def field(index: int, attributes: dict, visibility: str = "visible") -> dict:
+            return {"kind": "view", "name": "input", "properties": {
+                "domNodeIndex": index, "attributes": attributes,
+                "layout": {"width": 100, "height": 16},
+                "computedStyles": {"visibility": visibility},
+            }}
+
+        root = {"kind": "view", "children": [
+            field(1, {"type": "range"}), field(2, {"type": "checkbox"}),
+            field(3, {"type": "radio", "disabled": ""}),
+            field(4, {"type": "range"}, "hidden"),
+        ]}
+        loss, = browser_capture_loss_diagnostics(root)
+        self.assertEqual(loss["code"], "browser-form-control-unmaterialized")
+        self.assertEqual(loss["detail"], [
+            {"type": "range", "domNodeIndex": 1},
+            {"type": "checkbox", "domNodeIndex": 2},
+        ])
+
     def test_browser_capture_loss_diagnostics_reports_shadow_svg_and_button_details(self) -> None:
         root = {"kind": "view", "children": [
             {"kind": "view", "name": "svg", "properties": {"layout": {"width": 5, "height": 5},
