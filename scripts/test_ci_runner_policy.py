@@ -3525,6 +3525,10 @@ class RunnerPolicyTests(unittest.TestCase):
         for ref in ("refs/tags/v", "refs/tags/dry-run/v"):
             self.assertIn(f"startsWith(github.ref, '{ref}')", producer)
         self.assertIn("runs-on: macos-15-intel", producer)
+        # The selector knows the job by this name; without it, only a 60-minute
+        # timeout identifies it, and the job's four builds need longer.
+        self.assertIn("    name: sdk-intel-release", producer.splitlines())
+        self.assertIn("    timeout-minutes: 180", producer.splitlines())
         self.assertIn("name: vellum-gpu-macos-intel-evidence", producer)
         self.assertIn("compare_sdk_archives.py", producer)
 
