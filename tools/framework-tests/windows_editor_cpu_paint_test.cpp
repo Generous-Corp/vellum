@@ -1,7 +1,8 @@
 // What a Windows editor window shows without a GPU: one that asked for none, one
 // whose GPU fails to start, and one that loses it later. Also what it shows
-// before it may present. The colours are read back from
-// the screen, because drawing that the window accepts can still stay invisible.
+// before it may present, and that a click hits what is seen at that pixel at
+// every display scale. The colours are read back from the screen, because
+// drawing that the window accepts can still stay invisible.
 
 #include "windows_test_window.hpp"
 
@@ -13,11 +14,18 @@
 
 #include "webgpu/webgpu_cpp.h"
 
+#include <psapi.h>
+
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -95,7 +103,7 @@ struct Editor {
         options.size = {400, 300};
         options.use_gpu = use_gpu;
         host = PluginViewHost::create(root, options);
-        host->set_scale_factor(scale);
+        if (scale > 0) host->set_scale_factor(scale);  // else it follows Windows
     }
     ~Editor() {
         host.reset();
@@ -169,6 +177,203 @@ FRAMEWORK_TEST(an_editor_that_wants_no_gpu_is_painted) {
         CHECK(e.shows_scene());
         e.host->set_size(400, 320);
         CHECK(e.shows_scene());
+    }
+}
+
+// A coloured control that counts the presses it gets.
+struct Mark : View {
+    static constexpr uint32_t colour = 0xF0E020;
+    int presses = 0;
+    void on_mouse_event(const MouseEvent& event) override {
+        if (event.phase == MousePhase::press) ++presses;
+    }
+    void paint(vellum::canvas::Canvas& canvas) override {
+        canvas.set_fill_color(vellum::canvas::Color::hex(colour));
+        canvas.fill_rect(0, 0, bounds().width, bounds().height);
+    }
+};
+
+// A mark at (340, 240) to (380, 280), near the far corner of the editor.
+struct MarkedEditor : Editor {
+    Mark* mark = nullptr;
+
+    MarkedEditor(bool use_gpu, float with_scale) : Editor(use_gpu, with_scale) {
+        auto child = std::make_unique<Mark>();
+        mark = child.get();
+        mark->set_position(View::Position::absolute);
+        mark->set_left(340);
+        mark->set_top(240);
+        mark->flex().preferred_width = 40;
+        mark->flex().preferred_height = 40;
+        mark->set_bounds({340, 240, 40, 40});
+        root.add_child(std::move(child));
+        host->attach_to_parent(parent);
+    }
+
+    // Presses the window that Windows finds at a physical pixel of the editor.
+    // Returns whether the mark got the press.
+    bool press_reaches_mark(int x, int y) const {
+        POINT point{x, y};
+        ClientToScreen(window(), &point);
+        const HWND target = WindowFromPoint(point);
+        if (target != window()) return false;
+        ScreenToClient(target, &point);
+        const int before = mark->presses;
+        const LPARAM at = MAKELPARAM(point.x, point.y);
+        SendMessageW(target, WM_LBUTTONDOWN, MK_LBUTTON, at);
+        SendMessageW(target, WM_LBUTTONUP, 0, at);
+        return mark->presses == before + 1;
+    }
+    bool shows_mark(int x, int y) const {
+        POINT point{x, y};
+        ClientToScreen(window(), &point);
+        const HDC dc = GetDC(nullptr);
+        const COLORREF seen = GetPixel(dc, point.x, point.y);
+        ReleaseDC(nullptr, dc);
+        return std::abs(GetRValue(seen) - 0xF0) <= 3 && std::abs(GetGValue(seen) - 0xE0) <= 3 &&
+               std::abs(GetBValue(seen) - 0x20) <= 3;
+    }
+
+    // The mark's first and last physical pixels show it and take the press.
+    // Their neighbours outside do neither.
+    void check_mark(uint32_t width, uint32_t height) const {
+        const float s = host->scale_factor();
+        std::printf("  %ux%u at %.0f%%\n", width, height, s * 100);
+        RECT client{};
+        GetClientRect(window(), &client);
+        CHECK(client.right == std::lround(width * s));
+        CHECK(client.bottom == std::lround(height * s));
+        CHECK(host->get_size().width == width);
+        CHECK(host->get_size().height == height);
+
+        const auto pixel = [s](int logical) { return static_cast<int>(std::lround(logical * s)); };
+        const int left = pixel(340), top = pixel(240), right = pixel(380), bottom = pixel(280);
+        const int x = (left + right) / 2, y = (top + bottom) / 2;
+        CHECK(run_until([&] { return shows_mark(left, top) && shows_mark(right - 1, bottom - 1); },
+                        5));
+        for (const POINT in : {POINT{left, top}, POINT{right - 1, bottom - 1}}) {
+            CHECK(shows_mark(in.x, in.y));
+            CHECK(press_reaches_mark(in.x, in.y));
+        }
+        for (const POINT out :
+             {POINT{left - 1, y}, POINT{x, top - 1}, POINT{right, y}, POINT{x, bottom}}) {
+            CHECK(!shows_mark(out.x, out.y));
+            CHECK(!press_reaches_mark(out.x, out.y));
+        }
+    }
+
+    void check_at_every_size(const std::function<void(float)>& change_scale) const {
+        check_mark(400, 300);
+        host->set_size(420, 310);
+        check_mark(420, 310);
+        // The scale changes under an open editor, and back.
+        const float opened_at = host->scale_factor();
+        const float other = opened_at == 2.0f ? 1.0f : 2.0f;
+        for (const float next : {other, opened_at}) {
+            change_scale(next);
+            CHECK(host->scale_factor() == next);
+            check_mark(420, 310);
+        }
+    }
+    void check_at_every_size() const {
+        check_at_every_size([this](float next) { host->set_scale_factor(next); });
+    }
+};
+
+// Answers GetDpiForWindow for every module of this process, since a test cannot
+// change the scale of the display it runs on.
+class DisplayDpi {
+public:
+    explicit DisplayDpi(UINT dpi) {
+        answer = dpi;
+        HMODULE modules[512];
+        DWORD bytes = 0;
+        K32EnumProcessModules(GetCurrentProcess(), modules, sizeof modules, &bytes);
+        const size_t count = std::min<size_t>(bytes / sizeof(HMODULE), std::size(modules));
+        for (size_t i = 0; i < count; ++i) replace_in(modules[i]);
+    }
+    ~DisplayDpi() {
+        for (const auto& [slot, original] : replaced_) write(slot, original);
+    }
+    DisplayDpi(const DisplayDpi&) = delete;
+    DisplayDpi& operator=(const DisplayDpi&) = delete;
+    bool in_use() const { return !replaced_.empty(); }
+    static inline UINT answer = 96;
+
+private:
+    static UINT WINAPI answer_dpi(HWND) { return answer; }
+    static void write(ULONG_PTR* slot, ULONG_PTR value) {
+        DWORD before = 0;
+        if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &before)) return;
+        *slot = value;
+        VirtualProtect(slot, sizeof *slot, before, &before);
+    }
+    void replace_in(HMODULE module) {
+        auto* base = reinterpret_cast<std::byte*>(module);
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+        const auto& table = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        if (!table.VirtualAddress) return;
+        const auto* import =
+            reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + table.VirtualAddress);
+        for (; import->Name; ++import) {
+            if (!import->OriginalFirstThunk) continue;
+            const auto* name =
+                reinterpret_cast<const IMAGE_THUNK_DATA*>(base + import->OriginalFirstThunk);
+            auto* slot = reinterpret_cast<IMAGE_THUNK_DATA*>(base + import->FirstThunk);
+            for (; name->u1.AddressOfData; ++name, ++slot) {
+                if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal)) continue;
+                const auto* entry =
+                    reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + name->u1.AddressOfData);
+                if (std::string_view(reinterpret_cast<const char*>(entry->Name)) !=
+                    "GetDpiForWindow")
+                    continue;
+                auto* address = reinterpret_cast<ULONG_PTR*>(&slot->u1.Function);
+                replaced_.emplace_back(address, *address);
+                write(address, reinterpret_cast<ULONG_PTR>(&answer_dpi));
+            }
+        }
+    }
+    std::vector<std::pair<ULONG_PTR*, ULONG_PTR>> replaced_;
+};
+
+FRAMEWORK_TEST(what_is_seen_at_a_pixel_is_what_a_click_there_hits) {
+    for (const float scale : {1.0f, 1.5f, 2.0f}) MarkedEditor(false, scale).check_at_every_size();
+}
+
+FRAMEWORK_TEST(what_the_gpu_shows_at_a_pixel_is_what_a_click_there_hits) {
+    const Environment allow(allow_software, "1");
+    for (const float scale : {1.0f, 1.5f, 2.0f}) {
+        MarkedEditor e(true, scale);
+        if (!has_gpu(e)) return;
+        e.check_at_every_size();
+    }
+}
+
+FRAMEWORK_TEST(a_click_hits_what_is_seen_when_the_editor_follows_windows) {
+    for (const float scale : {1.0f, 1.5f, 2.0f}) {
+        const DisplayDpi display(static_cast<UINT>(scale * 96));
+        CHECK(display.in_use());
+        MarkedEditor e(false, 0);
+        CHECK(e.host->scale_factor() == scale);
+        // Windows tells a top-level window and its children in different ways.
+        for (const UINT message : {UINT{WM_DPICHANGED_AFTERPARENT}, UINT{WM_DPICHANGED}}) {
+            e.host->set_size(400, 300);
+            e.check_at_every_size([&](float next) {
+                DisplayDpi::answer = static_cast<UINT>(next * 96);
+                RECT suggested{0, 0, 10, 10};
+                const bool child = message == WM_DPICHANGED_AFTERPARENT;
+                SendMessageW(e.window(), message,
+                             child ? 0 : MAKEWPARAM(DisplayDpi::answer, DisplayDpi::answer),
+                             child ? 0 : reinterpret_cast<LPARAM>(&suggested));
+            });
+        }
+        // Opened again in a window on another display.
+        e.host->detach();
+        DisplayDpi::answer = scale == 2.0f ? 96 : 192;
+        e.host->attach_to_parent(e.parent);
+        CHECK(e.host->scale_factor() == (scale == 2.0f ? 1.0f : 2.0f));
+        e.check_mark(420, 310);
     }
 }
 
