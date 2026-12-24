@@ -452,6 +452,8 @@ FRAMEWORK_TEST(x11_the_plugin_timer_drives_the_clock_and_the_idle_work) {
     if (!display) return;
     Editor editor(display);
     auto* view = editor.add<Painted>({0, 0, 400, 300});
+    // The attach may have painted already, before this view was there.
+    view->request_repaint();
     CHECK(editor.root.frame_clock() != nullptr);
     if (editor.root.frame_clock() == nullptr) return;
     auto& clock = *editor.root.frame_clock();
