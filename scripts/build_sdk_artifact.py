@@ -29,7 +29,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
-from typing import Iterable
+from typing import Iterable, Iterator
 
 if os.name == "nt":
     import msvcrt
@@ -57,7 +57,7 @@ from sdk_android_binaries import (  # noqa: E402
 from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests)
     MACHO_TEMP_ROOT, canonicalize_macho_temp_root, clear_macho_signature_padding, native_identity, normalize_elf_binary,
     normalize_native_binaries, normalize_pe_binary, pe_checksum, target_architecture,
-    check_web_payload_file,
+    check_web_payload_file, rewrite_builder_roots,
 )
 
 
@@ -889,6 +889,41 @@ def static_archives(install_tree: Path, target: str) -> list[Path]:
                    if not path.is_symlink()})
 
 
+# MSVC records full object and source paths, and /Brepro hashes them into the
+# object stamps, so a Windows build needs the same directory every time.
+WINDOWS_BUILD_ROOT = "vellum-sdk-artifact-windows-build"
+
+
+@contextlib.contextmanager
+def build_root(target: str) -> Iterator[Path]:
+    """The scratch directory a target builds in, removed afterwards."""
+
+    if not target.startswith("windows-"):
+        with tempfile.TemporaryDirectory(prefix="vellum-sdk-artifact-") as name:
+            yield Path(name)
+        return
+    root = Path(tempfile.gettempdir()) / WINDOWS_BUILD_ROOT
+    try:
+        root.mkdir()
+    except FileExistsError:
+        raise ArtifactError(f"the Windows build directory already exists (another build, or a "
+                            f"killed one to remove): {root}") from None
+    try:
+        yield root
+    finally:
+        remove_tree(root)
+
+
+def remove_tree(root: Path) -> None:
+    """Delete a build tree, including the read-only files Git writes on Windows."""
+
+    def writable_then_retry(function, path, _info):
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    shutil.rmtree(root, onerror=writable_then_retry)
+
+
 def deterministic_build_flags(target: str, temporary: Path, canonical_root: str,
                               ndk: Path | None = None) -> dict[str, str]:
     """Compiler and linker flags that keep a target's build reproducible.
@@ -1230,8 +1265,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     sidecar_archive: Path | None = None
 
     try:
-        with tempfile.TemporaryDirectory(prefix="vellum-sdk-artifact-") as temporary_text:
-            temporary = Path(temporary_text)
+        with build_root(target) as temporary:
             build_dir = temporary / "build"
             install_tree = temporary / "install"
             payload = temporary / "payload"
@@ -1282,6 +1316,12 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 remove_install_component(
                     build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install"
                 )
+            if target.startswith("windows-"):
+                # Before normalization, which stamps identities over the bytes.
+                roots = [temporary, temporary.resolve(), repo]
+                if os.environ.get("VELLUM_MIRROR_DEPS_DIR"):
+                    roots.append(Path(os.environ["VELLUM_MIRROR_DEPS_DIR"]).resolve())
+                rewrite_builder_roots(install_tree, map(str, roots), signed_vendor_binaries(target))
             symbols_tree = temporary / "symbols"
             if android_options:
                 split_debug_info(install_tree, symbols_tree, static_archives(install_tree, target),

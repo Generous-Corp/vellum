@@ -26,6 +26,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import sdk_native_binaries  # noqa: E402
+
 import build_sdk_artifact as builder  # noqa: E402
 import sdk_installed_consumer as consumer  # noqa: E402
 import sdk_target_profile as builder_profile  # noqa: E402
@@ -2110,6 +2112,57 @@ class SignedVendorBinaries(unittest.TestCase):
                 builder.normalize_native_binaries(tree, COMMIT, "windows-x64", {})
             with self.assertRaisesRegex(builder.ArtifactError, "differs from its listed digest"):
                 builder.normalize_native_binaries(tree, COMMIT, "windows-x64", {"bin/vendor.dll": "0" * 64})
+
+    def test_builder_directories_are_replaced_in_every_spelling_without_moving_bytes(self):
+        temp = r"C:\Users\runner\AppData\Local\Temp\vellum-sdk-artifact-windows-build"
+        repo = r"D:\a\vellum\vellum"
+        content = b"\0".join((
+            (temp + r"\build\foundation.dir\Release\status.obj").encode(),
+            temp.replace("\\", "/").lower().encode() + b"/_deps/sdl/src/gpu/SDL_gpu.c",
+            (repo + r"\framework\core\events\src\child_process_manager.cpp").encode(),
+            (repo + r"\wide.cpp").encode("utf-16-le"),
+            (repo + "-other\\kept.cpp").encode()))
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "a.lib").write_bytes(content)
+            sdk_native_binaries.rewrite_builder_roots(tree, [temp, repo])
+            rewritten = (tree / "a.lib").read_bytes()
+        self.assertEqual(len(rewritten), len(content))
+        self.assertNotIn(b"runner", rewritten.lower())
+        self.assertIn(b"SDL_gpu.c", rewritten)
+        self.assertIn(rb"V:\vellum-root", rewritten)
+        self.assertNotIn((repo + r"\wide").encode("utf-16-le"), rewritten)
+        self.assertIn((repo + "-other\\kept.cpp").encode(), rewritten)
+        self.assertEqual(rewritten.count((repo + "\\").encode()), 0)
+
+    def test_a_file_that_still_names_a_builder_directory_is_refused(self):
+        root = r"D:\a\vellum\vellum"
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "vendor.exe").write_bytes(root.encode() + b"\\x.cpp\0")
+            # A signed vendor file is not rewritten, so its path stays and is refused.
+            with self.assertRaisesRegex(builder.ArtifactError, "still name a builder directory: vendor.exe"):
+                sdk_native_binaries.rewrite_builder_roots(tree, [root], ["vendor.exe"])
+            sdk_native_binaries.rewrite_builder_roots(tree, [root])
+        with self.assertRaisesRegex(builder.ArtifactError, "too broad"):
+            sdk_native_binaries.rewrite_builder_roots(tree, [r"D:\a"])
+
+    def test_windows_builds_in_one_fixed_directory_and_removes_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with mock.patch.object(builder.tempfile, "gettempdir", return_value=temporary):
+                seen = []
+                for _ in range(2):
+                    with builder.build_root("windows-x64") as root:
+                        seen.append(root)
+                        (root / "object").write_bytes(b"x")
+                        (root / "object").chmod(0o444)
+                        with self.assertRaisesRegex(builder.ArtifactError, "already exists"):
+                            with builder.build_root("windows-arm64"):
+                                pass
+                    self.assertFalse(root.exists())
+        self.assertEqual(seen[0], seen[1])
+        with builder.build_root("linux-x64") as first, builder.build_root("linux-x64") as second:
+            self.assertNotEqual(first, second)
 
 
 if __name__ == "__main__":
