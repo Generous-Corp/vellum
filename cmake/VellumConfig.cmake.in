@@ -96,13 +96,17 @@ endfunction()
 
 # BEGIN windows-runtime
 # Windows has no rpath: an executable finds a DLL beside itself or on PATH, and
-# Skia reads its ICU data from the executable's own directory.
+# Skia reads its ICU data from the executable's own directory. The renderer looks
+# for its fonts from its own DLL upwards, so a copied DLL needs them copied too.
 set_property(GLOBAL PROPERTY VELLUM_PACKAGE_ICU_DATA
     "@PACKAGE_CMAKE_INSTALL_BINDIR@/icudtl.dat")
+set_property(GLOBAL PROPERTY VELLUM_PACKAGE_FONTS
+    "@PACKAGE_CMAKE_INSTALL_DATADIR@/vellum/fonts")
 
 # vellum_copy_windows_runtime(<target>...) copies the DLLs each executable loads,
-# and Skia's icudtl.dat when the package has one, beside it after every link. It
-# does nothing on other systems. Call it in the directory that defines the target.
+# and Skia's icudtl.dat and Vellum's fonts (share/vellum/fonts) when the package
+# has them, beside it after every link. Ship all of them with the program. It does
+# nothing on other systems. Call it in the directory that defines the target.
 function(vellum_copy_windows_runtime)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows")
         return()
@@ -111,6 +115,7 @@ function(vellum_copy_windows_runtime)
     if(NOT EXISTS "${_vellum_icu_data}")
         set(_vellum_icu_data "")
     endif()
+    get_property(_vellum_fonts GLOBAL PROPERTY VELLUM_PACKAGE_FONTS)
     foreach(_vellum_target IN LISTS ARGN)
         # The executable names itself too, so the list is never empty.
         add_custom_command(TARGET "${_vellum_target}" POST_BUILD
@@ -118,6 +123,11 @@ function(vellum_copy_windows_runtime)
                 "$<TARGET_RUNTIME_DLLS:${_vellum_target}>" ${_vellum_icu_data}
                 "$<TARGET_FILE:${_vellum_target}>" "$<TARGET_FILE_DIR:${_vellum_target}>"
             COMMAND_EXPAND_LISTS)
+        if(IS_DIRECTORY "${_vellum_fonts}")
+            add_custom_command(TARGET "${_vellum_target}" POST_BUILD
+                COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_vellum_fonts}"
+                    "$<TARGET_FILE_DIR:${_vellum_target}>/share/vellum/fonts")
+        endif()
     endforeach()
 endfunction()
 # END windows-runtime
