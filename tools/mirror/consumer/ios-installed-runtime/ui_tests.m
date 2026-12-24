@@ -115,6 +115,15 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     XCTFail(@"%@ is %d,%d,%d", name, pixel.red, pixel.green, pixel.blue);
 }
 
+- (void)waitUntilCovered:(CGPoint)item name:(NSString *)name {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
+    do {
+        const Pixel pixel = [self pixel:item in:[self shot:name] zoom:1];
+        if (!matches(pixel, kGrey) && !matches(pixel, kMagenta)) return;
+    } while (deadline.timeIntervalSinceNow > 0);
+    XCTFail(@"%@: nothing covers the button", name);
+}
+
 - (XCUICoordinate *)coordinate:(CGPoint)item zoom:(CGFloat)zoom {
     XCUICoordinate *centre = [self.app coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)];
     return [centre coordinateWithOffset:CGVectorMake(item.x * zoom, item.y * zoom)];
@@ -240,6 +249,43 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
         [self waitFor:round % 2 ? kGrey : kMagenta at:kButton zoom:1 name:@"background-tapped"];
         [self requireMovingStrip:@"background-strip"];
     }
+}
+
+// The open list covers the button. A tap on a row must choose it and not press the button.
+- (void)testDropdownCoversTheViewUnderIt {
+    [self launch:@"dropdown"];
+    const CGPoint field = {0, -45}, second = {60, 11}, third = {60, 35};
+    [self waitFor:kGrey at:kButton zoom:1 name:@"dropdown-before"];
+    [[self coordinate:field zoom:1] tap];
+    [self waitUntilCovered:kButton name:@"dropdown-open"];
+    [[self coordinate:second zoom:1] tap];
+    [self waitFor:kCyan at:kSlider zoom:1 name:@"dropdown-second"];
+    [self waitFor:kGrey at:kButton zoom:1 name:@"dropdown-closed"];
+
+    // A tap outside only closes the list.
+    [[self coordinate:field zoom:1] tap];
+    [self waitUntilCovered:kButton name:@"dropdown-open"];
+    [[self coordinate:kStrip zoom:1] tap];
+    [self waitFor:kGrey at:kButton zoom:1 name:@"dropdown-closed"];
+    XCTAssertTrue(matches([self pixel:kSlider in:[self shot:nil] zoom:1], kCyan), @"the tap outside chose a row");
+
+    [[self coordinate:field zoom:1] tap];
+    [self waitUntilCovered:kButton name:@"dropdown-open"];
+    [[self coordinate:third zoom:1] tap];
+    [self waitFor:kOrange at:kSlider zoom:1 name:@"dropdown-third"];
+}
+
+// The popover must get the press. The button behind it and that button's long-press
+// recognizer must not.
+- (void)testPopoverCoversTheViewUnderIt {
+    [self launch:@"popover"];
+    [self waitFor:kOrange at:kButton zoom:1 name:@"popover-open"];
+    [[self coordinate:kButton zoom:1] pressForDuration:1.5];
+    [self waitFor:kCyan at:kSlider zoom:1 name:@"popover-held"];
+    [[self coordinate:kStrip zoom:1] tap];
+    [self waitFor:kGrey at:kButton zoom:1 name:@"popover-dismissed"];
+    [[self coordinate:kButton zoom:1] pressForDuration:1.5];
+    [self waitFor:kOrange at:kSlider zoom:1 name:@"popover-closed-held"];
 }
 
 - (void)testDesignViewportMapsTouches {
