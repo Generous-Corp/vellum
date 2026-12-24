@@ -13,18 +13,21 @@
     "identity": {
       "build_type": "Release",
       "gpu": true,
-      "processor": "ARM64",
+      "processor": "arm64",
       "skia": true,
       "system": "Windows",
       "text_shaping": true
     },
     "options": {
       "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_CXX_COMPILER_ARCHITECTURE_ID": "ARM64",
       "CMAKE_CXX_COMPILER_ID": "MSVC",
       "CMAKE_CXX_SIMULATE_ID": "",
+      "CMAKE_GENERATOR_PLATFORM": "ARM64",
       "CMAKE_SYSTEM_NAME": "Windows",
-      "CMAKE_SYSTEM_PROCESSOR": "ARM64",
+      "CMAKE_SYSTEM_PROCESSOR": "arm64",
       "MSVC": "1",
+      "PULP_ANDROID_UI": "ON",
       "PULP_AUDIO_QUALITY_LAB_GATE": "OFF",
       "PULP_AUV3_DISABLE_LIBRARY_VALIDATION": "OFF",
       "PULP_BENCHMARK": "OFF",
@@ -110,7 +113,7 @@
       "PULP_RUST_CLI_TARGET": "",
       "PULP_SANITIZER": "",
       "PULP_SIMD_BACKEND": "auto",
-      "PULP_SKIA_AUTOFETCH": "ON",
+      "PULP_SKIA_AUTOFETCH": "OFF",
       "PULP_STRICT_PLUGIN_IDENTITY": "OFF",
       "PULP_SYSTEM_ICU": "OFF",
       "PULP_TEST_PCH": "OFF",
@@ -132,7 +135,7 @@
       "PULP_VIEW_JS_DIR": "core/view/js",
       "PULP_VULKAN_AVAILABLE": "OFF"
     },
-    "options_sha256": "38832bb7da893d948e0b665ad9c040b0fa9326cc88c817c300e30535f638e5f7"
+    "options_sha256": "7c6d6d24bb6383eb74eafba58faa9fde7a087332c35807b60af7a2f9944f1f41"
   },
   "external_inputs": [
     {
@@ -529,7 +532,7 @@
         "core/runtime/CMakeLists.txt",
         "core/runtime/include/pulp/runtime/build_info.hpp.in"
       ],
-      "sha256": "d00b7779f7f0d2304c177cabbdcf1a963707f1cab3fb0468aba79d9445782381"
+      "sha256": "a737baadf9df5f26cf48cc51bcf2c20579dfc07b069831cc7edead0716732f4c"
     }
   ],
   "missing_targets": [],
@@ -578,7 +581,6 @@
         "external/pugixml"
       ],
       "link_targets": [
-        "ZERO_CHECK",
         "everest",
         "hwy",
         "mbedcrypto",
@@ -610,7 +612,6 @@
     }
   ],
   "transitive_link_targets": [
-    "ZERO_CHECK",
     "everest",
     "hwy",
     "mbedcrypto",
