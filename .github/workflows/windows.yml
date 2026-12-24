@@ -119,6 +119,24 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
 
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        if: matrix.mirror_gpu == 'ON'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The installed package test proves the mirror's view unit inert
+          # against this archive's symbols, so it has to be the Windows build.
+          tmp="$(cygpath -m "$RUNNER_TEMP")"
+          python3 -I tools/mirror/fetch_view_audio_archive.py \
+            --root "$(cygpath -m "$GITHUB_WORKSPACE")" \
+            --repository Generous-Corp/pulp \
+            --platform "$WINDOWS_RENDERER_PLATFORM" \
+            --output-dir "$tmp/pulp-view-audio"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
+            "$tmp/pulp-view-audio/pulp-view-audio.lib" >> "$GITHUB_ENV"
+
       - name: Configure
         shell: bash
         run: |
@@ -128,6 +146,7 @@ jobs:
             renderer_args=(
               -DCMAKE_BUILD_TYPE=Release
               "-DVELLUM_SKIA_ARCHIVE=${VELLUM_SKIA_ARCHIVE:?missing locked renderer archive}"
+              "-DVELLUM_VIEW_AUDIO_ARCHIVE=${VELLUM_VIEW_AUDIO_ARCHIVE:?missing pinned view-audio archive}"
             )
           fi
           cmake -S . -B build-windows \
