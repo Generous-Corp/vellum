@@ -9,6 +9,7 @@
 #include <vellum/view/view.hpp>
 
 #include "../../framework/core/view/platform/win/accessibility_win_internal.hpp"
+#include "../../framework/core/view/platform/win/accessibility_win_providers.hpp"
 
 #include <UIAutomation.h>
 #include <wrl/client.h>
@@ -524,6 +525,30 @@ bool pattern_available(IUIAutomationElement& element, PROPERTYID property) {
     return result;
 }
 
+// The pattern object of the first control, without UIA's client in between.
+template <typename Provider>
+ComPtr<Provider> first_control_pattern(void* handle, HWND hwnd, PATTERNID id) {
+    ComPtr<Provider> pattern;
+    on_window_thread(hwnd, [&] {
+        ComPtr<IRawElementProviderFragment> fragment;
+        CHECK(SUCCEEDED(static_cast<UiaSession*>(handle)->host_provider.load()->Navigate(
+            NavigateDirection_FirstChild, fragment.GetAddressOf())));
+        ComPtr<IRawElementProviderSimple> control;
+        ComPtr<IUnknown> unknown;
+        if (fragment) CHECK(SUCCEEDED(fragment.As(&control)));
+        if (control) CHECK(SUCCEEDED(control->GetPatternProvider(id, unknown.GetAddressOf())));
+        if (unknown) CHECK(SUCCEEDED(unknown.As(&pattern)));
+    });
+    CHECK(pattern != nullptr);
+    return pattern;
+}
+
+// What a client gets for a disabled control. Windows Server 2022 reads
+// IsReadOnly first and refuses the write itself, without asking the provider.
+bool refuses_disabled_control(HRESULT result) {
+    return result == UIA_E_ELEMENTNOTENABLED || result == static_cast<HRESULT>(UIA_E_INVALIDOPERATION);
+}
+
 FRAMEWORK_TEST(windows_uia_disabled_range_refuses_set_value) {
     View root;
     auto slider = std::make_unique<TestMeter>();
@@ -533,7 +558,7 @@ FRAMEWORK_TEST(windows_uia_disabled_range_refuses_set_value) {
     slider_view->set_current_value(0.25);
     root.add_child(std::move(slider));
 
-    with_uia_client(root, [&](IUIAutomation& client, HWND hwnd, void*) {
+    with_uia_client(root, [&](IUIAutomation& client, HWND hwnd, void* handle) {
         auto window = window_element(client, hwnd);
         if (!window) return;
         auto element = find_element(client, *window.Get(), UIA_NamePropertyId, L"Slider");
@@ -543,15 +568,21 @@ FRAMEWORK_TEST(windows_uia_disabled_range_refuses_set_value) {
         // that cached it before the View was disabled would hold it.
         auto pattern = current_pattern<IUIAutomationRangeValuePattern>(
             *element.Get(), UIA_RangeValuePatternId);
-        if (!pattern) return;
+        auto provider = first_control_pattern<IRangeValueProvider>(
+            handle, hwnd, UIA_RangeValuePatternId);
+        if (!pattern || !provider) return;
         CHECK(SUCCEEDED(pattern->SetValue(0.5)));
         double value = 0.0;
         on_window_thread(hwnd, [&] { value = slider_view->get_current_value(); });
         CHECK(value == 0.5);
 
         on_window_thread(hwnd, [&] { slider_view->set_access_disabled("true"); });
-        CHECK(pattern->SetValue(0.9) == UIA_E_ELEMENTNOTENABLED);
-        on_window_thread(hwnd, [&] { value = slider_view->get_current_value(); });
+        CHECK(refuses_disabled_control(pattern->SetValue(0.9)));
+        on_window_thread(hwnd, [&] {
+            CHECK(slider_view->get_current_value() == 0.5);
+            CHECK(provider->SetValue(0.9) == UIA_E_ELEMENTNOTENABLED);
+            value = slider_view->get_current_value();
+        });
         CHECK(value == 0.5);
         BOOL read_only = FALSE;
         CHECK(SUCCEEDED(pattern->get_CurrentIsReadOnly(&read_only)));
@@ -570,7 +601,7 @@ FRAMEWORK_TEST(windows_uia_disabled_text_refuses_set_value) {
     field_view->set_text("before");
     root.add_child(std::move(field));
 
-    with_uia_client(root, [&](IUIAutomation& client, HWND hwnd, void*) {
+    with_uia_client(root, [&](IUIAutomation& client, HWND hwnd, void* handle) {
         auto window = window_element(client, hwnd);
         if (!window) return;
         auto element = find_element(client, *window.Get(), UIA_NamePropertyId, L"Field");
@@ -578,7 +609,8 @@ FRAMEWORK_TEST(windows_uia_disabled_text_refuses_set_value) {
         if (!element) return;
         auto pattern = current_pattern<IUIAutomationValuePattern>(
             *element.Get(), UIA_ValuePatternId);
-        if (!pattern) return;
+        auto provider = first_control_pattern<IValueProvider>(handle, hwnd, UIA_ValuePatternId);
+        if (!pattern || !provider) return;
         BSTR edited = SysAllocString(L"edited");
         CHECK(SUCCEEDED(pattern->SetValue(edited)));
         SysFreeString(edited);
@@ -588,9 +620,13 @@ FRAMEWORK_TEST(windows_uia_disabled_text_refuses_set_value) {
 
         on_window_thread(hwnd, [&] { field_view->set_access_disabled("true"); });
         BSTR refused = SysAllocString(L"refused");
-        CHECK(pattern->SetValue(refused) == UIA_E_ELEMENTNOTENABLED);
+        CHECK(refuses_disabled_control(pattern->SetValue(refused)));
         SysFreeString(refused);
-        on_window_thread(hwnd, [&] { text = field_view->get_text(); });
+        on_window_thread(hwnd, [&] {
+            CHECK(field_view->get_text() == "edited");
+            CHECK(provider->SetValue(L"refused") == UIA_E_ELEMENTNOTENABLED);
+            text = field_view->get_text();
+        });
         CHECK(text == "edited");
     });
 }

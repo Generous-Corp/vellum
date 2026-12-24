@@ -773,7 +773,7 @@ if(VELLUM_ENABLE_V8)
         VELLUM_TEST_EXPECTED_V8_VERSION="${VELLUM_V8_VERSION}")
 else()
     set_tests_properties(vellum.framework.v8-engine PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS quickjs_is_not_reported_as_v8\n.*8 cases, 7 failed")
+        PASS_REGULAR_EXPRESSION "PASS quickjs_is_not_reported_as_v8\n.*9 cases, 8 failed")
 endif()
 
 # The Draco decoder is built in only with VELLUM_ENABLE_DRACO. The test expects
