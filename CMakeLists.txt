@@ -73,6 +73,18 @@ if(VELLUM_ENABLE_ADDRESS_SANITIZER)
     add_link_options(-fsanitize=address)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(cmake/VellumElfExports.cmake)
+    # GCC marks an inline function's static STB_GNU_UNIQUE, which the loader
+    # shares by name across the whole process, two plug-ins included, and which
+    # keeps a library from ever unloading.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-gnu-unique>")
+    endif()
+    # Once every library exists, so that a new one is covered too.
+    cmake_language(DEFER CALL vellum_limit_elf_exports)
+endif()
+
 # The minimum macOS every Vellum binary declares. It is 13.3, not the 13.0 the
 # locked Dawn archive's objects need, because the mirrored runtime formats
 # floating-point values with std::format, and libc++.dylib exports the
