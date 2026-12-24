@@ -383,6 +383,24 @@ FRAMEWORK_TEST(a_click_may_close_the_editor) {
     CHECK(!IsWindow(e.child));
 }
 
+FRAMEWORK_TEST(a_press_a_drag_or_a_release_may_close_the_editor) {
+    for (const MousePhase phase : {MousePhase::press, MousePhase::drag, MousePhase::release}) {
+        Editor e(1.0f);
+        int calls = 0;
+        e.pad->on_pointer_event = [&](const MouseEvent& event) {
+            if (event.phase != phase) return;
+            ++calls;
+            e.host.reset();
+        };
+        // Windows ignores a message to a window that is gone.
+        e.send(WM_LBUTTONDOWN, MK_LBUTTON, 120, 70);
+        e.send(WM_MOUSEMOVE, MK_LBUTTON, 120, 80);
+        e.send(WM_LBUTTONUP, 0, 120, 80);
+        CHECK(calls == 1);
+        CHECK(!IsWindow(e.child));
+    }
+}
+
 FRAMEWORK_TEST(an_exception_from_a_control_ends_only_its_press) {
     Editor e(1.0f);
     int clicks = 0;
