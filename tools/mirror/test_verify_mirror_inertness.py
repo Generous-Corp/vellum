@@ -191,6 +191,52 @@ class ElfFloorTest(unittest.TestCase):
         self.assertEqual(pulp["defined_any"](ELF_FLOOR_LISTING) - weak, ELF_FLOOR_STRONG)
 
 
+# What a Linux pulp-view-audio archive holds of DesignFrameView, a view-core
+# class: its inline members and the static inside one of them. OwnedWidget is
+# the archive's own.
+UNIQUE_LISTING = (
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZN4pulp4view11OwnedWidget5paintEv T 0 10\n"
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZNK4pulp4view15DesignFrameView15intrinsic_widthEv W 0 8\n"
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZGVZNK4pulp4view15DesignFrameView14element_actionB5cxx11EiE6kEmpty u 0 8\n"
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZZNK4pulp4view15DesignFrameView14element_actionB5cxx11EiE6kEmpty u 0 20\n"
+)
+DESIGN_FRAME_RTTI = ("typeinfo for vellum::view::DesignFrameView", "typeinfo name for vellum::view::DesignFrameView",
+                     "vtable for vellum::view::DesignFrameView")
+
+
+class UniqueSymbolOwnershipTest(unittest.TestCase):
+    """GNU unique is vague linkage: it owns no class, and is still a definition."""
+
+    def findings(self, listing: str, *names: str) -> list[str]:
+        return vi.symbol_report({"provider": list(names)}, view_unit_packaged=True,
+                                floor=vi.build_floor(listing), name_debts=vi.NAME_DEBTS)["audio"]
+
+    def test_an_inline_functions_static_does_not_own_design_frame_view(self) -> None:
+        self.assertEqual(self.findings(UNIQUE_LISTING, *DESIGN_FRAME_RTTI), [])
+        self.assertEqual(vi.build_floor(UNIQUE_LISTING).owned_classes, {"pulp::view::OwnedWidget"})
+        # Mach-O marks the same static weak, and gives the same answer.
+        weak = UNIQUE_LISTING.replace(" u 0 ", " V 0 ")
+        self.assertEqual(vi.build_floor(weak).owned_classes, {"pulp::view::OwnedWidget"})
+
+    def test_a_strong_method_vtable_or_typeinfo_still_owns_the_class(self) -> None:
+        for symbol in ("_ZN4pulp4view15DesignFrameView5paintEv T", "_ZTVN4pulp4view15DesignFrameViewE D",
+                       "_ZTIN4pulp4view15DesignFrameViewE R"):
+            with self.subTest(symbol=symbol):
+                listing = UNIQUE_LISTING + f"libpulp-view-audio.a[frame.cpp.o]: {symbol} 0 10\n"
+                self.assertEqual(self.findings(listing, *DESIGN_FRAME_RTTI),
+                                 [f"provider: {name}" for name in DESIGN_FRAME_RTTI])
+
+    def test_a_strong_copy_of_a_unique_symbol_still_owns(self) -> None:
+        line = UNIQUE_LISTING.splitlines()[-1]
+        self.assertIn("pulp::view::DesignFrameView",
+                      vi.build_floor(UNIQUE_LISTING + line.replace(" u ", " D ") + "\n").owned_classes)
+
+    def test_a_copy_of_the_unique_symbol_itself_still_fails(self) -> None:
+        names = ["vellum::view::DesignFrameView::element_action[abi:cxx11](int) const::kEmpty",
+                 "guard variable for vellum::view::DesignFrameView::element_action[abi:cxx11](int) const::kEmpty"]
+        self.assertEqual(self.findings(UNIQUE_LISTING, *names), [f"provider: {name}" for name in names])
+
+
 # `nm -g -P` and `nm -g -m` of one Mach-O archive. Apple's nm prints the weak
 # inline definition and the weak vtable with strong letters; only -m marks them.
 MACHO_P = (
@@ -268,6 +314,45 @@ class NameDebtTest(unittest.TestCase):
         self.assertEqual(report["audio"], ["provider: pulp::view::SpectrumAnalyzer::paint()",
                                            "provider: pulp::view::WaveformRecorderPanel::paint()"])
         self.assertEqual(sum(len(hits) for hits in report["debts"].values()), 0)
+
+    # What GNU nm demangles from a Linux provider for the one std::function
+    # WaveformRecorder::set_state builds.
+    RECORDER_CLOSURE = ("vellum::view::WaveformRecorder::set_state(vellum::view::WaveformRecorder::State, "
+                        "vellum::view::Notify)::{lambda()#1}")
+    RECORDER_INVOKE = f"std::_Function_handler<void (), {RECORDER_CLOSURE}>::_M_invoke(std::_Any_data const&)"
+    RECORDER_MANAGER = (f"std::_Function_handler<void (), {RECORDER_CLOSURE}>::_M_manager("
+                        "std::_Any_data&, std::_Any_data const&, std::_Manager_operation)")
+
+    def test_the_libstdcxx_wrapper_of_the_recorder_closure_is_the_same_debt(self) -> None:
+        names = [self.RECORDER_INVOKE, self.RECORDER_MANAGER]
+        names += [name.replace("vellum::", "pulp::") for name in names]
+        report = self.report(*names)
+        self.assertEqual(report["audio"], [])
+        self.assertEqual(sorted(report["debts"]["view-core-waveform-recorder"]),
+                         sorted(f"provider: {name}" for name in names))
+
+    def test_any_other_libstdcxx_wrapper_naming_the_recorder_fails(self) -> None:
+        invoke = self.RECORDER_INVOKE
+        refused = {
+            "another method": invoke.replace("::set_state(", "::set_level("),
+            "another overload": invoke.replace(", vellum::view::Notify)", ")"),
+            "another closure of the method": invoke.replace("#1}", "#2}"),
+            "another callable signature": invoke.replace("<void ()", "<void (float)"),
+            "another return type": invoke.replace("<void ()", "<bool ()"),
+            "another class": invoke.replace("::WaveformRecorder::set_state", "::WaveformView::set_state"),
+            "text before the wrapper": "vellum::view::Knob::paint() " + invoke,
+            "the wrapper as an argument": f"std::vector<{invoke[:invoke.index('::_M_')]} >::clear()",
+            "text after the wrapper": invoke + "::operator()",
+            "another member": invoke.replace("_M_invoke(std::_Any_data const&)", "_M_clone()"),
+            "another member signature": self.RECORDER_MANAGER.replace(", std::_Manager_operation", ""),
+        }
+        self.assertEqual(self.report(invoke)["audio"], [])
+        for change, name in refused.items():
+            with self.subTest(change=change):
+                self.assertNotEqual(name, invoke)
+                report = self.report(name)
+                self.assertEqual({*report["audio"], *report["forward"]}, {f"provider: {name}"})
+                self.assertEqual(report["debts"]["view-core-waveform-recorder"], [])
 
     def test_floor_symbol_fails_even_when_a_debt_names_it(self) -> None:
         floor = vi.ViewAudioFloor({"pulp::view::LevelDisplay::~LevelDisplay()"})
@@ -715,7 +800,11 @@ ROOT_CONTROLS = {
     "PACKAGE_INCLUDE": ["/opt/sdk/mirror/include/@include@/canvas/canvas.hpp"],
     "PACKAGE_SYMBOL": ["@namespace@::canvas::Canvas::save()"],
     "view-core-level-display": ["typeinfo for @namespace@::view::LevelDisplay"],
-    "view-core-waveform-recorder": ["@namespace@::view::WaveformRecorder::start()"],
+    "view-core-waveform-recorder": [
+        "@namespace@::view::WaveformRecorder::start()",
+        "std::_Function_handler<void (), @namespace@::view::WaveformRecorder::set_state("
+        "@namespace@::view::WaveformRecorder::State, @namespace@::view::Notify)::{lambda()#1}>::"
+        "_M_invoke(std::_Any_data const&)"],
     "view-core-paint-waveform": ["@namespace@::view::painters::paint_waveform(Canvas&)"],
     "design-import-level-display-binding": ["@namespace@::view::bind_imported_level_display(int)"],
     "design-import-deprecated-bind-virtuals": ["@namespace@::view::NativeImportBindingContext::bind_meter(int)"],
