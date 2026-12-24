@@ -146,20 +146,9 @@ jobs:
           python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract(sys.argv[2], sys.argv[3])' \
             "$(cygpath -m "$dir/artifact.zip")" "$name" "$(cygpath -m "$dir/archive")"
           printf '%s  %s\n' "$inner" "$dir/archive/$name" | sha256sum -c -
-          # The lock of this checkout only; nothing is committed.
-          python3 -I - "$(cygpath -m "$dir/archive/$name")" "$inner" <<'PY'
-          import hashlib, json, os, sys, zipfile
-          path = "gpu-runtime/renderer-lock.json"
-          lock = json.load(open(path, encoding="utf-8"))
-          row = lock["platforms"][os.environ["WINDOWS_RENDERER_PLATFORM"]]
-          row["sha256"] = sys.argv[2]
-          with zipfile.ZipFile(sys.argv[1]) as z:
-              for name in row["archives"]:
-                  new = hashlib.sha256(z.read(row["archive_root"] + "/" + name)).hexdigest()
-                  print(name, "changed" if new != row["archives"][name] else "SAME")
-                  row["archives"][name] = new
-          json.dump(lock, open(path, "w", encoding="utf-8", newline="\n"), indent=2)
-          PY
+          # The lock and records of this checkout only; nothing is committed.
+          python3 trial_records.py "$WINDOWS_RENDERER_PLATFORM" "$(cygpath -m "$dir/archive/$name")"
+          git diff --stat
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$dir/archive/$name")" >> "$GITHUB_ENV"
 
       - name: Configure
