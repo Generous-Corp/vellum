@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64]
+        arch: [x64, arm64]
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 240
     env:
@@ -131,6 +131,26 @@ jobs:
           python3 scripts/verify_sdk_artifact.py --archive "${archive[0]}" \
             --checksums "$out/SHA256SUMS" --json > "$RUNNER_TEMP/verification.json"
           cut -c1-1500 "$RUNNER_TEMP/verification.json"
+          cat > "$RUNNER_TEMP/validate.py" <<'PY'
+          import json, platform, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("scripts").resolve()))
+          import sdk_installed_consumer
+          archive, record, work, repo, audio = map(Path, sys.argv[1:6])
+          verification = json.loads(record.read_text())
+          print("SDK", verification["target"], "on", platform.machine(), flush=True)
+          assert verification["target"] == "linux-" + {"x86_64": "x64", "aarch64": "arm64"}[platform.machine()]
+          assert verification["claims"]["gpu_renderer"] is True
+          sdk_installed_consumer.validate_gpu_mirror_sdk(
+              verification, archive, work, view_audio_archive=audio,
+              forbid_path=repo, require_release_claims=False)
+          print("installed SDK validated")
+          PY
+          xvfb-run -a python3 "$RUNNER_TEMP/validate.py" "${archive[0]}" "$RUNNER_TEMP/verification.json" \
+            "$RUNNER_TEMP/consumer" "$GITHUB_WORKSPACE" "$VELLUM_VIEW_AUDIO_ARCHIVE"
+          mkdir "$RUNNER_TEMP/bare" && tar -xzf "${archive[0]}" -C "$RUNNER_TEMP/bare"
+          probe=$(find "$RUNNER_TEMP/bare" -name vellum-gpu-adapter-probe); readelf -d "$probe" | grep -E "RUNPATH|RPATH|NEEDED"
+          for a in "" --simulate-empty-adapter; do env -i PATH=/usr/bin:/bin "$probe" $a && rc=0 || rc=$?; echo "probe $a: exit $rc"; done
           mkdir "$RUNNER_TEMP/prefix" && tar -xzf "${archive[0]}" -C "$RUNNER_TEMP/prefix"
           config=$(find "$RUNNER_TEMP/prefix" -name VellumConfig.cmake | head -1); test -n "$config"
           echo "VELLUM_DIR=$(dirname "$config")" | tee -a "$GITHUB_ENV"
