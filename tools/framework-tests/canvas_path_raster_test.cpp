@@ -264,7 +264,7 @@ FRAMEWORK_TEST(a_gradient_stroked_svg_path_paints_the_gradient_not_the_solid) {
 // shadow, or no mask.
 FRAMEWORK_TEST(malformed_filter_and_mask_numbers_use_the_fallback) {
     for (const char* color :
-         {"rgb(x,0,0)", "rgb(255,,0)", "rgb(nan,0,0)", "hsl(x,100%,50%)", "hsl(0,,50%)", "hsl(0,%,50%)"}) {
+         {"rgb(x,0,0)", "rgb(255,,0)", "rgb(nan,0,0)", "hsl(x,100%,50%)", "hsl(0,,50%)", "hsl(0,%,50%)", "#-1-1-1"}) {
         const std::string filter = std::string("drop-shadow(16px 0px 0px ") + color + ")";
         const auto shadow = render_and_sample(
             48, 48,

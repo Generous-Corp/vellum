@@ -156,6 +156,10 @@ SkColor parse_css_color_to_skcolor(const std::string& str) {
 
     if (!str.empty() && str[0] == '#') {
         auto parse_hex = [](const std::string& s) -> std::optional<uint8_t> {
+            // std::stoul also accepts a sign and leading spaces.
+            if (!std::isxdigit(static_cast<unsigned char>(s[0])) ||
+                !std::isxdigit(static_cast<unsigned char>(s[1])))
+                return std::nullopt;
             try { return static_cast<uint8_t>(std::stoul(s, nullptr, 16)); }
             catch (...) { return std::nullopt; }
         };
