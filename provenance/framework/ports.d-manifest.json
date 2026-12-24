@@ -36,6 +36,7 @@
     "provenance/framework/ports.d/gpu_readback.cpp~22501a9c~2.json": "8241fb2a339e86904de074a32bd398b33df4ee65f466fb983a5ba449aff7ec9e",
     "provenance/framework/ports.d/gpu_surface_dawn.cpp~b41bad83~1.json": "de48bd6411393a5a99006c67ad359c1f5c9d7e07c51c09519ad667d94e1f9fd8",
     "provenance/framework/ports.d/hit_test.hpp~f4bc609d~1.json": "a4066743018f27758ac7812ad054aa035f1999cb2984e39e99643bbc99b680f5",
+    "provenance/framework/ports.d/host_test_faults.hpp~49654bf5~1.json": "adbffd5054d6ae2437a214c2a3ec4717dabf73e92b1789276ff869dfec68122e",
     "provenance/framework/ports.d/host_window_scale.hpp~4fbb1eac~1.json": "cf4824655436dce3546b59d4162c2a5473e1300c881a210474e99dcc2ac000ec",
     "provenance/framework/ports.d/main_thread.cpp~b2b6c96e~1.json": "43e9d7fd7845493f3b3eb2f72d84bfc1d56156e534d85695cad2dfe34fbf9503",
     "provenance/framework/ports.d/main_thread.cpp~b2b6c96e~2.json": "c88fc4065912e0d428f567291507379b82c1bf85906f1ff65b7c99b1dd85879a",

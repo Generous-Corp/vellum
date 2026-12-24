@@ -490,6 +490,11 @@ if(TARGET pulp-view-core AND WIN32)
     target_link_libraries(pulp-view-core PRIVATE comctl32 uiautomationcore oleaut32)
 endif()
 
+# Lets Vellum's own tests force GPU and frame failures; never in a released SDK.
+if(TARGET pulp-view-core AND VELLUM_BUILD_TESTS)
+    target_compile_definitions(pulp-view-core PRIVATE VELLUM_HOST_TEST_FAULTS=1)
+endif()
+
 if(TARGET vellum-skia-dawn-provider)
     vellum_runtime_source_checked(vellum-skia-dawn-provider)
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
