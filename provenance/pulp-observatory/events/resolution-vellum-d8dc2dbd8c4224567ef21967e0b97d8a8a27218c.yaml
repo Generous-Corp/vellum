@@ -1,0 +1,20 @@
+{
+  "contract_tests": [
+    "vellum.capture-stats",
+    "vellum.gpu-native"
+  ],
+  "created_at": "2026-12-24T08:19:46Z",
+  "disposition": "framework-only",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-d8dc2dbd8c4224567ef21967e0b97d8a8a27218c",
+  "kind": "resolution",
+  "linked_commits": [
+    "d8dc2dbd8c4224567ef21967e0b97d8a8a27218c"
+  ],
+  "linked_pull_requests": [],
+  "owner": "auto:vellum-native-paths@native-cli-native-backend",
+  "rationale": "auto-classified framework-only: every mapped and transitive path matches provenance/pulp-observatory/vellum-native-paths.json entries native-cli-native-backend, whose symbols are absent from Pulp; no schema or API delta, not security or P0. Policy approved by its two-review landing and DECISIONS df7573679. Any later resolution overrides this one.",
+  "resolves": "vellum-d8dc2dbd8c4224567ef21967e0b97d8a8a27218c",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}
