@@ -101,6 +101,18 @@ DEBTS = {debt: spellings[0] for debt, spellings in DEBT_SPELLINGS.items()}
 # but which no view-audio floor rule attributes to view-audio. `rules` names the
 # checks it may answer; `file` is the Pulp source that defines it.
 _RTTI_PREFIX = r"(?:(?:typeinfo name for|typeinfo for|vtable for) )?"
+# The compiler may split a cold path out of a function. LLVM's demangler writes
+# it as `name (.cold.N)`, GNU's as `name [clone .cold]`.
+_COLD_PART = r" (?:\(\.cold\.\d+\)|\[clone \.cold(?:\.\d+)?\])"
+_COLD = rf"(?:{_COLD_PART})?"
+# WaveformRecorder::set_state stores one closure in a std::function. libc++ names
+# that wrapper __func<closure...>, matched in the debt itself; libstdc++ emits
+# these two members of _Function_handler instead, and only they are declared.
+_RECORDER_FUNCTION_HANDLER = (
+    rf"^std::_Function_handler<void \(\), {_NS}::view::WaveformRecorder::set_state"
+    rf"\({_NS}::view::WaveformRecorder::State, {_NS}::view::Notify\)::\{{lambda\(\)#1\}}>::"
+    r"(?:_M_invoke\(std::_Any_data const&\)"
+    rf"|_M_manager\(std::_Any_data&, std::_Any_data const&, std::_Manager_operation\)){_COLD}$")
 NAME_DEBTS = {
     "view-core-level-display": {
         "rules": ["no-audio-symbols"],
@@ -110,7 +122,8 @@ NAME_DEBTS = {
     },
     "view-core-waveform-recorder": {
         "rules": ["no-audio-symbols"],
-        "pattern": rf"^{_RTTI_PREFIX}(?:std::__1::__function::__func<)?{_NS}::view::WaveformRecorder(?:::|$)",
+        "pattern": rf"^{_RTTI_PREFIX}(?:std::__1::__function::__func<)?{_NS}::view::WaveformRecorder(?:::|$)"
+                   rf"|{_RECORDER_FUNCTION_HANDLER}",
         "file": "core/view/src/widgets.cpp",
         "owner": "Phase 6",
     },
@@ -146,8 +159,6 @@ REFERENCE_DEBTS = {
         "owner": "Phase 6",
     },
 }
-# The compiler may split a cold path out of a function as `name (.cold.N)`.
-_COLD = r"(?: \(\.cold\.\d+\))?"
 PLUGIN_VIEW_HOST_EXPORTS = (
     rf"^{_NS}::view::PluginViewHost::create\({ _NS}::view::View&, { _NS}::view::PluginViewHost::Size\){_COLD}$",
     rf"^{_NS}::view::PluginViewHost::create\({ _NS}::view::View&, { _NS}::view::PluginViewHost::Options const&\){_COLD}$",
@@ -159,6 +170,8 @@ PLUGIN_VIEW_HOST_EXPORTS = (
 
 
 def has_complete_plugin_view_host_exports(symbols: list[str]) -> bool:
+    # A cold part alone is not the function.
+    symbols = [symbol for symbol in symbols if not re.search(rf"{_COLD_PART}$", symbol)]
     return all(any(re.search(pattern, symbol) for symbol in symbols)
                for pattern in PLUGIN_VIEW_HOST_EXPORTS)
 
@@ -343,6 +356,18 @@ class ViewAudioFloor(frozenset):
     owned_classes: frozenset[str] = frozenset()
 
 
+def owning_symbols(listing: str, strong: set[str]) -> set[str]:
+    """The strong definitions that make an archive the owner of a class.
+
+    GNU unique (`u`) is how GCC emits a static inside an inline function on
+    ELF. It is vague linkage, like W/V, and Mach-O marks the same symbol weak:
+    every archive that compiles the header has a copy, so it owns nothing. It
+    is still a definition, so it stays in the floor.
+    """
+    unique = {name for _, name, kind in nm_symbols.entries(listing) if kind == "u"}
+    return strong - (unique - nm_symbols.defined_strong(listing))
+
+
 def build_floor(listing: str, darwin_listing: str | None = None) -> ViewAudioFloor:
     strong, _ = floor_strength(listing, darwin_listing)
     try:
@@ -351,7 +376,11 @@ def build_floor(listing: str, darwin_listing: str | None = None) -> ViewAudioFlo
         raise EvidenceError(str(error)) from error
     floor = ViewAudioFloor(canonical(name) for name in names.values()
                            if ARCHIVE_VIEW_AUDIO_OWNED.search(canonical(name)))
-    floor.owned_classes = frozenset(canonical(cls) for cls in rtti_ownership.owned_classes(strong, names))
+    owning = owning_symbols(listing, strong)
+    owned = rtti_ownership.owned_classes(owning, names)
+    # A strong vtable or typeinfo is emitted only where the class is defined.
+    owned |= {cls for cls in (rtti_ownership.rtti_class(names[symbol]) for symbol in owning) if cls}
+    floor.owned_classes = frozenset(canonical(cls) for cls in owned)
     return floor
 
 

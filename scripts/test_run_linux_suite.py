@@ -138,7 +138,8 @@ class LinuxSuiteWorkflowTest(unittest.TestCase):
                 self.assertEqual(len(steps), 1)
                 self.assertEqual(set(steps[0]), {"name", "run"})
                 self.assertEqual(steps[0]["run"].strip(),
-                                 "xvfb-run -a dbus-run-session -- python3 -I scripts/run_linux_suite.py "
+                                 'xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- '
+                                 "python3 -I scripts/run_linux_suite.py "
                                  f"--build-dir {build}{without}")
 
     def test_only_packing_the_sdk_waits_for_the_nightly(self) -> None:

@@ -9,6 +9,11 @@ if(PROBE_TARGET_SYSTEM)
     set(CMAKE_SYSTEM_NAME "${PROBE_TARGET_SYSTEM}")
     set(CMAKE_SYSTEM_PROCESSOR "${PROBE_TARGET_PROCESSOR}")
 endif()
+# A GCC host compiler selects MinGW's file names, lib<unit>.dll. The Windows SDK
+# is built with an MSVC-compatible compiler, which adds no prefix.
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    set(CMAKE_SHARED_LIBRARY_PREFIX "")
+endif()
 set(CMAKE_INSTALL_LIBDIR lib)
 set(CMAKE_INSTALL_BINDIR bin)
 set(CMAKE_INSTALL_DATADIR share)
