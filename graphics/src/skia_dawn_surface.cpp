@@ -2283,12 +2283,11 @@ public:
         wgpu::DeviceDescriptor device_descriptor{};
         device_descriptor.label = "Vellum Skia/Dawn Device";
         const wgpu::FeatureName timestamp_feature[] = {wgpu::FeatureName::TimestampQuery};
-        // Timestamp queries wrap the frame's passes. On a software adapter
-        // (Windows WARP) that wrapped recording is dropped, and every frame
-        // reads back empty, so GPU timing is requested for hardware only.
-        wgpu::AdapterInfo timing_info{};
-        adapter.GetInfo(&timing_info);
-        if (timing_info.adapterType != wgpu::AdapterType::CPU &&
+        // Skia times a frame with WriteTimestamp on every backend but Metal, and
+        // Dawn rejects that call, and the whole command buffer with it, unless
+        // the device allows unsafe APIs. Asking for the feature there would blank
+        // every frame, so GPU time is reported on Metal only.
+        if (platform_backend() == wgpu::BackendType::Metal &&
             adapter.HasFeature(wgpu::FeatureName::TimestampQuery)) {
             device_descriptor.requiredFeatureCount = 1;
             device_descriptor.requiredFeatures = timestamp_feature;
