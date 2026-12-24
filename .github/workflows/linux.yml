@@ -43,9 +43,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64, x64]
+        arch: [arm64]
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
-    timeout-minutes: 120
+    timeout-minutes: 60
     env:
       ARCH: ${{ matrix.arch }}
     steps:
@@ -125,29 +125,22 @@ jobs:
             -DVELLUM_ENABLE_GPU=ON -DVELLUM_REQUIRE_GPU=ON -DVELLUM_ENABLE_GRAPHICS=ON \
             -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_ENABLE_MIRROR=ON -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE"
-          cmake --build build-linux --parallel 4
 
-      - name: Scenes drawn by SkiaDawnSurface, with and without timestamps
+      - name: The adapter probe on a software adapter treated as hardware
         run: |
           set -euo pipefail
-          src=graphics/src/skia_dawn_surface.cpp
-          show() {
-            echo "######## $1"; grep -n -B4 "HasFeature(wgpu::FeatureName::TimestampQuery)" "$src"
-            for i in 1 2 3; do
-              for a in "" --simulate-empty-adapter; do echo "probe run $i $a:"; build-linux/apps/gpu-adapter-probe/vellum-gpu-adapter-probe $a 2>&1 | cut -c1-700 || true; done
-            done
-            xvfb-run -a ctest --test-dir build-linux -R '^vellum\.(gpu|graphics)' --no-tests=error --output-on-failure > "$RUNNER_TEMP/$1.log" 2>&1 && rc=0 || rc=$?
-            echo "ctest exit $rc"; grep -E " Test +#|tests passed|imestamp|nsafe|did not|expected|FAIL|invalid" "$RUNNER_TEMP/$1.log" | cut -c1-300 | head -120
+          src=graphics/src/skia_dawn_surface.cpp; cpu='timing_info.adapterType != wgpu::AdapterType::CPU &&'
+          probe=build-linux/apps/gpu-adapter-probe/vellum-gpu-adapter-probe; out="$RUNNER_TEMP/probe.txt"
+          build() {
+            sed -i "s/$cpu//" "$src"; if grep -qF "$cpu" "$src"; then exit 1; fi
+            { echo "######## $1"; grep -n -B5 "HasFeature(wgpu::FeatureName::TimestampQuery)" "$src"; } >> "$out"
+            cmake --build build-linux --parallel 4 --target vellum-gpu-adapter-probe > "$RUNNER_TEMP/$1.log" 2>&1 || { cat "$RUNNER_TEMP/$1.log"; exit 1; }
+            for i in 1 2 3; do "$probe" > "$RUNNER_TEMP/one.txt" 2>&1 && rc=0 || rc=$?; echo "$rc" >> "$RUNNER_TEMP/$1.codes"; { echo "run $i exit $rc"; cat "$RUNNER_TEMP/one.txt"; } >> "$out"; done
           }
-          rebuild() {
-            cmake -S . -B build-linux > /dev/null
-            cmake --build build-linux --parallel 4 > "$RUNNER_TEMP/rebuild.log" 2>&1 || { grep -nE "error|FAILED|undefined" "$RUNNER_TEMP/rebuild.log" | head -20; tail -20 "$RUNNER_TEMP/rebuild.log"; exit 1; }
-          }
-          show as-is
-          grep -q "timing_info.adapterType != wgpu::AdapterType::CPU &&" "$src"
-          sed -i 's/timing_info.adapterType != wgpu::AdapterType::CPU &&//' "$src"
-          rebuild; show software-counts-as-hardware
+          grep -qF "$cpu" "$src"; build without-the-fix
           git checkout -q -- "$src"
-          git apply .github/timing-metal.patch
-          sed -i 's/timing_info.adapterType != wgpu::AdapterType::CPU &&//' "$src"
-          rebuild; show metal-only-software-counts-as-hardware
+          git apply .github/timing-metal.patch; echo "fixed source $(git hash-object "$src")" >> "$out"
+          build with-the-fix
+          cat "$out"
+          test "$(grep -c '^0$' "$RUNNER_TEMP/with-the-fix.codes")" -eq 3
+          test "$(grep -vc '^0$' "$RUNNER_TEMP/without-the-fix.codes")" -eq 3
