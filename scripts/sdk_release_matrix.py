@@ -467,6 +467,7 @@ installed_gpu_package relocatable_cmake_package sterile_consumer_configure steri
 sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_inert
 installed_mirror_single_skia_provider""".split())
 INTEL_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_x64_binaries", "installed_cli_identity"}
+LINUX_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_diagnose_gpu"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
@@ -594,6 +595,7 @@ APPLICATION_PROFILES = {
     "linux-x64": False,
     "linux-arm64": False,
     "windows-x64": False,
+    "windows-arm64": False,
     "ios-device-arm64": False,
     "ios-simulator-arm64": False,
     "android-arm64-v8a": False,
@@ -603,7 +605,8 @@ APPLICATION_PROFILES = {
 
 IOS_PLATFORMS = ("ios-device-arm64", "ios-simulator-arm64")
 ANDROID_PLATFORMS = ("android-arm64-v8a", "android-x86_64")
-PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, "linux-arm64"))
+SOURCE_WORKFLOW_NAME = "Locked macOS GPU proof"
+PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, "linux-arm64", "windows-arm64"))
 
 
 def validate_platform_pair(platforms: list[str]) -> None:
@@ -623,12 +626,12 @@ def application_profile(platform: str) -> bool:
 def publication_contract(platform: str) -> dict[str, bool]:
     """Return the companion assets and web evidence this target publishes.
 
-    Intel macOS, Linux ARM64 and iOS publish only the SDK. Other targets keep the full
+    Intel macOS, Linux ARM64, Windows ARM64 and iOS publish only the SDK. Other targets keep the full
     asset set, whether or not they have a pinned-Skia build profile yet.
     """
     if platform == UNIVERSAL_PLATFORM:
         return {"companions": False, "web_payload": False}
-    sdk_only = platform in {"darwin-x64", "linux-arm64"} or platform in IOS_PLATFORMS
+    sdk_only = platform in {"darwin-x64", "linux-arm64", "windows-arm64"} or platform in IOS_PLATFORMS
     return {"companions": not sdk_only, "web_payload": not sdk_only}
 
 
@@ -693,7 +696,8 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
             raise ValueError("SDK receipt claims differ from the verified artifact")
         check_mirror(record["mirror"])
         if not application:
-            required = INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64" else GPU_MIRROR_CHECKS
+            required = (INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64"
+                        else LINUX_GPU_MIRROR_CHECKS if platform.startswith("linux-") else GPU_MIRROR_CHECKS)
             if not success_checks(record.get("checks"), required):
                 raise ValueError("SDK receipt has incomplete installed checks")
             return
@@ -750,7 +754,7 @@ def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Pa
     images = {PurePosixPath("sdk") / name for name in runtime_images(manifest, platform).values()}
     libraries = {path for path in installed_paths if path.parent == mirror / "lib"
                  and any(path.match(pattern) for pattern in LIBRARY_GLOBS)}
-    windows = platform == "windows-x64"
+    windows = platform.startswith("windows-")
     if windows:
         libraries.update(path for path in installed_paths if path.parent == mirror / "bin"
                          and path.suffix.lower() == ".dll")
@@ -928,8 +932,55 @@ def bind_trust(root: Path, platforms: list[str]) -> None:
                     encoding="utf-8")
 
 
+def attempt_job(pages: object, name: str, attempt: int, run_id: int, source: str) -> dict:
+    """The one successful `name` job GitHub lists for this attempt of the source run."""
+    if (not isinstance(pages, list) or not all(
+            isinstance(page, dict) and isinstance(page.get("jobs"), list)
+            and all(isinstance(row, dict) for row in page["jobs"]) for page in pages)):
+        raise ValueError(f"attempt {attempt} job listing is malformed")
+    rows = [row for page in pages for row in page["jobs"] if row.get("name") == name]
+    if len(rows) != 1:
+        raise ValueError(f"attempt {attempt} does not list exactly one {name} job")
+    job = rows[0]
+    if (any(type(job.get(key)) is not int or job[key] <= 0 for key in ("id", "run_attempt", "run_id", "runner_id"))
+            or job["run_attempt"] != attempt or job["run_id"] != run_id
+            or job.get("head_sha") != source or job.get("workflow_name") != SOURCE_WORKFLOW_NAME
+            or job.get("status") != "completed" or job.get("conclusion") != "success"
+            or not isinstance(job.get("runner_name"), str) or not job["runner_name"]
+            or any(not isinstance(job.get(key), str)
+                   or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", job[key])
+                   for key in ("created_at", "started_at", "completed_at"))):
+        raise ValueError(f"attempt {attempt} has no successful {name} job for the source run")
+    return job
+
+
+def job_left_out_of_reruns(attempts: object, name: str, attempt: int, latest: dict,
+                           run_id: int, source: str) -> dict:
+    """Return the job that ran in `attempt`, if no later attempt ran it again.
+
+    A partial rerun lists a job it did not run under a new id and attempt number.
+    The copy is created after the original finished and keeps the original's
+    times and runner. A job that ran is created before it starts.
+    """
+    if not isinstance(attempts, list) or len(attempts) != latest.get("run_attempt"):
+        raise ValueError("attempt listings do not reach the latest attempt")
+    ran = attempt_job(attempts[attempt - 1], name, attempt, run_id, source)
+    if not ran["created_at"] <= ran["started_at"] <= ran["completed_at"]:
+        raise ValueError(f"{name} did not run in attempt {attempt}")
+    for later in range(attempt + 1, len(attempts) + 1):
+        copy = attempt_job(attempts[later - 1], name, later, run_id, source)
+        if (copy["id"] == ran["id"] or copy["created_at"] <= ran["completed_at"]
+                or any(copy[key] != ran[key]
+                       for key in ("started_at", "completed_at", "runner_id", "runner_name"))):
+            raise ValueError(f"{name} ran again in attempt {later}")
+    if copy["id"] != latest.get("id"):
+        raise ValueError("attempt listings differ from the latest job listing")
+    return ran
+
+
 def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: Path,
-                            jobs_path: Path, archive_path: Path, legacy_only: str) -> None:
+                            jobs_path: Path, archive_path: Path, legacy_only: str,
+                            attempts_path: Path | None = None) -> None:
     if legacy_only not in ("true", "false"):
         raise ValueError("legacy-only must be true or false")
     root, jobs_path = Path(root), Path(jobs_path)
@@ -967,6 +1018,14 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
     if len(matches) != 1:
         raise ValueError(f"{platform}: renderer binding requires exactly one producer job")
     producer = matches[0]
+    bound, latest = value.get("source_run_attempt"), producer.get("run_attempt")
+    if attempts_path is not None and type(bound) is int and type(latest) is int and 1 <= bound < latest:
+        try:
+            attempts = json.loads(Path(attempts_path).read_text(), object_pairs_hook=reject_duplicates)
+            producer = job_left_out_of_reruns(attempts, expected_name, bound, producer,
+                                              int(os.environ["SOURCE_RUN_ID"]), str(source))
+        except ValueError as error:
+            raise ValueError(f"{platform}: renderer binding names an earlier attempt: {error}") from error
     if (value.get("schema") != "vellum.renderer-leg-binding.v1"
             or value.get("platform") != platform
             or value.get("source_job") != expected_name
@@ -1000,6 +1059,7 @@ def main() -> int:
     parser.add_argument("--source")
     parser.add_argument("--lock", type=Path)
     parser.add_argument("--jobs", type=Path)
+    parser.add_argument("--attempts", type=Path)
     parser.add_argument("--archive", type=Path)
     args = parser.parse_args()
     try:
@@ -1018,7 +1078,7 @@ def main() -> int:
                                                args.lock, args.jobs, args.archive, args.legacy_only)):
                 raise ValueError("renderer binding verification requires all binding inputs")
             verify_renderer_binding(args.binding_root, args.platform, args.source,
-                                    args.lock, args.jobs, args.archive, args.legacy_only)
+                                    args.lock, args.jobs, args.archive, args.legacy_only, args.attempts)
             return 0
         if args.command == "materialize-pin":
             from fetch_view_audio_archive import Unusable
