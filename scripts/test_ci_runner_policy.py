@@ -3573,6 +3573,26 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertIn("if-no-files-found: error", upload)
             self.assertIn("retention-days: 90", upload)
 
+    def test_every_release_leg_also_runs_nightly_and_on_request(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
+        jobs = workflow_jobs(gpu)
+        legs = ("sdk-intel-release",)
+        self.assertEqual(sorted(name for name in jobs if name.startswith("sdk-")), sorted(legs))
+        for name in legs:
+            with self.subTest(leg=name):
+                self.assertIn(
+                    "    if: >-\n      (github.event_name == 'push' &&\n"
+                    "      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))) ||\n"
+                    "      github.event_name == 'schedule' || inputs.release_legs\n", jobs[name])
+                # A request can name any branch, so a leg holds no secret and only a hosted runner.
+                self.assertNotIn("secrets.", jobs[name])
+                self.assertNotIn("    environment:", jobs[name])
+                self.assertRegex(jobs[name], r"(?m)^    runs-on: macos-15-intel$")
+        self.assertIn("      release_legs:\n", gpu)
+        self.assertIn("        type: boolean\n        default: false\n", gpu)
+        # The four-hourly proof dispatches this workflow too, and must not pay for the legs.
+        self.assertNotIn("release_legs", (ROOT / "scripts/gpu_proof_periodic.py").read_text())
+
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
         finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
         selector = run_block(finalizer, "Select release platforms")
