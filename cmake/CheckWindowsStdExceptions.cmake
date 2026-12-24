@@ -1,0 +1,40 @@
+# cmake -DMAP=<linker map> -P CheckWindowsStdExceptions.cmake
+#
+# Fails when a linked image takes a standard exception class, or a function that
+# throws one, from the locked Skia or Dawn archives (windows_std_exceptions.cpp
+# says why). A map line ends in <library>:<object>, which names the copy kept.
+
+set(_exception "[?][?]([01]|_7|_G)[A-Za-z_]*(_error|bad_[a-z_]+)@std@@|[?]_Throw_[a-z_]+@std@@")
+set(_archive "(skia|dawn_combined|skparagraph|skshaper|skunicode_core|skunicode_icu|skresources|svg):[^ ]+$")
+
+function(archive_exceptions out_var)
+    set(_found)
+    foreach(_line IN LISTS ARGN)
+        if(_line MATCHES "${_exception}" AND _line MATCHES "${_archive}")
+            list(APPEND _found "${_line}")
+        endif()
+    endforeach()
+    set(${out_var} "${_found}" PARENT_SCOPE)
+endfunction()
+
+# Controls: the archive's copy is refused, ours and other archive code are not.
+set(_name "??0runtime_error@std@@QEAA@PEBD@Z 0000000180001000 f i")
+archive_exceptions(_bad " 0001:00000000 ${_name} dawn_combined:time_zone.cc.obj")
+archive_exceptions(_good " 0001:00000000 ${_name} vellum-windows-std-exceptions:a.obj"
+    " 0001:00000000 ?draw@SkCanvas@@QEAAXXZ 0000000180001000 f skia:SkCanvas.obj")
+if(NOT _bad OR _good)
+    message(FATAL_ERROR "the check does not tell the archives' copies from ours")
+endif()
+
+file(STRINGS "${MAP}" _lines REGEX "@std@@")
+set(_ours "${_lines}")
+list(FILTER _ours INCLUDE REGEX "[?][?]0runtime_error@std@@QEAA@AEBV[?][$]basic_string")
+if(NOT _ours)
+    message(FATAL_ERROR "${MAP} does not define std::runtime_error, so it proves nothing")
+endif()
+archive_exceptions(_found ${_lines})
+if(_found)
+    list(JOIN _found "\n" _found)
+    message(FATAL_ERROR "standard exceptions taken from the Skia or Dawn archives:\n${_found}")
+endif()
+message(STATUS "std::runtime_error comes from: ${_ours}")
