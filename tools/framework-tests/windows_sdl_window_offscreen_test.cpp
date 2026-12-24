@@ -1,6 +1,9 @@
 // A test process keeps its SDL windows off the user's screen: the real window is
 // shown, as far as Windows and the host know, but beside every monitor,
 // transparent, and without becoming the active one.
+//
+// The setting comes from ctest, in the process's own environment: the host is in
+// a DLL with a C runtime of its own, which does not see a later _putenv_s().
 
 #include "windows_test_window.hpp"
 
@@ -44,8 +47,10 @@ struct Window {
 };
 
 FRAMEWORK_TEST(a_window_of_a_test_stays_off_the_screen) {
-    _putenv_s("VELLUM_TEST_OFFSCREEN", "1");
-    _putenv_s("VELLUM_TEST_SHOW_WINDOWS", "");
+    if (!vellum::platform::test_windows_offscreen()) {
+        framework_test::skip_case("a person asked for visible windows");
+        return;
+    }
     Window window(true);
     if (!window.handle) return;
     const auto check = [&] {
@@ -64,7 +69,6 @@ FRAMEWORK_TEST(a_window_of_a_test_stays_off_the_screen) {
 }
 
 FRAMEWORK_TEST(a_window_that_is_not_wanted_is_not_shown) {
-    _putenv_s("VELLUM_TEST_OFFSCREEN", "1");
     Window window(false);
     CHECK(!IsWindowVisible(window.handle));
     if (window.host) window.host->show();
@@ -73,12 +77,11 @@ FRAMEWORK_TEST(a_window_that_is_not_wanted_is_not_shown) {
 
 // Without the setting the same window is on a monitor and opaque.
 FRAMEWORK_TEST(an_ordinary_window_is_on_the_screen) {
-    _putenv_s("VELLUM_TEST_OFFSCREEN", "1");
-    if (!framework_test::may_use_the_screen()) {
+    if (!framework_test::on_a_hosted_runner()) {
         framework_test::skip_case("this case shows a window");
         return;
     }
-    _putenv_s("VELLUM_TEST_SHOW_WINDOWS", "1");
+    CHECK(!vellum::platform::test_windows_offscreen());
     Window window(true);
     CHECK(IsWindowVisible(window.handle));
     CHECK(on_a_monitor(window.handle));
@@ -87,4 +90,4 @@ FRAMEWORK_TEST(an_ordinary_window_is_on_the_screen) {
 
 } // namespace
 
-int main() { return framework_test::run_all(); }
+int main(int argc, char** argv) { return framework_test::run_all(argc, argv); }
