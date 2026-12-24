@@ -332,6 +332,26 @@ FRAMEWORK_TEST(x11_pixels_a_detached_editor_gives_its_gpu_caches_back) {
     CHECK(editor.daw.shows(310, 210, kYellow));
 }
 
+// CLAP hides an editor by a call and leaves its window mapped, and the DAW may
+// stop the timer at the same moment. What the last frame still uses stays then,
+// and a second call frees it without a tick or a frame.
+FRAMEWORK_TEST(x11_pixels_a_second_release_frees_what_the_last_frame_still_used) {
+    Editor editor(shared_display);
+    fill_caches(editor);
+    editor.quad->color = kBlue;
+    editor.quad->request_repaint();
+    editor.tick();
+    editor.host->release_gpu_caches();
+    usleep(500000);
+    editor.host->release_gpu_caches();
+    const auto left = editor.host->gpu_cache_usage();
+    CHECK(left.purgeable == 0);
+    // Nothing more can go, so the second call was enough.
+    usleep(100000);
+    editor.host->release_gpu_caches();
+    CHECK(editor.host->gpu_cache_usage().budgeted == left.budgeted);
+}
+
 FRAMEWORK_TEST(x11_pixels_releasing_the_caches_of_a_lost_gpu_does_not_stop_its_replacement) {
     Editor editor(shared_display);
     fill_caches(editor);
