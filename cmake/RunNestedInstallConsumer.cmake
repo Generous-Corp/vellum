@@ -46,9 +46,15 @@ if(NOT _build_result EQUAL 0)
         "${_build_stdout}\n${_build_stderr}")
 endif()
 
+# A multi-config generator registers no test without a configuration.
+set(_ctest_config_args)
+if(DEFINED TEST_CONFIG AND NOT TEST_CONFIG STREQUAL "")
+    list(APPEND _ctest_config_args -C "${TEST_CONFIG}")
+endif()
 execute_process(
     COMMAND "${CMAKE_CTEST_COMMAND}"
         --test-dir "${_build}"
+        ${_ctest_config_args}
         --output-on-failure
         -R "^vellum.install-consumer$"
     RESULT_VARIABLE _test_result
