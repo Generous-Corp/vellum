@@ -5,7 +5,8 @@
 - Plug-in editors on Windows now take mouse, wheel, keyboard and file drop
   input, run animations, follow the display scale, and are painted by the CPU
   when the GPU does not start. When a driver reset or update takes the GPU away
-  while an editor is open, the editor starts it again. GPU painting in these editors was tested on
+  while an editor is open, the editor starts it again. An editor that the
+  program hides gives back the GPU memory it keeps between frames. GPU painting in these editors was tested on
   Microsoft's software D3D12 adapter only, not on a hardware GPU. Not supported
   yet: embedded web views, and inline text from an input method.
 - In windows and plug-in editors on macOS, and in plug-in editors on Windows, a
