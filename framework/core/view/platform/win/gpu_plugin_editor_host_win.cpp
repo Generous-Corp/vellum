@@ -1,6 +1,8 @@
 #include <vellum/view/plugin_view_host.hpp>
 
+#include <vellum/render/gpu_proc_installer.hpp>
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/runtime/log.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/view/accessibility_provider.hpp>
@@ -270,8 +272,15 @@ private:
 
     void ensure_surface() {
         if (gpu_ready_ || gpu_ || !use_gpu_ || !hwnd_ || !is_attached()) return;
+        std::string proc_error;
+        if (!render::ensure_editor_dawn_procs(&proc_error)) {
+            report_gpu_failure("Dawn is not available: " + proc_error);
+            publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
+            return;
+        }
         gpu_ = render::GpuSurface::create_dawn();
         if (!gpu_) {
+            report_gpu_failure("this build has no Dawn device");
             publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
             return;
         }
@@ -285,6 +294,7 @@ private:
             render::GpuSurface::AdapterBackendPreference::d3d12;
         config.native_surface_handle = hwnd_;
         if (!gpu_->initialize(config)) {
+            report_gpu_failure("the D3D12 surface did not initialize");
             invalidate_gpu_surface();
             gpu_.reset();
             return;
@@ -295,6 +305,7 @@ private:
         skia_config.scale_factor = scale;
         skia_ = render::SkiaSurface::create(*gpu_, skia_config);
         if (!skia_ || !skia_->is_available()) {
+            report_gpu_failure("Skia could not draw on the surface");
             invalidate_gpu_surface();
             skia_.reset();
             gpu_.reset();
@@ -302,6 +313,13 @@ private:
         }
         gpu_ready_ = true;
         publish_gpu_surface(gpu_.get(), GpuSurfaceState::ready);
+    }
+
+    // A failed editor tries again on later messages; say each reason once.
+    void report_gpu_failure(const std::string& reason) {
+        if (reason == gpu_failure_) return;
+        gpu_failure_ = reason;
+        runtime::log_error("Plug-in editor: no GPU painting, {}", reason);
     }
 
     void resize_surfaces() {
@@ -343,6 +361,7 @@ private:
     uint32_t background_rgb_ = kEditorHostClearRgb;
     bool use_gpu_ = false;
     bool gpu_ready_ = false;
+    std::string gpu_failure_;
     bool destroying_ = false;
     PresentPolicy present_policy_ = PresentPolicy::nonblocking;
     bool enable_gpu_timing_ = false;
