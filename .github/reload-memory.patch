@@ -1,0 +1,28 @@
+diff --git a/framework/core/view/src/scripted_ui.cpp b/framework/core/view/src/scripted_ui.cpp
+index 3bf383717..d11fe3b0a 100644
+--- a/framework/core/view/src/scripted_ui.cpp
++++ b/framework/core/view/src/scripted_ui.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include <vellum/view/scripted_ui.hpp>
+ #include <vellum/view/scripted_ui_prewarm.hpp>
+ #include <vellum/view/accessibility_provider.hpp>
+@@ -1295,11 +1296,15 @@ bool ScriptedUiSession::rebuild_from_code(
+         }
+         return true;
+     } catch (const std::exception& e) {
+-        // Copied before the cleanup, after which the text is not always intact.
+-        std::string message = e.what();
+         retain_provisional_realm();
+         republish_accessibility_after_failure();
+-        if (error) *error = std::move(message);
++        if (error && std::getenv("VELLUM_ASAN_CONTROL")) {
++            auto* freed = new std::string(200, 'x');
++            const char* volatile text = freed->c_str();
++            delete freed;
++            *error = text;
++        }
++        if (error) *error = e.what();
+         last_reload_metrics_.total_ms = ms(t0, clock::now());
+         return false;
+     } catch (...) {

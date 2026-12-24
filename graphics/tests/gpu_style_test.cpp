@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <memory>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <future>
 #include <iostream>
@@ -420,6 +421,16 @@ bool attributed_text_runs_materialization() {
         if (rgba[index] < 80U && rgba[index + 1U] > 120U && rgba[index + 2U] > 100U) ++accent;
     }
     const auto bottoms = letter_bottoms(rgba, width);
+    if (std::getenv("VELLUM_PRINT_LETTERS") != nullptr) {
+        for (std::uint32_t y = 80U; y < 112U; ++y) {
+            std::cerr << "row " << y << ':';
+            for (std::uint32_t x = 12U; x < 56U; ++x) {
+                const auto* c = pixel(rgba, width, x, y);
+                std::cerr << ' ' << int(c[0]) << ',' << int(c[1]) << ',' << int(c[2]);
+            }
+            std::cerr << '\n';
+        }
+    }
     TextMetrics line_metrics;
     std::string error;
     if (!SkiaDawnSurface::measure_text(
