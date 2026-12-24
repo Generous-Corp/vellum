@@ -1703,6 +1703,22 @@ class InstalledMirrorBuildOrigin(unittest.TestCase):
             self.assertEqual(consumer.mirror_build_origin(Path(temporary), "darwin-arm64", "a" * 40),
                              "a" * 40)
 
+    def test_every_macos_sdk_names_the_one_macos_export(self):
+        record = {"schema": "vellum.framework-platform-closure.v1", "platform": "macos-arm64",
+                  "pulp_repository": "Generous-Corp/pulp", "pulp_sha": "b" * 40}
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "share/provenance/platform"
+            directory.mkdir(parents=True)
+            (directory / "record.json").write_text(json.dumps(record))
+            for target in ("darwin-arm64", "darwin-x64", "darwin-universal"):
+                self.assertEqual(consumer.mirror_build_origin(Path(temporary), target, "a" * 40), "b" * 40)
+            with self.assertRaises(ValidationError):
+                consumer.mirror_build_origin(Path(temporary), "linux-x64", "a" * 40)
+            for platform, target in (("linux-x64", "darwin-x64"), ("ios-device-arm64", "darwin-arm64")):
+                (directory / "record.json").write_text(json.dumps({**record, "platform": platform}))
+                with self.assertRaises(ValidationError):
+                    consumer.mirror_build_origin(Path(temporary), target, "a" * 40)
+
     def test_invalid_platform_records_do_not_fall_back_to_the_receipt(self):
         record = {"schema": "vellum.framework-platform-closure.v1", "platform": "macos-arm64",
                   "pulp_repository": "Generous-Corp/pulp", "pulp_sha": "b" * 40}
