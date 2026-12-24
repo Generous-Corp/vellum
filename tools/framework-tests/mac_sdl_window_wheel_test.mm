@@ -131,6 +131,7 @@ FRAMEWORK_TEST(a_wheel_turn_scrolls_the_sdl_window_like_the_editor_window) {
             CHECK(heard[0].scroll_precise == trackpad);
             CHECK(near_value(heard[0].scroll_pixels_y(160), expected->scroll_pixels_y(160)));
             CHECK(near_value(heard[0].scroll_pixels_y(160), trackpad ? -3.0f : -120.0f));
+            CHECK(near_value(heard[0].scroll_pixels_x(240), expected->scroll_pixels_x(240)));
             // Fingers or wheel to the right show what lies to the left.
             CHECK(near_value(heard[0].scroll_pixels_x(240), trackpad ? -2.0f : -80.0f));
         }
