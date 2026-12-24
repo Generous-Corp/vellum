@@ -1,0 +1,13 @@
+{
+  "change": "removed",
+  "framework_blob": null,
+  "framework_path": "framework/core/view/include/vellum/view/platform/win_plugin_input_router.hpp",
+  "origin": "pulp",
+  "pulp_commits": [
+    "5b84f69cd52b615a9a5b4d88fa7533761b93c557",
+    "e81819737a9ea600f6c44628c14fed89e3795aab"
+  ],
+  "pulp_path": "integrations/legacy-platform-hosts/win/include/pulp/view/platform/win_plugin_input_router.hpp",
+  "reason": "The Windows editor window routes input through the shared pointer session and key routing, so the copied router has no user.",
+  "target": null
+}
