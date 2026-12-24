@@ -747,6 +747,19 @@ jobs:
           gh api --paginate --slurp \
             "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/jobs?per_page=100" \
             > "$RUNNER_TEMP/source-run-jobs.json"
+          # A partial rerun relists jobs it did not run, so keep every attempt's listing.
+          attempt_count="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["run_attempt"])' \
+            "$RUNNER_TEMP/source-run.json")"
+          [[ "$attempt_count" =~ ^[1-9][0-9]?$ ]] || { echo "::error::source run attempt has an unexpected form"; exit 1; }
+          {
+            printf '['
+            for ((attempt = 1; attempt <= attempt_count; attempt++)); do
+              if ((attempt > 1)); then printf ','; fi
+              gh api --paginate --slurp \
+                "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/attempts/$attempt/jobs?per_page=100"
+            done
+            printf ']'
+          } > "$RUNNER_TEMP/source-run-attempts.json"
           python3 - <<'PY'
           import json, os
           from pathlib import Path
@@ -1049,7 +1062,7 @@ jobs:
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
             leg_root="$RUNNER_TEMP/gpu/$platform"
-            python3 -I scripts/sdk_release_matrix.py verify-renderer-binding --legacy-only "$LEGACY_ONLY" --binding-root "$leg_root" --platform "$platform" --source "$SOURCE_COMMIT" --lock "$lock_root/renderer-lock.json" --jobs "$RUNNER_TEMP/source-run-jobs.json" --archive "$lock_root/renderer-archive"
+            python3 -I scripts/sdk_release_matrix.py verify-renderer-binding --legacy-only "$LEGACY_ONLY" --binding-root "$leg_root" --platform "$platform" --source "$SOURCE_COMMIT" --lock "$lock_root/renderer-lock.json" --jobs "$RUNNER_TEMP/source-run-jobs.json" --attempts "$RUNNER_TEMP/source-run-attempts.json" --archive "$lock_root/renderer-archive"
           done <<< "$legs"
 
       - name: Publish only through live no-bypass controls
@@ -1500,6 +1513,7 @@ jobs:
           path: |
             ${{ runner.temp }}/source-run.json
             ${{ runner.temp }}/source-run-jobs.json
+            ${{ runner.temp }}/source-run-attempts.json
             ${{ runner.temp }}/release-trust.json
             ${{ runner.temp }}/immutable-release-preflight.json
             ${{ runner.temp }}/release-tag-protection.json
