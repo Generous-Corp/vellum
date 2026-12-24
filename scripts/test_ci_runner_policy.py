@@ -85,7 +85,7 @@ EXPECTED_RUNNERS = {
         '["macos-15"]',
     ),
     # Hosted runners only: one selection job, and the build job whose matrix
-    # picks among three literal labels.
+    # picks among four literal labels.
     "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
@@ -498,17 +498,33 @@ PULP_VIEW_AUDIO_FETCH = """      - name: Fetch and verify the pinned Pulp view-a
 # The release finalizer runs the same fetch from its trusted main checkout,
 # rooted at the view-audio pin its preceding step materializes from the
 # release source commit, so the archive matches the receipt the SDK was built
-# from. Only --root differs.
-PULP_VIEW_AUDIO_RELEASE_FETCH = PULP_VIEW_AUDIO_FETCH.replace(
-    '--root "$GITHUB_WORKSPACE"', '--root "$RUNNER_TEMP/release-source-pin"', 1
-)
+# from. It validates SDKs of several platforms, so it names the platform whose
+# archive it pins and takes the archive's path from the receipt.
+PULP_VIEW_AUDIO_RELEASE_FETCH = """      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VIEW_AUDIO_PLATFORM: ${{ (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'windows-')) && matrix.platform || 'darwin-arm64' }}
+        run: |
+          set -euo pipefail
+          python3 tools/mirror/fetch_view_audio_archive.py \\
+            --root "$RUNNER_TEMP/release-source-pin" \\
+            --repository Generous-Corp/pulp \\
+            --platform "$VIEW_AUDIO_PLATFORM" \\
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" \\
+            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
+          view_audio="$(python3 -I scripts/sdk_release_matrix.py view-audio-archive)"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\\n' "$view_audio" >> "$GITHUB_ENV\""""
 # A workflow added since the isolation lint runs the fetch without this
-# directory on sys.path. Only -I differs.
-PULP_VIEW_AUDIO_ISOLATED_FETCH = PULP_VIEW_AUDIO_FETCH.replace("python3 tools/", "python3 -I tools/", 1)
+# directory on sys.path, names the platform whose archive it pins, and leaves
+# the archive's path to the receipt, because its name differs on Windows.
+PULP_VIEW_AUDIO_DESKTOP_FETCH = PULP_VIEW_AUDIO_FETCH.replace("python3 tools/", "python3 -I tools/", 1).replace(
+    "Generous-Corp/pulp \\\n", 'Generous-Corp/pulp \\\n            --platform "$SDK_PLATFORM" \\\n', 1).split(
+        "\n          printf ", 1)[0]
 PULP_VIEW_AUDIO_FETCHES = {
     PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH,
     "sdk-release.yml": PULP_VIEW_AUDIO_RELEASE_FETCH,
-    "sdk-desktop-release.yml": PULP_VIEW_AUDIO_ISOLATED_FETCH,
+    "sdk-desktop-release.yml": PULP_VIEW_AUDIO_DESKTOP_FETCH,
 }
 # The iOS SDK legs run as independent jobs, so each materializes the same
 # attested archive in its own output directory. Keep both forms byte-for-byte
@@ -1057,13 +1073,15 @@ INTEL_CONDITIONAL_RUNS_ON = {
         "matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
         "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
         "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || "
+        "matrix.platform == 'windows-arm64' && '[\"windows-11-arm\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }
 
 
 DESKTOP_RUNS_ON = (
         "${{ fromJSON(matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
-        "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || '[\"windows-2022\"]') }}")
+        "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
+        "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || '[\"windows-11-arm\"]') }}")
 
 
 def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:
@@ -2549,6 +2567,14 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("--skia-archive \"$VELLUM_SKIA_ARCHIVE\"", job)
         self.assertIn("sdk_installed_consumer", job)
         self.assertIn("forbid_path", job)
+        fetch, smoke = (job.index(f"- name: {name}") for name in (
+            "Fetch and verify the pinned Pulp view-audio archive",
+            "Build and validate the installed Linux ARM64 SDK smoke"))
+        self.assertLess(fetch, smoke)
+        self.assertIn("tools/mirror/fetch_view_audio_archive.py", job[fetch:smoke])
+        self.assertIn("--platform linux-arm64 ", job[fetch:smoke])
+        self.assertIn('"$VELLUM_VIEW_AUDIO_ARCHIVE" <<\'PY\'', job[smoke:])
+        self.assertIn("view_audio_archive=Path(sys.argv[5])", job[smoke:])
         self.assertIn("software Vulkan adapter", job)
         self.assertIn("-L linux-host --no-tests=error", job)
         index = json.loads(
@@ -4341,7 +4367,7 @@ class RunnerPolicyTests(unittest.TestCase):
         problems, reaching = pulp_reach_problems(filename, workflow)
         self.assertEqual(problems, [])
         self.assertGreaterEqual(reaching, 1)
-        tail = '"$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"'
+        tail = fetch.splitlines()[-1]
 
         def in_fetch(extra: str) -> str:
             return workflow.replace(fetch, fetch.replace(tail, tail + "\n" + extra), 1)

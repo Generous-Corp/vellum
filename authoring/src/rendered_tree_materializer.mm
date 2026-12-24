@@ -808,12 +808,52 @@ struct MaterializeContext final {
     std::size_t nodes = 0;
     std::vector<Interaction>* interactions = nullptr;
     std::vector<TextInputControl>* text_inputs = nullptr;
+    std::vector<ImportedFormControl>* imported_form_controls = nullptr;
     std::vector<AccessibilityNode>* accessibility_nodes = nullptr;
     std::vector<LoweringDiagnostic>* diagnostics = nullptr;
     const std::vector<vellum::graphics::TokenReceipt>* tokens = nullptr;
     std::vector<NodeRecord>* node_records = nullptr;
     std::optional<std::uint32_t> root_background_token;
 };
+
+bool read_imported_form_control(
+    id raw, std::string_view type, ImportedFormControl& control, std::string* error) {
+    if (type != "view" || ![raw isKindOfClass:NSDictionary.class]) {
+        set_error(error, "imported form state requires a view and a state object");
+        return false;
+    }
+    NSDictionary* fields = raw;
+    if (fields.count > 11 || ![fields[@"native_theme"] isEqual:@"native"]) {
+        set_error(error, "imported form state requires bounded native metadata");
+        return false;
+    }
+    for (id key in fields) {
+        id value = fields[key];
+        if (![value isKindOfClass:NSString.class] ||
+            [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 4096) {
+            set_error(error, "imported form state fields require bounded strings");
+            return false;
+        }
+    }
+    id kind = fields[@"ua_control"];
+    if ([kind isEqual:@"range"]) control.kind = ImportedFormControl::Kind::range;
+    else if ([kind isEqual:@"checkbox"]) control.kind = ImportedFormControl::Kind::checkbox;
+    else if ([kind isEqual:@"radio"]) control.kind = ImportedFormControl::Kind::radio;
+    else {
+        set_error(error, "imported form state has an unknown control kind");
+        return false;
+    }
+    control.min = cpp_string(fields[@"ua_min"]);
+    control.max = cpp_string(fields[@"ua_max"]);
+    control.step = cpp_string(fields[@"ua_step"]);
+    control.value = cpp_string(fields[@"ua_value"]);
+    control.radio_group = cpp_string(fields[@"ua_radio_group"]);
+    control.accent = cpp_string(fields[@"ua_accent"]);
+    control.color_scheme = cpp_string(fields[@"ua_color_scheme"]);
+    control.checked = [fields[@"ua_checked"] isEqual:@"1"];
+    control.disabled = fields[@"ua_disabled"] != nil;
+    return true;
+}
 
 constexpr std::size_t kMaximumSourceFileBytes = vellum::graphics::kMaxSourceFileBytes;
 constexpr std::size_t kMaximumAnchorBytes = vellum::graphics::kMaxSourceAnchorBytes;
@@ -2885,6 +2925,17 @@ bool materialize_node(
         });
     }
 
+    if (source[@"importedFormState"] != nil) {
+        ImportedFormControl control{.node_id = identity, .bounds = frame_box};
+        if (!read_imported_form_control(source[@"importedFormState"], type_name, control, error)) {
+            return false;
+        }
+        if (hit_testable) {
+            control.change_action = cpp_string(events[@"change"]);
+            context.imported_form_controls->push_back(std::move(control));
+        }
+    }
+
     const bool semantic = is_text_input || [type isEqualToString:@"button"] ||
         [source[@"accessibilityLabel"] isKindOfClass:NSString.class] ||
         [source[@"accessibilityValue"] isKindOfClass:NSString.class] ||
@@ -3160,6 +3211,7 @@ bool materialize_rendered_tree(
     MaterializeContext context{
         .interactions = &candidate.interactions,
         .text_inputs = &candidate.text_inputs,
+        .imported_form_controls = &candidate.imported_form_controls,
         .accessibility_nodes = &candidate.accessibility_nodes,
         .diagnostics = &candidate.diagnostics,
         .tokens = &candidate.scene.tokens,

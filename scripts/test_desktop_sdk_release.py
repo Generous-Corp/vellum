@@ -181,8 +181,6 @@ class Selection(unittest.TestCase):
                 ("a second table", {"table": enabled + "\nDESKTOP_RELEASE_LEGS = {}\n"}, "unreadable"),
                 ("an unknown platform", {"table": enabled.replace('"linux-x64": {"enabled"', '"beos-x64": {"enabled"')},
                  "unknown platform"),
-                ("a platform without a leg",
-                 {"table": enabled.replace('"linux-x64": {"enabled"', '"windows-arm64": {"enabled"')}, "unknown platform"),
                 ("a repeated platform",
                  {"table": enabled.replace('"linux-arm64": {"enabled"', '"linux-x64": {"enabled"')}, "repeats"),
                 ("another runner", {"table": enabled.replace('"runner": "ubuntu-24.04"}', '"runner": "mine"}')}, "malformed"),
@@ -200,7 +198,7 @@ class ProducerRun(FakeApi):
         done = self.command("verify-desktop-run", RELEASE_MATRIX=matrix_of(*PLATFORMS))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads((self.temp / "desktop-run.json").read_text()), producer_run())
-        self.assertEqual(len(json.loads((self.temp / "desktop-run-jobs.json").read_text())[0]["jobs"]), 3)
+        self.assertEqual(len(json.loads((self.temp / "desktop-run-jobs.json").read_text())[0]["jobs"]), len(PLATFORMS))
 
     def test_a_wrong_producer_is_refused_for_each_platform(self) -> None:
         for platform in PLATFORMS:
@@ -393,26 +391,6 @@ class RendererBinding(FakeApi):
                                           "--jobs", str(self.temp / "desktop-run-jobs.json"), "--archive", os.devnull),
                              "missing or duplicated")
 
-    def test_a_windows_arm64_binding_must_name_its_own_desktop_job(self) -> None:
-        # No leg builds it yet. Its binding must still never be read against the macOS proof job.
-        value = self.produce("windows-x64")
-        lock = self.temp / "release-source-renderer-lock/renderer-lock.json"
-        self.lock["platforms"]["windows-arm64"]["sha256"] = value["renderer_archive_sha256"]
-        lock.write_text(json.dumps(self.lock))
-        value |= {"platform": "windows-arm64", "source_job": "sdk-windows-arm64-release",
-                  "renderer_lock_sha256": producer.file_sha256(lock)}
-        self.binding = self.temp / "gpu/windows-arm64/renderer-binding.json"
-        self.binding.parent.mkdir()
-        job = producer_job("windows-x64", name="sdk-windows-arm64-release")
-        done = self.finalize("windows-arm64", value, job)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.refused(self.finalize("windows-arm64", {**value, "source_run_id": GPU_RUN}, job),
-                     "does not match the tagged source")
-        for name in ("gpu-macos-arm64", "sdk-windows-x64-release"):
-            with self.subTest(job=name):
-                self.refused(self.finalize("windows-arm64", {**value, "source_job": name},
-                                           producer_job("windows-x64", name=name)), "exactly one producer job")
-
     def test_the_producer_refuses_a_renderer_outside_its_lock_row(self) -> None:
         self.produce("linux-x64")
         env = {"GITHUB_RUN_ID": str(RUN), "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": SOURCE, "GITHUB_REPOSITORY": REPOSITORY}
@@ -454,12 +432,12 @@ class ProducerHelper(unittest.TestCase):
             producer.fetch_renderer("windows-x64", Path(temp) / "renderer")
 
     def image(self, platform: str) -> bytes:
-        if platform == "windows-x64":
+        if platform.startswith("windows-"):
             data = bytearray(1024)
             data[:2] = b"MZ"
             struct.pack_into("<I", data, 0x3c, 128)
             data[128:132] = b"PE\0\0"
-            struct.pack_into("<HHIIIHH", data, 132, 0x8664, 1, 0, 0, 0, 240, 0x2022)
+            struct.pack_into("<HHIIIHH", data, 132, {"windows-x64": 0x8664, "windows-arm64": 0xaa64}[platform], 1, 0, 0, 0, 240, 0x2022)
             struct.pack_into("<H", data, 152, 0x20b)
             return bytes(data)
         data = bytearray(128)
@@ -480,16 +458,14 @@ class ProducerHelper(unittest.TestCase):
     def test_an_archive_for_another_machine_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            for platform in ("linux-x64", "linux-arm64"):
-                other = "linux-arm64" if platform == "linux-x64" else "linux-x64"
-                self.assertEqual(producer.check_architecture(platform, self.archive(root, platform, self.image(platform))), 1)
-                with self.assertRaises(ArtifactError):
-                    producer.check_architecture(platform, self.archive(root, platform, self.image(other)))
-            windows = bytearray(self.image("windows-x64"))
-            self.assertEqual(producer.check_architecture("windows-x64", self.archive(root, "windows-x64", bytes(windows))), 1)
-            struct.pack_into("<H", windows, 132, 0xaa64)
-            with self.assertRaises(ArtifactError):
-                producer.check_architecture("windows-x64", self.archive(root, "windows-x64", bytes(windows)))
+            for platform in PLATFORMS:
+                system, _, machine = platform.partition("-")
+                other = f"{system}-{'arm64' if machine == 'x64' else 'x64'}"
+                with self.subTest(platform=platform):
+                    self.assertEqual(
+                        producer.check_architecture(platform, self.archive(root, platform, self.image(platform))), 1)
+                    with self.assertRaises(ArtifactError):
+                        producer.check_architecture(platform, self.archive(root, platform, self.image(other)))
             with self.assertRaisesRegex(ValueError, "no native images"):
                 producer.check_architecture("windows-x64", self.archive(root, "windows-x64", self.image("linux-x64")))
 
@@ -511,6 +487,41 @@ class ProducerHelper(unittest.TestCase):
             (scripts / "install.sh").write_text("changed")
             with self.assertRaisesRegex(ValueError, "do not match INSTALLER_SHA256SUMS"):
                 producer.stage("windows-x64", root, receipt, scripts)
+
+    def test_a_manual_run_checks_the_installed_sdk_on_its_own_machine(self) -> None:
+        import sdk_installed_consumer
+
+        good = {"target": "linux-arm64", "claims": {"gpu_renderer": True}, "sha256": "d" * 64}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = self.archive(root, "linux-arm64", b"x")
+            receipt = root / "receipt.json"
+            receipt.write_text(json.dumps({"archive": "/pinned/view-audio"}))
+
+            def check(value: dict, machine: str = "aarch64") -> mock.Mock:
+                done = mock.Mock(stdout=json.dumps(value))
+                consumer = root / f"consumer-{len(list(root.iterdir()))}"
+                with mock.patch.object(producer.host, "machine", return_value=machine), \
+                        mock.patch.object(producer.subprocess, "run", return_value=done) as run, \
+                        mock.patch.object(sdk_installed_consumer, "validate_gpu_mirror_sdk",
+                                          return_value={"ok": True}) as validate:
+                    producer.validate_installed("linux-arm64", root, receipt, consumer)
+                self.assertIn(str(root / "SHA256SUMS"), run.call_args.args[0])
+                self.assertIs(run.call_args.kwargs["check"], True)
+                return validate
+
+            called = check(good).call_args
+            self.assertEqual(called.args[:2], (good, archive))
+            self.assertEqual(called.kwargs["view_audio_archive"], Path("/pinned/view-audio"))
+            self.assertEqual(called.kwargs["forbid_path"], ROOT)
+            self.assertEqual(json.loads((root / "sdk-installed-validation.json").read_text()), {"ok": True})
+            for value, machine, message in ((good, "x86_64", "cannot be checked"),
+                                            ({**good, "target": "linux-x64"}, "aarch64", "is not a linux-arm64 SDK"),
+                                            ({**good, "claims": {"gpu_renderer": False}}, "aarch64", "claims its GPU")):
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    check(value, machine)
+        self.assertEqual(set(producer.MACHINES), set(PLATFORMS))
+        self.assertEqual(set(producer.MSVC_TOOLS), {name for name in PLATFORMS if name.startswith("windows-")})
 
     def test_the_developer_shell_adds_only_its_compiler_variables(self) -> None:
         listing = "\n".join((r"Path=C:\vs\bin;C:\Windows", r"INCLUDE=C:\vs\include", r"LIB=C:\vs\lib",
@@ -543,6 +554,84 @@ class Receipts(unittest.TestCase):
                 release.check_view_audio_receipt(value, descriptor, "c" * 64, None, platform)
 
 
+class SourcePin(unittest.TestCase):
+    """The release checks each desktop SDK against the archive its own source commit pins."""
+
+    def setUp(self) -> None:
+        import platform_closures as records
+        import fetch_view_audio_archive as fetch
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.repo, self.pin = self.root / "repo", self.root / "release-source-pin"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        receipts = json.loads((ROOT / fetch.INDEX_PATH).read_text())
+        self.export = fetch.newest_receipt_path(receipts)
+        self.files = {fetch.INDEX_PATH: json.dumps(receipts), self.export: "{}", fetch.DESCRIPTOR_PATH: "darwin"}
+        self.index = records.INDEX
+        listed = {name: f"{records.ROOT}/{name}/record.json" for name in PLATFORMS}
+        self.files[self.index] = json.dumps({"platforms": listed})
+        for name in PLATFORMS:
+            self.files |= {listed[name]: f"record {name}", fetch.descriptor_path(name): f"pin {name}"}
+
+    def materialize(self, platform: str | None = None, matrix: str | None = None) -> subprocess.CompletedProcess:
+        for name, text in self.files.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text(text)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run([*git, "add", "-A"], cwd=self.repo, check=True)
+        subprocess.run([*git, "commit", "-qm", "fixture", "--allow-empty"], cwd=self.repo, check=True)
+        env = {**os.environ, "RUNNER_TEMP": str(self.root),
+               "SOURCE_COMMIT": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()}
+        env |= {name: value for name, value in (("RELEASE_PLATFORM", platform), ("RELEASE_MATRIX", matrix)) if value}
+        return subprocess.run([sys.executable, "-I", str(ROOT / "scripts/sdk_release_matrix.py"), "materialize-pin"],
+                              cwd=self.repo, env=env, capture_output=True, text=True)
+
+    def copied(self) -> set[str]:
+        return {path.relative_to(self.pin).as_posix() for path in self.pin.rglob("*.json")}
+
+    def test_a_job_copies_only_the_pins_of_the_platforms_it_checks(self) -> None:
+        import fetch_view_audio_archive as fetch
+        darwin = {fetch.INDEX_PATH, self.export, fetch.DESCRIPTOR_PATH}
+        self.assertEqual(self.materialize("darwin-arm64").returncode, 0)
+        self.assertEqual(self.copied(), darwin)
+        done = self.materialize("windows-arm64")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        own = {self.index, fetch.descriptor_path("windows-arm64"), self.index.replace("index", "windows-arm64/record")}
+        self.assertEqual(self.copied(), darwin | own)
+        self.assertEqual(self.materialize(matrix=matrix_of(*PLATFORMS)).returncode, 0)
+        self.assertLessEqual({fetch.descriptor_path(name) for name in PLATFORMS}, self.copied())
+
+    def test_a_missing_record_or_pin_refuses_the_release(self) -> None:
+        import fetch_view_audio_archive as fetch
+        name = fetch.descriptor_path("linux-x64")
+        del self.files[name]
+        self.assertNotEqual(self.materialize("linux-x64").returncode, 0)
+        for listed in ({}, {"linux-x64": "provenance/framework/platforms/linux-arm64/record.json"}):
+            self.files |= {name: "pin", self.index: json.dumps({"platforms": listed})}
+            with self.subTest(listed=listed):
+                self.assertIn("no linux-x64 closure record", self.materialize("linux-x64").stderr)
+
+    def test_the_archive_path_comes_from_this_jobs_receipt(self) -> None:
+        fetched = self.root / "pulp-view-audio"
+        fetched.mkdir()
+        archive, receipt = fetched / "pulp-view-audio.lib", self.root / "pulp-view-audio-archive.json"
+        archive.write_bytes(b"x")
+        receipt.write_text(json.dumps({"archive": str(archive)}))
+        self.assertEqual(release.view_audio_archive(self.root), archive.as_posix())
+        (self.root / "other.lib").write_bytes(b"x")
+        for named in (self.root / "other.lib", fetched / "missing.lib"):
+            receipt.write_text(json.dumps({"archive": str(named)}))
+            with self.subTest(named=named.name), self.assertRaisesRegex(ValueError, "names no archive"):
+                release.view_audio_archive(self.root)
+
+    def test_the_linux_check_records_the_software_driver(self) -> None:
+        script = (ROOT / "scripts/install_linux_sdk_deps.sh").read_text()
+        self.assertIn(f"printf '{json.dumps(release.LINUX_RENDERING)}\\n'", script)
+        self.assertIn("lvp_icd*.json", script)
+
+
 class Workflows(unittest.TestCase):
     def test_the_validator_runs_each_leg_on_the_runner_that_built_it(self) -> None:
         for workflow in (FINALIZER, PRODUCER):
@@ -550,7 +639,7 @@ class Workflows(unittest.TestCase):
                         if "runs-on:" in line and "matrix.platform == 'linux-x64'" in line)
             for platform, row in release.DESKTOP_RELEASE_LEGS.items():
                 with self.subTest(workflow=workflow.name, platform=platform):
-                    if workflow == PRODUCER and platform == "windows-x64":
+                    if workflow == PRODUCER and platform == "windows-arm64":
                         self.assertIn(f"""|| '["{row['runner']}"]')""", line)
                     else:
                         self.assertIn(f"""matrix.platform == '{platform}' && '["{row['runner']}"]'""", line)
@@ -565,6 +654,30 @@ class Workflows(unittest.TestCase):
         self.assertIn(f"options: [{', '.join(PLATFORMS)}]", text)
         self.assertNotIn("continue-on-error", text)
         self.assertNotIn("secrets.", text)
+        self.assertIn("permissions:\n  actions: read\n  contents: read\n", text)
+        self.assertNotIn("inputs.ref", text)
+
+    def step(self, name: str) -> str:
+        return PRODUCER.read_text().split(f"      - name: {name}\n", 1)[1].split("\n      - name: ", 1)[0]
+
+    def test_a_manual_run_builds_a_commit_on_main_and_checks_the_installed_sdk(self) -> None:
+        manual = "        if: github.event_name == 'workflow_dispatch'"
+        ancestry = self.step("Require a manual run's commit to be on main")
+        self.assertTrue(ancestry.startswith(f"{manual}\n"))
+        self.assertIn("git fetch --no-tags origin main", ancestry)
+        self.assertIn('git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD', ancestry)
+        for name in ("Prepare the Linux check of a manual run", "Prepare the Windows check of a manual run",
+                     "Install and check the SDK of a manual run"):
+            self.assertTrue(self.step(name).startswith(manual), name)
+        self.assertIn("validate-installed", self.step("Install and check the SDK of a manual run"))
+
+    def test_each_leg_verifies_its_renderer_and_fetches_its_own_view_audio_archive(self) -> None:
+        self.assertIn('verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json "$SDK_PLATFORM"',
+                      self.step("Verify the renderer's build attestation"))
+        fetch = self.step("Fetch and verify the pinned Pulp view-audio archive")
+        self.assertIn("python3 -I tools/mirror/fetch_view_audio_archive.py", fetch)
+        self.assertIn('--platform "$SDK_PLATFORM" ', fetch)
+        self.assertNotIn("--check", fetch)
 
     def test_every_validator_step_names_bash(self) -> None:
         # A Windows runner's default shell is PowerShell.

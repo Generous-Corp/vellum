@@ -241,7 +241,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}
-    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-latest"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-latest"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || matrix.platform == 'windows-arm64' && '["windows-11-arm"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
       SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
@@ -249,7 +249,7 @@ jobs:
       SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}
     steps:
       - name: Keep line endings as committed
-        if: matrix.platform == 'windows-x64'
+        if: startsWith(matrix.platform, 'windows-')
         shell: bash
         run: |
           # The Windows image checks files out with CRLF, which would change the
@@ -266,7 +266,7 @@ jobs:
           persist-credentials: false
 
       - name: Select a Python with the release scripts' features
-        if: matrix.platform == 'windows-x64'
+        if: startsWith(matrix.platform, 'windows-')
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           # hashlib.file_digest needs 3.11; the image's default may be older.
@@ -290,14 +290,14 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Install the pinned Chrome browser
-        if: matrix.platform != 'darwin-x64' && !startsWith(matrix.platform, 'linux-') && matrix.platform != 'windows-x64'
+        if: matrix.platform != 'darwin-x64' && !startsWith(matrix.platform, 'linux-') && !startsWith(matrix.platform, 'windows-')
         id: setup-chrome
         uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
         with:
           chrome-version: 151.0.7922.47
 
       - name: Export the pinned Chrome browser path
-        if: matrix.platform != 'darwin-x64' && !startsWith(matrix.platform, 'linux-') && matrix.platform != 'windows-x64'
+        if: matrix.platform != 'darwin-x64' && !startsWith(matrix.platform, 'linux-') && !startsWith(matrix.platform, 'windows-')
         env:
           CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: |
@@ -403,15 +403,17 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          VIEW_AUDIO_PLATFORM: ${{ (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'windows-')) && matrix.platform || 'darwin-arm64' }}
         run: |
           set -euo pipefail
           python3 tools/mirror/fetch_view_audio_archive.py \
             --root "$RUNNER_TEMP/release-source-pin" \
             --repository Generous-Corp/pulp \
+            --platform "$VIEW_AUDIO_PLATFORM" \
             --output-dir "$RUNNER_TEMP/pulp-view-audio" \
             --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
-          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
-            "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
+          view_audio="$(python3 -I scripts/sdk_release_matrix.py view-audio-archive)"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' "$view_audio" >> "$GITHUB_ENV"
 
       - name: Prepare the Linux SDK check
         if: startsWith(matrix.platform, 'linux-')
@@ -419,12 +421,12 @@ jobs:
         run: bash scripts/install_linux_sdk_deps.sh "$RELEASE_PLATFORM" --validate
 
       - name: Prepare the Windows SDK check
-        if: matrix.platform == 'windows-x64'
+        if: startsWith(matrix.platform, 'windows-')
         shell: bash
-        run: python3 -I scripts/desktop_sdk_producer.py export-msvc
+        run: python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$RELEASE_PLATFORM"
 
       - name: Check the machine type of a desktop SDK
-        if: startsWith(matrix.platform, 'linux-') || matrix.platform == 'windows-x64'
+        if: startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'windows-')
         shell: bash
         run: |
           set -euo pipefail
@@ -440,8 +442,9 @@ jobs:
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
           # A GPU + mirror SDK runs no browser; its check must run on its own machine type.
           case "$RELEASE_PLATFORM" in
-            darwin-x64|linux-x64|windows-x64) test "$(uname -m)" = x86_64 ;;
-            linux-arm64) test "$(uname -m)" = aarch64 ;;
+            darwin-x64) test "$(uname -m)" = x86_64 ;;
+            # Git Bash can run emulated on Windows ARM64, so Python names the machine.
+            linux-*|windows-*) python3 -I scripts/desktop_sdk_producer.py check-machine --platform "$RELEASE_PLATFORM" ;;
             *) test -x "$VELLUM_CHROME_PATH" ;;
           esac
           input="$RUNNER_TEMP/gpu"
@@ -474,7 +477,7 @@ jobs:
           # Read from stdin: GNU tar takes a Windows drive letter for a host name.
           tar -xzf - -C "$RUNNER_TEMP/trusted-sterile" \
             < "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz"
-          view_audio="$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a"
+          view_audio="$(python3 -I scripts/sdk_release_matrix.py view-audio-archive)"
           test "$VELLUM_VIEW_AUDIO_ARCHIVE" = "$view_audio"
           if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" = true ]; then
             # The source run validated against the archive its proof job fetched;
@@ -581,6 +584,7 @@ jobs:
             ${{ runner.temp }}/trusted-provider-debug.json
             ${{ runner.temp }}/trusted-sdk-installed-validation.json
             ${{ runner.temp }}/trusted-sdk-installed-validation.stdout.json
+            ${{ runner.temp }}/trusted-installed-rendering.json
             ${{ runner.temp }}/trusted-sterile-bundle.json
             ${{ runner.temp }}/validation-release-trust.json
             ${{ runner.temp }}/trusted-release-source.json
@@ -1082,7 +1086,7 @@ jobs:
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
             case "$platform" in
-              ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64|linux-x64|linux-arm64|windows-x64)
+              ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64|linux-x64|linux-arm64|windows-x64|windows-arm64)
                 IFS=$'\t' read -r platform_release platform_digest < <(python3 -I - "$lock_root/renderer-lock.json" "$platform" <<'PY'
           import json, re, sys
           lock = json.load(open(sys.argv[1]))

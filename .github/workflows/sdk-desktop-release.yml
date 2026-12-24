@@ -6,8 +6,9 @@ name: Desktop SDK producer
 # the same table from the tag, waits for this run, and refuses the release when
 # an enabled leg failed or is missing.
 #
-# A manual run builds one leg, enabled or not. It cannot supply a release:
-# sdk-release.yml accepts only a run that a push of the release tag started.
+# A manual run builds one leg of a commit on main, enabled or not, and checks the
+# installed SDK itself. The release does that for a tagged build. It cannot
+# supply a release: sdk-release.yml accepts only a run a push of the tag started.
 on:
   push:
     tags: ['v[0-9]*', 'dry-run/**']
@@ -17,7 +18,7 @@ on:
         description: The SDK to build
         required: true
         type: choice
-        options: [linux-x64, linux-arm64, windows-x64]
+        options: [linux-x64, linux-arm64, windows-x64, windows-arm64]
 
 permissions:
   actions: read
@@ -44,7 +45,19 @@ jobs:
       - name: Check out the release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Require a manual run's commit to be on main
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || {
+            echo "::error::a manual run builds only a commit on main"
+            exit 1
+          }
 
       - name: Select the desktop SDKs to build
         id: select
@@ -65,7 +78,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.select.outputs.platforms) }}
-    runs-on: ${{ fromJSON(matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || '["windows-2022"]') }}
+    runs-on: ${{ fromJSON(matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || '["windows-11-arm"]') }}
     timeout-minutes: 180
     env:
       SDK_PLATFORM: ${{ matrix.platform }}
@@ -86,7 +99,7 @@ jobs:
           persist-credentials: false
 
       - name: Select a Python with the release scripts' features
-        if: matrix.platform == 'windows-x64'
+        if: startsWith(matrix.platform, 'windows-')
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           # hashlib.file_digest needs 3.11; the image's default may be older.
@@ -105,7 +118,15 @@ jobs:
             --platform "$SDK_PLATFORM" --directory "$RUNNER_TEMP/renderer")"
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
-      # The release compares this receipt with the one its own fetch writes.
+      - name: Verify the renderer's build attestation
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json "$SDK_PLATFORM"
+
+      # Each platform is held to its own archive, whose name differs on Windows, so
+      # later steps read the path from the receipt. The release compares this receipt
+      # with the one its own fetch writes.
       - name: Fetch and verify the pinned Pulp view-audio archive
         shell: bash
         env:
@@ -115,10 +136,9 @@ jobs:
           python3 -I tools/mirror/fetch_view_audio_archive.py \
             --root "$GITHUB_WORKSPACE" \
             --repository Generous-Corp/pulp \
+            --platform "$SDK_PLATFORM" \
             --output-dir "$RUNNER_TEMP/pulp-view-audio" \
             --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
-          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
-            "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
 
       - name: Build the SDK twice and compare the archives
         env:
@@ -152,6 +172,25 @@ jobs:
             --output "$RUNNER_TEMP/sdk/vellum-sterile-acceptance.tar.gz"
           python3 -I scripts/desktop_sdk_producer.py bind --platform "$SDK_PLATFORM" \
             --directory "$RUNNER_TEMP/sdk" --renderer "$VELLUM_SKIA_ARCHIVE"
+
+      - name: Prepare the Linux check of a manual run
+        if: github.event_name == 'workflow_dispatch' && startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM" --validate
+
+      - name: Prepare the Windows check of a manual run
+        if: github.event_name == 'workflow_dispatch' && startsWith(matrix.platform, 'windows-')
+        shell: bash
+        run: python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$SDK_PLATFORM"
+
+      - name: Install and check the SDK of a manual run
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/desktop_sdk_producer.py validate-installed --platform "$SDK_PLATFORM" \
+            --directory "$RUNNER_TEMP/sdk" --view-audio-receipt "$RUNNER_TEMP/pulp-view-audio-archive.json" \
+            --consumer "$RUNNER_TEMP/sdk-consumer"
 
       - name: Retain the SDK and its release evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

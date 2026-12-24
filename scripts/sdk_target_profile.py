@@ -96,6 +96,7 @@ DESKTOP_RELEASE_LEGS = {
     "linux-x64": {"enabled": False, "runner": "ubuntu-24.04"},
     "linux-arm64": {"enabled": False, "runner": "ubuntu-24.04-arm"},
     "windows-x64": {"enabled": False, "runner": "windows-2022"},
+    "windows-arm64": {"enabled": False, "runner": "windows-11-arm"},
 }
 
 
