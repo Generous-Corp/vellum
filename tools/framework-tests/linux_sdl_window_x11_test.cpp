@@ -31,6 +31,8 @@
 #include <X11/Xlib.h>
 #include <X11/extensions/XTest.h>
 
+#include "x11_display.hpp"
+
 namespace {
 
 namespace view = vellum::view;
@@ -171,7 +173,7 @@ int main(int argc, char** argv) {
         std::printf("SKIP no X display (run under xvfb-run)\n");
         return 77;
     }
-    Display* probe = XOpenDisplay(nullptr);
+    Display* probe = framework_test::open_x_display();
     if (!probe) {
         std::printf("SKIP the X display cannot be opened\n");
         return 77;

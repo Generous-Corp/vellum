@@ -12,6 +12,7 @@
 
 #include "webgpu/webgpu_cpp.h"  // before Xlib, whose macros break its names
 
+#include "x11_display.hpp"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XTest.h>
@@ -387,7 +388,7 @@ FRAMEWORK_TEST(x11_pixels_a_gpu_lost_again_and_again_is_given_up_until_a_resize)
 int main(int argc, char** argv) {
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("the GPU is off for this control");
-    shared_display = XOpenDisplay(nullptr);
+    shared_display = framework_test::open_x_display();
     if (!shared_display)
         return framework_test::gpu_unavailable("no X display (run under xvfb-run)");
     int event = 0, error = 0, major = 0, minor = 0;
