@@ -9,6 +9,7 @@
 
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#include "ios_touch_view.hpp"
 #include <algorithm>
 #include <atomic>
 #include <vellum/canvas/cg_canvas.hpp>
@@ -645,17 +646,9 @@ class IOSGpuPluginViewHost;
 // not by attach_to_parent — the AUv3 controller adds this view to its own
 // hierarchy, so the host wires `onWindowChange` / `onLayout` to start/stop
 // the link and re-sync surfaces at the right times.
-@interface VellumMetalPluginView : UIView
+@interface VellumMetalPluginView : VellumTouchView
 @property (nonatomic, copy) void (^onWindowChange)(void);
 @property (nonatomic, copy) void (^onLayout)(void);
-// View tree the host paints into — set by IOSGpuPluginViewHost so touch input
-// can hit_test + dispatch JS pointer events (the GPU path previously had no
-// touch handling at all, so a scripted editor like the Three.js cube was
-// completely inert to drag/pinch).
-@property (nonatomic, assign) vellum::view::View* rootView;
-// Inverse design-viewport transform applied to each touch point before
-// hit_test, mirroring the mac plugin host's pointTransform. nil = identity.
-@property (nonatomic, copy) vellum::view::Point (^pointTransform)(vellum::view::Point);
 @end
 
 namespace {
@@ -689,59 +682,11 @@ bool ios_view_in_tree(vellum::view::View* needle, vellum::view::View* root) {
     return false;
 }
 
-// Build a MouseEvent in ROOT space from a UITouch. `position` is overwritten
-// with target-local coords by the caller; `window_position` stays root-space
-// (the bridge maps it to clientX/Y, which web-compat mirrors into pageX/Y for
-// OrbitControls' touch path).
-vellum::view::MouseEvent ios_mouse_event_from_touch(
-        UIView* view, UITouch* touch, int pointer_id, bool is_down,
-        vellum::view::Point (^xform)(vellum::view::Point)) {
-    CGPoint loc = [touch locationInView:view];
-    vellum::view::Point pt{static_cast<float>(loc.x), static_cast<float>(loc.y)};
-    if (xform) pt = xform(pt);  // host-space → root-space (inverse design viewport)
-    vellum::view::MouseEvent me;
-    me.position = pt;
-    me.window_position = pt;
-    me.button = vellum::view::MouseButton::left;
-    me.pointer_id = pointer_id;
-    me.is_down = is_down;
-    me.modifiers = 0x8000;
-    if (touch.maximumPossibleForce > 0)
-        me.pressure = static_cast<float>(touch.force / touch.maximumPossibleForce);
-    if (touch.type == UITouchTypePencil) {
-        me.pointer_type = vellum::view::PointerType::pen;
-        me.altitude_angle = static_cast<float>(touch.altitudeAngle);
-        me.azimuth_angle = static_cast<float>([touch azimuthAngleInView:view]);
-    } else {
-        me.pointer_type = vellum::view::PointerType::touch;
-    }
-    return me;
-}
-
 }  // namespace
 
-@implementation VellumMetalPluginView {
-    // Stable per-UITouch pointer ids (OrbitControls keys its pinch dolly on two
-    // distinct touch pointerIds, so the SAME finger must keep the SAME id across
-    // moves). Same scheme as the CPU VellumPluginUIView.
-    std::unordered_map<void*, int> _touchIdMap;
-    int _nextTouchId;
-    // Per-pointer drag target captured at touchesBegan and reused for that
-    // pointer's moves/ends, so a finger that drifts off the canvas still routes
-    // to the gesture owner (mirrors the mac plugin host's _dragTarget, but
-    // per-pointer for multi-touch).
-    std::unordered_map<int, vellum::view::ViewCapture> _dragTargets;
-}
+@implementation VellumMetalPluginView
 + (Class)layerClass { return [CAMetalLayer class]; }
 - (CAMetalLayer *)metalLayer { return (CAMetalLayer *)self.layer; }
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) {
-        _nextTouchId = 0;
-        self.multipleTouchEnabled = YES;
-    }
-    return self;
-}
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     if (self.onWindowChange) self.onWindowChange();
@@ -749,168 +694,6 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (self.onLayout) self.onLayout();
-}
-
-- (int)stableIdForTouch:(UITouch*)touch {
-    void* key = (__bridge void*)touch;
-    auto it = _touchIdMap.find(key);
-    if (it != _touchIdMap.end()) return it->second;
-    int newId = _nextTouchId++;
-    _touchIdMap[key] = newId;
-    return newId;
-}
-- (void)removeTouchId:(UITouch*)touch {
-    _touchIdMap.erase((__bridge void*)touch);
-    if (_touchIdMap.empty()) _nextTouchId = 0;
-}
-
-// ── Touch → Vellum View hit_test + JS pointer/mouse dispatch ──────────────────
-// Mirrors the mac editor host's pointer handlers: hit_test on
-// down, capture a per-pointer drag target, fire on_mouse_event (→ JS
-// pointerdown/up) + on_pointer_move (→ JS pointermove with full identity), and
-// bubble to ancestors that registered handlers. JS handlers reach into the
-// bridge and CAN throw across this ObjC frame, so each dispatch is wrapped in
-// try/catch exactly as the mac host does.
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    vellum::view::View* root = self.rootView;
-    if (!root) return;
-    for (UITouch* touch in touches) {
-      try {
-        const int pid = [self stableIdForTouch:touch];
-        auto me = ios_mouse_event_from_touch(self, touch, pid, /*is_down=*/true,
-                                             self.pointTransform);
-        me.phase = vellum::view::MousePhase::press;
-        if (root->dispatch_gesture_pointer_event(me)) continue;
-        vellum::view::View* target = root->hit_test(me.window_position);
-        if (!target) continue;
-        auto& capture = _dragTargets[pid];
-        capture.set(target);
-        if (target->focusable()) target->claim_input_focus();
-        target = capture.live_in(*root);
-        if (!target) { _dragTargets.erase(pid); continue; }
-        const vellum::view::PointerAttributes pointer{
-            .type = me.pointer_type,
-            .pressure = me.pressure,
-            .pointer_id = pid,
-            .altitude_angle = me.altitude_angle,
-            .azimuth_angle = me.azimuth_angle,
-        };
-        if (!vellum::view::deliver_mouse_down(
-                *root, target, me.window_position, me.modifiers,
-                static_cast<int>(me.click_count), true,
-                vellum::view::MouseButton::left, {}, pointer))
-            _dragTargets.erase(pid);
-      } catch (const std::exception& e) {
-        std::fprintf(stderr, "[plugin-gpu-host] touchesBegan handler threw: %s\n", e.what());
-      } catch (...) {
-        std::fprintf(stderr, "[plugin-gpu-host] touchesBegan handler threw (unknown)\n");
-      }
-    }
-    root->request_repaint();
-}
-
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    vellum::view::View* root = self.rootView;
-    if (!root) return;
-    for (UITouch* touch in touches) {
-      try {
-        const int pid = [self stableIdForTouch:touch];
-        auto me = ios_mouse_event_from_touch(self, touch, pid, /*is_down=*/true,
-                                             self.pointTransform);
-        me.phase = vellum::view::MousePhase::drag;
-        if (root->dispatch_gesture_pointer_event(me)) continue;
-        auto it = _dragTargets.find(pid);
-        if (it == _dragTargets.end()) continue;
-        vellum::view::View* target = it->second.live_in(*root);
-        if (!target) { _dragTargets.erase(it); continue; }
-        const vellum::view::PointerAttributes pointer{
-            .type = me.pointer_type,
-            .pressure = me.pressure,
-            .pointer_id = pid,
-            .altitude_angle = me.altitude_angle,
-            .azimuth_angle = me.azimuth_angle,
-        };
-        vellum::view::deliver_mouse_drag(
-            *root, target, me.window_position, me.modifiers,
-            static_cast<int>(me.click_count), vellum::view::MouseButton::left,
-            pointer);
-        if (!it->second.live_in(*root)) _dragTargets.erase(pid);
-      } catch (const std::exception& e) {
-        std::fprintf(stderr, "[plugin-gpu-host] touchesMoved handler threw: %s\n", e.what());
-      } catch (...) {
-        std::fprintf(stderr, "[plugin-gpu-host] touchesMoved handler threw (unknown)\n");
-      }
-    }
-    root->request_repaint();
-}
-
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [self finishTouches:touches cancelled:NO];
-}
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [self finishTouches:touches cancelled:YES];
-}
-
-- (void)finishTouches:(NSSet<UITouch *> *)touches cancelled:(BOOL)cancelled {
-    vellum::view::View* root = self.rootView;
-    for (UITouch* touch in touches) {
-      try {
-        const int pid = [self stableIdForTouch:touch];
-        auto it = _dragTargets.find(pid);
-        const auto live_target = [&]() -> vellum::view::View* {
-            if (!root) return nullptr;
-            auto current = _dragTargets.find(pid);
-            return current == _dragTargets.end()
-                       ? nullptr
-                       : current->second.live_in(*root);
-        };
-        vellum::view::View* target =
-            (root && it != _dragTargets.end()) ? live_target() : nullptr;
-        if (root) {
-            auto gesture_me = ios_mouse_event_from_touch(self, touch, pid, /*is_down=*/false,
-                                                        self.pointTransform);
-            gesture_me.is_cancelled = cancelled;
-            gesture_me.phase = vellum::view::MousePhase::release;
-            if (root->dispatch_gesture_pointer_event(gesture_me)) {
-                _dragTargets.erase(pid);
-                [self removeTouchId:touch];
-                continue;
-            }
-            target = live_target();
-        }
-        if (root && target) {
-            auto me = ios_mouse_event_from_touch(self, touch, pid, /*is_down=*/false,
-                                                 self.pointTransform);
-            me.is_cancelled = cancelled;
-            me.phase = vellum::view::MousePhase::release;
-            const vellum::view::PointerAttributes pointer{
-                .type = me.pointer_type,
-                .pressure = me.pressure,
-                .pointer_id = pid,
-                .altitude_angle = me.altitude_angle,
-                .azimuth_angle = me.azimuth_angle,
-            };
-            if (cancelled) {
-                vellum::view::deliver_mouse_cancel(
-                    *root, target, me.window_position, me.modifiers,
-                    static_cast<int>(me.click_count),
-                    vellum::view::MouseButton::left, pointer);
-            } else {
-                vellum::view::deliver_mouse_up(
-                    *root, target, me.window_position, me.modifiers,
-                    static_cast<int>(me.click_count), {},
-                    vellum::view::MouseButton::left, pointer);
-            }
-        }
-        _dragTargets.erase(pid);
-        [self removeTouchId:touch];
-      } catch (const std::exception& e) {
-        std::fprintf(stderr, "[plugin-gpu-host] touchesEnded handler threw: %s\n", e.what());
-      } catch (...) {
-        std::fprintf(stderr, "[plugin-gpu-host] touchesEnded handler threw (unknown)\n");
-      }
-    }
-    if (root) root->request_repaint();
 }
 @end
 
