@@ -661,7 +661,7 @@ private:
             render::SkiaSurface::Config skia_config{};
             skia_config.width = static_cast<uint32_t>(bounds.width);
             skia_config.height = static_cast<uint32_t>(bounds.height);
-            skia_config.scale_factor = static_cast<float>(metal_view_.metalLayer.contentsScale);
+            skia_config.scale_factor = static_cast<float>(scale);
             skia_surface_ = render::SkiaSurface::create(*gpu_surface_, skia_config);
             if (skia_surface_ && skia_surface_->is_available()) return true;
             runtime::log_error("iOS GPU: Skia could not draw on the surface");
