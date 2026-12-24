@@ -37,8 +37,8 @@ EXPECTED_RUNNERS = {
     ),
     "ios.yml": ("__hosted__", "macos-15"),
     "linux.yml": (
-        "VELLUM_LINUX_RUNS_ON_JSON",
-        '["ubuntu-latest"]',
+        "VELLUM_LINUX_ARM64_RUNS_ON_JSON",
+        '["ubuntu-24.04-arm"]',
     ),
     "observatory-overdue-issue.yml": ("__hosted__", "ubuntu-latest"),
     "offgate-heartbeat.yml": ("__hosted__", "ubuntu-latest"),
@@ -1859,13 +1859,19 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         legacy = {f"{self.records.ROOT}/{key}" for key in ("linux-x64", "windows-x64")}
         platform_dirs = {f"{self.records.ROOT}/{key}" for key in self.records.IDENTITIES
                          if key != self.records.RECEIPT_PLATFORM}
-        self.assertEqual(set(dirs), platform_dirs - legacy)
+        # Ledger rows are declared only to be counted: a new row file must not read as a planted one.
+        ledger = "provenance/framework/ports.d"
+        self.assertEqual(set(dirs), (platform_dirs - legacy) | {ledger})
+        self.assertEqual(dirs[ledger]["exclude"], ["*"])
         self.assertEqual({str(Path(entry["path"]).parent) for entry in paths}, legacy)
-        self.assertEqual(self.review["generated_index_inputs"], [self.records.INDEX])
+        self.assertEqual(self.review["generated_index_inputs"],
+                         [self.records.INDEX, "provenance/framework/ports.d-manifest.json"])
         reference = {name: paths[0][name] for name in ("proof_check", "proof_step", "proof_inputs")}
         for entry in self.declared:
             with self.subTest(entry=entry.get("dir", entry.get("path"))):
                 self.assertEqual({name: entry[name] for name in reference}, reference)
+                if entry.get("dir") == ledger:
+                    continue
                 if "dir" in entry:
                     self.assertEqual(entry["exclude"], ["record.json"])
                 elif entry in paths:
@@ -1966,9 +1972,8 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
             row.parent.mkdir(parents=True)
             row.write_bytes(b"{}\n")
             manifest.write_text(json.dumps({
-                "schema": "vellum.framework-ports-d-manifest.v1",
-                "rows": [{"file": row.relative_to(root).as_posix(),
-                          "sha256": hashlib.sha256(row.read_bytes()).hexdigest()}],
+                "schema": "vellum.framework-ports-d-manifest.v2",
+                "rows": {row.relative_to(root).as_posix(): hashlib.sha256(row.read_bytes()).hexdigest()},
             }), encoding="utf-8")
             row.write_bytes(row.read_bytes() + b"\n")
             errors = verifier.ports_manifest_errors(root)
@@ -2008,6 +2013,78 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 self.assertEqual(sorted(needed - set(entry["proof_inputs"])), [])
                 for path in entry["proof_inputs"]:
                     self.assertTrue((ROOT / path).is_file(), path)
+
+
+def linux_image_errors(workflows: dict[str, str], images: dict[str, str]) -> list[str]:
+    """Jobs that build against a Linux platform record on another image than the record's.
+
+    A record names the system packages of the image it was exported on, and the
+    configure refuses any other version. So a job that installs those packages
+    runs on that image: not on a label that moves, such as ubuntu-latest.
+    """
+    errors: list[str] = []
+    checked = 0
+    for name, text in sorted(workflows.items()):
+        for job, body in (load_workflow_strict(text).get("jobs") or {}).items():
+            steps = "\n".join(str(step.get("run", "")) for step in body.get("steps") or [])
+            if not re.search(r"\blibfreetype-dev\b|scripts/install_linux\w*\.sh", steps):
+                continue
+            checked += 1
+            selector = str(body.get("runs-on"))
+            labels = []
+            for clause in selector.split("||"):
+                # A matrix job also names the runners of its other platforms.
+                if re.search(r"matrix\.platform\b.*'(?!linux-)[a-z0-9]+-", clause):
+                    continue
+                labels += re.findall(r"ubuntu-[A-Za-z0-9.-]+", clause)
+            if not labels:
+                errors.append(f"{name}: {job}: names no Ubuntu image: {selector}")
+            for label in labels:
+                platform = "linux-arm64" if label.endswith("-arm") else "linux-x64"
+                if label.removesuffix("-arm") != images[platform]:
+                    errors.append(f"{name}: {job}: runs on {label}, but the {platform} record was exported on "
+                                  f"{images[platform]}")
+    if not checked:
+        errors.append("no job installs the packages a Linux platform record names")
+    return errors
+
+
+class LinuxRecordImageTest(unittest.TestCase):
+    """A job that builds against a Linux record runs on the image the record names."""
+
+    def setUp(self) -> None:
+        self.images = {platform: json.loads((ROOT / f"provenance/framework/platforms/{platform}/record.json")
+                                            .read_text(encoding="utf-8"))["runner_image"]["name"]
+                       for platform in ("linux-x64", "linux-arm64")}
+        self.workflows = {path.name: path.read_text(encoding="utf-8") for path in WORKFLOWS.glob("*.yml")}
+
+    def test_every_job_runs_on_its_records_image(self) -> None:
+        self.assertEqual(linux_image_errors(self.workflows, self.images), [])
+
+    def test_a_moving_label_or_another_version_is_refused(self) -> None:
+        linux = self.workflows["linux.yml"]
+        for label in ("ubuntu-latest", "ubuntu-26.04"):
+            with self.subTest(label=label):
+                changed = linux.replace("runs-on: ubuntu-24.04\n", f"runs-on: {label}\n")
+                self.assertNotEqual(changed, linux)
+                self.assertEqual(linux_image_errors({"linux.yml": changed}, self.images), [
+                    f"linux.yml: linux: runs on {label}, but the linux-x64 record was exported on "
+                    f"{self.images['linux-x64']}"])
+
+    def test_a_record_exported_on_another_image_is_refused(self) -> None:
+        errors = linux_image_errors(self.workflows, {**self.images, "linux-x64": "ubuntu-26.04"})
+        self.assertTrue(any("linux.yml: linux: runs on ubuntu-24.04" in error for error in errors), errors)
+
+    def test_a_matrix_job_is_judged_by_its_linux_rows_only(self) -> None:
+        template = ("jobs:\n  build:\n    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && "
+                    "'[\"ubuntu-latest\"]' || matrix.platform == 'linux-x64' && '[\"%s\"]' || "
+                    "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || '[\"macos-15\"]') }}\n"
+                    "    steps:\n      - run: bash scripts/install_linux_sdk_deps.sh\n")
+        self.assertEqual(linux_image_errors({"a.yml": template % self.images["linux-x64"]}, self.images), [])
+        self.assertEqual(len(linux_image_errors({"a.yml": template % "ubuntu-latest"}, self.images)), 1)
+
+    def test_a_scan_that_finds_no_job_fails(self) -> None:
+        self.assertEqual(len(linux_image_errors({}, self.images)), 1)
 
 
 class LinuxBuildPackagesTest(unittest.TestCase):
@@ -2533,6 +2610,14 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("--skia-archive \"$VELLUM_SKIA_ARCHIVE\"", job)
         self.assertIn("sdk_installed_consumer", job)
         self.assertIn("forbid_path", job)
+        fetch, smoke = (job.index(f"- name: {name}") for name in (
+            "Fetch and verify the pinned Pulp view-audio archive",
+            "Build and validate the installed Linux ARM64 SDK smoke"))
+        self.assertLess(fetch, smoke)
+        self.assertIn("tools/mirror/fetch_view_audio_archive.py", job[fetch:smoke])
+        self.assertIn("--platform linux-arm64 ", job[fetch:smoke])
+        self.assertIn('"$VELLUM_VIEW_AUDIO_ARCHIVE" <<\'PY\'', job[smoke:])
+        self.assertIn("view_audio_archive=Path(sys.argv[5])", job[smoke:])
         self.assertIn("software Vulkan adapter", job)
         self.assertIn("-L linux-host --no-tests=error", job)
         index = json.loads(
@@ -2820,7 +2905,7 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertTrue(runs_on_lines, path.name)
             if path.name == "linux.yml":
                 self.assertEqual(set(runs_on_lines), {
-                    "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '[\"ubuntu-latest\"]') }}",
+                    "runs-on: ubuntu-24.04",
                     "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
                 })
                 continue
