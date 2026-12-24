@@ -55,10 +55,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {arch: x64, runs_on: windows-2022}
-          - {arch: ARM64, runs_on: windows-11-arm}
+          - {arch: x64, dir: x64, asset: skia-build-win-x64-gpu-release.zip, sha: 57436033c670e1fe42155046e16cc2c1e40bb59ffbb9b8ddad1770ac96753883, runs_on: windows-2022}
+          - {arch: ARM64, dir: arm64, asset: skia-build-win-arm64-gpu-release.zip, sha: e0c9cd3f7cd96adebee32e4ea02e89a5028be66e62d96a4fce0c79c2e68a8d87, runs_on: windows-11-arm}
     runs-on: ${{ matrix.runs_on }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -66,11 +66,14 @@ jobs:
       - shell: bash
         run: |
           set +e -uo pipefail
-          for g in "Visual Studio" Ninja; do
-            b="b-${g// /}"
-            if [ "$g" = Ninja ]; then command -v ninja || continue; cmake -S probe -B "$b" -G "Ninja Multi-Config" > c.txt 2>&1; else cmake -S probe -B "$b" -A ${{ matrix.arch }} > c.txt 2>&1; fi
+          curl -fsSL --retry 5 -o a.zip https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.3/${{ matrix.asset }}
+          echo "${{ matrix.sha }}  a.zip" | sha256sum -c - || exit 1
+          mkdir skia && (cd skia && cmake -E tar xf ../a.zip)
+          for g in "Visual Studio"; do
+            b=b
+            cmake -S probe -B "$b" -A ${{ matrix.arch }} "-DSKIA=$(cygpath -m "$PWD")/skia" -DARCHDIR=${{ matrix.dir }} > c.txt 2>&1
             tail -4 c.txt
-            cmake --build "$b" --config Release > b.txt 2>&1; echo "$g build $?"; grep -E 'error|LNK' b.txt | head -20
+            cmake --build "$b" --config Release -- -p:ContinueOnError=true > b.txt 2>&1; echo "$g build $?"; grep -E 'error|LNK' b.txt | head -20
             for m in "$b"/*.map; do n=$(basename "$m" .map); r=$("$b/Release/$n.exe"); rc=$?
               cmake "-DMAP=$(cygpath -m "$PWD")/$m" -P probe/check.cmake > k.txt 2>&1; echo "RESULT $g $n exit=$rc [$r] map=$?"; grep -E 'runtime_error@std@@QEAA' "$m" | grep -oE '\?\?0runtime_error@std@@QEAA@(AEBV\?\$|PEBD).*' | sed -E 's/@DU.*1@@Z//' ; done
           done
