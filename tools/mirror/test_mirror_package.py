@@ -4185,12 +4185,6 @@ class IndexedSourceTest(unittest.TestCase):
         rows, errors = mp.framework_ports.load(repo)
         self.assertEqual(errors, [])
         overrides = mp.framework_ports.platform_targets(rows)
-        changed_windows_sources = {
-            "framework/core/render/src/gpu_compute.cpp",
-            "framework/core/render/src/gpu_pass.cpp",
-            "framework/core/render/src/wgsl_compile.cpp",
-            "framework/core/render/src/wgsl_diagnostics.cpp",
-        }
         for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
             _, units = mp.platform_closures.load_record(repo, platform)
             for unit, closure in units:
@@ -4200,8 +4194,6 @@ class IndexedSourceTest(unittest.TestCase):
                             continue
                         path = mp.mirrored(repo, source, confined=True)
                         relative = path.relative_to(repo).as_posix()
-                        if platform.startswith("windows-") and relative not in changed_windows_sources:
-                            continue
                         with self.subTest(platform=platform, unit=unit, source=source):
                             self.assertTrue(path.is_file())
                             if relative in added:
