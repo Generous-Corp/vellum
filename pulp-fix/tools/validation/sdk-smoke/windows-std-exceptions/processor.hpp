@@ -3,7 +3,7 @@
 #include <pulp/format/processor.hpp>
 #include <algorithm>
 
-// Probe — probe
+// The smallest plug-in: it passes audio through.
 
 namespace probe {
 

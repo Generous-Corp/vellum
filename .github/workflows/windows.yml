@@ -71,28 +71,10 @@ jobs:
           curl -fsSL --retry 5 -o "$f" "https://github.com/Generous-Corp/pulp/releases/download/v1.307.0/$f"
           echo "${{ matrix.sha }}  $f" | sha256sum -c -
           mkdir sdk && tar xzf "$f" -C sdk
-      - name: Probe
+      - name: Pulp's test on the published SDK with the fix added
         shell: bash
         run: |
-          set +e -uo pipefail
-          sdk="$(cygpath -m "$PWD/sdk/pulp-sdk")"
-          bad=0
-          for mode in natural last fixed; do
-            echo "PROBE ===== $mode"
-            cmake -S pulp-sdk-probe -B "b-$mode" -A ${{ matrix.arch }} "-DCMAKE_PREFIX_PATH=$sdk" "-DPulp_DIR=$sdk/lib/cmake/Pulp" -DMODE=$mode || { bad=1; continue; }
-            cmake --build "b-$mode" --config Release --parallel 4 --target app Probe_CLAP load || bad=1
-            for p in app Probe_CLAP; do
-              echo "PROBE link order of $p:"
-              find "b-$mode/$p.dir" -name 'link*.command*.tlog' | while read -r f; do iconv -f UTF-16 -t UTF-8 "$f"; done | tr ' ' '\n' | grep -iE '[.](lib|obj)"?$' | sed 's/.*[\\/]//; s/"//g' | tr '\n' ' ' | sed 's/^/PROBE /' | cut -c1-3500; echo
-            done
-            for m in app plugin; do
-              echo "PROBE who provides runtime_error in $m:"
-              grep -E '[?][?]([01]|_7|_G|_E)runtime_error@std@@|_Raise@exception@stdext' "b-$mode/$m.map" | grep -vE 'unwind|dtor' | awk '{print "PROBE  ", $2, $NF}'
-            done
-            for m in app plugin; do echo "PROBE map check, $m:"; cmake "-DMAP=$(cygpath -m "$PWD/b-$mode/$m.map")" -P gpu-runtime/tests/check_windows_std_exceptions.cmake 2>&1 | grep -oE '([?][?]?[A-Za-z_$?].*@@[A-Z0-9_@]*|taken from.*) .*' | awk '{print "PROBE    ", $1, $NF}' | cut -c1-200; done
-            dll="$(find "b-$mode" -name '*.clap' -type f | head -1)"
-            for i in $(seq 0 13); do "b-$mode/Release/app.exe" $i; c=$?; [ $c = 0 ] || echo "PROBE   app case $i exit $c"; done
-            echo "PROBE plug-in $dll"
-            for i in $(seq 0 13); do "b-$mode/Release/load.exe" "$(cygpath -w "$PWD/$dll")" $i; c=$?; [ $c = 0 ] || echo "PROBE   plug-in case $i exit $c"; done
-          done
-          exit $bad
+          set -euo pipefail
+          cp pulp-fix/tools/cmake/{FindSkia.cmake,windows_std_exceptions.cpp} sdk/pulp-sdk/lib/cmake/Pulp/
+          cmake "-DWORK_DIR=$(cygpath -m "$PWD/w")" -DPLATFORM=${{ matrix.arch }} \
+            "-DSDK_DIR=$(cygpath -m "$PWD/sdk/pulp-sdk")" -P pulp-fix/test/cmake/test_windows_std_exceptions.cmake
