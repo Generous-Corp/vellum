@@ -33,7 +33,12 @@ function(vellum_mirror_windows_export_def image library_name reserved)
     cmake_parse_arguments(PARSE_ARGV 3 ARG "" "C_API_PREFIX" "C_API_TARGETS")
     set(archives)
     foreach(archive_target IN LISTS ARG_UNPARSED_ARGUMENTS)
-        get_target_property(archive_type "${archive_target}" TYPE)
+        # A static library that a later directory adds has no type yet. Its file
+        # is resolved when CMake generates, which fails if it never appears.
+        set(archive_type "STATIC_LIBRARY")
+        if(TARGET "${archive_target}")
+            get_target_property(archive_type "${archive_target}" TYPE)
+        endif()
         if(archive_type STREQUAL "STATIC_LIBRARY")
             list(APPEND archives "$<TARGET_FILE:${archive_target}>")
         endif()
