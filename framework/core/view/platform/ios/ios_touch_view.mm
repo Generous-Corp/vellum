@@ -113,11 +113,13 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
                                              self.pointTransform);
         me.phase = vellum::view::MousePhase::press;
         if (vellum::view::should_yield_to_gesture(*root, me)) continue;
+        if (!self.rootView) return;
         vellum::view::View* target = root->hit_test(me.window_position);
         if (!target) continue;
         auto& capture = _dragTargets[pid];
         capture.set(target);
         if (target->focusable()) target->claim_input_focus();
+        if (!self.rootView) return;
         target = capture.live_in(*root);
         if (!target) { _dragTargets.erase(pid); continue; }
         const vellum::view::PointerAttributes pointer{
@@ -154,6 +156,7 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
             [self handOffTouch:pid at:me];
             continue;
         }
+        if (!self.rootView) return;
         auto it = _dragTargets.find(pid);
         if (it == _dragTargets.end()) continue;
         vellum::view::View* target = it->second.live_in(*root);
@@ -169,7 +172,10 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
             *root, target, me.window_position, me.modifiers,
             static_cast<int>(me.click_count), vellum::view::MouseButton::left,
             pointer);
-        if (!it->second.live_in(*root)) _dragTargets.erase(pid);
+        // The handler may have closed the host and destroyed the tree.
+        if (!self.rootView) return;
+        it = _dragTargets.find(pid);
+        if (it != _dragTargets.end() && !it->second.live_in(*root)) _dragTargets.erase(it);
       } catch (const std::exception& e) {
         std::fprintf(stderr, "[ios-touch] touchesMoved handler threw: %s\n", e.what());
       } catch (...) {
@@ -211,6 +217,7 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
                 [self removeTouchId:touch];
                 continue;
             }
+            root = self.rootView;
             target = live_target();
         }
         if (root && target) {
