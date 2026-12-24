@@ -34,6 +34,7 @@ struct Options final {
     std::optional<std::uint32_t> expected_width;
     std::optional<std::uint32_t> expected_height;
     std::uint32_t capture_scale = 1;
+    std::optional<std::size_t> capture_reference_content;
     bool no_window = false;
     /// Script time moves only through `advance` steps.
     bool manual_clock = false;

@@ -36,6 +36,12 @@ class InteractionPlanTests(unittest.TestCase):
             with self.assertRaises(InteractionPlanError):
                 validate_interaction_plan(plan({"action": "navigate", "url": url}))
 
+    def test_form_navigation_and_activation_keys(self) -> None:
+        for key in ("PageUp", "PageDown", " "):
+            with self.subTest(key=key):
+                value = validate_interaction_plan(plan({"action": "key", "target": "#control", "key": key}))
+                self.assertEqual(value["steps"][0]["key"], key)
+
     def test_validation_rejects_unknown_actions_and_unbounded_values(self) -> None:
         for step in (
             {"action": "evaluate", "expression": "document.body"},
@@ -95,6 +101,8 @@ class InteractionPlanTests(unittest.TestCase):
         self.assertEqual([event[1]["type"] for event in events],
                          ["mousePressed"] + ["mouseMoved"] * 4 + ["mouseReleased"])
         self.assertEqual([event[1]["y"] for event in events], [100, 90, 80, 70, 60, 60])
+        self.assertEqual([event[1]["button"] for event in events], ["left"] * 6)
+        self.assertEqual([event[1]["buttons"] for event in events[1:5]], [1] * 4)
         events.clear()
         client.execute_interaction_plan(plan({**step, "startX": 0.75, "startY": 0.4}))
         self.assertEqual(events[0][1]["x"], 150)
