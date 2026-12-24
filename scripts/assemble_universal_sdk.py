@@ -210,6 +210,33 @@ def combine_sidecar(arm: Path, intel: Path, output: Path) -> None:
                 bundle.writestr(info, data)
 
 
+CMAKE_POLICY_RANGE = re.compile(rb"^cmake_policy\(VERSION (\d+(?:\.\d+)+)\.\.\.(\d+)\.(\d+)\)$", re.M)
+
+
+def reconcile_cmake_exports(arm: dict, intel: dict) -> None:
+    """Give both legs' exported targets files the older leg's policy ceiling.
+
+    CMake writes its own version there, and the two builders need not run the
+    same CMake. The ceiling only limits which newer policies a consumer's CMake
+    turns on. A file that differs in anything else is left for the caller to
+    refuse.
+    """
+    for name in sorted(set(arm) & set(intel)):
+        if not (name.startswith("sdk/") and name.endswith("Targets.cmake")):
+            continue
+        ranges = [CMAKE_POLICY_RANGE.findall(files[name][0]) for files in (arm, intel)]
+        if any(len(found) != 1 for found in ranges):
+            continue
+        (floor, *ceiling), (intel_floor, *intel_ceiling) = (found[0] for found in ranges)
+        if floor != intel_floor:
+            continue
+        older = b".".join(min(ceiling, intel_ceiling, key=lambda version: [int(part) for part in version]))
+        line = b"cmake_policy(VERSION " + floor + b"..." + older + b")"
+        for files in (arm, intel):
+            data, mode = files[name]
+            files[name] = (CMAKE_POLICY_RANGE.sub(line, data), mode)
+
+
 def combine_archive(arm: Path, intel: Path, output: Path) -> dict[str, object]:
     arm_files, arm_dirs = read_archive(arm)
     intel_files, intel_dirs = read_archive(intel)
@@ -227,6 +254,7 @@ def combine_archive(arm: Path, intel: Path, output: Path) -> dict[str, object]:
         missing_arm = sorted(set(intel_files) - set(arm_files))
         missing_intel = sorted(set(arm_files) - set(intel_files))
         raise ValueError(f"slice file set differs: missing arm64={missing_arm}, missing x86_64={missing_intel}")
+    reconcile_cmake_exports(arm_files, intel_files)
     combined: dict[str, tuple[bytes, int]] = {}
     with tempfile.TemporaryDirectory(prefix="vellum-universal-") as temporary:
         root = Path(temporary)

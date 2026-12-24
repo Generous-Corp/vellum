@@ -227,6 +227,41 @@ class UniversalAssemblyTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-Mach-O file differs"):
             assembler.assemble(self.arm, self.intel, self.out, "1.2.3")
 
+    TARGETS = "sdk/lib/cmake/Vellum/VellumTargets.cmake"
+
+    def join_exports(self, arm: bytes, intel: bytes, name: str = TARGETS) -> bytes:
+        self.write_inputs({name: arm}, {name: intel})
+        assembler.assemble(self.arm, self.intel, self.out, "1.2.3")
+        return assembler.read_archive(self.out / "vellum-sdk-1.2.3-darwin-universal.tar.gz")[0][name][0]
+
+    def test_legs_built_by_different_cmake_versions_keep_the_older_policy_ceiling(self):
+        exports = "cmake_policy(PUSH)\ncmake_policy(VERSION {})\nadd_library(Vellum::gpu SHARED IMPORTED)\n"
+        # The first two are the lines the fleet's builder (CMake 4.1) and
+        # GitHub's Intel runner (4.2) write.
+        for arm, intel, kept in (("3.0.0...4.1", "3.0.0...4.2", "3.0.0...4.1"),
+                                 ("2.8.12...4.1", "2.8.12...4.2", "2.8.12...4.1"),
+                                 ("3.0.0...4.3", "3.0.0...4.2", "3.0.0...4.2"),
+                                 ("3.0.0...4.10", "3.0.0...4.9", "3.0.0...4.9"),
+                                 ("3.0.0...4.2", "3.0.0...4.2", "3.0.0...4.2")):
+            with self.subTest(arm=arm, intel=intel):
+                self.assertEqual(self.join_exports(exports.format(arm).encode(), exports.format(intel).encode()),
+                                 exports.format(kept).encode())
+
+    def test_any_other_exported_targets_difference_is_refused(self):
+        arm_line = b"cmake_policy(VERSION 3.0.0...4.1)\n"
+        intel_line = b"cmake_policy(VERSION 3.0.0...4.2)\n"
+        for label, arm, intel, name in (
+                ("a second line", arm_line + b"set(a 1)\n", intel_line + b"set(a 2)\n", self.TARGETS),
+                ("the policy floor", arm_line, b"cmake_policy(VERSION 3.5.0...4.2)\n", self.TARGETS),
+                ("two ranges", arm_line * 2, intel_line * 2, self.TARGETS),
+                ("no range", arm_line, b"\n", self.TARGETS),
+                ("an unparsed range", arm_line, b"cmake_policy(VERSION 3.0.0...4.x)\n", self.TARGETS),
+                ("trailing text", arm_line, intel_line.replace(b")\n", b") # note\n"), self.TARGETS),
+                ("not a targets file", arm_line, intel_line, "sdk/lib/cmake/Vellum/VellumConfig.cmake"),
+                ("outside the SDK", arm_line, intel_line, "ui/VellumTargets.cmake")):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "non-Mach-O file differs between slices"):
+                self.join_exports(arm, intel, name)
+
     @unittest.skipUnless(shutil.which("clang") and shutil.which("lipo") and shutil.which("ar"), "requires Apple object tools")
     def test_real_object_and_static_archive_have_both_slices(self):
         source = self.root / "proof.c"
