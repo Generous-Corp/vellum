@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_draco as cd  # noqa: E402
@@ -160,6 +161,17 @@ class SymbolChecks(unittest.TestCase):
     def test_a_missing_library_is_an_inspection_error_not_an_empty_list(self) -> None:
         with self.assertRaises(cd.InspectionError):
             cd.defined_symbols(Path("/nonexistent/libvellum-skia-dawn-provider.dylib"))
+
+    def test_a_library_that_lists_no_symbol_is_an_inspection_error(self) -> None:
+        def listing(text: str):
+            done = subprocess.CompletedProcess([], 0, stdout=text, stderr="nm: lib.so: no symbols")
+            return mock.patch.object(cd.subprocess, "run", return_value=done)
+
+        with listing("0000000000001000 T _ZN6SkFont7setSizeEf\n"):
+            self.assertEqual(cd.defined_symbols(Path(__file__)), ["_ZN6SkFont7setSizeEf"])
+        for text in ("", "                 U malloc\n"):
+            with self.subTest(text=text), listing(text), self.assertRaisesRegex(cd.InspectionError, "no defined symbol"):
+                cd.defined_symbols(Path(__file__))
 
 
 @unittest.skipUnless(shutil.which("c++") and shutil.which("nm"), "requires a C++ compiler and nm")
