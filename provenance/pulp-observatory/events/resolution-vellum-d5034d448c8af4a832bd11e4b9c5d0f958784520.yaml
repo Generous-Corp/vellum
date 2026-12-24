@@ -1,0 +1,22 @@
+{
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "created_at": "2026-12-24T13:00:23Z",
+  "disposition": "not-applicable",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-d5034d448c8af4a832bd11e4b9c5d0f958784520",
+  "kind": "resolution",
+  "linked_commits": [
+    "d5034d448c8af4a832bd11e4b9c5d0f958784520"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1474"
+  ],
+  "owner": "@drain-lead",
+  "rationale": "The commit only respells two control-character ranges in packages/vellum-design-ir/src/generate-swiftui.js from \\u0000-\\u001f to \\x00-\\x1f. Both spellings match the same characters: applying the old and new regular expressions of both changed lines to every code point U+0000 to U+10FFFF in Node gives 0 differences, so behaviour does not change. Pulp has no counterpart to respell: its SwiftUI emitter is C++ (core/view/src/design_swift_codegen.cpp) and filters comment text by byte comparison (swift_comment_safe), with no regular expression. Search: `git grep -l -F swiftString 6bfbf09c1409c3246f6b10b2842d25cd732c47ba` and `git grep -l -F generateSwiftUI 6bfbf09c1409c3246f6b10b2842d25cd732c47ba` return nothing; the control `git grep -l -F swift_comment_safe 6bfbf09c1409c3246f6b10b2842d25cd732c47ba` returns core/view/src/design_swift_codegen.cpp.",
+  "resolves": "vellum-d5034d448c8af4a832bd11e4b9c5d0f958784520",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}
