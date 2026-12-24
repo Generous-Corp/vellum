@@ -1,4 +1,5 @@
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
@@ -366,6 +367,7 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         host->handle_window_destroyed();
     }
     if (host && message != WM_NCDESTROY && !host->is_destroying()) {
+        const EditorCallScope call;
         switch (message) {
         case WM_GETOBJECT:
             if (const auto result = host->handle_get_object(hwnd, wparam, lparam))
