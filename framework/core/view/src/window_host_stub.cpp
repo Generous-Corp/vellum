@@ -11,6 +11,7 @@
 #include <vellum/view/window_host.hpp>
 
 #include <vellum/canvas/canvas.hpp>
+#include <vellum/runtime/log.hpp>
 #include <vellum/view/view.hpp>
 
 #if defined(PULP_VIEW_HAS_RENDER_LOOP)
@@ -130,8 +131,13 @@ std::unique_ptr<WindowHost> WindowHost::create(View& root,
         if (g_factory_installed && g_factory)
             local = g_factory;
     }
-    if (!local)
+    if (!local) {
+#if defined(__ANDROID__)
+        runtime::log_error("WindowHost::create: no Android window host is installed; call "
+                           "install_android_window_host() from the app's native start-up first");
+#endif
         return nullptr;
+    }
     auto host = local(root, options);
     if (host) {
         root.set_window_host(host.get());

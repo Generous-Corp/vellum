@@ -325,6 +325,7 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                 sources = props[("pulp-view-core", "SOURCES")]
                 self.assertIn("src/plugin_view_host.cpp", sources)
                 self.assertIn("plugin_view_host_android.cpp", sources)
+                self.assertIn("/window_host_android.cpp", sources)
                 self.assertNotIn("gpu_plugin_editor_host_x11.cpp", sources)
                 self.assertNotIn("gpu_plugin_editor_host_win.cpp", sources)
                 self.assertIn("Vellum::SkiaDawnProvider",

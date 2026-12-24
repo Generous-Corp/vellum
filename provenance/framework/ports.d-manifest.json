@@ -38,6 +38,10 @@
       "sha256": "aa345a2a7c9f3337db9e4a66688f3a28453a98a8a234a2cf83de4a2a6b57dff3"
     },
     {
+      "file": "provenance/framework/ports.d/android_window_host.hpp~e139e2d3~1.json",
+      "sha256": "f51ab459d260250f719048d3fe081a91fc4371721883310a36851254488470a9"
+    },
+    {
       "file": "provenance/framework/ports.d/avahi_backend.cpp~4730b555~1.json",
       "sha256": "6f1fda9dc48eee814ebd9aee0f4be33b05955804302e1d1b0c05db19d101a9a4"
     },
@@ -696,6 +700,10 @@
     {
       "file": "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~6.json",
       "sha256": "635059398ff669e9026d995fa095cd110a63ed0db623c4655f58390f8bc3970d"
+    },
+    {
+      "file": "provenance/framework/ports.d/window_host_android.cpp~190063dc~1.json",
+      "sha256": "a9a43e3cf7e9960f1293781c74f9b6fd75f50bd565c9140b333ed0427de1cb2e"
     },
     {
       "file": "provenance/framework/ports.d/window_host_ios.mm~b80bc729~1.json",
