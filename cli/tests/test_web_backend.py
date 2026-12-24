@@ -84,6 +84,18 @@ class LiveBrowserGateTests(unittest.TestCase):
         popen.assert_not_called()
         run.assert_not_called()
 
+    def test_computed_opacity_preserves_group_compositing(self) -> None:
+        self.assertIn("opacity", CAPTURE_STYLE_NAMES)
+        for computed, expected in (("0", {"opacity": 0}), ("0.5", {"opacity": 0.5}), ("1", None)):
+            with self.subTest(opacity=computed):
+                child = {"kind": "view", "properties": {}}
+                node = {"kind": "view", "properties": {}, "children": [child]}
+                lower_computed_material(node, {"opacity": computed}, (0, 0, 80, 80))
+                self.assertEqual(node.get("compositing"), expected)
+                self.assertNotIn("compositing", child)
+        with self.assertRaisesRegex(BackendFailure, "invalid computed CSS opacity"):
+            lower_computed_material({"kind": "view", "properties": {}}, {"opacity": "nan"}, None)
+
     def test_computed_material_rejects_elliptical_border_radius(self) -> None:
         node = {"kind": "view", "properties": {}}
         with self.assertRaisesRegex(BackendFailure, "elliptical border radius top-left") as raised:

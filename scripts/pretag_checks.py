@@ -17,14 +17,17 @@ them (GITHUB_REF=refs/tags/<tag>, GITHUB_SHA=<commit>):
                    and release readiness (including the live open-pull-request
                    audit), the authority phase and documentation, and the
                    reconciled observatory check at the commit's time;
-  sdk-release.yml  the release source's view-audio pin and archive, and the
-                   renderer's release eligibility at the release source.
+  sdk-release.yml  the release source's view-audio pin and archive, the release
+                   platforms, and the renderer's release eligibility at the
+                   release source for those platforms.
 
 Steps that only verify the tag's signature or bind its object id are left
-to the signing job, which verifies the signed tag before pushing it. The
-promotion evidence step reads the tag message, so a local tag carrying the
-attestation release_request.py builds is signed with a throwaway key in this
-checkout and deleted afterwards; it is never pushed.
+to the signing job, which verifies the signed tag before pushing it. Steps
+that read the artifacts or jobs of the tag's own GPU run (the renderer leg
+bindings, for one) are left to that run, which does not exist yet. The promotion
+evidence step reads the tag message, so a local tag carrying the attestation
+release_request.py builds is signed with a throwaway key in this checkout and
+deleted afterwards; it is never pushed.
 
 The workflows are read with a small reader for their indented block mappings
 and step sequences. A named step can start with any field; its `run` must be
@@ -86,8 +89,18 @@ CHECKS = (
     Check("provenance.yml", "observatory-verify", "Verify two-way observatory health and negative controls"),
     Check("sdk-release.yml", "validate-sdk-artifacts", "Materialize the release source's view-audio pin"),
     Check("sdk-release.yml", "validate-sdk-artifacts", "Fetch and verify the pinned Pulp view-audio archive"),
+    Check("sdk-release.yml", "release-platforms", "Select release platforms"),
     Check("sdk-release.yml", "finalize-sdk-release", "Require renderer release eligibility at the release source"),
 )
+
+# Job-level env that a job takes from an earlier job's outputs, as (variable, the
+# replayed step output behind it). An output the replay did not produce refuses.
+JOB_ENV = {
+    ("sdk-release.yml", "finalize-sdk-release"): (
+        ("RELEASE_MATRIX", "steps.platforms.outputs.matrix"),
+        ("LEGACY_ONLY", "steps.platforms.outputs.legacy-only"),
+    ),
+}
 
 
 @dataclass
@@ -347,6 +360,8 @@ class Runner:
             "github.ref": f"refs/tags/{tag}", "github.ref_name": tag, "github.sha": commit,
             "github.repository": REPOSITORY, "github.event_name": "push", "github.token": token,
             "runner.temp": str(temp), "github.workspace": str(root),
+            # sdk-release.yml runs on the tag's GPU run, whose head is the tagged commit.
+            "github.event.workflow_run.head_sha": commit,
             # provenance.yml resolves this only on refs/tags/authority/*.
             "steps.observatory-authority-start.outputs.authority-start": "",
         }
@@ -371,8 +386,13 @@ class Runner:
             return True
         script = resolve(step.run, self.expressions, check.step)
         script = use_check_runs_commit(script, self.check_runs_commit)
-        env = {**self.environment, **{key: resolve(value, self.expressions, check.step)
-                                      for key, value in step.env.items()}}
+        job_env = {}
+        for name, output_key in JOB_ENV.get((check.workflow, check.job), ()):
+            if not self.expressions.get(output_key):
+                raise PretagError(f"{check.step}: {name} is unresolved ({output_key})")
+            job_env[name] = self.expressions[output_key]
+        step_env = {key: resolve(value, self.expressions, check.step) for key, value in step.env.items()}
+        env = {**self.environment, **job_env, **step_env}
         output = self.temp / "github-output"
         output.write_text("")
         env.update(GITHUB_OUTPUT=str(output), GITHUB_ENV=str(self.temp / "github-env"),
