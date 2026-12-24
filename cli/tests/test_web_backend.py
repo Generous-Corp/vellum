@@ -920,6 +920,35 @@ class WebCaptureArtifactTests(unittest.TestCase):
 
 
     @live_browser.requires_pinned_chrome
+    def test_form_keyboard_replay_captures_live_state(self) -> None:
+        site = self.project / "site"
+        site.mkdir()
+        (site / "index.html").write_text(
+            '<!doctype html><input id="slider" type="range" value="65" step="5">'
+            '<input id="check" type="checkbox">', encoding="utf-8",
+        )
+        plan = validate_interaction_plan({
+            **self.PLAN,
+            "steps": [
+                {"action": "key", "target": "#slider", "key": "ArrowRight"},
+                {"action": "key", "target": "#slider", "key": "PageDown"},
+                {"action": "key", "target": "#check", "key": " "},
+            ],
+        })
+        envelope = run_chrome_interaction_capture(site, plan)
+        pending = [envelope["root"]]
+        controls = {}
+        while pending:
+            node = pending.pop()
+            attrs = node.get("properties", {}).get("attributes", {})
+            if "ua_control" in attrs:
+                controls[attrs["id"]] = attrs
+            pending.extend(node["children"])
+        self.assertEqual(controls["slider"]["value"], "65")
+        self.assertEqual(controls["slider"]["ua_value"], "60")
+        self.assertEqual(controls["check"]["ua_checked"], "1")
+
+    @live_browser.requires_pinned_chrome
     def test_declared_viewport_applies_before_the_page_initializes(self) -> None:
         site = self.project / "site"
         site.mkdir()

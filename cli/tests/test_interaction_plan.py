@@ -36,6 +36,12 @@ class InteractionPlanTests(unittest.TestCase):
             with self.assertRaises(InteractionPlanError):
                 validate_interaction_plan(plan({"action": "navigate", "url": url}))
 
+    def test_form_navigation_and_activation_keys(self) -> None:
+        for key in ("PageUp", "PageDown", " "):
+            with self.subTest(key=key):
+                value = validate_interaction_plan(plan({"action": "key", "target": "#control", "key": key}))
+                self.assertEqual(value["steps"][0]["key"], key)
+
     def test_validation_rejects_unknown_actions_and_unbounded_values(self) -> None:
         for step in (
             {"action": "evaluate", "expression": "document.body"},
