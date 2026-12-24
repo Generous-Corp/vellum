@@ -116,7 +116,7 @@ IDataObject* files(const std::vector<std::string>& paths) {
 
 FRAMEWORK_TEST(dropped_files_reach_the_view_under_the_pointer) {
     OleInitialize(nullptr);
-    for (const float scale : {1.0f, 1.5f}) {
+    for (const float scale : {1.0f, 1.5f, 2.0f}) {
         Editor e(scale);
         IDataObject* data = files({"C:\\samples\\kick.wav", "C:\\samples\\gro\xC3\x9F.wav"});
         CHECK(drag(e, data, 120, 110, DROPEFFECT_COPY | DROPEFFECT_LINK) == DROPEFFECT_COPY);
