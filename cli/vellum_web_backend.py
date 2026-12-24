@@ -1103,6 +1103,16 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         if typography:
             properties["text"] = typography
         return
+    opacity_text = computed.get("opacity", "")
+    if opacity_text:
+        try:
+            opacity = float(opacity_text)
+        except ValueError:
+            opacity = None
+        if opacity is None or not 0 <= opacity <= 1:
+            raise BackendFailure("invalid computed CSS opacity", status="test_failed")
+        if opacity < 1:
+            node["compositing"] = {"opacity": opacity}
     paint: dict[str, Any] = {}
     background = _computed_color(computed.get("background-color", ""))
     if background and (len(background) == 7 or not background.endswith("00")):
