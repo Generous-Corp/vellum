@@ -1,10 +1,13 @@
-# cmake -DMAP=<linker map> -P CheckWindowsStdExceptions.cmake
+# cmake -DMAP=<linker map> -P check_windows_std_exceptions.cmake
 #
 # Fails when a linked image takes a standard exception class, or a function that
 # throws one, from the locked Skia or Dawn archives (windows_std_exceptions.cpp
 # says why). A map line ends in <library>:<object>, which names the copy kept.
 
-set(_exception "[?][?]([01]|_7|_G)[A-Za-z_]*(_error|bad_[a-z_]+)@std@@|[?]_Throw_[a-z_]+@std@@")
+# The symbol field must start with the class member or function: names such as
+# $unwind$??_Gbad_optional_access@std@@ are exception tables, which the map lists
+# for discarded copies too.
+set(_exception "^ *[0-9a-f]+:[0-9a-f]+ +([?][?]([01]|_7|_G)[A-Za-z_]*(_error|bad_[a-z_]+)@std@@|[?]_Throw_[a-z_]+@std@@)")
 set(_archive "(skia|dawn_combined|skparagraph|skshaper|skunicode_core|skunicode_icu|skresources|svg):[^ ]+$")
 
 function(archive_exceptions out_var)
@@ -20,8 +23,10 @@ endfunction()
 # Controls: the archive's copy is refused, ours and other archive code are not.
 set(_name "??0runtime_error@std@@QEAA@PEBD@Z 0000000180001000 f i")
 archive_exceptions(_bad " 0001:00000000 ${_name} dawn_combined:time_zone.cc.obj")
-archive_exceptions(_good " 0001:00000000 ${_name} vellum-windows-std-exceptions:a.obj"
-    " 0001:00000000 ?draw@SkCanvas@@QEAAXXZ 0000000180001000 f skia:SkCanvas.obj")
+archive_exceptions(_good " 0001:00000000 ${_name} windows_std_exceptions.obj"
+    " 0001:00000000 ?draw@SkCanvas@@QEAAXXZ 0000000180001000 f skia:SkCanvas.obj"
+    " 0002:fcf21000       $unwind$??_Gbad_optional_access@std@@UEAAPEAXI@Z 0000000180000000     svg:svg.SkSVGNode.obj"
+    " 0001:fd000000       ?dtor$0@?0??_Throw_bad_optional_access@std@@YAXXZ@4HA 0000000180000000 f   svg:svg.SkSVGNode.obj")
 if(NOT _bad OR _good)
     message(FATAL_ERROR "the check does not tell the archives' copies from ours")
 endif()

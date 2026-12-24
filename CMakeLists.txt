@@ -462,7 +462,7 @@ if(VELLUM_BUILD_TESTS)
         if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
             add_test(NAME vellum.provider-std-exceptions
                 COMMAND "${CMAKE_COMMAND}" "-DMAP=${VELLUM_WINDOWS_PROVIDER_MAP}"
-                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckWindowsStdExceptions.cmake")
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu-runtime/tests/check_windows_std_exceptions.cmake")
         endif()
         if(APPLE)
             # Every in-tree consumer of the provider (apps, tools and tests)

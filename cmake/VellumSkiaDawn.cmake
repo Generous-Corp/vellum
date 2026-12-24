@@ -378,12 +378,9 @@ set(_vellum_provider_archives
     "${_vellum_skia_core}"
     "${_vellum_dawn_core}")
 if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-    # First, so the linker keeps these over the archives' copies.
-    add_library(vellum-windows-std-exceptions STATIC
-        "${CMAKE_CURRENT_LIST_DIR}/windows_std_exceptions.cpp")
-    target_compile_features(vellum-windows-std-exceptions PRIVATE cxx_std_20)
-    target_compile_options(vellum-windows-std-exceptions PRIVATE /EHsc /Ob0)
-    list(PREPEND _vellum_provider_archives vellum-windows-std-exceptions)
+    # Keeps the archives' std::runtime_error out of the image.
+    target_link_libraries(vellum-skia-dawn-provider PRIVATE
+        "$<TARGET_OBJECTS:gpu-runtime-windows-std-exceptions>")
     # The map records which library each symbol was taken from.
     set(VELLUM_WINDOWS_PROVIDER_MAP
         "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider$<$<BOOL:$<CONFIG>>:-$<CONFIG>>.map")

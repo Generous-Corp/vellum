@@ -1,12 +1,14 @@
 // The locked Skia and Dawn archives are built with _HAS_EXCEPTIONS=0. MSVC's
 // standard library then compiles the same exception classes differently: a
 // std::runtime_error keeps the caller's pointer instead of copying the message.
-// These inline functions have the same names as ours, the linker keeps the first
-// copy it reads, and the provider reads the archives before Vellum's code. A
-// message Vellum threw was therefore freed before a handler could read it.
+// These inline functions have the same names in every image, and the linker keeps
+// the first copy it reads. Code that comes after the archives on the link line
+// then throws exceptions whose message is freed before a handler can read it.
 //
-// This file emits the copies built with exceptions. VellumSkiaDawn.cmake links
-// it ahead of the archives, without inlining, so each one exists to be kept.
+// This file emits the copies built with exceptions, without inlining, so each
+// one exists to be kept. It is linked as an object file, not a library: the
+// linker reads objects before any library, whole-archive ones included.
+// VellumGpuRuntime::Dawn carries it (cmake/GpuRuntimeDawn.cmake).
 
 #if defined(_HAS_EXCEPTIONS) && !_HAS_EXCEPTIONS
 #error "This file must be compiled with exceptions"
@@ -22,7 +24,7 @@
 #include <variant>
 #include <vector>
 
-namespace vellum::detail {
+namespace gpu_runtime::detail {
 
 void use_std_exceptions(int which) {
     const std::string text = "text";
@@ -46,4 +48,4 @@ void use_std_exceptions(int which) {
     }
 }
 
-} // namespace vellum::detail
+} // namespace gpu_runtime::detail
