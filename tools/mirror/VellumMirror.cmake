@@ -585,8 +585,9 @@ if(TARGET pulp-view-core)
 endif()
 
 # The remaining packaging rules share one platform split. Darwin keeps its
-# symbol-list and re-export controls. Other declared platforms use ordinary
-# shared-library exports; equivalent export controls are not implemented.
+# symbol-list and re-export controls. The top-level build limits what every
+# library exports on Linux (cmake/VellumElfExports.cmake); the other declared
+# platforms use ordinary shared-library exports.
 vellum_mirror_require_packaging()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set(_vellum_mirror_install_rpath "@loader_path;@loader_path/../../${CMAKE_INSTALL_LIBDIR}")
@@ -595,7 +596,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 else()
     set(_vellum_mirror_install_rpath "")
 endif()
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$")
     message(STATUS
         "Vellum: ${CMAKE_SYSTEM_NAME} mirror libraries omit Darwin "
         "-exported_symbols_list, -unexported_symbols_list, and re-export controls, "
@@ -804,6 +805,13 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         target_link_libraries("${_library}" PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_whole}>"
             ${_third_party})
+        # The runtime unit compiles pugixml and exports none of it, so on
+        # Linux the state unit, which parses with it too, carries its own copy.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _vellum_mirror_unit STREQUAL "state-core")
+            target_sources("${_library}" PRIVATE
+                "${VELLUM_MIRROR_SOURCE_DIR}/external/pugixml/pugixml.cpp")
+            target_compile_features("${_library}" PRIVATE cxx_std_20)
+        endif()
         if(WIN32)
             vellum_mirror_windows_export_def("${_image}"
                 "vellum-mirror-${_vellum_mirror_unit}${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 1 ${_whole})

@@ -78,6 +78,18 @@ if(VELLUM_ENABLE_ADDRESS_SANITIZER)
     add_link_options(-fsanitize=address)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(cmake/VellumElfExports.cmake)
+    # GCC marks an inline function's static STB_GNU_UNIQUE, which the loader
+    # shares by name across the whole process, two plug-ins included, and which
+    # keeps a library from ever unloading.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-gnu-unique>")
+    endif()
+    # Once every library exists, so that a new one is covered too.
+    cmake_language(DEFER CALL vellum_limit_elf_exports)
+endif()
+
 # The minimum macOS every Vellum binary declares. It is 13.3, not the 13.0 the
 # locked Dawn archive's objects need, because the mirrored runtime formats
 # floating-point values with std::format, and libc++.dylib exports the
@@ -935,6 +947,11 @@ if(VELLUM_BUILD_TESTS)
             set(_vellum_gpu_runtime_prefix_arg
                 "-DVELLUM_GPU_RUNTIME_PREFIX=${VELLUM_GPU_RUNTIME_PREFIX}")
         endif()
+        # Linux and Windows have their own proof; this one reads Mach-O images.
+        set(_vellum_mirror_consumer_script RunMirrorConsumer.cmake)
+        if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$")
+            set(_vellum_mirror_consumer_script RunPortableMirrorConsumer.cmake)
+        endif()
         add_test(NAME vellum.mirror-install-consumer
             COMMAND "${CMAKE_COMMAND}"
                 "-DVELLUM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
@@ -951,7 +968,9 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_PULP_CENSUS_LIBRARIES=${VELLUM_PULP_CENSUS_LIBRARIES}"
                 ${_vellum_gpu_runtime_prefix_arg}
                 ${_vellum_view_audio_archive_arg}
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/mirror/RunMirrorConsumer.cmake")
+                "-DVELLUM_INSTALL_BINDIR=${CMAKE_INSTALL_BINDIR}"
+                "-DTEST_CONFIG=$<CONFIG>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/mirror/${_vellum_mirror_consumer_script}")
         set_property(TEST vellum.mirror-install-consumer APPEND PROPERTY LABELS gui)
         # An installed consumer reaches Vellum's value model through the view
         # unit alone.
