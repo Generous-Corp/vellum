@@ -186,6 +186,46 @@ FRAMEWORK_TEST(window_is_created_resized_and_receives_a_server_click) {
     XCloseDisplay(display);
 }
 
+// Without the setting that main() makes, as in any other test: the window is
+// shown, as far as the X server knows, but left of the screen and transparent.
+FRAMEWORK_TEST(a_window_of_a_test_stays_off_the_screen) {
+    setenv("VELLUM_TEST_OFFSCREEN", "1", 1);
+    unsetenv("VELLUM_TEST_SHOW_WINDOWS");
+    Display* display = XOpenDisplay(nullptr);
+    CHECK(display != nullptr);
+    if (!display)
+        return;
+    view::View root;
+    view::SdlWindowHost::Options options;
+    options.width = 240;
+    options.height = 160;
+    auto host = view::SdlWindowHost::create(root, options);
+    const Window window =
+        host ? reinterpret_cast<Window>(host->native_content_view_handle()) : Window{0};
+    CHECK(window != 0);
+    if (window != 0) {
+        CHECK(read_geometry(display, window).viewable);
+        int x = 0, y = 0;
+        Window child = 0;
+        XTranslateCoordinates(display, window, DefaultRootWindow(display), 0, 0, &x, &y, &child);
+        CHECK(x + 240 < 0);
+        Atom type = None;
+        int format = 0;
+        unsigned long count = 0, left = 0;
+        unsigned char* data = nullptr;
+        XGetWindowProperty(display, window, XInternAtom(display, "_NET_WM_WINDOW_OPACITY", False),
+                           0, 1, False, XA_CARDINAL, &type, &format, &count, &left, &data);
+        CHECK(count == 1);
+        if (count == 1)
+            CHECK(*reinterpret_cast<unsigned long*>(data) == 0);
+        if (data)
+            XFree(data);
+    }
+    host.reset();
+    XCloseDisplay(display);
+    setenv("VELLUM_TEST_SHOW_WINDOWS", "1", 1);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
