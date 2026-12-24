@@ -151,21 +151,18 @@ jobs:
         shell: bash
         run: cmake --build build-windows --config Release --parallel 4 --target vellum-skia-icu-data vellum-framework-fader-parity-test vellum-framework-native-materializer-part4-test vellum-framework-plugin-instance-hooks-test vellum-framework-v8-engine-test
 
-      - name: Test the four files with the change, then without it
+      - name: Test with both changes, tests only, and neither
         shell: bash
         run: |
-          set -uo pipefail
+          set +e
           names='^vellum\.framework\.(fader-parity|native-materializer-part4|plugin-instance-hooks|v8-engine)$'
-          t() { ctest --test-dir build-windows -C Release -V --no-tests=error --timeout 300 -R "$names" > out.txt 2>&1; c=$?; echo "=== $1 exit $c"; grep -aE 'Passed|Failed|FAIL|cases,|test cases|REQUIRE|assertions|tests passed|Timeout|Exception' out.txt | cut -c1-240; }
-          t "WITH the change"; with=$c
-          mkdir -p old
-          for f in CMakeLists.txt fader_parity_test.cpp native_materializer_part4_test.cpp plugin_instance_hooks_test.cpp; do
-            curl -fsS --retry 5 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/682c4cd3581f2e865faa6d44c668215c8b99d899/tools/framework-tests/$f" -H "Authorization: Bearer ${{ github.token }}" -o "tools/framework-tests/$f" || exit 1
-          done
-          cmake -S . -B build-windows > conf.txt 2>&1 || { tail -20 conf.txt; exit 1; }
-          cmake --build build-windows --config Release --parallel 4 --target vellum-framework-fader-parity-test vellum-framework-native-materializer-part4-test vellum-framework-plugin-instance-hooks-test vellum-framework-v8-engine-test > b.txt 2>&1 || { tail -20 b.txt; exit 1; }
-          t "WITHOUT the change"; without=$c
-          [ "$with" = 0 ] && [ "$without" != 0 ]
+          t() { ctest --test-dir build-windows -C Release -V --no-tests=error --timeout 300 -R "$names" > out.txt 2>&1; c=$?; echo "=== $1 exit $c"; grep -aE 'Test +#|FAIL|failed|cases,|Regex|Timeout|Exception' out.txt | cut -c1-240; }
+          v() { cp -r "variants/$1/." . || exit 1; cmake -S . -B build-windows > conf.txt 2>&1 || { tail -20 conf.txt; exit 1; }
+            cmake --build build-windows --config Release --parallel 4 --target vellum-framework-fader-parity-test vellum-framework-native-materializer-part4-test vellum-framework-plugin-instance-hooks-test vellum-framework-v8-engine-test > b.txt 2>&1 || { tail -30 b.txt; exit 1; }; }
+          t "BOTH changes"; both=$c
+          v tests-only; t "TESTS ONLY"; tests=$c
+          v neither; t "NEITHER change"; neither=$c
+          [ "$both" = 0 ] && [ "$tests" != 0 ] && [ "$neither" != 0 ]
 
       - name: Upload test results
         if: always()
