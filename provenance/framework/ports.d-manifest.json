@@ -198,6 +198,10 @@
       "sha256": "743cf4567ece41bccc44036a98a8660974980b5dc1c7ae984dcd01b322d95ccc"
     },
     {
+      "file": "provenance/framework/ports.d/gpu_error_scopes.cpp~3a8d82e3~1.json",
+      "sha256": "3157cb7023c19d614b9f5f6b4144a713b27c90c67510b6826fec9ccdf7194066"
+    },
+    {
       "file": "provenance/framework/ports.d/gpu_pass.cpp~3da74d43~1.json",
       "sha256": "1f09f8a7ba3a540c464e2536d84dbb542c85fdddbc70782fdee0d2653c436573"
     },
