@@ -197,6 +197,13 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
 - (void)testCpuWindowTouches { [self checkTouches:@"window cpu"]; }
 - (void)testCpuEditorTouches { [self checkTouches:@"editor cpu"]; }
 
+// The strip changes at every 30th call of the editor's idle callback.
+- (void)testCpuEditorRunsItsIdleCallback {
+    [self launch:@"editor cpu"];
+    [self waitForCorners:@"cpu-editor-portrait"];
+    [self requireMovingStrip:@"cpu-editor-strip"];
+}
+
 // The page draws no frames of its own. What changed while the app was away must show.
 - (void)testStillWindowRedrawsWhenActive {
     [self launch:@"still"];
