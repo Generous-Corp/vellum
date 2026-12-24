@@ -38,6 +38,9 @@ PACKAGES = (
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
     ("vellum-rmlui-sdk", "RmlUi SDK", "[RmlUi](https://mikke89.github.io/RmlUiDoc/), an HTML/CSS-style UI library, with a Metal renderer of our own, so it needs neither Vellum nor Dawn. Pulp supports it as a second UI option beside Vellum."),
 )
+# Platforms whose SDK has no design import tools. A test holds this to
+# sdk_platform_differences.json, because this file runs on its own in the finalizer.
+WITHOUT_DESIGN_TOOLS = ("Windows",)
 
 
 LEGACY_BODY = (
@@ -124,6 +127,14 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
             "and the `vellum` CLI. It has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi, "
             "so the CLI cannot build, run, test, capture or package apps there, "
             "or import HTML or Claude Design files into a project."
+        )
+    without_design_tools = " and ".join(family for family in WITHOUT_DESIGN_TOOLS if family in available_families)
+    if without_design_tools:
+        sections.append(
+            f"The Vellum SDK for {without_design_tools} also has no design import tools in this version. "
+            "There, `vellum import` cannot read Pencil, v0, Stitch or DESIGN.md files, detect a source with "
+            "`--detect-only`, or write C++ or SwiftUI with `--emit`. "
+            "`vellum design` commands such as `md-lint` and `scene` do not run."
         )
     missing_families = [family for family in ("macOS", "Windows", "Linux", "iOS", "Android", "Web/Wasm")
                        if family not in available_families]
