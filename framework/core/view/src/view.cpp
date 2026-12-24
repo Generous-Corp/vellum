@@ -1648,6 +1648,7 @@ View* View::active_overlay_ = nullptr;
 // destroyed, preventing use-after-free in the platform window host's keyDown
 // handler.
 View* View::focused_input_ = nullptr;
+View* View::global_input_focus() { return focused_input_; }
 
 // Dismiss-path release. Pulls the slot, then fires the dismissed View's
 // `on_overlay_dismissed` callback so React state can sync. Order matters:

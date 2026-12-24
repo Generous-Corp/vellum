@@ -2845,6 +2845,9 @@ class PlatformRecordPlanTest(unittest.TestCase):
         pc = mp.platform_closures
         self.assertEqual(pc.platform_of("Linux", "x86_64"), "linux-x64")
         self.assertEqual(pc.platform_of("Windows", "AMD64"), "windows-x64")
+        for processor in ("ARM64", "arm64"):
+            with self.subTest(processor=processor):
+                self.assertEqual(pc.platform_of("Windows", processor), "windows-arm64")
         self.assertEqual(pc.platform_of("Emscripten", "wasm32"), "wasm32")
         self.assertEqual(pc.platform_of("iOS", "arm64", "/x/iPhoneSimulator.sdk"), "ios-simulator-arm64")
         self.assertEqual(pc.platform_of("iOS", "arm64", "/x/iPhoneOS.sdk"), "ios-device-arm64")
@@ -4158,19 +4161,45 @@ class RepositoryInventoryTest(unittest.TestCase):
 
 
 class IndexedRecordGeneratedInputsTest(unittest.TestCase):
-    """The linux-x64 record proves the generated inputs its closures name."""
+    """Indexed platform records prove the generated inputs their closures name."""
 
-    def test_linux_record_build_info_matches_its_closure_digest(self) -> None:
+    def test_indexed_records_build_info_matches_their_closure_digest(self) -> None:
         repo = HERE.parents[1]
         _, receipt = mp.newest_receipt(repo)
-        record, units = mp.platform_closures.load_record(repo, "linux-x64")
-        build_receipt = mp.platform_build_receipt(receipt, record)
-        info_units = [(name, {**closure, "generated_inputs": [
-            row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
-            for name, closure in units]
-        with tempfile.TemporaryDirectory() as generated:
-            result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
-            self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+            with self.subTest(platform=platform):
+                record, units = mp.platform_closures.load_record(repo, platform)
+                build_receipt = mp.platform_build_receipt(receipt, record)
+                info_units = [(name, {**closure, "generated_inputs": [
+                    row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
+                    for name, closure in units]
+                with tempfile.TemporaryDirectory() as generated:
+                    result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
+                    self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+
+
+class IndexedSourceTest(unittest.TestCase):
+    def test_indexed_closure_sources_match_the_framework_and_ports_ledger(self) -> None:
+        repo = HERE.parents[1]
+        _, added, removed, scopes = mp.framework_file_set_scoped(repo)
+        rows, errors = mp.framework_ports.load(repo)
+        self.assertEqual(errors, [])
+        overrides = mp.framework_ports.platform_targets(rows)
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+            _, units = mp.platform_closures.load_record(repo, platform)
+            for unit, closure in units:
+                for target in closure["targets"]:
+                    for source in target["sources"]:
+                        if source.startswith("@build/") or mp.ledger_removed(repo, source, removed):
+                            continue
+                        path = mp.mirrored(repo, source, confined=True)
+                        relative = path.relative_to(repo).as_posix()
+                        with self.subTest(platform=platform, unit=unit, source=source):
+                            self.assertTrue(path.is_file())
+                            if relative in added:
+                                self.assertIn(platform, scopes[relative])
+                                self.assertEqual(mp.framework_ports.target_on(
+                                    overrides, relative, added[relative], platform), target["name"])
 
 
 class GpuComputeHeaderTest(unittest.TestCase):
