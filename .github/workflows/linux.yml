@@ -123,6 +123,18 @@ jobs:
           ctest --test-dir build-linux --output-on-failure --no-tests=error \
             -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets)|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
 
+      - name: Extra tests of this throwaway run
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          re='^vellum\.(framework\.linux-plugin-view-host-x11-pixels-required-failure|gpu\.effects|gpu\.test-environment)$'
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux -V --no-tests=error -R "$re" > "$RUNNER_TEMP/extra.log" 2>&1 || { tail -150 "$RUNNER_TEMP/extra.log"; exit 1; }
+          grep -E 'Test +#|tests passed|PASS|SKIP|adapter' "$RUNNER_TEMP/extra.log" | cut -c1-250 | sed -n 1,120p
+          ! grep -E 'Not Run|\*\*\*Skipped' "$RUNNER_TEMP/extra.log"
+          grep -q '100% tests passed, 0 tests failed out of 3' "$RUNNER_TEMP/extra.log"
+          for i in 1 2 3 4 5; do xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux --output-on-failure -V --no-tests=error -R '^vellum\.framework\.linux-plugin-view-host-x11(-pixels)?$' > "$RUNNER_TEMP/r.log" 2>&1 || { tail -200 "$RUNNER_TEMP/r.log"; exit 1; }; grep -E 'tests passed|cases,' "$RUNNER_TEMP/r.log"; done
+          grep -E 'PASS|SKIP' "$RUNNER_TEMP/r.log" | cut -c1-200
+
       - name: Test GPU pixel readback
         if: ${{ !cancelled() }}
         run: |
@@ -274,6 +286,18 @@ jobs:
             echo "::error::a Linux ARM64 host test was skipped; this lane requires each to pass" >&2
             exit 1
           fi
+
+      - name: Extra tests of this throwaway run
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          re='^vellum\.(framework\.linux-plugin-view-host-x11-pixels-required-failure|gpu\.effects|gpu\.test-environment)$'
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux-arm64 -V --no-tests=error -R "$re" > "$RUNNER_TEMP/extra.log" 2>&1 || { tail -150 "$RUNNER_TEMP/extra.log"; exit 1; }
+          grep -E 'Test +#|tests passed|PASS|SKIP|adapter' "$RUNNER_TEMP/extra.log" | cut -c1-250 | sed -n 1,120p
+          ! grep -E 'Not Run|\*\*\*Skipped' "$RUNNER_TEMP/extra.log"
+          grep -q '100% tests passed, 0 tests failed out of 3' "$RUNNER_TEMP/extra.log"
+          for i in 1 2 3 4 5; do xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux-arm64 --output-on-failure -V --no-tests=error -R '^vellum\.framework\.linux-plugin-view-host-x11(-pixels)?$' > "$RUNNER_TEMP/r.log" 2>&1 || { tail -200 "$RUNNER_TEMP/r.log"; exit 1; }; grep -E 'tests passed|cases,' "$RUNNER_TEMP/r.log"; done
+          grep -E 'PASS|SKIP' "$RUNNER_TEMP/r.log" | cut -c1-200
 
       - name: Test GPU pixel readback
         if: ${{ !cancelled() }}

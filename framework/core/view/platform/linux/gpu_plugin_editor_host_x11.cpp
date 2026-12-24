@@ -8,6 +8,8 @@
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/window_host.hpp>
+#include <vellum/render/gpu_loss.hpp>
+#include <vellum/render/gpu_pass.hpp>
 #include <vellum/render/gpu_proc_installer.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
@@ -128,7 +130,8 @@ KeyCode navigation_key_from(KeySym key) {
 class X11PluginViewHost final : public PluginViewHost {
 public:
     X11PluginViewHost(View& root, const Options& options)
-        : root_(root), size_(options.size), background_rgb_(options.background_rgb) {
+        : root_(root), size_(options.size), background_rgb_(options.background_rgb),
+          vsync_(options.present_policy == PresentPolicy::vsync) {
         if (root_.frame_clock() == nullptr) root_.set_frame_clock(&frame_clock_);
         mark_gpu_surface_pending();
         display_ = XOpenDisplay(nullptr);
@@ -150,41 +153,7 @@ public:
         XkbSetDetectableAutoRepeat(display_, True, nullptr);
         XSetWindowBackground(display_, window_, background_rgb_);
 
-        std::string proc_error;
-        if (!render::ensure_editor_dawn_procs(&proc_error))
-            runtime::log_error("Plug-in editor: no GPU painting, Dawn is not available: {}",
-                               proc_error);
-        else
-            gpu_ = render::GpuSurface::create_dawn();
-        if (gpu_) {
-            render::GpuSurface::Config config;
-            config.width = size_.width;
-            config.height = size_.height;
-            config.vsync = options.present_policy == PresentPolicy::vsync;
-            render::GpuSurface::X11NativeHandle native{display_, window_};
-            config.native_surface_handle = &native;
-            if (gpu_->initialize(config)) {
-                render::SkiaSurface::Config skia_config;
-                skia_config.width = size_.width;
-                skia_config.height = size_.height;
-                skia_config.scale_factor = scale_factor_;
-                skia_ = render::SkiaSurface::create(*gpu_, skia_config);
-            }
-        }
-        if (gpu_ && skia_ && skia_->is_available()) {
-            gpu_ready_ = true;
-            publish_gpu_surface(gpu_.get(), GpuSurfaceState::ready);
-        } else {
-            if (proc_error.empty())
-                runtime::log_error("Plug-in editor: no GPU painting, {}",
-                                   !gpu_   ? "this build has no Dawn device"
-                                   : !skia_ ? "the X11 surface did not initialize or Skia "
-                                              "could not draw on it"
-                                            : "Skia could not draw on the surface");
-            invalidate_gpu_surface();
-            skia_.reset();
-            gpu_.reset();
-        }
+        start_gpu();
     }
 
     ~X11PluginViewHost() override {
@@ -200,6 +169,7 @@ public:
             XSync(display_, False);
         }
         invalidate_gpu_surface();
+        gpu_device_ = {};
         skia_.reset();
         gpu_.reset();
         if (display_) XCloseDisplay(display_);
@@ -228,6 +198,8 @@ public:
         XMapWindow(display_, window_);
         XFlush(display_);
         attached_ = true;
+        hidden_ = false;
+        if (!try_given_up_gpu_again()) return;
         repaint();
     }
 
@@ -245,6 +217,9 @@ public:
         XReparentWindow(display_, window_, DefaultRootWindow(display_), 0, 0);
         XFlush(display_);
         attached_ = false;
+        // No later tick is certain, so this waits for the last frame.
+        if (skia_ && !gpu_lost()) skia_->wait_for_submitted_work();
+        became_hidden();
         // The time until the next attach is not animation time.
         frame_pump_.suspend();
         ticked_ = false;
@@ -266,6 +241,7 @@ public:
             resize_echo_.note_self_resize(XNextRequest(display_));
             XResizeWindow(display_, window_, width, height);
         }
+        if (!try_given_up_gpu_again()) return;
         resize_surfaces();
         repaint();
     }
@@ -302,6 +278,16 @@ public:
     render::GpuSurface* gpu_surface() const override { return gpu_.get(); }
     bool present_first_frame() override { return paint(); }
 
+    GpuCacheUsage gpu_cache_usage() const override {
+        if (!skia_) return {};
+        const auto bytes = skia_->gpu_cache_bytes();
+        return {bytes.budgeted, bytes.purgeable};
+    }
+
+    void release_gpu_caches() override {
+        if (skia_) skia_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+    }
+
     void set_scale_factor(float scale) override {
         if (scale <= 0.0f) return;
         const IgnoreXErrors ignore(display_);
@@ -320,12 +306,16 @@ public:
     // clock and its animations, then at most one frame. Each step may destroy
     // or detach this host.
     void advance_frame(double timestamp_seconds) override {
+        release_hidden_caches();
         // A timer may still be queued when the editor is removed.
         if (!display_ || !attached_) return;
         const auto alive = pointer_.alive_token();
         const auto still_open = [&] { return *alive && attached_; };
         ticked_ = true;
         if (!drain_x_events() || !still_open()) return;
+        look_whether_hidden(timestamp_seconds);
+        // An editor that shows nothing new has to notice a lost GPU as well.
+        if (gpu_lost()) needs_repaint_ = true;
         if (should_dispatch_host_frame(frame_pump_, needs_repaint_, wants_ticks(),
                                        static_cast<bool>(idle_callback_))) {
             if (const auto idle = idle_callback_) idle();
@@ -336,7 +326,8 @@ public:
             if (tick.should_render) advance_host_frame(&root_, frame_clock_, tick.dt);
             if (!still_open()) return;
             // A subscriber that shows nothing new keeps the ticks, not the frames.
-            if (host_frame_composites(tick, needs_repaint_)) paint();
+            if (host_frame_composites(tick, needs_repaint_) && !hidden_) paint();
+            if (!still_open()) return;
             animating_ = tick.animating;
         }
         retry_failed_frame();
@@ -344,8 +335,9 @@ public:
 
     void pump_x_events() override {
         if (!display_ || !drain_x_events()) return;
-        if (attached_ && needs_repaint_) paint();
-        retry_failed_frame();
+        const auto alive = pointer_.alive_token();
+        if (attached_ && needs_repaint_ && !hidden_) paint();
+        if (*alive) retry_failed_frame();
     }
 
     void set_resize_callback(std::function<void(uint32_t, uint32_t)> callback) override {
@@ -363,6 +355,7 @@ private:
             XEvent event{};
             XNextEvent(display_, &event);
             if (event.type == Expose) {
+                hidden_ = false;
                 needs_repaint_ = true;  // one frame per pump, after all its input
             } else if (event.type == ConfigureNotify) {
                 // An echo of an earlier set_size() must not undo a later one.
@@ -371,11 +364,14 @@ private:
                 const auto height = static_cast<uint32_t>(std::max(0, event.xconfigure.height));
                 if (width != size_.width || height != size_.height) {
                     size_ = {width, height};
+                    if (!try_given_up_gpu_again()) return false;
                     resize_surfaces();
                     // A copy, because the callback may destroy the host.
                     const auto resized = resize_callback_;
                     if (resized) resized(width, height);
                 }
+            } else if (event.type == UnmapNotify) {
+                next_look_ = 0.0;  // hidden, or only moved to another parent
             } else if (event.type == DestroyNotify) {
                 window_destroyed();
             } else {
@@ -390,6 +386,37 @@ private:
         if (keyboard_borrowed_) sync_keyboard(CurrentTime);
         if (hover_changed) needs_repaint_ = true;
         return true;
+    }
+
+    // X sends this window no event when the DAW hides a window around it, so a
+    // tick asks, once a second.
+    void look_whether_hidden(double now) {
+        if (now < next_look_ && next_look_ - now <= 1.0) return;
+        next_look_ = now + 1.0;
+        const IgnoreXErrors ignore(display_);
+        XWindowAttributes seen{};
+        if (!XGetWindowAttributes(display_, window_, &seen)) return;
+        const bool was_hidden = std::exchange(hidden_, seen.map_state != IsViewable);
+        if (hidden_ && !was_hidden) became_hidden();
+        if (!hidden_ && was_hidden) needs_repaint_ = true;
+    }
+
+    // A hidden editor paints nothing, so its caches would only hold memory. The
+    // surfaces stay, and the window's next Expose paints again.
+    void became_hidden() {
+        caches_unwanted_ = true;
+        release_hidden_caches();
+    }
+
+    // What the GPU still draws with cannot be freed, and hiding must not make
+    // the DAW wait. So later ticks go on until no frame is left.
+    void release_hidden_caches() {
+        if (!caches_unwanted_) return;
+        caches_unwanted_ = false;
+        if (!skia_ || gpu_lost()) return;
+        // Asked first: a frame that ends during the release can leave some behind.
+        caches_unwanted_ = skia_->gpu_frames_in_flight() > 0;
+        release_gpu_caches();
     }
 
     Point root_point(int x, int y) const {
@@ -469,13 +496,8 @@ private:
 #if SK_MILESTONE >= 160
         retry_.cancel();
 #endif
-        gpu_ready_ = false;
-        const auto alive = pointer_.alive_token();
-        invalidate_gpu_surface();
-        if (!*alive) return;
-        skia_.reset();
-        gpu_.reset();
-        abandon_input();
+        gpu_given_up_ = false;
+        if (release_gpu(GpuSurfaceState::unavailable)) abandon_input();
     }
 
     // The key events are the DAW's unless this window has the keyboard: a
@@ -629,15 +651,21 @@ private:
     void retry_failed_frame() {
 #if SK_MILESTONE >= 160
         if (!attached_) retry_.cancel();
-        else if (retry_.take_due(render::FrameRetry::Clock::now())) paint();
+        else if (!hidden_ && retry_.take_due(render::FrameRetry::Clock::now())) paint();
 #endif
     }
 
     bool paint() {
         const IgnoreXErrors ignore(display_);
         needs_repaint_ = false;
+        caches_unwanted_ = hidden_;  // a first frame can come while it is hidden
 #if SK_MILESTONE >= 160
         if (retry_.pending()) return false;
+#endif
+        const auto alive = pointer_.alive_token();
+        if (gpu_lost()) replace_lost_gpu();
+        if (!*alive) return false;
+#if SK_MILESTONE >= 160
         // Seed from this attempt, never from a previous Skia frame.
         attempt_outcome_ = render::FrameOutcome::failed;
         const bool reached_output = paint_once();
@@ -677,7 +705,10 @@ private:
                 root_.paint_all(*canvas);
             }
         }
-        const auto outcome = skia_->present_frame(*gpu_, skia_->end_frame());
+        auto outcome = skia_->present_frame(*gpu_, skia_->end_frame());
+        // Dawn takes work for a lost GPU without an error, and shows nothing.
+        if (gpu_lost()) outcome = render::FrameOutcome::failed;
+        else gpu_loss_.frame_shown();
 #if SK_MILESTONE >= 160
         attempt_outcome_ = outcome;
 #endif
@@ -686,6 +717,90 @@ private:
 #endif
             clear_pending_dirty();
         return render::frame_reached_output(outcome);
+    }
+
+    void start_gpu() {
+        if (create_surface()) {
+            gpu_ready_ = true;
+            publish_gpu_surface(gpu_.get(), GpuSurfaceState::ready);
+        } else {
+            release_gpu(GpuSurfaceState::unavailable);
+        }
+    }
+
+    bool create_surface() {
+        std::string error;
+        if (!render::ensure_editor_dawn_procs(&error))
+            return no_gpu_painting("Dawn is not available: " + error);
+        gpu_ = render::GpuSurface::create_dawn();
+        if (!gpu_) return no_gpu_painting("this build has no Dawn device");
+        render::GpuSurface::Config config;
+        config.width = static_cast<uint32_t>(size_.width * scale_factor_);
+        config.height = static_cast<uint32_t>(size_.height * scale_factor_);
+        config.vsync = vsync_;
+        render::GpuSurface::X11NativeHandle native{display_, window_};
+        config.native_surface_handle = &native;
+        if (!gpu_->initialize(config))
+            return no_gpu_painting("the X11 surface did not initialize");
+        render::SkiaSurface::Config skia_config;
+        skia_config.width = size_.width;
+        skia_config.height = size_.height;
+        skia_config.scale_factor = scale_factor_;
+        skia_ = render::SkiaSurface::create(*gpu_, skia_config);
+        if (!skia_ || !skia_->is_available())
+            return no_gpu_painting("Skia could not draw on the surface");
+        auto device = render::GpuDevice::from_surface(*gpu_);
+        if (!device) return no_gpu_painting(device.error().message);
+        gpu_device_ = std::move(device).value();
+        return true;
+    }
+
+    bool no_gpu_painting(const std::string& reason) {
+        runtime::log_error("Plug-in editor: no GPU painting, {}", reason);
+        return false;
+    }
+
+    // Observers hear that the surface is gone while it still exists, and one of
+    // them may close the editor. Returns whether it is still open.
+    bool release_gpu(GpuSurfaceState next) {
+        const auto alive = pointer_.alive_token();
+        gpu_ready_ = false;
+        publish_gpu_surface(nullptr, next);
+        if (!*alive) return false;
+        gpu_device_ = {};
+        skia_.reset();
+        gpu_.reset();
+        return true;
+    }
+
+    // A driver that was reset or updated, or a GPU that was taken away.
+    bool gpu_lost() const { return gpu_ready_ && gpu_device_.is_lost(); }
+
+    // The window can have one swapchain, so the old one goes first. Once the GPU
+    // is given up the editor stays blank: nothing else can paint here yet.
+    void replace_lost_gpu() {
+        if (!gpu_loss_.may_restart()) {
+            runtime::log_error("Linux plug-in editor: the GPU was lost again and again, so the "
+                               "editor stays blank until it is resized or attached again");
+            gpu_given_up_ = true;
+            release_gpu(GpuSurfaceState::unavailable);
+            return;
+        }
+        runtime::log_warn("Linux plug-in editor: the GPU was lost; starting it again");
+        if (release_gpu(GpuSurfaceState::pending)) start_gpu();
+    }
+
+    // Returns whether the editor is still open.
+    bool try_given_up_gpu_again() {
+        if (!gpu_given_up_) return true;
+        const auto alive = pointer_.alive_token();
+        gpu_given_up_ = false;
+        gpu_loss_.reset();
+#if SK_MILESTONE >= 160
+        retry_.cancel();  // the next frame need not wait for the last one's retry
+#endif
+        start_gpu();
+        return *alive;
     }
 
     void resize_surfaces() {
@@ -712,6 +827,7 @@ private:
     unsigned long returned_focus_serial_ = 0;
     Size size_{};
     uint32_t background_rgb_ = kEditorHostClearRgb;
+    bool vsync_ = true;
     FrameClock frame_clock_;
     HostFramePump frame_pump_;
     std::function<void()> idle_callback_;
@@ -719,6 +835,9 @@ private:
     bool animating_ = false;
     bool ticked_ = false;  // advance_frame() runs since the attach
     bool attached_ = false;
+    bool hidden_ = false;      // it, or a window around it, is unmapped
+    double next_look_ = 0.0;
+    bool caches_unwanted_ = false;  // hidden, and a frame still uses some
     bool gpu_ready_ = false;
     float scale_factor_ = 1.0f;
     float design_width_ = 0.0f;
@@ -727,6 +846,9 @@ private:
     std::function<void(uint32_t, uint32_t)> resize_callback_;
     std::unique_ptr<render::GpuSurface> gpu_;
     std::unique_ptr<render::SkiaSurface> skia_;
+    render::GpuDevice gpu_device_;  // gpu_'s, to ask whether it was lost
+    bool gpu_given_up_ = false;
+    render::GpuLossRecovery gpu_loss_;
 };
 
 }  // namespace

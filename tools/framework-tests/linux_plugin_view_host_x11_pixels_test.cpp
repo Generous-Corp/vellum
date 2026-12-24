@@ -5,11 +5,14 @@
 
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
-#include "x11_display.hpp"
 
+#include <vellum/render/gpu_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
 
+#include "webgpu/webgpu_cpp.h"  // before Xlib, whose macros break its names
+
+#include "x11_display.hpp"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XTest.h>
@@ -19,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <vector>
 
 namespace {
 
@@ -199,6 +203,184 @@ FRAMEWORK_TEST(x11_pixels_a_design_viewport_is_drawn_at_the_windows_size) {
     CHECK(editor.daw.shows(196, 146, kRed));
     CHECK(editor.daw.shows(96, 125, kEditor));
     CHECK(editor.daw.shows(204, 125, kEditor));
+}
+
+using State = PluginViewHost::GpuSurfaceState;
+
+// As after a driver reset or update.
+void lose_gpu(PluginViewHost& host) {
+    auto* gpu = host.gpu_surface();
+    CHECK(gpu != nullptr);
+    if (gpu)
+        static_cast<wgpu::Device*>(gpu->dawn_device_handle())
+            ->ForceLoss(wgpu::DeviceLostReason::Unknown, "a test lost it");
+}
+
+template <class Done> bool tick_until(Editor& editor, Done done) {
+    for (int i = 0; i < 1000; ++i) {
+        if (done()) return true;
+        editor.tick();
+        usleep(5000);
+    }
+    return done();
+}
+
+// Draws through a blurred layer, whose target the GPU cache keeps between frames.
+struct Glow : vellum::view::View {
+    void paint(vellum::canvas::Canvas& canvas) override {
+        canvas.save_layer(0, 0, bounds().width, bounds().height, 1.0f, 8.0f);
+        canvas.set_fill_color(Color::hex(kYellow));
+        canvas.fill_rect(0, 0, bounds().width, bounds().height);
+        canvas.restore();
+    }
+};
+
+// Shows the glow and returns what the caches hold with it.
+PluginViewHost::GpuCacheUsage fill_caches(Editor& editor) {
+    auto glow = std::make_unique<Glow>();
+    glow->set_bounds({250, 150, 120, 120});
+    editor.root.add_child(std::move(glow));
+    editor.root.request_repaint();
+    editor.tick();
+    CHECK(editor.daw.shows(310, 210, kYellow));
+    const auto usage = editor.host->gpu_cache_usage();
+    CHECK(usage.purgeable > 0);
+    return usage;
+}
+
+FRAMEWORK_TEST(x11_pixels_a_hidden_editor_gives_its_gpu_caches_back) {
+    Editor editor(shared_display);
+    const auto shown = fill_caches(editor);
+    editor.host->release_gpu_caches();
+    const auto hidden = editor.host->gpu_cache_usage();
+    CHECK(hidden.purgeable == 0);
+    CHECK(hidden.budgeted < shown.budgeted);
+
+    // Shown again, it draws from its kept surfaces.
+    editor.quad->color = kBlue;
+    editor.quad->request_repaint();
+    editor.tick();
+    CHECK(editor.daw.shows(150, 110, kBlue));
+    CHECK(editor.daw.shows(310, 210, kYellow));
+}
+
+// The GPU may still be drawing the last frame, so this can take some ticks.
+void check_caches_come_back(Editor& editor, const PluginViewHost::GpuCacheUsage& shown) {
+    CHECK(tick_until(editor, [&] {
+        const auto usage = editor.host->gpu_cache_usage();
+        return usage.purgeable == 0 && usage.budgeted < shown.budgeted;
+    }));
+    for (int i = 0; i < 40; ++i) {
+        editor.tick();
+        usleep(5000);
+    }
+    // By now the last frame is done, and nothing of it may be left to free.
+    const auto left = editor.host->gpu_cache_usage();
+    editor.host->release_gpu_caches();
+    CHECK(left.purgeable == 0);
+    CHECK(editor.host->gpu_cache_usage().budgeted == left.budgeted);
+}
+
+void hide_and_show(Editor& editor, Window hidden) {
+    const auto shown = fill_caches(editor);
+    XUnmapWindow(shared_display, hidden);
+    XSync(shared_display, False);
+    // Its content keeps changing, as an animation's does.
+    for (int i = 0; i < 90; ++i) {
+        editor.quad->color = i % 2 ? kRed : kBlue;
+        editor.quad->request_repaint();
+        editor.tick();
+    }
+    check_caches_come_back(editor, shown);
+    // A plug-in may ask for a frame although nobody sees it.
+    editor.host->present_first_frame();
+    check_caches_come_back(editor, shown);
+
+    editor.quad->color = kBlue;
+    editor.quad->request_repaint();
+    editor.tick();
+    XMapWindow(shared_display, hidden);
+    XSync(shared_display, False);
+    editor.tick();
+    CHECK(editor.daw.shows(150, 110, kBlue));
+    CHECK(editor.daw.shows(310, 210, kYellow));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_daw_that_hides_its_window_gets_the_gpu_caches_back) {
+    Editor editor(shared_display);
+    hide_and_show(editor, editor.daw.window);
+}
+
+FRAMEWORK_TEST(x11_pixels_a_daw_that_hides_the_editor_gets_the_gpu_caches_back) {
+    Editor editor(shared_display);
+    hide_and_show(editor, static_cast<Window>(
+                              reinterpret_cast<uintptr_t>(editor.host->native_handle())));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_detached_editor_gives_its_gpu_caches_back) {
+    Editor editor(shared_display);
+    const auto shown = fill_caches(editor);
+    editor.host->detach();
+    // The plug-in may have stopped its timer, so no tick can be needed.
+    const auto usage = editor.host->gpu_cache_usage();
+    CHECK(usage.purgeable == 0);
+    CHECK(usage.budgeted < shown.budgeted);
+    editor.quad->color = kBlue;
+    editor.host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(editor.daw.frame)));
+    editor.tick();
+    CHECK(editor.daw.shows(150, 110, kBlue));
+    CHECK(editor.daw.shows(310, 210, kYellow));
+}
+
+FRAMEWORK_TEST(x11_pixels_releasing_the_caches_of_a_lost_gpu_does_not_stop_its_replacement) {
+    Editor editor(shared_display);
+    fill_caches(editor);
+    lose_gpu(*editor.host);
+    editor.host->release_gpu_caches();
+    editor.quad->color = kBlue;
+    editor.quad->request_repaint();
+    CHECK(tick_until(editor, [&] { return editor.daw.shows(150, 110, kBlue); }));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_lost_gpu_is_replaced_while_nothing_new_is_shown) {
+    Editor editor(shared_display);
+    CHECK(editor.daw.shows(150, 110, kRed));
+    std::vector<State> states;
+    const auto subscription = editor.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) { states.push_back(status.state); });
+    states.clear();
+    lose_gpu(*editor.host);
+    CHECK(tick_until(editor, [&] { return states.size() >= 2; }));
+    CHECK((states == std::vector<State>{State::pending, State::ready}));
+    CHECK(editor.daw.shows(150, 110, kRed));
+    editor.quad->color = kBlue;
+    editor.quad->request_repaint();
+    editor.tick();
+    CHECK(editor.daw.shows(150, 110, kBlue));
+    CHECK(editor.daw.shows(99, 110, kEditor));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_gpu_lost_again_and_again_is_given_up_until_a_resize) {
+    Editor editor(shared_display);
+    int made = 0;
+    const auto subscription = editor.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) {
+            made += status.state == State::ready;
+        });
+    made = 0;
+    CHECK(tick_until(editor, [&] {
+        if (editor.host->is_gpu_backed()) lose_gpu(*editor.host);
+        return editor.host->gpu_surface_state() == State::unavailable;
+    }));
+    CHECK(made == 3);
+    for (int i = 0; i < 20; ++i) editor.tick();
+    CHECK(made == 3);
+    editor.add({450, 310, 40, 30}, kYellow);
+    editor.host->set_size(500, 350);
+    CHECK(made == 4);
+    editor.tick();
+    CHECK(editor.daw.shows(470, 325, kYellow));
+    CHECK(editor.daw.shows(150, 110, kRed));
 }
 
 }  // namespace
