@@ -622,6 +622,7 @@ private:
 
 #ifdef VELLUM_HAS_SKIA
 #include "include/core/SkMilestone.h"
+#include "ios_frame_request.hpp"
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/render_loop.hpp>
 #include <vellum/render/skia_surface.hpp>
@@ -826,7 +827,7 @@ public:
             if (pv && metal_view_) {
                 [pv addSubview:metal_view_];
                 // Display link starts via -didMoveToWindow → handle_window_change().
-                needs_repaint_.store(true, std::memory_order_relaxed);
+                restart_frames(needs_repaint_, retry_);
             }
         }
     }
@@ -868,11 +869,12 @@ public:
             advance_host_frame(&root_, frame_clock_, tick_result.dt);
             needs_repaint_.store(true, std::memory_order_relaxed);
         }
-        const bool draw = needs_repaint_.exchange(false, std::memory_order_relaxed);
+        const auto now = render::FrameRetry::Clock::now();
+        const bool draw = take_frame_request(needs_repaint_, retry_, now);
         render::apply_display_rate_change((__bridge void*)display_link_,
                                           rate_boost_.on_vsync(draw));
         if (draw)
-            render_frame();
+            retry_.finish(render_frame(), now);
     }
 
     void set_size(uint32_t w, uint32_t h) override {
@@ -891,7 +893,7 @@ public:
                 skia_surface_->resize(w, h, static_cast<float>(scale_));
             }
         }
-        needs_repaint_.store(true, std::memory_order_relaxed);
+        restart_frames(needs_repaint_, retry_);
     }
 
     Size get_size() const override { return size_; }
@@ -1011,6 +1013,8 @@ private:
     // Measured-dt source, fed by the CADisplayLink's targetTimestamp.
     HostFramePump frame_pump_;
     std::atomic<bool> needs_repaint_{false};
+    // Redraws a failed frame after a delay, a limited number of times.
+    render::FrameRetry retry_;
     // Requests the panel maximum frame rate while frames are drawn.
     render::DisplayRateBoost rate_boost_;
     CADisplayLink* display_link_ = nil;
@@ -1044,7 +1048,7 @@ private:
         if (metal_view_.window) {
             scale_ = current_scale();
             start_display_link();
-            needs_repaint_.store(true, std::memory_order_relaxed);
+            restart_frames(needs_repaint_, retry_);
         } else {
             stop_display_link();
         }
@@ -1090,9 +1094,9 @@ private:
         }
     }
 
-    void render_frame() {
-        if (!gpu_surface_ || !skia_surface_) return;
-        if (!gpu_surface_->begin_frame()) return;
+    render::FrameOutcome render_frame() {
+        if (!gpu_surface_ || !skia_surface_) return render::FrameOutcome::failed;
+        if (!gpu_surface_->begin_frame()) return render::FrameOutcome::failed;
 
         auto* cv = skia_surface_->begin_frame();
         if (cv) {
@@ -1137,12 +1141,11 @@ private:
 #if SK_MILESTONE >= 160
         const auto submitted =
             cv ? skia_surface_->end_frame() : skia_surface_->last_frame_outcome();
-        const auto presented = skia_surface_->present_frame(*gpu_surface_, submitted);
-        if (render::settle_frame(presented).request_repaint)
-            needs_repaint_.store(true, std::memory_order_relaxed);
+        return skia_surface_->present_frame(*gpu_surface_, submitted);
 #else
         skia_surface_->end_frame();
         gpu_surface_->end_frame();
+        return render::FrameOutcome::presented;
 #endif
     }
 };
