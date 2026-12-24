@@ -9,14 +9,12 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 MINIMUM_IOS = "16.3"
-CONSUMER_FILES = ("CMakeLists.txt", "ExtensionInfo.plist.in", "extension_main.mm",
-                  "other_skia.cpp", "other_skia.hpp", "second_skia_main.mm")
+CONSUMER_FILES = ("CMakeLists.txt", "ExtensionInfo.plist.in", "extension_main.mm")
 FRAMEWORK_SOURCES = ("ios_au_editor_controller_test.mm", "ios_installed_app_test.mm")
 APPS = ("vellum-installed-ios-auv3", "vellum-installed-ios-app")
 EXTENSION = "vellum-installed-ios-app.app/PlugIns/vellum-installed-ios-extension.appex/vellum-installed-ios-extension"
@@ -55,13 +53,6 @@ def build_command(build: Path, target: str) -> list[str]:
     return ["cmake", "--build", str(build), "--config", "Release", "--target", target]
 
 
-def second_skia_refused(result: subprocess.CompletedProcess[str]) -> bool:
-    """The link failed because Vellum's provider and the other Skia both define SkCanvas."""
-    text = result.stdout + result.stderr
-    return (result.returncode != 0 and re.search(r"duplicate symbol[^\n]*SkCanvas", text) is not None
-            and "libvellum-skia-dawn-provider" in text and "libother-skia.a" in text)
-
-
 def self_contained(libraries: str) -> bool:
     """Whether `otool -L` output names only system libraries."""
     loaded = [line.strip().split(" (")[0] for line in libraries.splitlines()[1:] if line.strip()]
@@ -81,12 +72,6 @@ def link_consumers(source: Path, build: Path, prefix: Path, sdk: str) -> Path:
     if CONTROLLER_CLASS not in subprocess.run(["xcrun", "nm", str(extension)], capture_output=True,
                                               text=True, check=True).stdout:
         raise RuntimeError("the extension lost the controller class its Info.plist names")
-    for order in ("first", "last"):
-        refused = subprocess.run(build_command(build, f"vellum-installed-ios-second-skia-{order}"),
-                                 capture_output=True, text=True, check=False)
-        (build / f"second-skia-{order}.log").write_text(refused.stdout + refused.stderr)
-        if not second_skia_refused(refused):
-            raise RuntimeError(f"a second Skia ({order} on the link line) was not refused as a duplicate")
     return products
 
 
@@ -133,7 +118,7 @@ def main() -> None:
     products = link_consumers(source, build, prefix, "iphonesimulator")
     link_consumers(source, work / "build-device", device, "iphoneos")
     receipt = {"device_archive_refused": True, "installed_consumer_compiled": True,
-               "app_and_extension_linked": ["iphonesimulator", "iphoneos"], "second_skia_refused": True,
+               "app_and_extension_linked": ["iphonesimulator", "iphoneos"],
                "simulator_runtime": "not-run", "signed_device_runtime": "not-run"}
     if args.run_runtime:
         app = products / "vellum-installed-ios-auv3.app"

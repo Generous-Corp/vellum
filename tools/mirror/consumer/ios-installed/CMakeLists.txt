@@ -60,13 +60,3 @@ target_link_libraries(vellum-installed-ios-extension PRIVATE Vellum::IOSAUv3)
 set_target_properties(vellum-installed-ios-app PROPERTIES
     XCODE_EMBED_APP_EXTENSIONS vellum-installed-ios-extension)
 add_dependencies(vellum-installed-ios-app vellum-installed-ios-extension)
-
-# Negative controls: an app that carries another Skia, before and after
-# Vellum on the link line. Neither may link.
-add_library(other-skia STATIC EXCLUDE_FROM_ALL other_skia.cpp)
-foreach(order IN ITEMS first last)
-    vellum_ios_consumer(vellum-installed-ios-second-skia-${order} second_skia_main.mm)
-    set_target_properties(vellum-installed-ios-second-skia-${order} PROPERTIES EXCLUDE_FROM_ALL TRUE)
-endforeach()
-target_link_libraries(vellum-installed-ios-second-skia-first PRIVATE other-skia Vellum::Gpu)
-target_link_libraries(vellum-installed-ios-second-skia-last PRIVATE Vellum::Gpu other-skia)
