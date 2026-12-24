@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.13
+
+- `on()` handlers in a script that uses strict mode now see `this` as
+  `undefined`, not `null`. Other scripts are unchanged: `this` is still the
+  global object.
+- 32 nested event dispatches now fit in a 1MB Windows thread. A script that
+  recurses without end, or runs on a thread with little stack left, gets a
+  "stack overflow" error on Windows instead of ending the process.
+
 ## 0.2.0
 
 The UI framework units that Vellum used to carry as a copy of Pulp are now
