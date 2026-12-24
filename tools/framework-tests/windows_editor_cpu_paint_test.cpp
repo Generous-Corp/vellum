@@ -138,13 +138,14 @@ struct Editor {
     }
 };
 
-// Whether the machine can show a GPU editor at all, a software one included.
+// Whether a GPU editor starts at all here, on a software adapter included. The
+// log above the skip says why it did not.
 bool has_gpu(const Editor& e) {
     if (e.host->is_gpu_backed()) {
         std::printf("  paints on the GPU\n");
         return true;
     }
-    framework_test::skip_case("no D3D12 adapter, not even a software one");
+    framework_test::skip_case("the GPU did not start, not even a software one");
     return false;
 }
 
