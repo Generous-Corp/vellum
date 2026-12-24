@@ -22,6 +22,15 @@ struct Edge final {
     return (edge.vertical ? "x=" : "y=") + std::to_string(edge.at);
 }
 
+/// `scene` covered in white, so every pixel its next frame leaves alone is
+/// wrong. Another background would not do: changing it redraws the whole frame.
+[[nodiscard]] inline Scene whited_out(Scene scene) {
+    scene.root.children.push_back({.id = "white", .kind = SceneNode::Kind::rectangle,
+                                   .bounds = {0.0F, 0.0F, scene.width, scene.height},
+                                   .fill = Color::hex(0xFFFFFF)});
+    return scene;
+}
+
 inline constexpr std::int32_t kSoftwareEdgeStep = 16;
 
 /// How many edges `checked_edges` gave out in this process, and how many it left out.

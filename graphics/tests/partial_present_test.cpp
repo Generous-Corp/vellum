@@ -1179,7 +1179,7 @@ struct SweepOptions final {
     bool against_cache = false;
     // Take this edge alone.
     std::optional<Edge> only{};
-    // At this edge the frame before shows another background, so the pixels
+    // At this edge the frame before is white all over, so the pixels
     // outside the damage are wrong there.
     std::optional<Edge> stale{};
 };
@@ -1257,7 +1257,7 @@ SweepCount sweep_damage_edges(const Scene& scene, float scale, const SweepOption
         damage.add(edge.vertical ? PixelRect{edge.at, 0, frame.right, frame.bottom}
                                  : PixelRect{0, edge.at, frame.right, frame.bottom});
         Scene before = scene;
-        if (options.stale == edge) before.background = Color::hex(0xFFFFFF);
+        if (options.stale == edge) before = harness::whited_out(scene);
         if (!partial->render(before, &error) || !partial->render(scene, damage, &error)) {
             return {.differing = -1, .first = error};
         }

@@ -253,7 +253,7 @@ struct SweepCount final {
 // Cuts `scene` with a damage rectangle whose left edge, then top edge, steps
 // across the positions of `checked_edges`, comparing each frame with a full
 // redraw.
-// At the edge `stale`, the frame before shows another background, so the pixels
+// At the edge `stale`, the frame before is white all over, so the pixels
 // outside the damage are wrong there.
 SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache,
                               std::optional<harness::Edge> stale = {}) {
@@ -273,7 +273,7 @@ SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache,
             damage.add(vertical ? PixelRect{edge, 0, frame.right, frame.bottom}
                                 : PixelRect{0, edge, frame.right, frame.bottom});
             Scene before = scene;
-            if (stale == harness::Edge{vertical, edge}) before.background = Color::hex(0xFFFFFF);
+            if (stale == harness::Edge{vertical, edge}) before = harness::whited_out(scene);
             if (!partial->render(before, &error) || !partial->render(scene, damage, &error)) {
                 return {.differing = -1, .first = error};
             }
