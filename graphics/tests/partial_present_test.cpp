@@ -3187,11 +3187,11 @@ void frames_part() {
 
 void shadows_part() {
     transformed_blur_reach_sweep();
-    faded_group_shadow_tails();
 }
 
 void groups_part() {
     grouping_sweeps();
+    faded_group_shadow_tails();
     for (const bool cached : {false, true}) {
         grouping_sequence(1.0F, cached);
         grouping_sequence(2.0F, cached);
