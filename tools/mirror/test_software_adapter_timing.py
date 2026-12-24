@@ -22,6 +22,9 @@ class SoftwareAdapterTimingTest(unittest.TestCase):
         self.assertIsNotNone(condition)
         self.assertIn("backendType == wgpu::BackendType::Metal &&", condition)
 
+    def test_no_other_code_requests_the_feature(self) -> None:
+        self.assertEqual(SOURCE.read_text().count("HasFeature(wgpu::FeatureName::TimestampQuery)"), 1)
+
     def test_the_adapter_type_is_read_before_the_request(self) -> None:
         text = SOURCE.read_text()
         self.assertLess(text.index("timing_info"), text.index("FeatureName::TimestampQuery)) {"))

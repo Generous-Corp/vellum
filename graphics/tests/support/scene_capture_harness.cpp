@@ -1,4 +1,5 @@
 #include "scene_capture_harness.hpp"
+#include "software_adapter.hpp"
 
 #include <vellum/graphics/dawn_native_bootstrap.hpp>
 
@@ -7,6 +8,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <memory>
 #include <sstream>
@@ -370,6 +372,10 @@ PixelComparison compare_pixels(
     return comparison;
 }
 
+bool has_drawn_pixels(std::span<const std::uint8_t> rgba) {
+    return std::any_of(rgba.begin(), rgba.end(), [](std::uint8_t byte) { return byte != 0U; });
+}
+
 Verdict assert_identical(const CaptureResult& expected, const CaptureResult& actual) {
     if (!expected.ok || !actual.ok) {
         return fail("capture failed: " + (expected.ok ? actual.error : expected.error));
@@ -381,7 +387,33 @@ Verdict assert_identical(const CaptureResult& expected, const CaptureResult& act
     if (comparison.differing_pixels != 0) {
         return fail("captures are not byte-identical: " + describe(comparison));
     }
+    if (!has_drawn_pixels(expected.rgba)) return fail("nothing was drawn in either capture");
     return pass();
+}
+
+PixelComparison compare_redraw(const CaptureResult& expected, const CaptureResult& actual) {
+    auto comparison = compare_pixels(expected.rgba, expected.pixel_width, expected.pixel_height,
+                                     actual.rgba, actual.pixel_width, actual.pixel_height);
+    if (comparison.differing_pixels == 0U ||
+        expected.evidence.adapter != actual.evidence.adapter ||
+        !rounding_allowance(expected.evidence.adapter, comparison.pixel_count)
+             .covers(comparison.max_channel_delta, comparison.differing_pixels)) {
+        return comparison;
+    }
+    std::cout << "NOTE software adapter tolerance used on " << expected.evidence.adapter << ": "
+              << describe(comparison) << '\n';
+    comparison.differing_pixels = 0U;
+    comparison.max_channel_delta = 0;
+    comparison.first.reset();
+    return comparison;
+}
+
+Verdict assert_redraw_identical(const CaptureResult& expected, const CaptureResult& actual) {
+    if (expected.ok && actual.ok && has_drawn_pixels(expected.rgba)) {
+        const auto comparison = compare_redraw(expected, actual);
+        if (comparison.same_size && comparison.differing_pixels == 0U) return pass();
+    }
+    return assert_identical(expected, actual);
 }
 
 Verdict assert_deterministic(

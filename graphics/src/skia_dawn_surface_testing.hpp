@@ -79,6 +79,10 @@ void fail_surface_rebuilds(std::uint32_t count) noexcept;
 /// Makes the device lost while each of the next `count` frames is submitted.
 void lose_device_during_frames(std::uint32_t count) noexcept;
 
+/// The address of the material registry the renderer reads, to compare with
+/// `&MaterialRegistry::shared()` in the caller's own module.
+[[nodiscard]] const void* renderer_material_registry() noexcept;
+
 /// Applies the surface's rule that a layer holding a plot is unbounded below
 /// scale 0.25, to commands lowered without a scale.
 void unbound_plot_layers_for_scale(std::vector<PaintCommand>& commands, float scale);

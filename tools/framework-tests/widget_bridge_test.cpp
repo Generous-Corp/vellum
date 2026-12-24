@@ -27,8 +27,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <stdexcept>
@@ -40,7 +42,9 @@
 
 #ifdef _WIN32
 #include <process.h>
+#include <vellum/platform/win32_sane.hpp>
 #else
+#include <pthread.h>
 #include <unistd.h>
 #endif
 
@@ -1773,6 +1777,20 @@ FRAMEWORK_TEST(sealed_font_registration_has_a_process_quota) {
     CHECK(refused);
 }
 
+FRAMEWORK_TEST(endless_script_recursion_is_a_script_error) {
+    // The engine has to stop before the thread's own stack ends. A Windows
+    // thread has 1MB by default, so a limit of 1MB crashed the process there.
+    Harness h;
+    bool threw = false;
+    try {
+        h.engine.evaluate("(function again() { return again() + 1; })()");
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK(h.js_string("1 + 1") == "2");
+}
+
 FRAMEWORK_TEST(a_dispatch_nested_past_the_depth_cap_is_refused_and_reported) {
     Harness h;
     h.bridge.load_script(R"(
@@ -1795,6 +1813,134 @@ FRAMEWORK_TEST(a_dispatch_nested_past_the_depth_cap_is_refused_and_reported) {
     CHECK(h.js_string("__pulpLastDispatchError__.indexOf('dispatch nested more than') >= 0") ==
           "true");
     CHECK(h.js_string("__pulpDispatchDepth__") == "0");
+}
+
+#if defined(_MSC_VER)
+#define FRAMEWORK_TEST_NOINLINE __declspec(noinline)
+#else
+#define FRAMEWORK_TEST_NOINLINE __attribute__((noinline))
+#endif
+
+// ASan's frames are several times larger.
+#if defined(__SANITIZE_ADDRESS__)
+constexpr std::size_t kSmallStack = 1024 * 1024;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+constexpr std::size_t kSmallStack = 1024 * 1024;
+#else
+constexpr std::size_t kSmallStack = 256 * 1024;
+#endif
+#else
+constexpr std::size_t kSmallStack = 256 * 1024;
+#endif
+
+// Runs `body` with at least `bytes` of this thread's stack already in use.
+template <typename Body>
+FRAMEWORK_TEST_NOINLINE void with_stack_used(std::size_t bytes, const Body& body) {
+    volatile char used[16 * 1024];
+    used[0] = 1;
+    if (bytes > sizeof(used)) with_stack_used(bytes - sizeof(used), body);
+    else body();
+    used[sizeof(used) - 1] = used[0];
+}
+
+FRAMEWORK_TEST(nested_dispatches_fit_after_the_host_used_part_of_the_stack) {
+    // A plug-in host chooses the thread and calls in from its own frames. A
+    // Windows thread has 1MB by default; a quarter of that is gone here.
+    with_stack_used(256 * 1024, [] {
+        Harness h;
+        h.bridge.load_script(R"(
+            globalThis.runs = 0;
+            globalThis.errors_before = __pulpDispatchErrorCount__;
+            on('w1', 'click', function () {
+                runs += 1;
+                __dispatch__('w1', 'click', {});
+            });
+        )");
+        h.engine.evaluate("__dispatch__('w1', 'click', {})");
+        CHECK(h.js_string("runs") == "32");
+        CHECK(h.js_string("__pulpDispatchErrorCount__ - errors_before") == "1");
+        CHECK(h.js_string("__pulpLastDispatchError__.indexOf('dispatch nested more than') >= 0") ==
+              "true");
+
+        bool threw = false;
+        try {
+            h.engine.evaluate("(function again() { return again() + 1; })()");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
+    });
+}
+
+// Runs `body` on a thread with `bytes` of stack and waits for it. `body` must
+// not throw.
+void on_thread_with_stack(std::size_t bytes, std::function<void()> body) {
+#if defined(_WIN32)
+    const auto entry = [](void* context) -> DWORD {
+        (*static_cast<std::function<void()>*>(context))();
+        return 0;
+    };
+    HANDLE thread = CreateThread(nullptr, bytes, entry, &body, STACK_SIZE_PARAM_IS_A_RESERVATION,
+                                 nullptr);
+    CHECK(thread != nullptr);
+    if (thread == nullptr) return;
+    CHECK(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
+    CloseHandle(thread);
+#else
+    pthread_attr_t attributes;
+    pthread_t thread;
+    CHECK(pthread_attr_init(&attributes) == 0);
+    CHECK(pthread_attr_setstacksize(&attributes, bytes) == 0);
+    const auto entry = [](void* context) -> void* {
+        (*static_cast<std::function<void()>*>(context))();
+        return nullptr;
+    };
+    const bool started = pthread_create(&thread, &attributes, entry, &body) == 0;
+    CHECK(started);
+    if (started) CHECK(pthread_join(thread, nullptr) == 0);
+    pthread_attr_destroy(&attributes);
+#endif
+}
+
+FRAMEWORK_TEST(a_thread_with_little_stack_gets_a_script_error) {
+    // An early script error is right where the stack is this small. Ending the
+    // process is not.
+    const auto recurse = [] {
+        bool threw = false;
+        try {
+            view::ScriptEngine engine;
+            engine.evaluate("(function again() { return again() + 1; })()");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
+    };
+    on_thread_with_stack(kSmallStack, recurse);
+    on_thread_with_stack(kSmallStack, [&] { with_stack_used(kSmallStack / 4, recurse); });
+    on_thread_with_stack(kSmallStack, [&] { with_stack_used(kSmallStack / 8 * 5, recurse); });
+
+    // The dispatch may stop before its cap of 32 here, but it has to report why
+    // and leave the engine usable.
+    on_thread_with_stack(kSmallStack, [] {
+        try {
+            Harness h;
+            h.bridge.load_script(R"(
+                globalThis.runs = 0;
+                on('w1', 'click', function () {
+                    runs += 1;
+                    __dispatch__('w1', 'click', {});
+                });
+            )");
+            h.engine.evaluate("__dispatch__('w1', 'click', {})");
+            CHECK(h.js_string("runs > 0 && runs <= 32") == "true");
+            CHECK(h.js_string("__pulpDispatchErrorCount__ > 0") == "true");
+            CHECK(h.js_string("__pulpDispatchDepth__") == "0");
+            CHECK(h.js_string("1 + 1") == "2");
+        } catch (const std::exception& error) {
+            std::printf("  a thread with little stack: %s\n", error.what());
+        }
+    });
 }
 
 FRAMEWORK_TEST(a_nested_callback_only_dispatch_past_the_depth_cap_is_refused) {

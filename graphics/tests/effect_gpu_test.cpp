@@ -2,6 +2,7 @@
 #include "../src/skia_dawn_surface_test_access.hpp"
 #include "../src/skia_dawn_surface_testing.hpp"
 #include "support/scene_capture_harness.hpp"
+#include "support/software_adapter.hpp"
 
 #include <vellum/graphics/damage.hpp>
 #include <vellum/graphics/effect.hpp>
@@ -436,10 +437,19 @@ struct DamageRulesOverride final {
 struct Coverage final {
     std::int64_t changed = 0;
     std::int64_t missed = 0;
+    int largest_missed = 0;
+    std::size_t image_pixels = 0;
+    std::string adapter;
+
+    // A moved member shifts a filter's drawn area, and a software adapter then
+    // rounds pixels the edit does not reach.
+    bool within(const harness::RoundingAllowance& allowance) const {
+        return missed >= 0 && allowance.covers(largest_missed, static_cast<std::size_t>(missed));
+    }
 };
 
 // How many pixels differ between full renders of `before` and `after`, and
-// how many of those the modelled damage misses.
+// how many of those, by how much, the modelled damage misses.
 Coverage damage_coverage(const Scene& before, const Scene& after, float scale) {
     const auto first = [&] {
         auto surface = make_surface(scale);
@@ -458,21 +468,27 @@ Coverage damage_coverage(const Scene& before, const Scene& after, float scale) {
         coverage.missed = -1;
         return coverage;
     }
+    coverage.adapter = first.result.evidence.adapter;
+    coverage.image_pixels = first.result.rgba.size() / 4U;
     const auto damage = compute_scene_damage(before, after, scale, {.full_repaint_fraction = 2.0});
     const auto width = first.result.pixel_width;
     for (std::uint32_t y = 0; y < first.result.pixel_height; ++y) {
         for (std::uint32_t x = 0; x < width; ++x) {
             const auto offset = (static_cast<std::size_t>(y) * width + x) * 4U;
-            if (std::equal(first.result.rgba.begin() + static_cast<std::ptrdiff_t>(offset),
-                           first.result.rgba.begin() + static_cast<std::ptrdiff_t>(offset + 4U),
-                           second.result.rgba.begin() + static_cast<std::ptrdiff_t>(offset))) {
-                continue;
+            int difference = 0;
+            for (std::size_t channel = 0; channel < 4U; ++channel) {
+                difference = std::max(difference,
+                                      std::abs(int{first.result.rgba[offset + channel]} -
+                                               int{second.result.rgba[offset + channel]}));
             }
+            if (difference == 0) continue;
             ++coverage.changed;
             const PixelRect pixel{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
                                   static_cast<std::int32_t>(x) + 1,
                                   static_cast<std::int32_t>(y) + 1};
-            if (!damage.intersects(pixel)) ++coverage.missed;
+            if (damage.intersects(pixel)) continue;
+            ++coverage.missed;
+            coverage.largest_missed = std::max(coverage.largest_missed, difference);
         }
     }
     return coverage;
@@ -480,7 +496,9 @@ Coverage damage_coverage(const Scene& before, const Scene& after, float scale) {
 
 std::string coverage_detail(const Coverage& coverage) {
     return std::to_string(coverage.missed) + " of " + std::to_string(coverage.changed) +
-           " changed pixels outside the damage";
+           " changed pixels outside the damage, by at most " +
+           std::to_string(coverage.largest_missed) + ", of " +
+           std::to_string(coverage.image_pixels) + " on " + coverage.adapter;
 }
 
 // Each effect rule of the damage model, proved on the GPU: the modelled
@@ -532,12 +550,17 @@ void damage_rule_controls() {
     }
     for (const auto& item : cases) {
         const auto covered = damage_coverage(item.before, item.after, scale);
-        expect(covered.changed > 0 && covered.missed == 0,
+        expect(covered.changed > 0 &&
+                   covered.within(harness::rounding_allowance(covered.adapter,
+                                                              covered.image_pixels)),
                "the damage of " + item.what + " covers every changed pixel",
                coverage_detail(covered));
         DamageRulesOverride off(item.off);
+        // Damage that is too small has to fail with the software adapters'
+        // allowance too, on every adapter.
         const auto missed = damage_coverage(item.before, item.after, scale);
-        expect(missed.missed > 0,
+        expect(missed.missed > 0 &&
+                   !missed.within(harness::software_rounding(missed.image_pixels)),
                "negative control: without its damage rule " + item.what +
                    " leaves changed pixels outside the damage",
                coverage_detail(missed));
@@ -1052,6 +1075,10 @@ void extension_material_renders_without_it() {
         .component = "sheen",
         .passes = 1U,
     };
+    // The renderer is in the provider library, this code in the executable.
+    expect(static_cast<const void*>(&MaterialRegistry::shared()) ==
+               hooks::renderer_material_registry(),
+           "the application and the renderer share one material registry");
     std::string error;
     expect(MaterialRegistry::shared().register_extension(app, &error),
            "an application material registers", error);

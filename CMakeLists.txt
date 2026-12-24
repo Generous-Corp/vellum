@@ -17,6 +17,11 @@ endif()
 # that adds Vellum with add_subdirectory().
 include(cmake/VellumMsvcRuntime.cmake)
 
+# MSVC otherwise reads sources and writes string literals in the machine's code
+# page, where a character such as U+65E5 has no encoding and becomes '?'.
+# Every other compiler Vellum uses already takes both as UTF-8.
+add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>")
+
 # Executables and DLLs share one directory on Windows (no rpath there).
 include(cmake/VellumWindowsRuntimeLayout.cmake)
 
@@ -1142,7 +1147,7 @@ configure_package_config_file(
     cmake/VellumConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfig.cmake"
     INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum"
-    PATH_VARS CMAKE_INSTALL_DATADIR)
+    PATH_VARS CMAKE_INSTALL_DATADIR CMAKE_INSTALL_BINDIR)
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfigVersion.cmake"
     VERSION "${PROJECT_VERSION}"

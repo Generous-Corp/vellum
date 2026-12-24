@@ -9,9 +9,10 @@
 
 /// The one place that decides whether a GPU test skips or fails.
 ///
-/// A test skips (exit 77) only when the machine has no Metal adapter. Every
-/// failure after an adapter exists, whether the Dawn bootstrap, the device, a
-/// surface, or Graphite's context and recorder, is a failure (exit 1).
+/// A test skips (exit 77) only when the machine has no adapter for the
+/// backend Vellum uses there. Every failure after an adapter exists, whether the
+/// Dawn bootstrap, the device, a surface, or Graphite's context and recorder, is
+/// a failure (exit 1).
 namespace vellum::graphics::capture_harness {
 
 inline constexpr int kGpuSkipExitCode = 77;
@@ -31,8 +32,8 @@ struct GpuStatus final {
     [[nodiscard]] int exit_code() const noexcept;
 };
 
-/// Registers the Dawn bootstrap, then looks for a Metal adapter the way a
-/// surface requests one. The probe result is cached for the process.
+/// Registers the Dawn bootstrap, then looks for an adapter the way a surface
+/// requests one. The probe result is cached for the process.
 [[nodiscard]] GpuStatus prepare_gpu_environment();
 
 /// Prints the status as `SKIP ...` or `FAIL ...` and returns its exit code.

@@ -19,4 +19,7 @@ function(vellum_windows_icu_data_stage skia_dir target_name anchor_target)
         DEPENDS "${anchor_target}"
         COMMENT "Staging icudtl.dat beside ${anchor_target}"
         VERBATIM)
+    # An installed SDK needs the file as much as the build tree does.
+    include(GNUInstallDirs)
+    install(FILES "${_vellum_icu_data}" DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endfunction()
