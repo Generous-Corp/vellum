@@ -1620,7 +1620,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                         verify()
 
     def test_ios_renderer_downloads_use_target_specific_lock_entries(self) -> None:
-        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+        workflow = (WORKFLOWS / "sdk-mobile-qualification.yml").read_text()
         reader = step_script("gpu-macos.yml", "Download and verify the locked Skia and Dawn archive")
         self.assertIn("platform_name = os.environ.get(\"VELLUM_RENDERER_PLATFORM\", \"macos-arm64\")", reader)
         self.assertIn("platform = lock[\"platforms\"][platform_name]", reader)
