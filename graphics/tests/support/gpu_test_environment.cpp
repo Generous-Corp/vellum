@@ -17,6 +17,18 @@ namespace {
 
 std::atomic<AdapterProbe> probe_override{nullptr};
 
+// The backend SkiaDawnSurface asks for on this system.
+#if defined(__APPLE__)
+constexpr auto kBackend = wgpu::BackendType::Metal;
+constexpr const char* kAdapter = "Metal adapter";
+#elif defined(_WIN32)
+constexpr auto kBackend = wgpu::BackendType::D3D12;
+constexpr const char* kAdapter = "D3D12 adapter";
+#else
+constexpr auto kBackend = wgpu::BackendType::Vulkan;
+constexpr const char* kAdapter = "Vulkan adapter";
+#endif
+
 struct ProbeOutcome final {
     AdapterProbeResult result = AdapterProbeResult::error;
     std::string detail;
@@ -36,7 +48,7 @@ ProbeOutcome probe_real_adapter() {
         }
         wgpu::RequestAdapterOptions options{};
         options.powerPreference = wgpu::PowerPreference::HighPerformance;
-        options.backendType = wgpu::BackendType::Metal;
+        options.backendType = kBackend;
         probed.detail = "the adapter request did not complete";
         instance.RequestAdapter(
             &options, wgpu::CallbackMode::AllowProcessEvents,
@@ -89,10 +101,12 @@ GpuStatus prepare_gpu_environment() {
         outcome = probe_real_adapter();
     }
     if (outcome.result == AdapterProbeResult::absent) {
-        return {GpuOutcome::no_adapter, "no Metal adapter on this machine: " + outcome.detail};
+        return {GpuOutcome::no_adapter,
+                std::string("no ") + kAdapter + " on this machine: " + outcome.detail};
     }
     if (outcome.result == AdapterProbeResult::error) {
-        return {GpuOutcome::failed, "the Metal adapter request failed: " + outcome.detail};
+        return {GpuOutcome::failed,
+                std::string("the ") + kAdapter + " request failed: " + outcome.detail};
     }
     return {GpuOutcome::ready, {}};
 }
@@ -114,7 +128,8 @@ SurfaceResult create_gpu_surface(const SkiaDawnSurface::Config& config) {
     result.surface = SkiaDawnSurface::create(config, &error);
     if (!result.surface) {
         result.status = {GpuOutcome::failed,
-                         "GPU surface creation failed after a Metal adapter was found: " + error};
+                         std::string("GPU surface creation failed after a ") + kAdapter +
+                             " was found: " + error};
     }
     return result;
 }
