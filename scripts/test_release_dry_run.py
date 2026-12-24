@@ -2560,6 +2560,9 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 runner_temp = PureWindowsPath(r"D:\a\_temp") if platform == "windows-x64" else root
                 receipt = fetch.fetch_receipt(descriptor, descriptor_digest, runner_temp / "pulp-view-audio")
                 (trusted / "pulp-view-audio-archive.json").write_text(json.dumps(receipt))
+                index = root / fetch.INDEX_PATH
+                index.parent.mkdir(parents=True)
+                index.write_text((ROOT / fetch.INDEX_PATH).read_text())
                 source = root / "source-fetch.json"
 
                 def verify() -> None:
