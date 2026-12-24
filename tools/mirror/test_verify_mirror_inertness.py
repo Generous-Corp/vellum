@@ -326,6 +326,7 @@ class NameDebtTest(unittest.TestCase):
 
     def test_the_libstdcxx_wrapper_of_the_recorder_closure_is_the_same_debt(self) -> None:
         names = [self.RECORDER_INVOKE, self.RECORDER_MANAGER]
+        names += [f"{name} [clone .cold]" for name in names]
         names += [name.replace("vellum::", "pulp::") for name in names]
         report = self.report(*names)
         self.assertEqual(report["audio"], [])
@@ -345,6 +346,9 @@ class NameDebtTest(unittest.TestCase):
             "the wrapper as an argument": f"std::vector<{invoke[:invoke.index('::_M_')]} >::clear()",
             "text after the wrapper": invoke + "::operator()",
             "another member": invoke.replace("_M_invoke(std::_Any_data const&)", "_M_clone()"),
+            "another clone": invoke + " [clone .part.0]",
+            "text after the cold part": invoke + " [clone .cold]::operator()",
+            "the cold part of another method": invoke.replace("::set_state(", "::set_level(") + " [clone .cold]",
             "another member signature": self.RECORDER_MANAGER.replace(", std::_Manager_operation", ""),
         }
         self.assertEqual(self.report(invoke)["audio"], [])
@@ -622,10 +626,28 @@ class VerifyTest(unittest.TestCase):
         size = "pulp::view::PluginViewHost::create(pulp::view::View&, pulp::view::PluginViewHost::Size)"
         self.symbols[self.provider] = [*self.symbols[self.provider],
                                        f"{options} (.cold.1)", f"{options} (.cold.2)",
-                                       f"{size} (.cold.1)"]
+                                       f"{size} (.cold.1)",
+                                       f"{options} [clone .cold]", f"{size} [clone .cold.3]"]
         proof = self.run_verify()
         self.assertTrue(proof["checks"]["no-pulp-kept-references"])
         self.assertTrue(proof["checks"]["plugin-view-host-exports"])
+
+    def test_the_cold_part_of_anything_else_is_not_an_export(self) -> None:
+        other = "pulp::view::PluginViewHost::create(pulp::view::View&, pulp::view::Size)"
+        options = "pulp::view::PluginViewHost::create(pulp::view::View&, pulp::view::PluginViewHost::Options const&)"
+        exports = self.symbols[self.provider]
+        for name in (f"{other} [clone .cold]", f"{options} [clone .part.0]", f"{options} [clone .cold]::x"):
+            with self.subTest(name=name):
+                self.symbols[self.provider] = [*exports, name]
+                self.assertFalse(self.run_verify()["checks"]["no-pulp-kept-references"])
+
+    def test_a_cold_part_does_not_stand_in_for_its_function(self) -> None:
+        exports = self.symbols[self.provider]
+        for part in ("(.cold.1)", "[clone .cold]"):
+            for missing in [name for name in exports if "PluginViewHost" in name]:
+                with self.subTest(part=part, missing=missing):
+                    self.symbols[self.provider] = [f"{name} {part}" if name == missing else name for name in exports]
+                    self.assertFalse(self.run_verify()["checks"]["plugin-view-host-exports"])
 
     def test_other_plugin_view_host_audio_symbols_are_still_judged(self) -> None:
         self.symbols[self.provider] = [*self.symbols[self.provider],

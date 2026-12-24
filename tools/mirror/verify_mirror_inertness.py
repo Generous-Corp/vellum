@@ -101,6 +101,10 @@ DEBTS = {debt: spellings[0] for debt, spellings in DEBT_SPELLINGS.items()}
 # but which no view-audio floor rule attributes to view-audio. `rules` names the
 # checks it may answer; `file` is the Pulp source that defines it.
 _RTTI_PREFIX = r"(?:(?:typeinfo name for|typeinfo for|vtable for) )?"
+# The compiler may split a cold path out of a function. LLVM's demangler writes
+# it as `name (.cold.N)`, GNU's as `name [clone .cold]`.
+_COLD_PART = r" (?:\(\.cold\.\d+\)|\[clone \.cold(?:\.\d+)?\])"
+_COLD = rf"(?:{_COLD_PART})?"
 # WaveformRecorder::set_state stores one closure in a std::function. libc++ names
 # that wrapper __func<closure...>, matched in the debt itself; libstdc++ emits
 # these two members of _Function_handler instead, and only they are declared.
@@ -108,7 +112,7 @@ _RECORDER_FUNCTION_HANDLER = (
     rf"^std::_Function_handler<void \(\), {_NS}::view::WaveformRecorder::set_state"
     rf"\({_NS}::view::WaveformRecorder::State, {_NS}::view::Notify\)::\{{lambda\(\)#1\}}>::"
     r"(?:_M_invoke\(std::_Any_data const&\)"
-    r"|_M_manager\(std::_Any_data&, std::_Any_data const&, std::_Manager_operation\))$")
+    rf"|_M_manager\(std::_Any_data&, std::_Any_data const&, std::_Manager_operation\)){_COLD}$")
 NAME_DEBTS = {
     "view-core-level-display": {
         "rules": ["no-audio-symbols"],
@@ -155,8 +159,6 @@ REFERENCE_DEBTS = {
         "owner": "Phase 6",
     },
 }
-# The compiler may split a cold path out of a function as `name (.cold.N)`.
-_COLD = r"(?: \(\.cold\.\d+\))?"
 PLUGIN_VIEW_HOST_EXPORTS = (
     rf"^{_NS}::view::PluginViewHost::create\({ _NS}::view::View&, { _NS}::view::PluginViewHost::Size\){_COLD}$",
     rf"^{_NS}::view::PluginViewHost::create\({ _NS}::view::View&, { _NS}::view::PluginViewHost::Options const&\){_COLD}$",
@@ -168,6 +170,8 @@ PLUGIN_VIEW_HOST_EXPORTS = (
 
 
 def has_complete_plugin_view_host_exports(symbols: list[str]) -> bool:
+    # A cold part alone is not the function.
+    symbols = [symbol for symbol in symbols if not re.search(rf"{_COLD_PART}$", symbol)]
     return all(any(re.search(pattern, symbol) for symbol in symbols)
                for pattern in PLUGIN_VIEW_HOST_EXPORTS)
 
