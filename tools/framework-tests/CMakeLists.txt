@@ -1412,7 +1412,7 @@ if(WIN32)
         PROPERTIES RESOURCE_LOCK windows-desktop)
     vellum_add_framework_test(windows-editor-cpu-paint
         SOURCES windows_editor_cpu_paint_test.cpp
-        UNITS Vellum::MirrorView_core)
+        UNITS Vellum::MirrorView_core Vellum::DawnHeaders)
     set_tests_properties(vellum.framework.windows-editor-cpu-paint
         PROPERTIES RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77)
     vellum_add_framework_test(windows-editor-drop
