@@ -171,7 +171,7 @@ bool compare(const std::string& what, SkiaDawnSurface& full, SkiaDawnSurface& pa
         expect(false, what + " captures", expected.error + actual.error);
         return false;
     }
-    const auto verdict = harness::assert_identical(expected.result, actual.result);
+    const auto verdict = harness::assert_redraw_identical(expected.result, actual.result);
     expect(static_cast<bool>(verdict), what + " is byte-identical to a full redraw",
            verdict.message);
     return static_cast<bool>(verdict);
@@ -943,7 +943,7 @@ bool identical(SkiaDawnSurface& full, SkiaDawnSurface& partial, std::string& mes
         message = expected.error + actual.error;
         return false;
     }
-    const auto verdict = harness::assert_identical(expected.result, actual.result);
+    const auto verdict = harness::assert_redraw_identical(expected.result, actual.result);
     message = verdict.message;
     return static_cast<bool>(verdict);
 }
@@ -2203,7 +2203,7 @@ void stroke_outset_negative_control() {
                "negative control renders " + edit.name + " without the stroke outset", error);
         const auto expected = capture(*full);
         const auto stale = capture(*partial);
-        const auto verdict = harness::assert_identical(expected.result, stale.result);
+        const auto verdict = harness::assert_redraw_identical(expected.result, stale.result);
         expect(real_identical && expected.ok && stale.ok && !verdict &&
                    stripped.area() < real.area(),
                "negative control: " + edit.name +
@@ -2258,7 +2258,7 @@ void explicit_damage() {
     const auto expected = capture(*full);
     const auto stale = capture(*partial);
     expect(expected.ok && stale.ok &&
-               !harness::assert_identical(expected.result, stale.result),
+               !harness::assert_redraw_identical(expected.result, stale.result),
            "negative control: damage that misses a change leaves the retained pixels stale");
     expect(partial->finish(&error), "finish waits for the GPU", error);
 }

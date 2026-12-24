@@ -123,6 +123,7 @@ harness::PixelComparison difference(SkiaDawnSurface& expected, SkiaDawnSurface& 
         expect(false, "the reference frame has pixels");
         return {};
     }
+    if (tolerance == 0) return harness::compare_redraw(left.result, right.result);
     return harness::compare_pixels(left.result.rgba, left.result.pixel_width,
                                    left.result.pixel_height, right.result.rgba,
                                    right.result.pixel_width, right.result.pixel_height,
