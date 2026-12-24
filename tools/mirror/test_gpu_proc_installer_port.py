@@ -12,6 +12,7 @@ import mirror_package as mirror
 EDITOR_PROBE = r'''
 #include <gpu_runtime/dawn_bootstrap.hpp>
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
+#include <gpu_runtime/gpu_proc_installer.hpp>
 #include <string>
 #include <thread>
 
@@ -58,6 +59,10 @@ int main(int, char** argv) {
         CHECK(device::set_dawn_proc_installer({&no_install, nullptr}, &error));
         CHECK(!device::ensure_editor_dawn_procs(&error) && error == "host said no");
         CHECK(installs == 0);
+    } else if (scenario == "runtime-installer") {
+        CHECK(gpu_runtime::set_dawn_proc_installer({&no_install, nullptr}, &error));
+        CHECK(!device::ensure_editor_dawn_procs(&error) && installs == 0);
+        CHECK(error.find("vellum::render::set_dawn_proc_installer") != std::string::npos);
     } else if (scenario == "host-first") {
         CHECK(!device::ensure_dawn_procs(&error) && !error.empty());
         CHECK(gpu_runtime::register_dawn_bootstrap(host(true), "rev", &error));
@@ -145,17 +150,20 @@ class LandedPortTest(unittest.TestCase):
         self._run_host_owned_scenarios(
             ["nothing", "installer", "host-first", "hook-first", "bundle-after", "refused",
              "threads"])
+        self._run_host_owned_scenarios(["runtime-installer"], layers=["framework"])
 
-    def _run_host_owned_scenarios(self, scenarios):
+    def _run_host_owned_scenarios(self, scenarios, layers=("framework", "gpu-runtime")):
         """Both device layers, on the real coordinator, with a counting native bootstrap."""
         root = Path(__file__).resolve().parents[2]
         compiler = shutil.which("c++") or shutil.which("clang++")
         if compiler is None:
             self.skipTest("no C++ compiler available")
-        layers = {
+        builds = {
             "framework": ("vellum::render", "<vellum/render/gpu_proc_installer.hpp>",
                           root / "framework/core/render/src/gpu_proc_installer.cpp",
-                          "-DVELLUM_DAWN_PROCS_HOST_OWNED=1", ""),
+                          "-DVELLUM_DAWN_PROCS_HOST_OWNED=1",
+                          "namespace gpu_runtime::detail { "
+                          "void write_log(LogLevel, std::string_view) noexcept {} }"),
             "gpu-runtime": ("gpu_runtime", "<gpu_runtime/gpu_proc_installer.hpp>",
                             root / "gpu-runtime/src/gpu_proc_installer.cpp",
                             "-DGPU_RUNTIME_HOST_OWNS_DAWN_PROCS=1",
@@ -165,7 +173,8 @@ class LandedPortTest(unittest.TestCase):
         includes = [f"-I{path}" for path in (*(root / "framework/core").glob("*/include"),
                                               root / "gpu-runtime/include",
                                               root / "gpu-runtime/src")]
-        for layer, (namespace, header, source, define, stubs) in layers.items():
+        for layer in layers:
+            namespace, header, source, define, stubs = builds[layer]
             with tempfile.TemporaryDirectory(prefix="vellum-gpu-proc-editor-") as tmp:
                 probe = Path(tmp) / "probe.cpp"
                 probe.write_text(
@@ -176,7 +185,11 @@ class LandedPortTest(unittest.TestCase):
                 built = subprocess.run(
                     [compiler, "-std=c++20", "-pthread", define, '-DGPU_RUNTIME_VERSION="1.0.0"',
                      *includes, str(probe), str(source),
-                     str(root / "gpu-runtime/src/dawn_bootstrap.cpp"), "-o", str(binary)],
+                     str(root / "gpu-runtime/src/dawn_bootstrap.cpp"),
+                     # As in the provider image, the framework layer sits beside
+                     # gpu-runtime's own registry.
+                     *([str(root / "gpu-runtime/src/gpu_proc_installer.cpp")]
+                       if layer == "framework" else []), "-o", str(binary)],
                     capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, built.stderr)
                 for scenario in scenarios:

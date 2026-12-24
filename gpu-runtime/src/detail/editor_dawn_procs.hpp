@@ -20,4 +20,9 @@ namespace gpu_runtime {
 /// receives the last refusal.
 [[nodiscard]] bool dawn_bootstrap_was_refused(std::string* reason = nullptr);
 
+/// Whether the host registered an installer with
+/// gpu_runtime::set_dawn_proc_installer(). Where the framework has a device
+/// layer of its own, that installer is not the one it asks.
+[[nodiscard]] bool dawn_proc_installer_is_registered();
+
 }  // namespace gpu_runtime

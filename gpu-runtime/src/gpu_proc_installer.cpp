@@ -60,6 +60,10 @@ bool ensure_dawn_procs(std::string* error) {
     return registry().ensure(error);
 }
 
+bool dawn_proc_installer_is_registered() {
+    return registry().has_host_installer();
+}
+
 bool ensure_editor_dawn_procs(std::string* error) {
 #if defined(GPU_RUNTIME_HOST_OWNS_DAWN_PROCS)
     // One editor decides at a time: the coordinator refuses a registration made
