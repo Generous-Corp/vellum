@@ -59,6 +59,18 @@ void software_adapters_are_known_by_name() {
     expect(harness::is_software_adapter("anything", true), "an adapter of CPU type is software");
 }
 
+void software_rounding_has_two_limits() {
+    constexpr std::size_t kPixels = 480000;
+    const auto software = harness::rounding_allowance("llvmpipe (LLVM 17.0.6, 128 bits)", kPixels);
+    expect(software.covers(0, 0), "equal images match on a software adapter");
+    expect(software.covers(1, 48), "one level in 0.01% of the pixels is rounding");
+    expect(!software.covers(2, 1), "negative control: two levels in one pixel fail");
+    expect(!software.covers(1, 49), "negative control: one level in more pixels fails");
+    const auto hardware = harness::rounding_allowance("Apple M1 Ultra", kPixels);
+    expect(hardware.covers(0, 0), "equal images match on hardware");
+    expect(!hardware.covers(1, 1), "negative control: hardware has no allowance");
+}
+
 void exit_codes() {
     expect(harness::GpuStatus{harness::GpuOutcome::ready, {}}.exit_code() == 0,
            "a ready status exits 0");
@@ -118,6 +130,7 @@ void failure_after_an_adapter_is_a_failure() {
 int main() {
     string_views_are_null_safe();
     software_adapters_are_known_by_name();
+    software_rounding_has_two_limits();
     exit_codes();
     forced_no_adapter_is_a_skip();
     adapter_request_error_is_a_failure();

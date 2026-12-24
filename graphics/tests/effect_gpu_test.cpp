@@ -17,7 +17,6 @@
 #include <functional>
 #include <iostream>
 #include <memory>
-#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -438,22 +437,20 @@ struct DamageRulesOverride final {
 struct Coverage final {
     std::int64_t changed = 0;
     std::int64_t missed = 0;
-    int allowed_steps = 0;
+    int largest_missed = 0;
+    std::size_t image_pixels = 0;
     std::string adapter;
+
+    // A moved member shifts a filter's drawn area, and a software adapter then
+    // rounds pixels the edit does not reach.
+    bool within(const harness::RoundingAllowance& allowance) const {
+        return missed >= 0 && allowance.covers(largest_missed, static_cast<std::size_t>(missed));
+    }
 };
 
-// The most a channel may differ outside the damage. A moved member shifts a
-// filter's drawn area, and a software adapter then rounds pixels the edit does
-// not reach by one step.
-int rounding_steps(const std::string& adapter) {
-    return harness::is_software_adapter(adapter) ? 1 : 0;
-}
-
 // How many pixels differ between full renders of `before` and `after`, and
-// how many of those the modelled damage misses. A missed pixel differs by more
-// than `steps` in some channel; without `steps` the adapter decides it.
-Coverage damage_coverage(const Scene& before, const Scene& after, float scale,
-                         std::optional<int> steps = std::nullopt) {
+// how many of those, by how much, the modelled damage misses.
+Coverage damage_coverage(const Scene& before, const Scene& after, float scale) {
     const auto first = [&] {
         auto surface = make_surface(scale);
         std::string error;
@@ -472,7 +469,7 @@ Coverage damage_coverage(const Scene& before, const Scene& after, float scale,
         return coverage;
     }
     coverage.adapter = first.result.evidence.adapter;
-    coverage.allowed_steps = steps.value_or(rounding_steps(coverage.adapter));
+    coverage.image_pixels = first.result.rgba.size() / 4U;
     const auto damage = compute_scene_damage(before, after, scale, {.full_repaint_fraction = 2.0});
     const auto width = first.result.pixel_width;
     for (std::uint32_t y = 0; y < first.result.pixel_height; ++y) {
@@ -489,7 +486,9 @@ Coverage damage_coverage(const Scene& before, const Scene& after, float scale,
             const PixelRect pixel{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
                                   static_cast<std::int32_t>(x) + 1,
                                   static_cast<std::int32_t>(y) + 1};
-            if (difference > coverage.allowed_steps && !damage.intersects(pixel)) ++coverage.missed;
+            if (damage.intersects(pixel)) continue;
+            ++coverage.missed;
+            coverage.largest_missed = std::max(coverage.largest_missed, difference);
         }
     }
     return coverage;
@@ -497,9 +496,9 @@ Coverage damage_coverage(const Scene& before, const Scene& after, float scale,
 
 std::string coverage_detail(const Coverage& coverage) {
     return std::to_string(coverage.missed) + " of " + std::to_string(coverage.changed) +
-           " changed pixels outside the damage, " +
-           std::to_string(coverage.allowed_steps) + " rounding steps allowed on " +
-           coverage.adapter;
+           " changed pixels outside the damage, by at most " +
+           std::to_string(coverage.largest_missed) + ", of " +
+           std::to_string(coverage.image_pixels) + " on " + coverage.adapter;
 }
 
 // Each effect rule of the damage model, proved on the GPU: the modelled
@@ -551,14 +550,17 @@ void damage_rule_controls() {
     }
     for (const auto& item : cases) {
         const auto covered = damage_coverage(item.before, item.after, scale);
-        expect(covered.changed > 0 && covered.missed == 0,
+        expect(covered.changed > 0 &&
+                   covered.within(harness::rounding_allowance(covered.adapter,
+                                                              covered.image_pixels)),
                "the damage of " + item.what + " covers every changed pixel",
                coverage_detail(covered));
         DamageRulesOverride off(item.off);
-        // One step is allowed here on every adapter: damage that is too small
-        // has to fail with the software adapters' tolerance too.
-        const auto missed = damage_coverage(item.before, item.after, scale, 1);
-        expect(missed.missed > 0,
+        // Damage that is too small has to fail with the software adapters'
+        // allowance too, on every adapter.
+        const auto missed = damage_coverage(item.before, item.after, scale);
+        expect(missed.missed > 0 &&
+                   !missed.within(harness::software_rounding(missed.image_pixels)),
                "negative control: without its damage rule " + item.what +
                    " leaves changed pixels outside the damage",
                coverage_detail(missed));
