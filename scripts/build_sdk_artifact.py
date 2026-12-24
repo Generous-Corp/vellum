@@ -916,7 +916,8 @@ def generator_options(target: str) -> list[str]:
     if target.startswith("windows-"):
         return ["-A", {"x64": "x64", "arm64": "ARM64"}[target_architecture(target)]]
     if target.startswith("ios-"):
-        return ["-G", "Xcode"]
+        # The SDK ships unsigned static libraries, and a build host has no development team.
+        return ["-G", "Xcode", "-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO"]
     return ["-G", "Ninja"] if shutil.which("ninja") else []
 
 

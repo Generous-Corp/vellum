@@ -1416,6 +1416,11 @@ class TargetsAndToolchains(unittest.TestCase):
         with mock.patch.object(builder.shutil, "which", return_value=None):
             self.assertEqual(builder.generator_options("darwin-arm64"), [])
 
+    def test_ios_configures_xcode_without_code_signing(self):
+        for target in ("ios-device-arm64", "ios-simulator-arm64"):
+            self.assertEqual(builder.generator_options(target),
+                             ["-G", "Xcode", "-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO"])
+
     def test_import_libraries_are_static_archives_only_on_windows(self):
         with tempfile.TemporaryDirectory() as text:
             tree = Path(text)
