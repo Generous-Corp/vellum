@@ -40,6 +40,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -330,51 +331,64 @@ class Held : public View {
         ++cancels;
         cancelled_at = at;
         request_repaint();
+        if (on_cancel) on_cancel();
     }
+    std::function<void()> on_cancel;
     vellum::view::Point cancelled_at{};
 };
 
 // A knob held while the host application closes the editor gets no release. It
 // has to hear that the press is over, or its automation gesture stays open.
-FRAMEWORK_TEST(a_control_held_while_the_editor_closes_hears_a_cancel) {
-    for (const bool release_first : {false, true}) {
-        @autoreleasepool {
-            View root;
-            root.set_bounds({0, 0, 120, 80});
-            auto owned = std::make_unique<Held>();
-            Held* control = owned.get();
-            root.add_child(std::move(owned));
-            auto host = make_host(root, /*offscreen=*/false);
-            if (!has_gpu(host.get())) return;
-            framework_test::place(*control, {0, 0, 120, 80});
-            NSWindow* window = hidden_window();
-            host->attach_to_parent((__bridge void*)window.contentView);
-            NSView* view = (__bridge NSView*)host->native_handle();
-            const NSPoint at = [view convertPoint:NSMakePoint(20, 60) toView:nil];
-            const auto mouse = [&](NSEventType type) {
-                return [NSEvent mouseEventWithType:type
-                                          location:at
-                                     modifierFlags:0
-                                         timestamp:NSProcessInfo.processInfo.systemUptime
-                                      windowNumber:window.windowNumber
-                                           context:nil
-                                       eventNumber:0
-                                        clickCount:1
-                                          pressure:1.0];
-            };
-            [view mouseDown:mouse(NSEventTypeLeftMouseDown)];
-            CHECK(control->presses == 1);
-            if (release_first) [view mouseUp:mouse(NSEventTypeLeftMouseUp)];
-            CHECK(control->cancels == 0);
-            host.reset();
-            CHECK(control->cancels == (release_first ? 0 : 1));
-            if (!release_first) {
-                CHECK(control->cancelled_at.x == 20);
-                CHECK(control->cancelled_at.y == 20);
+FRAMEWORK_TEST(a_control_held_while_the_editor_goes_away_hears_a_cancel) {
+    enum class How { close, detach, detach_then_close_on_cancel };
+    for (const How how : {How::close, How::detach, How::detach_then_close_on_cancel}) {
+        for (const bool release_first : {false, true}) {
+            @autoreleasepool {
+                View root;
+                root.set_bounds({0, 0, 120, 80});
+                auto owned = std::make_unique<Held>();
+                Held* control = owned.get();
+                root.add_child(std::move(owned));
+                auto host = make_host(root, /*offscreen=*/false);
+                if (!has_gpu(host.get())) return;
+                framework_test::place(*control, {0, 0, 120, 80});
+                NSWindow* window = hidden_window();
+                host->attach_to_parent((__bridge void*)window.contentView);
+                NSView* view = (__bridge NSView*)host->native_handle();
+                const NSPoint at = [view convertPoint:NSMakePoint(20, 60) toView:nil];
+                const auto mouse = [&](NSEventType type) {
+                    return [NSEvent mouseEventWithType:type
+                                              location:at
+                                         modifierFlags:0
+                                             timestamp:NSProcessInfo.processInfo.systemUptime
+                                          windowNumber:window.windowNumber
+                                               context:nil
+                                           eventNumber:0
+                                            clickCount:1
+                                              pressure:1.0];
+                };
+                [view mouseDown:mouse(NSEventTypeLeftMouseDown)];
+                CHECK(control->presses == 1);
+                if (release_first) [view mouseUp:mouse(NSEventTypeLeftMouseUp)];
+                CHECK(control->cancels == 0);
+                if (how == How::detach_then_close_on_cancel) control->on_cancel = [&] { host.reset(); };
+                if (how == How::close) host.reset();
+                else host->detach();
+                CHECK(control->cancels == (release_first ? 0 : 1));
+                if (how == How::detach) {
+                    CHECK(!host->is_attached());
+                    // Once is enough.
+                    host.reset();
+                    CHECK(control->cancels == (release_first ? 0 : 1));
+                }
+                if (!release_first) {
+                    CHECK(control->cancelled_at.x == 20);
+                    CHECK(control->cancelled_at.y == 20);
+                }
+                [window close];
             }
-            [window close];
+            drain_main_queue();
         }
-        drain_main_queue();
     }
 }
 
