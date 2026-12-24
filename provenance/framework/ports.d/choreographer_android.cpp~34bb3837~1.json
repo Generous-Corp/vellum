@@ -7,7 +7,7 @@
   "pulp_commits": [
     "b104a6d518524813fc22565af31a4cbf8484cd9e"
   ],
-  "framework_blob": "2dcaa7c72b8c22ef5f95b1fcf10575c837beba3a",
+  "framework_blob": "69a80d0281e2fe8cf72143271d3ed6ff00ae103f",
   "reason": "The Skia M161 Android closures compile this source.",
   "platforms": [
     "android-arm64-v8a",

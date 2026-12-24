@@ -2,13 +2,13 @@
 
 // Internal-only Android permissions surface. Shared between:
 //   - permissions.cpp           (JNI callback sink, set_permission_callback)
-//   - permissions_backend.cpp   (pulp::platform backend that forwards results)
+//   - permissions_backend.cpp   (vellum::platform backend that forwards results)
 //
 // The Kotlin host calls nativeOnPermissionResult through JNI; this
 // header gives the two C++ TUs one definition of the enum + callback
 // signature to share.
 
-namespace pulp::android {
+namespace vellum::android {
 
 enum class Permission : int {
     RecordAudio = 0,
@@ -20,4 +20,4 @@ using PermissionCallback = void(*)(Permission, bool granted);
 
 void set_permission_callback(PermissionCallback cb);
 
-}  // namespace pulp::android
+}  // namespace vellum::android

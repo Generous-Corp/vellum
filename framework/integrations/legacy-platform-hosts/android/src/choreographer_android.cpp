@@ -9,7 +9,7 @@
 #define PULP_LOG_TAG "Pulp"
 #define PULP_LOGI(...) __android_log_print(ANDROID_LOG_INFO, PULP_LOG_TAG, __VA_ARGS__)
 
-namespace pulp::render {
+namespace vellum::render {
 
 // ── AChoreographer Frame Pacing ───────────────────────────────────────────
 // Synchronizes Dawn/Skia frame rendering with the device's VSYNC signal.
@@ -75,6 +75,6 @@ private:
     std::atomic<bool> running_{true};
 };
 
-} // namespace pulp::render
+} // namespace vellum::render
 
 #endif // __ANDROID__

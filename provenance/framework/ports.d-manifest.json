@@ -43,11 +43,11 @@
     },
     {
       "file": "provenance/framework/ports.d/choreographer_android.cpp~34bb3837~1.json",
-      "sha256": "1f5ee14f61dcd1abecf3aa391581a6edfef8b4e58a4e989dcaff0034a4cbfd78"
+      "sha256": "fb1dd898b9f5b763221b0b06aaf338b07a468b426fa23fa2ce7cd0c56e7967c1"
     },
     {
       "file": "provenance/framework/ports.d/clipboard_android.cpp~35a9342e~1.json",
-      "sha256": "8abe8ae90ef94d55d568f40cd8e3cd0429cdb0743b10712e5653dec404e44b31"
+      "sha256": "403ba94959e6b98aca932cd2352f2cf800e6e3445c48ec06db386e7f9d085a62"
     },
     {
       "file": "provenance/framework/ports.d/clipboard_ios.mm~9eeda9ec~1.json",
@@ -119,7 +119,7 @@
     },
     {
       "file": "provenance/framework/ports.d/file_provider.cpp~47ad36f9~1.json",
-      "sha256": "488f4317c336333ced8b917d8e790a161e5170288a5cdda084604ceaf5e72fdc"
+      "sha256": "6a2c2715d50439cdb7da540f6b3314bff86fe22682498d35b6c770d2a3c96705"
     },
     {
       "file": "provenance/framework/ports.d/gpu_capabilities.cpp~ca2327a7~1.json",
@@ -211,7 +211,7 @@
     },
     {
       "file": "provenance/framework/ports.d/lifecycle.cpp~dfd629cc~1.json",
-      "sha256": "b7089673d4a217dc12282a38eb77cd77746a3c4b913f6de80d6a56b1fa0496cb"
+      "sha256": "b11243668790fe2c9ad2f87b5e7ceaf6fbbe1450c300592ae77707426c43380a"
     },
     {
       "file": "provenance/framework/ports.d/main_thread.cpp~b2b6c96e~1.json",
@@ -303,11 +303,11 @@
     },
     {
       "file": "provenance/framework/ports.d/permissions.cpp~61f13b8d~1.json",
-      "sha256": "1f246942f00486c5cfb17df661c3e05f11470506ff91f0158dde950d45ceda6a"
+      "sha256": "a4f48f4cb453a66cf9d5ea2e23fcc071284425039534876ed1dcdcf5eda44a1c"
     },
     {
       "file": "provenance/framework/ports.d/permissions_backend.cpp~576c74bd~1.json",
-      "sha256": "b0ba6ed2d3f31e4ab00a4ee59e137a7eb2e67ccf02a296aab8235862de784840"
+      "sha256": "3248b37c045d4360cd5a1e7a4bafecb7a7ec285317dd0cb2dad01c6a99c9034c"
     },
     {
       "file": "provenance/framework/ports.d/permissions_detail.hpp~89e430e5~1.json",
@@ -315,7 +315,7 @@
     },
     {
       "file": "provenance/framework/ports.d/permissions_internal.hpp~a6fabe23~1.json",
-      "sha256": "611c5fb1af02ee04e2a6a60565a04f8cf862a725801d01482792987683c170ec"
+      "sha256": "236dc34b040ae7b90a0d5243aed5c6b70e91fb1788d1f1639ffaa51d9a2d82ec"
     },
     {
       "file": "provenance/framework/ports.d/permissions_ios.mm~92a2c751~1.json",
@@ -463,7 +463,7 @@
     },
     {
       "file": "provenance/framework/ports.d/text_accessibility.cpp~65ab8a78~1.json",
-      "sha256": "343c49921be4a0f00fd7998d30059c5a098134c51562715791b9f828e3b6effe"
+      "sha256": "97a0a3814b50ae5cbbdb5b19dd442e3ff291cc139bbef91662a9632478ad09fd"
     },
     {
       "file": "provenance/framework/ports.d/text_accessibility_linux.cpp~965e6329~1.json",
