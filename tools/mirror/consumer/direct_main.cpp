@@ -111,7 +111,8 @@ int main(int argc, char** argv) {
         return 3;
     const char* const provider_path = provider_image.c_str();
 
-    void* const provider = dlopen(provider_path, RTLD_NOLOAD | RTLD_GLOBAL);
+    // glibc refuses a mode without RTLD_NOW or RTLD_LAZY.
+    void* const provider = dlopen(provider_path, RTLD_NOW | RTLD_NOLOAD | RTLD_GLOBAL);
     if (provider == nullptr)
         return 4;
     auto const from_hsv = reinterpret_cast<FromHsv>(dlsym(provider, symbol));
