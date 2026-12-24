@@ -3074,18 +3074,25 @@ private:
             std::lround(static_cast<double>(config_.height) * config_.scale)));
     }
 
+    bool presents_bgra() const {
+        return preferred_format_ == wgpu::TextureFormat::BGRA8Unorm;
+    }
+
     bool configure_surface(std::string* error) {
         wgpu::SurfaceCapabilities capabilities{};
         surface_.GetCapabilities(adapter_, &capabilities);
+        // Desktop windows take BGRA. Android's Vulkan loader offers RGBA instead.
         preferred_format_ = wgpu::TextureFormat::Undefined;
         for (std::size_t index = 0; index < capabilities.formatCount; ++index) {
-            if (capabilities.formats[index] == wgpu::TextureFormat::BGRA8Unorm) {
-                preferred_format_ = wgpu::TextureFormat::BGRA8Unorm;
+            const auto format = capabilities.formats[index];
+            if (format == wgpu::TextureFormat::BGRA8Unorm) {
+                preferred_format_ = format;
                 break;
             }
+            if (format == wgpu::TextureFormat::RGBA8Unorm) preferred_format_ = format;
         }
         if (preferred_format_ == wgpu::TextureFormat::Undefined) {
-            set_error(error, "Dawn surface does not support the required BGRA8Unorm format");
+            set_error(error, "Dawn surface supports neither BGRA8Unorm nor RGBA8Unorm");
             return false;
         }
 
@@ -3111,7 +3118,7 @@ private:
 #if SK_MILESTONE >= 160
         surface_needs_configure_ = false;
 #endif
-        evidence_.texture_format = "bgra8unorm";
+        evidence_.texture_format = presents_bgra() ? "bgra8unorm" : "rgba8unorm";
         return true;
     }
 
@@ -3964,7 +3971,8 @@ private:
             return false;
         }
         frame_surface_ = SkSurfaces::WrapBackendTexture(
-            recorder_.get(), backend_texture, kBGRA_8888_SkColorType,
+            recorder_.get(), backend_texture,
+            presents_bgra() ? kBGRA_8888_SkColorType : kRGBA_8888_SkColorType,
             SkColorSpace::MakeSRGB(), nullptr);
         if (!frame_surface_) {
             set_error(error, "Skia could not wrap Dawn's native surface texture");
