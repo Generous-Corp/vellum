@@ -10,6 +10,7 @@
 #include <vellum/dataplane/value_channel_set.hpp>
 #include <vellum/runtime/log_sink.hpp>
 #include <vellum/state/store.hpp>
+#include <vellum/view/css_gradient.hpp>
 #include <vellum/view/design_codegen.hpp>
 #include <vellum/view/design_ir.hpp>
 #include <vellum/view/font_container.hpp>
@@ -351,7 +352,8 @@ FRAMEWORK_TEST(script_creates_a_label_and_sets_its_text) {
 
 // The bridge uses its default color, white, for a color it cannot read.
 FRAMEWORK_TEST(malformed_script_colors_use_the_default) {
-    for (const char* color : {"#zzzzzz", "#zzz", "#112233zz", "rgb(x,0,0)", "rgb(1,,3)", "hsl(x,100%,50%)", "hsl(0,,50%)"}) {
+    for (const char* color : {"#zzzzzz", "#zzz", "#112233zz", "#-1-1-1", "#+1+1+1ff", "rgb(x,0,0)", "rgb(1,,3)",
+                              "hsl(x,100%,50%)", "hsl(0,,50%)"}) {
         Harness h;
         bool threw = false;
         try {
@@ -371,6 +373,37 @@ FRAMEWORK_TEST(malformed_script_colors_use_the_default) {
             CHECK(background.r == 1.0f && background.g == 1.0f && background.b == 1.0f && background.a == 1.0f);
         }
     }
+}
+
+FRAMEWORK_TEST(gradient_colors_use_the_default_for_malformed_hex) {
+    for (const char* color : {"#-1-1-1", "#+1+1+1ff", "#1122zz", "#zzz"}) {
+        const auto parsed = view::parse_css_color(color);
+        CHECK(parsed.r == 1.0f && parsed.g == 1.0f && parsed.b == 1.0f && parsed.a == 1.0f);
+    }
+    const auto clear_green = view::parse_css_color("#00ff0000");
+    CHECK(clear_green.r == 0.0f && clear_green.g == 1.0f && clear_green.a == 0.0f);
+}
+
+FRAMEWORK_TEST(malformed_hover_values_are_ignored) {
+    const auto hovered = [](const std::string& property, const std::string& value) {
+        Harness h;
+        try {
+            h.bridge.load_script("createPanel('panel', ''); setStateStyle('panel', 'hover', '" + property + "', '" +
+                                 value + "');");
+        } catch (const std::exception&) {
+            return -1.0f;
+        }
+        auto* panel = h.bridge.widget("panel");
+        if (!panel) return -1.0f;
+        if (panel->on_hover_enter) panel->on_hover_enter();
+        return property == "scale" ? panel->scale() : panel->opacity();
+    };
+    for (const char* value : {"", "x", ".", "nan", "inf"}) {
+        CHECK(hovered("scale", value) == 1.0f);
+        CHECK(hovered("opacity", value) == 1.0f);
+    }
+    CHECK(hovered("scale", "1.5") == 1.5f);
+    CHECK(hovered("opacity", "0.5") == 0.5f);
 }
 
 FRAMEWORK_TEST(sealed_font_api_is_available_without_filesystem) {

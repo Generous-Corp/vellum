@@ -1,10 +1,12 @@
 #include "css_color.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <exception>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 
@@ -50,6 +52,10 @@ canvas::Color parse_bridge_css_color(std::string_view input) {
     // Hex: #RGB, #RRGGBB, #RRGGBBAA
     if (str[0] == '#') {
         const auto channel = [](const std::string& hex) {
+            // std::stoul also accepts a sign and leading spaces.
+            if (!std::isxdigit(static_cast<unsigned char>(hex[0])) ||
+                !std::isxdigit(static_cast<unsigned char>(hex[1])))
+                throw std::invalid_argument("not a hex digit");
             return static_cast<float>(std::stoul(hex, nullptr, 16)) / 255.0f;
         };
         try {
