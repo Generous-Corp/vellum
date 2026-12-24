@@ -16,6 +16,7 @@ sys.modules.setdefault("mirror_package", mirror_package)
 spec.loader.exec_module(mirror_package)
 
 WINDOWS_EXPORT_SHA = "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"  # Pulp closure run 49550815072
+LINUX_EXPORT_SHA = "c7de27c5224eaa47fce71ec8cdb49b636b593318"
 MOBILE_EXPORT_SHA = "b104a6d518524813fc22565af31a4cbf8484cd9e"
 MACOS_EXPORT_SHA = "1a5a21161cc746a9b67f67b3ff438ead0602dbc6"  # Pulp closure run 51228238004
 
@@ -58,8 +59,8 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as generated:
                 record, units = mirror_package.platform_closures.load_record(repo, platform)
                 build_receipt = mirror_package.platform_build_receipt(receipt, record)
-                self.assertEqual(build_receipt["pulp_sha"], "d20bee087367a464eeda0de2561b3d6c5f902618")
-                self.assertEqual(build_receipt["build_info_version"], "1.306.0")
+                self.assertEqual(build_receipt["pulp_sha"], LINUX_EXPORT_SHA)
+                self.assertEqual(build_receipt["build_info_version"], "1.307.0")
                 headers = [
                     (name, {**closure, "generated_inputs": [
                         row for row in closure.get("generated_inputs", []) if "build_info.hpp" in row["path"]
@@ -70,6 +71,12 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
                 mirror_package.prepare_generated(repo, build_receipt, headers, Path(generated))
                 text = next(Path(generated).rglob("build_info.hpp")).read_text(encoding="utf-8")
                 self.assertRegex(text, r"kGitDirty\s*= false;")
+
+    def test_the_linux_export_commit_has_its_sdk_version(self) -> None:
+        self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(LINUX_EXPORT_SHA), "1.307.0")
+
+    def test_the_mobile_export_commit_has_its_sdk_version(self) -> None:
+        self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(MOBILE_EXPORT_SHA), "1.306.0")
 
     def test_the_windows_x64_export_commit_has_its_sdk_version(self) -> None:
         self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(WINDOWS_EXPORT_SHA), "1.294.6")

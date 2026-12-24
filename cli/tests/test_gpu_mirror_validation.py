@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -219,6 +220,48 @@ class GpuMirrorValidation(unittest.TestCase):
             self.assertEqual(probe[3:], [str(sdk / "lib/libvellum-gpu.dylib"),
                                          str(sdk / "lib/libvellum-skia-dawn-provider.dylib"),
                                          str(sdk / "mirror/lib/libvellum-mirror-canvas.dylib")])
+
+
+@unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(tool) for tool in ("clang", "lipo", "dyld_info")),
+                     "requires Apple object tools")
+class DarwinTopologyProbe(unittest.TestCase):
+    """The probe judges every slice of a universal image, each alone."""
+
+    def image(self, root: Path, name: str, sources: dict[str, str]) -> Path:
+        slices = []
+        for arch, text in sources.items():
+            source = root / f"{name}-{arch}.c"
+            source.write_text(text, encoding="utf-8")
+            slices.append(root / f"{name}-{arch}.dylib")
+            subprocess.run(["clang", "-arch", arch, "-dynamiclib", "-o", str(slices[-1]), str(source)], check=True)
+        output = root / f"{name}.dylib"
+        subprocess.run(["lipo", "-create", *map(str, slices), "-output", str(output)], check=True)
+        return output
+
+    def probe(self, planted: str | None) -> subprocess.CompletedProcess[str]:
+        plain = "int plain(void) { return 1; }\n"
+        # Binding one import in both slices is not a duplicate within either.
+        provider = "int puts(const char*);\nint draw(void) { return puts(\"draw\"); }\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            clean = self.image(root, "clean", dict.fromkeys(("arm64", "x86_64"), plain))
+            gpu = self.image(root, "gpu", {
+                arch: plain + ("int GetProcs(void) { return 2; }\n" if arch == planted else "")
+                for arch in ("arm64", "x86_64")})
+            owner = self.image(root, "provider", dict.fromkeys(("arm64", "x86_64"), provider))
+            return subprocess.run([sys.executable, str(REPO / "graphics/tests/test_dawn_provider_topology.py"),
+                                   str(clean), str(gpu), str(owner)], text=True, capture_output=True, check=False)
+
+    def test_a_clean_universal_provider_passes(self):
+        result = self.probe(None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_second_proc_table_in_either_slice_is_refused(self):
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                result = self.probe(arch)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"gpu.dylib ({arch}) has incorrect dawn::native::GetProcs ownership", result.stderr)
 
 
 class GpuMirrorReleaseReceipt(unittest.TestCase):

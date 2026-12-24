@@ -667,10 +667,11 @@ class RendererLockDriftTest(unittest.TestCase):
     def test_a_duplicate_digest_beside_non_ascii_punctuation_is_still_found(self) -> None:
         # Re-serializing the record escapes the dash to a \\u2014 escape, whose last digit would hide
         # the digest's word boundary; the scan must read the text as written.
-        digest = json.loads((ROOT / "provenance/framework/platforms/linux-x64/record.json")
-                            .read_text(encoding="utf-8"))["renderer_asset"]["sha256"]
+        record = json.loads((ROOT / "provenance/framework/platforms/linux-x64/record.json")
+                            .read_text(encoding="utf-8"))
+        digest, image = record["renderer_asset"]["sha256"], record["runner_image"]["name"]
         relative = self.write_platform_record(
-            text_edit=lambda text: text.replace('"ubuntu-26.04"', f'"\u2014{digest}"'))
+            text_edit=lambda text: text.replace(f'"{image}"', f'"\u2014{digest}"'))
         text = (self.root / relative).read_text(encoding="utf-8")
         self.assertIn("\u2014" + digest, text)
         self.assertEqual(len(self.copies(relative)), 1)
