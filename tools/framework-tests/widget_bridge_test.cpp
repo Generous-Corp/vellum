@@ -1773,6 +1773,20 @@ FRAMEWORK_TEST(sealed_font_registration_has_a_process_quota) {
     CHECK(refused);
 }
 
+FRAMEWORK_TEST(endless_script_recursion_is_a_script_error) {
+    // The engine has to stop before the thread's own stack ends. A Windows
+    // thread has 1MB by default, so a limit of 1MB crashed the process there.
+    Harness h;
+    bool threw = false;
+    try {
+        h.engine.evaluate("(function again() { return again() + 1; })()");
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK(h.js_string("1 + 1") == "2");
+}
+
 FRAMEWORK_TEST(a_dispatch_nested_past_the_depth_cap_is_refused_and_reported) {
     Harness h;
     h.bridge.load_script(R"(
