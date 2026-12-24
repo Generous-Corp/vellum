@@ -82,6 +82,10 @@
       "sha256": "31d86b5b0be79a027d6225cab5efd6523c19db6dfcb440aa94723eacde8b6978"
     },
     {
+      "file": "provenance/framework/ports.d/gpu_compute.cpp~ba7c1fc5~2.json",
+      "sha256": "b7ad7f1f5daadace85a072eee004cf057e61a125965bbb7a5b3f1b985815ad37"
+    },
+    {
       "file": "provenance/framework/ports.d/gpu_compute.hpp~529e299d~1.json",
       "sha256": "19846c1d69665f01e6d352c5a33f8bceecea66b4e775eead01fe5fb57d2b83e5"
     },
@@ -104,6 +108,10 @@
     {
       "file": "provenance/framework/ports.d/gpu_pass.cpp~3da74d43~3.json",
       "sha256": "99bf1c6c3aaab5932290daf7fe3160441f21ef3b9c9c402d8836587f2c5cf2be"
+    },
+    {
+      "file": "provenance/framework/ports.d/gpu_pass.cpp~3da74d43~4.json",
+      "sha256": "68839094b96665a7b267400fe4382db43ef197b64280f95a1d322c6ee22257ff"
     },
     {
       "file": "provenance/framework/ports.d/gpu_pass_internal.hpp~203cc501~1.json",
@@ -350,6 +358,10 @@
       "sha256": "29051ba66ad63ab5c3cde397be1e93260251bd0877fddae0a922ee2e1bb279bf"
     },
     {
+      "file": "provenance/framework/ports.d/wgsl_compile.cpp~40bb4ffc~5.json",
+      "sha256": "4a15157c81fef0053e8a175cea6540940afab5380c49b0800e81838d4b568206"
+    },
+    {
       "file": "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~1.json",
       "sha256": "1cb3f996c43983be46d9e12773e7a0024ae87d5f386ef18f570ed7a6acbb8f85"
     },
@@ -364,6 +376,10 @@
     {
       "file": "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~4.json",
       "sha256": "edbb8c88b2aa69b1d82caf8b7ed159afffc300c490b40e3394adf51afa0ef856"
+    },
+    {
+      "file": "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~5.json",
+      "sha256": "a360bcea13efeb12c5d18454bcf8951833981f10eb37f6f9f227da9bed9062d3"
     },
     {
       "file": "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~1.json",
