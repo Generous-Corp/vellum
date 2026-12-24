@@ -3593,6 +3593,17 @@ class RunnerPolicyTests(unittest.TestCase):
         # The four-hourly proof dispatches this workflow too, and must not pay for the legs.
         self.assertNotIn("release_legs", (ROOT / "scripts/gpu_proof_periodic.py").read_text())
 
+    def test_each_attempt_of_the_gpu_proof_keeps_its_own_release_artifact(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())
+        name = "vellum-gpu-macos-arm64-evidence-attempt-${{ github.run_attempt }}"
+        build, sterile = jobs["gpu-macos-arm64"], jobs["sterile-consumer"]
+        self.assertEqual(build.count(f"\n          name: {name}\n"), 2)
+        self.assertIn(f"\n      evidence_artifact: {name}\n", build.split("\n    steps:\n", 1)[0])
+        # A rerun of this job alone runs in a newer attempt than the build it reads.
+        self.assertIn("\n          name: ${{ needs.gpu-macos-arm64.outputs.evidence_artifact }}\n", sterile)
+        self.assertRegex(sterile, r"(?m)^    needs: (gpu-macos-arm64$|\[.*\bgpu-macos-arm64\b)")
+        self.assertNotIn("macos-arm64-evidence", sterile)
+
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
         finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
         selector = run_block(finalizer, "Select release platforms")
@@ -3602,7 +3613,7 @@ class RunnerPolicyTests(unittest.TestCase):
         for ref in ("refs/tags/v", "refs/tags/dry-run/v"):
             self.assertIn(f"startsWith(github.ref, '{ref}')", producer)
         self.assertIn("runs-on: macos-15-intel", producer)
-        self.assertIn("name: vellum-gpu-macos-intel-evidence", producer)
+        self.assertIn("name: vellum-gpu-macos-intel-evidence-attempt-${{ github.run_attempt }}\n", producer)
         self.assertIn("compare_sdk_archives.py", producer)
 
         with tempfile.TemporaryDirectory() as directory:
@@ -5396,16 +5407,27 @@ class ReleaseShapeTests(unittest.TestCase):
                 archive.write(path, path.name)
         listing = self.root / "source.json"
         download_log = self.root / "source-calls.log"
-        row = {"id": 17371043436, "name": self.artifact_name, "expired": False,
+        row = {"id": 17371043436, "name": f"{self.artifact_name}-attempt-1", "expired": False,
+               "created_at": "2026-11-03T09:34:32Z",
                "digest": f"sha256:{hashlib.sha256(source_zip.read_bytes()).hexdigest()}",
                "workflow_run": {"id": 1, "head_sha": self.commit, "head_branch": self.tag,
                                 "repository_id": 1309219868, "head_repository_id": 1309219868}}
         listing.write_text(json.dumps([{"total_count": 1, "artifacts": [row]}]))
+        attempt = self.root / "source-attempt.json"
+        attempt.write_text(json.dumps([{"jobs": [{
+            "name": {"darwin-x64": "sdk-intel-release"}.get(self.platform, "gpu-macos-arm64"), "id": 5, "run_id": 1,
+            "run_attempt": 1, "head_sha": self.commit, "workflow_name": "Locked macOS GPU proof",
+            "status": "completed", "conclusion": "success", "runner_id": 7, "runner_name": "fixture",
+            "created_at": "2026-11-03T08:55:33Z", "started_at": "2026-11-03T08:55:35Z",
+            "completed_at": "2026-11-03T09:34:41Z"}]}]))
         (bin_dir / "gh").write_text(textwrap.dedent("""\
             #!/bin/sh
             printf '%s\\n' "$*" >> "$DOWNLOAD_LOG"
             case "$*" in
-              "api --paginate --slurp repos/Generous-Corp/vellum/actions/runs/1/artifacts?name="*)
+              "api repos/Generous-Corp/vellum/actions/runs/1") echo '{"id":1,"run_attempt":1}' ;;
+              "api --paginate --slurp repos/Generous-Corp/vellum/actions/runs/1/attempts/1/jobs?per_page=100")
+                cat "$SOURCE_ATTEMPT" ;;
+              "api --paginate --slurp repos/Generous-Corp/vellum/actions/runs/1/artifacts?"*)
                 cat "$SOURCE_LISTING" ;;
               "api repos/Generous-Corp/vellum/actions/artifacts/17371043436/zip")
                 cat "$SOURCE_ZIP" ;;
@@ -5424,6 +5446,7 @@ class ReleaseShapeTests(unittest.TestCase):
                "RELEASE_PLATFORM": self.platform, "SOURCE_RUN_ID": "1",
                "TRIGGER_SOURCE_COMMIT": self.commit, "TRIGGER_RELEASE_TAG": self.tag, "TRIGGER_RUN_ID": "1",
                "GITHUB_REPOSITORY": "Generous-Corp/vellum", "SOURCE_ZIP": str(source_zip),
+               "SOURCE_COMMIT": self.commit, "SOURCE_ATTEMPT": str(attempt),
                "SOURCE_LISTING": str(listing), "DOWNLOAD_LOG": str(download_log)}
         validation = Path(tempfile.mkdtemp(prefix="source-validation-", dir=self.root))
         downloaded = subprocess.run(["bash", "-c", run_block(finalizer, "Download the exact source-run GPU artifact")],

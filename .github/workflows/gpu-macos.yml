@@ -264,6 +264,9 @@ jobs:
     # release identity through these outputs.
     outputs:
       release_archive: ${{ steps.release-identity.outputs.archive }}
+      # A rerun of sterile-consumer alone keeps this job's outputs, so it reads
+      # the artifact of the attempt that built it, not of its own.
+      evidence_artifact: vellum-gpu-macos-arm64-evidence-attempt-${{ github.run_attempt }}
       # Set only in a merge-queue run that reports an identical-tree
       # pull-request proof instead of rebuilding it.
       reused_run: ${{ steps.reuse.outputs.run_id }}
@@ -2358,7 +2361,7 @@ jobs:
         if: always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && steps.destroyed-group.outcome != 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-gpu-macos-arm64-evidence
+          name: vellum-gpu-macos-arm64-evidence-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/vellum-gpu-proof.png
             ${{ runner.temp }}/vellum-gpu-proof.txt
@@ -2451,7 +2454,7 @@ jobs:
         timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: vellum-gpu-macos-arm64-evidence
+          name: vellum-gpu-macos-arm64-evidence-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/vellum-sterile-vm/input
 
       - name: Run the complete installed journey without a framework checkout
@@ -2707,7 +2710,7 @@ jobs:
       - name: Retain the Intel SDK and sterile controls
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-gpu-macos-intel-evidence
+          name: vellum-gpu-macos-intel-evidence-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/universal-leg/
             ${{ runner.temp }}/vellum-sdk-*-darwin-x64.tar.gz
@@ -2854,7 +2857,7 @@ jobs:
         if: needs.gpu-macos-arm64.outputs.unaffected != 'true' && needs.gpu-macos-arm64.outputs.cheap != 'true' && needs.gpu-macos-arm64.outputs.reused_run == '' && needs.gpu-macos-arm64.outputs.sterile_in_proof_vm != 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: vellum-gpu-macos-arm64-evidence
+          name: ${{ needs.gpu-macos-arm64.outputs.evidence_artifact }}
           path: ${{ runner.temp }}/vellum-input
 
       - name: Record exact Chrome browser provenance

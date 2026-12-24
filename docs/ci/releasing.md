@@ -84,11 +84,12 @@ pin keeps its original workflow and can still read moving `main`.
 
 A fresh SDK release run selects the default-branch commit at its own event.
 Rerunning the tagged GPU proof retains its source commit and can trigger a
-fresh SDK release run. When a partial rerun leaves a leg out, the finalizer
-accepts that leg's renderer binding from the attempt that ran it. GitHub's job
-listing for every later attempt must show the same successful job, with its
-original times and runner. A leg that ran again needs a binding from its newest
-attempt. An older payload whose sterile tar stream differs from
+fresh SDK release run. "Re-run failed jobs" is enough: for each leg the
+finalizer takes the newest attempt that ran the leg's job, and refuses the
+release if that attempt failed. GitHub's job listing shows which attempt that
+was, and the leg's artifact name ends in the same attempt number. A tag from
+before artifact names had that number cannot be released by this finalizer.
+An older payload whose sterile tar stream differs from
 the newly pinned controls stops before the installed journey. Retrying that
 incompatible SDK run keeps the same mismatch.
 

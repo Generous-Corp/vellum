@@ -335,9 +335,11 @@ class Artifacts(FakeApi):
         with ZipFile(stream, "w") as bundle:
             bundle.writestr("SHA256SUMS", platform)
         data = stream.getvalue()
-        self.row = {"id": 9, "name": f"vellum-gpu-{platform}-evidence", "expired": False,
+        self.row = {"id": 9, "name": f"vellum-gpu-{platform}-evidence-attempt-1", "expired": False, "created_at": "2026-12-24T01:30:00Z",
                     "digest": digest or f"sha256:{hashlib.sha256(data).hexdigest()}", "workflow_run": {"id": run_id}}
         self.answer(f"{RUNS}/artifacts?name={self.row['name']}&per_page=100", [{"artifacts": [self.row]}])
+        self.answer(f"{RUNS}/artifacts?per_page=100", [{"artifacts": [self.row, {"name": "vellum-other"}]}])
+        self.answer_run(producer_run(), producer_job(platform))
         self.answer(f"repos/{REPOSITORY}/actions/artifacts/9/zip", data)
 
     def download(self, platform: str, *extra: str) -> subprocess.CompletedProcess:
@@ -377,6 +379,114 @@ class Artifacts(FakeApi):
             with self.subTest(platform=platform), \
                     self.assertRaisesRegex(ValueError, f"no validation bundle for {platform}"):
                 release.select_validation(self.temp, [platform, "darwin-arm64"], 1)
+
+
+class Reruns(FakeApi):
+    """Which attempt's artifact `download-source` takes, for a macOS leg and a desktop leg."""
+
+    LEGS = {"darwin-x64": ("sdk-intel-release", "Locked macOS GPU proof", GPU_RUN, "vellum-gpu-macos-intel-evidence"),
+            "linux-x64": ("sdk-linux-x64-release", "Desktop SDK producer", RUN, "vellum-gpu-linux-x64-evidence")}
+
+    def job(self, attempt: int, ran_in: int | None = None, **changes) -> dict:
+        """The leg's row in `attempt`; a rerun that left it out copies the attempt it ran in."""
+        ran = ran_in or attempt
+        return {"name": self.name, "workflow_name": self.workflow, "run_id": self.run, "id": 100 + attempt,
+                "run_attempt": attempt, "head_sha": SOURCE, "status": "completed", "conclusion": "success",
+                "created_at": f"2026-12-24T{attempt:02}:00:00Z", "started_at": f"2026-12-24T{ran:02}:00:05Z",
+                "completed_at": f"2026-12-24T{ran:02}:30:00Z", "runner_id": ran, "runner_name": f"runner {ran}", **changes}
+
+    def take(self, jobs: list[dict], suffixes: list[str], *extra: str, **changes) -> subprocess.CompletedProcess:
+        """Offer one artifact per suffix, each holding its own suffix, and download the leg's."""
+        endpoint = f"repos/{REPOSITORY}/actions/runs/{self.run}"
+        self.answer(endpoint, {"id": self.run, "run_attempt": len(jobs)})
+        for number, row in enumerate(jobs, 1):
+            self.answer(f"{endpoint}/attempts/{number}/jobs?per_page=100", [{"jobs": [{"name": "other"}]}, {"jobs": [row]}])
+        self.rows = []
+        for number, suffix in enumerate(suffixes, 1):
+            stream = io.BytesIO()
+            with ZipFile(stream, "w") as bundle:
+                bundle.writestr("SHA256SUMS", suffix)
+            built = suffix.removeprefix("-attempt-").rjust(2, "0")
+            self.rows.append({"id": number, "name": self.artifact + suffix, "expired": False,
+                              "created_at": f"2026-12-24T{built}:10:00Z",
+                              "digest": f"sha256:{hashlib.sha256(stream.getvalue()).hexdigest()}",
+                              "workflow_run": {"id": self.run}, **changes})
+            self.answer(f"repos/{REPOSITORY}/actions/artifacts/{number}/zip", stream.getvalue())
+        self.answer(f"{endpoint}/artifacts?per_page=100", [{"artifacts": self.rows}, {"artifacts": [{"name": "vellum-x"}]}])
+        for row in self.rows:
+            self.answer(f"{endpoint}/artifacts?name={row['name']}&per_page=100",
+                        [{"artifacts": [other for other in self.rows if other["name"] == row["name"]]}])
+        rows = [{"platform": "darwin-arm64", "source_artifact": "vellum-gpu-macos-arm64-evidence"},
+                {"platform": self.platform, "source_artifact": self.artifact}]
+        done = self.command("download-source", "--platform", self.platform, *extra,
+                            RELEASE_MATRIX=json.dumps({"include": rows}))
+        self.taken = None
+        if done.returncode == 0:
+            target = self.temp / "gpu"
+            self.taken = (target / "SHA256SUMS").read_text()
+            target.rename(self.root / f"taken-{len(list(self.root.iterdir()))}")
+        return done
+
+    def legs(self):
+        for self.platform, (self.name, self.workflow, self.run, self.artifact) in self.LEGS.items():
+            with self.subTest(platform=self.platform):
+                yield self.platform
+
+    def test_the_newest_attempt_that_ran_the_leg_supplies_it(self) -> None:
+        failed = {"conclusion": "failure"}
+        for _ in self.legs():
+            for name, jobs, suffixes, expected in (
+                    ("no rerun", [self.job(1)], ["-attempt-1"], "-attempt-1"),
+                    ("another leg rerun", [self.job(1), self.job(2, 1), self.job(3, 1)], ["-attempt-1"], "-attempt-1"),
+                    ("this leg rerun after a failure", [self.job(1, **failed), self.job(2)], ["-attempt-2"], "-attempt-2"),
+                    ("this leg rerun after its upload", [self.job(1, **failed), self.job(2)],
+                     ["-attempt-1", "-attempt-2"], "-attempt-2"),
+                    ("all legs rerun", [self.job(1), self.job(2)], ["-attempt-1", "-attempt-2"], "-attempt-2"),
+                    ("rerun, then left out", [self.job(1), self.job(2), self.job(3, 2)],
+                     ["-attempt-1", "-attempt-2"], "-attempt-2")):
+                with self.subTest(name):
+                    done = self.take(jobs, suffixes)
+                    self.assertEqual((done.returncode, self.taken), (0, expected), done.stderr)
+                    identity = json.loads((self.temp / "trusted-source-artifact.json").read_text())
+                    self.assertEqual(identity["name"], self.artifact + expected)
+
+    def test_a_newer_failure_or_a_wrong_artifact_is_refused(self) -> None:
+        for _ in self.legs():
+            first, both = [self.job(1)], [self.job(1), self.job(2)]
+            for name, jobs, suffixes, message in (
+                    ("newer failure", [self.job(1), self.job(2, conclusion="failure")], ["-attempt-1"], "attempt 2 has no successful"),
+                    ("newer cancellation", [self.job(1), self.job(2, conclusion="cancelled")], ["-attempt-1"],
+                     "attempt 2 has no successful"),
+                    ("only the older artifact", both, ["-attempt-1"], "exactly one source artifact .*-attempt-2"),
+                    ("no artifact", first, [], "exactly one source artifact"),
+                    ("an attempt that did not run it", [self.job(1), self.job(2, 1)], ["-attempt-1", "-attempt-2"],
+                     "unexpected source artifact"),
+                    ("a later attempt", first, ["-attempt-1", "-attempt-2"], "unexpected source artifact"),
+                    ("an older tag", first, [""], "this tag predates attempt-numbered artifacts"),
+                    ("no attempt number", first, ["", "-attempt-1"], "has no attempt number"),
+                    ("a malformed attempt", first, ["-attempt-1", "-attempt-01"], "unexpected source artifact"),
+                    ("a duplicate", first, ["-attempt-1", "-attempt-1"], "exactly one source artifact"),
+                    ("an older duplicate", both, ["-attempt-1", "-attempt-1", "-attempt-2"], "exactly one source artifact"),
+                    ("another run's job", [self.job(1, run_id=7)], ["-attempt-1"], "has no successful"),
+                    ("another workflow's job", [self.job(1, workflow_name="Linux")], ["-attempt-1"], "has no successful"),
+                    ("another commit's job", [self.job(1, head_sha="b" * 40)], ["-attempt-1"], "has no successful")):
+                with self.subTest(name):
+                    self.refused(self.take(jobs, suffixes), message)
+            for changes, message in (*(({"created_at": when}, "was not uploaded while attempt 1 ran") for when in (
+                                         "2026-12-24T01:00:04Z", "2026-12-24T01:30:01Z", "2026-12-24 01:10", None)),
+                                     ({"workflow_run": {"id": 7}}, "not bound to run"),
+                                     ({"expired": True}, "one active source artifact")):
+                with self.subTest(changes=changes):
+                    self.refused(self.take(first, ["-attempt-1"], **changes), message)
+
+    def test_a_rerun_after_validation_refuses_the_validated_artifact(self) -> None:
+        for platform in self.legs():
+            self.assertEqual(self.take([self.job(1)], ["-attempt-1"]).returncode, 0)
+            trusted = release.trusted_leg(self.temp, platform)
+            trusted.mkdir(parents=True)
+            (self.temp / "trusted-source-artifact.json").rename(trusted / "trusted-source-artifact.json")
+            self.refused(self.take([self.job(1), self.job(2)], ["-attempt-1", "-attempt-2"], "--validated"),
+                         "identity differs")
 
 
 class RendererBinding(FakeApi):
@@ -719,13 +829,22 @@ class Workflows(unittest.TestCase):
                     else:
                         self.assertIn(f"""matrix.platform == '{platform}' && '["{row['runner']}"]'""", line)
 
+    def test_the_validator_names_each_leg_the_way_a_required_job_does(self) -> None:
+        job = FINALIZER.read_text().split("\n  validate-sdk-artifacts:\n", 1)[1].split("\n    steps:\n", 1)[0]
+        name, = re.findall(r"(?m)^    name: (.+)$", job)
+        self.assertIn("      matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}\n", job)
+        # GitHub fills `matrix.platform` from the row `legs` accepts.
+        names = [name.replace("${{ matrix.platform }}", platform) for platform, _ in release.legs(matrix_of(*PLATFORMS))]
+        self.assertEqual(names, [f"validate-sdk-artifacts ({platform})" for platform in ("darwin-arm64", *PLATFORMS)])
+
     def test_the_producer_is_the_one_the_release_expects(self) -> None:
         text = PRODUCER.read_text()
         self.assertEqual(str(PRODUCER.relative_to(ROOT)), release.DESKTOP_WORKFLOW)
         self.assertTrue(text.startswith(f"name: {release.DESKTOP_WORKFLOW_NAME}\n"))
         self.assertIn("    tags: ['v[0-9]*', 'dry-run/**']\n", text)
         self.assertIn(f"    name: {release.desktop_job('${{ matrix.platform }}')}\n", text)
-        self.assertIn("          name: vellum-gpu-${{ matrix.platform }}-evidence\n", text)
+        self.assertIn("          name: vellum-gpu-${{ matrix.platform }}-evidence-attempt-${{ github.run_attempt }}\n",
+                      text)
         self.assertIn(f"options: [{', '.join(PLATFORMS)}]", text)
         self.assertNotIn("continue-on-error", text)
         self.assertNotIn("secrets.", text)

@@ -1228,6 +1228,38 @@ def run_attempts(repository: str, run_id: int) -> list:
             for attempt in range(1, count + 1)]
 
 
+def source_artifact(repository: str, run_id: int, name: str, job: dict) -> str:
+    """The name of the artifact that this run of a leg's job uploaded.
+
+    A partial rerun leaves earlier attempts' artifacts in the run. They are
+    allowed and never used. Any other artifact under the leg's name is refused.
+    """
+    pages = gh_json("--paginate", "--slurp", f"repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100")
+    if not isinstance(pages, list) or not all(
+            isinstance(page, dict) and isinstance(page.get("artifacts"), list)
+            and all(isinstance(row, dict) and isinstance(row.get("name"), str) for row in page["artifacts"])
+            for page in pages):
+        raise ValueError("invalid source artifact listing")
+    attempt = job["run_attempt"]
+    rows = [row for page in pages for row in page["artifacts"] if row["name"].startswith(name)]
+    names = [row["name"] for row in rows]
+    if name in names:
+        raise ValueError(f"source artifact {name} has no attempt number: this tag predates attempt-numbered "
+                         "artifacts, so this finalizer cannot release it; make a new tag")
+    for found in names:
+        match = re.fullmatch(rf"{re.escape(name)}-attempt-([1-9][0-9]?)", found)
+        if match is None or int(match[1]) > attempt:
+            raise ValueError(f"unexpected source artifact {found!r}: attempt {attempt} built this leg")
+    wanted = f"{name}-attempt-{attempt}"
+    if len(names) != len(set(names)) or wanted not in names:
+        raise ValueError(f"expected exactly one source artifact {wanted}")
+    created = rows[names.index(wanted)].get("created_at")
+    if (not isinstance(created, str) or not re.fullmatch(TIMESTAMP, created)
+            or not job["started_at"] <= created <= job["completed_at"]):
+        raise ValueError(f"source artifact {wanted} was not uploaded while attempt {attempt} ran its job")
+    return wanted
+
+
 def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: Path,
                             jobs_path: Path, attempts_path: Path, archive_path: Path, legacy_only: str) -> None:
     if legacy_only not in ("true", "false"):
@@ -1367,8 +1399,10 @@ def main() -> int:
         if args.command == "download-source":
             if args.platform not in platforms:
                 raise ValueError("source download platform is outside the release matrix")
-            download_source(root, os.environ["GITHUB_REPOSITORY"], producer_run_id(args.platform),
-                            dict(matrix)[args.platform], args.platform, validated=args.validated)
+            repository, run_id = os.environ["GITHUB_REPOSITORY"], producer_run_id(args.platform)
+            job = newest_job(run_attempts(repository, run_id), args.platform, run_id, os.environ["SOURCE_COMMIT"])
+            name = source_artifact(repository, run_id, dict(matrix)[args.platform], job)
+            download_source(root, repository, run_id, name, args.platform, validated=args.validated)
             return 0
         if args.command == "download-validation":
             download_validation(root, platforms, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"])
