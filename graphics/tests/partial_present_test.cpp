@@ -520,6 +520,7 @@ void command_extents() {
 }
 
 Scene grouping_scene(float width, float height);
+Scene plain_scene(float width, float height);
 
 void damage_model_version_gate() {
     expect(kDamageModelSceneVersion >= 13U && partial_redraw_supported(3U) &&
@@ -931,14 +932,18 @@ void cached_comparison_controls(const std::string& size, const Scene& scene, flo
     if (!plain || !cached || !partial) return;
     std::string error;
 
+    // Around the group is only black: a gradient under the dot would be redrawn
+    // whole, and with it the column the narrow redraw leaves out.
     const auto dotted = [&](Color fill) {
-        Scene with_dot = scene;
+        Scene copy = scene;
+        Scene with_dot = plain_scene(scene.width, scene.height);
+        with_dot.root.children.push_back(node(copy, "card"));
         with_dot.root.children.push_back({.id = "dot", .kind = SceneNode::Kind::rectangle,
                                           .bounds = {1.0F, 1.0F, 10.0F, 10.0F}, .fill = fill});
         return with_dot;
     };
     const Scene before = dotted(Color::hex(0xFFFFFF));
-    const Scene after = dotted(Color::hex(0x000000));
+    const Scene after = dotted(Color::hex(0xE11D48));
     const auto start = static_cast<std::int32_t>(scale);
     const auto end = static_cast<std::int32_t>(11.0F * scale);
     const auto redraw = [&](std::int32_t right, harness::PixelComparison& pixels) {
@@ -955,12 +960,14 @@ void cached_comparison_controls(const std::string& size, const Scene& scene, flo
     };
     harness::PixelComparison exact;
     harness::PixelComparison short_by_one;
-    expect(redraw(end, exact) && same_picture(exact),
+    const bool drew_exact = redraw(end, exact);
+    expect(drew_exact && same_picture(exact),
            size + "control: redrawing exactly the changed pixels matches the cached redraw",
-           difference_detail(exact) + " " + error);
-    expect(redraw(end - 1, short_by_one) && !same_picture(short_by_one),
+           difference_detail(exact) + ", " + describe(partial->frame_stats()) + " " + error);
+    const bool drew_short = redraw(end - 1, short_by_one);
+    expect(drew_short && short_by_one.same_size && !same_picture(short_by_one),
            size + "negative control: a redraw one pixel too narrow differs from the cached redraw",
-           difference_detail(short_by_one) + " " + error);
+           difference_detail(short_by_one) + ", " + describe(partial->frame_stats()) + " " + error);
 
     // The edited group is drawn from its image, as a wrong image would be.
     const auto from_cache = [&](const Scene& drawn, harness::PixelComparison& pixels) {
@@ -977,10 +984,12 @@ void cached_comparison_controls(const std::string& size, const Scene& scene, flo
     node(faded, "card").opacity += 0.05F;
     harness::PixelComparison moved;
     harness::PixelComparison lighter;
-    expect(from_cache(shifted, moved) && !within_a_level(moved),
+    const bool drew_moved = from_cache(shifted, moved);
+    expect(drew_moved && moved.same_size && !within_a_level(moved),
            size + "negative control: a cached group one pixel aside is more than a level off",
            difference_detail(moved) + " " + error);
-    expect(from_cache(faded, lighter) && !within_a_level(lighter),
+    const bool drew_lighter = from_cache(faded, lighter);
+    expect(drew_lighter && lighter.same_size && !within_a_level(lighter),
            size + "negative control: a cached group of another opacity is more than a level off",
            difference_detail(lighter) + " " + error);
 }
