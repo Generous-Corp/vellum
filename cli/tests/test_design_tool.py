@@ -634,14 +634,18 @@ class DesignSceneTests(unittest.TestCase):
     def test_pulp_font_goldens(self) -> None:
         """Pulp's digests from test_font_rendering_goldens.cpp, to its 5%.
 
-        Pulp keeps a separate pair for Linux, where FreeType draws lighter edges.
+        FreeType on Linux and DirectWrite on Windows draw the edges of the same
+        letters lighter than CoreText, so each has its own pair; Pulp has one for
+        Linux too. Enlarged 8 times the edges hardly count, and the text must then
+        fill the same box everywhere, to a quarter pixel. A different font does not.
 
         Its third string, Japanese in Inter, is left out: it does not match.
         """
-        hello, mono = (((197, 23436), (332, 34617)) if sys.platform.startswith("linux")
-                       else ((210, 30518), (355, 47560)))
-        for index, size, ascent, descent, (ink, darkness) in (
-            (0, 14, 0.96875, 0.2412, hello), (2, 12, 1.02, 0.3, mono),
+        hello, mono = {"linux": ((197, 23436), (332, 34617)), "win32": ((194, 24748), (286, 38121))}.get(
+            sys.platform, ((210, 30518), (355, 47560)))
+        for index, size, ascent, descent, (ink, darkness), box in (
+            (0, 14, 0.96875, 0.2412, hello, (5.125, 11.5, 37.125, 22.125)),
+            (2, 12, 1.02, 0.3, mono, (5.0, 12.75, 82.25, 21.75)),
         ):
             document = self.cases["fonts"]
             node = json.loads(json.dumps(document["root"]["children"][index]))
@@ -659,6 +663,12 @@ class DesignSceneTests(unittest.TestCase):
                 drawn = (sum(red < 255 for red in reds), sum(255 - red for red in reds))
                 self.assertAlmostEqual(drawn[0], ink, delta=ink * 0.05, msg=f"drew {drawn}")
                 self.assertAlmostEqual(drawn[1], darkness, delta=darkness * 0.05, msg=f"drew {drawn}")
+                enlarged = self.draw({**document, "root": root}, "--scale", "8")[0].rows
+                xs = [x for row in enlarged for x, pixel in enumerate(row) if pixel[0] < 255]
+                ys = [y for y, row in enumerate(enlarged) if any(pixel[0] < 255 for pixel in row)]
+                filled = (min(xs) / 8, min(ys) / 8, (max(xs) + 1) / 8, (max(ys) + 1) / 8)
+                for found, expected in zip(filled, box):
+                    self.assertAlmostEqual(found, expected, delta=0.25, msg=f"filled {filled}")
 
     def test_refusals_write_nothing(self) -> None:
         good = self.cases["shapes"]

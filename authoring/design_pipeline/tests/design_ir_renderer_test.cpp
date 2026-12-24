@@ -335,6 +335,11 @@ void check_fonts(const DesignIrLowering& result) {
     // FreeType draws lighter edges than CoreText; Pulp keeps its own values too.
     check_golden(nodes[0], 197.0, 23436.0);
     check_golden(nodes[2], 332.0, 34617.0);
+#elif defined(_WIN32)
+    // DirectWrite too. The glyphs are the same: cli/tests/test_design_tool.py
+    // compares the box they fill when enlarged.
+    check_golden(nodes[0], 194.0, 24748.0);
+    check_golden(nodes[2], 286.0, 38121.0);
 #else
     check_golden(nodes[0], 210.0, 30518.0);
     check_golden(nodes[2], 355.0, 47560.0);
