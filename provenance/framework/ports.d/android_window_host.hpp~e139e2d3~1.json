@@ -1,0 +1,10 @@
+{
+  "framework_path": "framework/core/view/include/vellum/view/android_window_host.hpp",
+  "change": "added",
+  "target": null,
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "The public calls an Android app makes to install the window host and to pass it a surface. Written for Vellum."
+}
