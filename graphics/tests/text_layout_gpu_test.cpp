@@ -262,30 +262,34 @@ void wrapping() {
 
 void alignment() {
     const float x = 40.0F;
-    const auto node = [&](float width, TextAlign align) {
-        return text_node("word", {x, 40.0F, width, 20.0F}, "Hi", TextLayout{.align = align});
+    const float width = 200.0F;
+    const auto word = [&](float left, TextAlign align) {
+        return text_node("word", {left, 40.0F, width, 20.0F}, "Hi", TextLayout{.align = align});
     };
-    // The word plus an even number of pixels, so every alignment puts it on a
-    // whole pixel. A fraction of a pixel spreads the same glyph over more.
-    const float glyphs = measure(node(200.0F, TextAlign::start)).metrics.width;
-    const float width = glyphs + 2.0F * std::floor((200.0F - glyphs) * 0.5F);
-    const auto word = [&](TextAlign align) {
-        return ink(draw(one_text(node(width, align))), kEverywhere);
-    };
-    const auto start = word(TextAlign::start);
-    const auto center = word(TextAlign::center);
-    const auto end = word(TextAlign::end);
+    const auto start_shot = draw(one_text(word(x, TextAlign::start)));
+    const auto center_shot = draw(one_text(word(x, TextAlign::center)));
+    const auto end_shot = draw(one_text(word(x, TextAlign::end)));
+    const auto start = ink(start_shot, kEverywhere);
+    const auto center = ink(center_shot, kEverywhere);
+    const auto end = ink(end_shot, kEverywhere);
     expect(start.left >= 40 && start.left <= 43, "start alignment sits at the left edge",
            start.text());
     const float middle = 0.5F * static_cast<float>(center.left + center.right);
     expect(std::abs(middle - (x + width * 0.5F)) <= 2.0F, "center alignment centres the line",
            center.text());
-    const float edge = x + width;
-    expect(static_cast<float>(end.right) <= edge + 1.0F && static_cast<float>(end.right) >= edge - 3.0F, "end alignment sits at the right edge",
+    expect(end.right <= 241 && end.right >= 237, "end alignment sits at the right edge",
            end.text());
-    expect(start.count == center.count && center.count == end.count,
+    // Compared at the same place: a glyph moved by part of a pixel covers other
+    // pixels, and how many depends on the system's font rasterizer.
+    const float slack = width - measure(word(x, TextAlign::start)).metrics.width;
+    const auto centered = draw(one_text(word(x + slack * 0.5F, TextAlign::start)));
+    const auto ended = draw(one_text(word(x + slack, TextAlign::start)));
+    expect(same_pixels(center_shot, centered) && same_pixels(end_shot, ended),
            "alignment moves the glyphs without changing them",
-           start.text() + "; " + center.text() + "; " + end.text());
+           center.text() + " against " + ink(centered, kEverywhere).text() + "; " + end.text() +
+               " against " + ink(ended, kEverywhere).text());
+    expect(!same_pixels(start_shot, center_shot) && !same_pixels(center_shot, end_shot),
+           "control: the three alignments draw in different places");
 
     const Rect box{40.0F, 40.0F, 150.0F, 20.0F};
     const std::string text = "aa bb cc dd ee ff gg hh ii jj kk";
