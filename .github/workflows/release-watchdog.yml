@@ -74,6 +74,9 @@ jobs:
           title="Release pipeline failed: $WORKFLOW"
           advice="A release cannot complete while this fails. A pushed release tag is frozen: when its own pipeline cannot pass, retire the tag in \`provenance/retired-release-tags.json\` and release the next version."
           nightly=()
+          if [ "$WORKFLOW" = "Sign the release tag" ]; then
+            advice="Unless the run says it pushed one, no release tag was made. A refusal names what refused it: land the fix, and the reconcile that covers it tries again."
+          fi
           case "$EVENT:$HEAD_BRANCH" in
             push:dry-run/v*)
               title="Release rehearsal failed: $WORKFLOW"

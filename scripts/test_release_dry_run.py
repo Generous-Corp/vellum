@@ -1499,6 +1499,12 @@ elif args[2].endswith("/jobs?per_page=100"):
         self.assertIn("title=Release pipeline failed: Locked macOS GPU proof", writes[0])
         self.assertIn("retire the tag", body)
 
+    def test_a_refused_tag_is_not_called_frozen(self) -> None:
+        writes, body = self.run_step("Sign the release tag", branch="main")
+        self.assertIn("title=Release pipeline failed: Sign the release tag", writes[0])
+        self.assertIn("no release tag was made", body)
+        self.assertNotIn("retire the tag", body)
+
     def test_a_red_nightly_leg_opens_an_owned_issue_and_other_nightly_failures_do_not(self) -> None:
         writes, body = self.run_step(event="schedule", branch="main")
         self.assertIn("title=Nightly release legs failed", writes[0])
