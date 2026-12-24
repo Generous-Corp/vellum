@@ -110,7 +110,8 @@ class EditorHelper(unittest.TestCase):
             ("", "SOURCES is required"),
             ("a.cpp SOURCES a.cpp", "unexpected or empty: a.cpp"),
             ("SOURCES a.cpp ASSETS", "unexpected or empty: ASSETS"),
-            ("SOURCES a.cpp ASSETS absent.txt", "no asset"),
+            ("SOURCES a.cpp ASSETS absent.txt", "no asset file"),
+            ("SOURCES a.cpp ASSETS other", "no asset file"),
             ("SOURCES a.cpp ASSETS a.txt other/a.txt", "two assets are named a.txt"),
         ):
             with self.subTest(arguments):

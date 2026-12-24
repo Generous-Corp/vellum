@@ -22,7 +22,7 @@ addEventListener('unhandledrejection', (event) => errors.push(String(event.reaso
 const canvas = document.getElementById('canvas');
 const after = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const { default: create } = await import('./vellum-web-window-host-test.js');
+const { default: create } = await import('./editor/vellum-web-window-host-test.js');
 const module = await create({ printErr: () => {} });
 const call = (name, result, ...args) => module.ccall(name, result, args.map((a) => typeof a), args);
 let loss;
