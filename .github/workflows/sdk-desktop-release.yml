@@ -122,7 +122,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json "$SDK_PLATFORM"
 
-      # Each platform is held to its own archive. The receipt is uploaded with the SDK.
+      # Each platform is held to its own archive, whose name differs on Windows, so
+      # later steps read the path from the receipt.
       - name: Fetch and verify the pinned Pulp view-audio archive
         shell: bash
         env:
@@ -135,8 +136,6 @@ jobs:
             --platform "$SDK_PLATFORM" \
             --output-dir "$RUNNER_TEMP/pulp-view-audio" \
             --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
-          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
-            "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
 
       - name: Build the SDK twice and compare the archives
         env:
