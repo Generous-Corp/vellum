@@ -452,10 +452,16 @@ inline std::filesystem::path design_import_asset_cache_directory() {
 // True when a manifest path names a location by a root this platform does not
 // share with the document: a drive letter (`C:x`, `C:\x`) or a UNC / network
 // prefix (`\\server`, `//server`). Checked on the raw text because a POSIX
-// filesystem path would otherwise read `C:x` as an ordinary file name.
+// filesystem path would otherwise read `C:x` as an ordinary file name. On
+// Windows `C:\x` is an ordinary absolute path, judged against the document's
+// directory as `/x` is elsewhere; `C:x` depends on that drive's current
+// directory, so it stays foreign.
 inline bool asset_path_names_foreign_root(std::string_view raw) {
-    const bool drive = raw.size() >= 2 && raw[1] == ':' &&
-                       ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z'));
+    bool drive = raw.size() >= 2 && raw[1] == ':' &&
+                 ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z'));
+#ifdef _WIN32
+    if (raw.size() >= 3 && (raw[2] == '\\' || raw[2] == '/')) drive = false;
+#endif
     const bool unc =
         raw.size() >= 2 && (raw[0] == '\\' || raw[0] == '/') && (raw[1] == '\\' || raw[1] == '/');
     return drive || unc;
