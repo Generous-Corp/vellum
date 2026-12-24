@@ -10,10 +10,6 @@ permissions:
   contents: read
   actions: read
 
-concurrency:
-  group: throwaway-pulp-sdk-gaps
-  cancel-in-progress: true
-
 jobs:
   linux-tests:
     runs-on: ubuntu-24.04

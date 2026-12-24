@@ -1807,35 +1807,6 @@ index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..05da2b7a8c22e70d65319f8a88b9d613
      nsi << "  WriteUninstaller \"$INSTDIR\\uninstall.exe\"\n";
      nsi << "  WriteRegStr " << reg_hive << " \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
          << config.product_name << "\" \"DisplayName\" \"" << config.product_name << "\"\n";
-diff --git a/test/cmake/app_audio_host_tests.cmake b/test/cmake/app_audio_host_tests.cmake
-index 49d7a3d67a5f28413b48c1d76748552fd37686ee..cb6b26256cc96dbcd55c796e26a320c198ec3226 100644
---- a/test/cmake/app_audio_host_tests.cmake
-+++ b/test/cmake/app_audio_host_tests.cmake
-@@ -253,6 +253,7 @@ pulp_add_test_suite(pulp-test-workgroup GROUP pulp-test-group-app-audio
- # -I/usr/include breaks libstdc++'s #include_next <stdlib.h>, so drop the
- # implicit directories before handing the rest to the member.
- set(_pulp_audio_io_timing_jack_args "")
-+set(_pulp_audio_io_timing_jack_libs "")
- if(PULP_JACK_AVAILABLE)
-     set(_pulp_audio_io_timing_jack_dirs ${JACK_INCLUDE_DIRS})
-     if(_pulp_audio_io_timing_jack_dirs AND CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES)
-@@ -264,12 +265,15 @@ if(PULP_JACK_AVAILABLE)
-             INCLUDE_DIRS ${_pulp_audio_io_timing_jack_dirs})
-     endif()
-     list(APPEND _pulp_audio_io_timing_jack_args COMPILE_DEFINITIONS PULP_HAS_JACK=1)
-+    # The test talks to the server itself; pulp::audio does not link libjack.
-+    set(_pulp_audio_io_timing_jack_libs ${JACK_LIBRARIES})
-     unset(_pulp_audio_io_timing_jack_dirs)
- endif()
- pulp_add_test_suite(pulp-test-audio-io-timing GROUP pulp-test-group-app-audio
--    LIBRARIES pulp::audio
-+    LIBRARIES pulp::audio ${_pulp_audio_io_timing_jack_libs}
-     ${_pulp_audio_io_timing_jack_args})
- unset(_pulp_audio_io_timing_jack_args)
-+unset(_pulp_audio_io_timing_jack_libs)
- 
- # AudioWorkgroup ↔ AudioDevice wiring.
- pulp_add_test_suite(pulp-test-audio-workgroup-wiring
 diff --git a/test/cmake/core_runtime_canvas_signal_tests.cmake b/test/cmake/core_runtime_canvas_signal_tests.cmake
 index 9761c58edd028dfd574cf7eaf7c27564395fb0fa..6517b50184f04e8ea2e4e27c7c319f50b800b1df 100644
 --- a/test/cmake/core_runtime_canvas_signal_tests.cmake
@@ -1856,6 +1827,34 @@ index 9761c58edd028dfd574cf7eaf7c27564395fb0fa..6517b50184f04e8ea2e4e27c7c319f50
  # D-Bus client + Linux xdg-desktop-portal file-dialog backend
  pulp_add_test_suite(pulp-test-dbus GROUP pulp-test-group-core-platform
      LIBRARIES pulp::platform)
+diff --git a/test/test_audio_io_timing.cpp b/test/test_audio_io_timing.cpp
+index 08848d5af1f7a64c55e8e1bd57e14903831d9a7d..6a12f49c8b451ecafbdeee8f3f40d9c1d8ef21d6 100644
+--- a/test/test_audio_io_timing.cpp
++++ b/test/test_audio_io_timing.cpp
+@@ -436,16 +436,19 @@ TEST_CASE("Linux dispatch publishes connected JACK timing and invalidates it",
+         SKIP("Pulp did not select a running compiled JACK backend");
+ 
+ #if defined(PULP_HAS_JACK)
++    // pulp::audio loads libjack itself, so this program does not link it.
++    const linux_platform::JackApi* jack = linux_platform::jack_api();
++    REQUIRE(jack);
+     jack_status_t probe_status{};
+-    auto* probe = jack_client_open(
++    auto* probe = jack->client_open(
+         "pulp_timing_test_probe", JackNoStartServer, &probe_status);
+     REQUIRE(probe);
+-    const char** playback_ports = jack_get_ports(
++    const char** playback_ports = jack->get_ports(
+         probe, nullptr, nullptr, JackPortIsPhysical | JackPortIsInput);
+     const bool has_physical_playback = playback_ports && playback_ports[0];
+     if (playback_ports)
+-        jack_free(playback_ports);
+-    jack_client_close(probe);
++        jack->free(playback_ports);
++    jack->client_close(probe);
+     if (!has_physical_playback)
+         SKIP("JACK server exposes no physical playback ports");
+ #endif
 diff --git a/test/test_jack_device.cpp b/test/test_jack_device.cpp
 index 68baa2c94dc21566f8f25fadcea60131b209cc71..cc306cdc969b07ea23ef4ac16041da671850f3de 100644
 --- a/test/test_jack_device.cpp
