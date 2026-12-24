@@ -246,6 +246,7 @@ class SkiaSurfaceImpl : public SkiaSurface {
         // A frame abandoned without end_frame() must not leave its flag set for
         // the next one.
         frame_work_submitted_ = false;
+        flush_rejected_ = false;
 #if SK_MILESTONE >= 160
         submit_interrupted_ = false;
         clean_frame_pending_ = false;
@@ -481,6 +482,8 @@ class SkiaSurfaceImpl : public SkiaSurface {
         if (submit_interrupted_) return finish_frame(FrameOutcome::recreate);
         // Dawn drops the work that raised a validation or internal error.
         if (dawn_surface_rejected(gpu_) != rejected) insert_ok = false;
+        // The caches count what the frame uploaded as written, and it was not.
+        if (!insert_ok) clear_gpu_caches_ = true;
 #endif
 
         const auto trim_now = trim_clock_now();
@@ -498,7 +501,9 @@ class SkiaSurfaceImpl : public SkiaSurface {
         // can perform deterministic post-submit readback of the presentable
         // texture before it is presented/replaced.
         if (!blit_ok) return finish_frame(FrameOutcome::recreate);
-        if (!insert_ok || !produced_work) return finish_frame(FrameOutcome::failed);
+        // What a rejected readback flush drew is gone, whatever this submission held.
+        if (!insert_ok || flush_rejected_ || !produced_work)
+            return finish_frame(FrameOutcome::failed);
         if (persistent_scene_) scene_valid_ = true;
 #if SK_MILESTONE >= 160
         clean_frame_pending_ = has_presentable_target();
@@ -632,6 +637,10 @@ class SkiaSurfaceImpl : public SkiaSurface {
                 if (dawn_surface_rejected(gpu_) != rejected) inserted = false;
 #endif
                 if (!inserted) {
+#if SK_MILESTONE >= 160
+                    clear_gpu_caches_ = true;  // as in end_frame()
+#endif
+                    flush_rejected_ = true;
                     runtime::log_error("SkiaSurface: the GPU rejected the recording flushed "
                                        "for readback; the capture does not hold this frame.");
                     return false;
@@ -952,6 +961,8 @@ private:
         canvas::SkiaCanvas::create_retained_layer_store();
 
     std::unique_ptr<canvas::SkiaCanvas> canvas_;
+    // Set when a readback in this frame flushed work that the GPU rejected.
+    bool flush_rejected_ = false;
 
     canvas::TextRasterPolicy text_raster_policy_ = canvas::TextRasterPolicy::legacy;
 
