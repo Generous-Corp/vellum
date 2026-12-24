@@ -3,6 +3,7 @@
 
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/events/main_thread_dispatcher.hpp>
+#include <vellum/render/gpu_surface.hpp>
 #include <vellum/view/android_window_host.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
@@ -10,6 +11,7 @@
 
 #include <android/log.h>
 #include <android/native_window_jni.h>
+#include <webgpu/webgpu_cpp.h>
 
 #include <chrono>
 #include <memory>
@@ -27,6 +29,7 @@ struct State {
     std::unique_ptr<vv::WindowHost> host;
     bool resumed = false;
     bool drop_next_paint = false;
+    bool lose_every_gpu = false;
     int attached_in_paint = -1;
     int paints = 0;
     int paints_before_surface = 0;
@@ -35,6 +38,12 @@ struct State {
 State& state() {
     static State instance;
     return instance;
+}
+
+// The GPU stops working, as after a driver reset.
+void break_gpu() {
+    auto* device = static_cast<wgpu::Device*>(state().host->gpu_surface()->dawn_device_handle());
+    device->ForceLoss(wgpu::DeviceLostReason::Unknown, "test");
 }
 
 // Four different corners, so a flip, a rotation or swapped channels all show.
@@ -65,6 +74,7 @@ public:
         fill(w, 0, 0x00FF00);
         fill(0, h, 0x0000FF);
         fill(w, h, 0xFFFF00);
+        if (s.lose_every_gpu) break_gpu();
         if (!s.drop_next_paint) return;
         // The surface goes away in the middle of a frame.
         s.drop_next_paint = false;
@@ -148,6 +158,14 @@ void reattach(JNIEnv*, jclass) {
         vv::attach_android_surface(*s.host, s.surface));
 }
 
+// Loses the GPU between two frames, or in each frame until this is called again.
+void lose_gpu(JNIEnv*, jclass, jboolean in_every_frame) {
+    auto& s = state();
+    if (!in_every_frame && !s.lose_every_gpu) break_gpu();
+    s.lose_every_gpu = in_every_frame;
+    s.host->mark_dirty();
+}
+
 jboolean touch(JNIEnv* env, jclass, jobject event) {
     auto& host = state().host;
     return host && vv::dispatch_android_touch(*host, env, event);
@@ -209,6 +227,7 @@ bool register_host_activity(JNIEnv* env) {
         {"nativeAnimate", "(Z)V", reinterpret_cast<void*>(animate)},
         {"nativeDropNextPaint", "()V", reinterpret_cast<void*>(drop_next_paint)},
         {"nativeReattach", "()V", reinterpret_cast<void*>(reattach)},
+        {"nativeLoseGpu", "(Z)V", reinterpret_cast<void*>(lose_gpu)},
         {"nativeTouch", "(Landroid/view/MotionEvent;)Z", reinterpret_cast<void*>(touch)},
         {"nativeDesign", "()V", reinterpret_cast<void*>(design)},
         {"nativeMainThread", "()V", reinterpret_cast<void*>(main_thread)},

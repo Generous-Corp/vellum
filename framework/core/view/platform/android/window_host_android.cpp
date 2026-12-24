@@ -3,6 +3,7 @@
 #include "main_looper.hpp"
 #include "touch_router.hpp"
 
+#include <vellum/render/gpu_pass.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/render/render_loop.hpp>
@@ -79,8 +80,10 @@ public:
             }
         } else {
             surface_ = surface;
-            gpu_->resize(surface.width, surface.height);
-            skia_->resize(content_width(), content_height(), surface.density);
+            if (gpu_) {
+                gpu_->resize(surface.width, surface.height);
+                skia_->resize(content_width(), content_height(), surface.density);
+            }
         }
         retry_.cancel();
         failure_logged_ = false;
@@ -261,6 +264,21 @@ private:
     std::uint32_t content_width() const { return static_cast<std::uint32_t>(std::lround(width())); }
     std::uint32_t content_height() const { return static_cast<std::uint32_t>(std::lround(height())); }
 
+    bool gpu_lost() const {
+        if (!gpu_) return true;  // the last restart failed
+        const auto device = render::GpuDevice::from_surface(*gpu_);
+        return !device && device.error().kind == render::GpuError::Kind::device_lost;
+    }
+
+    // Android allows one GPU surface for a window, so the old one goes first.
+    void restart_gpu() {
+        skia_.reset();
+        gpu_.reset();
+        if (create_gpu()) return;
+        skia_.reset();
+        gpu_.reset();
+    }
+
     bool create_gpu() {
         gpu_ = render::GpuSurface::create_dawn();
         render::GpuSurface::Config config;
@@ -292,23 +310,27 @@ private:
     }
 
     void on_frame() {
-        if (!visible_ || !skia_) return;
+        if (!visible_ || !surface_.window) return;
         const auto alive = alive_;
         if (idle_callback_) {
             const auto idle = idle_callback_;
             idle();
-            if (!*alive || !visible_ || !skia_) return;
+            if (!*alive || !visible_ || !surface_.window) return;
         }
         const auto now = std::chrono::steady_clock::now();
         const auto tick = begin_host_frame(
             &root_, frame_clock_, frame_pump_,
             std::chrono::duration<double>(now.time_since_epoch()).count(), needs_repaint_);
         if (tick.should_render) advance_host_frame(&root_, frame_clock_, tick.dt);
-        if (!*alive || !visible_ || !skia_) return;
+        if (!*alive || !visible_ || !surface_.window) return;
 
         // A failed frame is tried again after a delay, a few times, not at every vsync.
-        if (retry_.pending() ? retry_.take_due(now) : needs_repaint_ || tick.animating) {
+        // A lost GPU is started again only then, so a GPU that keeps failing costs a
+        // few starts and not one for every frame of an animation.
+        const bool retrying = retry_.pending();
+        if (retrying ? retry_.take_due(now) : needs_repaint_ || tick.animating) {
             needs_repaint_ = false;
+            if (retrying && gpu_lost()) restart_gpu();
             draw([](render::SkiaSurface&) {});
             if (!*alive) return;
             retry_.finish(last_outcome_, now);
@@ -316,8 +338,9 @@ private:
                 failure_logged_ = false;
             } else if (!retry_.pending() && !failure_logged_) {
                 failure_logged_ = true;
-                runtime::log_error("Android window host: the window is not being drawn; the next "
-                                   "repaint or surface change tries again");
+                runtime::log_error("Android window host: the window is not being drawn; {} tries again",
+                                   gpu_lost() ? "the GPU was lost, and show() or a surface change"
+                                              : "the next repaint or surface change");
             }
         }
         if (needs_repaint_ || retry_.pending() || tick.continuous || idle_callback_)

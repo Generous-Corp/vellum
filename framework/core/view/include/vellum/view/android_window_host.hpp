@@ -19,7 +19,9 @@
 // Choreographer callbacks, so nothing can use a surface after detach returns.
 // Creating the first host also lets events::MainThreadDispatcher run work there.
 //
-// The host always draws with the GPU, whatever WindowOptions::use_gpu says.
+// The host always draws with the GPU, whatever WindowOptions::use_gpu says. When
+// the GPU is lost it starts it again up to three times, 300 ms apart, and then
+// waits for show() or attach. WindowHost::gpu_surface() is a new object after that.
 //
 // Not supported yet: keys and text input, accessibility, a hovering mouse or
 // pen, mouse wheels and buttons other than the first, and pen tilt.

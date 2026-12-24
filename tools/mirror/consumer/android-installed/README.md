@@ -20,6 +20,8 @@ emulator. It compiles no Vellum source and sets no mirror build macro.
 - `WindowHost` draws a `View` tree into the app's surface: a surface that arrives before
   the tree, one destroyed while the tree is being painted, a replaced host, pause while
   animating, and rotation all end in the right pixels, on screen and read back;
+- the window host starts a lost GPU again by itself, stops after three tries when the GPU
+  is lost each time, and tries again once shown;
 - a tap, a swipe and two fingers reach the tree at the right place inside a letterboxed
   design size, and leaving the app cancels the touch that is still down;
 - `MainThreadDispatcher` runs work from another thread on the main thread, at once and

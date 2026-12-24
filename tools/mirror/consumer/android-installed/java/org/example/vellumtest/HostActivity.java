@@ -30,6 +30,7 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeAnimate(boolean on);
     private static native void nativeDropNextPaint();
     private static native void nativeReattach();
+    private static native void nativeLoseGpu(boolean inEveryFrame);
     private static native boolean nativeTouch(MotionEvent event);
     private static native void nativeDesign();
     private static native void nativeMainThread();
@@ -63,6 +64,14 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
         } else if ("recreate".equals(step)) {
             nativeTree();
             check();
+        } else if ("lose-gpu".equals(step)) {
+            // Android resumes the Activity right after this call, and that repaints too.
+            view.postDelayed(() -> {
+                nativeLoseGpu(false);
+                check();
+            }, 500);
+        } else if ("keep-losing-gpu".equals(step)) {
+            view.postDelayed(this::keepLosingGpu, 500);
         } else if ("animate".equals(step)) {
             nativeAnimate(true);
         } else if ("touch".equals(step)) {
@@ -109,6 +118,21 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
             0, 0, 1, 1, 0, 0, 0, 0);
         if (!view.dispatchTouchEvent(event)) Log.i(TAG, "error touch refused action=" + action);
         event.recycle();
+    }
+
+    /** The host must stop starting a GPU that never lasts, and start it again once shown. */
+    private void keepLosingGpu() {
+        int before = nativePaints();
+        nativeAnimate(true);
+        nativeLoseGpu(true);
+        view.postDelayed(() -> {
+            Log.i(TAG, "host-gpu-lost paints=" + (nativePaints() - before));
+            nativeLoseGpu(false);
+            nativeAnimate(false);
+            nativePause();
+            nativeResume();
+            check();
+        }, 3000);
     }
 
     private void hideForAMoment() {

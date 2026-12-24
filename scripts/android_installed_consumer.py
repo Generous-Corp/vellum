@@ -561,6 +561,13 @@ def check_window_host(session: Session) -> dict[str, object]:
         raise CheckFailed(f"rotation left a {layout.width}x{layout.height} view")
     adb("shell", "settings", "put", "system", "user_rotation", "0")
     layout = settled(4, "portrait-again")
+
+    # The host starts a lost GPU again by itself, but only three times in a row.
+    session.start("--es", "step", "lose-gpu", activity=activity)
+    settled(4, "gpu-lost")
+    session.start("--es", "step", "keep-losing-gpu", activity=activity)
+    expect_fields(session.wait("host-gpu-lost"), paints="4")
+    settled(4, "gpu-lost-again")
     check_touch(session, activity, layout)
     session.check_survived(pid)
     return {"checked": [*checked, "touch", "main-thread"], "animated_paints": drawn}
