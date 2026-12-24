@@ -1,4 +1,5 @@
 #include <vellum/runtime/log.hpp>
+#include <vellum/view/accessibility_provider.hpp>
 #include <vellum/view/click_counter.hpp>
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/host_frame_pump.hpp>
@@ -146,6 +147,7 @@ public:
     }
 
     ~X11PluginViewHost() override {
+        accessibility_.release();
         if (root_.frame_clock() == &frame_clock_) root_.set_frame_clock(nullptr);
 #if SK_MILESTONE >= 160
         retry_.cancel();
@@ -202,6 +204,7 @@ public:
 #endif
         if (!display_ || !window_ || !attached_) return;
         const IgnoreXErrors ignore(display_);
+        accessibility_.release();
         if (!release_key_focus() || !abandon_input()) return;
         return_keyboard();
         XUnmapWindow(display_, window_);
@@ -307,6 +310,7 @@ public:
             animating_ = tick.animating;
         }
         retry_failed_frame();
+        if (still_open()) serve_screen_reader();
     }
 
     void pump_x_events() override {
@@ -461,6 +465,7 @@ private:
 
     // The DAW destroyed its window, and this one with it, before the editor.
     void window_destroyed() {
+        accessibility_.release();
         window_ = None;
         attached_ = false;
         frame_pump_.suspend();
@@ -732,6 +737,40 @@ private:
                frame_clock_.has_activity_subscribers();
     }
 
+    // Answers the calls of a screen reader, for an application's editor. A
+    // plug-in's has none: connecting waits for other processes, seconds at
+    // worst, and must not hold up the DAW. It connects on the first tick, not
+    // when attached, because the content may be added in between and the
+    // exported tree is the one of that moment.
+    void serve_screen_reader() {
+        if (!owns_keyboard_) return;
+        const auto alive = pointer_.alive_token();
+        // A value set by the screen reader runs view code, which may close the
+        // editor. The provider is still inside that call, so it is held here.
+        AccessibilityRegistration provider = std::move(accessibility_);
+        if (!provider.get())
+            provider = AccessibilityRegistration(init_accessibility(root_, nullptr));
+        report_place(provider.get());
+        accessibility_pump(provider.get());
+        if (*alive && attached_) accessibility_ = std::move(provider);
+    }
+
+    // The window gets no event when the one around it moves, so this asks.
+    void report_place(void* provider) {
+        const IgnoreXErrors ignore(display_);
+        int x = 0, y = 0;
+        Window child = None;
+        if (!XTranslateCoordinates(display_, window_, DefaultRootWindow(display_), 0, 0, &x, &y,
+                                   &child))
+            return;
+        float scale = 1, scale_y = 1, offset_x = 0, offset_y = 0;
+        if (!design_viewport_transform(scale, scale_y, offset_x, offset_y)) {
+            scale = 1;
+            offset_x = offset_y = 0;
+        }
+        accessibility_set_window_geometry(provider, x, y, scale, offset_x, offset_y);
+    }
+
     // A frame that did not reach the screen is painted again when it is due,
     // even when nothing asks for one.
     void retry_failed_frame() {
@@ -906,6 +945,7 @@ private:
     HostPointerSession pointer_{root_};
     HoverCursorTracker hover_cursor_;
     X11Cursor cursor_;
+    AccessibilityRegistration accessibility_;
     ClickCounter clicks_;
     const bool owns_keyboard_;
     bool keyboard_borrowed_ = false;
