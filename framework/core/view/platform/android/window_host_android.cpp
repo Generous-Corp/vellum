@@ -1,5 +1,7 @@
 #include <vellum/view/android_window_host.hpp>
 
+#include "touch_router.hpp"
+
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/render/render_loop.hpp>
@@ -14,11 +16,30 @@
 
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace vellum::view {
 namespace {
+
+// One MotionEvent, in the surface's pixels.
+struct MotionInput {
+    int action = 0;
+    std::size_t changed = 0;  // the pointer a down or an up is about
+    bool cancelled = false;
+    std::uint16_t modifiers = 0;
+    std::vector<TouchPoint> pointers;
+};
+
+// android.view.MotionEvent
+constexpr int action_down = 0;
+constexpr int action_up = 1;
+constexpr int action_move = 2;
+constexpr int action_cancel = 3;
+constexpr int action_pointer_down = 5;
+constexpr int action_pointer_up = 6;
 
 class AndroidWindowHost final : public WindowHost {
 public:
@@ -90,10 +111,65 @@ public:
         mark_dirty();
     }
 
+    // The app went to the background, where Android frees the memory of whoever
+    // holds the most. The caches fill again after show().
     void hide() override {
         visible_ = false;
         retry_.cancel();
         loop_->stop();
+        if (skia_) skia_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+        cancel_touches();
+    }
+
+    void invalidate_input_state() override { cancel_touches(); }
+
+    /// Ends every touch without a click. Android may never send the rest of a
+    /// touch once the surface or the Activity goes away.
+    void cancel_touches() {
+        if (drawing_) {
+            cancel_touches_after_paint_ = true;
+            return;
+        }
+        guard_input([&] { touches_.cancel_all(); });
+    }
+
+    bool touch(MotionInput input) {
+        if (!surface_.window || drawing_ || input.changed >= input.pointers.size()) return false;
+        float sx = 1, sy = 1, tx = 0, ty = 0;
+        if (!design_viewport_transform(sx, sy, tx, ty)) sx = sy = 1, tx = ty = 0;
+        for (auto& pointer : input.pointers) {
+            pointer.position.x = (pointer.position.x / surface_.density - tx) / sx;
+            pointer.position.y = (pointer.position.y / surface_.density - ty) / sy;
+        }
+        const TouchPoint changed = input.pointers[input.changed];
+        const auto alive = alive_;
+        guard_input([&] {
+            switch (input.action) {
+            case action_down:
+                if (!touches_.cancel_all()) return;
+                [[fallthrough]];
+            case action_pointer_down:
+                touches_.down(changed, input.modifiers);
+                return;
+            case action_move:
+                for (const auto& pointer : input.pointers)
+                    if (!touches_.move(pointer, input.modifiers)) return;
+                return;
+            case action_up:
+            case action_pointer_up:
+                touches_.up(changed, input.modifiers, input.cancelled);
+                return;
+            case action_cancel:
+                touches_.cancel_all();
+                return;
+            default:
+                return;
+            }
+        });
+        if (*alive) mark_dirty();
+        // Also for a touch that reached no view: Android sends nothing more of a
+        // touch, later fingers included, when its first event is turned down.
+        return true;
     }
 
     bool is_visible() const override { return visible_; }
@@ -167,6 +243,17 @@ public:
     }
 
 private:
+    // A handler's exception must not reach the Java frame that sent the input.
+    template <typename Input> static void guard_input(Input input) {
+        try {
+            input();
+        } catch (const std::exception& error) {
+            runtime::log_error("Android window host: a touch handler threw: {}", error.what());
+        } catch (...) {
+            runtime::log_error("Android window host: a touch handler threw");
+        }
+    }
+
     float width() const { return static_cast<float>(surface_.width) / surface_.density; }
     float height() const { return static_cast<float>(surface_.height) / surface_.density; }
     std::uint32_t content_width() const { return static_cast<std::uint32_t>(std::lround(width())); }
@@ -252,6 +339,10 @@ private:
             paint(*canvas);
             if (!*alive) return;
             drawing_ = false;
+            if (std::exchange(cancel_touches_after_paint_, false)) {
+                cancel_touches();
+                if (!*alive) return;
+            }
             if (skia_ != skia) return;
         }
         const auto submitted = canvas ? skia->end_frame() : skia->last_frame_outcome();
@@ -284,6 +375,7 @@ private:
     bool needs_repaint_ = true;
     bool drawing_ = false;
     bool failure_logged_ = false;
+    bool cancel_touches_after_paint_ = false;
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
     FrameClock frame_clock_;
@@ -296,6 +388,7 @@ private:
     ResizeCallback resize_callback_;
     std::function<void()> idle_callback_;
     std::function<void()> close_callback_;
+    TouchRouter touches_{root_};
     // A callback may destroy the host.
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
@@ -305,6 +398,49 @@ AndroidWindowHost* android_host(WindowHost& host, const char* call) {
     if (!android)
         runtime::log_error("{}: this WindowHost was not made by install_android_window_host()", call);
     return android;
+}
+
+// Reads the event through Java: AMotionEvent_fromJava needs API 31.
+bool read_motion(JNIEnv* env, jobject event, MotionInput& input) {
+    struct Methods {
+        jmethodID action, index, count, id, x, y, pressure, tool, meta, flags;
+    };
+    static const Methods methods = [env] {
+        jclass type = env->FindClass("android/view/MotionEvent");
+        const auto method = [&](const char* name, const char* signature) {
+            return env->GetMethodID(type, name, signature);
+        };
+        Methods found{method("getActionMasked", "()I"), method("getActionIndex", "()I"),
+                      method("getPointerCount", "()I"), method("getPointerId", "(I)I"),
+                      method("getX", "(I)F"),           method("getY", "(I)F"),
+                      method("getPressure", "(I)F"),    method("getToolType", "(I)I"),
+                      method("getMetaState", "()I"),    method("getFlags", "()I")};
+        env->DeleteLocalRef(type);
+        return found;
+    }();
+    input.action = env->CallIntMethod(event, methods.action);
+    input.changed = static_cast<std::size_t>(env->CallIntMethod(event, methods.index));
+    constexpr jint flag_canceled = 0x20;
+    input.cancelled = (env->CallIntMethod(event, methods.flags) & flag_canceled) != 0;
+    const jint meta = env->CallIntMethod(event, methods.meta);
+    if (meta & 0x1) input.modifiers |= kModShift;
+    if (meta & 0x2) input.modifiers |= kModAlt;
+    if (meta & 0x1000) input.modifiers |= kModCtrl;
+    if (meta & 0x10000) input.modifiers |= kModMeta;
+    const jint count = env->CallIntMethod(event, methods.count);
+    for (jint i = 0; i < count; ++i) {
+        const jint tool = env->CallIntMethod(event, methods.tool, i);
+        constexpr jint stylus = 2, mouse = 3, eraser = 4;
+        input.pointers.push_back(
+            {.id = env->CallIntMethod(event, methods.id, i),
+             .position = {env->CallFloatMethod(event, methods.x, i),
+                          env->CallFloatMethod(event, methods.y, i)},
+             .type = tool == stylus || tool == eraser ? PointerType::pen
+                     : tool == mouse                  ? PointerType::mouse
+                                                      : PointerType::touch,
+             .pressure = env->CallFloatMethod(event, methods.pressure, i)});
+    }
+    return !env->ExceptionCheck();
 }
 
 } // namespace
@@ -330,7 +466,21 @@ bool attach_android_surface(WindowHost& host, const AndroidSurface& surface) {
 }
 
 void detach_android_surface(WindowHost& host) {
-    if (auto* android = android_host(host, "detach_android_surface")) android->detach();
+    if (auto* android = android_host(host, "detach_android_surface")) {
+        android->detach();
+        android->cancel_touches();
+    }
+}
+
+bool dispatch_android_touch(WindowHost& host, JNIEnv* env, jobject motion_event) {
+    auto* android = android_host(host, "dispatch_android_touch");
+    if (!android) return false;
+    MotionInput input;
+    if (!env || !motion_event || !read_motion(env, motion_event, input)) {
+        runtime::log_error("dispatch_android_touch: the MotionEvent could not be read");
+        return false;
+    }
+    return android->touch(std::move(input));
 }
 
 } // namespace vellum::view

@@ -10,6 +10,7 @@
 //   surfaceChanged                   attach_android_surface()
 //   surfaceDestroyed                 detach_android_surface()
 //   onResume, onPause                WindowHost::show(), WindowHost::hide()
+//   the view's onTouchEvent          dispatch_android_touch()
 //
 // Android may give the app its surface before there is a tree to draw. The app then
 // keeps the surface and attaches it once the host exists.
@@ -17,11 +18,20 @@
 // Call everything on the app's main thread. The host draws there too, from
 // Choreographer callbacks, so nothing can use a surface after detach returns.
 //
-// The host always draws with the GPU, whatever WindowOptions::use_gpu says. It
-// does not take touch, key or text input yet.
+// The host always draws with the GPU, whatever WindowOptions::use_gpu says.
+//
+// Not supported yet: keys and text input, accessibility, a hovering mouse or
+// pen, mouse wheels and buttons other than the first, and pen tilt.
+//
+// The tree is laid out over the whole surface. An app that draws behind the
+// system bars reports their size with platform::Environment::publish().
 
 #include <cstdint>
 #include <string>
+
+#if defined(__ANDROID__)
+#include <jni.h>
+#endif
 
 struct ANativeWindow;
 
@@ -56,6 +66,15 @@ bool attach_android_surface(WindowHost& host, const AndroidSurface& surface);
 /// tree keeps its state and is drawn in full on the next attach. A call made
 /// while the tree is being painted drops that frame, and the GPU's own reference
 /// to the window goes when the paint returns.
+/// Touches still down are cancelled, as they are by WindowHost::hide().
 void detach_android_surface(WindowHost& host);
+
+#if defined(__ANDROID__)
+/// Gives `host` a touch event of the view it draws in: a MotionEvent from that
+/// view's onTouchEvent, whose coordinates are the view's own pixels. Return the
+/// result from onTouchEvent. It is false only when the host has no surface or the
+/// event could not be read. Handlers may destroy the host.
+bool dispatch_android_touch(WindowHost& host, JNIEnv* env, jobject motion_event);
+#endif
 
 } // namespace vellum::view
