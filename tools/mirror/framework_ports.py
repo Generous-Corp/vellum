@@ -671,10 +671,12 @@ def write_row_manifest(repo: Path) -> None:
     paths = sorted((repo / ROW_DIR).iterdir())
     if any(path.is_symlink() or not path.is_file() for path in paths):
         raise ValueError("ports.d must contain only regular row files")
+    # One object member per file, so that a new row only adds a member: Shipyard
+    # accepts that change to an index and refuses any other.
     document = {
-        "schema": "vellum.framework-ports-d-manifest.v1",
-        "rows": [{"file": path.relative_to(repo).as_posix(),
-                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in paths],
+        "schema": "vellum.framework-ports-d-manifest.v2",
+        "rows": {path.relative_to(repo).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                 for path in paths},
     }
     (repo / "provenance/framework/ports.d-manifest.json").write_text(
         json.dumps(document, indent=2) + "\n", encoding="utf-8")
