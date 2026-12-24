@@ -340,8 +340,9 @@ class Held : public View {
 // A knob held while the host application closes the editor gets no release. It
 // has to hear that the press is over, or its automation gesture stays open.
 FRAMEWORK_TEST(a_control_held_while_the_editor_goes_away_hears_a_cancel) {
-    enum class How { close, detach, detach_then_close_on_cancel };
-    for (const How how : {How::close, How::detach, How::detach_then_close_on_cancel}) {
+    enum class How { close, detach, detach_then_close_on_cancel, move, move_then_close_on_cancel };
+    for (const How how : {How::close, How::detach, How::detach_then_close_on_cancel, How::move,
+                          How::move_then_close_on_cancel}) {
         for (const bool release_first : {false, true}) {
             @autoreleasepool {
                 View root;
@@ -371,12 +372,15 @@ FRAMEWORK_TEST(a_control_held_while_the_editor_goes_away_hears_a_cancel) {
                 CHECK(control->presses == 1);
                 if (release_first) [view mouseUp:mouse(NSEventTypeLeftMouseUp)];
                 CHECK(control->cancels == 0);
-                if (how == How::detach_then_close_on_cancel) control->on_cancel = [&] { host.reset(); };
+                NSWindow* second = hidden_window();
+                if (how == How::detach_then_close_on_cancel || how == How::move_then_close_on_cancel)
+                    control->on_cancel = [&] { host.reset(); };
                 if (how == How::close) host.reset();
-                else host->detach();
+                else if (how == How::detach || how == How::detach_then_close_on_cancel) host->detach();
+                else host->attach_to_parent((__bridge void*)second.contentView);
                 CHECK(control->cancels == (release_first ? 0 : 1));
-                if (how == How::detach) {
-                    CHECK(!host->is_attached());
+                if (how == How::detach || how == How::move) {
+                    CHECK(host->is_attached() == (how == How::move));
                     // Once is enough.
                     host.reset();
                     CHECK(control->cancels == (release_first ? 0 : 1));
@@ -386,6 +390,7 @@ FRAMEWORK_TEST(a_control_held_while_the_editor_goes_away_hears_a_cancel) {
                     CHECK(control->cancelled_at.y == 20);
                 }
                 [window close];
+                [second close];
             }
             drain_main_queue();
         }
