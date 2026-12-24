@@ -43,12 +43,16 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import importlib.util
+import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Callable, Protocol
@@ -257,19 +261,48 @@ class Fetcher(Protocol):
     def get(self, repository: str, release: str, name: str) -> bytes: ...
 
 
+API_HOST = "https://api.github.com/"
+RETRY_DELAYS = (2, 8, 30)
+
+
+def open_with_retry(url: str, timeout: float, *, sleep: Callable[[float], None] = time.sleep) -> bytes:
+    """GET a fixed https URL, retrying a rate limit, a server error or a dropped connection.
+
+    GitHub allows a shared address 60 anonymous API calls an hour, so an API call
+    sends GH_TOKEN or GITHUB_TOKEN when one is set. The header is left off
+    redirects and other hosts, and no message here includes it.
+    """
+    request = urllib.request.Request(url)
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token and url.startswith(API_HOST):
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed https host
+                return response.read()
+        except urllib.error.HTTPError as error:
+            # GitHub answers a rate limit with 403 or 429.
+            if delay is None or not (error.code in (403, 429) or error.code >= 500):
+                raise
+            reason = f"HTTP {error.code}"
+        except (OSError, http.client.HTTPException) as error:
+            if delay is None:
+                raise OSError(f"{url}: {type(error).__name__}: {error}") from error
+            reason = type(error).__name__
+        print(f"renderer platform evidence: {url}: {reason}; retrying in {delay}s", file=sys.stderr)
+        sleep(delay)
+    raise AssertionError("unreachable")
+
+
 class HttpFetcher:
     def assets(self, repository: str, release: str) -> dict[str, str]:
         slug = repository.removeprefix("https://github.com/")
-        url = f"https://api.github.com/repos/{slug}/releases/tags/{release}"
-        with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 - fixed https host
-            payload = json.load(response)
+        payload = json.loads(open_with_retry(f"{API_HOST}repos/{slug}/releases/tags/{release}", 60))
         return {asset["name"]: str(asset.get("digest", "")).removeprefix("sha256:")
                 for asset in payload["assets"]}
 
     def get(self, repository: str, release: str, name: str) -> bytes:
-        url = f"{repository}/releases/download/{release}/{name}"
-        with urllib.request.urlopen(url, timeout=600) as response:  # noqa: S310
-            return response.read()
+        return open_with_retry(f"{repository}/releases/download/{release}/{name}", 600)
 
 
 class DeriveError(Exception):
