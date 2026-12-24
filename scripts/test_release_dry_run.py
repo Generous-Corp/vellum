@@ -1693,6 +1693,17 @@ class GreenRehearsal(unittest.TestCase):
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
         self.assertEqual([f"{dry.VALIDATE_JOB}{row['platform']})" for row in json.loads(outputs["matrix"])["include"]],
                          [name for name in dry.FINALIZER_JOBS if name.startswith(dry.VALIDATE_JOB)])
+        # The step that chose these legs is also what allows a run without the Intel and universal jobs.
+        self.assertEqual(outputs["legacy-only"], "false")
+
+    def test_a_run_without_the_intel_or_universal_jobs_is_refused(self) -> None:
+        self.dry_run(sdk_intel_release="skipped")
+        self.assertIn("sdk-intel-release concluded skipped", self.refusal())
+        intel, universal = f"{dry.VALIDATE_JOB}darwin-x64)", "validate-universal-sdk"
+        for name, result in ((intel, "skipped"), (intel, "absent"), (universal, "skipped")):
+            with self.subTest(name=name, result=result):
+                self.finalized(**{self.key(name): result})
+                self.assertIn(f"{name} concluded {'missing' if result == 'absent' else result}", self.refusal())
 
     def test_a_release_candidate_always_starts_its_own_dry_run(self) -> None:
         root = self.history.root

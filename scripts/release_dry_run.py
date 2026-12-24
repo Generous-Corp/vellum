@@ -85,7 +85,10 @@ RELEASE_PATHS = (
 )
 # The jobs a dry-run tag's own runs must pass before the release tag is made: a
 # pushed release tag is frozen, so one of these failing on it retires the
-# version.
+# version. The Intel and universal jobs, here and in FINALIZER_JOBS, are never
+# optional: sdk-release.yml's legacy-only mode, which skips them, takes only an
+# ancestor of the commit pinned there as legacy_boundary. That commit is older
+# than this gate, so no commit the gate judges can be one.
 GPU_PATH = ".github/workflows/gpu-macos.yml"
 REQUIRED_JOBS = {
     GPU_PATH: (
