@@ -1,3 +1,4 @@
+#include <vellum/runtime/log.hpp>
 #include <vellum/view/click_counter.hpp>
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/host_frame_pump.hpp>
@@ -34,12 +35,17 @@ namespace {
 // from a call on the connection it belongs to, so every member that makes such
 // a call holds one of these. It may outlive the host: it never uses the
 // connection.
+//
+// Each plug-in binary in the process has its own copy of this class, and their
+// guards nest when one editor's callback runs another's code. An error is
+// passed on to the handler this copy's outermost guard replaced. The one an
+// inner guard replaced may be another copy's, which would send it back here.
 class IgnoreXErrors {
 public:
     explicit IgnoreXErrors(Display* display) : display_(display), outer_(innermost) {
         innermost = this;
         previous_ = XSetErrorHandler(&IgnoreXErrors::handle);
-        if (previous_ != &IgnoreXErrors::handle) others = previous_;
+        if (!outer_ && previous_ != &IgnoreXErrors::handle) others = previous_;
     }
     ~IgnoreXErrors() {
         XSetErrorHandler(previous_);
@@ -50,18 +56,29 @@ public:
 
 private:
     static int handle(Display* display, XErrorEvent* error) {
-        for (const auto* guard = innermost; guard; guard = guard->outer_)
+        XErrorHandler pass_on = &IgnoreXErrors::handle;
+        for (const auto* guard = innermost; guard; guard = guard->outer_) {
             if (guard->display_ == display) return 0;
-        const XErrorHandler pass_on = others;
-        return pass_on ? pass_on(display, error) : 0;
+            pass_on = guard->previous_;
+        }
+        // Without a guard on this thread, or under another thread's.
+        if (pass_on == &IgnoreXErrors::handle) pass_on = others;
+        if (!pass_on || passing_on) return 0;
+        passing_on = true;
+        const int result = pass_on(display, error);
+        passing_on = false;
+        return result;
     }
 
+    // Handlers of two threads can still name each other; then the error ends here.
+    static thread_local bool passing_on;
     static thread_local IgnoreXErrors* innermost;
     static std::atomic<XErrorHandler> others;
     Display* display_;
     IgnoreXErrors* outer_;
     XErrorHandler previous_;
 };
+thread_local bool IgnoreXErrors::passing_on = false;
 thread_local IgnoreXErrors* IgnoreXErrors::innermost = nullptr;
 std::atomic<XErrorHandler> IgnoreXErrors::others{nullptr};
 
@@ -179,11 +196,22 @@ public:
         return reinterpret_cast<void*>(static_cast<uintptr_t>(window_));
     }
 
+    // Fails, with is_attached() false, when the parent is gone or the DAW has
+    // destroyed this window: its surface went with it, so the editor needs a
+    // new host.
     void attach_to_parent(NativeViewHandle parent) override {
-        if (!display_ || !window_ || !parent) return;
-        const IgnoreXErrors ignore(display_);
+        attached_ = false;
         const Window parent_window = static_cast<Window>(reinterpret_cast<uintptr_t>(parent));
-        XReparentWindow(display_, window_, parent_window, 0, 0);
+        const IgnoreXErrors ignore(display_);
+        if (display_ && window_ && parent_window)
+            XReparentWindow(display_, window_, parent_window, 0, 0);
+        if (parent_of_window() != parent_window || !parent_window) {
+            runtime::log_error("Linux plug-in editor: not attached, because {}",
+                               parent_window ? "the DAW's window or the editor's own is gone"
+                                             : "the DAW gave no window");
+            if (display_ && window_) XUnmapWindow(display_, window_);
+            return;
+        }
         XMapWindow(display_, window_);
         XFlush(display_);
         attached_ = true;
@@ -482,7 +510,7 @@ private:
         if (!root_overlay_owns_keyboard(root_)) {
             // The key that closed it is still down: the DAW never saw its
             // press, so its release ends here too.
-            if (taken_keys_.none()) return_keyboard();
+            if (taken_keys_.none() || taken_keys_are_up()) return_keyboard();
             return;
         }
         if (keyboard_borrowed_) return;
@@ -491,6 +519,17 @@ private:
         select_events(true);
         XSetInputFocus(display_, window_, RevertToParent, time);
         keyboard_borrowed_ = true;
+    }
+
+    // A window manager's grab can take the release of a key pressed here.
+    bool taken_keys_are_up() {
+        char down[32] = {};
+        XQueryKeymap(display_, down);
+        // A release this pump has not read yet still has to end here.
+        if (XEventsQueued(display_, QueuedAlready) > 0) return false;
+        for (std::size_t code = 0; code < taken_keys_.size(); ++code)
+            if (taken_keys_[code] && (down[code / 8] >> (code % 8) & 1)) return false;
+        return true;
     }
 
     void return_keyboard() {
@@ -515,6 +554,16 @@ private:
         int revert = 0;
         XGetInputFocus(display_, &focused, &revert);
         return focused == window_;
+    }
+
+    // None when there is no window, or the DAW has destroyed it.
+    Window parent_of_window() const {
+        if (!display_ || !window_) return None;
+        Window root = None, parent = None, *children = nullptr;
+        unsigned count = 0;
+        if (XQueryTree(display_, window_, &root, &parent, &children, &count) == 0) return None;
+        if (children) XFree(children);
+        return parent;
     }
 
     void key_event(XKeyEvent& event) {
@@ -543,10 +592,8 @@ private:
     void forward_key(const XKeyEvent& event) {
         Window target = keyboard_borrowed_ ? previous_focus_ : None;
         if (target == None || target == PointerRoot) {
-            Window root = None, *children = nullptr;
-            unsigned count = 0;
-            if (XQueryTree(display_, window_, &root, &target, &children, &count) == 0) return;
-            if (children) XFree(children);
+            target = parent_of_window();
+            if (target == None) return;
         }
         XEvent forwarded{};
         forwarded.xkey = event;

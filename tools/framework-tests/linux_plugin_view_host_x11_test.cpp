@@ -371,6 +371,19 @@ FRAMEWORK_TEST(x11_an_open_dropdown_takes_clicks_and_keys_over_another_control) 
     using Keys = std::vector<Editor::Key>;
     CHECK(editor.daw_keys() == (Keys{{XK_space, true, true}, {XK_space, false, true}}));
 
+    // A window manager's grab may take the release of the key that closed it.
+    editor.click(100, 35);
+    editor.key(XK_Return, true);
+    CHECK(!combo->is_open());
+    CHECK(editor.focus() != editor.daw);
+    XGrabKeyboard(display, DefaultRootWindow(display), False, GrabModeAsync, GrabModeAsync,
+                  CurrentTime);
+    editor.key(XK_Return, false);
+    XUngrabKeyboard(display, CurrentTime);
+    editor.settle();
+    CHECK(editor.focus() == editor.daw);
+    CHECK(editor.daw_keys().empty());
+
     // The keyboard goes back as soon as a timer or a script closes it, too.
     editor.click(100, 35);
     CHECK(editor.focus() != editor.daw);
@@ -563,7 +576,21 @@ FRAMEWORK_TEST(x11_the_daw_may_destroy_its_window_first) {
         editor.host->present_first_frame();
         editor.host->detach();
         editor.settle();
+        // The window is gone for good, whichever of the two learnt it first.
+        CHECK(!editor.host->try_attach_to_parent(
+            reinterpret_cast<void*>(static_cast<uintptr_t>(DefaultRootWindow(editor.display())))));
     }
+}
+
+FRAMEWORK_TEST(x11_a_parent_that_is_gone_is_a_failed_attach) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    editor.host->detach();
+    CHECK(!editor.host->try_attach_to_parent(reinterpret_cast<void*>(std::uintptr_t{1})));
+    CHECK(!editor.host->try_attach_to_parent(nullptr));
+    CHECK(editor.host->try_attach_to_parent(
+        reinterpret_cast<void*>(static_cast<uintptr_t>(editor.daw))));
 }
 
 FRAMEWORK_TEST(x11_errors_on_the_daws_connection_stay_its_own) {
@@ -578,6 +605,42 @@ FRAMEWORK_TEST(x11_errors_on_the_daws_connection_stay_its_own) {
         XSync(display, False);
     };
     editor.click(100, 100);
+    CHECK(foreign_errors == 1);
+    XSetErrorHandler(previous);
+}
+
+// What another plug-in's copy of the host installs between two of this one's.
+XErrorHandler replaced_by_other_copy = nullptr;
+int other_copy(Display* display, XErrorEvent* error) {
+    static int depth = 0;
+    if (depth > 100) return 0;  // this test's stand-in for the stack's end
+    ++depth;
+    const int result = replaced_by_other_copy(display, error);
+    --depth;
+    return result;
+}
+
+FRAMEWORK_TEST(x11_errors_pass_through_two_plugins_nested_guards) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* probe = editor.add<Probe>({0, 0, 400, 300});
+    foreign_errors = 0;
+    int clicks = 0;
+    const auto previous = XSetErrorHandler([](Display*, XErrorEvent*) { return ++foreign_errors; });
+    probe->on_click = [&] {
+        if (++clicks == 1) {
+            // This copy's pump, the other copy's guard, this copy's pump again.
+            replaced_by_other_copy = XSetErrorHandler(&other_copy);
+            editor.click(100, 100);
+            XSetErrorHandler(replaced_by_other_copy);
+        } else {
+            XMapWindow(display, 1);  // no such window
+            XSync(display, False);
+        }
+    };
+    editor.click(100, 100);
+    CHECK(clicks == 2);
     CHECK(foreign_errors == 1);
     XSetErrorHandler(previous);
 }
