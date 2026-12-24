@@ -1145,9 +1145,7 @@ DesignMdParseResult parse_designmd_file(const std::filesystem::path& path) {
         const auto target = std::filesystem::weakly_canonical(base / spec.substr(0, hash));
         std::error_code ec;
         const auto rel = std::filesystem::relative(target, base, ec);
-        // Compare the first component: a name such as "..notes.md" stays inside,
-        // and path::native() is wide on Windows.
-        if (ec || rel.empty() || *rel.begin() == "..") {
+        if (ec || rel.empty() || rel == ".." || rel.native().rfind(".." + std::string(1, std::filesystem::path::preferred_separator), 0) == 0) {
             result.diagnostics.push_back(make_diag(DesignMdSeverity::error, "external-ref-escape", spec, 0, 0,
                 "external reference escapes the DESIGN.md directory"));
             continue;

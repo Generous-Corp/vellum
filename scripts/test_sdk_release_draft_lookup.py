@@ -428,12 +428,6 @@ class ReleaseNotesTest(unittest.TestCase):
     }
     DOWNLOAD_BASE = f"https://github.com/{REPOSITORY}/releases/download/v0.2.8"
 
-    def test_a_behavior_change_appears_only_in_the_release_that_has_it(self) -> None:
-        change = "`this` in an `on()` handler is now `undefined`"
-        self.assertIn(change, release_notes.render(
-            self.REPOSITORY, "v0.2.13", {"vellum-sdk-0.2.13-darwin-arm64.tar.gz"}))
-        self.assertNotIn(change, release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
-
     def test_six_platform_matrix_links_only_the_final_allowlist(self) -> None:
         import sdk_release_matrix as matrix
 
@@ -551,6 +545,19 @@ class ReleaseNotesTest(unittest.TestCase):
         row = next(line for line in notes.splitlines() if "Windows | x64" in line)
         self.assertEqual(row.count(self.DOWNLOAD_BASE), 3)
         self.assertIn("Windows 10+", row)
+
+    def test_linux_rows_state_the_versions_the_library_check_allows(self) -> None:
+        cmake = (ROOT / "cmake/VellumElfExports.cmake").read_text(encoding="utf-8")
+        limits = dict(re.findall(r"--max ([A-Z]+)_([0-9.]+)", cmake))
+        self.assertEqual(limits["GLIBC"], release_notes.LINUX_GLIBC_MINIMUM)
+        self.assertEqual(limits["GLIBCXX"], release_notes.LINUX_LIBSTDCXX_MINIMUM)
+        assets = {f"vellum-sdk-0.2.8-linux-{arch}.tar.gz" for arch in ("x64", "arm64")}
+        notes = release_notes.render(self.REPOSITORY, "v0.2.8", assets)
+        rows = [line for line in notes.splitlines() if line.startswith("| Linux |")]
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertIn(f"glibc {limits['GLIBC']}+", row)
+            self.assertIn(f"GLIBCXX_{limits['GLIBCXX']}", row)
 
     def test_unknown_archive_stops_rendering(self) -> None:
         for name in (

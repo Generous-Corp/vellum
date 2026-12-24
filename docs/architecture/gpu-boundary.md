@@ -508,9 +508,7 @@ grows by the chain's radius and is bounded only by clips outside the group; a
 colour matrix that lifts transparent pixels makes the group's whole area its
 damage; and damage reaching the area a backdrop samples damages the backdrop's
 box. A partial redraw encloses each effect group whole, together with the area
-its backdrop samples. While a group that empties its backdrop is visible, every
-redraw is a full one: its layer spans the frame, and a smaller one can move
-pixels by a level. Materials come from `MaterialRegistry`: a scene names one
+its backdrop samples. Materials come from `MaterialRegistry`: a scene names one
 by id and carries values only, and the registry holds each material's typed
 uniforms, ranges, defaults and provenance. An application material registers
 through the custom component host, carries the `extension` disposition and is

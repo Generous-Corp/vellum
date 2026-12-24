@@ -19,6 +19,9 @@ execute_process(
         -DCMAKE_INSTALL_LIBDIR=lib/vellum
         -DCMAKE_INSTALL_DATADIR=data
         -DVELLUM_REQUIRE_GPU=ON
+        # The consumer below needs the package, not Vellum's own tests, which
+        # are most of the build.
+        -DVELLUM_BUILD_TESTS=OFF
         "-DVELLUM_ENABLE_MIRROR=${VELLUM_ENABLE_MIRROR}"
         "-DVELLUM_SKIA_DIR=${VELLUM_SKIA_DIR}"
         "-DVELLUM_MIRROR_DEPS_DIR=${VELLUM_MIRROR_DEPS_DIR}"
@@ -46,17 +49,15 @@ if(NOT _build_result EQUAL 0)
         "${_build_stdout}\n${_build_stderr}")
 endif()
 
-# A multi-config generator registers no test without a configuration.
-set(_ctest_config_args)
-if(DEFINED TEST_CONFIG AND NOT TEST_CONFIG STREQUAL "")
-    list(APPEND _ctest_config_args -C "${TEST_CONFIG}")
-endif()
+# What vellum.install-consumer runs, on the nested layout.
 execute_process(
-    COMMAND "${CMAKE_CTEST_COMMAND}"
-        --test-dir "${_build}"
-        ${_ctest_config_args}
-        --output-on-failure
-        -R "^vellum.install-consumer$"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DVELLUM_SOURCE_DIR=${VELLUM_SOURCE_DIR}"
+        "-DVELLUM_BUILD_DIR=${_build}"
+        "-DVELLUM_INSTALL_CONSUMER_SOURCE=${VELLUM_SOURCE_DIR}/apps/minimal-scene"
+        "-DVELLUM_INSTALL_LIBDIR=lib/vellum"
+        "-DTEST_CONFIG=${TEST_CONFIG}"
+        -P "${VELLUM_SOURCE_DIR}/cmake/RunInstallConsumer.cmake"
     RESULT_VARIABLE _test_result
     OUTPUT_VARIABLE _test_stdout
     ERROR_VARIABLE _test_stderr)

@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,7 +37,7 @@ CXX = shutil.which("clang++") or shutil.which("c++")
 LINUX_PROCESSORS = ("aarch64", "x86_64")
 ANDROID_PROCESSORS = ("aarch64", "x86_64")
 PROBED_PLATFORMS = {("Linux", processor, "") for processor in LINUX_PROCESSORS} | {
-    ("Windows", processor, "") for processor in ("AMD64", "arm64")
+    ("Windows", processor, "") for processor in ("AMD64", "ARM64")
 } | {
     ("Android", processor, "") for processor in ANDROID_PROCESSORS
 } | {
@@ -109,6 +110,12 @@ def toolchain(system: str, processor: str, path: Path, apple_sdk: str = "") -> N
     apple = (f'set(CMAKE_OSX_SYSROOT "{apple_sdk}")\n'
              f'set(CMAKE_OSX_ARCHITECTURES "{processor}")\n'
              if system == "iOS" else "")
+    if system == "iOS" and sys.platform != "darwin":
+        # A host compiler that knows no Apple -arch cannot pass CMake's check
+        # of it, and the host has no install_name_tool. The probe runs neither.
+        apple += "".join(f"set(CMAKE_{language}_COMPILER_WORKS TRUE)\n"
+                         for language in ("C", "CXX", "OBJC", "OBJCXX"))
+        apple += 'set(CMAKE_INSTALL_NAME_TOOL "${CMAKE_COMMAND}")\n'
     # CMake's Android platform module insists on an NDK before project() runs.
     # The probe only needs the target identity and generated properties, so
     # bootstrap that configure as Linux (which supports shared libraries and
@@ -126,6 +133,13 @@ def toolchain(system: str, processor: str, path: Path, apple_sdk: str = "") -> N
 def probe(tmp: Path, system: str, processor: str, v8: bool,
           apple_sdk: str = "") -> dict[tuple[str, str], str]:
     root = make_root(tmp)
+    if apple_sdk and sys.platform != "darwin":
+        # CMake asks xcrun for a named SDK and takes a path as it is. The probe
+        # compiles nothing, so an empty SDK of the right name configures it.
+        names = {"iphoneos": "iPhoneOS.sdk", "iphonesimulator": "iPhoneSimulator.sdk"}
+        sdk = tmp / names[apple_sdk]
+        sdk.mkdir()
+        apple_sdk = str(sdk)
     report = tmp / "report.txt"
     command = ["cmake", "-S", str(PROBE), "-B", str(tmp / "build"),
                f"-DPROBE_ROOT={root}", f"-DPROBE_REPORT={report}",

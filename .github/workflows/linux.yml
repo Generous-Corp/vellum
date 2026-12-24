@@ -65,6 +65,8 @@ jobs:
             libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev \
             libxkbcommon-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev \
             mesa-vulkan-drivers ninja-build wayland-protocols xauth xvfb
+          # vellum.framework.design-import-locale reads CSS under it.
+          sudo locale-gen de_DE.UTF-8
 
       - name: Download and verify the locked Skia and Dawn archive
         shell: bash
@@ -126,7 +128,10 @@ jobs:
       - name: Test GPU pixel readback
         run: |
           set -euo pipefail
-          ctest --test-dir build-linux --output-on-failure --no-tests=error \
+          # The hosted runners have no GPU, so Mesa's software adapter renders
+          # this frame. A pass proves the pixels on that adapter only, not on a
+          # Linux GPU. --verbose prints the adapter's name when the test passes.
+          ctest --test-dir build-linux --verbose --no-tests=error \
             -R '^vellum\.gpu\.frame_readback_has_pixels$' \
             | tee build-linux/gpu-pixel-readback-ctest.log
           skip_status=0
@@ -139,6 +144,10 @@ jobs:
             echo "::error::could not inspect the GPU pixel readback CTest log" >&2
             exit "$skip_status"
           fi
+          if ! grep -E 'adapter=.' build-linux/gpu-pixel-readback-ctest.log; then
+            echo "::error::the GPU pixel readback probe did not name its adapter" >&2
+            exit 1
+          fi
 
       - name: Test Linux hosts
         run: |
@@ -146,7 +155,7 @@ jobs:
           # A host test that exits 77 (no display, XTest or session bus) is a
           # CTest skip, which would pass this step without exercising X11 or
           # AT-SPI. Every selected test must actually pass.
-          xvfb-run -a dbus-run-session -- ctest --test-dir build-linux \
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux \
             -L linux-host --no-tests=error --output-on-failure \
             | tee build-linux/linux-host-ctest.log
           if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' build-linux/linux-host-ctest.log; then
@@ -179,6 +188,8 @@ jobs:
             libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev \
             libxkbcommon-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev \
             mesa-vulkan-drivers ninja-build wayland-protocols xauth xvfb
+          # vellum.framework.design-import-locale reads CSS under it.
+          sudo locale-gen de_DE.UTF-8
 
       - name: Download and verify the locked Skia and Dawn archive
         shell: bash
@@ -301,7 +312,7 @@ jobs:
       - name: Test Linux hosts
         run: |
           set -euo pipefail
-          xvfb-run -a dbus-run-session -- ctest --test-dir build-linux-arm64 \
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux-arm64 \
             -L linux-host --no-tests=error --output-on-failure \
             | tee build-linux-arm64/linux-host-ctest.log
           if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' build-linux-arm64/linux-host-ctest.log; then
@@ -309,11 +320,26 @@ jobs:
             exit 1
           fi
 
-      - name: Test native Vulkan pixel readback
+      - name: Test GPU pixel readback
         run: |
           set -euo pipefail
-          ./build-linux-arm64/vellum-gpu-frame-readback-test 2>&1 | tee build-linux-arm64/vulkan-pixel-readback.log
-          if grep -Eiq 'software|llvmpipe|lavapipe|swiftshader' build-linux-arm64/vulkan-pixel-readback.log; then
-            echo "::error::software Vulkan adapter was used for the Linux ARM64 pixel proof" >&2
+          # The hosted runners have no GPU, so Mesa's software adapter renders
+          # this frame. A pass proves the pixels on that adapter only, not on a
+          # Linux GPU. --verbose prints the adapter's name when the test passes.
+          ctest --test-dir build-linux-arm64 --verbose --no-tests=error \
+            -R '^vellum\.gpu\.frame_readback_has_pixels$' \
+            | tee build-linux-arm64/gpu-pixel-readback-ctest.log
+          skip_status=0
+          grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' \
+            build-linux-arm64/gpu-pixel-readback-ctest.log || skip_status=$?
+          if [[ "$skip_status" -eq 0 ]]; then
+            echo "::error::the GPU pixel readback probe was skipped; this lane requires it to pass" >&2
+            exit 1
+          elif [[ "$skip_status" -ne 1 ]]; then
+            echo "::error::could not inspect the GPU pixel readback CTest log" >&2
+            exit "$skip_status"
+          fi
+          if ! grep -E 'adapter=.' build-linux-arm64/gpu-pixel-readback-ctest.log; then
+            echo "::error::the GPU pixel readback probe did not name its adapter" >&2
             exit 1
           fi

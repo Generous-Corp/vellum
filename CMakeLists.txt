@@ -17,11 +17,6 @@ endif()
 # that adds Vellum with add_subdirectory().
 include(cmake/VellumMsvcRuntime.cmake)
 
-# MSVC otherwise reads sources and writes string literals in the machine's code
-# page, where a character such as U+65E5 has no encoding and becomes '?'.
-# Every other compiler Vellum uses already takes both as UTF-8.
-add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>")
-
 # Executables and DLLs share one directory on Windows (no rpath there).
 include(cmake/VellumWindowsRuntimeLayout.cmake)
 
@@ -76,6 +71,18 @@ if(VELLUM_ENABLE_ADDRESS_SANITIZER)
     endif()
     add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(cmake/VellumElfExports.cmake)
+    # GCC marks an inline function's static STB_GNU_UNIQUE, which the loader
+    # shares by name across the whole process, two plug-ins included, and which
+    # keeps a library from ever unloading.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-gnu-unique>")
+    endif()
+    # Once every library exists, so that a new one is covered too.
+    cmake_language(DEFER CALL vellum_limit_elf_exports)
 endif()
 
 # The minimum macOS every Vellum binary declares. It is 13.3, not the 13.0 the
@@ -193,6 +200,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-gpu)
     endif()
 
     add_subdirectory(apps/gpu-native)
+endif()
+
+if(CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$" AND TARGET vellum-gpu)
     add_subdirectory(apps/gpu-adapter-probe)
 endif()
 
@@ -459,11 +469,6 @@ if(VELLUM_BUILD_TESTS)
                 "$<TARGET_FILE:vellum-gpu>"
                 "$<TARGET_FILE:vellum-skia-dawn-provider>"
                 ${_vellum_provider_map_args})
-        if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-            add_test(NAME vellum.provider-std-exceptions
-                COMMAND "${CMAKE_COMMAND}" "-DMAP=${VELLUM_WINDOWS_PROVIDER_MAP}"
-                    -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu-runtime/tests/check_windows_std_exceptions.cmake")
-        endif()
         if(APPLE)
             # Every in-tree consumer of the provider (apps, tools and tests)
             # finds each symbol it binds or coalesces exported by the built
@@ -636,7 +641,6 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DVELLUM_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                 "-DVELLUM_INSTALL_CONSUMER_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/apps/minimal-scene"
-                "-DVELLUM_INSTALL_CONSUMER_MEASURES_TEXT=$<TARGET_EXISTS:vellum-gpu>"
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
                 "-DTEST_CONFIG=$<CONFIG>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunInstallConsumer.cmake")
@@ -1159,7 +1163,7 @@ configure_package_config_file(
     cmake/VellumConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfig.cmake"
     INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Vellum"
-    PATH_VARS CMAKE_INSTALL_DATADIR CMAKE_INSTALL_BINDIR)
+    PATH_VARS CMAKE_INSTALL_DATADIR)
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/VellumConfigVersion.cmake"
     VERSION "${PROJECT_VERSION}"

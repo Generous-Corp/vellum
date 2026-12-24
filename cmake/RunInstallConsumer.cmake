@@ -13,30 +13,7 @@ endif()
 set(_work "${VELLUM_BUILD_DIR}/${VELLUM_INSTALL_CONSUMER_WORK}")
 set(_prefix "${_work}/prefix")
 set(_consumer_build "${_work}/build")
-if(CMAKE_HOST_WIN32)
-    # On Windows the libraries are copied beside the program and look for the
-    # fonts in the directories above it. Inside the build tree they would find
-    # that tree's own fonts and hide a package that does not deliver them.
-    string(SHA256 _build_id "${VELLUM_BUILD_DIR}")
-    string(SUBSTRING "${_build_id}" 0 12 _build_id)
-    file(TO_CMAKE_PATH "$ENV{TEMP}" _temp)
-    if(NOT IS_DIRECTORY "${_temp}")
-        message(FATAL_ERROR "TEMP does not name a directory: '${_temp}'")
-    endif()
-    set(_consumer_build "${_temp}/vellum-${_build_id}-${VELLUM_INSTALL_CONSUMER_WORK}")
-    cmake_path(GET _consumer_build PARENT_PATH _directory)
-    while(TRUE)
-        if(EXISTS "${_directory}/share/vellum/fonts")
-            message(FATAL_ERROR "the consumer would find fonts that are not its own in ${_directory}")
-        endif()
-        cmake_path(GET _directory PARENT_PATH _parent)
-        if(_parent STREQUAL _directory)
-            break()
-        endif()
-        set(_directory "${_parent}")
-    endwhile()
-endif()
-file(REMOVE_RECURSE "${_work}" "${_consumer_build}")
+file(REMOVE_RECURSE "${_work}")
 
 set(_config_args)
 if(DEFINED TEST_CONFIG AND NOT TEST_CONFIG STREQUAL "")
@@ -105,27 +82,4 @@ if(NOT _test_result EQUAL 0)
     message(FATAL_ERROR
         "installed-SDK consumer test failed (${_test_result})\n"
         "${_test_stdout}\n${_test_stderr}")
-endif()
-if(CMAKE_HOST_WIN32)
-    # Control: the program passes only with the fonts copied beside it.
-    if(VELLUM_INSTALL_CONSUMER_MEASURES_TEXT)
-        file(GLOB _fonts "${_consumer_build}/share/vellum/fonts"
-            "${_consumer_build}/*/share/vellum/fonts")
-        if(NOT _fonts)
-            message(FATAL_ERROR "no fonts were copied beside the consumer")
-        endif()
-        file(REMOVE_RECURSE ${_fonts})
-        execute_process(
-            COMMAND "${CMAKE_CTEST_COMMAND}" ${_ctest_args}
-            RESULT_VARIABLE _control_result
-            OUTPUT_VARIABLE _control_stdout
-            ERROR_VARIABLE _control_stderr)
-        string(FIND "${_control_stdout}" "text was not measured" _named)
-        if(_control_result EQUAL 0 OR _named EQUAL -1)
-            message(FATAL_ERROR
-                "without its fonts the consumer has to say that text was not measured "
-                "(${_control_result})\n${_control_stdout}\n${_control_stderr}")
-        endif()
-    endif()
-    file(REMOVE_RECURSE "${_consumer_build}")
 endif()

@@ -96,18 +96,15 @@ DEBT_SPELLINGS = {
     for debt, header in DEBT_HEADERS.items()
 }
 DEBTS = {debt: spellings[0] for debt, spellings in DEBT_SPELLINGS.items()}
-# Two type descriptors MSVC leaves in the provider for names the debts below
-# declare: `const LevelDisplay`, and the std::function wrapper of the closure in
-# WaveformRecorder::set_state. The number is the closure's scope in the function.
-_MSVC_LEVEL_DISPLAY = rf"^typeinfo for const {_NS}::view::LevelDisplay$"
-_MSVC_RECORDER_CLOSURE = (
-    rf"^typeinfo for std::_Func_impl_no_alloc<`{_NS}::view::WaveformRecorder::set_state"
-    rf"\({_NS}::view::WaveformRecorder::State, {_NS}::view::Notify\)'::`\d+'::<lambda_1>, void>$")
 # Declared Phase-6 name debts (owner ruling 2026-10-25). Each matches the
 # demangled symbols of one Pulp view-core definition whose name reads as audio
 # but which no view-audio floor rule attributes to view-audio. `rules` names the
 # checks it may answer; `file` is the Pulp source that defines it.
 _RTTI_PREFIX = r"(?:(?:typeinfo name for|typeinfo for|vtable for) )?"
+# The compiler may split a cold path out of a function. LLVM's demangler writes
+# it as `name (.cold.N)`, GNU's as `name [clone .cold]`.
+_COLD_PART = r" (?:\(\.cold\.\d+\)|\[clone \.cold(?:\.\d+)?\])"
+_COLD = rf"(?:{_COLD_PART})?"
 # WaveformRecorder::set_state stores one closure in a std::function. libc++ names
 # that wrapper __func<closure...>, matched in the debt itself; libstdc++ emits
 # these two members of _Function_handler instead, and only they are declared.
@@ -115,18 +112,18 @@ _RECORDER_FUNCTION_HANDLER = (
     rf"^std::_Function_handler<void \(\), {_NS}::view::WaveformRecorder::set_state"
     rf"\({_NS}::view::WaveformRecorder::State, {_NS}::view::Notify\)::\{{lambda\(\)#1\}}>::"
     r"(?:_M_invoke\(std::_Any_data const&\)"
-    r"|_M_manager\(std::_Any_data&, std::_Any_data const&, std::_Manager_operation\))$")
+    rf"|_M_manager\(std::_Any_data&, std::_Any_data const&, std::_Manager_operation\)){_COLD}$")
 NAME_DEBTS = {
     "view-core-level-display": {
         "rules": ["no-audio-symbols"],
-        "pattern": rf"^{_RTTI_PREFIX}{_NS}::view::LevelDisplay(?:::|$)|{_MSVC_LEVEL_DISPLAY}",
+        "pattern": rf"^{_RTTI_PREFIX}{_NS}::view::LevelDisplay(?:::|$)",
         "file": "core/view/src/data_display.cpp",
         "owner": "Phase 6",
     },
     "view-core-waveform-recorder": {
         "rules": ["no-audio-symbols"],
         "pattern": rf"^{_RTTI_PREFIX}(?:std::__1::__function::__func<)?{_NS}::view::WaveformRecorder(?:::|$)"
-                   rf"|{_RECORDER_FUNCTION_HANDLER}|{_MSVC_RECORDER_CLOSURE}",
+                   rf"|{_RECORDER_FUNCTION_HANDLER}",
         "file": "core/view/src/widgets.cpp",
         "owner": "Phase 6",
     },
@@ -162,8 +159,6 @@ REFERENCE_DEBTS = {
         "owner": "Phase 6",
     },
 }
-# The compiler may split a cold path out of a function as `name (.cold.N)`.
-_COLD = r"(?: \(\.cold\.\d+\))?"
 PLUGIN_VIEW_HOST_EXPORTS = (
     rf"^{_NS}::view::PluginViewHost::create\({ _NS}::view::View&, { _NS}::view::PluginViewHost::Size\){_COLD}$",
     rf"^{_NS}::view::PluginViewHost::create\({ _NS}::view::View&, { _NS}::view::PluginViewHost::Options const&\){_COLD}$",
@@ -175,6 +170,8 @@ PLUGIN_VIEW_HOST_EXPORTS = (
 
 
 def has_complete_plugin_view_host_exports(symbols: list[str]) -> bool:
+    # A cold part alone is not the function.
+    symbols = [symbol for symbol in symbols if not re.search(rf"{_COLD_PART}$", symbol)]
     return all(any(re.search(pattern, symbol) for symbol in symbols)
                for pattern in PLUGIN_VIEW_HOST_EXPORTS)
 

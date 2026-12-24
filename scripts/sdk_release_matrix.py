@@ -677,6 +677,7 @@ installed_gpu_package relocatable_cmake_package sterile_consumer_configure steri
 sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_inert
 installed_mirror_single_skia_provider""".split())
 INTEL_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_x64_binaries", "installed_cli_identity"}
+LINUX_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_diagnose_gpu"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
@@ -906,7 +907,8 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
             raise ValueError("SDK receipt claims differ from the verified artifact")
         check_mirror(record["mirror"])
         if not application:
-            required = INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64" else GPU_MIRROR_CHECKS
+            required = (INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64"
+                        else LINUX_GPU_MIRROR_CHECKS if platform.startswith("linux-") else GPU_MIRROR_CHECKS)
             if not success_checks(record.get("checks"), required):
                 raise ValueError("SDK receipt has incomplete installed checks")
             return

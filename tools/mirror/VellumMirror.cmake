@@ -422,9 +422,9 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         endforeach()
         # Vellum's host owns Dawn's process-global proc table. Pulp's
         # PULP_DAWN_PROCS_HOST_OWNED switch compiles the device library with
-        # no native installer, so a mirrored GpuSurface or GpuCompute fails
-        # until the host registers one through
-        # pulp::render::set_dawn_proc_installer(). The sources are unchanged.
+        # no native installer, so a GpuSurface or GpuCompute fails until the
+        # host registers gpu-runtime's Dawn bootstrap, or an installer through
+        # set_dawn_proc_installer().
         # A ported file tests the switch under its Vellum spelling, so both
         # names are defined.
         # A receipt whose pulp-gpu-device forwards to gpu-runtime compiles no
@@ -434,6 +434,8 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
            AND NOT VELLUM_MIRROR_TARGET_${_tkey}_IN_TREE_INTERFACES)
             target_compile_definitions("${_vellum_mirror_target}" PRIVATE
                 PULP_DAWN_PROCS_HOST_OWNED=1 VELLUM_DAWN_PROCS_HOST_OWNED=1)
+            target_include_directories("${_vellum_mirror_target}" PRIVATE
+                "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
         endif()
         target_compile_options("${_vellum_mirror_target}" PRIVATE
             ${_vellum_mirror_prefix_maps})
@@ -583,8 +585,9 @@ if(TARGET pulp-view-core)
 endif()
 
 # The remaining packaging rules share one platform split. Darwin keeps its
-# symbol-list and re-export controls. Other declared platforms use ordinary
-# shared-library exports; equivalent export controls are not implemented.
+# symbol-list and re-export controls. The top-level build limits what every
+# library exports on Linux (cmake/VellumElfExports.cmake); the other declared
+# platforms use ordinary shared-library exports.
 vellum_mirror_require_packaging()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set(_vellum_mirror_install_rpath "@loader_path;@loader_path/../../${CMAKE_INSTALL_LIBDIR}")
@@ -593,7 +596,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 else()
     set(_vellum_mirror_install_rpath "")
 endif()
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$")
     message(STATUS
         "Vellum: ${CMAKE_SYSTEM_NAME} mirror libraries omit Darwin "
         "-exported_symbols_list, -unexported_symbols_list, and re-export controls, "
@@ -802,6 +805,13 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         target_link_libraries("${_library}" PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_whole}>"
             ${_third_party})
+        # The runtime unit compiles pugixml and exports none of it, so on
+        # Linux the state unit, which parses with it too, carries its own copy.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _vellum_mirror_unit STREQUAL "state-core")
+            target_sources("${_library}" PRIVATE
+                "${VELLUM_MIRROR_SOURCE_DIR}/external/pugixml/pugixml.cpp")
+            target_compile_features("${_library}" PRIVATE cxx_std_20)
+        endif()
         if(WIN32)
             vellum_mirror_windows_export_def("${_image}"
                 "vellum-mirror-${_vellum_mirror_unit}${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 1 ${_whole})
@@ -867,26 +877,10 @@ if(WIN32 AND TARGET vellum-skia-dawn-provider)
     # loop's DWM call; as a DLL it must name the import libraries they use
     # (unresolved at link time in hosted run 49604232236).
     target_link_libraries(vellum-skia-dawn-provider PRIVATE d3dcompiler opengl32 usp10 dwmapi)
-    # Export Vellum's names and no others, as the Linux libraries do. Every
-    # symbol of every archive and object is over the 65535 a DLL can hold (ARM64
-    # reached 66368 with export-all beside the list).
-    set(_vellum_provider_namespaces vellum gpu_runtime "${VELLUM_MIRROR_ROOT_NAMESPACE}")
-    foreach(_binary IN LISTS VELLUM_MIRROR_BINARY_DATA_TARGETS)
-        string(MAKE_C_IDENTIFIER "${_binary}" _key)
-        string(TOUPPER "${_key}" _key)
-        list(APPEND _vellum_provider_namespaces "${VELLUM_MIRROR_BINARY_${_key}_NAMESPACE}")
-    endforeach()
-    if(VELLUM_ENABLE_TRACING)
-        list(APPEND _vellum_provider_namespaces perfetto protozero)
-    endif()
-    list(REMOVE_DUPLICATES _vellum_provider_namespaces)
-    # Executables link the provider ahead of the static vellum-graphics it
-    # contains. Exporting that library's symbols too makes both use the
-    # provider's copy, and so one MaterialRegistry; otherwise a material an
-    # application registers is unknown to the renderer.
-    if(VELLUM_ENABLE_GRAPHICS)
-        vellum_mirror_windows_provider_collect(vellum-graphics)
-    endif()
+    # The provider also compiles its own objects (graphics/src: SkiaDawnSurface
+    # and the rest). The generated list covers only the whole-archived mirror
+    # libraries, so CMake's export-all supplies the provider's own symbols.
+    set_target_properties(vellum-skia-dawn-provider PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
     # Dawn's wgpu* C entry points live in its own archive, which the provider
     # links but does not whole-archive; export just those names so the harness
     # and GPU tests link against the provider (6 unresolved externals each in
@@ -896,8 +890,7 @@ if(WIN32 AND TARGET vellum-skia-dawn-provider)
         set(_vellum_dawn_c_api C_API_TARGETS VellumGpuRuntime::Dawn C_API_PREFIX wgpu)
     endif()
     vellum_mirror_windows_provider_export_def(vellum-skia-dawn-provider
-        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 0 ${_vellum_dawn_c_api}
-        OWN_NAMESPACES ${_vellum_provider_namespaces})
+        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 0 ${_vellum_dawn_c_api})
 endif()
 
 # Service discovery (ServiceBrowser, ServicePublisher and the Bonjour backend

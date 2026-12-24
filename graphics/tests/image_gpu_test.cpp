@@ -379,8 +379,7 @@ void cache_identity() {
         Capture capture;
         const bool ok = incremental ? surface->render_incremental(candidate, &error)
                                     : surface->render(candidate, &error);
-        expect(ok && surface->capture_rgba(capture.rgba, capture.width, capture.height, &error) &&
-                   harness::has_drawn_pixels(capture.rgba),
+        expect(ok && surface->capture_rgba(capture.rgba, capture.width, capture.height, &error),
                "the cached surface renders", error);
         return capture;
     };

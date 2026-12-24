@@ -1956,10 +1956,10 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 template["unit"] = path.stem
                 if key == "windows-arm64":
                     template["configure"]["identity"] = {
-                        **template["configure"]["identity"], "processor": "arm64", "system": "Windows"
+                        **template["configure"]["identity"], "processor": "ARM64", "system": "Windows"
                     }
                     template["configure"]["options"]["CMAKE_SYSTEM_NAME"] = "Windows"
-                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "arm64"
+                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "ARM64"
                 path.write_text(json.dumps(template))
                 self.assertIn(f"{path.relative_to(root)}: no indexed Pulp export covers this manifest",
                               self.proof_errors(root))
@@ -2560,7 +2560,7 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertRegex(job, rf"-D{option}=ON\b")
             self.assertNotRegex(job, rf"-D{option}=OFF\b")
         self.assertIn('-DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"', job)
-        self.assertIn("xvfb-run -a dbus-run-session -- ctest", job)
+        self.assertIn('xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest', job)
         self.assertIn("-L linux-host --no-tests=error", job)
         # The installed mirror export and its per-platform refusal run on the
         # Linux build, where the package is built for Linux.
@@ -2652,7 +2652,7 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("--platform linux-arm64 ", job[fetch:smoke])
         self.assertIn('"$VELLUM_VIEW_AUDIO_ARCHIVE" <<\'PY\'', job[smoke:])
         self.assertIn("view_audio_archive=Path(sys.argv[5])", job[smoke:])
-        self.assertIn("software Vulkan adapter", job)
+        self.assertIn("frame_readback_has_pixels", job)
         self.assertIn("-L linux-host --no-tests=error", job)
         index = json.loads(
             (ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8")
@@ -3982,19 +3982,22 @@ class RunnerPolicyTests(unittest.TestCase):
             fake = tools / "ccache"
             fake.write_text("#!/bin/sh\necho 'ccache version 4.11'\n", encoding="utf-8")
             fake.chmod(0o755)
+            # A host may have its own ccache in /usr/bin, so the case without one
+            # runs with only the command the gate needs besides it.
             bare = Path(temporary) / "bare"
             bare.mkdir()
+            (bare / "head").symlink_to(shutil.which("head"))
 
             def run(event: str, ref: str, *, storage: str = attached, remote_only: str = "true",
                     with_ccache: bool = True) -> str:
                 env_file = Path(temporary) / "github_env"
                 env_file.write_text("", encoding="utf-8")
-                env = {"PATH": f"{tools if with_ccache else bare}:/usr/bin:/bin",
+                env = {"PATH": f"{tools}:/usr/bin:/bin" if with_ccache else str(bare),
                        "GITHUB_ENV": str(env_file), "GITHUB_EVENT_NAME": event,
                        "GITHUB_REF": ref, "CCACHE_REMOTE_STORAGE": storage,
                        "CCACHE_REMOTE_ONLY": remote_only}
-                subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, check=True,
-                               capture_output=True, text=True)
+                subprocess.run([shutil.which("bash"), "-euo", "pipefail", "-c", script], env=env,
+                               check=True, capture_output=True, text=True)
                 return env_file.read_text(encoding="utf-8")
 
             on = f"VELLUM_CCACHE_LAUNCHER={fake}\nCCACHE_COMPILERCHECK=content\n"
@@ -4809,9 +4812,7 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
             ("x64", '["windows-2022"]', "windows-x64", "ON"),
             ("ARM64", '["windows-11-arm"]', "windows-arm64", "OFF"),
         ])
-        # Both legs test the installed gpu-runtime package with the locked archive.
-        download = job.split("- name: Download and verify the locked Skia and Dawn archive\n", 1)[1]
-        self.assertTrue(download.startswith("        shell: bash\n"))
+        self.assertIn("        if: matrix.mirror_gpu == 'ON'\n", job)
         self.assertIn("      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}\n", job)
         self.assertIn("      WINDOWS_ARCH: ${{ matrix.arch }}\n", job)
         self.assertIn("      WINDOWS_RENDERER_PLATFORM: ${{ matrix.renderer_platform }}\n", job)

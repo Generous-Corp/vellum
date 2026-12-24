@@ -13,11 +13,9 @@ to a file the scan reads, inside the install tree.
 from __future__ import annotations
 
 import hashlib
-import os
 from pathlib import Path
 import re
 import struct
-from typing import Iterable
 
 from sdk_target_profile import ArtifactError
 
@@ -95,92 +93,6 @@ def clear_macho_signature_padding(path: Path) -> None:
     padding = reserved - used
     data[start + used:start + reserved] = bytes(padding)
     path.write_bytes(data)
-
-
-# What a shipped Windows binary names instead of a builder directory.
-NEUTRAL_ROOT = "V:\\vellum-root"
-# The files a compiler or linker writes. A builder path anywhere else is a
-# mistake in what the build installs, to be fixed there and not rewritten.
-COMPILED_SUFFIXES = (".lib", ".dll", ".exe", ".obj", ".pyd", ".node")
-
-
-def windows_path_forms(path: str) -> list[str]:
-    """`path` with its long and its short (8.3) spelling, where Windows gives them."""
-    forms = [path]
-    if os.name == "nt":
-        import ctypes
-
-        buffer = ctypes.create_unicode_buffer(32768)
-        for convert in (ctypes.windll.kernel32.GetLongPathNameW, ctypes.windll.kernel32.GetShortPathNameW):
-            if convert(path, buffer, len(buffer)):
-                forms.append(buffer.value)
-    return list(dict.fromkeys(forms))
-
-
-def builder_root_patterns(forms: list[str]) -> list[tuple[re.Pattern[bytes], re.Pattern[bytes], str]]:
-    """(replace, detect, encoding) for one directory, given its spellings.
-
-    A build writes it with either separator, doubled when escaped, in any case,
-    in UTF-8 or UTF-16, and each component long or short. `replace` matches only
-    a whole directory prefix: a separator or the end of a string follows.
-    `detect` is wider, any occurrence that does not run on into a longer name,
-    so a spelling `replace` passes over is refused rather than shipped.
-    """
-    split = [[part for part in re.split(r"[\\/]+", form) if part] for form in forms]
-    if len(split[0]) < 3 or any(len(parts) != len(split[0]) for parts in split):
-        raise ArtifactError(f"builder root is too broad or its spellings disagree: {forms!r}")
-    patterns = []
-    for encoding in ("utf-8", "utf-16-le"):
-        def one_of(texts):
-            return b"(?:" + b"|".join(re.escape(text.encode(encoding)) for text in texts) + b")"
-
-        separator = one_of(("\\", "/")) + b"+"
-        body = separator.join(one_of(sorted(set(component), key=len, reverse=True)) for component in zip(*split))
-        end = b"(?=" + one_of(("\\", "/", "\0", '"', "'", ";", "\r", "\n")) + b"|\\Z)"
-        runs_on = b"(?!" + one_of("abcdefghijklmnopqrstuvwxyz0123456789_-") + b")"
-        patterns.append((re.compile(body + end, re.IGNORECASE), re.compile(body + runs_on, re.IGNORECASE),
-                         encoding))
-    return patterns
-
-
-def rewrite_builder_roots(install_tree: Path, roots: Iterable[str], keep: Iterable[str] = (),
-                          forms=windows_path_forms) -> dict[str, int]:
-    """Replace builder directories in compiled files, then refuse any file naming one.
-
-    cl.exe writes each object's full path into the object (and lib.exe into the
-    member names), and __FILE__ expands to the full source path; MSVC has no
-    supported prefix map for either, third-party sources included. The
-    replacement has the match's length, so no offset or size moves. Runs before
-    anything derives a checksum, identity or digest from the files. `keep` names
-    signed vendor files, which are not ours to change (and are still checked).
-    Returns the replacements per file.
-    """
-    patterns = [pattern for root in sorted(set(roots), key=len, reverse=True)
-                for pattern in builder_root_patterns(forms(root))]
-    kept = set(keep)
-    replaced: dict[str, int] = {}
-    left = []
-    for path in sorted(install_tree.rglob("*")):
-        if path.is_symlink() or not path.is_file():
-            continue
-        relative = path.relative_to(install_tree).as_posix()
-        data = original = path.read_bytes()
-        if relative not in kept and path.suffix.lower() in COMPILED_SUFFIXES:
-            count = 0
-            for replace, _, encoding in patterns:
-                unit = len("a".encode(encoding))
-                data, found = replace.subn(lambda match: (NEUTRAL_ROOT + "_" * len(match.group()))[
-                    :len(match.group()) // unit].encode(encoding), data)
-                count += found
-            if data != original:
-                path.write_bytes(data)
-                replaced[relative] = count
-                print(f"{relative}: {count} builder paths replaced")
-        if any(detect.search(data) for _, detect, _ in patterns):
-            left.append(relative)
-    if left:
-        raise ArtifactError(f"shipped files still name a builder directory: {', '.join(left)}")
-    return replaced
 
 
 def native_identity(kind: str, relative: str, commit: str, target: str) -> bytes:
@@ -478,13 +390,6 @@ def normalize_pe_binary(path: Path, relative: str, commit: str, target: str) -> 
                 if size < 24 or pointer + size > len(data) or data[pointer:pointer + 4] != b"RSDS":
                     raise ArtifactError(f"installed PE file has a malformed CodeView record: {path}")
                 data[pointer + 4:pointer + 20] = identity[4:20]
-                # The record ends in the program database's full path; no
-                # database ships, so only its name stays, in the same space.
-                path_end = data.find(b"\0", pointer + 24, pointer + size)
-                if path_end >= 0:
-                    database = bytes(data[pointer + 24:path_end])
-                    name = database[max(database.rfind(b"\\"), database.rfind(b"/")) + 1:]
-                    data[pointer + 24:pointer + size] = name.ljust(size - 24, b"\0")
     checksum_offset = optional + 64
     struct.pack_into("<I", data, checksum_offset, pe_checksum(data, checksum_offset))
     path.write_bytes(data)

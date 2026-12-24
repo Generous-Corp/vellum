@@ -133,7 +133,6 @@ std::atomic<bool> enclose_group_layers{true};
 std::atomic<bool> enclose_vector_assets{true};
 std::atomic<bool> enclose_effects{true};
 std::atomic<bool> enclose_backdrops{true};
-std::atomic<bool> enclose_clearing_groups{true};
 
 std::atomic<std::uint32_t> failing_recreations{0U};
 std::atomic<std::uint32_t> losing_recreations{0U};
@@ -1656,13 +1655,6 @@ bool close_over_layers(const Scene& scene, const std::vector<PaintCommand>& comm
     std::vector<PixelRect> layers;
     std::vector<Extent> extents;
     for (std::size_t begin = 0; begin < commands.size(); ++begin) {
-        // The layer of a group that empties its backdrop reaches as far as the
-        // clip, cached or not, so a cut anywhere in the frame resizes it and can
-        // move its pixels by a level.
-        if (enclose_clearing_groups && commands[begin].kind == PaintCommand::Kind::begin_layer &&
-            blend_mode_clears_backdrop(commands[begin].blend_mode)) {
-            return false;
-        }
         // An effect group's filters and backdrop do not reproduce through a
         // partial clip, cached or not: its whole painted area, and the area
         // its backdrop samples, are redrawn together.
@@ -4247,8 +4239,6 @@ private:
         while (!state->finished.load(std::memory_order_acquire) &&
                std::chrono::steady_clock::now() < deadline) {
             context_->checkAsyncWorkCompletion();
-            // The submit above waited for the GPU, so this check mostly ends it.
-            if (state->finished.load(std::memory_order_acquire)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         if (!state->finished.load(std::memory_order_acquire)) {
@@ -4520,7 +4510,6 @@ void set_partial_redraw_rules(const PartialRedrawRules& rules) noexcept {
     enclose_vector_assets = rules.enclose_vector_assets;
     enclose_effects = rules.enclose_effects;
     enclose_backdrops = rules.enclose_backdrops;
-    enclose_clearing_groups = rules.enclose_clearing_groups;
 }
 
 PartialRedrawRules partial_redraw_rules() noexcept {
@@ -4532,8 +4521,7 @@ PartialRedrawRules partial_redraw_rules() noexcept {
             .enclose_group_layers = enclose_group_layers,
             .enclose_vector_assets = enclose_vector_assets,
             .enclose_effects = enclose_effects,
-            .enclose_backdrops = enclose_backdrops,
-            .enclose_clearing_groups = enclose_clearing_groups};
+            .enclose_backdrops = enclose_backdrops};
 }
 
 void set_rectangle_batching(bool enabled) noexcept { rectangle_batching = enabled; }
@@ -4559,8 +4547,6 @@ void fail_plot_draws(std::uint32_t count) noexcept { failing_plot_draws = count;
 void fail_surface_rebuilds(std::uint32_t count) noexcept { failing_rebuilds = count; }
 
 void lose_device_during_frames(std::uint32_t count) noexcept { losing_frames = count; }
-
-const void* renderer_material_registry() noexcept { return &MaterialRegistry::shared(); }
 
 #if SK_MILESTONE >= 160
 void oom_during_submits(std::uint32_t count) noexcept { ooming_submits = count; }

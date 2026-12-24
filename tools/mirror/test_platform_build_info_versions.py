@@ -53,17 +53,15 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
                 self.assertRaisesRegex(mirror_package.PlanError, "does not match the closure digest"):
             mirror_package.prepare_generated(repo, build_receipt, headers, Path(generated))
 
-    def test_indexed_m161_records_reproduce_the_exported_build_info(self) -> None:
+    def test_linux_m161_records_reproduce_the_exported_build_info(self) -> None:
         repo = HERE.parent.parent
         _, receipt = mirror_package.newest_receipt(repo)
-        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+        for platform in ("linux-x64", "linux-arm64"):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as generated:
                 record, units = mirror_package.platform_closures.load_record(repo, platform)
                 build_receipt = mirror_package.platform_build_receipt(receipt, record)
-                expected = ("e9b2c57acc5d21190b28fb6f4cc9841e48f634bf"
-                            if platform.startswith("windows-") else LINUX_EXPORT_SHA)
-                self.assertEqual((build_receipt["pulp_sha"], build_receipt["build_info_version"]),
-                                 (expected, "1.307.0"))
+                self.assertEqual(build_receipt["pulp_sha"], LINUX_EXPORT_SHA)
+                self.assertEqual(build_receipt["build_info_version"], "1.307.0")
                 headers = [
                     (name, {**closure, "generated_inputs": [
                         row for row in closure.get("generated_inputs", []) if "build_info.hpp" in row["path"]

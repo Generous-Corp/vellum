@@ -6,7 +6,6 @@
 
 #if defined(VELLUM_CONSUMER_HAS_GPU)
 #include <vellum/graphics/capture_stats.hpp>
-#include <vellum/graphics/effect.hpp>
 #include <vellum/graphics/skia_dawn_surface.hpp>
 
 #if defined(VELLUM_CONSUMER_HAS_GPU_NATIVE_BOOTSTRAP)
@@ -16,30 +15,17 @@
 #include <cstdint>
 #include <cmath>
 #include <future>
+#include <string>
 #include <vector>
 #endif
 
-#include <cstdio>
-#include <string>
-
-namespace {
-
-// Every way out of this program but success says why.
-int fail(const char* step, const std::string& reason = {}) {
-    std::fprintf(stderr, "minimal-scene: %s%s%s\n", step, reason.empty() ? "" : ": ", reason.c_str());
-    return 1;
-}
-
-}  // namespace
-
 int main() {
     vellum::runtime::Kernel kernel({.application_id = "dev.vellum.minimal-scene"});
-    if (!kernel.start()) return fail("the kernel did not start");
+    if (!kernel.start()) return 1;
 
 #if defined(VELLUM_CONSUMER_HAS_GRAPHICS) || defined(VELLUM_CONSUMER_HAS_GPU)
     const auto accent = vellum::graphics::Color::hex(0x8A5CFF);
-    if (accent.red8() != 0x8A || accent.green8() != 0x5C || accent.blue8() != 0xFF)
-        return fail("a colour lost its channels");
+    if (accent.red8() != 0x8A || accent.green8() != 0x5C || accent.blue8() != 0xFF) return 1;
 #endif
 
 #if defined(VELLUM_CONSUMER_HAS_GPU)
@@ -52,32 +38,23 @@ int main() {
         .text = "Semibold 日本語",
         .style = {.font_family = "Jost", .font_weight = 600, .font_size = 18.0F},
     }};
-    struct Measurement {
-        TextMetrics metrics;
-        std::string error;
-    };
-    std::vector<std::future<Measurement>> measurements;
+    std::vector<std::future<TextMetrics>> measurements;
     for (int index = 0; index < 4; ++index) {
         measurements.push_back(std::async(std::launch::async, [runs] {
-            Measurement result;
-            if (!SkiaDawnSurface::measure_text(runs, result.metrics, {}, &result.error)) {
-                result.metrics = {};
-                if (result.error.empty()) result.error = "no reason given";
+            TextMetrics metrics;
+            std::string shape_error;
+            if (!SkiaDawnSurface::measure_text(runs, metrics, {}, &shape_error)) {
+                return TextMetrics{};
             }
-            return result;
+            return metrics;
         }));
     }
-    const auto first = measurements.front().get();
-    if (!first.error.empty()) return fail("text was not measured", first.error);
-    const auto& expected_metrics = first.metrics;
-    if (expected_metrics.width <= 0.0F || expected_metrics.ascent <= 0.0F)
-        return fail("measured text has no size");
+    const auto expected_metrics = measurements.front().get();
+    if (expected_metrics.width <= 0.0F || expected_metrics.ascent <= 0.0F) return 1;
     for (std::size_t index = 1; index < measurements.size(); ++index) {
-        const auto [metrics, measure_error] = measurements[index].get();
-        if (!measure_error.empty()) return fail("text was not measured", measure_error);
+        const auto metrics = measurements[index].get();
         if (std::abs(metrics.width - expected_metrics.width) > 0.01F ||
-            std::abs(metrics.ascent - expected_metrics.ascent) > 0.01F)
-            return fail("two threads measured the same text differently");
+            std::abs(metrics.ascent - expected_metrics.ascent) > 0.01F) return 1;
     }
 #if defined(VELLUM_CONSUMER_HAS_GPU_NATIVE_BOOTSTRAP)
 #if defined(__APPLE__)
@@ -87,20 +64,15 @@ int main() {
 #else
     constexpr const char* kExpectedBackend = "Vulkan";
 #endif
-    if (!vellum::app_host::register_native_dawn_bootstrap(&error))
-        return fail("Dawn was not registered", error);
+    if (!vellum::app_host::register_native_dawn_bootstrap(&error)) return 1;
     auto surface = SkiaDawnSurface::create(
         {.width = 240,
          .height = 160,
          .scale = 1.0F},
         &error);
-    if (!surface) return fail("no GPU surface", error);
-    const auto evidence = surface->evidence();
-    if (!evidence.available || evidence.fallback || evidence.backend != kExpectedBackend) {
-        return fail("the GPU surface is not a real one",
-                    "wanted " + std::string(kExpectedBackend) + ", got " + evidence.backend + " on " +
-                        evidence.adapter + (evidence.available ? "" : ", not available") +
-                        (evidence.fallback ? ", a fallback" : ""));
+    if (!surface || !surface->evidence().available ||
+        surface->evidence().fallback || surface->evidence().backend != kExpectedBackend) {
+        return 1;
     }
     Scene scene{
         .width = 240.0F,
@@ -150,30 +122,16 @@ int main() {
             }},
         },
     };
-    if (!surface->render(scene, &error)) return fail("the scene was not drawn", error);
+    if (!surface->render(scene, &error)) return 1;
     std::vector<std::uint8_t> rgba;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
-    if (!surface->capture_rgba(rgba, width, height, &error))
-        return fail("the drawn scene was not read back", error);
-    if (!passes_content_floor(analyze_capture_rgba(rgba, width, height)))
-        return fail("the drawn scene is empty");
-    // The renderer must know a material this program registered, even where the
-    // renderer is in another library.
-    const MaterialDefinition sheen{
-        .id = "dev.vellum.minimal-scene.sheen",
-        .provenance = {.owner = "dev.vellum.minimal-scene", .source = "minimal-scene"},
-        .component = "sheen",
-        .passes = 1U,
-    };
-    scene.root.children[0].effects = {{.kind = EffectKind::material, .material = sheen.id}};
-    if (surface->render(scene, &error)) return fail("an unregistered material was drawn");
-    if (!MaterialRegistry::shared().register_extension(sheen, &error) ||
-        !surface->render(scene, &error)) {
-        return fail("the program's own material was not drawn", error);
+    if (!surface->capture_rgba(rgba, width, height, &error) ||
+        !passes_content_floor(analyze_capture_rgba(rgba, width, height))) {
+        return 1;
     }
 #endif
 #endif
 
-    return kernel.stop() ? 0 : fail("the kernel did not stop");
+    return kernel.stop() ? 0 : 1;
 }

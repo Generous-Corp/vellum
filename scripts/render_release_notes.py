@@ -9,10 +9,15 @@ VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 RUN = r"[1-9][0-9]*-[1-9][0-9]*"
 MACOS_SDK_MINIMUM = "13.3"
 MACOS_CLI_MINIMUM = "15"
+# What the shipped libraries need, checked by vellum.linux-library-versions with
+# the same limits (cmake/VellumElfExports.cmake). GCC 13.2 ships GLIBCXX_3.4.32.
+LINUX_GLIBC_MINIMUM = "2.38"
+LINUX_LIBSTDCXX_MINIMUM = "3.4.32"
 PLATFORM_MINIMUMS = {
     "macOS": f"{MACOS_SDK_MINIMUM}+ for SDK libraries, {MACOS_CLI_MINIMUM}+ for CLI and native app bundles",
     "Windows": "Windows 10+",
-    "Linux": "Linux toolchain floor not declared",
+    "Linux": (f"glibc {LINUX_GLIBC_MINIMUM}+ and libstdc++ with GLIBCXX_{LINUX_LIBSTDCXX_MINIMUM} (GCC 13.2+) for "
+              "SDK libraries; Ubuntu 24.04+, not 22.04"),
     "iOS device": "iOS 16+",
     "iOS simulator": "iOS 16+",
     "Android": "API 26+",
@@ -46,16 +51,6 @@ LEGACY_BODY = (
     "native and browser-Wasm proof lanes. It is not a Pulp dependency or a\n"
     "broad platform support claim.\n"
 )
-
-
-# What a script or an application sees differently from the release before, by
-# tag. CHANGELOG.md says the same.
-CHANGED_BEHAVIOR = {
-    "v0.2.13": (
-        "- In a script that uses strict mode, `this` in an `on()` handler is now `undefined`, not `null`. "
-        "In other scripts it is still the global object."
-    ),
-}
 
 
 def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False) -> str:
@@ -143,8 +138,6 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
                                   if prefix in available_packages))
     if len(available_packages) > 1:
         sections.append("Use the same version of all three.")
-    if tag in CHANGED_BEHAVIOR:
-        sections.append("Changed behavior:\n\n" + CHANGED_BEHAVIOR[tag])
     if any(f"vellum-sdk-{tag[1:]}-darwin-arm64.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
         sections.append(
             f"The Apple silicon SDK libraries target macOS {MACOS_SDK_MINIMUM} or later. "

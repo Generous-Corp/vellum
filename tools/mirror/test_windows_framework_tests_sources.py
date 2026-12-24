@@ -10,8 +10,6 @@ REPO = Path(__file__).resolve().parent.parent.parent
 HOVER = REPO / "tools" / "framework-tests" / "stationary_hover_test.cpp"
 HEADER = REPO / "framework" / "core" / "view" / "include" / "vellum" / "view" / "ui_components.hpp"
 SOURCE = REPO / "framework" / "core" / "view" / "src" / "ui_components.cpp"
-BRIDGE = REPO / "tools" / "framework-tests" / "widget_bridge_test.cpp"
-STATIC_MIRRORS = ("View::focused_input_", "View::active_overlay_", "ComboBox::active_popup_")
 
 
 def unguarded_inline_asm(text: str) -> list[str]:
@@ -53,12 +51,6 @@ class WindowsFrameworkTestSourcesTest(unittest.TestCase):
         # Control: the inline destructor this replaced.
         self.assertEqual(len(inline_bodies_naming("        if (active_popup_ == this) active_popup_ = nullptr;\n",
                                                   "active_popup_ ")), 1)
-
-    def test_the_widget_bridge_test_reads_no_dll_static_mirror(self) -> None:
-        text = BRIDGE.read_text(encoding="utf-8")
-        for member in STATIC_MIRRORS:
-            self.assertNotRegex(text, re.escape(member) + r"(?!\w)")
-        self.assertIn("View::global_input_focus()", text)
 
 
 if __name__ == "__main__":

@@ -21,11 +21,7 @@
 // and links only the device layer, never the render unit, so the render unit's
 // own shaders can be validated while it builds.
 
-#if defined(_WIN32)
-#include <vellum/graphics/dawn_native_bootstrap.hpp>
-#else
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
-#endif
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/wgsl_diagnostics.hpp>
 
@@ -95,13 +91,7 @@ int main(int argc, char** argv) {
 
     // The host owns Dawn's proc table; without it no surface can be created.
     std::string bootstrap_error;
-#if defined(_WIN32)
-    // Exported by the provider DLL, whose copy of this state the surface reads.
-    const bool registered = vellum::app_host::register_native_dawn_bootstrap(&bootstrap_error);
-#else
-    const bool registered = gpu_runtime::register_native_dawn_bootstrap({}, &bootstrap_error);
-#endif
-    if (!registered) {
+    if (!gpu_runtime::register_native_dawn_bootstrap({}, &bootstrap_error)) {
         std::cerr << "vellum-wgsl-validate: warning: no Dawn Null adapter (" << bootstrap_error
                   << "); WGSL was not validated\n";
         if (!stamp.empty())

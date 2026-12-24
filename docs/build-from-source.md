@@ -105,6 +105,18 @@ The host must register a Dawn bootstrap before it creates a GPU surface. See
 [GPU boundary](architecture/gpu-boundary.md) and the minimal consumer in
 [`apps/minimal-scene`](../apps/minimal-scene/CMakeLists.txt).
 
+A GPU plug-in editor on macOS, Windows or Linux is the exception: it registers
+the native bootstrap itself when nobody has, so a plug-in needs no code for it.
+A host that owns Dawn's proc table registers its bootstrap, or calls
+`vellum::render::set_dawn_proc_installer()`, before its first editor opens. On
+Windows and Linux the framework does not ask an installer registered through
+`gpu_runtime::`, so the editor does not start the GPU and says why. A
+bootstrap registered after that, for the same Dawn revision, is accepted
+without its callback running, so a callback that installs its own table is
+never used. When a bootstrap callback refuses, no editor installs a table in its
+place until a registration succeeds. When an editor cannot start the GPU it
+logs why and paints on the CPU where the platform can.
+
 ## The installed C++ surface
 
 The installed `Vellum::Gpu` target exposes the renderer-neutral `Scene`,
@@ -124,23 +136,6 @@ Concurrent callers are supported when they keep their own input values; Vellum
 serializes `ParagraphBuilder` creation and layout while SkParagraph uses the
 shared packaged-font collection. The macOS proof runs a randomized concurrency
 fixture for 100 Release rounds and 20 AddressSanitizer rounds.
-
-A program that carries its own copy of the renderer library must carry the
-SDK's `share/vellum/fonts` folder too, with every file in it. The library looks
-for the folder from its own location:
-
-| System | Library copied to | Folder copied to |
-| --- | --- | --- |
-| Linux, macOS | `<app>/lib/` | `<app>/share/vellum/fonts/` |
-| macOS app bundle | `Contents/Frameworks/` | `Contents/Resources/vellum/fonts/` |
-| Windows | beside the program | `share\vellum\fonts\` beside the program |
-
-On Windows, `vellum_copy_windows_runtime(<target>)` copies the DLLs, the ICU
-data and the fonts. The package has no such helper for Linux and macOS, because
-a program there normally loads the library from the installed SDK. Without the
-folder, measuring or drawing text fails with `Vellum packaged font directory is
-unavailable`. A program can also name the folder itself: `font_directory` in the
-surface's options and in `measure_text`.
 
 GPU surface creation requires a host-owned, versioned `DawnBootstrap`. Register
 it with `register_dawn_bootstrap` before calling `SkiaDawnSurface::create`. Link
