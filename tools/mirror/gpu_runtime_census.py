@@ -23,6 +23,7 @@ from typing import Callable
 
 # Defined only by gpu-runtime's bootstrap coordinator and by Dawn's proc-table
 # setter. A marker found in no image means the census read the wrong files.
+# Mach-O adds an underscore to every C name; ELF does not.
 MARKERS = {
     "gpu-runtime coordinator": "__ZN11gpu_runtime23register_dawn_bootstrap",
     "Dawn proc table": "_dawnProcSetProcs",
@@ -76,7 +77,7 @@ def census(images: list[Path], nm: Callable[[Path], str] = run_nm, *,
         if image == provider:
             names |= mapped
         for label, marker in MARKERS.items():
-            if any(name == marker or name.startswith(marker) for name in names):
+            if any(name.startswith((marker, marker[1:])) for name in names):
                 owners[label].append(str(image))
     findings = []
     for label, found in owners.items():
