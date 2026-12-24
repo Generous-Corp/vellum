@@ -19,6 +19,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -126,8 +127,17 @@ SceneNode& node(Scene& scene, const std::string& id) {
     return *found;
 }
 
-// Stripes behind everything, so a blur or backdrop has detail to spread.
-Scene striped_scene() {
+// The adapter this run draws on.
+std::string adapter_name;
+
+// Stripes behind everything, so a blur or backdrop has detail to spread. At
+// scale 1 a width of 8.5 puts their right edges on half a pixel. A software
+// adapter rounds such an edge's half coverage up or down depending on where the
+// redrawn area starts, with or without an effect, so it gets whole pixels.
+constexpr float kHalfPixelStripe = 8.5F;
+constexpr float kWholePixelStripe = 8.0F;
+
+Scene striped_scene(float stripe_width) {
     Scene scene;
     scene.scene_version = kDamageModelSceneVersion;
     scene.width = kWidth;
@@ -138,11 +148,16 @@ Scene striped_scene() {
     for (int stripe = 0; stripe < 12; ++stripe) {
         const float x = 6.0F + static_cast<float>(stripe) * 19.0F;
         scene.root.children.push_back(box("stripe" + std::to_string(stripe),
-                                          {x, 10.0F, 8.5F, 160.0F},
+                                          {x, 10.0F, stripe_width, 160.0F},
                                           stripe % 2 == 0 ? Color::hex(0xFDE68A)
                                                           : Color::hex(0x34D399)));
     }
     return scene;
+}
+
+Scene striped_scene() {
+    return striped_scene(harness::is_software_adapter(adapter_name) ? kWholePixelStripe
+                                                                    : kHalfPixelStripe);
 }
 
 SceneNode effect_group(std::vector<NodeEffect> effects) {
@@ -296,6 +311,21 @@ void sweeps() {
     const auto bare = sweep_damage_edges(control, 2.0F, false);
     expect(bare.differing == 0 && bare.partial > 0,
            "control: the stripes and the front node sweep byte-identical", sweep_detail(bare));
+    // No effect is drawn here, so a difference comes from the stripes alone.
+    const auto half = sweep_damage_edges(striped_scene(kHalfPixelStripe), 1.0F, false);
+    if (harness::is_software_adapter(adapter_name)) {
+        std::cout << "NOT TESTED on " << adapter_name
+                  << ": effects over stripes with half-pixel edges. Without any effect those "
+                     "stripes give: " << sweep_detail(half) << '\n';
+        const auto whole = sweep_damage_edges(striped_scene(kWholePixelStripe), 1.0F, false);
+        expect(whole.differing == 0 && whole.partial > 0,
+               "control: stripes with whole-pixel edges alone sweep byte-identical at scale 1",
+               sweep_detail(whole));
+    } else {
+        expect(half.differing == 0 && half.partial > 0,
+               "control: stripes with half-pixel edges alone sweep byte-identical at scale 1",
+               sweep_detail(half));
+    }
     for (const auto& sweep : effect_scenes()) {
         for (const float scale : {1.0F, 2.0F}) {
             for (const bool cached : {false, true}) {
@@ -521,9 +551,29 @@ void damage_rule_controls() {
                          {.grow_by_radius = false}});
     }
     {
-        Scene before = filter_scene({drop_shadow()});
-        Scene after = before;
-        node(after, "fx/b").bounds.y += 6.0F;
+        // The member's move also moves the area the shadow is drawn from. A
+        // software adapter then rounds a few unmoved shadow pixels one level
+        // differently, in a full redraw too, so there the area is held still.
+        const auto moved = [](bool area_held) {
+            Scene before = filter_scene({drop_shadow()});
+            if (area_held) {
+                auto& members = node(before, "fx").children;
+                members.push_back(box("fx/h0", {0.0F, 0.0F, 2.0F, 2.0F}, Color::hex(0xFFFFFF)));
+                members.push_back(box("fx/h1", {118.0F, 88.0F, 2.0F, 2.0F}, Color::hex(0xFFFFFF)));
+            }
+            Scene after = before;
+            node(after, "fx/b").bounds.y += 6.0F;
+            return std::pair{std::move(before), std::move(after)};
+        };
+        const bool software = harness::is_software_adapter(adapter_name);
+        if (software) {
+            const auto [before, after] = moved(false);
+            const std::string measured = coverage_detail(damage_coverage(before, after, scale));
+            std::cout << "NOT TESTED on " << adapter_name
+                      << ": a drop shadow whose area moves with a member. Measured: " << measured
+                      << '\n';
+        }
+        const auto [before, after] = moved(software);
         cases.push_back({"a moved member inside a drop shadow", before, after,
                          {.grow_by_radius = false}});
     }
@@ -1099,6 +1149,10 @@ int main() {
             std::cerr << "FAIL device bootstrap: " << error << '\n';
             return 1;
         }
+        const auto surface = make_surface(1.0F);
+        if (!surface) return 1;
+        adapter_name = surface->evidence().adapter;
+        std::cout << "adapter: " << adapter_name << '\n';
         pass_captures();
         budget_fallback();
         cached_layers();
