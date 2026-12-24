@@ -1,0 +1,426 @@
+// WindowHost for a <canvas>. Input is in input_web.cpp, drawing in
+// skia_surface_web.cpp and pacing in render_loop_web.cpp; the frame follows the
+// same steps as the native hosts (host_frame_pump.hpp).
+
+#include <vellum/web/browser_window_host.hpp>
+
+#include "input_web.hpp"
+
+#include <vellum/canvas/canvas.hpp>
+#include <vellum/events/main_thread_dispatcher.hpp>
+#include <vellum/render/render_loop.hpp>
+#include <vellum/render/skia_surface.hpp>
+#include <vellum/runtime/log.hpp>
+#include <vellum/view/frame_clock.hpp>
+#include <vellum/view/host_frame_pump.hpp>
+#include <vellum/view/window_host.hpp>
+
+#include <emscripten/em_js.h>
+#include <emscripten/emscripten.h>
+
+#include "include/core/SkData.h"
+#include "include/core/SkImageInfo.h"
+#include "include/core/SkPixmap.h"
+#include "include/encode/SkPngEncoder.h"
+
+#include <algorithm>
+#include <cmath>
+#include <deque>
+#include <memory>
+#include <utility>
+#include <vector>
+
+// clang-format off
+// A canvas without a size in CSS is as large as its pixel buffer, which the
+// surface sets to device pixels: the canvas would grow with every frame.
+EM_JS(void, vellum_canvas_hold_size, (const char* selector), {
+    var canvas = document.querySelector(UTF8ToString(selector));
+    if (!canvas) return;
+    var size = () => { var s = getComputedStyle(canvas); return [s.width, s.height]; };
+    var before = size();
+    var pixels = [canvas.width, canvas.height];
+    canvas.width = pixels[0] * 2 + 1;
+    canvas.height = pixels[1] * 3 + 1;
+    var after = size();
+    [canvas.width, canvas.height] = pixels;
+    if (after[0] !== before[0]) canvas.style.width = before[0];
+    if (after[1] !== before[1]) canvas.style.height = before[1];
+});
+
+// Two windows in one canvas would both draw and listen there. The canvas itself
+// says who has it, since different selectors can find the same one.
+EM_JS(bool, vellum_canvas_claim, (const char* selector, const void* owner), {
+    var canvas = document.querySelector(UTF8ToString(selector));
+    if (!canvas) return true;  // Creating the surface reports it.
+    if (canvas.vellumWindow) return false;
+    canvas.vellumWindow = owner;
+    return true;
+});
+
+EM_JS(void, vellum_canvas_release, (const char* selector, const void* owner), {
+    var canvas = document.querySelector(UTF8ToString(selector));
+    if (canvas && canvas.vellumWindow === owner) delete canvas.vellumWindow;
+});
+
+// The page's own inline display is kept on the canvas while a window hides it,
+// so that a later window can show it again.
+EM_JS(void, vellum_canvas_show, (const char* selector, bool visible), {
+    var canvas = document.querySelector(UTF8ToString(selector));
+    if (!canvas) return;
+    var hidden = canvas.vellumDisplay !== undefined;
+    if (visible && hidden) {
+        canvas.style.display = canvas.vellumDisplay;
+        delete canvas.vellumDisplay;
+    } else if (!visible && !hidden) {
+        canvas.vellumDisplay = canvas.style.display;
+        canvas.style.display = "none";
+    }
+});
+
+EM_JS_DEPS(vellum_window, "$UTF8ToString");
+// clang-format on
+
+namespace vellum::view::web {
+namespace {
+
+/// Work posted to the main thread. It runs from a browser task of its own, not
+/// from a frame, so it also runs while the page is in the background.
+class TaskQueue : public std::enable_shared_from_this<TaskQueue> {
+public:
+    bool post(events::Task task, int delay_ms) {
+        if (!task || closed_)
+            return false;
+        struct Call {
+            std::weak_ptr<TaskQueue> queue;
+            std::uint64_t id;
+        };
+        const std::uint64_t id = next_++;
+        tasks_.emplace_back(id, std::move(task));
+        emscripten_async_call(
+            [](void* raw) {
+                const std::unique_ptr<Call> call(static_cast<Call*>(raw));
+                if (const auto queue = call->queue.lock())
+                    queue->run(call->id);
+            },
+            new Call{weak_from_this(), id}, std::max(0, delay_ms));
+        return true;
+    }
+
+    /// Takes no more work, and runs what was accepted: whoever posted it may
+    /// be waiting for it.
+    void close() {
+        closed_ = true;
+        while (!tasks_.empty())
+            run(tasks_.front().first);
+    }
+
+private:
+    void run(std::uint64_t id) {
+        const auto it = std::find_if(tasks_.begin(), tasks_.end(),
+                                     [id](const auto& entry) { return entry.first == id; });
+        if (it == tasks_.end())
+            return;
+        const events::Task task = std::move(it->second);
+        tasks_.erase(it);
+        task();
+    }
+
+    std::deque<std::pair<std::uint64_t, events::Task>> tasks_;
+    std::uint64_t next_ = 0;
+    bool closed_ = false;
+};
+
+class BrowserWindowHost final : public WindowHost {
+public:
+    BrowserWindowHost(View& root, const WindowOptions& options, std::string selector)
+        : root_(root), background_(options.background_rgb), selector_(std::move(selector)),
+          router_(root, [this] { repaint(); }) {}
+
+    ~BrowserWindowHost() override {
+        *alive_ = false;
+        loop_->stop();
+        stop_dispatcher();
+        // Before the router and the tree they report to.
+        input_.reset();
+        if (surface_)
+            root_.set_frame_clock(nullptr);
+        vellum_canvas_release(selector_.c_str(), this);
+    }
+
+    bool init() {
+        if (!vellum_canvas_claim(selector_.c_str(), this)) {
+            runtime::log_error("WindowHost: the canvas '{}' already has a window", selector_);
+            return false;
+        }
+        vellum_canvas_hold_size(selector_.c_str());
+        box_ = measure_canvas(selector_);
+        render::SkiaSurface::WebGlConfig config;
+        config.canvas_selector = selector_.c_str();
+        config.width = static_cast<uint32_t>(std::lround(box_.width));
+        config.height = static_cast<uint32_t>(std::lround(box_.height));
+        config.scale_factor = box_.device_pixel_ratio;
+        surface_ = render::SkiaSurface::create_webgl(config);
+        if (!surface_)
+            return false;
+        root_.set_frame_clock(&clock_);
+        input_ = std::make_unique<WebInputListeners>(
+            selector_, root_, router_, [this] { return placement(); },
+            [this](CanvasBox box) { resized(box); });
+        lay_out();
+        return true;
+    }
+
+    void show() override {
+        visible_ = true;
+        vellum_canvas_show(selector_.c_str(), true);
+        repaint();
+    }
+    void hide() override {
+        visible_ = false;
+        vellum_canvas_show(selector_.c_str(), false);
+    }
+    bool is_visible() const override { return visible_; }
+
+    void repaint() override {
+        needs_repaint_ = true;
+        loop_->request_frame();
+    }
+
+    void run_event_loop() override {
+        if (loop_->is_running())
+            return;
+        start_dispatcher();
+        loop_->start([this] { frame(); });
+        show();
+    }
+    bool event_loop_blocks_until_close() const override { return false; }
+
+    void request_close() override {
+        const auto alive = alive_;
+        router_.blur();
+        if (!*alive)
+            return;
+        loop_->stop();
+        // Runs the tasks still posted, and one may destroy this host.
+        stop_dispatcher();
+        if (!*alive)
+            return;
+        hide();
+        // The callback usually destroys this host, and itself with it.
+        if (const auto closed = close_callback_)
+            closed();
+    }
+
+    void set_close_callback(std::function<void()> callback) override {
+        close_callback_ = std::move(callback);
+    }
+    void set_idle_callback(std::function<void()> callback) override {
+        idle_callback_ = std::move(callback);
+        loop_->request_frame();
+    }
+    void set_resize_callback(ResizeCallback callback) override {
+        resize_callback_ = std::move(callback);
+    }
+
+    ContentSize get_content_size() const override {
+        return {static_cast<uint32_t>(std::lround(box_.width)),
+                static_cast<uint32_t>(std::lround(box_.height))};
+    }
+    float dpi_scale() const override { return box_.device_pixel_ratio; }
+    /// False while the browser has taken the WebGL context away.
+    bool is_gpu_backed() const override { return surface_ && surface_->is_available(); }
+    void invalidate_input_state() override { router_.blur(); }
+
+    void set_design_viewport(float width, float height) override {
+        design_width_ = std::max(0.0f, width);
+        design_height_ = std::max(0.0f, height);
+        lay_out();
+        repaint();
+    }
+    bool design_viewport_transform(float& sx, float& sy, float& tx, float& ty) const override {
+        return compute_design_viewport_transform(box_.width, box_.height, design_width_,
+                                                 design_height_, sx, sy, tx, ty);
+    }
+
+    std::vector<uint8_t> capture_png() override { return capture_back_buffer_png(); }
+    std::vector<uint8_t> capture_back_buffer_png() override {
+        std::vector<uint8_t> pixels;
+        uint32_t width = 0, height = 0;
+        if (!paint() || !surface_->read_current_rgba(pixels, width, height))
+            return {};
+        const auto info = SkImageInfo::Make(static_cast<int>(width), static_cast<int>(height),
+                                            kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
+        const auto png = SkPngEncoder::Encode({info, pixels.data(), info.minRowBytes()}, {});
+        if (!png)
+            return {};
+        return {png->bytes(), png->bytes() + png->size()};
+    }
+    bool supports_back_buffer_capture() const override { return true; }
+
+private:
+    RootPlacement placement() const {
+        float sx = 1, sy = 1, tx = 0, ty = 0;
+        design_viewport_transform(sx, sy, tx, ty);
+        return {sx, tx, ty};
+    }
+
+    void lay_out() {
+        const bool fixed = design_width_ > 0 && design_height_ > 0;
+        root_.set_bounds({0, 0, fixed ? design_width_ : box_.width,
+                          fixed ? design_height_ : box_.height});
+        root_.layout_children();
+    }
+
+    void resized(CanvasBox box) {
+        // Nothing to lay out for while the canvas is not displayed.
+        if (box.width <= 0 || box.height <= 0)
+            return;
+        const bool same_size = box.width == box_.width && box.height == box_.height;
+        if (same_size && box.device_pixel_ratio == box_.device_pixel_ratio)
+            return;
+        box_ = box;
+        surface_->resize(static_cast<uint32_t>(std::lround(box.width)),
+                         static_cast<uint32_t>(std::lround(box.height)), box.device_pixel_ratio);
+        // Now, so that input before the next frame meets the new layout.
+        lay_out();
+        const auto alive = alive_;
+        if (!same_size && resize_callback_) {
+            const auto size = get_content_size();
+            const auto callback = resize_callback_;
+            callback(size.width, size.height);
+        }
+        if (*alive)
+            repaint();
+    }
+
+    void frame() {
+        if (!visible_) {
+            pump_.note_frame_skipped();
+            return;
+        }
+        const auto alive = alive_;
+        const bool repaint_owed = settle_stationary_hover_for_frame(root_, needs_repaint_);
+        if (!*alive)
+            return;
+        needs_repaint_ = repaint_owed;
+        input_->sync();
+        if (!*alive)
+            return;
+        if (const auto idle = idle_callback_) {
+            idle();
+            if (!*alive)
+                return;
+        }
+
+        if (retry_.take_due(render::FrameRetry::Clock::now()))
+            needs_repaint_ = true;
+        const auto tick = begin_host_frame(&root_, clock_, pump_, emscripten_get_now() / 1000.0,
+                                           needs_repaint_);
+        if (tick.should_render) {
+            advance_host_frame(&root_, clock_, tick.dt);
+            if (!*alive)
+                return;
+            if (host_frame_composites(tick, needs_repaint_))
+                paint();
+        }
+
+        if (needs_repaint_ || tick.continuous || idle_callback_ || retry_.pending())
+            loop_->request_frame();
+        else
+            pump_.note_frame_skipped();
+    }
+
+    bool paint() {
+        if (painting_ || box_.width <= 0 || box_.height <= 0)
+            return false;
+        auto* canvas = surface_->begin_frame();
+        if (!canvas) {
+            // Nothing says when the browser gives a lost context back, so the
+            // repaint stays owed and every frame tries again.
+            needs_repaint_ = true;
+            return false;
+        }
+        // A view may ask for a repaint while it paints. That one is for the next
+        // frame, so the request this frame answers is cleared first.
+        painting_ = true;
+        needs_repaint_ = false;
+        lay_out();
+        canvas->set_fill_color(canvas::Color::rgba8((background_ >> 16) & 0xFF,
+                                                    (background_ >> 8) & 0xFF,
+                                                    background_ & 0xFF));
+        canvas->fill_rect(0, 0, box_.width, box_.height);
+        const auto at = placement();
+        const int saved = canvas->save_count();
+        canvas->save();
+        canvas->translate(at.left, at.top);
+        canvas->scale(at.scale, at.scale);
+        paint_root(*canvas, root_);
+        // In root coordinates, like the input that reaches them.
+        View::paint_overlays(*canvas, &root_);
+        canvas->restore_to_count(saved);
+        const auto outcome = surface_->end_frame();
+        painting_ = false;
+        retry_.finish(outcome, render::FrameRetry::Clock::now());
+        return render::frame_reached_output(outcome);
+    }
+
+    void start_dispatcher() {
+        tasks_ = std::make_shared<TaskQueue>();
+        const auto post = [tasks = tasks_](events::Task task, int delay_ms) {
+            return tasks->post(std::move(task), delay_ms);
+        };
+        // The build has one thread.
+        dispatcher_ = events::MainThreadDispatcher::register_backend(
+            {[post](events::Task task) { return post(std::move(task), 0); }, [] { return true; },
+             post});
+    }
+    void stop_dispatcher() {
+        if (!tasks_)
+            return;
+        events::MainThreadDispatcher::unregister_backend(dispatcher_);
+        const auto tasks = std::move(tasks_);
+        tasks->close();
+    }
+
+    View& root_;
+    const std::uint32_t background_;
+    const std::string selector_;
+    CanvasBox box_;
+    float design_width_ = 0;
+    float design_height_ = 0;
+    bool visible_ = false;
+    bool needs_repaint_ = true;
+    bool painting_ = false;
+
+    std::unique_ptr<render::RenderLoop> loop_ = render::RenderLoop::create();
+    std::unique_ptr<render::SkiaSurface> surface_;
+    render::FrameRetry retry_;
+    FrameClock clock_;
+    HostFramePump pump_;
+    WebInputRouter router_;
+    std::unique_ptr<WebInputListeners> input_;
+
+    std::function<void()> close_callback_;
+    std::function<void()> idle_callback_;
+    ResizeCallback resize_callback_;
+    std::shared_ptr<TaskQueue> tasks_;
+    events::MainThreadDispatcher::Token dispatcher_ = 0;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+};
+
+} // namespace
+} // namespace vellum::view::web
+
+namespace vellum::web {
+
+void install_browser_window_host(std::string canvas_selector) {
+    using namespace view;
+    WindowHost::set_factory(
+        [selector = std::move(canvas_selector)](
+            View& root, const WindowOptions& options) -> std::unique_ptr<WindowHost> {
+            auto host = std::make_unique<view::web::BrowserWindowHost>(root, options, selector);
+            return host->init() ? std::move(host) : nullptr;
+        });
+}
+
+} // namespace vellum::web

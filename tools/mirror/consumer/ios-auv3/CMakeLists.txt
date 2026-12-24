@@ -222,6 +222,7 @@ target_compile_options(vellum-ios-auv3-integration PRIVATE
 add_library(vellum-ios-auv3-proof STATIC
     "${view_root}/platform/ios/ios_au_editor_controller.mm"
     "${view_root}/platform/ios/ios_editor_surface_host.mm"
+    "${view_root}/platform/ios/ios_touch_view.mm"
     "${controller_test}")
 set_target_properties(vellum-ios-auv3-proof PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
 target_compile_options(vellum-ios-auv3-proof PRIVATE

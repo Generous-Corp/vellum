@@ -24,6 +24,7 @@ extern "C" void vellum_mac_text_input_client_category_anchor() {}
 @implementation VellumMirrorView (TextInputClient)
 
 - (vellum::view::TextEditor*)focusedTextEditor {
+    if (![self inputRoot]) return nullptr;
     // pulp #1708 — use the auto-clearing static slot. Without this, the
     // raw focused-view ivar dangles after the focused widget is freed
     // (React unmount of an open modal) and dynamic_cast on freed memory
@@ -39,6 +40,7 @@ extern "C" void vellum_mac_text_input_client_category_anchor() {}
 
 - (void)insertText:(id)string replacementRange:(NSRange)range {
     (void)range;
+    if (![self inputRoot]) return;
     NSString* in_str = [string isKindOfClass:[NSAttributedString class]]
         ? [(NSAttributedString*)string string] : (NSString*)string;
 

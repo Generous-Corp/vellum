@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/view/platform/win/editor_drop_target.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Takes files and text dropped on the Windows editor window through OLE. Written for Vellum.",
+  "target": null
+}

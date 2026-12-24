@@ -992,6 +992,8 @@ class VerifyExtractionTests(unittest.TestCase):
             "rmlui/plugin_view/plugin_view.cpp",
             "rmlui/plugin_view/include/vellum/rmlui/plugin_view.hpp",
             "rmlui/plugin_view/tests/plugin_view_test.cpp",
+            "web/host/src/render_loop_web.cpp",
+            "web/host/tests/page_services_test.cpp",
         }
         refused = {
             "authoring/x.hpp",
@@ -1006,6 +1008,11 @@ class VerifyExtractionTests(unittest.TestCase):
             "rmlui/other/plugin_view/foo.hpp",
             "rmlui/plugin_views/foo.hpp",
             "rmlui/src/plugin_view/foo.hpp",
+            "web/host.cpp",
+            "web/host_extra/x.cpp",
+            "web/hosted.cpp",
+            "web/other/host/x.cpp",
+            "web/surface.cpp",
         }
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1019,12 +1026,13 @@ class VerifyExtractionTests(unittest.TestCase):
 
     def test_renamed_mirror_exemptions_are_pinned(self) -> None:
         # Any change to what the rule skips must show up as an edit here.
-        self.assertEqual(verify_extraction.RENAMED_MIRROR_EXEMPT_PREFIXES, ("authoring/design_pipeline/", "rmlui/plugin_view/"))
+        self.assertEqual(verify_extraction.RENAMED_MIRROR_EXEMPT_PREFIXES, ("authoring/design_pipeline/", "rmlui/plugin_view/", "web/host/"))
         self.assertEqual(verify_extraction.FRAMEWORK_TEST_ROOT, "tools/framework-tests/")
         self.assertEqual(verify_extraction.RENAMED_MIRROR_EXEMPT_PATHS, {
             "tools/mirror/consumer/cross_image_main.cpp",
             "tools/mirror/consumer/direct_gpu_main.cpp",
             "tools/mirror/consumer/direct_main.cpp",
+            "tools/mirror/consumer/ios-installed-runtime/app.mm",
             "tools/mirror/consumer/main.cpp",
             "tools/mirror/consumer/plugin_view_host_headless_main.cpp",
             "tools/mirror/consumer/plugin_view_host_main.mm",
@@ -1034,6 +1042,8 @@ class VerifyExtractionTests(unittest.TestCase):
             "tools/mirror/consumer/runtime_image_census_main.cpp",
             "tools/mirror/consumer/threejs_v8_main.cpp",
             "tools/mirror/consumer/v8_main.cpp",
+            "tools/mirror/consumer/android-installed/app.cpp",
+            "tools/mirror/consumer/android-installed/window_host.cpp",
             "tools/mirror/canvas_provider_anchor.cpp",
             "cmake/vellum_js_bytecode_main.cpp",
             "tools/mirror/js-bytecode-consumer/main.cpp",
@@ -1156,7 +1166,9 @@ class VerifyExtractionTests(unittest.TestCase):
     def test_recorded_framework_name_debt_holds_on_this_tree(self) -> None:
         if not (ROOT / "framework").is_dir():
             self.skipTest("this checkout has no framework/")
-        errors, totals = verify_extraction.framework_debt_errors(ROOT)
+        # As the verifier runs it: a byte-identical Pulp import keeps its source's names.
+        errors, totals = verify_extraction.framework_debt_errors(
+            ROOT, verify_extraction.exact_origin_import_paths(ROOT))
         self.assertEqual(errors, [])
         self.assertGreater(totals["pulp-package-or-target"], 0)  # control: the scan reads framework/
 
@@ -2932,6 +2944,36 @@ class VerifyExtractionTests(unittest.TestCase):
             census = checks["framework_collision_census"]
             self.assertEqual(census["blob_quarantine"], 1)
             self.assertTrue(any("blob quarantine" in e for e in errors), errors)
+
+    def test_framework_census_reads_exempt_files_for_copies_and_classes(self) -> None:
+        self.hide_ci_git_base()
+        folder = verify_extraction.RENAMED_MIRROR_EXEMPT_PREFIXES[0]
+        view = b"@implementation VellumFixtureView\n@end\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.framework_fixture(root, {"framework/core/view/platform/mac/view.mm": view,
+                                          folder + "copied.mm": view,
+                                          folder + "own_view.mm": b"// its own\n" + view})
+            self.track(root)
+            census = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)[1][
+                "framework_collision_census"]
+            self.assertEqual((census["blob_quarantine"], census["objc_class_collisions"]), (1, 1))
+
+    def test_a_framework_file_copied_into_an_exempt_folder_is_quarantined(self) -> None:
+        # These folders may name framework classes. They may not hold a copy of them.
+        self.hide_ci_git_base()
+        unit = b"#include <vellum/render/render_loop.hpp>\nnamespace vellum::render {\nint frames() { return 1; }\n}\n"
+        for folder in verify_extraction.RENAMED_MIRROR_EXEMPT_PREFIXES:
+            with self.subTest(folder=folder), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.framework_fixture(root, {"framework/core/render/src/render_loop.cpp": unit})
+                (root / folder / "src").mkdir(parents=True)
+                (root / folder / "src/render_loop.cpp").write_bytes(unit)
+                subprocess.run(["git", "-C", str(root), "add", "-f", "-A"], check=True)
+                self.assertEqual(verify_extraction.scan_renamed_mirror(root), [])
+                errors, checks = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)
+                self.assertEqual(checks["framework_collision_census"]["blob_quarantine"], 1)
+                self.assertTrue(any("blob quarantine" in e for e in errors), errors)
 
     EXTERNAL = "framework/external/lib/lib.h"
     EXTERNAL_BYTES = b"/* third-party */\nint lib(void);\n"

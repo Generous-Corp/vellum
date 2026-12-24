@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -30,7 +32,10 @@ MIRROR_FILES = {
     "sdk/mirror/lib/cmake/VellumMirror/VellumMirrorTargets.cmake": b"# Vellum::MirrorView_core\n",
 }
 PROBE_FILE = {"sdk/bin/vellum-gpu-adapter-probe": b"probe\n"}
-MIRROR_FILES |= PROBE_FILE
+DESIGN_FILES = {f"sdk/bin/{name}": b"program\n"
+                for name in ("vellum-design-tool", "vellum-source-adapter", "vellum-design-emit")}
+DESIGN_FILES["sdk/share/vellum/source-detection.json"] = b"{}\n"
+MIRROR_FILES |= PROBE_FILE | DESIGN_FILES
 
 
 class FakeToolchain:
@@ -40,6 +45,10 @@ class FakeToolchain:
     CONFLICT = ('CMake Error: The INTERFACE_VELLUM_SKIA_DAWN_PROVIDER property of "alternate-provider" does\n'
                 'not agree with the value of VELLUM_SKIA_DAWN_PROVIDER already determined\n'
                 'for "provider-conflict".\n')
+
+    # What the design programs answer: the detected source, the emitted file,
+    # and an argument of the one command that fails.
+    detected, emitted, failing = "claude", "// view\n", None
 
     def __init__(self, package_dir: str | None = None, conflict: str = CONFLICT) -> None:
         self.conflict = conflict
@@ -68,9 +77,20 @@ class FakeToolchain:
             return SimpleNamespace(stdout="mirror consumer: ok\n")
         return SimpleNamespace(stdout="")
 
-    def subprocess_run(self, arguments, *, env=None, **_):
+    def subprocess_run(self, arguments, *, env=None, cwd=None, **_):
         arguments = [str(item) for item in arguments]
         self.commands.append(arguments)
+        if "design" in arguments or "import" in arguments:
+            status, data = "ok", {}
+            if "--detect-only" in arguments:
+                status, data = "detected", {"source": self.detected}
+            elif "--emit" in arguments:
+                status = "emitted"
+                (Path(cwd) / "ui.cpp").write_text(self.emitted, encoding="utf-8")
+            if self.failing in arguments:
+                status = "capability_unavailable"
+            return subprocess.CompletedProcess(arguments, 4 if self.failing in arguments else 0,
+                                               json.dumps({"ok": True, "status": status, "data": data}), "")
         if "diagnose-gpu" in arguments:
             control = "--simulate-empty-adapter" in arguments
             return subprocess.CompletedProcess(arguments, 5 if control else 0, json.dumps({
@@ -86,6 +106,8 @@ class FakeToolchain:
     def install(self, namespace: dict) -> None:
         namespace["run"] = self.run
         namespace["subprocess"] = SimpleNamespace(run=self.subprocess_run, CompletedProcess=subprocess.CompletedProcess)
+        # The iOS app and extension need Xcode; test_ios_installed_package.py covers their runner.
+        namespace["validate_ios_consumers"] = lambda *arguments: self.commands.append(["ios-consumers", arguments[-1]])
         namespace["shutil"] = SimpleNamespace(which=lambda name: name if name == "ninja" else None, copytree=lambda source, destination: None)
 
     def mentions(self, text: str) -> bool:
@@ -111,18 +133,63 @@ class GpuMirrorValidation(unittest.TestCase):
                 evidence = consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
                 self.assertTrue(all(evidence["checks"].values()), evidence["checks"])
                 self.assertEqual((evidence["target"], evidence["mirror"]["origin_commit"]), (target, ORIGIN))
-                # The Linux SDK carries the GPU adapter probe; Windows has none yet.
-                self.assertEqual(toolchain.mentions("diagnose-gpu"), target.startswith("linux-"))
-                self.assertEqual("installed_diagnose_gpu" in evidence["checks"], target.startswith("linux-"))
+                # The Linux SDK carries the GPU adapter probe and the design programs;
+                # Windows has none yet. Each design program ran one command.
+                linux = target.startswith("linux-")
+                for argument in ("diagnose-gpu", "md-lint", "--detect-only", "--emit"):
+                    self.assertEqual(toolchain.mentions(argument), linux, argument)
+                for check in ("installed_diagnose_gpu", "installed_design_programs"):
+                    self.assertEqual(check in evidence["checks"], linux, check)
                 # No shell installer, no activation, no macOS image or probe.
                 self.assertFalse(toolchain.mentions("install.sh"))
                 self.assertFalse(toolchain.mentions(".dylib"))
                 self.assertFalse(toolchain.mentions("test_dawn_provider_topology.py"))
                 proof = next(command for command in toolchain.commands if "--consumer-build" in command)
                 self.assertEqual(proof[proof.index("--target") + 1], target)
+                if target == "ios-device-arm64":
+                    self.assert_linked_only(evidence, toolchain, target)
+                    continue
+                self.assertIs(evidence["mirror"]["consumer_ran"], True)
+                self.assertFalse(toolchain.mentions("CMAKE_SYSTEM_NAME"))
                 # The consumer finds the runtime images where the manifest puts them.
                 provider_dir = str(root / "work/extracted/sdk" / Path(LAYOUTS[target][0]).parent)
                 self.assertIn(provider_dir, toolchain.environments["consumer"]["PATH"].split(os.pathsep))
+
+    def assert_linked_only(self, evidence: dict, toolchain: FakeToolchain, target: str) -> None:
+        """An iOS SDK's consumers are cross-built, never run, and never reported as run."""
+        self.assertNotIn("consumer", toolchain.environments)
+        self.assertFalse(any(command[0] == "ctest" for command in toolchain.commands))
+        self.assertEqual((evidence["mirror"]["consumer_ran"], evidence["mirror"]["consumer_output"]),
+                         (False, f"linked for {target}, not run"))
+        self.assertFalse({"sterile_consumer_test", "installed_mirror_consumer"} & set(evidence["checks"]))
+        configured = [command for command in toolchain.commands if command[:2] == ["cmake", "-S"]]
+        self.assertEqual({Path(command[2]).name for command in configured},
+                         {"consumer-source", "mirror-consumer-source", "mirror-provider-conflict"})
+        for command in configured:
+            self.assertIn("-DCMAKE_OSX_SYSROOT=iphoneos", command)
+        # The origin a run would report is checked while compiling instead.
+        self.assertTrue(toolchain.mentions(f"-DVELLUM_EXPECTED_ORIGIN={ORIGIN}"))
+        self.assertIn(["ios-consumers", target], toolchain.commands)
+
+    def test_an_android_sdk_has_no_consumer_toolchain_yet(self):
+        consumer = runpy.run_path(str(CONSUMER))
+        with self.assertRaisesRegex(consumer["ValidationError"], "no installed-consumer toolchain for android-x86_64"):
+            consumer["cross_arguments"]("android-x86_64")
+
+    def test_a_failed_ios_consumer_is_a_validation_failure_that_prints_nothing(self):
+        consumer = runpy.run_path(str(CONSUMER))
+        runner = consumer["ios_installed_consumer"]
+        failed = subprocess.CalledProcessError(65, ["cmake", "--build"], output="ld: failed", stderr="")
+        for error, message in ((failed, "ld: failed"), (RuntimeError("a second Skia was not refused"), "second Skia")):
+            def validate(*_):
+                print("build output")
+                raise error
+            output = io.StringIO()
+            with self.subTest(message=message), mock.patch.object(runner, "stage_consumer"), \
+                    mock.patch.object(runner, "validate_sdk", validate), contextlib.redirect_stdout(output), \
+                    self.assertRaisesRegex(consumer["ValidationError"], message):
+                consumer["validate_ios_consumers"](Path("sdk"), Path("work"), "ios-simulator-arm64")
+            self.assertEqual(output.getvalue(), "")
 
     def test_a_linux_sdk_without_the_gpu_adapter_probe_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -135,6 +202,37 @@ class GpuMirrorValidation(unittest.TestCase):
             (root / "work").mkdir()
             with self.assertRaisesRegex(consumer["ValidationError"], "no sdk/bin/vellum-gpu-adapter-probe"):
                 consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
+
+    def test_an_sdk_without_a_design_program_is_refused(self):
+        for target in (name for name in LAYOUTS if name.startswith("linux-")):
+            for missing in ("sdk/bin/vellum-design-tool", "sdk/bin/vellum-source-adapter",
+                            "sdk/bin/vellum-design-emit", "sdk/share/vellum/source-detection.json"):
+                with self.subTest(target=target, missing=missing), \
+                        self.assertRaisesRegex(Exception, f"no {missing}$"):
+                    self.validate_with(FakeToolchain(), target, without=missing)
+
+    def test_every_design_program_must_answer(self):
+        changes = (({"failing": "md-lint"}, "md-lint DESIGN.md expected ok"),
+                   ({"failing": "--detect-only"}, "expected detected"),
+                   ({"failing": "--emit"}, "expected emitted"),
+                   ({"detected": "stitch"}, "named the wrong source"),
+                   ({"emitted": ""}, "wrote no ui.cpp"))
+        for change, refusal in changes:
+            with self.subTest(change=change), self.assertRaisesRegex(Exception, refusal):
+                toolchain = FakeToolchain()
+                vars(toolchain).update(change)
+                self.validate_with(toolchain, "linux-x64")
+
+    def validate_with(self, toolchain: FakeToolchain, target: str, without: str | None = None) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "archive").mkdir()
+            archive = gpu_archive(root / "archive", target, files={
+                name: data for name, data in MIRROR_FILES.items() if name != without})
+            consumer = runpy.run_path(str(CONSUMER))
+            toolchain.install(consumer["validate_installed_mirror"].__globals__)
+            (root / "work").mkdir()
+            consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
 
     @unittest.skipUnless(os.name == "posix", "runs the shell launcher")
     def test_the_installed_probe_must_run_and_answer(self):
@@ -337,7 +435,7 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
         # inertness; the darwin release tests cover both. The schema, fields,
         # check set and profile claims here are the producer's and verifier's own.
         with mock.patch.dict(matrix, archives=lambda version, platform: (verification["artifact"],),
-                             check_mirror=mirrors.append):
+                             check_mirror=lambda mirror, _: mirrors.append(mirror)):
             (root / "work").mkdir()
             receipt = consumer["validate_gpu_mirror_sdk"](verification, archive, root / "work",
                                                           require_release_claims=True)
@@ -357,7 +455,7 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
             yield receipt, verify, mirrors
 
     def test_the_release_verifier_accepts_the_gpu_mirror_receipt(self):
-        for target in ("linux-x64", "windows-x64", "windows-arm64"):
+        for target in ("linux-x64", "windows-x64", "windows-arm64", "ios-device-arm64"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
                 for receipt, verify, mirrors in self.produce(Path(temporary), target):
                     verify(receipt)
@@ -366,7 +464,44 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                     # stops only at the inertness proof the fake toolchain cannot make.
                     check_mirror = runpy.run_path(str(MATRIX))["check_mirror"]
                     with self.assertRaisesRegex(ValueError, "SDK mirror inertness proof fields differ"):
-                        check_mirror(receipt["mirror"])
+                        check_mirror(receipt["mirror"], target)
+
+    def test_a_linked_receipt_and_a_run_receipt_are_never_interchangeable(self):
+        matrix = runpy.run_path(str(MATRIX))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for target, other in (("ios-device-arm64", "linux-x64"), ("linux-x64", "ios-device-arm64")):
+                (root / target).mkdir()
+                for receipt, verify, _ in self.produce(root / target, target):
+                    with self.subTest(target=target):
+                        checks = dict.fromkeys(matrix["gpu_mirror_checks"](other), True)
+                        with self.assertRaisesRegex(ValueError, "incomplete installed checks"):
+                            verify({**receipt, "checks": checks})
+                        with self.assertRaisesRegex(ValueError, "incomplete consumer evidence"):
+                            matrix["check_mirror"](receipt["mirror"], other)
+        for platform in matrix["ANDROID_PLATFORMS"]:
+            self.assertNotIn("installed_mirror_consumer", matrix["gpu_mirror_checks"](platform))
+            self.assertIn("installed_mirror_consumer_linked", matrix["gpu_mirror_checks"](platform))
+
+    def test_an_ios_receipt_covers_every_archive_a_consumer_links(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            export = root / "export.json"
+            export.write_text(json.dumps({**json.loads(RECEIPT), "units": [{"name": "view-core"}]}))
+            beside = "sdk/lib/libvellum-ios-auv3.a"
+            files = {**MIRROR_FILES, beside: b"!<arch>\n",
+                     "sdk/mirror/share/provenance/export.json": export.read_bytes()}
+            archive = gpu_archive(root, "ios-device-arm64", files=files)
+            with tarfile.open(archive) as handle:
+                names = {Path(name).name: 1 for name in handle.getnames() if name.endswith(".a")}
+                images = {**names, "vellum-mirror-consumer": 1}
+                receipt = {"debt_probe_includes": [], "inertness": {
+                    **json.loads(RECEIPT), "packaged_units": ["view-core"], "evidence": {"images": images}}}
+                check = runpy.run_path(str(MATRIX))["check_mirror_install"]
+                check(receipt, handle, export, "ios-device-arm64")
+                images.pop(Path(beside).name)
+                with self.assertRaisesRegex(ValueError, "inspection images differ"):
+                    check(receipt, handle, export, "ios-device-arm64")
 
     def test_windows_release_receipt_covers_extra_mirror_dlls_and_exe(self):
         for target in ("windows-x64", "windows-arm64"):
@@ -424,7 +559,10 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                 checks.pop("installed_mirror_consumer")
                 unprobed = dict(receipt["checks"])
                 unprobed.pop("installed_diagnose_gpu")
+                undesigned = dict(receipt["checks"])
+                undesigned.pop("installed_design_programs")
                 for record, platform, message in (
+                        ({**receipt, "checks": undesigned}, "linux-x64", "incomplete installed checks"),
                         ({**receipt, "checks": checks}, "linux-x64", "incomplete installed checks"),
                         ({**receipt, "checks": unprobed}, "linux-x64", "incomplete installed checks"),
                         ({**receipt, "rmlui": {"consumer_ran": True}}, "linux-x64", "fields differ"),

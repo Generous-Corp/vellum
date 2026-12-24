@@ -1,0 +1,10 @@
+{
+  "framework_path": "framework/core/view/platform/linux/x11_drop_target.hpp",
+  "change": "added",
+  "target": null,
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "Drag-and-drop target of the X11 editor host. The protocol handling is taken from Pulp's core/view/platform/linux/plugin_view_host_linux.cpp (added in Pulp commit 50797f71c72db4cd94cf76c6c1604252a3c53e3b), moved into a header of its own and changed to answer the source when a view closes the editor."
+}

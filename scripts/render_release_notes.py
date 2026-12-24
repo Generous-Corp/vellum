@@ -18,8 +18,8 @@ PLATFORM_MINIMUMS = {
     "Windows": "Windows 10+",
     "Linux": (f"glibc {LINUX_GLIBC_MINIMUM}+ and libstdc++ with GLIBCXX_{LINUX_LIBSTDCXX_MINIMUM} (GCC 13.2+) for "
               "SDK libraries; Ubuntu 24.04+, not 22.04"),
-    "iOS device": "iOS 16+",
-    "iOS simulator": "iOS 16+",
+    "iOS device": "iOS 16.3+",
+    "iOS simulator": "iOS 16.3+",
     "Android": "API 26+",
     "Web/Wasm": "WebAssembly-capable browser",
 }
@@ -38,11 +38,17 @@ PLATFORMS = (
     ("Web/Wasm", "wasm32", ("wasm32", "wasm32-simd")),
 )
 ARCHIVE_EXTENSIONS = ("tar.gz", "zip")
+# Releases that ship without a parity record. This file runs on its own in the
+# finalizer, so a test holds the list to verify_authority_expansion.py's.
+NO_PARITY_CLAIM = frozenset({"v0.2.13"})
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
     ("vellum-rmlui-sdk", "RmlUi SDK", "[RmlUi](https://mikke89.github.io/RmlUiDoc/), an HTML/CSS-style UI library, with a Metal renderer of our own, so it needs neither Vellum nor Dawn. Pulp supports it as a second UI option beside Vellum."),
 )
+# Platforms whose SDK has no design import tools. A test holds this to
+# sdk_platform_differences.json, because this file runs on its own in the finalizer.
+WITHOUT_DESIGN_TOOLS = ("Windows",)
 
 
 LEGACY_BODY = (
@@ -51,6 +57,16 @@ LEGACY_BODY = (
     "native and browser-Wasm proof lanes. It is not a Pulp dependency or a\n"
     "broad platform support claim.\n"
 )
+
+
+# What a script or an application sees differently from the release before, by
+# tag. CHANGELOG.md says the same.
+CHANGED_BEHAVIOR = {
+    "v0.2.13": (
+        "- In a script that uses strict mode, `this` in an `on()` handler is now `undefined`, not `null`. "
+        "In other scripts it is still the global object."
+    ),
+}
 
 
 def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False) -> str:
@@ -107,7 +123,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
 
     archive_suffixes = tuple(f".{extension}" for extension in ARCHIVE_EXTENSIONS)
     auxiliary_archives = re.compile(
-        rf"vellum-sdk-{VERSION}-(darwin-[A-Za-z0-9_-]+)-provider\.dSYM\.zip"
+        rf"vellum-sdk-{VERSION}-(darwin-[A-Za-z0-9_-]+-provider\.dSYM|android-[A-Za-z0-9_-]+-symbols)\.zip"
     )
     unknown_archives = sorted(
         name for name in assets - linked_archives
@@ -127,7 +143,16 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
         sections.append(
             f"The Vellum SDK for {smaller} contains the GPU renderer, the framework libraries that Pulp uses "
             "and the `vellum` CLI. It has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi, "
-            "so the CLI cannot build, run, test, capture or package apps there."
+            "so the CLI cannot build, run, test, capture or package apps there, "
+            "or import HTML or Claude Design files into a project."
+        )
+    without_design_tools = " and ".join(family for family in WITHOUT_DESIGN_TOOLS if family in available_families)
+    if without_design_tools:
+        sections.append(
+            f"The Vellum SDK for {without_design_tools} also has no design import tools in this version. "
+            "There, `vellum import` cannot read Pencil, v0, Stitch or DESIGN.md files, detect a source with "
+            "`--detect-only`, or write C++ or SwiftUI with `--emit`. "
+            "`vellum design` commands such as `md-lint` and `scene` do not run."
         )
     missing_families = [family for family in ("macOS", "Windows", "Linux", "iOS", "Android", "Web/Wasm")
                        if family not in available_families]
@@ -138,11 +163,38 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
                                   if prefix in available_packages))
     if len(available_packages) > 1:
         sections.append("Use the same version of all three.")
+    if tag in CHANGED_BEHAVIOR:
+        sections.append("Changed behavior:\n\n" + CHANGED_BEHAVIOR[tag])
     if any(f"vellum-sdk-{tag[1:]}-darwin-arm64.{ext}" in assets for ext in ARCHIVE_EXTENSIONS):
         sections.append(
             f"The Apple silicon SDK libraries target macOS {MACOS_SDK_MINIMUM} or later. "
             f"The `vellum` CLI and native macOS `.app` bundles it packages require macOS {MACOS_CLI_MINIMUM} or later. "
             "The CLI packages static web output separately for hosting and use in a browser."
+        )
+
+    if any(f"vellum-sdk-{tag[1:]}-ios-{kind}-arm64.{ext}" in assets
+           for kind in ("device", "simulator") for ext in ARCHIVE_EXTENSIONS):
+        sections.append(
+            "Known limits of editors on iOS: text fields cannot be typed into yet, "
+            "and VoiceOver does not work yet."
+        )
+
+    # gpu-runtime/src/windows_std_exceptions.cpp has the details. Remove this once
+    # the Windows Skia and Dawn archives are built with exceptions.
+    if any(name.startswith(tuple(f"{prefix}-{tag[1:]}-windows-" for prefix in
+                                 ("vellum-sdk", "vellum-gpu-runtime"))) for name in linked_archives):
+        sections.append(
+            "Known limits on Windows, because Skia and Dawn are built without C++ exceptions there:\n\n"
+            "- After certain faults inside Skia or Dawn, an exception can pass through their code without cleaning up. "
+            "If you catch it, do not go on using Skia or Dawn: they can hang or give wrong results. "
+            "If nobody catches it, the process ends.\n"
+            "- A C++ stream set to throw on errors, with `exceptions()`, can end the process instead."
+        )
+
+    if tag in NO_PARITY_CLAIM:
+        sections.append(
+            "This release does not claim that Vellum matches Pulp's own UI in every respect: "
+            "the comparison of the two is not finished."
         )
 
     installer = []

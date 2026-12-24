@@ -26,6 +26,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import sdk_native_binaries  # noqa: E402
+
 import build_sdk_artifact as builder  # noqa: E402
 import sdk_installed_consumer as consumer  # noqa: E402
 import sdk_target_profile as builder_profile  # noqa: E402
@@ -41,6 +43,18 @@ def touch(root: Path, relative: str) -> Path:
 
 
 class AndroidToolchainTests(unittest.TestCase):
+    def test_debug_paths_name_neither_the_ndk_nor_the_temporary_directory(self):
+        with tempfile.TemporaryDirectory() as text:
+            root = Path(text).resolve()
+            (root / "real").mkdir()
+            (root / "link").symlink_to("real")
+            flags = builder.deterministic_build_flags(
+                "android-x86_64", root / "link", "/vellum-sdk-artifact", root / "ndk")["CMAKE_CXX_FLAGS"].split()
+        for source, mapped in ((root / "link", "/vellum-sdk-artifact"),
+                               (root / "real", "/vellum-sdk-artifact"), (root / "ndk", "/android-ndk")):
+            for kind in ("file", "macro", "debug"):
+                self.assertIn(f"-f{kind}-prefix-map={source}={mapped}", flags)
+
     def test_build_uses_the_selected_ndk_and_abi(self):
         class Configured(Exception):
             pass
@@ -1025,6 +1039,29 @@ class MirrorTargets(unittest.TestCase):
         self.assertIn("MirrorView_core", builder.MIRROR_REQUIRED_TARGETS)
 
 
+class ShippedTestSettings(unittest.TestCase):
+    def check(self, *names: bytes) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            library = Path(temporary) / "lib" / "libexample.a"
+            library.parent.mkdir()
+            library.write_bytes(b"\x00\xff" + b"\x00".join(names) + b"\x00")
+            builder.check_test_settings(Path(temporary))
+
+    def test_the_two_window_settings_may_ship(self) -> None:
+        self.check(b"VELLUM_TEST_OFFSCREEN", b"VELLUM_TEST_SHOW_WINDOWS")
+
+    def test_every_other_setting_is_refused(self) -> None:
+        for name in (b"VELLUM_TEST_GPU_STARTS_FAIL", b"VELLUM_TEST_OFFSCREEN_2", b"VELLUM_TEST_"):
+            with self.subTest(name=name), self.assertRaisesRegex(
+                    builder.ArtifactError, f"{name.decode()} in lib/libexample.a"):
+                self.check(b"VELLUM_TEST_OFFSCREEN", name)
+
+    def test_the_build_checks_the_payload_before_it_is_archived(self) -> None:
+        source = inspect.getsource(builder.build)
+        self.assertLess(source.index("copy_payload("), source.index("check_test_settings(payload)"))
+        self.assertLess(source.index("check_test_settings(payload)"), source.index("write_archive(payload"))
+
+
 class UpstreamLeaks(unittest.TestCase):
     def test_rmlui_headers_and_archives_are_leaks(self):
         with tempfile.TemporaryDirectory() as text:
@@ -1570,7 +1607,7 @@ class NormalizeNativeBinaries(unittest.TestCase):
 
     def test_the_build_normalizes_linux_and_windows_install_trees(self):
         source = inspect.getsource(builder.build)
-        self.assertIn('if target.startswith(("linux-", "windows-")):\n'
+        self.assertIn('if target.startswith(("linux-", "windows-", "android-")):\n'
                       "                normalize_native_binaries(install_tree, commit, target, "
                       "signed_vendor_binaries(target))", source)
         self.assertIn("static_archives(install_tree, target)", source)
@@ -1628,6 +1665,11 @@ class TargetsAndToolchains(unittest.TestCase):
         with mock.patch.object(builder.shutil, "which", return_value=None):
             self.assertEqual(builder.generator_options("darwin-arm64"), [])
 
+    def test_ios_configures_xcode_without_code_signing(self):
+        for target in ("ios-device-arm64", "ios-simulator-arm64"):
+            self.assertEqual(builder.generator_options(target),
+                             ["-G", "Xcode", "-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO"])
+
     def test_import_libraries_are_static_archives_only_on_windows(self):
         with tempfile.TemporaryDirectory() as text:
             tree = Path(text)
@@ -1659,7 +1701,8 @@ def gpu_mirror_tree(tree: Path, suffix: str = ".so", directory: str = "lib", pre
                  for unit in ("canvas", "foundation", "state-core")}}
     manifest = {**images, "compile_definitions": ["VELLUM_RUNTIME_LOG_SHARED_STATE=1"]}
     touch(tree, builder.RUNTIME_IMAGES_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
-    for relative in (*images.values(), "bin/vellum-gpu-adapter-probe"):
+    programs = (f"bin/{name}" for name in builder.LINUX_PROGRAMS) if suffix == ".so" else ()
+    for relative in (*images.values(), *programs, builder.SOURCE_DETECTION_TABLE):
         touch(tree, relative)
 
 
@@ -1903,20 +1946,90 @@ class InstalledSdkLauncher(unittest.TestCase):
             self.assertEqual(result.returncode, 127)
             self.assertIn("vellum requires Python 3.9 or newer", result.stderr)
 
-    @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires the shell launcher and Node.js")
+    def import_with(self, extracted: Path, root: Path, env: dict[str, str]) -> tuple[int, dict]:
+        """Create a project and import a design with an unpacked SDK's own CLI, as Pulp runs it."""
+        project = root / "imported project"
+        cli = [sys.executable, str(extracted / "vellum_cli.py"), "--json"]
+        subprocess.run([*cli, "create", "Imported Project", "--directory", str(project)],
+                       cwd=root, env=env, capture_output=True, text=True, check=True)
+        source = builder.REPO / "fixtures/design-ir/revision-a.source.json"
+        completed = subprocess.run([*cli, "import", str(source), "--source-type", "figma"],
+                                   cwd=project, env=env, capture_output=True, text=True)
+        return completed.returncode, json.loads(completed.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
     def test_import_from_an_extracted_sdk(self):
+        # Pulp names the SDK it bundles in VELLUM_SDK_ROOT; a user running the
+        # archive's own launcher does not. Neither SDK was ever installed.
+        for named in (False, True):
+            with self.subTest(sdk_root_named=named), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                extracted = self.extract_sdk(root, "test-host")
+                env = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
+                if named:
+                    env["VELLUM_SDK_ROOT"] = str(extracted)
+                code, payload = self.import_with(extracted, root, env)
+                self.assertEqual((code, payload["status"]), (0, "imported"), payload)
+
+    def test_import_without_node_names_what_is_missing(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            launcher = self.extract_sdk(root, "test-host") / "sdk/bin/vellum"
-            project = root / "imported project"
-            env = {"PATH": os.environ["PATH"]}
-            subprocess.run([str(launcher), "create", "Imported Project", "--directory", str(project)],
+            extracted = self.extract_sdk(root, "test-host")
+            empty = root / "no programs"
+            empty.mkdir()
+            env = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
+            env.update(PATH=str(empty), VELLUM_SDK_ROOT=str(extracted))
+            code, payload = self.import_with(extracted, root, env)
+            self.assertEqual((code, payload["status"]), (4, "capability_unavailable"), payload)
+            self.assertIn("needs Node.js 20 or newer on PATH", payload["message"])
+
+    def test_an_unpacked_sdk_refuses_a_project_that_pins_an_artifact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            extracted = self.extract_sdk(root, "test-host")
+            env = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
+            env["VELLUM_SDK_ROOT"] = str(extracted)
+            project = root / "project"
+            cli = [sys.executable, str(extracted / "vellum_cli.py"), "--json"]
+            subprocess.run([*cli, "create", "Pinned", "--directory", str(project)],
                            cwd=root, env=env, capture_output=True, text=True, check=True)
+            lock_path = project / "framework.lock"
+            lock = json.loads(lock_path.read_text(encoding="utf-8"))
+            self.assertIs(lock["framework"]["artifact"]["verified"], False)
+            lock["framework"]["artifact"] = {
+                "verified": True, "sha256": "a" * 64, "target": "test-host", "sourceCommit": "b" * 40}
+            lock_path.write_text(json.dumps(lock), encoding="utf-8")
             source = builder.REPO / "fixtures/design-ir/revision-a.source.json"
-            result = subprocess.run([str(launcher), "--json", "import", str(source), "--source-type", "figma"],
-                                    cwd=project, env=env, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(json.loads(result.stdout)["status"], "imported")
+            completed = subprocess.run([*cli, "import", str(source), "--source-type", "figma"],
+                                       cwd=project, env=env, capture_output=True, text=True)
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertEqual(json.loads(completed.stdout)["status"], "sdk_artifact_mismatch")
+
+    def test_an_installed_sdk_that_lost_its_launchers_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            extracted = self.extract_sdk(root, "test-host")
+            env = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
+            dispatch = [sys.executable, str(extracted / "vellum_backend.py"), "import",
+                        "--framework-version", builder.CLI_VERSION, "--cli-api", "1"]
+            env["VELLUM_SDK_ROOT"] = str(extracted)
+            for leftover in ("bin", "install-manifest.json"):
+                with self.subTest(leftover=leftover):
+                    if leftover == "bin":
+                        (extracted / leftover).mkdir()
+                    else:
+                        (extracted / leftover).write_text("{}", encoding="utf-8")
+                    completed = subprocess.run(dispatch, env=env, capture_output=True, text=True)
+                    payload = json.loads(completed.stdout)
+                    self.assertEqual((completed.returncode, payload["status"]), (5, "backend_dispatch_error"), payload)
+                    self.assertIn("installed backend executable is missing", payload["message"])
+                    project = root / f"project {leftover}"
+                    front = subprocess.run([sys.executable, str(extracted / "vellum_cli.py"), "--json", "create",
+                                            "Refused", "--directory", str(project)],
+                                           env=env, capture_output=True, text=True)
+                    self.assertEqual(json.loads(front.stdout)["status"], "invalid_sdk_artifact")
+                    if leftover == "bin":
+                        (extracted / leftover).rmdir()
 
 
 class IntelInstalledConsumerProbes(unittest.TestCase):
@@ -2029,17 +2142,24 @@ class ProfileInstallChecks(unittest.TestCase):
             with self.assertRaisesRegex(builder.ArtifactError, "landed mirror's units"):
                 builder.check_profile_install(tree, builder.sdk_profile("linux-x64"), "linux-x64")
 
-    def test_only_a_linux_tree_needs_the_gpu_adapter_probe(self):
-        for target, layout in (("linux-x64", ()), ("linux-arm64", ()), ("windows-x64", (".dll", "bin", ""))):
-            with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
-                tree = Path(text)
-                gpu_mirror_tree(tree, *layout)
-                (tree / "bin/vellum-gpu-adapter-probe").unlink()
-                if target.startswith("windows-"):
+    def test_a_linux_tree_needs_each_program_and_the_detection_table(self):
+        for target in ("linux-x64", "linux-arm64"):
+            for relative in ("bin/vellum-gpu-adapter-probe", "bin/vellum-design-tool", "bin/vellum-source-adapter",
+                             "bin/vellum-design-emit", "share/vellum/source-detection.json"):
+                with self.subTest(target=target, missing=relative), tempfile.TemporaryDirectory() as text:
+                    tree = Path(text)
+                    gpu_mirror_tree(tree)
                     builder.check_profile_install(tree, builder.sdk_profile(target), target)
-                    continue
-                with self.assertRaisesRegex(builder.ArtifactError, "did not install bin/vellum-gpu-adapter-probe"):
-                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
+                    (tree / relative).unlink()
+                    with self.assertRaisesRegex(builder.ArtifactError, f"did not install {relative}$"):
+                        builder.check_profile_install(tree, builder.sdk_profile(target), target)
+
+    def test_a_windows_tree_needs_no_linux_program(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            gpu_mirror_tree(tree, ".dll", "bin", "")
+            (tree / builder.SOURCE_DETECTION_TABLE).unlink()
+            builder.check_profile_install(tree, builder.sdk_profile("windows-x64"), "windows-x64")
 
     def test_a_tree_without_the_gpu_renderer_is_refused(self):
         with tempfile.TemporaryDirectory() as text:
@@ -2105,6 +2225,114 @@ class SignedVendorBinaries(unittest.TestCase):
                 builder.normalize_native_binaries(tree, COMMIT, "windows-x64", {})
             with self.assertRaisesRegex(builder.ArtifactError, "differs from its listed digest"):
                 builder.normalize_native_binaries(tree, COMMIT, "windows-x64", {"bin/vendor.dll": "0" * 64})
+
+    def test_builder_directories_are_replaced_in_every_spelling_without_moving_bytes(self):
+        temp = r"C:\Users\runner\AppData\Local\Temp\vellum-sdk-artifact-windows-build"
+        repo = r"D:\a\vellum\vellum"
+        content = b"\0".join((
+            (temp + r"\build\foundation.dir\Release\status.obj").encode(),
+            temp.replace("\\", "/").lower().encode() + b"/_deps/sdl/src/gpu/SDL_gpu.c",
+            (repo + r"\framework\core\events\src\child_process_manager.cpp").encode(),
+            (repo + r"\wide.cpp").encode("utf-16-le"),
+            (repo + "-other\\kept.cpp").encode()))
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "a.lib").write_bytes(content)
+            replaced = sdk_native_binaries.rewrite_builder_roots(tree, [temp, repo])
+            rewritten = (tree / "a.lib").read_bytes()
+        self.assertEqual(replaced, {"a.lib": 4})
+        self.assertEqual(len(rewritten), len(content))
+        self.assertNotIn(b"runner", rewritten.lower())
+        self.assertIn(b"SDL_gpu.c", rewritten)
+        self.assertIn(rb"V:\vellum-root", rewritten)
+        self.assertNotIn((repo + r"\wide").encode("utf-16-le"), rewritten)
+        self.assertIn((repo + "-other\\kept.cpp").encode(), rewritten)
+        self.assertEqual(rewritten.count((repo + "\\").encode()), 0)
+
+    def test_a_file_that_still_names_a_builder_directory_is_refused(self):
+        root = r"D:\a\vellum\vellum"
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "vendor.exe").write_bytes(root.encode() + b"\\x.cpp\0")
+            # A signed vendor file is not rewritten, so its path stays and is refused.
+            with self.assertRaisesRegex(builder.ArtifactError, "still name a builder directory: vendor.exe"):
+                sdk_native_binaries.rewrite_builder_roots(tree, [root], ["vendor.exe"])
+            sdk_native_binaries.rewrite_builder_roots(tree, [root])
+        with self.assertRaisesRegex(builder.ArtifactError, "too broad"):
+            sdk_native_binaries.rewrite_builder_roots(tree, [r"D:\a"])
+
+    def test_windows_builds_in_one_fixed_directory_and_removes_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with mock.patch.object(builder.tempfile, "gettempdir", return_value=temporary):
+                seen = []
+                for _ in range(2):
+                    with builder.build_root("windows-x64") as root:
+                        seen.append(root)
+                        (root / "object").write_bytes(b"x")
+                        (root / "object").chmod(0o444)
+                        with self.assertRaisesRegex(builder.ArtifactError, "already exists"):
+                            with builder.build_root("windows-arm64"):
+                                pass
+                    self.assertFalse(root.exists())
+        self.assertEqual(seen[0], seen[1])
+        with builder.build_root("linux-x64") as first, builder.build_root("linux-x64") as second:
+            self.assertNotEqual(first, second)
+
+    def test_short_escaped_and_mixed_spellings_are_replaced(self):
+        long = r"C:\Users\runneradmin\AppData\Local\Temp\vellum-sdk-artifact-windows-build"
+        short = long.replace("runneradmin", "RUNNER~1")
+        content = b"\0".join(text.encode() for text in (
+            short + r"\a.cpp", long.replace("Local", "LOCAL") + "/b.cpp",
+            short.replace("\\", "\\\\") + r"\\c.cpp", long))
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "a.dll").write_bytes(content)
+            replaced = sdk_native_binaries.rewrite_builder_roots(tree, [long], forms=lambda _: [long, short])
+            rewritten = (tree / "a.dll").read_bytes()
+        self.assertEqual(replaced, {"a.dll": 4})
+        self.assertEqual(len(rewritten), len(content))
+        self.assertNotIn(b"runner", rewritten.lower())
+
+    def test_a_prefix_that_does_not_end_a_directory_name_is_not_replaced(self):
+        root = r"D:\a\vellum\vellum"
+        content = (root + "-other\\x\0" + root + "2\0" + root + ".old\0").encode()
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "a.lib").write_bytes(content)
+            # ".old" is not replaced by chance, and is refused rather than shipped.
+            with self.assertRaisesRegex(builder.ArtifactError, "still name a builder directory: a.lib"):
+                sdk_native_binaries.rewrite_builder_roots(tree, [root])
+            self.assertEqual((tree / "a.lib").read_bytes(), content)
+
+    def test_a_text_file_naming_a_builder_directory_is_refused_not_rewritten(self):
+        root = r"D:\a\vellum\vellum"
+        content = b'set(DEP_DIR "D:/a/vellum/vellum/deps")\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "VellumConfig.cmake").write_bytes(content)
+            with self.assertRaisesRegex(builder.ArtifactError, "still name a builder directory: VellumConfig"):
+                sdk_native_binaries.rewrite_builder_roots(tree, [root])
+            self.assertEqual((tree / "VellumConfig.cmake").read_bytes(), content)
+
+    def test_no_program_database_path_is_left_and_the_checksum_holds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            image = Path(temporary) / "a.dll"
+            image.write_bytes(make_pe())
+            builder.normalize_pe_binary(image, "bin/a.dll", COMMIT, "windows-x64")
+            data = image.read_bytes()
+        record = data.index(b"RSDS")
+        self.assertNotIn(b"vellum-sdk-artifact", data[record:record + 200].split(b"\0\0")[0])
+        optional = struct.unpack_from("<I", data, 0x3C)[0] + 24
+        self.assertEqual(struct.unpack_from("<I", data, optional + 64)[0],
+                         builder.pe_checksum(bytearray(data), optional + 64))
+
+    def test_paths_are_replaced_before_anything_is_derived_from_the_bytes(self):
+        source = inspect.getsource(builder)
+        build = source[source.index("with build_root(target) as temporary:"):]
+        order = [build.index(step) for step in (
+            "rewrite_builder_roots(", "normalize_static_archive(", "normalize_native_binaries(",
+            "copy_payload(")]
+        self.assertEqual(order, sorted(order))
 
 
 if __name__ == "__main__":

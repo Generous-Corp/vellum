@@ -14,6 +14,7 @@
 #include <vellum/render/gpu_pass.hpp>
 #include <vellum/render/gpu_proc_installer.hpp>
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/render/headless_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include "include/core/SkMilestone.h"
 
@@ -23,6 +24,7 @@
 #include <X11/keysym.h>
 
 #include "x11_cursor.hpp"
+#include "x11_drop_target.hpp"
 #include "x11_resize_echo.hpp"
 #include "x11_screen_reader.hpp"
 #include "x11_text_input.hpp"
@@ -34,6 +36,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace vellum::view::detail {
 namespace {
@@ -143,6 +146,7 @@ public:
         // A held key then repeats its press only, so a release is a real one.
         XkbSetDetectableAutoRepeat(display_, True, nullptr);
         XSetWindowBackground(display_, window_, background_rgb_);
+        drop_target_.open(display_, window_);
 
         start_gpu();
     }
@@ -155,6 +159,7 @@ public:
 #endif
         const IgnoreXErrors ignore(display_);
         if (display_ && window_) {
+            drop_target_.close();
             return_keyboard();
             text_input_.close();
             XUnmapWindow(display_, window_);
@@ -219,6 +224,7 @@ public:
         // The time until the next attach is not animation time.
         frame_pump_.suspend();
         ticked_ = false;
+        drop_target_.cancel(root_);  // last, because a view may destroy this host
     }
 
     // The next tick paints. Until the plug-in's timer has started ticking, an
@@ -273,6 +279,18 @@ public:
     bool is_gpu_backed() const override { return gpu_ready_; }
     render::GpuSurface* gpu_surface() const override { return gpu_.get(); }
     bool present_first_frame() override { return paint(); }
+
+    // Paints a frame, and so shows it as well.
+    std::vector<uint8_t> capture_back_buffer_png() override {
+        const auto alive = pointer_.alive_token();
+        render::HeadlessSurface::Rgba frame;
+        readback_ = &frame;
+        paint();
+        if (!*alive) return {};
+        readback_ = nullptr;
+        if (frame.empty()) return {};
+        return render::HeadlessSurface::encode_png(frame);
+    }
 
     GpuCacheUsage gpu_cache_usage() const override {
         if (!skia_) return {};
@@ -391,6 +409,11 @@ private:
                 next_look_ = 0.0;  // hidden, or only moved to another parent
             } else if (event.type == DestroyNotify) {
                 window_destroyed();
+            } else if (event.type == ClientMessage || event.type == SelectionNotify) {
+                const bool views_ran = drop_target_.handle(
+                    event, root_, [this](Point point) { return window_to_root_point(point); },
+                    [&]() -> bool { return *alive; });
+                if (*alive && views_ran) needs_repaint_ = true;
             } else {
                 handle_input(event);
             }
@@ -531,7 +554,8 @@ private:
         retry_.cancel();
 #endif
         gpu_given_up_ = false;
-        if (release_gpu(GpuSurfaceState::unavailable)) abandon_input();
+        if (release_gpu(GpuSurfaceState::unavailable) && abandon_input())
+            drop_target_.cancel(root_);
     }
 
     // The key events are the DAW's unless this window has the keyboard: a
@@ -876,7 +900,12 @@ private:
                 root_.paint_all(*canvas);
             }
         }
-        auto outcome = skia_->present_frame(*gpu_, skia_->end_frame());
+        const auto submitted = skia_->end_frame();
+        if (readback_ && (!render::frame_reached_output(submitted) ||
+                          !skia_->read_current_rgba(readback_->pixels, readback_->width,
+                                                    readback_->height)))
+            *readback_ = {};
+        auto outcome = skia_->present_frame(*gpu_, submitted);
         // Dawn takes work for a lost GPU without an error, and shows nothing.
         if (gpu_lost()) outcome = render::FrameOutcome::failed;
         else gpu_loss_.frame_shown();
@@ -993,6 +1022,7 @@ private:
     HoverCursorTracker hover_cursor_;
     X11Cursor cursor_;
     X11ScreenReader screen_reader_;
+    X11DropTarget drop_target_;
     ClickCounter clicks_;
     const bool owns_keyboard_;
     bool keyboard_borrowed_ = false;
@@ -1028,6 +1058,7 @@ private:
     std::function<void(uint32_t, uint32_t)> resize_callback_;
     std::unique_ptr<render::GpuSurface> gpu_;
     std::unique_ptr<render::SkiaSurface> skia_;
+    render::HeadlessSurface::Rgba* readback_ = nullptr;  // set during a capture
     render::GpuDevice gpu_device_;  // gpu_'s, to ask whether it was lost
     bool gpu_given_up_ = false;
     render::GpuLossRecovery gpu_loss_;

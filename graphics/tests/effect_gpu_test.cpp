@@ -1,6 +1,7 @@
 #include "../src/damage_testing.hpp"
 #include "../src/skia_dawn_surface_test_access.hpp"
 #include "../src/skia_dawn_surface_testing.hpp"
+#include "support/damage_edges.hpp"
 #include "support/scene_capture_harness.hpp"
 #include "support/software_adapter.hpp"
 
@@ -17,6 +18,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -79,8 +81,7 @@ Capture capture(SkiaDawnSurface& surface) {
     return out;
 }
 
-bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
-    const auto left = capture(a);
+bool identical(const Capture& left, SkiaDawnSurface& b, std::string& message) {
     const auto right = capture(b);
     if (!left.ok || !right.ok) {
         message = left.error + right.error;
@@ -89,6 +90,10 @@ bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
     const auto verdict = harness::assert_identical(left.result, right.result);
     message = verdict.message;
     return static_cast<bool>(verdict);
+}
+
+bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
+    return identical(capture(a), b, message);
 }
 
 struct RulesOverride final {
@@ -264,29 +269,41 @@ struct SweepCount final {
 };
 
 // Cuts `scene` with a damage rectangle whose left edge, then top edge, steps
-// across the frame one device pixel at a time, comparing each frame with a
-// full redraw.
-SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache) {
+// across the positions of `checked_edges`, comparing each frame with a full
+// redraw.
+// At the edge `stale`, the frame before is white all over, so the pixels
+// outside the damage are wrong there.
+SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache,
+                              std::optional<harness::Edge> stale = {}) {
     SweepCount count;
     auto full = make_surface(scale);
     auto partial = make_surface(scale, layer_cache);
     if (!full || !partial) return {.differing = -1};
     std::string error;
     if (!full->render(scene, &error)) return {.differing = -1, .first = error};
+    const auto expected = capture(*full);
     const PixelRect frame = frame_rect(scene, scale);
+    const bool software = harness::is_software_adapter(full->evidence().adapter);
+    // After an identical frame the surface already holds the whole scene.
+    bool holds_scene = false;
     for (const bool vertical : {true, false}) {
         const std::int32_t extent = vertical ? frame.right : frame.bottom;
-        for (std::int32_t edge = 1; edge < extent; ++edge) {
+        for (const auto& [_, edge] :
+             harness::checked_edges(scene, scale, vertical, 1, extent, software)) {
             DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
             damage.add(vertical ? PixelRect{edge, 0, frame.right, frame.bottom}
                                 : PixelRect{0, edge, frame.right, frame.bottom});
-            if (!partial->render(scene, &error) || !partial->render(scene, damage, &error)) {
+            const bool is_stale = stale == harness::Edge{vertical, edge};
+            if (((is_stale || !holds_scene) &&
+                 !partial->render(is_stale ? harness::whited_out(scene) : scene, &error)) ||
+                !partial->render(scene, damage, &error)) {
                 return {.differing = -1, .first = error};
             }
             ++count.edges;
             if (!partial->frame_stats().full_repaint) ++count.partial;
             std::string message;
-            if (!identical(*full, *partial, message)) {
+            holds_scene = identical(expected, *partial, message);
+            if (!holds_scene) {
                 if (count.differing == 0) {
                     count.first = std::string(vertical ? "x=" : "y=") + std::to_string(edge) +
                                   ": " + message;
@@ -326,6 +343,10 @@ void sweeps() {
                "control: stripes with half-pixel edges alone sweep byte-identical at scale 1",
                sweep_detail(half));
     }
+    const auto stale = sweep_damage_edges(control, 2.0F, false, harness::Edge{true, 1});
+    expect(stale.differing == 1 && stale.partial > 0 && stale.first.starts_with("x=1:"),
+           "negative control: one stale column at one edge fails that edge alone",
+           sweep_detail(stale));
     for (const auto& sweep : effect_scenes()) {
         for (const float scale : {1.0F, 2.0F}) {
             for (const bool cached : {false, true}) {
@@ -1125,6 +1146,10 @@ void extension_material_renders_without_it() {
         .component = "sheen",
         .passes = 1U,
     };
+    // The renderer is in the provider library, this code in the executable.
+    expect(static_cast<const void*>(&MaterialRegistry::shared()) ==
+               hooks::renderer_material_registry(),
+           "the application and the renderer share one material registry");
     std::string error;
     expect(MaterialRegistry::shared().register_extension(app, &error),
            "an application material registers", error);
@@ -1149,6 +1174,12 @@ int main() {
         if (!surface) return 1;
         adapter_name = surface->evidence().adapter;
         std::cout << "adapter: " << adapter_name << '\n';
+        std::cout << "SWEEPS on " << adapter_name << ": "
+                  << (harness::is_software_adapter(adapter_name)
+                          ? "every " + std::to_string(harness::kSoftwareEdgeStep) +
+                                "th edge and those beside drawn bounds (software adapter)"
+                          : std::string("every edge"))
+                  << '\n';
         pass_captures();
         budget_fallback();
         cached_layers();
@@ -1164,6 +1195,7 @@ int main() {
         std::cerr << "FAIL " << exception.what() << '\n';
         return 1;
     }
+    std::cout << harness::describe_edge_totals() << '\n';
     std::cout << "effects on the GPU " << (failures == 0 ? "passed" : "failed") << '\n';
     return failures == 0 ? 0 : 1;
 }

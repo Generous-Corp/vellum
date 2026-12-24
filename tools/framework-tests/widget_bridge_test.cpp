@@ -27,8 +27,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <stdexcept>
@@ -42,6 +44,13 @@
 #include <process.h>
 #else
 #include <unistd.h>
+#endif
+
+// For a thread with little stack.
+#ifdef _WIN32
+#include <vellum/platform/win32_sane.hpp>
+#else
+#include <pthread.h>
 #endif
 
 namespace {
@@ -645,14 +654,14 @@ FRAMEWORK_TEST(retired_native_detach_cannot_reenter_reload_or_destroy_its_bridge
 FRAMEWORK_TEST(rejected_candidate_focus_does_not_replace_another_editors_global_input) {
     Harness live, other;
     other.root.claim_input_focus();
-    CHECK(view::View::focused_input_ == &other.root);
+    CHECK(view::View::global_input_focus() == &other.root);
     {
         view::View candidate;
         WidgetBridgeReloadTestAccess::seed(live.bridge, candidate);
         candidate.claim_input_focus();
-        CHECK(view::View::focused_input_ == &other.root);
+        CHECK(view::View::global_input_focus() == &other.root);
     }
-    CHECK(view::View::focused_input_ == &other.root);
+    CHECK(view::View::global_input_focus() == &other.root);
     view::View accepted;
     WidgetBridgeReloadTestAccess::seed(live.bridge, accepted);
     view::ScriptEngine engine;
@@ -661,7 +670,7 @@ FRAMEWORK_TEST(rejected_candidate_focus_does_not_replace_another_editors_global_
     WidgetBridgeReloadTestAccess::prepare(bridge, live.root);
     live.bridge.clear_for_realm_replacement();
     WidgetBridgeReloadTestAccess::publish(bridge, live.root);
-    CHECK(view::View::focused_input_ == &live.root);
+    CHECK(view::View::global_input_focus() == &live.root);
 }
 
 FRAMEWORK_TEST(root_host_callbacks_and_gestures_survive_script_handler_replacement) {
@@ -1069,7 +1078,7 @@ FRAMEWORK_TEST(empty_candidate_focus_is_private_and_publishes_to_the_empty_root)
         CHECK(candidate.child_count() == 0);
         CHECK(candidate.interaction().focused_input == &candidate);
         CHECK(detached.interaction().focused_input == &detached);
-        CHECK(view::View::focused_input_ == &detached);
+        CHECK(view::View::global_input_focus() == &detached);
         if (accept) {
             WidgetBridgeReloadTestAccess::prepare(*bridge, live.root);
             live.bridge.clear_for_realm_replacement();
@@ -1077,7 +1086,7 @@ FRAMEWORK_TEST(empty_candidate_focus_is_private_and_publishes_to_the_empty_root)
             CHECK(live.root.child_count() == 0);
             CHECK(live.root.interaction().focused_input == &live.root);
             CHECK(view::focused_input_under_root(live.root) == &live.root);
-            CHECK(view::View::focused_input_ == &live.root);
+            CHECK(view::View::global_input_focus() == &live.root);
         }
     }
     CHECK(detached.interaction().focused_input == &detached);
@@ -1527,14 +1536,19 @@ FRAMEWORK_TEST(codegen_registers_a_font_beside_the_script_by_its_sealed_name) {
     CHECK(js.find("registerFont") == std::string::npos);
 
     // A face reachable only by an absolute path keeps the gated fallback.
+#ifdef _WIN32
+    const std::string face = "C:/design/pack/clash.ttf";  // Not absolute without a drive.
+#else
+    const std::string face = "/design/pack/clash.ttf";
+#endif
     auto absolute = ir;
-    absolute.asset_manifest.assets[0].local_path = "/design/pack/clash.ttf";
-    absolute.font_family_assets[0].resolved_path = "/design/pack/clash.ttf";
+    absolute.asset_manifest.assets[0].local_path = face;
+    absolute.font_family_assets[0].resolved_path = face;
     CHECK(view::sealed_font_asset_name(absolute, absolute.font_family_assets[0]).empty());
     const auto absolute_js = view::generate_pulp_js(absolute);
     CHECK(absolute_js.find("registerEmbeddedFont") == std::string::npos);
     CHECK(absolute_js.find("if (typeof registerFont === 'function') registerFont('Sealed "
-                           "Grotesk', '/design/pack/clash.ttf', 400, 700);") !=
+                           "Grotesk', '" + face + "', 400, 700);") !=
           std::string::npos);
 
     // Names that are not script-relative are never offered as sealed.
@@ -1768,6 +1782,20 @@ FRAMEWORK_TEST(sealed_font_registration_has_a_process_quota) {
     CHECK(refused);
 }
 
+FRAMEWORK_TEST(endless_script_recursion_is_a_script_error) {
+    // The engine has to stop before the thread's own stack ends. A Windows
+    // thread has 1MB by default, so a limit of 1MB crashed the process there.
+    Harness h;
+    bool threw = false;
+    try {
+        h.engine.evaluate("(function again() { return again() + 1; })()");
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK(h.js_string("1 + 1") == "2");
+}
+
 FRAMEWORK_TEST(a_dispatch_nested_past_the_depth_cap_is_refused_and_reported) {
     Harness h;
     h.bridge.load_script(R"(
@@ -1790,6 +1818,136 @@ FRAMEWORK_TEST(a_dispatch_nested_past_the_depth_cap_is_refused_and_reported) {
     CHECK(h.js_string("__pulpLastDispatchError__.indexOf('dispatch nested more than') >= 0") ==
           "true");
     CHECK(h.js_string("__pulpDispatchDepth__") == "0");
+}
+
+#if defined(_MSC_VER)
+#define FRAMEWORK_TEST_NOINLINE __declspec(noinline)
+#else
+#define FRAMEWORK_TEST_NOINLINE __attribute__((noinline))
+#endif
+
+// ASan's frames are several times larger.
+#if defined(__SANITIZE_ADDRESS__)
+constexpr std::size_t kSmallStack = 1024 * 1024;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+constexpr std::size_t kSmallStack = 1024 * 1024;
+#else
+constexpr std::size_t kSmallStack = 256 * 1024;
+#endif
+#else
+constexpr std::size_t kSmallStack = 256 * 1024;
+#endif
+
+// Runs `body` with at least `bytes` of this thread's stack already in use.
+template <typename Body>
+FRAMEWORK_TEST_NOINLINE void with_stack_used(std::size_t bytes, const Body& body) {
+    volatile char used[16 * 1024];
+    used[0] = 1;
+    if (bytes > sizeof(used)) with_stack_used(bytes - sizeof(used), body);
+    else body();
+    used[sizeof(used) - 1] = used[0];
+}
+
+FRAMEWORK_TEST(nested_dispatches_fit_after_the_host_used_part_of_the_stack) {
+    // A plug-in host chooses the thread and calls in from its own frames. A
+    // Windows thread has 1MB by default; a quarter of that is gone here.
+    with_stack_used(256 * 1024, [] {
+        Harness h;
+        h.bridge.load_script(R"(
+            globalThis.runs = 0;
+            globalThis.errors_before = __pulpDispatchErrorCount__;
+            on('w1', 'click', function () {
+                runs += 1;
+                __dispatch__('w1', 'click', {});
+            });
+        )");
+        h.engine.evaluate("__dispatch__('w1', 'click', {})");
+        CHECK(h.js_string("runs") == "32");
+        CHECK(h.js_string("__pulpDispatchErrorCount__ - errors_before") == "1");
+        CHECK(h.js_string("__pulpLastDispatchError__.indexOf('dispatch nested more than') >= 0") ==
+              "true");
+
+        bool threw = false;
+        try {
+            h.engine.evaluate("(function again() { return again() + 1; })()");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
+    });
+}
+
+// Runs `body` on a thread with `bytes` of stack and waits for it. `body` must
+// not throw.
+void on_thread_with_stack(std::size_t bytes, std::function<void()> body) {
+#if defined(_WIN32)
+    const auto entry = [](void* context) -> DWORD {
+        (*static_cast<std::function<void()>*>(context))();
+        return 0;
+    };
+    HANDLE thread = CreateThread(nullptr, bytes, entry, &body, STACK_SIZE_PARAM_IS_A_RESERVATION,
+                                 nullptr);
+    CHECK(thread != nullptr);
+    if (thread == nullptr) return;
+    CHECK(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
+    CloseHandle(thread);
+#else
+    pthread_attr_t attributes;
+    pthread_t thread;
+    CHECK(pthread_attr_init(&attributes) == 0);
+    CHECK(pthread_attr_setstacksize(&attributes, bytes) == 0);
+    const auto entry = [](void* context) -> void* {
+        (*static_cast<std::function<void()>*>(context))();
+        return nullptr;
+    };
+    const bool started = pthread_create(&thread, &attributes, entry, &body) == 0;
+    CHECK(started);
+    if (started) CHECK(pthread_join(thread, nullptr) == 0);
+    pthread_attr_destroy(&attributes);
+#endif
+}
+
+FRAMEWORK_TEST(a_thread_with_little_stack_gets_a_script_error) {
+    // An early script error is right where the stack is this small. Ending the
+    // process is not.
+    const auto recurse = [] {
+        bool threw = false;
+        try {
+            view::ScriptEngine engine;
+            engine.evaluate("(function again() { return again() + 1; })()");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
+    };
+    on_thread_with_stack(kSmallStack, recurse);
+    on_thread_with_stack(kSmallStack, [&] { with_stack_used(kSmallStack / 4, recurse); });
+    on_thread_with_stack(kSmallStack, [&] { with_stack_used(kSmallStack / 8 * 5, recurse); });
+
+    // The dispatch may stop before its cap of 32 here, but it has to report why
+    // and leave the engine usable.
+    on_thread_with_stack(kSmallStack, [] {
+        try {
+            Harness h;
+            h.bridge.load_script(R"(
+                globalThis.runs = 0;
+                on('w1', 'click', function () {
+                    runs += 1;
+                    __dispatch__('w1', 'click', {});
+                });
+            )");
+            h.engine.evaluate("__dispatch__('w1', 'click', {})");
+            CHECK(h.js_string("runs > 0 && runs <= 32") == "true");
+            CHECK(h.js_string("__pulpDispatchErrorCount__ > 0") == "true");
+            CHECK(h.js_string("__pulpDispatchDepth__") == "0");
+            CHECK(h.js_string("1 + 1") == "2");
+        } catch (const std::exception& error) {
+            // Setting up the bridge has to fit, or nothing above was checked.
+            std::printf("  the bridge failed on a small stack: %s\n", error.what());
+            CHECK(false);
+        }
+    });
 }
 
 FRAMEWORK_TEST(a_nested_callback_only_dispatch_past_the_depth_cap_is_refused) {
@@ -1910,6 +2068,36 @@ FRAMEWORK_TEST(hosts_skip_an_open_dropdown_under_a_hidden_ancestor) {
     open.group->set_visible(true);
     open.root.set_visible(false);
     CHECK(view::enabled_open_popup_in(open.root) == nullptr);
+}
+
+// Scripts get a wheel event as browsers report it: pixels, whatever the host
+// counted in, or pages when the user has chosen page steps.
+FRAMEWORK_TEST(scripts_get_wheel_deltas_in_pixels) {
+    Harness h;
+    h.bridge.load_script("createPanel('w', ''); var got = '';"
+                         "on('w', 'wheel', function(e) {"
+                         "  got = [e.deltaX, e.deltaY, e.deltaMode].join(); });"
+                         "registerWheel('w');");
+    auto* w = h.bridge.widget("w");
+    CHECK(w && w->on_dom_wheel_event);
+    if (!w || !w->on_dom_wheel_event) return;
+    const auto got = [&](view::MouseEvent event) {
+        event.is_wheel = true;
+        w->on_dom_wheel_event(event, true);
+        return h.js_string("got");
+    };
+    view::MouseEvent trackpad;
+    trackpad.scroll_delta_x = -0.25f;
+    trackpad.scroll_delta_y = 12.5f;
+    CHECK(got(trackpad) == "-0.25,12.5,0");
+    view::MouseEvent notch;
+    notch.scroll_precise = false;
+    notch.scroll_delta_y = 2.0f;
+    CHECK(got(notch) == "0,80,0");
+    notch.scroll_pixels_per_line = 100.0f;
+    CHECK(got(notch) == "0,200,0");
+    notch.scroll_by_page = true;
+    CHECK(got(notch) == "0,2,2");
 }
 
 // A native wheel tick over a scroll view moves its offset; the bridge reads that

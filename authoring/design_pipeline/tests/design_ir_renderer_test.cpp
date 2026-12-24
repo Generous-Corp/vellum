@@ -313,7 +313,7 @@ SkiaRasterFrame golden_frame(SceneNode node) {
     check(frame.width == 128U && frame.height == 32U, "the golden is drawn: " + error);
     return frame;
 }
-/// Pulp's macOS digest: the pixels with ink and their summed darkness, to 5%.
+/// Pulp's digest for this platform: the pixels with ink and their summed darkness, to 5%.
 void check_golden(const SceneNode& node, double ink, double darkness) {
     const auto frame = golden_frame(node);
     double found_ink = 0.0;
@@ -331,8 +331,14 @@ void check_golden(const SceneNode& node, double ink, double darkness) {
 /// takes a system face, and the packaged one is drawn at its thin default.
 void check_fonts(const DesignIrLowering& result) {
     const auto& nodes = result.scene->root.children;
+#if defined(__linux__)
+    // FreeType draws lighter edges than CoreText; Pulp keeps its own values too.
+    check_golden(nodes[0], 197.0, 23436.0);
+    check_golden(nodes[2], 332.0, 34617.0);
+#else
     check_golden(nodes[0], 210.0, 30518.0);
     check_golden(nodes[2], 355.0, 47560.0);
+#endif
     const auto cjk = drawn(nodes[1]).metrics;
     // Noto Sans JP sets each character one em wide under an ascent of 1.16.
     auto natural = nodes[1];

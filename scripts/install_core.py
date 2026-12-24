@@ -80,6 +80,28 @@ AGENT_INSTRUCTION_FILES = {
     ".agents/skills/vellum-app-authoring/manifest.v1.json",
 }
 RUNTIME_IMAGES_MANIFEST = "share/vellum/runtime-images.json"
+# Everything web/view/ may hold: these WebAssembly archives and CMake files, each
+# required, and headers under these folders.
+WEB_VIEW_SKIA_ARCHIVES = frozenset({
+    "libskia.a", "libskparagraph.a", "libskresources.a", "libskshaper.a",
+    "libskunicode_core.a", "libskunicode_icu.a", "libsvg.a",
+})
+WEB_VIEW_ARCHIVES = WEB_VIEW_SKIA_ARCHIVES | {
+    "libvellum_bundled_fonts.a", "libvellum-value.a", "libvellum_web_view.a", "libyogacore.a",
+}
+WEB_VIEW_REQUIRED = frozenset(
+    {f"view/lib/{name}" for name in WEB_VIEW_ARCHIVES}
+    | {f"view/lib/cmake/VellumWebView/VellumWebView{name}.cmake"
+       for name in ("Config", "Editor", "Targets", "Targets-release")}
+)
+# The one generated web/view/ file that passes compile definitions to a consumer.
+# It may name the switches listed here; the native-name rules refuse any other Pulp name.
+WEB_VIEW_TARGETS = "web/view/lib/cmake/VellumWebView/VellumWebViewTargets.cmake"
+WEB_VIEW_DEFINITIONS = frozenset({b"PULP_HAS_SKIA"})
+WEB_VIEW_HEADER = re.compile(
+    r"view/include/(?:vellum|skia/include|skia/modules/skcms|choc/containers)"
+    r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:h|hpp)"
+)
 CONTRACT_RETAINED_FILES = {
     f"sdk/{RUNTIME_IMAGES_MANIFEST}",
     *AGENT_INSTRUCTION_FILES,
@@ -108,7 +130,7 @@ DESIGN_IR_PORT_PATHS = frozenset({
     "design-ir/src/pulp-v1.js",
     "design-ir/test/pulp-v1.test.js",
 })
-VELLUM_SKIA_PAYLOAD_SCOPE = re.compile(r"\Asdk/include/vellum/skia/")
+VELLUM_SKIA_PAYLOAD_SCOPE = re.compile(r"\A(?:sdk/include/vellum|web/view/include)/skia/")
 # The Pulp names native payload refuses, CONTENT_SCAN_SUFFIXES,
 # CONTENT_SCAN_BASENAMES and should_scan_payload_content are the shared
 # contamination-scan policy (tools/provenance/content_scan_policy.py), carried
@@ -229,6 +251,8 @@ def content_rule_findings(
     findings: list[dict[str, str]] = []
     for rule, pattern in rules.items():
         for match in pattern.finditer(window):
+            if name == WEB_VIEW_TARGETS and match.group(0) in WEB_VIEW_DEFINITIONS:
+                continue
             if mirror_exempt(name, rule, window, match.start(), window_at_start):
                 continue
             findings.append(
@@ -420,6 +444,31 @@ def payload_contamination_findings(
     if should_scan_payload_content(name):
         findings.extend(content_rule_findings(name, content_rules, content))
     return findings
+
+
+def web_view_twin(name: str) -> str | None:
+    """The mirror's copy of a framework header in web/view/, or None for any other path.
+
+    Such a header names the framework, which the native-name rules refuse. It is
+    let through only when its bytes are its twin's, which the mirror rules judge.
+    A header that differs, or that the mirror does not have (vellum/value/ and the
+    browser host's own), must pass the native-name rules, like the rest of web/.
+    """
+
+    prefix = "web/view/include/vellum/"
+    return "sdk/mirror/include/vellum/" + name[len(prefix):] if name.startswith(prefix) else None
+
+
+def without_mirrored_headers(
+    findings: list[dict[str, str]], records: dict[str, dict[str, object]]
+) -> list[dict[str, str]]:
+    """Drop the findings of each web/view/ header that equals the mirror's copy."""
+
+    def mirrored(name: str) -> bool:
+        twin = records.get(web_view_twin(name) or "")
+        return twin is not None and all(twin[key] == records[name][key] for key in ("sha256", "size"))
+
+    return [finding for finding in findings if not mirrored(finding["path"])]
 
 
 def retained_contract_path(name: str) -> bool:
@@ -641,15 +690,19 @@ RUNTIME_COMPILE_DEFINITIONS = frozenset({RUNTIME_LOG_SHARED_STATE})
 # named: a Windows DLL is a RUNTIME artifact installed beside the binaries
 # that load it (bin/), without the lib prefix; elsewhere a shared library
 # lives in lib/. tools/mirror/VellumMirror.cmake installs to the same places.
+# An iOS SDK installs static archives, and its manifest says so.
 # A legacy layout (macOS) keeps the allowances of SDKs built before the
 # manifest and its compile definitions existed: it may omit either, and its
 # GPU claim is judged by its CMake package alone.
 RUNTIME_IMAGE_LAYOUTS = {
     "darwin": ("lib", "lib", ".dylib", True),
-    "ios": ("lib", "lib", ".dylib", True),
+    "ios": ("lib", "lib", ".a", False),
     "linux": ("lib", "lib", ".so", False),
+    "android": ("lib", "lib", ".so", False),
     "windows": ("bin", "", ".dll", False),
 }
+STATIC_ARCHIVE_SUFFIX = ".a"
+STATIC_ARCHIVE_MAGIC = b"!<arch>\n"
 RUNTIME_IMAGE_UNITS = ("canvas", "foundation", "state-core")
 
 
@@ -687,10 +740,12 @@ def runtime_images(manifest: bytes | None, target: str) -> dict[str, str]:
         images = json.loads(manifest, object_pairs_hook=unique_json_object)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise InstallError("malformed SDK runtime image manifest") from error
-    allowed_keys = set(stems) | {"compile_definitions"}
+    static = suffix == STATIC_ARCHIVE_SUFFIX
+    allowed_keys = set(stems) | {"compile_definitions"} | ({"linkage"} if static else set())
     if (
         not isinstance(images, dict)
         or set(images) - allowed_keys
+        or (static and images.get("linkage") != "static")
         or any(name not in images for name in stems)
         or not isinstance(images.get("compile_definitions", []), list)
         or any(not isinstance(definition, str) or definition not in RUNTIME_COMPILE_DEFINITIONS
@@ -734,6 +789,23 @@ def declared_runtime_images(manifest: bytes | None, target: str, *, gpu_renderer
     if gpu_renderer and not legacy and (missing := sorted(path for path in images.values() if not present(path))):
         raise InstallError(f"SDK claims the GPU renderer without its runtime images: {', '.join(missing)}")
     return images
+
+
+def web_view_problem(names: set[str]) -> str | None:
+    """Why the files of a web payload outside its top level are not one View library.
+
+    `names` are relative to web/. A payload without a View library has none.
+    """
+
+    if not names:
+        return None
+    if undeclared := sorted(name for name in names - WEB_VIEW_REQUIRED if not WEB_VIEW_HEADER.fullmatch(name)):
+        return f"undeclared file: {undeclared[0]}"
+    if missing := sorted(WEB_VIEW_REQUIRED - names):
+        return f"missing file: {missing[0]}"
+    if not any(name.startswith("view/include/vellum/") for name in names):
+        return "missing headers: view/include/vellum"
+    return None
 
 
 def derived_capabilities(
@@ -786,7 +858,14 @@ def derived_capabilities(
         expected_names = {name.removeprefix("web/") for name in web_required if name.startswith("web/")}
         if not isinstance(records, dict) or set(records) != expected_names - {"manifest.json"}:
             raise InstallError("web payload manifest inventory is incomplete")
-        for name, record in records.items():
+        view_records = web_manifest.get("view", {})
+        view_names = {name.removeprefix("web/") for name in contents
+                      if name.startswith("web/") and name.removeprefix("web/") not in expected_names}
+        if not isinstance(view_records, dict) or set(view_records) != view_names:
+            raise InstallError("web payload files do not match its manifest")
+        if problem := web_view_problem(view_names):
+            raise InstallError(f"web payload View library: {problem}")
+        for name, record in {**records, **view_records}.items():
             payload_record = payload_records[f"web/{name}"]
             if (
                 not isinstance(record, dict)
@@ -1120,6 +1199,13 @@ def inspect_open_archive(
         stream = handle.extractfile(member)
         if stream is None:
             raise InstallError(f"artifact member cannot be read: {row['path']}")
+        # Only iOS archives are read for this: a universal macOS SDK holds fat ones.
+        if (
+            metadata["target"].startswith("ios-")
+            and row["path"].endswith(STATIC_ARCHIVE_SUFFIX)
+            and not stream.peek(len(STATIC_ARCHIVE_MAGIC)).startswith(STATIC_ARCHIVE_MAGIC)
+        ):
+            raise InstallError(f"artifact library is not a static archive: {row['path']}")
         retain = retained_contract_path(row["path"])
         if retain:
             if member.size > MAX_RETAINED_FILE_BYTES:
@@ -1186,7 +1272,7 @@ def inspect_open_archive(
         ]
     ):
         raise InstallError("agent-authoring manifest and skill are incompatible")
-    if contamination_findings:
+    if contamination_findings := without_mirrored_headers(contamination_findings, payload_records):
         first = contamination_findings[0]
         raise InstallError(f"artifact contamination: {first['rule']} in {first['path']}")
     actual_capabilities = derived_capabilities(
@@ -1218,17 +1304,21 @@ def inspect_open_archive(
 
 # What an archive may claim on each target. The native application (the app
 # host, the authoring runtime and the commands built on them) ships only for
-# darwin-arm64; Intel macOS, Linux and Windows archives carry the GPU renderer
-# and the mirror for CMake consumers. A target outside the table may claim
+# darwin-arm64; Intel macOS, iOS, Linux, Windows and Android archives carry the
+# GPU renderer and the mirror for CMake consumers. A target outside the table may claim
 # neither.
 TARGET_CAPABILITIES = {
     "darwin-arm64": frozenset({"gpu_renderer", "native_application"}),
     "darwin-x64": frozenset({"gpu_renderer"}),
     "darwin-universal": frozenset({"gpu_renderer", "native_application"}),
+    "ios-device-arm64": frozenset({"gpu_renderer"}),
+    "ios-simulator-arm64": frozenset({"gpu_renderer"}),
     "linux-x64": frozenset({"gpu_renderer"}),
     "linux-arm64": frozenset({"gpu_renderer"}),
     "windows-x64": frozenset({"gpu_renderer"}),
     "windows-arm64": frozenset({"gpu_renderer"}),
+    "android-arm64-v8a": frozenset({"gpu_renderer"}),
+    "android-x86_64": frozenset({"gpu_renderer"}),
 }
 
 

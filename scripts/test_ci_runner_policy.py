@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 EXPECTED_RUNNERS = {
+    "android-emulator.yml": ("__hosted__", "ubuntu-24.04"),
     "android.yml": ("__hosted__", "ubuntu-24.04"),
     "authority-activation.yml": ("__hosted__", "ubuntu-latest"),
     "authority-release.yml": ("__hosted__", "ubuntu-latest"),
@@ -555,8 +556,15 @@ PULP_VIEW_AUDIO_IOS_FETCHES = {
             --output-dir "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio" \\
             --json > "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio-archive.json"''',
 }
-PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW = {
+# Each Linux job links the archive of its own architecture.
+PULP_VIEW_AUDIO_LINUX_FETCHES = {
+    job: PULP_VIEW_AUDIO_FETCH.replace("python3 tools/", "python3 -I tools/", 1).replace(
+        "--repository Generous-Corp/pulp", f"--repository Generous-Corp/pulp \\\n            --platform {platform}", 1)
+    for job, platform in (("linux", "linux-x64"), ("linux-arm64", "linux-arm64"))
+}
+PULP_VIEW_AUDIO_JOB_FETCHES_BY_WORKFLOW = {
     "sdk-mobile-qualification.yml": PULP_VIEW_AUDIO_IOS_FETCHES,
+    "linux.yml": PULP_VIEW_AUDIO_LINUX_FETCHES,
 }
 # The single use of the pinned repository outside the fetch step.
 PINNED_PULP_GIT_DIR_USE = f"            --mirror-edge-pulp-root {PINNED_PULP_GIT_DIR} \\"
@@ -875,7 +883,7 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
             reaching += 1
             form = step_text(step)
             allowed = {PULP_VIEW_AUDIO_FETCHES.get(workflow)}
-            allowed.update(PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
+            allowed.update(PULP_VIEW_AUDIO_JOB_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
             if form not in allowed:
                 problems.append(f"{label} is not the canonical view-audio archive fetch")
             else:
@@ -934,7 +942,7 @@ def pulp_reach_problems(workflow: str, text: str) -> tuple[list[str], int]:
     if fetches > 1:
         problems.append("more than one pinned Pulp fetch step")
     expected_forms = [PULP_VIEW_AUDIO_FETCHES.get(workflow)]
-    expected_forms.extend(PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
+    expected_forms.extend(PULP_VIEW_AUDIO_JOB_FETCHES_BY_WORKFLOW.get(workflow, {}).values())
     for form in expected_forms:
         if form is not None and archive_fetch_forms.get(form, 0) != 1:
             problems.append("missing or repeated view-audio archive fetch step")
@@ -1956,10 +1964,10 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 template["unit"] = path.stem
                 if key == "windows-arm64":
                     template["configure"]["identity"] = {
-                        **template["configure"]["identity"], "processor": "ARM64", "system": "Windows"
+                        **template["configure"]["identity"], "processor": "arm64", "system": "Windows"
                     }
                     template["configure"]["options"]["CMAKE_SYSTEM_NAME"] = "Windows"
-                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "ARM64"
+                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "arm64"
                 path.write_text(json.dumps(template))
                 self.assertIn(f"{path.relative_to(root)}: no indexed Pulp export covers this manifest",
                               self.proof_errors(root))
@@ -2562,12 +2570,11 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn('-DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"', job)
         self.assertIn('xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest', job)
         self.assertIn("-L linux-host --no-tests=error", job)
-        # The installed mirror export and its per-platform refusal run on the
-        # Linux build, where the package is built for Linux.
-        selection = re.search(r"-R '([^']+)'", job.split("- name: Test\n", 1)[1])
-        self.assertIsNotNone(selection, "the Linux test step must select tests by name")
-        self.assertRegex("vellum.mirror-export-targets", selection.group(1))
-        self.assertNotRegex("vellum.mirror-export-targetsX", selection.group(1))
+        # The whole suite runs, so the installed mirror export and its
+        # per-platform refusal run where the package is built for Linux.
+        # scripts/test_run_linux_suite.py holds what the runner may leave out.
+        tests = job.split("- name: Test\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("scripts/run_linux_suite.py --build-dir build-linux", tests)
         # -lvulkan needs the development link input, and a skipped (exit 77)
         # X11 or AT-SPI host test must fail the step rather than pass it.
         self.assertRegex(job, r"\blibvulkan-dev\b")
@@ -2582,13 +2589,12 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertNotRegex("  1/3 Test  #1: vellum.view.x11-host ...   Passed    0.02 sec\n",
                             guard.group(1))
         triggers = linux.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
-        # The mirror closure does not configure here yet, so the lane runs
-        # nightly and on demand only, never per change or in the queue.
+        # Per change, in the queue, nightly and on demand. Not again on a push
+        # to main, whose tree the merge group has just tested.
         triggers = "\n" + triggers
-        self.assertIn("\n  workflow_dispatch:", triggers)
-        self.assertIn("\n  schedule:", triggers)
-        for event in ("merge_group", "pull_request", "push"):
-            self.assertNotIn(f"\n  {event}:", triggers)
+        for event in ("workflow_dispatch", "schedule", "merge_group", "pull_request"):
+            self.assertIn(f"\n  {event}:", triggers)
+        self.assertNotIn("\n  push:", triggers)
 
         download = job.split("- name: Download and verify the locked Skia and Dawn archive", 1)[1]
         download = download.split("\n      - name:", 1)[0]
@@ -2633,7 +2639,8 @@ class RunnerPolicyTests(unittest.TestCase):
             "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
             job,
         )
-        self.assertIn("continue-on-error: true", job)
+        # Advisory because main does not require it, not because it hides a failure.
+        self.assertNotIn("continue-on-error", job)
         self.assertIn('test "$(uname -m)" = aarch64', job)
         self.assertIn('lock["platforms"]["linux-arm64"]', job)
         self.assertIn('asset != "skia-build-linux-arm64-gpu-release.zip"', job)
@@ -3642,7 +3649,8 @@ class RunnerPolicyTests(unittest.TestCase):
         build = steps["Build both Android SDKs"]
         for required in ("for abi in arm64-v8a x86_64", "--target", "--android-ndk",
                          "build_sdk_artifact.py", "compare_sdk_archives.py",
-                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py"):
+                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py",
+                         'test -s "$second/$symbols"', 'shasum -a 256 "$archive" "$symbols" install.sh'):
             self.assertIn(required, build)
         binding = steps["Bind renderer evidence to the Android build"]
         self.assertIn("len(jobs) != 1", binding)
@@ -4091,6 +4099,9 @@ class RunnerPolicyTests(unittest.TestCase):
         # review-verdict.yml (pull_request_target); in the queue a separate
         # merge_group-only workflow reports it, so neither can shadow the other.
         queue_only = {"review-verdict-merge-group.yml"}
+        # Not a required check, so the queue does not wait for it. It runs there
+        # because only the queue tests a batch as it will land on Linux.
+        advisory = {"linux.yml"}
         for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
             text = path.read_text(encoding="utf-8")
             _, marker, triggers = text.partition("\non:\n")
@@ -4098,7 +4109,7 @@ class RunnerPolicyTests(unittest.TestCase):
             triggers = triggers.split("\npermissions:", 1)[0].split("\nconcurrency:", 1)[0]
             declares = re.search(r"^  merge_group:\s*$", triggers, re.M) is not None
             with self.subTest(workflow=path.name):
-                if path.name in required:
+                if path.name in required | advisory:
                     self.assertTrue(declares, f"{path.name} lacks a merge_group trigger")
                     self.assertIsNotNone(
                         re.search(r"^  pull_request:\s*$", triggers, re.M), path.name
@@ -4812,7 +4823,9 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
             ("x64", '["windows-2022"]', "windows-x64", "ON"),
             ("ARM64", '["windows-11-arm"]', "windows-arm64", "OFF"),
         ])
-        self.assertIn("        if: matrix.mirror_gpu == 'ON'\n", job)
+        # Both legs test the installed gpu-runtime package with the locked archive.
+        download = job.split("- name: Download and verify the locked Skia and Dawn archive\n", 1)[1]
+        self.assertTrue(download.startswith("        shell: bash\n"))
         self.assertIn("      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}\n", job)
         self.assertIn("      WINDOWS_ARCH: ${{ matrix.arch }}\n", job)
         self.assertIn("      WINDOWS_RENDERER_PLATFORM: ${{ matrix.renderer_platform }}\n", job)
@@ -4983,7 +4996,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     fails within its own timeout rather than the job's."""
 
     BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
-                       "sdk-desktop-release.yml")
+                       "sdk-desktop-release.yml", "android-emulator.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",
@@ -4999,6 +5012,7 @@ class NonInteractiveGitTests(unittest.TestCase):
         "Stress parallel text shaping with AddressSanitizer": 30,
         "Install the pinned Emscripten SDK": 60,
         "Build the source-matched browser payload": 20,
+        "Test the browser View library": 20,
         "Prove the installed SDK artifact is reproducible": 40,
         "Prove and install the gpu-runtime package for mirror consumers": 20,
         "Prove the RmlUi SDK archive is reproducible and consumable": 20,
@@ -5366,9 +5380,10 @@ class ReleaseShapeTests(unittest.TestCase):
         first.mkdir()
         sidecar = f"vellum-sdk-{self.version}-{self.platform}-provider.dSYM.zip"
         (first / sidecar).write_bytes(b"provider dsym")
-        self.manifest = {"schema": "vellum.web-payload.v1", "source_commit": self.commit,
-                         "compiler": "emcc", "backend": "wasm",
-                         "files": {"index.html": {"sha256": "0" * 64, "size": 1}}}
+        import test_build_web_payload
+        # The payload builder's own record, so a field it adds is one the finalizer must know.
+        self.evidence = test_build_web_payload.stand_in_build(self.root.resolve() / "web-payload", self.commit)
+        self.manifest = {key: value for key, value in self.evidence.items() if key != "output"}
         intel = self.platform == "darwin-x64"
         self.write_archive(first / self.ARCHIVE, None if intel else "web/manifest.json", self.manifest)
         self.gpu_output.mkdir()
@@ -5379,7 +5394,7 @@ class ReleaseShapeTests(unittest.TestCase):
                  "sidecar_present": "true"})
         if not intel:
             (self.gpu_output / "web-payload.json").write_text(
-                json.dumps({**self.manifest, "output": "/runner/web-payload"}))
+                json.dumps(self.evidence))
             (self.gpu_output / "pulp-view-audio-archive.json").write_text(json.dumps(self.fetch_receipt))
 
     def write_archive(self, path: Path, member: str | None, manifest: dict[str, object] | bytes) -> None:
@@ -5843,7 +5858,7 @@ class ReleaseShapeTests(unittest.TestCase):
                                                  "compiled_by": []}}
                 changed = {**mirror, "debt_probe_includes": [h for h in shipped if h not in omitted],
                            "inertness": {**proof, "debts": debts}}
-                matrix.check_mirror(changed)  # internally consistent, so only the archive can refuse it
+                matrix.check_mirror(changed, "darwin-arm64")  # internally consistent, so only the archive can refuse it
                 for directory in (trusted, validation):
                     (directory / name).write_text(json.dumps({**original, "mirror": changed}))
                 message = "debt probe includes differ"
@@ -6004,7 +6019,7 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertEqual((self.runner / "trusted/SHA256SUMS").read_bytes(), source)
         self.assertEqual(
             json.loads((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").read_text()),
-            {**self.manifest, "output": "/runner/web-payload"})
+            self.evidence)
 
     def test_validation_materializes_only_a_full_commit_and_a_valid_receipt_path(self) -> None:
         workflow = (WORKFLOWS / "sdk-release.yml").read_text(encoding="utf-8")
@@ -6095,6 +6110,20 @@ class ReleaseShapeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("published web payload evidence differs from SDK archive", result.stderr)
         self.assertFalse((self.runner / "trusted/vellum-trusted-sdk-validation-darwin-arm64/web-payload.json").exists())
+
+    def test_a_payload_without_the_view_library_is_refused(self) -> None:
+        without = {key: value for key, value in self.manifest.items() if key != "view"}
+        for manifest, message in ((without, "web payload evidence fields differ"),
+                                  ({**without, "view": {}}, "web payload evidence has no View library")):
+            with self.subTest(message):
+                self.rewrite_gpu_archive("web/manifest.json", manifest)
+                (self.gpu_output / "web-payload.json").write_text(
+                    json.dumps({**manifest, "output": self.evidence["output"]}))
+                for leftover in ("runner", "bin"):
+                    shutil.rmtree(self.root / leftover, ignore_errors=True)
+                result = self.run_finalizer()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
     def test_a_web_manifest_that_differs_from_the_evidence_is_refused(self) -> None:
         self.rewrite_gpu_archive("web/manifest.json", {**self.manifest, "backend": "other"})
@@ -7118,6 +7147,40 @@ class GpuPackageOffslotTests(unittest.TestCase):
         self.assertIn("      receipt_sha256: ${{ steps.receipt.outputs.sha256 }}\n", self.body)
         self.assertIn('echo "sha256=$sha256" >> "$GITHUB_OUTPUT"', self.body)
         self.assertIn("scripts/gpu_package_receipt.py verify", self.body)
+
+
+class WebViewTestStepTests(unittest.TestCase):
+    def test_a_skipped_test_fails_the_step(self) -> None:
+        workflow = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        script = "set -euo pipefail\n" + script_span(
+            run_block(workflow, "Test the browser View library"), "ctest --test-dir", "fi")
+        for output, status, passes in (("Test #1: a ... Passed", 0, True), ("Test #1: a ...***Skipped 0.1 sec", 0, False),
+                                       ("Test #1: a ...***Failed", 8, False)):
+            with self.subTest(output=output), tempfile.TemporaryDirectory() as temporary:
+                fake = Path(temporary) / "ctest"
+                fake.write_text(f"#!/bin/sh\necho '{output}'\nexit {status}\n")
+                fake.chmod(0o755)
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False,
+                                        env={"PATH": f"{temporary}:/usr/bin:/bin", "RUNNER_TEMP": temporary})
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+
+
+class WebEmsdkPinTests(unittest.TestCase):
+    """The web payload builds with the Emscripten of the locked wasm Skia archives."""
+
+    # Read from the emsdk-toolchain manifests of this Skia release. A lock move
+    # fails here until the new manifests are read.
+    RELEASE = "chrome/m161-attested.3"
+    VERSION = "7.0.0"
+
+    def test_workflow_installs_the_toolchain_of_the_locked_wasm_archives(self) -> None:
+        lock = json.loads((ROOT / "gpu-runtime" / "renderer-lock.json").read_text(encoding="utf-8"))
+        for row in ("wasm32", "wasm32-simd"):
+            self.assertEqual(lock["platforms"][row]["release"], self.RELEASE)
+        text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        installed = re.findall(r'emsdk" (?:install|activate) (\S+)', text)
+        self.assertTrue(installed)
+        self.assertEqual(set(installed), {self.VERSION})
 
 
 if __name__ == "__main__":

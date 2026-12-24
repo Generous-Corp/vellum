@@ -233,7 +233,12 @@ On `linux-x64`, `linux-arm64`, `windows-x64` and `windows-arm64` the same option
 installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
 `bin/` on Windows, with their import libraries in `lib/`). On Linux it also carries
 `bin/vellum-gpu-adapter-probe`, which `vellum diagnose-gpu` runs; its package
-check needs a Vulkan adapter, and a software driver is enough. It carries no
+check needs a Vulkan adapter, and a software driver is enough. The Linux SDK also has
+`vellum-design-tool`, `vellum-source-adapter` and `vellum-design-emit` in `bin/`, with
+`share/vellum/source-detection.json`; `vellum design`, `vellum import --detect-only` and
+`vellum import --mode baked --emit` run them. A project import on such an SDK runs the
+Node.js 20 or newer found on `PATH`, and reports `capability_unavailable` (exit 4) when
+there is none. It carries no
 Authoring, app host, `@vellum/ui` or RmlUi package, so it takes no Node runtime:
 only the macOS application profile, or a `--web-payload`, needs one. Build it
 with the command above, without the `--node-*` options, on a host of that
@@ -245,6 +250,13 @@ A `windows-arm64` archive holds only ARM64 images and libraries. The builder
 refuses x64, ARM64EC and ARM64X ones. No SDK archive exists for `wasm32`, whose
 pinned renderer has no Dawn. The browser runtime is the `--web-payload` of a host
 SDK.
+
+The payload's top level is a fixed list of files. It may also hold `web/view/`,
+the View library for WebAssembly, which is all or nothing: every archive and
+CMake file it must have is named in `scripts/install_core.py`, headers may sit
+only in its named include folders, and anything else is refused. Its Skia
+archives must be the ones `gpu-runtime/renderer-lock.json` pins for `wasm32`,
+and every member of an archive must be a WebAssembly object.
 
 `node-provenance.json` uses `vellum.node-runtime-provenance.v1` and contains
 exactly `schema`, `name` (`Node.js`), `version`, SDK `target`, HTTPS
@@ -377,6 +389,37 @@ of `sdk-mobile-qualification.yml` builds both targets twice on Ubuntu each night
 and on dispatch, compares the archives and retains separate per-ABI evidence.
 Releases carry no Android or iOS SDK yet. These archives do not prove
 installed consumption, lifecycle, input or Vulkan readback on a device.
+
+An Android SDK carries no emoji font of its own. A `View` draws color emoji with
+the device's font, and a device without one shows no color emoji. Text in a
+`Scene` uses only the packaged fonts, so it has no emoji.
+
+SDL is not a supported Android host. The SDK's libraries export no
+`JNI_OnLoad`, so an app's own hook is the only one that runs, and SDL cannot
+start without the one it defines. Drive the view from an Android `Surface`
+instead. The SDL window host also registers no accessibility provider on
+Android or iOS, so TalkBack and VoiceOver find nothing in it.
+
+An Android app declares these static native methods to reach the libraries. The SDK
+ships no Java classes, and no released name is removed:
+
+| Class | Methods |
+| --- | --- |
+| `com.vellum.VellumFileProvider` | `nativeInitAssets(Context)`, `nativeSetAppDataDir(String)` |
+| `com.vellum.VellumPermissions` | `nativeOnPermissionResult(int, boolean)` |
+| `com.vellum.render.VellumGpuSurface` | `nativeCreate(Surface, int, int, float)`, `nativeResize(int, int)`, `nativeDestroy()` |
+
+Pass the application context to `nativeInitAssets`. The libraries keep using its
+assets, so an Activity as context can go away too early.
+
+The libraries also export three `com.pulp` names. They are for Pulp's own app and
+are not public API.
+
+The Android libraries ship without debug information. The builder writes it to
+`vellum-sdk-<version>-<target>-symbols.zip` beside the SDK archive, with one
+debug file per shared library, under the library's install path and with its
+GNU build-id. Point `ndk-stack` or `llvm-symbolizer` at the unpacked files to
+read a crash. The static libraries are there too, unstripped.
 
 The normal builder refuses a dirty source tree so `source_commit` identifies
 the packaged bytes. Its explicit `--allow-dirty` mode exists for local testing

@@ -65,7 +65,7 @@ IDENTITIES = {
     "linux-x64": ("Linux", "x86_64"),
     "linux-arm64": ("Linux", "aarch64"),
     "windows-x64": ("Windows", "AMD64"),
-    "windows-arm64": ("Windows", "ARM64"),
+    "windows-arm64": ("Windows", "arm64"),
     "ios-device-arm64": ("iOS", "arm64"),
     "ios-simulator-arm64": ("iOS", "arm64"),
     "android-arm64-v8a": ("Android", "aarch64"),
@@ -169,6 +169,9 @@ def platform_of(system: str, processor: str, apple_sdk: str = "") -> str:
         if processor != "arm64":
             raise RecordError(f"no platform key for iOS on {processor}")
         return key
+    # CMake on a native Windows ARM64 host reports ARM64; Pulp's exporter records arm64.
+    if system == "Windows" and processor == "ARM64":
+        processor = "arm64"
     matches = [key for key, identity in IDENTITIES.items() if identity == (system, processor)
                and not key.startswith("ios-")]
     if len(matches) != 1:

@@ -264,7 +264,7 @@ DEPENDENCIES: dict[str, dict[str, Any]] = {
         "kind": "headers",
         "sources": ["https://github.com/danielraffel/choc.git"],
         "patches": ["v8-compatibility", "json-positive-exponent", "file-watcher-lifetime"],
-        "post_patches": ["v8-module-resolution", "v8-callback-data"],
+        "post_patches": ["v8-module-resolution", "v8-callback-data", "json-input-bounds"],
     },
     "brotli": {"kind": "sources", "sources": ["https://github.com/google/brotli.git"]},
     "woff2": {"kind": "sources", "sources": ["https://github.com/google/woff2.git"]},
@@ -362,6 +362,8 @@ PLATFORM_BUILD_INFO_VERSIONS = {
     "1a5a21161cc746a9b67f67b3ff438ead0602dbc6": "1.305.2",
     # The Linux m161 exports and their view-audio archives.
     "c7de27c5224eaa47fce71ec8cdb49b636b593318": "1.307.0",
+    # The iOS and Android m161 exports.
+    "b104a6d518524813fc22565af31a4cbf8484cd9e": "1.306.0",
     "5634b008db55543aa9a1e6812317198356ed88da": "1.300.0",
     "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
     "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
@@ -369,6 +371,7 @@ PLATFORM_BUILD_INFO_VERSIONS = {
     "988e9e695747c9f73643becae6269f01e02af212": "1.299.0",
     "5f4faf4d03d91e7c6f99989c49330a5f411eb877": "1.299.0",
     "b6e63c404d49778cae843cee5ad4ab2adc3091a4": "1.300.0",
+    "e9b2c57acc5d21190b28fb6f4cc9841e48f634bf": "1.307.0",
 }
 
 # Exports that chose a GPU runtime commit. Pulp writes that commit into two
@@ -390,6 +393,7 @@ PATCHED_PATHS = {
     "file-watcher-lifetime": CHOC_FILE_WATCHER_HEADER,
     "v8-module-resolution": CHOC_V8_HEADER,
     "v8-callback-data": CHOC_V8_HEADER,
+    "json-input-bounds": CHOC_JSON_HEADER,
 }
 CHOC_JSON_BEFORE = (
     "                    hadExponent = true;\n"
@@ -1065,10 +1069,69 @@ inline value::Value parseWithNumberTokenParser (std::string_view text, NumberTok
 }
 
 
-def apply_choc_closure_edits(header: Path, relative: str) -> None:
+# Pulp's two input bounds on the JSON parser: a string_view parse stays inside
+# the view, and arrays and objects nest at most 512 deep. A closure exported
+# before Pulp carried them pins the unbounded bytes, so the `json-input-bounds`
+# post-patch adds them after the digest check; a later closure pins them, and
+# the check replays them stage by stage.
+CHOC_JSON_BOUNDED_EDITS = (
+    (b"""    if (auto error = text::findInvalidUTF8Data (text, numbytes))
+        throwParseError ("Illegal UTF8 data", text::UTF8Pointer (text), text::UTF8Pointer (error));
+
+    return parse (text::UTF8Pointer (text), parseBareValue);""",
+     b"""    // The parser stops at a null, which the caller's buffer need not contain.
+    const std::string bounded (text, numbytes);
+
+    if (auto error = text::findInvalidUTF8Data (bounded.data(), bounded.size()))
+        throwParseError ("Illegal UTF8 data", text::UTF8Pointer (bounded.c_str()), text::UTF8Pointer (error));
+
+    return parse (text::UTF8Pointer (bounded.c_str()), parseBareValue);"""),
+)
+CHOC_JSON_NESTING_EDITS = (
+    (b"""/// A parse exception, thrown by choc::json::parse() as needed.""",
+     b"""/// The deepest array and object nesting the parser accepts.
+inline constexpr uint32_t maximumNestingDepth = 512;
+
+/// A parse exception, thrown by choc::json::parse() as needed."""),
+    (b"""        NumberTokenParser numberTokenParser;""",
+     b"""        NumberTokenParser numberTokenParser;
+        uint32_t depth = 0;
+
+        struct Nesting
+        {
+            uint32_t& depth;
+            ~Nesting()      { --depth; }
+        };
+
+        [[nodiscard]] Nesting enterContainer()
+        {
+            if (depth >= maximumNestingDepth)
+                throwError ("Nesting too deep");
+
+            ++depth;
+            return { depth };
+        }"""),
+    (b"""        value::Value parseArray()
+        {
+            auto result = value::createEmptyArray();""",
+     b"""        value::Value parseArray()
+        {
+            const auto nesting = enterContainer();
+            auto result = value::createEmptyArray();"""),
+    (b"""        value::Value parseObject()
+        {
+            auto result = value::createObject ({});""",
+     b"""        value::Value parseObject()
+        {
+            const auto nesting = enterContainer();
+            auto result = value::createObject ({});"""),
+)
+
+
+def replay_choc_edits(header: Path, relative: str, edits: tuple[tuple[bytes, bytes], ...]) -> None:
     original = header.read_bytes()
     content = original
-    for before, after in CHOC_CLOSURE_EDITS[relative]:
+    for before, after in edits:
         if after in content:
             continue
         if content.count(before) != 1:
@@ -1076,6 +1139,19 @@ def apply_choc_closure_edits(header: Path, relative: str) -> None:
         content = content.replace(before, after)
     if content != original:
         header.write_bytes(content)
+
+
+def apply_choc_closure_edits(header: Path, relative: str) -> None:
+    replay_choc_edits(header, relative, CHOC_CLOSURE_EDITS[relative])
+
+
+def apply_choc_json_input_bounds(header: Path) -> None:
+    # The bounds rewrite a function the closure edits introduce, so those go in
+    # first, and are not replayed over a header that already has the bounds.
+    if CHOC_JSON_BOUNDED_EDITS[0][1] not in header.read_bytes():
+        apply_choc_closure_edits(header, CHOC_JSON_HEADER)
+        replay_choc_edits(header, CHOC_JSON_HEADER, CHOC_JSON_BOUNDED_EDITS)
+    replay_choc_edits(header, CHOC_JSON_HEADER, CHOC_JSON_NESTING_EDITS)
 
 
 def apply_patch(name: str, patch: str, root: Path) -> None:
@@ -1102,6 +1178,9 @@ def apply_patch(name: str, patch: str, root: Path) -> None:
         write_utf8_lf(header, text.replace(before, after))
         return
     header = root / CHOC_JSON_HEADER
+    if patch == "json-input-bounds":
+        apply_choc_json_input_bounds(header)
+        return
     text = header.read_text(encoding="utf-8")
     if CHOC_JSON_AFTER in text:
         return
@@ -1550,6 +1629,13 @@ def prepare_dependencies(deps: dict[str, dict[str, Any]], deps_dir: Path, skia_d
                 apply_choc_closure_edits(candidate, relative)
                 if sha256_file(candidate) == digest:
                     continue
+                if relative == CHOC_JSON_HEADER:
+                    replay_choc_edits(candidate, relative, CHOC_JSON_BOUNDED_EDITS)
+                    if sha256_file(candidate) == digest:
+                        continue
+                    replay_choc_edits(candidate, relative, CHOC_JSON_NESTING_EDITS)
+                    if sha256_file(candidate) == digest:
+                        continue
             raise PlanError(f"{name}@{entry['pin'][:12]}:{relative} does not match the closure digest")
         if by_content and content_equivalence is not None:
             content_equivalence.append({

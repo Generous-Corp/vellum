@@ -2845,6 +2845,9 @@ class PlatformRecordPlanTest(unittest.TestCase):
         pc = mp.platform_closures
         self.assertEqual(pc.platform_of("Linux", "x86_64"), "linux-x64")
         self.assertEqual(pc.platform_of("Windows", "AMD64"), "windows-x64")
+        for processor in ("ARM64", "arm64"):
+            with self.subTest(processor=processor):
+                self.assertEqual(pc.platform_of("Windows", processor), "windows-arm64")
         self.assertEqual(pc.platform_of("Emscripten", "wasm32"), "wasm32")
         self.assertEqual(pc.platform_of("iOS", "arm64", "/x/iPhoneSimulator.sdk"), "ios-simulator-arm64")
         self.assertEqual(pc.platform_of("iOS", "arm64", "/x/iPhoneOS.sdk"), "ios-device-arm64")
@@ -3439,6 +3442,39 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
                 entry["files"][relative] = "0" * 64
                 with self.assertRaisesRegex(mp.PlanError, "does not match the closure digest"):
                     mp.prepare_dependencies({"choc": entry}, deps_dir, None, None)
+
+    def test_a_later_export_is_accepted_at_each_stage_of_the_json_bounds(self) -> None:
+        relative = mp.CHOC_JSON_HEADER
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            header = ChocJsonInputBoundsTest().header(str(source))
+            quickjs = source / mp.CHOC_QUICKJS_HEADER
+            quickjs.parent.mkdir(parents=True)
+            quickjs.touch()
+            stages = {}
+            staged = Path(tmp) / "staged.h"
+            staged.write_bytes(header.read_bytes())
+            mp.apply_choc_closure_edits(staged, relative)
+            stages["today"] = staged.read_bytes()
+            mp.replay_choc_edits(staged, relative, mp.CHOC_JSON_BOUNDED_EDITS)
+            stages["length bound"] = staged.read_bytes()
+            mp.replay_choc_edits(staged, relative, mp.CHOC_JSON_NESTING_EDITS)
+            stages["both bounds"] = staged.read_bytes()
+            self.assertEqual(len(set(stages.values())), 3)
+            self.git(source, "init", "-q")
+            self.git(source, "add", ".")
+            self.git(source, "commit", "-qm", "JSON fixture")
+            entry = {"pin": self.git(source, "rev-parse", "HEAD"), "source": str(source), "files": {}}
+            recipe = {**mp.DEPENDENCIES["choc"], "patches": [], "post_patches": []}
+            with mock.patch.dict(mp.DEPENDENCIES, choc=recipe):
+                for stage, expected in stages.items():
+                    with self.subTest(stage=stage):
+                        entry["files"][relative] = hashlib.sha256(expected).hexdigest()
+                        roots = mp.prepare_dependencies({"choc": entry}, Path(tmp) / "deps", None, None)
+                        self.assertEqual((roots["choc"] / relative).read_bytes(), expected)
+                entry["files"][relative] = "0" * 64
+                with self.assertRaisesRegex(mp.PlanError, "does not match the closure digest"):
+                    mp.prepare_dependencies({"choc": entry}, Path(tmp) / "deps", None, None)
 
     def test_pinned_choc_matches_linux_records_and_darwin_receipt(self) -> None:
         source = os.environ.get("VELLUM_TEST_CHOC_ROOT")
@@ -4158,29 +4194,32 @@ class RepositoryInventoryTest(unittest.TestCase):
 
 
 class IndexedRecordGeneratedInputsTest(unittest.TestCase):
-    """The linux-x64 record proves the generated inputs its closures name."""
+    """Indexed platform records prove the generated inputs their closures name."""
 
-    def test_linux_record_build_info_matches_its_closure_digest(self) -> None:
+    def test_indexed_records_build_info_matches_their_closure_digest(self) -> None:
         repo = HERE.parents[1]
         _, receipt = mp.newest_receipt(repo)
-        record, units = mp.platform_closures.load_record(repo, "linux-x64")
-        build_receipt = mp.platform_build_receipt(receipt, record)
-        info_units = [(name, {**closure, "generated_inputs": [
-            row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
-            for name, closure in units]
-        with tempfile.TemporaryDirectory() as generated:
-            result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
-            self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+            with self.subTest(platform=platform):
+                record, units = mp.platform_closures.load_record(repo, platform)
+                build_receipt = mp.platform_build_receipt(receipt, record)
+                info_units = [(name, {**closure, "generated_inputs": [
+                    row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
+                    for name, closure in units]
+                with tempfile.TemporaryDirectory() as generated:
+                    result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
+                    self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
 
 
-class LinuxIndexedSourceTest(unittest.TestCase):
-    def test_linux_closure_sources_match_the_framework_and_ports_ledger(self) -> None:
+class IndexedClosureSourceTest(unittest.TestCase):
+    def test_closure_sources_match_the_framework_and_ports_ledger(self) -> None:
         repo = HERE.parents[1]
         _, added, removed, scopes = mp.framework_file_set_scoped(repo)
         rows, errors = mp.framework_ports.load(repo)
         self.assertEqual(errors, [])
         overrides = mp.framework_ports.platform_targets(rows)
-        for platform in ("linux-x64", "linux-arm64"):
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64",
+                         "ios-device-arm64", "ios-simulator-arm64", "android-arm64-v8a", "android-x86_64"):
             _, units = mp.platform_closures.load_record(repo, platform)
             for unit, closure in units:
                 for target in closure["targets"]:
@@ -4370,6 +4409,40 @@ class LfWritesOnWindowsTest(unittest.TestCase):
             mp.apply_patch("choc", "json-positive-exponent", root)
             self.assertIn(mp.CHOC_JSON_AFTER.encode(), header.read_bytes())
             self.assertNotIn(b"\r", header.read_bytes())
+
+
+class ChocJsonInputBoundsTest(unittest.TestCase):
+    """The JSON parser bounds, on the exact text the closure edits and post-patch rewrite."""
+
+    def header(self, temporary: str) -> Path:
+        header = Path(temporary) / mp.CHOC_JSON_HEADER
+        header.parent.mkdir(parents=True)
+        pieces = [before for before, _ in mp.CHOC_CLOSURE_EDITS[mp.CHOC_JSON_HEADER]]
+        pieces += [b"    if (auto error = text::findInvalidUTF8Data (text, numbytes))\n"
+                   b"        throwParseError (\"Illegal UTF8 data\", text::UTF8Pointer (text), text::UTF8Pointer (error));\n"
+                   b"\n"
+                   b"    return parse (text::UTF8Pointer (text), parseBareValue);"]
+        pieces += [before for before, _ in mp.CHOC_JSON_NESTING_EDITS if b"NumberTokenParser" not in before]
+        header.write_bytes(b"\n\n".join(pieces))
+        return header
+
+    def test_the_post_patch_bounds_length_and_depth(self) -> None:
+        self.assertIn("json-input-bounds", mp.DEPENDENCIES["choc"]["post_patches"])
+        with tempfile.TemporaryDirectory() as temporary:
+            header = self.header(temporary)
+            mp.apply_patch("choc", "json-input-bounds", Path(temporary))
+            patched = header.read_bytes()
+            for _, after in (*mp.CHOC_JSON_BOUNDED_EDITS, *mp.CHOC_JSON_NESTING_EDITS):
+                self.assertIn(after, patched)
+            mp.apply_patch("choc", "json-input-bounds", Path(temporary))
+            self.assertEqual(header.read_bytes(), patched)
+
+    def test_a_drifted_parser_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            header = self.header(temporary)
+            header.write_bytes(header.read_bytes().replace(b"parseArray()", b"parseList()"))
+            with self.assertRaises(mp.PlanError):
+                mp.apply_patch("choc", "json-input-bounds", Path(temporary))
 
 
 class CmakePathTest(unittest.TestCase):

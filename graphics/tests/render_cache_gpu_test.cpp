@@ -69,7 +69,9 @@ void render(SkiaDawnSurface& surface, const Scene& scene) {
 std::vector<std::uint8_t> reference(const Scene& scene) {
     auto surface = make_surface(false);
     render(*surface, scene);
-    return capture(*surface);
+    auto pixels = capture(*surface);
+    if (!harness::has_drawn_pixels(pixels)) throw std::runtime_error("the reference frame is blank");
+    return pixels;
 }
 
 std::string first_difference(const std::vector<std::uint8_t>& expected,

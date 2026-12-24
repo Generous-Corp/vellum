@@ -8,10 +8,15 @@ drives through its whole journey. An Intel Mac, Linux or Windows SDK is the GPU 
 SDK: no app host, authoring runtime, @vellum/ui or RmlUi package, and no
 shell installer or activation on Windows. It is verified and extracted by
 the installer core alone, then judged by the mirror's CMake consumer.
+
+An iOS SDK's consumers are cross-compiled and linked. No build host runs them,
+so the receipt records linked consumers, never a run.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -27,8 +32,10 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from install_core import RUNTIME_IMAGES_MANIFEST, extract_archive, runtime_images  # noqa: E402
+import ios_installed_consumer  # noqa: E402
 from sdk_release_matrix import (  # noqa: E402
-    GPU_MIRROR_SCHEMA, RECEIPTS, assess_sdk, claimed_application_commands, read_json,
+    ANDROID_PLATFORMS, GPU_MIRROR_SCHEMA, IOS_PLATFORMS, RECEIPTS, assess_sdk, claimed_application_commands,
+    linked_consumer_output, read_json,
 )
 
 REPO = SCRIPT_DIR.parents[0]
@@ -89,6 +96,9 @@ def validate_sdk_launcher(prefix: Path) -> None:
                     raise ValidationError(f"{command} did not print {usage}")
 
 
+IOS_SDKS = {"ios-device-arm64": "iphoneos", "ios-simulator-arm64": "iphonesimulator"}
+
+
 def validate_diagnose_gpu(launcher: Path, probe: Path, env: dict[str, str], *,
                           require_adapter: bool = False) -> bool:
     """`vellum diagnose-gpu` runs the probe the SDK installed, and its control fails.
@@ -130,10 +140,90 @@ def validate_diagnose_gpu(launcher: Path, probe: Path, env: dict[str, str], *,
     raise ValidationError(f"vellum diagnose-gpu failed on the installed probe: {payload}")
 
 
-def built_executable(build: Path, name: str) -> Path:
-    """The executable a CMake build produced: Windows adds .exe, and a multi-config generator a Release/."""
+DESIGN_PROGRAMS = ("vellum-design-tool", "vellum-source-adapter", "vellum-design-emit")
+SAMPLE_DESIGN_MD = """---
+name: Sample
+colors:
+  primary: "#123456"
+---
+# Sample
+"""
+SAMPLE_CLAUDE_EXPORT = '<script type="__bundler/template">{}</script>\n'
+SAMPLE_DESIGN_IR = "fixtures/emitter-conformance/keyed-list-18.ir.json"
 
-    for candidate in (build / name, build / f"{name}.exe", build / "Release" / name,
+
+def validate_design_programs(launcher: Path, sdk_prefix: Path, root: Path,
+                             env: dict[str, str]) -> bool:
+    """Each installed design program runs one real command through `vellum`.
+
+    The CLI finds the programs in the SDK that VELLUM_SDK_ROOT names. `env`
+    leaves the library search path alone, so each must find its own libraries.
+    """
+    for relative in (*(f"bin/{name}" for name in DESIGN_PROGRAMS), "share/vellum/source-detection.json"):
+        if not (sdk_prefix / relative).is_file():
+            raise ValidationError(f"the installed SDK has no sdk/{relative}")
+    work = root / "design-programs"
+    work.mkdir()
+
+    def vellum(*arguments: str, status: str, exit_code: int) -> dict:
+        completed = subprocess.run([str(launcher), "--json", *arguments],
+                                   cwd=work, text=True, capture_output=True, check=False, env=env)
+        try:
+            payload = json.loads(completed.stdout)
+        except json.JSONDecodeError as error:
+            raise ValidationError(
+                f"vellum {arguments[0]} printed no JSON: {completed.stdout}{completed.stderr}") from error
+        if completed.returncode != exit_code or payload.get("status") != status:
+            raise ValidationError(f"vellum {' '.join(arguments)} expected {status}: {payload}")
+        return payload
+
+    (work / "DESIGN.md").write_text(SAMPLE_DESIGN_MD, encoding="utf-8")
+    vellum("design", "md-lint", "DESIGN.md", status="ok", exit_code=0)
+    (work / "export.html").write_text(SAMPLE_CLAUDE_EXPORT, encoding="utf-8")
+    detected = vellum("import", "export.html", "--detect-only", status="detected", exit_code=0)
+    if (detected.get("data") or {}).get("source") != "claude":
+        raise ValidationError(f"vellum import --detect-only named the wrong source: {detected}")
+    vellum("import", "--source-type", "design-ir", str(SUPPORT_ROOT / SAMPLE_DESIGN_IR),
+           "--mode", "baked", "--emit", "cpp", "--out", "ui.cpp", status="emitted", exit_code=0)
+    if not (work / "ui.cpp").is_file() or not (work / "ui.cpp").stat().st_size:
+        raise ValidationError("vellum import --emit cpp wrote no ui.cpp")
+    return True
+
+
+def cross_arguments(target: str) -> list[str]:
+    """The CMake arguments that build a consumer for a target the host cannot run; none for a host target."""
+
+    if target in IOS_PLATFORMS:
+        return ["-DCMAKE_SYSTEM_NAME=iOS", f"-DCMAKE_OSX_SYSROOT={IOS_SDKS[target]}",
+                "-DCMAKE_OSX_ARCHITECTURES=arm64",
+                f"-DCMAKE_OSX_DEPLOYMENT_TARGET={ios_installed_consumer.MINIMUM_IOS}",
+                # CMake searches only the iOS SDK for packages unless told otherwise.
+                "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH"]
+    if target in ANDROID_PLATFORMS:
+        raise ValidationError(f"no installed-consumer toolchain for {target}")
+    return []
+
+
+def validate_ios_consumers(sdk_prefix: Path, root: Path, target: str) -> None:
+    """Link an app and its AUv3 extension, and require the refusals an iOS SDK promises."""
+
+    output = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(output):
+            source = root / "ios-consumer-source"
+            ios_installed_consumer.stage_consumer(source)
+            ios_installed_consumer.validate_sdk(source, root / "ios-consumer", sdk_prefix, IOS_SDKS[target])
+    except subprocess.CalledProcessError as error:
+        raise ValidationError(f"command failed ({error.returncode}): {' '.join(error.cmd)}\n"
+                              f"{error.stdout}{error.stderr}") from error
+    except RuntimeError as error:
+        raise ValidationError(str(error)) from error
+
+
+def built_executable(build: Path, name: str) -> Path:
+    """The executable a CMake build produced: Windows adds .exe, a multi-config generator a Release/, iOS a bundle."""
+
+    for candidate in (build / name, build / f"{name}.app" / name, build / f"{name}.exe", build / "Release" / name,
                       build / "Release" / f"{name}.exe"):
         if candidate.is_file():
             return candidate
@@ -234,10 +324,11 @@ def validate_installed_mirror(
         "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE",
         "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
         "-DCMAKE_BUILD_TYPE=Release",
+        *(cross := cross_arguments(target)),
     ]
     ninja = shutil.which("ninja")
-    if target.startswith("windows-") and not ninja:
-        raise ValidationError("Ninja is required for Windows installed-consumer dependency evidence")
+    if (target.startswith("windows-") or cross) and not ninja:
+        raise ValidationError(f"Ninja is required for {target} installed-consumer dependency evidence")
     if ninja:
         cmake_common.extend(["-G", "Ninja"])
     inertness_tool = SUPPORT_ROOT / "tools/mirror/verify_mirror_inertness.py"
@@ -254,12 +345,16 @@ def validate_installed_mirror(
     ], cwd=root).stdout)["includes"]
     build = root / "mirror-consumer-build"
     run(["cmake", "-S", str(source), "-B", str(build), *cmake_common,
-         f"-DVELLUM_MIRROR_DEBT_PROBE={debt_probe}"], cwd=root)
+         f"-DVELLUM_MIRROR_DEBT_PROBE={debt_probe}",
+         *([f"-DVELLUM_EXPECTED_ORIGIN={build_origin}"] if cross else [])], cwd=root)
     check_resolved_from(build, sdk_prefix)
     run(["cmake", "--build", str(build), "--config", "Release"], cwd=root)
     consumer = built_executable(build, "vellum-mirror-consumer")
-    consumer_output = run([str(consumer), build_origin], cwd=root,
-                          env=runtime_search_environment(sdk_prefix, images.values())).stdout.strip()
+    if cross:
+        consumer_output = linked_consumer_output(target)
+    else:
+        consumer_output = run([str(consumer), build_origin], cwd=root,
+                              env=runtime_search_environment(sdk_prefix, images.values())).stdout.strip()
 
     gpu_image = TOPOLOGY_GPU_IMAGES.get(target.partition("-")[0])
     if gpu_image is not None:
@@ -344,6 +439,7 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     if missing := sorted(path for path in images.values() if not (sdk_prefix / path).is_file()):
         raise ValidationError(f"GPU + mirror SDK lacks the runtime images its manifest names: {missing}")
     intel = verification["target"] == "darwin-x64"
+    cross = cross_arguments(verification["target"])
     if intel:
         for image in sorted((*sdk_prefix.rglob("*.dylib"), *sdk_prefix.rglob("*.a"))):
             # The image goes first: Xcode 16.4 reads every word after
@@ -353,17 +449,20 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     linux = verification["target"].startswith("linux-")
     if linux:
         env = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
-        validate_diagnose_gpu(sdk_prefix / "bin/vellum", sdk_prefix / "bin/vellum-gpu-adapter-probe",
-                              {**env, "VELLUM_SDK_ROOT": str(extracted)}, require_adapter=True)
+        env["VELLUM_SDK_ROOT"] = str(extracted)
+        validate_diagnose_gpu(sdk_prefix / "bin/vellum", sdk_prefix / "bin/vellum-gpu-adapter-probe", env,
+                              require_adapter=True)
+        validate_design_programs(sdk_prefix / "bin/vellum", sdk_prefix, root, env)
     consumer_source, consumer_build = root / "consumer-source", root / "consumer-build"
     shutil.copytree(SUPPORT_ROOT / "apps/minimal-scene", consumer_source)
     run(["cmake", "-S", str(consumer_source), "-B", str(consumer_build), f"-DCMAKE_PREFIX_PATH={sdk_prefix}",
          "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE", "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
-         "-DCMAKE_BUILD_TYPE=Release"], cwd=root)
+         "-DCMAKE_BUILD_TYPE=Release", *cross], cwd=root)
     check_resolved_from(consumer_build, sdk_prefix)
     run(["cmake", "--build", str(consumer_build), "--config", "Release", "--parallel"], cwd=root)
-    run([*CTEST, "--test-dir", str(consumer_build), "-C", "Release"], cwd=root,
-        env=runtime_search_environment(sdk_prefix, images.values()))
+    if not cross:
+        run([*CTEST, "--test-dir", str(consumer_build), "-C", "Release"], cwd=root,
+            env=runtime_search_environment(sdk_prefix, images.values()))
     mirror = validate_installed_mirror(sdk_prefix, root, verification["target"], view_audio_archive)
     checks = {
         "checksum_and_payload_manifest": True,
@@ -373,15 +472,23 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
         "relocatable_cmake_package": True,
         "sterile_consumer_configure": True,
         "sterile_consumer_build": True,
-        "sterile_consumer_test": True,
+        "sterile_consumer_test": not cross,
         "installed_mirror_consumer": mirror["consumer_ran"],
         "installed_mirror_phase6_debts_inert": mirror["inertness"]["inert"],
         "installed_mirror_single_skia_provider": mirror["two_providers_refused"],
     }
+    if cross:
+        # Nothing ran, so the receipt carries no run check, not even a false one.
+        del checks["sterile_consumer_test"], checks["installed_mirror_consumer"]
+        checks["installed_mirror_consumer_linked"] = True
+    if verification["target"] in IOS_PLATFORMS:
+        validate_ios_consumers(sdk_prefix, root, verification["target"])
+        checks |= {"installed_app_and_extension_linked": True, "installed_second_skia_refused": True,
+                   "other_ios_sdk_refused": True}
     if intel:
         checks.update(installed_x64_binaries=True, installed_cli_identity=True)
     if linux:
-        checks["installed_diagnose_gpu"] = True
+        checks.update(installed_diagnose_gpu=True, installed_design_programs=True)
     if not all(passed is True for passed in checks.values()):
         failed = sorted(name for name, passed in checks.items() if passed is not True)
         raise ValidationError(f"installed GPU + mirror SDK validation checks failed: {failed}")

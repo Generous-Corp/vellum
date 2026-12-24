@@ -23,7 +23,18 @@ ALLOWED = {
     ROOT / "mirror" / "core" / "render" / "src" / "gpu_proc_installer_native.cpp",
     # The framework port keeps the native default for non-mirror builds.
     ROOT / "framework" / "core" / "render" / "src" / "gpu_proc_installer_native.cpp",
+    # A test app outside the SDK. It wraps the table Vellum installed, to find the GPU
+    # device that it then loses. test_the_test_app_is_not_packed keeps it outside.
+    ROOT / "tools" / "mirror" / "consumer" / "android-installed" / "window_host.cpp",
 }
+
+TEST_APP = "tools/mirror/consumer/android-installed"
+SDK_PACKERS = ("scripts/build_sdk_artifact.py", "scripts/build_sterile_acceptance_bundle.py")
+# An install or a copy of the app's folder or of one that holds it.
+PACKS_TEST_APP = re.compile(
+    r"android-installed|"
+    r"(?:install\s*\(\s*DIRECTORY|copytree\s*\()[^)]*?[\"/\s]tools(?:/mirror(?:/consumer)?)?/?[\"\s]"
+)
 
 
 PRESSURE_REFERENCES = re.compile(
@@ -45,10 +56,41 @@ def pressure_references_outside_renderer(path: str, source: str) -> bool:
     return path not in PRESSURE_OWNERS and PRESSURE_REFERENCES.search(source) is not None
 
 
+DETAIL_INCLUDE = re.compile(r'#include "([^"]*)"')
+
+
+def public_gpu_runtime_includes(path: Path) -> list[str]:
+    """Which gpu-runtime internals `path` includes that need its public headers.
+
+    Windows and Linux compile Vellum's own device layer without gpu-runtime's
+    include directory, so an internal header it shares must not use one.
+    """
+    found, seen, queue = [], {path.resolve()}, [path.resolve()]
+    while queue:
+        current = queue.pop()
+        source = current.read_text(encoding="utf-8")
+        if current != path.resolve() and "#include <gpu_runtime/" in source:
+            found.append(current.name)
+        for name in DETAIL_INCLUDE.findall(source):
+            header = (current.parent / name).resolve()
+            if header not in seen and "detail" in header.parts and header.is_file():
+                seen.add(header)
+                queue.append(header)
+    return sorted(found)
+
+
 HOSTS = (
     "framework/core/view/platform/win/gpu_plugin_editor_host_win.cpp",
     "framework/core/view/platform/linux/gpu_plugin_editor_host_x11.cpp",
 )
+
+
+# A host may hold its surfaces in locals while it paints, so that a view that
+# closes the editor does not free them: `skia_->present_frame(*gpu_, ...)` in one
+# host is `skia.present_frame(gpu, ...)` in another.
+PRESENT = r"\bskia_?(?:->|\.)present_frame\(\*?gpu_?,\s*"
+LAST_OUTCOME = r"skia_?(?:->|\.)last_frame_outcome\(\)\)"
+DIRECT_PRESENT = r"\bgpu_?(?:\(\))?(?:->|\.)end_frame\(\);"
 
 
 def retry_contract_errors(source: str) -> list[str]:
@@ -56,10 +98,10 @@ def retry_contract_errors(source: str) -> list[str]:
         "bounded scheduler": r"render::FrameRetry retry_;",
         "pending attempts wait": r"if \(retry_\.pending\(\)\) return false;",
         "fresh outcome": r"attempt_outcome_ = render::FrameOutcome::failed;\s*"
-                         r"const bool reached_output = paint_once\(\);",
+                         r"const bool reached_output = paint_once\((?:scope)?\);",
         "actual outcome": r"attempt_outcome_ = outcome;",
         "failed begin outcome": r"if \(!canvas\) \{\s*#if SK_MILESTONE >= 160\s*(?://[^\n]*\s*)*"
-                                r"attempt_outcome_ =\s*skia_->present_frame\(\*gpu_, skia_->last_frame_outcome\(\)\);",
+                                r"attempt_outcome_ =\s*" + PRESENT + LAST_OUTCOME + ";",
         "delayed service": r"retry_\.take_due\(render::FrameRetry::Clock::now\(\)\)",
         "failed retry stays failed": r"return reached_output;",
         "cancel": r"retry_\.cancel\(\);",
@@ -94,19 +136,42 @@ def settlement_errors(source: str, field: str, action: str) -> list[str]:
     return [] if re.search(pattern, source) else [f"{action} not gated on {field}"]
 
 
+def ios_retry_errors(source: str) -> list[str]:
+    """Every frame's outcome reaches the bounded retry, which alone asks for a rejected frame again."""
+    contracts = {
+        "bounded scheduler": r"render::FrameRetry retry_;",
+        "requests and due retries draw":
+            r"const bool draw = take_frame_request\(needs_repaint_, retry_, now\);",
+        "outcome settled by the retry":
+            r"if \(draw\)\s*(?:\{\s*)?settle_retry\(retry_, render_frame\(\), now\);",
+        "failed begin outcome":
+            r"\w+ \? skia_surface_->end_frame\(\) : skia_surface_->last_frame_outcome\(\);",
+        "present outcome":
+            r"(?:return|const auto (\w+) =) skia_surface_->present_frame\(\*gpu_surface_, submitted\);"
+            r"(?(1)[^}]*return \1;)",
+    }
+    source = re.sub(r"//.*", "", source)
+    errors = [name for name, pattern in contracts.items() if not re.search(pattern, source)]
+    if source.count("render_frame()") != 2:  # its definition and the one settled call
+        errors.append("a frame drawn outside the retry")
+    if re.search(r"\brequest_repaint\)\s*(?:\{\s*)?needs_repaint_", source):
+        errors.append("a failed frame redrawn on every tick")
+    return errors
+
+
 def capture_errors(source: str) -> list[str]:
     start = source.find("capture_back_buffer_png() override {")
     if start < 0:
         return ["no capture path"]
     body = source[start:source.find("\n    }\n", start)]
     errors = []
-    if "gpu_->end_frame();" in body[body.find("read_current_rgba"):]:
+    if re.search(DIRECT_PRESENT, body[body.find("read_current_rgba"):]):
         errors.append("presents directly after readback")
-    if "gpu_->end_frame();" in body:
+    if re.search(DIRECT_PRESENT, body):
         errors.append("presents directly instead of through the surface")
     if "last_frame_outcome()" not in body:
         errors.append("no-drawable outcome not carried into the present")
-    if not re.search(r"skia_->present_frame\(\*gpu_, submitted\)", body):
+    if not re.search(PRESENT + r"submitted\)", body):
         errors.append("submission outcome not presented through the surface")
     if not re.search(r"render::settle_frame\(\w+\)\.request_repaint", body):
         errors.append("failed capture present does not ask for a frame")
@@ -114,6 +179,18 @@ def capture_errors(source: str) -> list[str]:
 
 
 class GraphitePressureBoundary(unittest.TestCase):
+    def test_the_framework_device_layer_needs_no_gpu_runtime_include_path(self) -> None:
+        render = ROOT / "framework" / "core" / "render" / "src"
+        for source in sorted(render.glob("*.cpp")):
+            if source.name == "gpu_runtime_hooks.cpp":
+                continue  # Compiled only where the device layer is gpu-runtime's.
+            with self.subTest(source=source.name):
+                self.assertEqual(public_gpu_runtime_includes(source), [])
+        # The check sees a header that does need it.
+        self.assertEqual(
+            public_gpu_runtime_includes(ROOT / "gpu-runtime" / "src" / "gpu_surface_dawn.cpp"),
+            ["dawn_errors.hpp", "log.hpp"])
+
     def test_editor_retries_use_current_status_and_a_delayed_ui_wake(self):
         for name in HOSTS:
             with self.subTest(name=name):
@@ -178,7 +255,7 @@ class GraphitePressureBoundary(unittest.TestCase):
         gpu = (ROOT / "gpu-runtime/src/gpu_surface_dawn.cpp").read_text()
         scene = (ROOT / "graphics/src/skia_dawn_surface.cpp").read_text()
         self.assertRegex(gpu, r"ErrorType::OutOfMemory\)\s*\{\s*signals->oom.store")
-        self.assertRegex(scene, r"ErrorType::OutOfMemory\)\s*epoch->fetch_add")
+        self.assertRegex(scene, r"ErrorType::OutOfMemory\)\s*\{\s*signals->oom.fetch_add")
         self.assertIn("const bool oom = dawn_epoch != dawn_oom_seen_;", scene)
         self.assertRegex(gpu, r"bool failed_acquire\(\)[^}]*device_lost\(\) \|\| has_oom\(\)")
         self.assertRegex(scene, r"auto fail = \[&\]\(int saved\)[^}]*poll_graphite_pressure")
@@ -201,8 +278,7 @@ class GraphitePressureBoundary(unittest.TestCase):
         for name in IOS_HOSTS:
             with self.subTest(name=name):
                 source = (ROOT / name).read_text()
-                self.assertEqual(
-                    settlement_errors(source, "request_repaint", "needs_repaint_.store(true"), [])
+                self.assertEqual(ios_retry_errors(source), [])
                 self.assertNotIn("== render::FrameOutcome::recreate", source)
 
     def test_captures_present_through_the_surface(self):
@@ -220,8 +296,8 @@ class GraphitePressureBoundary(unittest.TestCase):
         for name in hosts:
             with self.subTest(name=name):
                 src = (ROOT / name).read_text()
-                self.assertRegex(src, r"present_frame\(\*gpu_,\s*skia_->last_frame_outcome\(\)\)")
-                self.assertNotRegex(src, r"(?s)if \(!(?:canvas|c)\) \{[^}]*?gpu_->end_frame\(\);\s*return")
+                self.assertRegex(src, PRESENT + LAST_OUTCOME)
+                self.assertNotRegex(src, r"(?s)if \(!(?:canvas|c)\) \{[^}]*?" + DIRECT_PRESENT + r"\s*return")
 
     def test_failed_frames_get_a_bounded_retry(self):
         header = (ROOT / "framework/core/render/include/vellum/render/skia_surface.hpp").read_text()
@@ -239,12 +315,30 @@ class GraphitePressureBoundary(unittest.TestCase):
         self.assertNotEqual(
             settlement_errors("        clear_pending_dirty();\n", "retire_damage",
                               "clear_pending_dirty()"), [])
-        self.assertNotEqual(capture_errors(
-            "capture_back_buffer_png() override {\n"
-            "        skia_->end_frame();\n"
-            "        const bool ok = skia_->read_current_rgba(px, w, h);\n"
-            "        gpu_->end_frame();\n"
-            "    }\n"), [])
+        for skia, gpu in (("skia_->", "gpu_->"), ("skia->", "gpu->"), ("skia.", "gpu."),
+                          ("scope.skia().", "scope.gpu().")):
+            with self.subTest(gpu=gpu):
+                self.assertIn("presents directly after readback", capture_errors(
+                    "capture_back_buffer_png() override {\n"
+                    f"        {skia}end_frame();\n"
+                    f"        const bool ok = {skia}read_current_rgba(px, w, h);\n"
+                    f"        {gpu}end_frame();\n"
+                    "    }\n"))
+
+    def test_ios_retry_audit_rejects_a_dropped_or_unbounded_retry(self):
+        settled = "settle_retry(retry_, render_frame(), now);"
+        for name in IOS_HOSTS:
+            source = (ROOT / name).read_text()
+            self.assertEqual(source.count(settled), 1, name)
+            for changed, error in (
+                ("(void)render_frame();", "outcome settled by the retry"),
+                (settled + " render_frame();", "a frame drawn outside the retry"),
+                (settled + " if (render::settle_frame(shown).request_repaint)"
+                           " needs_repaint_.store(true);",
+                 "a failed frame redrawn on every tick"),
+            ):
+                with self.subTest(name=name, error=error):
+                    self.assertEqual(ios_retry_errors(source.replace(settled, changed)), [error])
 
     def test_audio_and_worker_sources_do_not_reference_render_recovery(self):
         suffixes = {".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".mm"}
@@ -258,6 +352,32 @@ class GraphitePressureBoundary(unittest.TestCase):
                     pressure_references_outside_renderer(relative, path.read_text(errors="replace")),
                     relative,
                 )
+
+    def test_the_test_app_is_not_packed(self):
+        self.assertTrue((ROOT / TEST_APP / "window_host.cpp").is_file())
+        lists = [ROOT / name for name in SDK_PACKERS]
+        for path in ROOT.rglob("*"):
+            relative = path.relative_to(ROOT)
+            if any(part == ".git" or part.startswith("build") for part in relative.parts):
+                continue
+            if relative.as_posix().startswith(TEST_APP + "/"):
+                continue
+            if path.name == "CMakeLists.txt" or path.suffix == ".cmake":
+                lists.append(path)
+        self.assertIn(ROOT / "CMakeLists.txt", lists)
+        self.assertIn(ROOT / "tools/mirror/VellumMirror.cmake", lists)
+        for path in lists:
+            self.assertIsNone(PACKS_TEST_APP.search(path.read_text(errors="replace")), path)
+
+    def test_the_packing_audit_detects_the_app_and_its_folders(self):
+        for source in (
+            f'install(FILES {TEST_APP}/window_host.cpp DESTINATION share)',
+            'install(DIRECTORY tools/mirror/consumer/ DESTINATION share)',
+            'install(DIRECTORY "${PROJECT_SOURCE_DIR}/tools/mirror" DESTINATION share)',
+            'shutil.copytree(repo / "tools", payload / "tools")',
+        ):
+            self.assertIsNotNone(PACKS_TEST_APP.search(source), source)
+        self.assertIsNone(PACKS_TEST_APP.search('install(DIRECTORY include/ DESTINATION include)'))
 
     def test_boundary_detects_an_audio_side_dependency(self):
         source = '#include "detail/graphite_pressure.hpp"'

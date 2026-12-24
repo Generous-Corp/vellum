@@ -462,7 +462,11 @@ def archives(version: str, platform: str) -> tuple[str, ...]:
 
 def sdk_assets(version: str, platform: str) -> tuple[str, ...]:
     sdk = archives(version, platform)[0]
-    return (sdk, sdk.removesuffix(".tar.gz") + "-provider.dSYM.zip") if platform.startswith("darwin-") else (sdk,)
+    if platform.startswith("darwin-"):
+        return sdk, sdk.removesuffix(".tar.gz") + "-provider.dSYM.zip"
+    if platform in ANDROID_PLATFORMS:
+        return sdk, sdk.removesuffix(".tar.gz") + "-symbols.zip"
+    return (sdk,)
 
 
 def validate_provider_dwarf(provider: Path, dwarf: Path, output=None) -> None:
@@ -491,7 +495,14 @@ def validate_provider_dwarf(provider: Path, dwarf: Path, output=None) -> None:
 
 
 def validate_provider_sidecar(archive: Path, sidecar: Path) -> dict:
-    """Validate the sidecar against the provider in the SDK checked by this job."""
+    """Validate the debug sidecar against the libraries of the SDK checked by this job."""
+    android = next((platform for platform in ANDROID_PLATFORMS
+                    if archive.name.endswith(f"-{platform}.tar.gz")), None)
+    if android:
+        from sdk_android_binaries import validate_symbols_archive
+        validate_symbols_archive(archive, sidecar, android)
+        return {"schema": "vellum.provider-debug.v1", "sdk_sha256": checksum_line(archive).split()[0],
+                "sidecar": sidecar.name, "sha256": checksum_line(sidecar).split()[0]}
     with tempfile.TemporaryDirectory(prefix="vellum-provider-debug-") as temporary:
         root = Path(temporary)
         with tarfile.open(archive, "r:gz") as sdk:
@@ -677,7 +688,12 @@ installed_gpu_package relocatable_cmake_package sterile_consumer_configure steri
 sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_inert
 installed_mirror_single_skia_provider""".split())
 INTEL_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_x64_binaries", "installed_cli_identity"}
-LINUX_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_diagnose_gpu"}
+# A mobile SDK's consumers are linked but not run, and its receipt says so.
+LINKED_GPU_MIRROR_CHECKS = (GPU_MIRROR_CHECKS - {"sterile_consumer_test", "installed_mirror_consumer"}
+                            | {"installed_mirror_consumer_linked"})
+IOS_GPU_MIRROR_CHECKS = LINKED_GPU_MIRROR_CHECKS | {
+    "installed_app_and_extension_linked", "installed_second_skia_refused", "other_ios_sdk_refused"}
+LINUX_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_diagnose_gpu", "installed_design_programs"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
@@ -760,15 +776,35 @@ def check_mirror_debts(mirror: dict, proof: dict) -> None:
                 raise ValueError(f"SDK mirror symbol debt lacks inspection evidence for {key}")
 
 
-def check_mirror(mirror: object) -> None:
+def gpu_mirror_checks(platform: str) -> set[str]:
+    """The checks a GPU + mirror SDK's installed receipt must carry, no more and no fewer."""
+    if platform in IOS_PLATFORMS:
+        return IOS_GPU_MIRROR_CHECKS
+    if platform in ANDROID_PLATFORMS:
+        return LINKED_GPU_MIRROR_CHECKS
+    if platform.startswith("linux-"):
+        return LINUX_GPU_MIRROR_CHECKS
+    return INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64" else GPU_MIRROR_CHECKS
+
+
+def linked_consumer_output(platform: str) -> str:
+    """What the receipt records for a mirror consumer no build host can run."""
+    return f"linked for {platform}, not run"
+
+
+def check_mirror(mirror: object, platform: str) -> None:
     if not isinstance(mirror, dict) or set(mirror) != {
         "export_id", "origin_commit", "mirror_sha", "consumer_output", "consumer_ran",
         "two_providers_refused", "inertness", "debt_probe_includes",
     }:
         raise ValueError("SDK mirror receipt fields differ")
-    if (mirror["consumer_ran"] is not True or mirror["two_providers_refused"] is not True
-            or not isinstance(mirror["consumer_output"], str)
-            or not mirror["consumer_output"].startswith("mirror consumer: ok")
+    output = mirror["consumer_output"]
+    if platform in (*IOS_PLATFORMS, *ANDROID_PLATFORMS):
+        consumer = mirror["consumer_ran"] is False and output == linked_consumer_output(platform)
+    else:
+        consumer = (mirror["consumer_ran"] is True and isinstance(output, str)
+                    and output.startswith("mirror consumer: ok"))
+    if (not consumer or mirror["two_providers_refused"] is not True
             or not isinstance(mirror["export_id"], str) or not mirror["export_id"].strip()
             or any(not isinstance(mirror[key], str) or not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", mirror[key])
                    for key in ("origin_commit", "mirror_sha"))):
@@ -905,11 +941,9 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
             artifact.get("claims"), sort_keys=True, allow_nan=False
         ):
             raise ValueError("SDK receipt claims differ from the verified artifact")
-        check_mirror(record["mirror"])
+        check_mirror(record["mirror"], platform)
         if not application:
-            required = (INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64"
-                        else LINUX_GPU_MIRROR_CHECKS if platform.startswith("linux-") else GPU_MIRROR_CHECKS)
-            if not success_checks(record.get("checks"), required):
+            if not success_checks(record.get("checks"), gpu_mirror_checks(platform)):
                 raise ValueError("SDK receipt has incomplete installed checks")
             return
         rmlui = record["rmlui"]
@@ -969,6 +1003,9 @@ def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Pa
     if windows:
         libraries.update(path for path in installed_paths if path.parent == mirror / "bin"
                          and path.suffix.lower() == ".dll")
+    if platform in IOS_PLATFORMS:
+        libraries.update(path for path in installed_paths if path.parent == PurePosixPath("sdk/lib")
+                         and path.suffix == ".a")
     image_paths = libraries | images
     consumer = "vellum-mirror-consumer.exe" if windows else "vellum-mirror-consumer"
     expected_images = {path.name for path in image_paths} | {consumer}
@@ -1050,8 +1087,10 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     evidence = None
     if publication_contract(platform)["web_payload"]:
         evidence = read_json(gpu / "web-payload.json")
-        if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "output"}:
+        if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "view", "output"}:
             raise ValueError("web payload evidence fields differ")
+        if not isinstance(evidence["view"], dict) or not evidence["view"]:
+            raise ValueError("web payload evidence has no View library")
         if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
             raise ValueError("web payload evidence source differs")
     with tarfile.open(archive, "r:gz") as handle:

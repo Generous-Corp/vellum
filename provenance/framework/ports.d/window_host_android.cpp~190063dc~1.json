@@ -1,0 +1,14 @@
+{
+  "framework_path": "framework/core/view/platform/android/window_host_android.cpp",
+  "change": "added",
+  "target": "pulp-view-core",
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "The Android window host: draws a View tree with Skia Graphite on Dawn into the SurfaceView window the app hands it, on the app's main thread. Written for Vellum.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64"
+  ]
+}

@@ -19,6 +19,10 @@
 
 #include <mutex>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 namespace vellum::view {
 
 namespace detail {
@@ -245,6 +249,7 @@ bool has_on_drop_handler(View& root,
 
 bool dispatch_drag_enter(View& root, DragSession& session, const DropData& data,
                          Point root_pos) {
+    if (root.drop_stopped_input()) return false;
     // Revision the operation before any user callback. A nested exit/drop must
     // be visible even during the first accept, before a hover is published.
     detail::DragSessionAccess::bump_generation(session);
@@ -301,12 +306,14 @@ void dispatch_drag_move(View& root, DragSession& session, const DropData& data,
 }
 
 void dispatch_drag_exit(View& root, DragSession& session) {
+    if (root.drop_stopped_input()) return;
     detail::DragSessionAccess::bump_generation(session);
     clear_hover(root, session);
 }
 
 bool dispatch_drop(View& root, DragSession& session, const DropData& data,
                    Point root_pos) {
+    if (root.drop_stopped_input()) return false;
     detail::DragSessionAccess::bump_generation(session);
     if (clear_hover(root, session))
         return false;
@@ -369,13 +376,14 @@ bool invoke_file_drag_backend(const FileDragRequest& request) {
     return backend ? backend(request) : false;
 }
 
-#if !defined(__APPLE__) && !(defined(__linux__) && defined(PULP_HAS_X11)) && !defined(_WIN32)
+#if !(defined(__APPLE__) && !TARGET_OS_IPHONE) &&                                                  \
+    !(defined(__linux__) && defined(PULP_HAS_X11)) && !defined(_WIN32)
 // Outbound file drag free-function backend, used by View::start_file_drag when
 // the tree is owned by a WindowHost (standalone app) rather than a plugin host.
 // Real backends live per platform: macOS NSDraggingSession (drag_drop_mac.mm),
 // Linux XDND (drag_drop_linux.cpp, compiled when Xlib links — PULP_HAS_X11), and
 // Windows OLE DoDragDrop (drag_drop_win.cpp, compiled unconditionally on _WIN32).
-// This no-op covers the platforms without one yet (headless Linux, etc.) so the
+// This no-op covers the platforms without one yet (iOS, headless Linux) so the
 // cross-platform call site links and degrades gracefully; each new
 // backend extends the guard above as it lands.
 bool begin_file_drag(void* /*native_view*/, const FileDragRequest& /*request*/) {

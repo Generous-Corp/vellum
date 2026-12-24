@@ -52,7 +52,10 @@ struct WindowOptions {
     float min_width = 0;   ///< Minimum window width (0 = no minimum)
     float min_height = 0;  ///< Minimum window height (0 = no minimum)
     bool resizable = true;
-    bool use_gpu = false;  ///< Use GPU rendering (Dawn/Skia Graphite) instead of CoreGraphics
+    /// Use GPU rendering (Dawn/Skia Graphite) instead of CoreGraphics. The app must
+    /// register a Dawn bootstrap before it creates the window, for example with
+    /// vellum::app_host::register_native_dawn_bootstrap(), or the window stays blank.
+    bool use_gpu = false;
 
     /// The window's own background, 0xRRGGBB. It is what the window shows
     /// wherever no frame of the tree has landed yet: the window's backing
@@ -254,6 +257,7 @@ public:
     virtual void* dawn_device_handle() const { return nullptr; }
     virtual void* dawn_queue_handle() const { return nullptr; }
     virtual void* dawn_instance_handle() const { return nullptr; }
+    /// The host may replace the surface after the GPU is lost, so ask again for every use.
     virtual render::GpuSurface* gpu_surface() const { return nullptr; }
 
     /// Most recent whole-recording GPU *render* time in milliseconds for the
