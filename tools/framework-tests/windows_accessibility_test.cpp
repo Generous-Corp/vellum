@@ -1,4 +1,4 @@
-#include "framework_test.hpp"
+#include "windows_test_window.hpp"
 
 #include <vellum/platform/win32_sane.hpp>
 #include <vellum/view/accessibility.hpp>
@@ -212,10 +212,12 @@ void with_uia_client(View& root, Test test, UiaTransformSource transform = {}) {
         return;
     }
     const auto hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, window_class, L"UIA test",
-                                     WS_POPUP | WS_VISIBLE, 80, 80, 400, 300,
+                                     WS_POPUP, 80, 80, 400, 300,
                                      nullptr, nullptr, instance, nullptr);
     CHECK(hwnd != nullptr);
     if (!hwnd) return;
+    if (!framework_test::may_use_the_screen()) framework_test::make_transparent(hwnd);
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     AccessibilityRegistration registration;
     install_uia_window_subclass(root, hwnd, registration, std::move(transform));
     CHECK(registration.get() != nullptr);
@@ -404,6 +406,11 @@ FRAMEWORK_TEST(windows_uia_bounds_and_hit_testing_use_the_live_viewport) {
             CHECK(bounds.top == origin.y + 50 * scale);
             CHECK(bounds.right - bounds.left == 12 * scale);
             CHECK(bounds.bottom - bounds.top == 8 * scale);
+            // Clicks go through a window that the user must not see.
+            if (!framework_test::may_use_the_screen()) {
+                std::printf("  not checked: the element under a point needs the screen\n");
+                continue;
+            }
             const POINT hit{origin.x + static_cast<LONG>(56 * scale),
                             origin.y + static_cast<LONG>(54 * scale)};
             ComPtr<IUIAutomationElement> from_point;

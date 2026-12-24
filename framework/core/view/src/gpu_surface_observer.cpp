@@ -116,7 +116,10 @@ void PluginViewHost::publish_gpu_surface(render::GpuSurface* surface,
         gpu_lease_state_->surface.store(surface, std::memory_order_release);
 
     gpu_status_ = GpuSurfaceStatus{surface, state};
-    if (gpu_observers_) gpu_observers_->notify(gpu_status_);
+    // Copies, since an observer may close the editor and this host with it.
+    const auto observers = gpu_observers_;
+    const GpuSurfaceStatus status = gpu_status_;
+    if (observers) observers->notify(status);
 }
 
 }  // namespace vellum::view
