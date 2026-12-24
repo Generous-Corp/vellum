@@ -656,6 +656,56 @@ class SourcePin(unittest.TestCase):
             with self.subTest(listed=listed):
                 self.assertIn("no linux-x64 closure record", self.materialize("linux-x64").stderr)
 
+    def test_one_release_checks_each_platform_against_its_own_pulp_commit(self) -> None:
+        import fetch_view_audio_archive as fetch
+        import platform_closures as records
+        commits = {"darwin-arm64": "1" * 40, "linux-x64": "2" * 40, "windows-x64": "3" * 40}
+        export = {"schema": fetch.RECEIPT_SCHEMA, "pulp_repository": release.PULP_REPOSITORY, "export_id": "export",
+                  "pulp_sha": commits["darwin-arm64"], "mirror_sha": "4" * 40, "units": [{"name": "view"}]}
+        listed = {name: f"{records.ROOT}/{name}/record.json" for name in commits if name != "darwin-arm64"}
+        self.files[self.export] = json.dumps(export)
+        self.files[self.index] = json.dumps({"schema": records.INDEX_SCHEMA, "platforms": listed})
+        for name, commit in commits.items():
+            source = {"platform": name, "platform_record": listed[name]} if name in listed else {"export_receipt": self.export}
+            self.files[fetch.descriptor_path(name)] = json.dumps({
+                "schema": fetch.DESCRIPTOR_SCHEMA, "pulp_repository": release.PULP_REPOSITORY, "source_sha": commit,
+                "release_tag": f"{fetch.TAG_PREFIXES[name]}/{commit}", "workflow_run_id": 7, "workflow_sha": commit, **source,
+                **{asset: {"name": asset, "sha256": commit[0] * 64, "size": 9} for asset in fetch.ASSETS}})
+            if name in listed:
+                self.files[listed[name]] = json.dumps({"schema": records.RECORD_SCHEMA, "platform": name,
+                                                       "pulp_repository": release.PULP_REPOSITORY, "pulp_sha": commit})
+        done = self.materialize(matrix=matrix_of("linux-x64", "windows-x64"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+        def verify(platform: str, archive: str, mirror_commit: str) -> None:
+            """Check `platform` when its SDK was built with `archive`'s archive and a mirror of `mirror_commit`."""
+            descriptor, digest = fetch.check_descriptor(self.pin, release.PULP_REPOSITORY, archive)
+            runner = PureWindowsPath(r"D:\a\_temp") if platform.startswith("windows-") else self.root
+            receipt = json.dumps(fetch.fetch_receipt(descriptor, digest, runner / "pulp-view-audio"))
+            proof = {**{key: export[key] for key in ("export_id", "mirror_sha")}, "pulp_sha": mirror_commit,
+                     "packaged_units": ["view"]}
+            for name, text in (("trusted-sdk-verification.json", "{}"), ("pulp-view-audio-archive.json", receipt),
+                               ("trusted-installed-rendering.json", json.dumps(release.LINUX_RENDERING)),
+                               ("trusted-sdk-installed-validation.json", json.dumps({"mirror": {"inertness": proof}}))):
+                (self.root / name).write_text(text)
+            with mock.patch.object(release, "assess_sdk"):
+                release.verify_sdk_receipts(self.root, "0.2.13", platform, SOURCE, "d" * 64, mock.Mock(**{
+                    "getmembers.side_effect": LookupError("the mirror identity passed")}), self.pin,
+                    source_fetch_receipt=self.root / "pulp-view-audio-archive.json")
+
+        for platform in commits:
+            with self.subTest(platform=platform):
+                # The archive's own files are read only once the mirror's identity matches.
+                with self.assertRaisesRegex(LookupError, "the mirror identity passed"):
+                    verify(platform, platform, export["pulp_sha"])
+                for other in commits:
+                    if other != platform:
+                        with self.assertRaisesRegex(ValueError, "differs from the release source descriptor"):
+                            verify(platform, other, export["pulp_sha"])
+                        # The mirror is the export receipt's, never the platform record's.
+                        with self.assertRaisesRegex(ValueError, "mirror export identity"):
+                            verify(platform, platform, commits[other] if platform == "darwin-arm64" else commits[platform])
+
     def test_each_desktop_leg_fetches_its_own_archive_and_the_others_the_mac_one(self) -> None:
         wanted = {**{name: name for name in PLATFORMS}, "darwin-arm64": "darwin-arm64", "darwin-x64": "darwin-arm64",
                   "android-arm64": "darwin-arm64"}
