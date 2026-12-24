@@ -120,7 +120,7 @@ def ios_retry_errors(source: str) -> list[str]:
         "requests and due retries draw":
             r"const bool draw = take_frame_request\(needs_repaint_, retry_, now\);",
         "outcome settled by the retry":
-            r"if \(draw\)\s*(?:\{\s*)?retry_\.finish\(render_frame\(\), now\);",
+            r"if \(draw\)\s*(?:\{\s*)?settle_retry\(retry_, render_frame\(\), now\);",
         "failed begin outcome":
             r"\w+ \? skia_surface_->end_frame\(\) : skia_surface_->last_frame_outcome\(\);",
         "present outcome":
@@ -294,7 +294,7 @@ class GraphitePressureBoundary(unittest.TestCase):
             "    }\n"), [])
 
     def test_ios_retry_audit_rejects_a_dropped_or_unbounded_retry(self):
-        settled = "retry_.finish(render_frame(), now);"
+        settled = "settle_retry(retry_, render_frame(), now);"
         for name in IOS_HOSTS:
             source = (ROOT / name).read_text()
             self.assertEqual(source.count(settled), 1, name)

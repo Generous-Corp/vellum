@@ -97,7 +97,7 @@ FRAMEWORK_TEST(ios_ticks_stop_drawing_a_frame_that_always_fails) {
         for (; ticks > 0; --ticks, now += 16ms) {
             if (!vellum::view::take_frame_request(requested, retry, now)) continue;
             ++draws;
-            retry.finish(outcome, now);
+            vellum::view::settle_retry(retry, outcome, now);
         }
         return draws;
     };
@@ -128,7 +128,7 @@ FRAMEWORK_TEST(ios_ticks_retry_again_after_a_resize) {
         unsigned draws = 0;
         for (int tick = 0; tick < 625; ++tick, now += 16ms)
             if (vellum::view::take_frame_request(requested, retry, now))
-                retry.finish(outcome_of(++draws), now);
+                vellum::view::settle_retry(retry, outcome_of(++draws), now);
         return draws;
     };
     // Use up every retry, then resize. One more rejected frame must still be
@@ -138,6 +138,23 @@ FRAMEWORK_TEST(ios_ticks_retry_again_after_a_resize) {
     CHECK(run([](unsigned draw) {
         return draw == 1 ? FrameOutcome::failed : FrameOutcome::presented;
     }) == 2);
+}
+
+FRAMEWORK_TEST(ios_ticks_keep_trying_while_the_gpu_is_gone) {
+    using namespace std::chrono_literals;
+    using vellum::render::FrameOutcome;
+    using vellum::render::FrameRetry;
+    std::atomic<bool> requested{true};
+    FrameRetry retry;
+    auto now = FrameRetry::Clock::time_point{};
+    unsigned draws = 0;
+    // An idle view whose GPU comes back at the 20th try, about six seconds later.
+    for (int tick = 0; tick < 1250; ++tick, now += 16ms)
+        if (vellum::view::take_frame_request(requested, retry, now))
+            vellum::view::settle_retry(
+                retry, ++draws < 20 ? FrameOutcome::recreate : FrameOutcome::presented, now);
+    CHECK(draws == 20);
+    CHECK_FALSE(retry.pending());
 }
 
 FRAMEWORK_TEST(creation_needs_an_initialized_gpu_surface) {
