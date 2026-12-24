@@ -1,5 +1,6 @@
 #include "../src/skia_dawn_surface_testing.hpp"
 #include "support/gpu_test_environment.hpp"
+#include "support/software_adapter.hpp"
 
 #include <iostream>
 #include <string>
@@ -44,6 +45,18 @@ void string_views_are_null_safe() {
            "a counted message stops at its length");
     expect(harness::to_text(wgpu::StringView{"terminated", WGPU_STRLEN}) == "terminated",
            "a NUL-terminated message is copied whole");
+}
+
+void software_adapters_are_known_by_name() {
+    for (const char* name : {"llvmpipe (LLVM 17.0.6, 128 bits)", "SwiftShader Device (Subzero)",
+                             "Microsoft Basic Render Driver"}) {
+        expect(harness::is_software_adapter(name), "a software adapter is recognised", name);
+    }
+    for (const char* name : {"Apple M1 Ultra", "Intel(R) UHD Graphics 770", "NVIDIA RTX A4000",
+                             "Microsoft Direct3D12 (AMD Radeon Pro)", ""}) {
+        expect(!harness::is_software_adapter(name), "a hardware adapter is not", name);
+    }
+    expect(harness::is_software_adapter("anything", true), "an adapter of CPU type is software");
 }
 
 void exit_codes() {
@@ -104,6 +117,7 @@ void failure_after_an_adapter_is_a_failure() {
 
 int main() {
     string_views_are_null_safe();
+    software_adapters_are_known_by_name();
     exit_codes();
     forced_no_adapter_is_a_skip();
     adapter_request_error_is_a_failure();
