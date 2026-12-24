@@ -67,7 +67,7 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
 }
 
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
-    if (!self.rootView) return NSDragOperationNone;
+    if (![self inputRoot]) return NSDragOperationNone;
     @autoreleasepool {
         auto& session = vellum::view::mac_drag_session((__bridge void*)self);
         auto data = vellum::view::extract_drop_data(sender);
@@ -79,7 +79,7 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
 
 - (void)draggingExited:(id<NSDraggingInfo>)sender {
     (void)sender;
-    if (!self.rootView) return;
+    if (![self inputRoot]) return;
     vellum::view::dispatch_drag_exit(
         *self.rootView, vellum::view::mac_drag_session((__bridge void*)self));
 }
@@ -90,7 +90,7 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
-    if (!self.rootView) return NO;
+    if (![self inputRoot]) return NO;
     @autoreleasepool {
         auto& session = vellum::view::mac_drag_session((__bridge void*)self);
         auto data = vellum::view::extract_drop_data(sender);
