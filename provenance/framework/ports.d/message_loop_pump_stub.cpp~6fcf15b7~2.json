@@ -1,0 +1,20 @@
+{
+  "framework_path": "framework/core/events/src/message_loop_pump_stub.cpp",
+  "change": "scoped",
+  "target": "pulp-events",
+  "origin": "pulp",
+  "pulp_path": "core/events/src/message_loop_pump_stub.cpp",
+  "pulp_commits": [
+    "a4c1b536a31ea1eae11c10ba1865fb977c4c71de"
+  ],
+  "framework_blob": null,
+  "reason": "The Skia M161 Android closures also compile this source.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64",
+    "linux-arm64",
+    "linux-x64",
+    "windows-arm64",
+    "windows-x64"
+  ]
+}
