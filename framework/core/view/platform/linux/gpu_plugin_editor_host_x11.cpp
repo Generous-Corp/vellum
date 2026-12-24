@@ -410,8 +410,11 @@ private:
     // block the DAW. So later ticks go on until no frame is left.
     void release_hidden_caches() {
         if (!caches_unwanted_) return;
-        if (skia_ && !gpu_lost()) release_gpu_caches();
-        caches_unwanted_ = skia_ && !gpu_lost() && skia_->gpu_frames_in_flight() > 0;
+        caches_unwanted_ = false;
+        if (!skia_ || gpu_lost()) return;
+        // Asked first: a frame that ends during the release can leave some behind.
+        caches_unwanted_ = skia_->gpu_frames_in_flight() > 0;
+        release_gpu_caches();
     }
 
     Point root_point(int x, int y) const {
@@ -653,7 +656,7 @@ private:
     bool paint() {
         const IgnoreXErrors ignore(display_);
         needs_repaint_ = false;
-        caches_unwanted_ = false;
+        caches_unwanted_ = hidden_;  // a first frame can come while it is hidden
 #if SK_MILESTONE >= 160
         if (retry_.pending()) return false;
 #endif
