@@ -76,6 +76,8 @@ public:
     void on_mouse_down(Point pos) override;
     void on_mouse_drag(Point pos) override;
     void on_mouse_up(Point pos) override;
+    /// An abandoned drag puts the item back: no drop, no `on_reorder`.
+    void on_mouse_cancel(Point pos) override;
     bool wants_mouse_input() const override { return true; }
 
 private:

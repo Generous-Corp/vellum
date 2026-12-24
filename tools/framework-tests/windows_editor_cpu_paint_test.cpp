@@ -54,6 +54,10 @@ struct Scene : View {
     uint32_t left = 0xC02040;
     uint32_t right = 0x20A060;
     std::function<void()> next_paint;  // runs once, before anything is drawn
+    std::function<void()> next_resize;
+    void on_resized() override {
+        if (const auto call = std::exchange(next_resize, nullptr)) call();
+    }
     void paint(vellum::canvas::Canvas& canvas) override {
         if (const auto call = std::exchange(next_paint, nullptr)) call();
         canvas.set_fill_color(vellum::canvas::Color::hex(left));
@@ -134,10 +138,14 @@ struct Editor {
     }
 };
 
-// Whether the machine can show a GPU editor at all, a software one included.
+// Whether a GPU editor starts at all here, on a software adapter included. The
+// log above the skip says why it did not.
 bool has_gpu(const Editor& e) {
-    if (e.host->is_gpu_backed()) return true;
-    framework_test::skip_case("no D3D12 adapter, not even a software one");
+    if (e.host->is_gpu_backed()) {
+        std::printf("  paints on the GPU\n");
+        return true;
+    }
+    framework_test::skip_case("the GPU did not start, not even a software one");
     return false;
 }
 
@@ -267,6 +275,36 @@ FRAMEWORK_TEST(another_parent_gets_a_new_gpu_surface) {
     DestroyWindow(second);
 }
 
+// The other parent may be on a monitor with a better adapter.
+FRAMEWORK_TEST(an_editor_on_a_software_adapter_tries_the_gpu_under_another_parent) {
+    {
+        const Environment allow(allow_software, "1");
+        Editor probe(true);
+        probe.host->attach_to_parent(probe.parent);
+        if (!has_gpu(probe)) return;
+    }
+    Editor e(true);
+    e.host->attach_to_parent(e.parent);
+    if (e.host->is_gpu_backed()) {
+        framework_test::skip_case("this machine has a hardware GPU");
+        return;
+    }
+    CHECK(e.shows_scene());
+    e.host->attach_to_parent(e.parent);
+    CHECK(e.host->gpu_surface_state() == State::unavailable);
+    HWND second = make_parent();
+    {
+        const Environment allow(allow_software, "1");
+        e.host->attach_to_parent(second);
+    }
+    CHECK(e.host->is_gpu_backed());
+    CHECK(e.cover() == nullptr);
+    e.recolour(0x3050F0, 0xF0E020);
+    CHECK(e.shows_scene());
+    e.host->detach();
+    DestroyWindow(second);
+}
+
 FRAMEWORK_TEST(an_editor_whose_window_is_destroyed_has_no_surface) {
     const Environment allow(allow_software, "1");
     Editor e(true);
@@ -328,6 +366,28 @@ FRAMEWORK_TEST(painting_may_detach_or_close_the_editor) {
         CHECK(!e.host->present_first_frame());
         CHECK(e.host->gpu_surface_state() == State::unavailable);
     }
+}
+
+// Layout runs before the paint has a surface to draw in. An editor it moves is
+// painted at once, not after the wait that follows a failed frame.
+FRAMEWORK_TEST(layout_may_move_the_editor_to_another_window) {
+    const Environment allow(allow_software, "1");
+    Editor e(true);
+    e.host->attach_to_parent(e.parent);
+    if (!has_gpu(e)) return;
+    CHECK(e.shows_scene());
+    e.host->set_design_viewport(400, 300);
+    HWND second = make_parent();
+    e.root.set_bounds({0, 0, 100, 100});  // for the next layout to undo
+    e.root.next_resize = [&] { e.host->attach_to_parent(second); };
+    e.host->present_first_frame();
+    CHECK(!e.root.next_resize);
+    CHECK(GetParent(e.window()) == second);
+    CHECK(e.host->present_first_frame());
+    CHECK(e.host->is_gpu_backed());
+    CHECK(e.shows_scene());
+    e.host.reset();
+    DestroyWindow(second);
 }
 
 }  // namespace

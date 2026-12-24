@@ -23,6 +23,7 @@
 
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
+#include "held_press_scenes.hpp"
 #include "test_layout.hpp"
 
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
@@ -340,8 +341,9 @@ class Held : public View {
 // A knob held while the host application closes the editor gets no release. It
 // has to hear that the press is over, or its automation gesture stays open.
 FRAMEWORK_TEST(a_control_held_while_the_editor_goes_away_hears_a_cancel) {
-    enum class How { close, detach, detach_then_close_on_cancel };
-    for (const How how : {How::close, How::detach, How::detach_then_close_on_cancel}) {
+    enum class How { close, detach, detach_then_close_on_cancel, move, move_then_close_on_cancel };
+    for (const How how : {How::close, How::detach, How::detach_then_close_on_cancel, How::move,
+                          How::move_then_close_on_cancel}) {
         for (const bool release_first : {false, true}) {
             @autoreleasepool {
                 View root;
@@ -371,12 +373,15 @@ FRAMEWORK_TEST(a_control_held_while_the_editor_goes_away_hears_a_cancel) {
                 CHECK(control->presses == 1);
                 if (release_first) [view mouseUp:mouse(NSEventTypeLeftMouseUp)];
                 CHECK(control->cancels == 0);
-                if (how == How::detach_then_close_on_cancel) control->on_cancel = [&] { host.reset(); };
+                NSWindow* second = hidden_window();
+                if (how == How::detach_then_close_on_cancel || how == How::move_then_close_on_cancel)
+                    control->on_cancel = [&] { host.reset(); };
                 if (how == How::close) host.reset();
-                else host->detach();
+                else if (how == How::detach || how == How::detach_then_close_on_cancel) host->detach();
+                else host->attach_to_parent((__bridge void*)second.contentView);
                 CHECK(control->cancels == (release_first ? 0 : 1));
-                if (how == How::detach) {
-                    CHECK(!host->is_attached());
+                if (how == How::detach || how == How::move) {
+                    CHECK(host->is_attached() == (how == How::move));
                     // Once is enough.
                     host.reset();
                     CHECK(control->cancels == (release_first ? 0 : 1));
@@ -386,10 +391,60 @@ FRAMEWORK_TEST(a_control_held_while_the_editor_goes_away_hears_a_cancel) {
                     CHECK(control->cancelled_at.y == 20);
                 }
                 [window close];
+                [second close];
             }
             drain_main_queue();
         }
     }
+}
+
+// Opens an editor on `root` in a hidden window and sends it the pointer as
+// AppKit does.
+void drive_editor(View& root,
+                  const std::function<void(framework_test::HeldPressDriver&)>& steps) {
+    @autoreleasepool {
+        auto host = make_host(root, /*offscreen=*/false);
+        if (!has_gpu(host.get())) return;
+        NSWindow* window = hidden_window();
+        host->attach_to_parent((__bridge void*)window.contentView);
+        const auto mouse = [&](NSEventType type, float x, float y) {
+            NSView* view = (__bridge NSView*)host->native_handle();
+            return [NSEvent mouseEventWithType:type
+                                      location:[view convertPoint:NSMakePoint(x, 80 - y) toView:nil]
+                                 modifierFlags:0
+                                     timestamp:NSProcessInfo.processInfo.systemUptime
+                                  windowNumber:window.windowNumber
+                                       context:nil
+                                   eventNumber:0
+                                    clickCount:1
+                                      pressure:1.0];
+        };
+        framework_test::HeldPressDriver driver;
+        driver.press = [&](float x, float y) {
+            [(__bridge NSView*)host->native_handle() mouseDown:mouse(NSEventTypeLeftMouseDown, x, y)];
+        };
+        driver.drag = [&](float x, float y) {
+            [(__bridge NSView*)host->native_handle()
+                mouseDragged:mouse(NSEventTypeLeftMouseDragged, x, y)];
+        };
+        driver.release = [&](float x, float y) {
+            [(__bridge NSView*)host->native_handle() mouseUp:mouse(NSEventTypeLeftMouseUp, x, y)];
+        };
+        driver.close = [&] { host.reset(); };
+        steps(driver);
+        host.reset();
+        [window close];
+    }
+    drain_main_queue();
+}
+
+FRAMEWORK_TEST(a_reload_during_a_press_leaves_the_host_no_old_view) {
+    for (const bool goes_on : {true, false})
+        framework_test::check_reload_during_a_press(goes_on, drive_editor);
+}
+
+FRAMEWORK_TEST(a_close_after_the_gestures_ended_ends_none_twice_and_writes_nothing) {
+    framework_test::check_close_after_the_gestures_ended(drive_editor);
 }
 
 } // namespace

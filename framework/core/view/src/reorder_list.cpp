@@ -121,4 +121,13 @@ void ReorderList::on_mouse_up(Point pos) {
     (void)pos;
 }
 
+void ReorderList::on_mouse_cancel(Point) {
+    if (dragging_ < 0) return;
+    dragging_ = -1;
+    target_ = -1;
+    drag_offset_ = 0.0f;
+    layout_children();
+    request_repaint();
+}
+
 }  // namespace vellum::view

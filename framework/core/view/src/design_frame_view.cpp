@@ -1480,7 +1480,11 @@ void DesignFrameView::on_mouse_up(Point /*pos*/) {
         } else {
             if (elements_[drag_].kind == DesignFrameElement::Kind::toggle
                 && elements_[drag_].flash) {
-                elements_[drag_].value = 0.0f;    // press-flash: clear on release
+                // Press-flash: clear on release. A cancel comes here too and writes
+                // the 0 as well, or the parameter would stay at 1. An editor window
+                // that closes cancels a held press, so the parameters must outlive
+                // the window's host.
+                elements_[drag_].value = 0.0f;
                 request_repaint();
                 emit_element_changed(drag_, 0.0f);
             }
