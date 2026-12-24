@@ -58,7 +58,18 @@ if new := sample("with-fonts"):
 try:
     mirror = consumer.validate_installed_mirror(
         sdk, work, platform, Path(json.loads(receipt.read_text(encoding="utf-8"))["archive"]))
-    print("RESULT mirror consumer: passed", json.dumps(mirror, default=str)[:1500], flush=True)
+    inertness = mirror["inertness"]
+    print("RESULT mirror consumer:", {key: mirror[key] for key in ("consumer_ran", "consumer_output",
+                                                                   "two_providers_refused")})
+    print("RESULT inert:", inertness["inert"], inertness["checks"], inertness["evidence"])
+    for check, hits in inertness["findings"].items():
+        if not inertness["checks"][check]:
+            print(f"RESULT {check}: {len(hits)} findings")
+            for hit in hits[:400]:
+                print("FINDING", hit)
+    if not (mirror["consumer_ran"] is True and inertness["inert"] is True
+            and mirror["two_providers_refused"] is True):
+        failures.append("the release check would refuse this package")
 except Exception as error:  # noqa: BLE001 - every result is wanted in one run
     traceback.print_exc()
     failures.append(f"mirror consumer: {str(error)[:300]}")
