@@ -84,6 +84,33 @@ class LiveBrowserGateTests(unittest.TestCase):
         popen.assert_not_called()
         run.assert_not_called()
 
+    def test_computed_radial_gradient_preserves_oklab_interpolation(self) -> None:
+        gradient = computed_gradient(
+            "radial-gradient(52% 150% at 12% 130%, "
+            "oklab(0.60422 0.0968286 0.104479 / 0.4) 0%, rgba(0, 0, 0, 0) 68%)")
+        self.assertEqual(gradient["interpolation"], "oklab")
+        self.assertEqual(gradient["stops"][0]["color"], "#c4622a66")
+        self.assertEqual(gradient["stops"][1]["position"], 0.68)
+        self.assertIsNone(computed_gradient(
+            "linear-gradient(oklab(0.5 0.5 0) 0%, rgb(0, 0, 0) 100%)"))
+
+    def test_computed_conic_gradient_preserves_degrees(self) -> None:
+        gradient = computed_gradient(
+            "conic-gradient(from 206deg at 25% 75%, oklab(0.6 0 0) 0deg, "
+            "rgb(247, 240, 224) 180deg, oklab(0.6 0 0) 360deg)")
+        self.assertEqual((gradient["angle"], gradient["centerX"], gradient["centerY"]), (206, 0.25, 0.75))
+        self.assertEqual(gradient["interpolation"], "oklab")
+        self.assertEqual([stop["position"] for stop in gradient["stops"]], [0, 0.5, 1])
+
+    def test_computed_circle_uses_farthest_corner_in_css_pixels(self) -> None:
+        gradient = computed_gradient(
+            "radial-gradient(circle at 25% 50%, "
+            "oklab(0.999994 0.0000455678 0.0000200868 / 0.0811765) 0%, "
+            "rgba(0, 0, 0, 0) 58%)", (0, 0, 200, 100))
+        self.assertAlmostEqual(gradient["radiusX"], 0.790569415)
+        self.assertAlmostEqual(gradient["radiusY"], 1.581138830)
+        self.assertEqual(gradient["stops"][0]["color"], "#ffffff15")
+
     def test_computed_material_rejects_elliptical_border_radius(self) -> None:
         node = {"kind": "view", "properties": {}}
         with self.assertRaisesRegex(BackendFailure, "elliptical border radius top-left") as raised:
