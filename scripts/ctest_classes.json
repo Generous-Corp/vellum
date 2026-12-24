@@ -311,11 +311,13 @@
       "vellum.web.make-native-reference",
       "vellum.web.no-engine",
       "vellum.web.no-engine-negative-control",
+      "vellum.web.page-services",
       "vellum.web.perceptual-gate",
       "vellum.web.superconvolver-field",
       "vellum.web.superconvolver-negative-control-status",
       "vellum.web.superconvolver-view-layout",
-      "vellum.web.vector-canvas-builder"
+      "vellum.web.vector-canvas-builder",
+      "vellum.web.view-tree"
     ],
     "gpu": [
       "gpu-runtime.blob-cache",

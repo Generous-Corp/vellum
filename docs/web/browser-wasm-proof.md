@@ -40,6 +40,33 @@ a nontrivial PNG data result. `vellum.web.no-engine` scans the produced `.wasm`
 for known embedded-engine markers. Its negative control proves the detector can
 fail when a JavaScriptCore marker is present.
 
+## View tree library
+
+`web/host` builds the framework View tree, its Skia canvas and the browser frame
+loop and clipboard as one WebAssembly static library, `vellum-web-view`. It has
+no script engine, threads or Dawn. It needs the exact Emscripten release named
+above and a local copy of the `wasm32` archive in
+`gpu-runtime/renderer-lock.json`; configure refuses anything else.
+
+```sh
+emcmake cmake -S . -B build-web-view -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DVELLUM_ENABLE_WEB=ON \
+  -DVELLUM_ENABLE_WEB_VIEW=ON \
+  -DVELLUM_SKIA_ARCHIVE=/path/to/skia-build-wasm-wasm32-gpu-release.zip \
+  -DVELLUM_ENABLE_GPU=OFF \
+  -DVELLUM_ENABLE_AUTHORING=OFF \
+  -DVELLUM_BUILD_SMOKE_NATIVE=OFF
+cmake --build build-web-view --target \
+  vellum-web-page-services-test vellum-web-view-tree-test
+ctest --test-dir build-web-view -R 'vellum\.web\.(page-services|view-tree)$'
+```
+
+Both tests run in Node. `vellum.web.view-tree` lays out and paints with Skia's
+CPU surface, so it says nothing about WebGL. It also links every object of the
+library, which fails if a listed source needs one that is not. The archive
+carries its own ICU data, so no `icudtl.dat` is shipped or loaded.
+
 ## Installed application lane
 
 Release assembly is deliberately split into two toolchains. First build a
