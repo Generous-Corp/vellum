@@ -288,6 +288,9 @@ void alignment() {
            "alignment moves the glyphs without changing them",
            center.text() + " against " + ink(centered, kEverywhere).text() + "; " + end.text() +
                " against " + ink(ended, kEverywhere).text());
+    const auto beside = draw(one_text(word(x + slack * 0.5F + 0.5F, TextAlign::start)));
+    expect(ink(beside, kEverywhere).count > 0 && !same_pixels(center_shot, beside),
+           "control: a word half a pixel off its aligned place is seen");
     expect(!same_pixels(start_shot, center_shot) && !same_pixels(center_shot, end_shot),
            "control: the three alignments draw in different places");
 

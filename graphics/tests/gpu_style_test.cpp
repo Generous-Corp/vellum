@@ -282,6 +282,95 @@ bool outset_shadow_spread_diagonal() {
            shadow_only_outside[1] < 40U && shadow_only_outside[2] < 40U;
 }
 
+/// The lowest row of the red letter and of the blue one, or -1 without one.
+struct LetterBottoms {
+    int red = -1;
+    int blue = -1;
+
+    [[nodiscard]] bool share_a_baseline() const {
+        return red >= 0 && blue >= 0 && std::abs(red - blue) <= 2;
+    }
+};
+
+LetterBottoms letter_bottoms(const std::vector<std::uint8_t>& rgba, std::uint32_t width) {
+    LetterBottoms bottoms;
+    for (std::size_t index = 0; index < rgba.size(); index += 4U) {
+        // By hue, not strength: a thin stem between two pixels colours both weakly.
+        const int red = rgba[index], green = rgba[index + 1U], blue = rgba[index + 2U];
+        const int y = static_cast<int>((index / 4U) / width);
+        if (red > green + 60 && red > blue + 60) bottoms.red = std::max(bottoms.red, y);
+        if (blue > red + 60 && blue > green + 60) bottoms.blue = std::max(bottoms.blue, y);
+    }
+    return bottoms;
+}
+
+/// The two letters as separate nodes, the small one `drop` pixels below the
+/// large one's baseline.
+bool separate_letters(Color small_color, float drop, LetterBottoms& bottoms) {
+    const auto letter = [](const char* id, float x, float size, Color color) {
+        return SceneNode{
+            .id = id,
+            .kind = SceneNode::Kind::text,
+            .bounds = {x, 20.0F, 100.0F, 45.0F},
+            .text_runs = {{
+                .text = "H",
+                .style = {.font_family = "Jost", .font_size = size, .color = color},
+            }},
+        };
+    };
+    auto large = letter("large", 12.0F, 30.0F, Color::hex(0xE00000));
+    auto small = letter("small", 60.0F, 14.0F, small_color);
+    TextMetrics large_metrics, small_metrics;
+    std::string error;
+    if (!SkiaDawnSurface::measure_text(large.text_runs, large_metrics, {}, &error) ||
+        !SkiaDawnSurface::measure_text(small.text_runs, small_metrics, {}, &error)) {
+        std::cerr << error << '\n';
+        return false;
+    }
+    small.bounds.y += large_metrics.baseline - small_metrics.baseline + drop;
+    const Scene scene{
+        .width = 160.0F,
+        .height = 90.0F,
+        .background = Color::hex(0xFFFFFF),
+        .root = {
+            .id = "root",
+            .kind = SceneNode::Kind::group,
+            .bounds = {0.0F, 0.0F, 160.0F, 90.0F},
+            .children = {std::move(large), std::move(small)},
+        },
+    };
+    std::vector<std::uint8_t> rgba;
+    std::uint32_t width = 0, height = 0;
+    if (!capture(scene, rgba, width, height)) return false;
+    bottoms = letter_bottoms(rgba, width);
+    return true;
+}
+
+/// The baseline check accepts letters on one baseline, and refuses a letter in
+/// the wrong colour and one three pixels off in either direction.
+bool baseline_check_controls() {
+    struct Control {
+        const char* what;
+        Color color;
+        float drop;
+        bool accepted;
+    };
+    const auto blue = Color::hex(0x0000E0);
+    bool passed = true;
+    for (const auto& control : {Control{"one baseline", blue, 0.0F, true},
+                                Control{"a green letter", Color::hex(0x00A000), 0.0F, false},
+                                Control{"three pixels low", blue, 3.0F, false},
+                                Control{"three pixels high", blue, -3.0F, false}}) {
+        LetterBottoms bottoms;
+        if (!separate_letters(control.color, control.drop, bottoms)) return false;
+        if (bottoms.share_a_baseline() == control.accepted) continue;
+        std::cerr << "baseline control, " << control.what << ": red_bottom=" << bottoms.red
+                  << " blue_bottom=" << bottoms.blue << '\n';
+        passed = false;
+    }
+    return passed;
+}
+
 bool attributed_text_runs_materialization() {
     Scene scene{
         .width = 320.0F,
@@ -326,21 +415,11 @@ bool attributed_text_runs_materialization() {
     std::uint32_t width = 0, height = 0;
     if (!capture(scene, rgba, width, height)) return false;
     std::size_t dark = 0, accent = 0;
-    int red_bottom = -1;
-    int blue_bottom = -1;
     for (std::size_t index = 0; index < rgba.size(); index += 4U) {
         if (rgba[index] < 80U && rgba[index + 1U] < 100U && rgba[index + 2U] < 120U) ++dark;
         if (rgba[index] < 80U && rgba[index + 1U] > 120U && rgba[index + 2U] > 100U) ++accent;
-        const int y = static_cast<int>((index / 4U) / width);
-        // By hue, not strength: a thin stem between two pixels colours both weakly.
-        const int red = rgba[index], green = rgba[index + 1U], blue = rgba[index + 2U];
-        if (red > green + 60 && red > blue + 60) {
-            red_bottom = std::max(red_bottom, y);
-        }
-        if (blue > red + 60 && blue > green + 60) {
-            blue_bottom = std::max(blue_bottom, y);
-        }
     }
+    const auto bottoms = letter_bottoms(rgba, width);
     TextMetrics line_metrics;
     std::string error;
     if (!SkiaDawnSurface::measure_text(
@@ -360,15 +439,14 @@ bool attributed_text_runs_materialization() {
         }
     }
     const bool passed = dark > 20U && accent > 20U &&
-        red_bottom >= 0 && blue_bottom >= 0 &&
-        std::abs(red_bottom - blue_bottom) <= 2 && decoration_pixels > 10U;
+        bottoms.share_a_baseline() && decoration_pixels > 10U;
     if (!passed) {
         std::cerr << "attributed pixels dark=" << dark << " accent=" << accent
-                  << " red_bottom=" << red_bottom << " blue_bottom=" << blue_bottom
+                  << " red_bottom=" << bottoms.red << " blue_bottom=" << bottoms.blue
                   << " decoration_pixels=" << decoration_pixels
                   << " decoration_start_y=" << decoration_start_y << '\n';
     }
-    return passed;
+    return passed && baseline_check_controls();
 }
 
 
