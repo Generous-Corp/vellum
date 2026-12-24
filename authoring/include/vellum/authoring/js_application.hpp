@@ -49,6 +49,20 @@ struct TextInputControl final {
     vellum::graphics::Rect bounds;
 };
 
+/// Settled HTML form state from an imported node. Range attribute strings
+/// retain HTML defaults and step="any" for the native control adapter.
+struct ImportedFormControl final {
+    enum class Kind { range, checkbox, radio };
+    std::string node_id;
+    Kind kind = Kind::range;
+    std::string min, max, step, value;
+    std::string radio_group, accent, color_scheme;
+    std::string change_action;
+    bool checked = false;
+    bool disabled = false;
+    vellum::graphics::Rect bounds;
+};
+
 struct AccessibilityState final {
     bool disabled = false;
     bool selected = false;
@@ -98,6 +112,7 @@ struct RenderedApplication final {
     std::vector<NodeRecord> nodes;
     std::vector<Interaction> interactions;
     std::vector<TextInputControl> text_inputs;
+    std::vector<ImportedFormControl> imported_form_controls;
     std::vector<AccessibilityNode> accessibility_nodes;
     /// Authored content the materializer could not carry into `scene`
     /// exactly, in document order. Only warnings and infos appear here, since

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-c1cc51ac91c6a9c4903d5da6c7aafc252f615039",
+  "kind": "resolution",
+  "created_at": "2026-12-24T08:37:31Z",
+  "resolves": "vellum-c1cc51ac91c6a9c4903d5da6c7aafc252f615039",
+  "disposition": "framework-only",
+  "rationale": "Vellum test only. The mapped path is graphics/tests/test_dawn_provider_topology.py, which now checks each architecture slice of a universal provider image instead of joining their output. The provider does not change. Evidence, frozen Pulp aa630815630ca259b743651dacdc335f3d94a39a: `git grep -l -F` finds no file with test_dawn_provider_topology or skia_dawn_provider, and Pulp has no graphics/ tree. Control: the same search finds OSX_ARCHITECTURES in 55 files.",
+  "owner": "@claude-observatory-agent",
+  "linked_commits": [
+    "c1cc51ac91c6a9c4903d5da6c7aafc252f615039"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}

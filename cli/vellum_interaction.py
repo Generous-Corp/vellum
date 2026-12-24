@@ -14,7 +14,7 @@ MAX_STYLES = 64
 MAX_STYLE_BYTES = 128
 INTERACTION_KEYS = frozenset({
     "Enter", "Escape", "Tab", "Backspace", "Delete", "Home", "End",
-    "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+    "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", " ",
 })
 ACTION_FIELDS = {
     "navigate": {"action", "url"},
