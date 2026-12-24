@@ -217,6 +217,8 @@ public:
         XReparentWindow(display_, window_, DefaultRootWindow(display_), 0, 0);
         XFlush(display_);
         attached_ = false;
+        // No later tick is certain, so this waits for the last frame.
+        if (skia_ && !gpu_lost()) skia_->wait_for_submitted_work();
         became_hidden();
         // The time until the next attach is not animation time.
         frame_pump_.suspend();
@@ -406,8 +408,8 @@ private:
         release_hidden_caches();
     }
 
-    // What the GPU still draws with cannot be freed, and waiting for it could
-    // block the DAW. So later ticks go on until no frame is left.
+    // What the GPU still draws with cannot be freed, and hiding must not make
+    // the DAW wait. So later ticks go on until no frame is left.
     void release_hidden_caches() {
         if (!caches_unwanted_) return;
         caches_unwanted_ = false;

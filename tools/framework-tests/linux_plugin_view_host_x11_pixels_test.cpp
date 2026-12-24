@@ -291,6 +291,9 @@ void hide_and_show(Editor& editor, Window hidden) {
         editor.tick();
     }
     check_caches_come_back(editor, shown);
+    // A plug-in may ask for a frame although nobody sees it.
+    editor.host->present_first_frame();
+    check_caches_come_back(editor, shown);
 
     editor.quad->color = kBlue;
     editor.quad->request_repaint();
@@ -317,7 +320,10 @@ FRAMEWORK_TEST(x11_pixels_a_detached_editor_gives_its_gpu_caches_back) {
     Editor editor(shared_display);
     const auto shown = fill_caches(editor);
     editor.host->detach();
-    check_caches_come_back(editor, shown);
+    // The plug-in may have stopped its timer, so no tick can be needed.
+    const auto usage = editor.host->gpu_cache_usage();
+    CHECK(usage.purgeable == 0);
+    CHECK(usage.budgeted < shown.budgeted);
     editor.quad->color = kBlue;
     editor.host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(editor.daw.frame)));
     editor.tick();
