@@ -152,7 +152,9 @@ def mirror_build_origin(mirror: Path, target: str, receipt_origin: str) -> str:
     if not platform_dir.exists():
         return receipt_origin
     record = read_json(platform_dir / "record.json")
-    platform = target.replace("darwin-", "macos-", 1)
+    # Every macOS SDK builds the one macOS export, whatever its architecture
+    # (VellumMirrorPlatform.cmake).
+    platform = "macos-arm64" if target.startswith("darwin-") else target
     origin = record.get("pulp_sha")
     if (record.get("schema") != "vellum.framework-platform-closure.v1"
             or record.get("platform") != platform
