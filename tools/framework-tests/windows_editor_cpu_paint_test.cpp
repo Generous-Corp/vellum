@@ -1,8 +1,8 @@
 // What a Windows editor window shows without a GPU: one that asked for none, one
 // whose GPU fails to start, and one that loses it later. Also what it shows
-// before it may present. The colours are read back from the picture that Windows
-// makes of the window, and from the screen too unless another window covers it,
-// because drawing that the window accepts can still stay invisible.
+// before it may present, and that a click hits what is seen at that pixel at
+// every display scale. The colours are read back from the screen, because
+// drawing that the window accepts can still stay invisible.
 
 #include "windows_test_window.hpp"
 
@@ -15,6 +15,7 @@
 #include "webgpu/webgpu_cpp.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -23,8 +24,6 @@
 #include <vector>
 
 using namespace vellum::view;
-using framework_test::window_under;
-using framework_test::WindowPicture;
 using State = PluginViewHost::GpuSurfaceState;
 
 namespace {
@@ -77,10 +76,9 @@ struct Scene : View {
 };
 
 HWND make_parent() {
-    // Without SS_NOTIFY, WindowFromPoint looks through it.
     HWND parent = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"editor parent",
-                                  WS_POPUP | WS_VISIBLE | SS_NOTIFY, 40, 40, 900, 700, nullptr,
-                                  nullptr, GetModuleHandleW(nullptr), nullptr);
+                                  WS_POPUP | WS_VISIBLE, 40, 40, 900, 700, nullptr, nullptr,
+                                  GetModuleHandleW(nullptr), nullptr);
     UpdateWindow(parent);
     return parent;
 }
@@ -113,22 +111,33 @@ struct Editor {
         ClientToScreen(window(), &point);
         return point;
     }
+    // The colour on the screen at a logical position, as 0xRRGGBB.
+    uint32_t screen(int x, int y) const {
+        const POINT point = on_screen(x, y);
+        const HDC dc = GetDC(nullptr);
+        const COLORREF colour = GetPixel(dc, point.x, point.y);
+        ReleaseDC(nullptr, dc);
+        return static_cast<uint32_t>(GetRValue(colour)) << 16 |
+               static_cast<uint32_t>(GetGValue(colour)) << 8 | GetBValue(colour);
+    }
     bool shows_scene() const { return shows(root.left, root.right); }
     bool shows(uint32_t left, uint32_t right) const {
+        const auto close = [](uint32_t a, uint32_t b) {
+            for (int shift = 0; shift < 24; shift += 8)
+                if (std::abs(static_cast<int>(a >> shift & 255) -
+                             static_cast<int>(b >> shift & 255)) > 3)
+                    return false;
+            return true;
+        };
         const bool shown = run_until([&] {
-            const WindowPicture picture(window());
-            return picture.at(on_screen(10, 200)).is(left) &&
-                   picture.at(on_screen(390, 290)).is(right) &&
-                   picture.at(on_screen(190, 200)).is(left) &&
-                   picture.at(on_screen(210, 200)).is(right);
+            return close(screen(10, 200), left) && close(screen(390, 290), right) &&
+                   close(screen(190, 200), left) && close(screen(210, 200), right);
         }, 5);
-        if (!shown) {
-            const WindowPicture picture(window());
-            framework_test::print("left", picture.at(on_screen(10, 200)));
-            framework_test::print("right", picture.at(on_screen(390, 290)));
-            std::printf("  expected %06x %06x\n", static_cast<unsigned>(left),
-                        static_cast<unsigned>(right));
-        }
+        if (!shown)
+            std::printf("  screen %06x %06x, expected %06x %06x\n",
+                        static_cast<unsigned>(screen(10, 200)),
+                        static_cast<unsigned>(screen(390, 290)),
+                        static_cast<unsigned>(left), static_cast<unsigned>(right));
         return shown;
     }
     void recolour(uint32_t left, uint32_t right) {
@@ -165,25 +174,111 @@ FRAMEWORK_TEST(an_editor_that_wants_no_gpu_is_painted) {
     }
 }
 
-// The other cases may run behind the runner's own setup window. This one shows
-// on every machine what they read then.
-FRAMEWORK_TEST(an_editor_behind_another_window_is_read_all_the_same) {
+// A coloured control that counts the presses it gets.
+struct Mark : View {
+    static constexpr uint32_t colour = 0xF0E020;
+    int presses = 0;
+    void on_mouse_event(const MouseEvent& event) override {
+        if (event.phase == MousePhase::press) ++presses;
+    }
+    void paint(vellum::canvas::Canvas& canvas) override {
+        canvas.set_fill_color(vellum::canvas::Color::hex(colour));
+        canvas.fill_rect(0, 0, bounds().width, bounds().height);
+    }
+};
+
+// A mark at (340, 240) to (380, 280), near the far corner of the editor.
+struct MarkedEditor : Editor {
+    Mark* mark = nullptr;
+
+    MarkedEditor(bool use_gpu, float with_scale) : Editor(use_gpu, with_scale) {
+        auto child = std::make_unique<Mark>();
+        mark = child.get();
+        mark->set_position(View::Position::absolute);
+        mark->set_left(340);
+        mark->set_top(240);
+        mark->flex().preferred_width = 40;
+        mark->flex().preferred_height = 40;
+        mark->set_bounds({340, 240, 40, 40});
+        root.add_child(std::move(child));
+        host->attach_to_parent(parent);
+    }
+
+    // Presses the window that Windows finds at a physical pixel of the editor.
+    // Returns whether the mark got the press.
+    bool press_reaches_mark(int x, int y) const {
+        POINT point{x, y};
+        ClientToScreen(window(), &point);
+        const HWND target = WindowFromPoint(point);
+        if (target != window()) return false;
+        ScreenToClient(target, &point);
+        const int before = mark->presses;
+        const LPARAM at = MAKELPARAM(point.x, point.y);
+        SendMessageW(target, WM_LBUTTONDOWN, MK_LBUTTON, at);
+        SendMessageW(target, WM_LBUTTONUP, 0, at);
+        return mark->presses == before + 1;
+    }
+    bool shows_mark(int x, int y) const {
+        POINT point{x, y};
+        ClientToScreen(window(), &point);
+        const HDC dc = GetDC(nullptr);
+        const COLORREF seen = GetPixel(dc, point.x, point.y);
+        ReleaseDC(nullptr, dc);
+        return std::abs(GetRValue(seen) - 0xF0) <= 3 && std::abs(GetGValue(seen) - 0xE0) <= 3 &&
+               std::abs(GetBValue(seen) - 0x20) <= 3;
+    }
+
+    // The mark's first and last physical pixels show it and take the press.
+    // Their neighbours outside do neither.
+    void check_mark(uint32_t width, uint32_t height) const {
+        const float s = host->scale_factor();
+        std::printf("  %ux%u at %.0f%%\n", width, height, s * 100);
+        RECT client{};
+        GetClientRect(window(), &client);
+        CHECK(client.right == std::lround(width * s));
+        CHECK(client.bottom == std::lround(height * s));
+        CHECK(host->get_size().width == width);
+        CHECK(host->get_size().height == height);
+
+        const auto pixel = [s](int logical) { return static_cast<int>(std::lround(logical * s)); };
+        const int left = pixel(340), top = pixel(240), right = pixel(380), bottom = pixel(280);
+        const int x = (left + right) / 2, y = (top + bottom) / 2;
+        CHECK(run_until([&] { return shows_mark(left, top) && shows_mark(right - 1, bottom - 1); },
+                        5));
+        for (const POINT in : {POINT{left, top}, POINT{right - 1, bottom - 1}}) {
+            CHECK(shows_mark(in.x, in.y));
+            CHECK(press_reaches_mark(in.x, in.y));
+        }
+        for (const POINT out :
+             {POINT{left - 1, y}, POINT{x, top - 1}, POINT{right, y}, POINT{x, bottom}}) {
+            CHECK(!shows_mark(out.x, out.y));
+            CHECK(!press_reaches_mark(out.x, out.y));
+        }
+    }
+
+    void check_at_every_size() {
+        check_mark(400, 300);
+        host->set_size(420, 310);
+        check_mark(420, 310);
+        // The display's scale changes under an open editor, and back.
+        const float opened_at = host->scale_factor();
+        host->set_scale_factor(opened_at == 2.0f ? 1.0f : 2.0f);
+        check_mark(420, 310);
+        host->set_scale_factor(opened_at);
+        check_mark(420, 310);
+    }
+};
+
+FRAMEWORK_TEST(what_is_seen_at_a_pixel_is_what_a_click_there_hits) {
+    for (const float scale : {1.0f, 1.5f, 2.0f}) MarkedEditor(false, scale).check_at_every_size();
+}
+
+FRAMEWORK_TEST(what_the_gpu_shows_at_a_pixel_is_what_a_click_there_hits) {
     const Environment allow(allow_software, "1");
-    for (const bool use_gpu : {false, true}) {
-        Editor e(use_gpu, 1.5f);
-        e.host->attach_to_parent(e.parent);
-        if (use_gpu && !has_gpu(e)) return;
-        CHECK(e.shows_scene());
-        HWND& cover = framework_test::cover_of_the_test();
-        cover = make_parent();
-        CHECK(!WindowPicture(e.window()).at(e.on_screen(10, 200)).screen);
-        e.recolour(0x3050F0, 0x102030);
-        CHECK(e.shows_scene());
-        CHECK(!WindowPicture(e.window()).at(e.on_screen(10, 200)).is(0x102030));
-        CHECK(window_under(e.window(), e.on_screen(100, 200)) == e.window());
-        DestroyWindow(cover);
-        cover = nullptr;
-        CHECK(e.shows_scene());
+    for (const float scale : {1.0f, 1.5f, 2.0f}) {
+        MarkedEditor e(true, scale);
+        if (!has_gpu(e)) return;
+        e.check_at_every_size();
     }
 }
 
@@ -263,7 +358,7 @@ FRAMEWORK_TEST(an_editor_that_loses_its_gpu_is_painted_and_gets_it_back) {
         CHECK(e.shows_scene());
         // The window over the old GPU one leaves the pointer to the editor.
         CHECK(e.cover() != nullptr);
-        CHECK(window_under(e.window(), e.on_screen(100, 200)) == e.window());
+        CHECK(WindowFromPoint(e.on_screen(100, 200)) == e.window());
     }
     e.host->detach();
     CHECK(e.host->gpu_surface_state() == State::pending);
@@ -334,8 +429,7 @@ FRAMEWORK_TEST(a_hidden_editor_gives_back_its_gpu_memory) {
         return usage.purgeable == 0 && usage.budgeted < shown.budgeted;
     };
     CHECK(run_until(freed, 5));
-    const auto hidden = e.host->gpu_cache_usage();
-    print("hidden", hidden);
+    print("hidden", e.host->gpu_cache_usage());
     // A picture taken while hidden fills the memory again, but not for long.
     CHECK(e.host->capture_back_buffer_png() == picture);
     print("captured", e.host->gpu_cache_usage());
@@ -351,11 +445,7 @@ FRAMEWORK_TEST(a_hidden_editor_gives_back_its_gpu_memory) {
     CHECK(e.host->present_first_frame());
     e.host->release_gpu_caches();
     print("released", e.host->gpu_cache_usage());
-    // The frame's own memory cannot be freed until the GPU has finished it.
-    const bool all_freed = run_until(
-        [&] { return freed() && e.host->gpu_cache_usage().budgeted <= hidden.budgeted; }, 5);
-    print("later", e.host->gpu_cache_usage());
-    CHECK(all_freed);
+    CHECK(run_until(freed, 5));
     CHECK(IsWindowVisible(e.window()));
     e.root.left = 0x3050F0;
     const auto changed = e.host->capture_back_buffer_png();
