@@ -125,7 +125,8 @@ public:
         draw([&](render::SkiaSurface& skia) {
             captured = skia.read_current_rgba(pixels, width, height);
         });
-        if (!captured) return {};
+        // The pixels of a rejected frame are blank or an earlier frame's.
+        if (!captured || last_outcome_ == render::FrameOutcome::failed) return {};
         return render::HeadlessSurface::encode_png({std::move(pixels), width, height});
     }
     std::vector<uint8_t> capture_png() override { return capture_back_buffer_png(); }
