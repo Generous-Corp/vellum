@@ -2,80 +2,80 @@
   "schema": "vellum.framework-platform-closure.v1",
   "platform": "windows-arm64",
   "pulp_repository": "Generous-Corp/pulp",
-  "pulp_sha": "5d8ff7496e1df8cdd95ee262486cb7c9b97e1808",
+  "pulp_sha": "d20bee087367a464eeda0de2561b3d6c5f902618",
   "tool": {
     "path": "tools/scripts/vellum_closure.py",
-    "pulp_blob": "5a3084a36e36ec07378373fefb9153809c70662f"
+    "pulp_blob": "024e8dd5a918807a55b4731e3a071d9d085bff61"
   },
   "configure": {
     "identity": {
       "build_type": "Release",
       "gpu": true,
-      "processor": "ARM64",
+      "processor": "arm64",
       "skia": true,
       "system": "Windows",
       "text_shaping": true
     },
-    "options_sha256": "38832bb7da893d948e0b665ad9c040b0fa9326cc88c817c300e30535f638e5f7"
+    "options_sha256": "7c6d6d24bb6383eb74eafba58faa9fde7a087332c35807b60af7a2f9944f1f41"
   },
   "runner_image": {
     "name": "windows-11-arm",
-    "version": "20261207.238.1"
+    "version": "20261213.244.1"
   },
   "renderer_asset": {
     "name": "skia-build-win-arm64-gpu-release.zip",
-    "sha256": "b66098dddaebf1185b7b6778709b02eccfeaad6774836f63bd36c7cf46b6d248"
+    "sha256": "e0c9cd3f7cd96adebee32e4ea02e89a5028be66e62d96a4fce0c79c2e68a8d87"
   },
   "units": [
     {
       "name": "canvas",
       "closure_manifest": "provenance/framework/platforms/windows-arm64/canvas.json",
-      "closure_sha256": "f9a694cfa12757dc7105d3a47c97cca3c287cb57a4709cf1e7e2e5eeb47335c8"
+      "closure_sha256": "bb3c33db94c274a68aefadb29e230d419e43c46e30445c8c078542d957132952"
     },
     {
       "name": "dataplane",
       "closure_manifest": "provenance/framework/platforms/windows-arm64/dataplane.json",
-      "closure_sha256": "07c804e321f42311e31a3eacef3a21c2bc63abe3b4eb9346b423478b13a4909e"
+      "closure_sha256": "c79f2ed4f76346fcdf7a1fa882667dbdac342a4d4e2619ccc1ed1b15bc7e8806"
     },
     {
       "name": "design-import",
       "closure_manifest": "provenance/framework/platforms/windows-arm64/design-import.json",
-      "closure_sha256": "e3582f17e1002106267c664af1fa6e7b3dc4883e5f3f025d6a38c7715c05f987"
+      "closure_sha256": "971bde04557fb08ab5ecfcea599918c91ddd056cefed06fd7be78dcd5b5ad1b1"
     },
     {
       "name": "foundation",
       "closure_manifest": "provenance/framework/platforms/windows-arm64/foundation.json",
-      "closure_sha256": "811d6b0d3e311146c9fa3e3d2c4063241ee6bb1da786e3f21b13071d627cbb89"
+      "closure_sha256": "219ea94e3be1ca4652718ded48d0c41080863b1f46734efc4ab100675ac6bc6c"
     },
     {
       "name": "gpu-device-api",
       "closure_manifest": "provenance/framework/platforms/windows-arm64/gpu-device-api.json",
-      "closure_sha256": "0e42ad6b3bd15ba98ea6bafeb31a5ed80833ec6d0969c63533757edcefad5b11"
+      "closure_sha256": "11f07f068e4e6f376403022071556bf4f08b69dd492444e3bd4a4c8b8bc953f4"
     },
     {
       "name": "render-2d",
       "closure_manifest": "provenance/framework/platforms/windows-arm64/render-2d.json",
-      "closure_sha256": "ed3edca334923ac0ec1f6044c94f4fe865afed19b0cef238217ed3b8a1712830"
+      "closure_sha256": "9ba8f4890168c946b7744142a0ae927b40135c04edbae6f6f562ba8541cb83ee"
     },
     {
       "name": "state-core",
       "closure_manifest": "provenance/framework/platforms/windows-arm64/state-core.json",
-      "closure_sha256": "ef849de37f57aa728ebb39c9c2f632ece89f13a3ddf2091e9c6164d4f7227c50"
+      "closure_sha256": "02ace7851d8caf21072f437c7fee134262470b1e81653ae9e0defab91652befe"
     },
     {
       "name": "view-core",
       "closure_manifest": "provenance/framework/platforms/windows-arm64/view-core.json",
-      "closure_sha256": "357007d8656331578eaa6f09da2f6190eeca705c4c776410bcb5f76e0c288d33"
+      "closure_sha256": "0151142dd72de8ee7b1e10c1d0486e18ff344cb81cd1d06c7d5f8cf7e3a238d1"
     },
     {
       "name": "view-script",
       "closure_manifest": "provenance/framework/platforms/windows-arm64/view-script.json",
-      "closure_sha256": "93f77c54aa4e788189de92c191afcc5ce5c3ffda65165c6f113e30210e774244"
+      "closure_sha256": "a52ea3e9c2f985fafd57391e1ff867a2857ea1d5fbbcd3f2f300752efe37b880"
     }
   ],
   "export": {
-    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/49503746856",
-    "artifact_sha256": "b79704189e050d544c59cf4022708acde98031ffb5cc822d8c45a36762485d63",
-    "manifest_sha256": "417f6145990e01f5440076448f984792ed5857b93e8c8ed2bd54378f0d73ac2b"
+    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/51509733743",
+    "artifact_sha256": "7e0fc48ede541fa76d4ef354cd8e90e613dd53460890e662f9ab217a05612bed",
+    "manifest_sha256": "dfd9de2e697af0c332771f1cf67d7d25d4813eb1e84986e988b737d4570c410f"
   }
 }
