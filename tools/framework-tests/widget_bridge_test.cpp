@@ -1983,7 +1983,10 @@ FRAMEWORK_TEST(an_error_hook_that_dispatches_ends_when_the_stack_runs_out) {
             CHECK(h.js_string("__pulpLastDispatchError__.indexOf('dispatch nested more than') < 0") ==
                   "true");
 
-            h.engine.evaluate(R"(
+            // The error may leave the dispatch too, but only after the work.
+            bool left = false;
+            try {
+                h.engine.evaluate(R"(
                 runs = 0;
                 printed = [];
                 globalThis.hook_calls = 0;
@@ -1991,7 +1994,13 @@ FRAMEWORK_TEST(an_error_hook_that_dispatches_ends_when_the_stack_runs_out) {
                 globalThis.__dispatchError__ = function () { hook_calls += 1; again(); };
                 started = Date.now();
                 __dispatch__('w1', 'click', {});
-            )");
+                )");
+            } catch (const std::exception&) {
+                left = true;
+            }
+            std::printf("  runs, hook calls, prints, stopped: %s\n",
+                        h.js_string("[runs, hook_calls, printed.length, stopped].join()").c_str());
+            CHECK(!left);
             CHECK(h.js_string("stopped") == "false");
             CHECK(h.js_string("runs < 1000") == "true");
             // The hook got some errors; the others are printed, each count once.
@@ -2001,8 +2010,6 @@ FRAMEWORK_TEST(an_error_hook_that_dispatches_ends_when_the_stack_runs_out) {
                               " === __pulpDispatchErrorCount__ - errors_before") == "true");
             CHECK(h.js_string("__pulpDispatchErrorsInHook__") == "0");
             CHECK(h.js_string("__pulpDispatchDepth__") == "0");
-            std::printf("  runs, hook calls, prints: %s\n",
-                        h.js_string("[runs, hook_calls, printed.length].join()").c_str());
         } catch (const std::exception& error) {
             std::printf("  the script failed: %s\n", error.what());
             CHECK(false);
