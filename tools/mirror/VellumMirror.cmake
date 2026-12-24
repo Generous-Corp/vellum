@@ -583,17 +583,19 @@ if(TARGET pulp-view-core)
 endif()
 
 # The remaining packaging rules share one platform split. Darwin keeps its
-# symbol-list and re-export controls. Other declared platforms use ordinary
-# shared-library exports; equivalent export controls are not implemented.
+# symbol-list and re-export controls. Linux limits exports with a version script
+# (cmake/VellumElfExports.cmake); the other declared platforms use ordinary
+# shared-library exports.
 vellum_mirror_require_packaging()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set(_vellum_mirror_install_rpath "@loader_path;@loader_path/../../${CMAKE_INSTALL_LIBDIR}")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include("${PROJECT_SOURCE_DIR}/cmake/VellumElfExports.cmake")
     set(_vellum_mirror_install_rpath "\$ORIGIN;\$ORIGIN/../../${CMAKE_INSTALL_LIBDIR}")
 else()
     set(_vellum_mirror_install_rpath "")
 endif()
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$")
     message(STATUS
         "Vellum: ${CMAKE_SYSTEM_NAME} mirror libraries omit Darwin "
         "-exported_symbols_list, -unexported_symbols_list, and re-export controls, "
@@ -838,6 +840,15 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         target_link_options("${_image}" PRIVATE
             "LINKER:-exported_symbols_list,${_exports}")
         set_property(TARGET "${_image}" APPEND PROPERTY LINK_DEPENDS "${_exports}")
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(_data_namespaces)
+        foreach(_binary IN LISTS VELLUM_MIRROR_BINARY_DATA_TARGETS)
+            _vellum_mirror_key(_bkey "${_binary}")
+            list(APPEND _data_namespaces "${VELLUM_MIRROR_BINARY_${_bkey}_NAMESPACE}")
+        endforeach()
+        set(_vellum_mirror_data_namespaces ${_data_namespaces})
+        vellum_limit_elf_exports("${_image}" "${VELLUM_MIRROR_ROOT_NAMESPACE}" ${_data_namespaces})
     endif()
     if(_vellum_mirror_darwin)
         target_link_options("${_image}" PRIVATE "LINKER:-dead_strip_dylibs")
