@@ -1,6 +1,8 @@
 #include <vellum/view/plugin_view_host.hpp>
 
 #include <vellum/platform/win/text_convert.hpp>
+#include <vellum/render/gpu_loss.hpp>
+#include <vellum/render/gpu_pass.hpp>
 #include <vellum/render/gpu_proc_installer.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/headless_surface.hpp>
@@ -22,6 +24,7 @@
 #include "accessibility_win_internal.hpp"
 #include "editor_drop_target.hpp"
 #include "software_adapter_policy.hpp"
+#include "wheel_setting.hpp"
 
 #include <bitset>
 #include <chrono>
@@ -305,6 +308,10 @@ public:
             return render::HeadlessSurface::encode_png(
                 {std::move(frame.pixels), frame.width, frame.height});
         }
+        if (gpu_lost()) {  // the next paint replaces it
+            repaint();
+            return {};
+        }
         auto& gpu = scope.gpu();
         auto& skia = scope.skia();
         if (!gpu.begin_frame()) return {};
@@ -345,6 +352,10 @@ public:
 #if SK_MILESTONE >= 160
         if (retry_.pending()) return false;
 #endif
+        if (gpu_lost()) {
+            replace_lost_gpu();
+            if (!*alive || !hwnd_) return false;
+        }
         PaintScope scope(*this);
         layout_scene();
         if (!scope.open() || !hwnd_) return false;
@@ -366,7 +377,7 @@ public:
         if (is_attached()) retry_.finish(attempt_outcome_, render::FrameRetry::Clock::now());
         if (retry_.pending() && !SetTimer(hwnd_, retry_timer_id, 300, nullptr))
             retry_.cancel();
-        // The surface rebuilds a lost device by itself, so frames that still
+        // A lost GPU is replaced before the next frame, so frames that still
         // fail after the last retry mean that the GPU is not coming back.
         if (!reached_output && gpu_ready_ && is_attached() && !retry_.pending()) {
             runtime::log_warn("[plugin-gpu-host] gpu frames keep failing falling_back=cpu-paint");
@@ -410,7 +421,10 @@ public:
         paint_scene(*canvas);
         const auto drawn = skia.end_frame();
         if (!scope.current()) return false;
-        const auto outcome = skia.present_frame(gpu, drawn);
+        auto outcome = skia.present_frame(gpu, drawn);
+        // Dawn takes work for a lost GPU without an error, and shows nothing.
+        if (gpu_lost()) outcome = render::FrameOutcome::failed;
+        else gpu_loss_.frame_shown();
 #if SK_MILESTONE >= 160
         attempt_outcome_ = outcome;
 #endif
@@ -468,7 +482,8 @@ public:
         // Content may have moved under a still pointer.
         const bool owed = settle_stationary_hover_for_frame(root_, needs_repaint_);
         if (!open()) return;
-        needs_repaint_ = needs_repaint_ || owed;
+        // An editor that shows nothing new has to notice a lost GPU as well.
+        needs_repaint_ = needs_repaint_ || owed || gpu_lost();
         if (hover_cursor_.poll(root_)) apply_cursor();
         // A drag hears about Shift and the like even while another window has
         // the keyboard.
@@ -600,10 +615,7 @@ public:
         POINT position{client_x(lparam), client_y(lparam)};
         if (!ScreenToClient(hwnd_, &position)) return;
         const float steps = win_input::wheel_steps(static_cast<uint32_t>(wparam), horizontal);
-        UINT lines = 3;
-        SystemParametersInfoW(horizontal ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0,
-                              &lines, 0);
-        const auto distance = win_input::wheel_distance(lines);
+        const auto distance = win_input::user_wheel_distance(horizontal);
         const auto alive = pointer_.alive_token();
         deliver_mouse_wheel(root_, root_point(position.x, position.y), horizontal ? steps : 0.0f,
                             horizontal ? 0.0f : steps,
@@ -710,7 +722,9 @@ public:
         if (end_editor_key_input(root_) && *alive) repaint();
     }
 
-    bool needs_keyboard() const { return !shares_keyboard_ || editor_needs_keyboard(root_); }
+    bool needs_keyboard() const {
+        return !input_stopped() && (!shares_keyboard_ || editor_needs_keyboard(root_));
+    }
 
     // Windows asks for the cursor again on every move.
     void apply_cursor() const {
@@ -758,6 +772,9 @@ public:
     }
 
     bool is_destroying() const { return destroying_; }
+
+protected:
+    bool supports_stop_input() const noexcept override { return true; }
 
 private:
     bool has_design_viewport() const {
@@ -899,6 +916,7 @@ private:
         publish_gpu_surface(nullptr, next);
         if (!*alive) return false;
         gpu_ready_ = false;
+        gpu_device_ = {};
         skia_.reset();
         gpu_.reset();
         return true;
@@ -911,6 +929,7 @@ private:
         if (!use_gpu_) return true;
         cancel_retry();
         if (!release_gpu(GpuSurfaceState::pending)) return false;
+        gpu_loss_.reset();
         if (HWND window = std::exchange(cpu_window_, nullptr)) DestroyWindow(window);
         cpu_paint_ = false;
         return true;
@@ -921,6 +940,20 @@ private:
     void paint_on_cpu() {
         cpu_paint_ = true;
         if (release_gpu(GpuSurfaceState::unavailable)) gpu_notice_.show(root_);
+    }
+
+    // A driver that was reset or updated, or a GPU that was taken away.
+    bool gpu_lost() const { return gpu_ready_ && gpu_device_.is_lost(); }
+
+    // The window can have one swap chain, so the old one goes first.
+    void replace_lost_gpu() {
+        if (!gpu_loss_.may_restart()) {
+            runtime::log_warn("[plugin-gpu-host] gpu lost again falling_back=cpu-paint");
+            paint_on_cpu();
+            return;
+        }
+        runtime::log_warn("[plugin-gpu-host] gpu lost starting=new-surface");
+        if (release_gpu(GpuSurfaceState::pending)) ensure_surface();
     }
 
     void ensure_surface() {
@@ -976,9 +1009,17 @@ private:
         skia_config.height = window_.height();
         skia_config.scale_factor = window_.scale();
         skia_ = render::SkiaSurface::create(*gpu_, skia_config);
-        if (skia_ && skia_->is_available()) return true;
-        report_gpu_failure("Skia could not draw on the surface");
-        return false;
+        if (!skia_ || !skia_->is_available()) {
+            report_gpu_failure("Skia could not draw on the surface");
+            return false;
+        }
+        auto device = render::GpuDevice::from_surface(*gpu_);
+        if (!device) {
+            report_gpu_failure(device.error().message);
+            return false;
+        }
+        gpu_device_ = std::move(device).value();
+        return true;
     }
 
     // An editor tries again under another parent; say each reason once.
@@ -1120,6 +1161,8 @@ private:
     // Shared with a paint in progress; see PaintScope.
     std::shared_ptr<render::GpuSurface> gpu_;
     std::shared_ptr<render::SkiaSurface> skia_;
+    render::GpuDevice gpu_device_;  // gpu_'s, to ask whether it was lost
+    render::GpuLossRecovery gpu_loss_;
 };
 
 // The window over one that the GPU has drawn in; see cpu_paint_window().

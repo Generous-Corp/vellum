@@ -903,10 +903,9 @@ def deterministic_build_flags(target: str, temporary: Path, canonical_root: str,
         return {f"CMAKE_{name}_FLAGS_INIT": "/Brepro" for name in (
             "C", "CXX", "EXE_LINKER", "SHARED_LINKER", "STATIC_LINKER",
         )}
-    # macOS temporary directories sit under /var, a link to /private/var, and
-    # CMake gives fetched sources the resolved spelling. Map both. The linker
-    # orders debug strings by content, so a random name left in one would move
-    # the others.
+    # macOS temporary directories sit under /var, a link to /private/var. CMake
+    # gives fetched sources the resolved spelling, and the compiler records its
+    # working directory by it. Map both.
     prefixes = [(root, canonical_root) for root in dict.fromkeys((temporary, temporary.resolve()))]
     if ndk is not None:
         prefixes.append((ndk.resolve(), "/android-ndk"))

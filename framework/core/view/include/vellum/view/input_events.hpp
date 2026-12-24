@@ -129,8 +129,8 @@ struct MouseEvent {
     /// For a wheel event: true when `scroll_delta_x/y` are fine-grained points
     /// (trackpad, Magic Mouse), false when they count discrete wheel lines (a
     /// classic mouse wheel, one tick = 1). macOS hosts set it from
-    /// `NSEvent.hasPreciseScrollingDeltas` and the Windows plug-in editor
-    /// window sets it false, since its wheel messages count notches. A host
+    /// `NSEvent.hasPreciseScrollingDeltas`; the Windows hosts and the SDL window
+    /// under X11 set it false, since their wheel events count notches. A host
     /// that does not set it sends pixels.
     bool scroll_precise = true;
 
@@ -139,6 +139,10 @@ struct MouseEvent {
     /// which multiplies the accelerated delta: a slow macOS notch of 0.1 lines
     /// moves 4 pixels and a fast spin moves many lines at once.
     static constexpr float kScrollPixelsPerLine = 40.0f;
+    /// Pixels one wheel notch scrolls under X11, for a mouse and a trackpad: X11
+    /// gives both in notches. This is Chromium's kWheelScrollAmount
+    /// (ui/events/x/events_x_utils.cc).
+    static constexpr float kScrollPixelsPerNotchX11 = 120.0f;
 
     /// What one unit of an imprecise delta scrolls here. A host whose user has
     /// chosen how far a wheel notch scrolls sets it; the deltas stay as they are
