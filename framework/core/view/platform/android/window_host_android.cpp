@@ -1,5 +1,6 @@
 #include <vellum/view/android_window_host.hpp>
 
+#include "main_looper.hpp"
 #include "touch_router.hpp"
 
 #include <vellum/render/gpu_surface.hpp>
@@ -455,6 +456,7 @@ bool install_android_window_host(std::string* error) {
     }
     if (!WindowHost::has_factory())
         WindowHost::set_factory([](View& root, const WindowOptions& options) {
+            MainLooperQueue::install();
             return std::make_unique<AndroidWindowHost>(root, options);
         });
     return true;

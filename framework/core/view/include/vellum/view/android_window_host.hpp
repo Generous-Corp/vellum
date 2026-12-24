@@ -17,6 +17,7 @@
 //
 // Call everything on the app's main thread. The host draws there too, from
 // Choreographer callbacks, so nothing can use a surface after detach returns.
+// Creating the first host also lets events::MainThreadDispatcher run work there.
 //
 // The host always draws with the GPU, whatever WindowOptions::use_gpu says.
 //
