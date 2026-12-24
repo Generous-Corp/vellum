@@ -385,6 +385,7 @@ View* focused_input_under_root(View& root) {
 }
 
 bool deliver_modifier_keys_changed(View& root, Modifiers modifiers) {
+    if (root.drop_stopped_input()) return false;
     // A hover synthesized for a still pointer carries the keys held now, not
     // the ones its last move carried.
     root.tree_interaction().hover_pointer.modifiers = modifiers;
@@ -413,13 +414,13 @@ bool deliver_modifier_keys_changed(View& root, Modifiers modifiers) {
 }
 
 bool deliver_key_event(View& target, const KeyEvent& event) {
-    if (!target.effectively_enabled())
+    if (target.drop_stopped_input() || !target.effectively_enabled())
         return false;
     return target.on_key_event(event);
 }
 
 bool deliver_text_input(View& target, const TextInputEvent& event) {
-    if (!target.effectively_enabled())
+    if (target.drop_stopped_input() || !target.effectively_enabled())
         return false;
     target.on_text_input(event);
     return true;
@@ -431,6 +432,7 @@ void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers) {
 
 void deliver_hover_move(View& root, Point root_pt, uint16_t modifiers,
                         const PointerAttributes& pointer) {
+    if (root.drop_stopped_input()) return;
     // 1. Hover STATE first, so a handler reading `is_hovered()` during the
     //    dispatch below sees the state this same move established.
     // A buttonless move means this pointer's button is up. Dropping its press
@@ -541,6 +543,7 @@ void cancel_captured_press(View& root, Point root_pt, uint16_t modifiers, View* 
 
 void cancel_host_press(View& root, Point root_pt, uint16_t modifiers, View* capture,
                        MouseButton capture_button, int click_count, bool buttons_lost) {
+    if (root.drop_stopped_input()) return;
     // Lost buttons are up before any callback runs, so whatever a callback
     // destroys, no press record outlives them.
     if (buttons_lost) clear_pointer_presses(root, 0);
@@ -594,9 +597,20 @@ bool session_gone(const std::shared_ptr<std::atomic<bool>>& alive) {
 }
 }  // namespace
 
+// Forgets the session's own presses as well when input was stopped.
+bool HostPointerSession::input_stopped() noexcept {
+    if (!root_->drop_stopped_input()) return false;
+    capture_.reset();
+    button_ = MouseButton::none;
+    held_ = 0;
+    opened_ = 0;
+    return true;
+}
+
 bool HostPointerSession::press(Point root_pt, MouseButton button, uint16_t modifiers,
                                int click_count) {
     if (button == MouseButton::none) return false;
+    if (input_stopped()) return false;
     const auto alive = alive_;
     View& root = *root_;
     // The button is held whatever this press reaches: an open dropdown, an
@@ -662,6 +676,7 @@ bool HostPointerSession::press(Point root_pt, MouseButton button, uint16_t modif
 }
 
 void HostPointerSession::motion(Point root_pt, uint16_t modifiers) {
+    if (input_stopped()) return;
     const auto alive = alive_;
     point_ = root_pt;
     const bool claimed = gesture_owns(MousePhase::drag, modifiers);
@@ -674,6 +689,8 @@ void HostPointerSession::motion(Point root_pt, uint16_t modifiers) {
 }
 
 bool HostPointerSession::motion(Point root_pt, uint16_t modifiers, std::uint8_t held_mask) {
+    const bool had_capture = button_ != MouseButton::none;
+    if (input_stopped()) return had_capture;
     const auto alive = alive_;
     View& root = *root_;
     const std::uint8_t lost = held_ & static_cast<std::uint8_t>(~held_mask);
@@ -710,6 +727,8 @@ bool HostPointerSession::motion(Point root_pt, uint16_t modifiers, std::uint8_t 
 
 bool HostPointerSession::release(Point root_pt, MouseButton button, uint16_t modifiers) {
     if (button == MouseButton::none) return false;
+    const bool had_capture = button_ != MouseButton::none;
+    if (input_stopped()) return had_capture;
     const auto alive = alive_;
     View& root = *root_;
     // The button is up: its press ends before any callback runs, so a
@@ -740,6 +759,7 @@ bool HostPointerSession::release(Point root_pt, MouseButton button, uint16_t mod
 }
 
 void HostPointerSession::cancel(uint16_t modifiers, bool buttons_lost) {
+    if (input_stopped()) return;
     const auto alive = alive_;
     View& root = *root_;
     View* target = capture_.live_in(root);
@@ -786,6 +806,7 @@ bool settle_stationary_hover_for_frame(View& root, bool needs_repaint) {
 }
 
 bool reevaluate_stationary_hover(View& root) {
+    if (root.drop_stopped_input()) return false;
     auto& hover = root.tree_interaction().hover_pointer;
     if (!hover.over_surface) return false;
     // A held button owns the pointer, captured or handed off; hover waits for
@@ -1154,6 +1175,7 @@ void deliver_mouse_wheel(View& root, Point root_pt,
 
 void deliver_mouse_wheel(View& root, Point root_pt, float scroll_delta_x, float scroll_delta_y,
                          const WheelAttributes& attributes, const WheelHost& host) {
+    if (root.drop_stopped_input()) return;
     const uint16_t modifiers = attributes.modifiers;
     const auto repaint = [&] { if (host.request_repaint) host.request_repaint(); };
 

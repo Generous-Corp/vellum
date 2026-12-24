@@ -245,6 +245,7 @@ bool has_on_drop_handler(View& root,
 
 bool dispatch_drag_enter(View& root, DragSession& session, const DropData& data,
                          Point root_pos) {
+    if (root.drop_stopped_input()) return false;
     // Revision the operation before any user callback. A nested exit/drop must
     // be visible even during the first accept, before a hover is published.
     detail::DragSessionAccess::bump_generation(session);
@@ -301,12 +302,14 @@ void dispatch_drag_move(View& root, DragSession& session, const DropData& data,
 }
 
 void dispatch_drag_exit(View& root, DragSession& session) {
+    if (root.drop_stopped_input()) return;
     detail::DragSessionAccess::bump_generation(session);
     clear_hover(root, session);
 }
 
 bool dispatch_drop(View& root, DragSession& session, const DropData& data,
                    Point root_pos) {
+    if (root.drop_stopped_input()) return false;
     detail::DragSessionAccess::bump_generation(session);
     if (clear_hover(root, session))
         return false;

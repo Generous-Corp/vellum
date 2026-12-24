@@ -345,6 +345,7 @@ public:
     bool any_held() const noexcept { return held_ != 0; }
 
 private:
+    bool input_stopped() noexcept;
     bool gesture_owns(MousePhase phase, uint16_t modifiers);
     void open_press(MouseButton button, Point root_pt, uint16_t modifiers);
     void close_press(MouseButton button);

@@ -198,6 +198,8 @@ View::~View() {
     // iteratively so a long chain cannot recurse the stack through member
     // destructors.
     drain_retired();
+    // A child that dies with its parent must not walk up into it.
+    if (!parent_) drop_stopped_input();
     if (gesture_arbiter_)
         gesture_arbiter_->reset();
     // Clear the overlay + focus slots if this dying View holds them. Without
@@ -867,6 +869,41 @@ void View::set_window_host(WindowHost* host) {
     }
 }
 
+bool View::drop_stopped_input() noexcept {
+    if (!plugin_view_host_ || !plugin_view_host_->input_stopped()) return false;
+    View* root = this;
+    while (root->parent_) root = root->parent_;
+    root->forget_input();
+    return true;
+}
+
+// On the root. Nothing here may call a view's own code.
+void View::forget_input() noexcept {
+    const auto abandon = [](auto&& self, View& node) -> void {
+        if (node.gesture_arbiter_) node.gesture_arbiter_->abandon();
+        for (auto& child : node.children_) self(self, *child);
+    };
+    abandon(abandon, *this);
+    active_drag_.reset();
+    // A root without children shares its slots with other lone views.
+    const auto inside = [this](View* view) {
+        while (view && view != this) view = view->parent_;
+        return view != nullptr;
+    };
+    if (RootInteractionState* state = existing_interaction()) {
+        if (inside(state->active_popup)) ComboBox::abandon_active_popup(*this);
+        if (View* focused = state->focused_input; inside(focused)) {
+            state->focused_input = nullptr;
+            if (focused_input_ == focused) focused_input_ = nullptr;
+            focused->View::on_focus_changed(false);
+        }
+    }
+    if (interaction_state_) {
+        interaction_state_->pressed_targets.clear();
+        interaction_state_->hover_pointer = {};
+    }
+}
+
 void View::set_plugin_view_host(PluginViewHost* host) {
     plugin_view_host_ = host;
     for (auto& child : children_) {
@@ -1097,6 +1134,7 @@ std::unique_ptr<View> View::remove_child(View* child) {
     };
     collect_removed(collect_removed, *child);
 
+    drop_stopped_input();
     for (View* root = this; root; root = root->parent_) {
         if (root->gesture_arbiter_)
             root->gesture_arbiter_->reset();
@@ -2238,6 +2276,7 @@ void View::clear_gesture_recognizers() {
             removed_recognizers.push_back(recognizer.get());
     }
 
+    drop_stopped_input();
     for (View* root = this; root; root = root->parent_) {
         if (root->gesture_arbiter_)
             root->gesture_arbiter_->reset();
@@ -2280,6 +2319,7 @@ bool View::dispatch_gesture_pointer_event(const MouseEvent& root_event,
 }
 
 void View::advance_gesture_recognizers(double timestamp_seconds) {
+    if (drop_stopped_input()) return;
     if (gesture_arbiter_)
         gesture_arbiter_->advance_time(*this, timestamp_seconds);
 }
@@ -2691,6 +2731,7 @@ bool View::start_file_drag(const FileDragRequest& request) {
 }
 
 void View::simulate_hover(Point root_pos) {
+    if (drop_stopped_input()) return;
     // An open overlay owns the pixels it paints over, so it takes the hover
     // before the ordinary tree does -- the same order a press is routed in.
     auto* target = hover_target_at(*this, root_pos);
