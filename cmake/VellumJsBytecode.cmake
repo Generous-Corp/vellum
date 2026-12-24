@@ -79,6 +79,15 @@ function(_vellum_js_bytecode_generator out_var)
         target_include_directories("${_generator}" PRIVATE ${VELLUM_JS_BYTECODE_EXTRA_INCLUDES})
     endif()
     target_compile_features("${_generator}" PRIVATE cxx_std_20)
+    # The generator runs during the build, so on Windows it needs the package's
+    # DLLs beside it. A Vellum build tree defines neither helper: it already
+    # puts every binary in one directory and sets the runtime itself.
+    if(COMMAND vellum_use_msvc_runtime)
+        vellum_use_msvc_runtime("${_generator}")
+    endif()
+    if(COMMAND vellum_copy_windows_runtime)
+        vellum_copy_windows_runtime("${_generator}")
+    endif()
     set_property(GLOBAL PROPERTY VELLUM_JS_BYTECODE_GENERATOR_TARGET "${_generator}")
     set(${out_var} "${_generator}" PARENT_SCOPE)
 endfunction()
