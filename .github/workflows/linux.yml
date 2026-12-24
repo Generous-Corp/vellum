@@ -122,7 +122,7 @@ jobs:
         run: |
           set -euo pipefail
           t=vellum-framework-scripted-ui-param-model-test
-          CC=clang CXX=clang++ cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DVELLUM_BUILD_TESTS=ON \
+          CC=clang CXX=clang++ cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-g1 -DVELLUM_BUILD_TESTS=ON \
             -DVELLUM_ENABLE_ADDRESS_SANITIZER=ON -DVELLUM_ENABLE_GPU=ON -DVELLUM_ENABLE_GRAPHICS=ON \
             -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_ENABLE_MIRROR=ON -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE" \
