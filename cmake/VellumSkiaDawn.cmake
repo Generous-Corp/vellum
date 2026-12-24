@@ -408,6 +408,13 @@ elseif(WIN32)
         d3d12 dxgi dxguid onecore user32 gdi32 shell32 ole32 advapi32 bcrypt)
 elseif(ANDROID)
     target_link_libraries(vellum-skia-dawn-provider PRIVATE vulkan log android)
+    # Hide SDL's JNI load hook: the runtime would run it for an app library
+    # that depends on this one and defines none.
+    set(_vellum_provider_version_script "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.android.version")
+    target_link_options(vellum-skia-dawn-provider PRIVATE
+        "LINKER:--version-script=${_vellum_provider_version_script}")
+    set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY LINK_DEPENDS
+        "${_vellum_provider_version_script}")
 else()
     # The locked Skia archive's fontconfig font manager and its GLX context
     # lookups are undefined in the archive; the provider supplies them.
