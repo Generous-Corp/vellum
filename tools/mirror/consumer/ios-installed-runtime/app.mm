@@ -294,7 +294,8 @@ struct GuardedPage {
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)options {
     NSString* mode = NSProcessInfo.processInfo.arguments.count > 1 ? NSProcessInfo.processInfo.arguments[1] : @"window";
     std::string error;
-    if (!vellum::app_host::register_native_dawn_bootstrap(&error))
+    // The editor registers Dawn itself, because a plug-in has no app code that could.
+    if (![mode isEqualToString:@"editor"] && !vellum::app_host::register_native_dawn_bootstrap(&error))
         std::fprintf(stderr, "error bootstrap: %s\n", error.c_str());
     NSDictionary<NSString*, Class>* views =
         @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class], @"editor" : [EditorView class]};

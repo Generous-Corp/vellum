@@ -623,6 +623,7 @@ private:
 #ifdef VELLUM_HAS_SKIA
 #include "include/core/SkMilestone.h"
 #include "ios_frame_request.hpp"
+#include <vellum/render/gpu_proc_installer.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/render_loop.hpp>
 #include <vellum/render/skia_surface.hpp>
@@ -763,7 +764,13 @@ public:
             // "Not yet" until the pair below actually exists, so a consumer
             // observing mid-construction never reads the null as "CPU host".
             mark_gpu_surface_pending();
-            gpu_surface_ = render::GpuSurface::create_dawn();
+            // A plug-in has no app code to register Dawn, so the editor does.
+            std::string proc_error;
+            if (render::ensure_editor_dawn_procs(&proc_error))
+                gpu_surface_ = render::GpuSurface::create_dawn();
+            else
+                runtime::log_error("Plug-in editor: no GPU painting, Dawn is not available: {}",
+                                   proc_error);
             if (gpu_surface_) {
                 render::GpuSurface::Config gpu_cfg{};
                 gpu_cfg.width = pw;
