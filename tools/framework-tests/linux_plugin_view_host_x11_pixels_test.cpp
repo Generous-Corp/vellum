@@ -10,12 +10,12 @@
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
 
+#include "webgpu/webgpu_cpp.h"  // before Xlib, whose macros break its names
+
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XTest.h>
 #include <unistd.h>
-
-#include "webgpu/webgpu_cpp.h"
 
 #include <cstdint>
 #include <cstdio>
