@@ -131,10 +131,18 @@ KEY_SHA="${NAME}_sha"
 KEY_COMMIT="${NAME}_commit"
 KEY_ACCEPTANCE="${NAME}_acceptance_merge_commit"
 UPSTREAM_SRC="${VELLUM_GATES_UPSTREAM_CLONE:-$CACHE/pulp-src}"
-if ! path_under_root "$UPSTREAM_SRC"; then
-  echo "gates: VELLUM_GATES_UPSTREAM_CLONE must be under $WORKTREE_ROOT" >&2
-  exit 2
-fi
+# Resolve aliases before deriving the cache lock, including for a clone that
+# has yet to be created.
+UPSTREAM_SRC="$(python3 -I - "$WORKTREE_ROOT" "$UPSTREAM_SRC" <<'PYCODE'
+import os
+import sys
+
+root, clone = map(os.path.realpath, sys.argv[1:])
+if clone == root or os.path.commonpath((root, clone)) != root:
+    raise SystemExit(f"gates: VELLUM_GATES_UPSTREAM_CLONE must be under {sys.argv[1]}")
+print(clone)
+PYCODE
+)" || exit 2
 UPSTREAM_URL="${VELLUM_GATES_UPSTREAM_URL:-https://github.com/Generous-Corp/pulp.git}"
 POLICY_REQUIREMENTS="${VELLUM_GATES_POLICY_REQUIREMENTS:-$ROOT/scripts/release_policy_requirements.txt}"
 POLICY_PYTHON=""
@@ -311,9 +319,10 @@ PY
       return 1
     fi
   fi
-  # Maintenance must finish under the lock, not go on behind it.
-  git -C "$UPSTREAM_SRC" config gc.autoDetach false
-  git -C "$UPSTREAM_SRC" config maintenance.autoDetach false
+  # Maintenance must finish under the lock. Command substitutions need explicit
+  # failure checks because Bash can clear errexit inside them.
+  git -C "$UPSTREAM_SRC" config gc.autoDetach false || return 1
+  git -C "$UPSTREAM_SRC" config maintenance.autoDetach false || return 1
   if ! git -C "$UPSTREAM_SRC" fetch -q --no-tags origin main >&2; then
     echo "gates: cannot refresh upstream main; refusing to use a stale clone" >&2
     return 1
@@ -328,7 +337,7 @@ PY
   # must be the upstream project's real main, not a local branch of the clone.
   git -C "$dir" fetch -q --no-tags "$UPSTREAM_SRC" '+refs/remotes/origin/main:refs/remotes/origin/main' >&2 || return 1
   exec 8>&-
-  git -C "$dir" checkout -q --force --detach "$sha" >&2
+  git -C "$dir" checkout -q --force --detach "$sha" >&2 || return 1
   [[ "$(git -C "$dir" rev-parse HEAD)" == "$sha" ]] || return 1
   printf '%s\n' "$dir"
 }
@@ -338,9 +347,9 @@ PY
 upstream_bare_at() {
   local sha="$1" dir="$CHECKOUTS/mirror-edge-pulp.git"
   git init -q --bare "$dir" >&2 || return 1
-  printf '%s\n' "$UPSTREAM_SRC/.git/objects" >"$dir/objects/info/alternates"
-  git -C "$dir" fetch -q --no-tags "$UPSTREAM_SRC" "$sha" >&2
-  git -C "$dir" update-ref --no-deref HEAD "$sha"
+  printf '%s\n' "$UPSTREAM_SRC/.git/objects" >"$dir/objects/info/alternates" || return 1
+  git -C "$dir" fetch -q --no-tags "$UPSTREAM_SRC" "$sha" >&2 || return 1
+  git -C "$dir" update-ref --no-deref HEAD "$sha" || return 1
   [[ "$(git -C "$dir" rev-parse HEAD)" == "$sha" ]] || return 1
   printf '%s\n' "$dir"
 }
