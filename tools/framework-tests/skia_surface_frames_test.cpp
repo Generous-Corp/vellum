@@ -16,8 +16,11 @@
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -364,6 +367,85 @@ FRAMEWORK_TEST(a_frame_whose_submission_dawn_rejects_is_failed_and_the_device_is
     CHECK(skia->end_frame() == FrameOutcome::offscreen);
     gpu->end_frame();
     CHECK(static_cast<wgpu::Device*>(gpu->dawn_device_handle())->Get() == device.Get());
+}
+
+// Dawn drops the uploads of a rejected submission too. What the frame drew for the
+// first time must be uploaded again, or every later frame lacks it.
+void next_frame_is_complete_after_a_dropped_one(bool read_during_the_frame) {
+    using vellum::render::FrameOutcome;
+    // An 8 x 8 green PNG.
+    static const std::uint8_t png[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x08, 0x08, 0x02, 0x00, 0x00,
+        0x00, 0x4b, 0x6d, 0x29, 0xdc, 0x00, 0x00, 0x00, 0x10, 0x49, 0x44, 0x41, 0x54, 0x78,
+        0xda, 0x63, 0x60, 0xf8, 0xcf, 0x80, 0x1d, 0x0d, 0x2d, 0x09, 0x00, 0xe9, 0x30, 0x3f,
+        0xc1, 0x1d, 0x81, 0xdc, 0x01, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+        0x42, 0x60, 0x82};
+    // An image drawn from a file keeps its texture for later frames.
+    const auto file = std::filesystem::temp_directory_path() /
+                      (std::string("vellum-dropped-frame-") + (read_during_the_frame ? "read" : "end") + ".png");
+    std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(png), sizeof(png));
+    const auto draw = [&](GpuSurface& gpu, SkiaSurface& skia) {
+        REQUIRE(gpu.begin_frame());
+        auto* canvas = dynamic_cast<vellum::canvas::SkiaCanvas*>(skia.begin_frame());
+        REQUIRE(canvas != nullptr);
+        canvas->set_fill_color(vellum::canvas::Color::rgba8(255, 0, 0));
+        canvas->fill_rect(0, 0, 128, 64);
+        CHECK(canvas->draw_image_from_file(file.string(), 0, 0, 32, 32));
+        canvas->set_fill_color(vellum::canvas::Color::rgba8(255, 255, 255));
+        canvas->set_font("sans-serif", 20);
+        canvas->fill_text("Vellum", 40, 40);
+        return canvas;
+    };
+    std::vector<std::uint8_t> expected, pixels;
+    std::uint32_t width = 0, height = 0;
+    const auto fresh = GpuSurface::create_dawn(), gpu = GpuSurface::create_dawn();
+    REQUIRE(fresh && fresh->initialize({.width = 128, .height = 64}));
+    REQUIRE(gpu && gpu->initialize({.width = 128, .height = 64}));
+    const auto reference = SkiaSurface::create(*fresh, {.width = 128, .height = 64});
+    const auto skia = SkiaSurface::create(*gpu, {.width = 128, .height = 64});
+    REQUIRE(reference && reference->is_available() && skia && skia->is_available());
+    draw(*fresh, *reference);
+    REQUIRE(reference->read_current_rgba(expected, width, height));
+    CHECK(pixel_is(expected, width, 16, 16, 0, 255, 0));
+
+    auto* canvas = draw(*gpu, *skia);
+    canvas->begin_layer({96, 0, 32, 32}, /*cacheable=*/true);
+    canvas->fill_rect(96, 0, 32, 32);
+    const auto layer = canvas->end_layer();
+    REQUIRE(canvas->layer_valid(layer));
+    canvas->draw_layer(layer);
+    // Dawn refuses a submission that uses a destroyed texture.
+    auto texture = make_drawable_texture(*gpu, 8, 8);
+    REQUIRE(canvas->draw_native_dawn_texture(&texture, 8, 8, "rgba8unorm", 64, 0, 8, 8));
+    texture.Destroy();
+    if (read_during_the_frame) CHECK_FALSE(skia->read_current_rgba(pixels, width, height));
+    CHECK(skia->end_frame() == FrameOutcome::failed);
+    gpu->end_frame();
+
+    canvas = draw(*gpu, *skia);
+    CHECK_FALSE(canvas->layer_valid(layer));
+    REQUIRE(skia->read_current_rgba(pixels, width, height));
+    CHECK(pixel_is(pixels, width, 16, 16, 0, 255, 0));
+    REQUIRE(pixels.size() == expected.size());
+    std::size_t text = 0, wrong = 0;
+    for (std::size_t i = 0; i < expected.size(); i += 4) {
+        text += expected[i] > 200 && expected[i + 2] > 200;
+        wrong += !std::equal(&expected[i], &expected[i] + 4, &pixels[i]);
+    }
+    std::printf("after a dropped frame: %zu text pixel(s), %zu wrong pixel(s)\n", text, wrong);
+    CHECK(wrong == 0);
+    CHECK(skia->end_frame() == FrameOutcome::offscreen);
+    gpu->end_frame();
+    std::filesystem::remove(file);
+}
+
+FRAMEWORK_TEST(the_frame_after_a_dropped_submission_uploads_everything_again) {
+    next_frame_is_complete_after_a_dropped_one(false);
+}
+
+FRAMEWORK_TEST(the_frame_after_a_dropped_readback_flush_uploads_everything_again) {
+    next_frame_is_complete_after_a_dropped_one(true);
 }
 
 // The rule above needs Dawn to report during the call that raised the error.
