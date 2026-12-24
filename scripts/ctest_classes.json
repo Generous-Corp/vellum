@@ -120,6 +120,7 @@
       "vellum.framework.linux-atspi-tree-hang-control",
       "vellum.framework.linux-plugin-view-host-x11",
       "vellum.framework.linux-plugin-view-host-x11-accessibility",
+      "vellum.framework.linux-plugin-view-host-x11-drop",
       "vellum.framework.linux-plugin-view-host-x11-no-server-failure",
       "vellum.framework.linux-plugin-view-host-x11-pixels-no-server-failure",
       "vellum.framework.linux-sdl-window-x11",
