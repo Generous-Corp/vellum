@@ -412,6 +412,11 @@ vellum_add_framework_test(host-pointer-session
     SOURCES host_pointer_session_test.cpp
     UNITS Vellum::MirrorView_core)
 
+# Stopping an editor's input from another thread, without a window.
+vellum_add_framework_test(stop-input
+    SOURCES stop_input_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 vellum_add_framework_test(pointer-input
     SOURCES pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)
@@ -1416,6 +1421,11 @@ if(WIN32)
     set_tests_properties(vellum.framework.windows-editor-drop
         PROPERTIES RESOURCE_LOCK windows-desktop)
     target_link_libraries(vellum-framework-windows-editor-drop-test PRIVATE ole32 shell32)
+    vellum_add_framework_test(windows-editor-stop-input
+        SOURCES windows_editor_stop_input_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-stop-input
+        PROPERTIES RESOURCE_LOCK windows-desktop TIMEOUT 120)
     vellum_add_framework_test(windows-sdl-window-wheel
         SOURCES windows_sdl_window_wheel_test.cpp
         UNITS Vellum::MirrorView_core)
@@ -1424,7 +1434,7 @@ else()
         windows_accessibility_test.cpp windows_editor_pointer_test.cpp
         windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp
         windows_editor_cpu_paint_test.cpp windows_editor_drop_test.cpp
-        windows_sdl_window_wheel_test.cpp)
+        windows_sdl_window_wheel_test.cpp windows_editor_stop_input_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
@@ -1599,6 +1609,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-wheel PROPERTIES TIMEOUT 60)
 
+    # An editor whose input is stopped from another thread; the window is never
+    # ordered in.
+    vellum_add_framework_test(plugin-view-host-stop-input
+        SOURCES plugin_view_host_stop_input_test.mm
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-plugin-view-host-stop-input-test PRIVATE
+        "-framework AppKit")
+    set_tests_properties(vellum.framework.plugin-view-host-stop-input PROPERTIES TIMEOUT 120)
+
     # The same events through the SDL window, which is never shown.
     vellum_add_framework_test(mac-sdl-window-wheel
         SOURCES mac_sdl_window_wheel_test.mm
@@ -1685,7 +1704,7 @@ else()
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
-        mac_sdl_window_wheel_test.mm
+        mac_sdl_window_wheel_test.mm plugin_view_host_stop_input_test.mm
         plugin_view_host_native_child_test.mm
         plugin_view_host_prewarm_test.mm
         plugin_view_host_key_ownership_test.mm

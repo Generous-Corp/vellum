@@ -7,6 +7,7 @@
 
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
+#include <vellum/view/ui_components.hpp>
 
 #include <chrono>
 
@@ -103,6 +104,37 @@ FRAMEWORK_TEST(a_callback_may_stop_input_itself) {
         driver.close();
         CHECK(calls == before);
     });
+}
+
+// An open dropdown takes no choice any more, and leaves with its view.
+FRAMEWORK_TEST(an_open_dropdown_is_forgotten) {
+    for (const bool stop : {true, false}) {
+        int choices = 0;
+        View root;
+        root.set_bounds({0, 0, 120, 80});
+        auto owned = std::make_unique<ComboBox>();
+        ComboBox* combo = owned.get();
+        combo->set_items({"one", "two", "three"});
+        combo->on_change = [&](int) { ++choices; };
+        framework_test::place(*combo, {0, 0, 120, 20});
+        root.add_child(std::move(owned));
+        open_routing_host(root, [&](InputDriver& driver) {
+            driver.press(60, 10);
+            driver.release(60, 10);
+            CHECK(ComboBox::active_popup_in(root) == combo);
+            float x = 0, y = 0, w = 0, h = 0;
+            CHECK(combo->dropdown_window_rect(x, y, w, h));
+            if (stop) CHECK(driver.host->stop_input());
+            driver.press(x + w / 2, y + h - 4);
+            driver.release(x + w / 2, y + h - 4);
+            CHECK(choices == (stop ? 0 : 1));
+            CHECK(ComboBox::active_popup_in(root) == nullptr);
+            CHECK(focused_input_under_root(root) == nullptr);
+            const auto removed = root.remove_child(combo);
+            CHECK(removed != nullptr);
+            CHECK(choices == (stop ? 0 : 1));
+        });
+    }
 }
 
 // Files dragged over the editor from outside.

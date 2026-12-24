@@ -829,15 +829,18 @@ public:
     /// event. That includes held drag motion, clicks that wait on the run loop,
     /// and long presses that wait on time.
     ///
-    /// What the views were in the middle of is forgotten without a callback. No
-    /// on_mouse_cancel(), gesture callback or drag exit follows, also not when a
-    /// view is removed, or in detach() or the destructor. Keys go to the host
-    /// application, as if the editor had no focus.
+    /// What the views were in the middle of is forgotten without a callback, on
+    /// the root view as on the others. That holds for a held press
+    /// (on_mouse_cancel()), a gesture in progress (on_cancelled), a drag (the
+    /// receiver's leave_drag()), an open dropdown and a focused view (blur or
+    /// commit). None of them is called back later either: not when its view is
+    /// removed or destroyed, and not in detach() or the destructor. Keys go to the
+    /// host application, as if the editor had no focus.
     ///
     /// View code still runs for painting and layout, the frame clock and
     /// animations, resize and idle callbacks, GPU surface notifications, script
     /// timers, reads by a screen reader, and changes your own code makes to the
-    /// tree. Native child views, such as an embedded web view or a native text
+    /// tree, on_detached() included. Native child views, such as an embedded web view or a native text
     /// field, get their input from the system and are not stopped.
     bool stop_input() noexcept {
         input_stopped_.store(true, std::memory_order_release);
