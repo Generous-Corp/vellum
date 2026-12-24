@@ -69,8 +69,6 @@ function(_gpu_runtime_define_dawn library include_dirs digest)
         elseif(NOT EXISTS "${_exceptions}")
             message(FATAL_ERROR "gpu-runtime: the package lacks ${_exceptions}")
         endif()
-        set_property(TARGET VellumGpuRuntime::Dawn APPEND PROPERTY INTERFACE_LINK_LIBRARIES
-            "${_exceptions}")
     endif()
 endfunction()
 

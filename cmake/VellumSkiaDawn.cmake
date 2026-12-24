@@ -379,8 +379,6 @@ set(_vellum_provider_archives
     "${_vellum_dawn_core}")
 if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     # Keeps the archives' std::runtime_error out of the image.
-    target_link_libraries(vellum-skia-dawn-provider PRIVATE
-        "$<TARGET_OBJECTS:gpu-runtime-windows-std-exceptions>")
     # The map records which library each symbol was taken from.
     set(VELLUM_WINDOWS_PROVIDER_MAP
         "${CMAKE_BINARY_DIR}/vellum-skia-dawn-provider$<$<BOOL:$<CONFIG>>:-$<CONFIG>>.map")

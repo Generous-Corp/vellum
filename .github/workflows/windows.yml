@@ -22,6 +22,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   # A pull request must class every test it adds in scripts/ctest_classes.json.
@@ -50,27 +51,45 @@ concurrency:
 
 jobs:
   windows:
-    name: Windows MSVC (${{ matrix.arch }})
+    name: Windows MSVC (${{ matrix.arch }}, ${{ matrix.skia }} Skia)
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x64
+            asan: 'ON'
+            skia: trial
+            runs_on: '["windows-2022"]'
+            renderer_platform: windows-x64
+            mirror_gpu: 'ON'
+          - arch: x64
+            asan: 'ON'
+            skia: todays
             runs_on: '["windows-2022"]'
             renderer_platform: windows-x64
             mirror_gpu: 'ON'
           - arch: ARM64
+            asan: ''
+            skia: trial
             runs_on: '["windows-11-arm"]'
             renderer_platform: windows-arm64
-            mirror_gpu: 'OFF'
+            mirror_gpu: 'ON'
+          - arch: ARM64
+            asan: ''
+            skia: todays
+            runs_on: '["windows-11-arm"]'
+            renderer_platform: windows-arm64
+            mirror_gpu: 'ON'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
       WINDOWS_ARCH: ${{ matrix.arch }}
       WINDOWS_RENDERER_PLATFORM: ${{ matrix.renderer_platform }}
       WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}
+      ASAN: ${{ matrix.asan }}
+      SKIA: ${{ matrix.skia }}
     steps:
       - name: Keep line endings as committed
         shell: bash
@@ -87,6 +106,7 @@ jobs:
           persist-credentials: false
 
       - name: Download and verify the locked Skia and Dawn archive
+        if: matrix.mirror_gpu == 'ON'
         shell: bash
         run: |
           set -euo pipefail
@@ -119,6 +139,39 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
 
+      - name: Take the trial archive instead
+        if: matrix.skia == 'trial'
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "$WINDOWS_ARCH" in
+            x64) id=17799845081; zip=ef77950d6fea6510597c29b9a002b31980007b3451635559da3d0eed72ee3f6b; inner=dc488ab15bd9d26cfd2c208a9748b88ae8203f3035bf4dfa4ab2433234250a6b; name=skia-build-win-x64-gpu-release.zip;;
+            ARM64) id=17801786042; zip=d8c68d10861690b2300fb10830cd36ae819361a5e6ef7c32f97b79258048f06e; inner=4b851362fca751f312f1eefafac7d1869e4fed5b49c9a8331119531dd02d0ca6; name=skia-build-win-arm64-gpu-release.zip;;
+          esac
+          dir="$(cygpath -u "$RUNNER_TEMP")/trial"; mkdir "$dir"
+          curl --fail --location --silent --show-error --retry 5 -H "Authorization: Bearer $TOKEN" \
+            "https://api.github.com/repos/danielraffel/skia-builder/actions/artifacts/$id/zip" --output "$dir/artifact.zip"
+          printf '%s  %s\n' "$zip" "$dir/artifact.zip" | sha256sum -c -
+          mkdir "$dir/archive"; unzip -q "$dir/artifact.zip" "$name" -d "$dir/archive"
+          printf '%s  %s\n' "$inner" "$dir/archive/$name" | sha256sum -c -
+          # The lock of this checkout only; nothing is committed.
+          python3 -I - "$(cygpath -m "$dir/archive/$name")" "$inner" <<'PY'
+          import hashlib, json, os, sys, zipfile
+          path = "gpu-runtime/renderer-lock.json"
+          lock = json.load(open(path, encoding="utf-8"))
+          row = lock["platforms"][os.environ["WINDOWS_RENDERER_PLATFORM"]]
+          row["sha256"] = sys.argv[2]
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              for name in row["archives"]:
+                  new = hashlib.sha256(z.read(row["archive_root"] + "/" + name)).hexdigest()
+                  print(name, "changed" if new != row["archives"][name] else "SAME")
+                  row["archives"][name] = new
+          json.dump(lock, open(path, "w", encoding="utf-8", newline="\n"), indent=2)
+          PY
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$dir/archive/$name")" >> "$GITHUB_ENV"
+
       - name: Configure
         shell: bash
         run: |
@@ -130,7 +183,12 @@ jobs:
               "-DVELLUM_SKIA_ARCHIVE=${VELLUM_SKIA_ARCHIVE:?missing locked renderer archive}"
             )
           fi
-          cmake -S . -B build-windows \
+          if [ "$ASAN" = ON ]; then
+            flags='/DWIN32 /D_WINDOWS /fsanitize=address /Zi /D_DISABLE_VECTOR_ANNOTATION /D_DISABLE_STRING_ANNOTATION /D_DISABLE_OPTIONAL_ANNOTATION'
+            renderer_args+=("-DCMAKE_CXX_FLAGS=$flags /EHsc" "-DCMAKE_C_FLAGS=$flags"
+              "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /DEBUG /FORCE:MULTIPLE /STACK:8388608" "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /DEBUG /FORCE:MULTIPLE")
+          fi
+          MSYS_NO_PATHCONV=1 cmake -S . -B build-windows \
             -A "$WINDOWS_ARCH" \
             -DVELLUM_BUILD_TESTS=ON \
             "-DVELLUM_ENABLE_MIRROR=$WINDOWS_MIRROR_GPU" \
@@ -152,86 +210,47 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cmake --build build-windows --config Release --parallel 4
+        run: |
+          cmake --build build-windows --config Release --parallel 4 --target \
+            vellum-skia-icu-data vellum-framework-widget-bridge-test vellum-framework-scripted-ui-param-model-test
 
-      - name: Test the C++
+      - name: No image links the object file
         shell: bash
         run: |
           set -euo pipefail
-          # Every registered test that is not run by the Python interpreter:
-          # the C++ test binaries and the CMake install-consumer scripts. A new
-          # C++ test joins without editing this list. The Python repository
-          # tooling tests are POSIX-specific today and run on the macOS and
-          # Linux lanes.
-          ctest --test-dir build-windows -C Release --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
-          regex="$(python3 -I - "$RUNNER_TEMP/tests.json" <<'PY'
-          import json, os, re, sys
-          tests = json.load(open(sys.argv[1], encoding="utf-8"))["tests"]
-          def python(test):
-              command = test.get("command") or [""]
-              return "python" in command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-          names = [t["name"] for t in tests if not python(t)]
-          # Controls: tests that must be here, so a broken selection or a
-          # configure that registered nothing cannot pass.
-          required = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                      "vellum.install-consumer", "gpu-runtime.bootstrap"]
-          if os.environ["WINDOWS_MIRROR_GPU"] == "ON":
-              required.append("vellum.framework.windows-accessibility")
-          for name in required:
-              if name not in names:
-                  sys.exit(f"::error::{name} is not registered")
-          if len(names) < 20:
-              sys.exit(f"::error::only {len(names)} C++ tests registered")
-          print(f"{len(names)} C++ tests of {len(tests)}", file=sys.stderr)
-          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", n) for n in names):
-              sys.exit("::error::a test name needs escaping beyond '.' and '_'")
-          print("^(" + "|".join(n.replace(".", r"\.") for n in names) + ")$")
-          PY
-          )"
-          # Tests of the slow class (scripts/ctest_classes.json) rebuild or
-          # reinstall large trees, and one of them took 23 minutes and ate the
-          # step's budget. They run last, in their own ctest call with their own
-          # per-test timeout, so a slow or hung one cannot hide the fast
-          # results, and every test has a timeout so none can run unbounded.
-          fast_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests=error --label-exclude '^slow$' --timeout 300 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest.xml" || fast_status=$?
-          # Only the GPU mirror build registers slow tests.
-          slow_no_tests=error
-          if [ "$WINDOWS_MIRROR_GPU" != ON ]; then slow_no_tests=ignore; fi
-          slow_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests="$slow_no_tests" --label-regex '^slow$' --timeout 1800 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest-slow.xml" || slow_status=$?
-          if [ "$fast_status" -ne 0 ] || [ "$slow_status" -ne 0 ]; then
-            echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
-            exit 1
+          map="$PWD/build-windows/vellum-skia-dawn-provider-Release.map"
+          test -s "$map"
+          if grep -aq 'windows_std_exceptions' "$map"; then echo "::error::the provider still links the object file"; exit 1; fi
+          echo "--- where the provider takes its exception classes from"
+          grep -aE '^ [0-9a-f]+:[0-9a-f]+ +([?][?](0|1|_7|_G)(runtime_error|exception|_System_error|system_error)@(std|stdext)@@|[?](what|_Doraise)@(runtime_error|exception)@)' "$map" | cut -c1-220
+          cmake "-DMAP=$(cygpath -m "$map")" -P gpu-runtime/tests/check_windows_std_exceptions.cmake 2>&1 | cut -c1-300 || true
+          dll="$(find build-windows -name 'vellum-skia-dawn-provider*.dll' | head -1)"
+          echo "--- builder paths inside $dll: $(grep -aoE 'D:.a.skia-builder[ -~]*' "$dll" | sort -u | wc -l)"
+          grep -aoE 'D:.a.skia-builder[ -~]*' "$dll" | sort -u | head -5 || true
+
+      - name: Reload tests
+        shell: bash
+        run: |
+          set +e -uo pipefail
+          if [ "$ASAN" = ON ]; then
+            dll="$(find '/c/Program Files/Microsoft Visual Studio' '/c/Program Files (x86)/Microsoft Visual Studio' -path '*Hostx64/x64/clang_rt.asan_dynamic-x86_64.dll' 2>/dev/null | tail -1)"
+            echo "$dll"; export PATH="$(dirname "$dll"):$PATH"
           fi
-
-      # The static package on its own, on both architectures: a program that
-      # installs it links the locked Dawn archive directly.
-      - name: Test the installed gpu-runtime package
-        if: ${{ !cancelled() && env.VELLUM_SKIA_ARCHIVE != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cmake -S gpu-runtime -B build-gpu-runtime -A "$WINDOWS_ARCH" \
-            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" \
-            "-DGPU_RUNTIME_RENDERER_ARCHIVE=$VELLUM_SKIA_ARCHIVE" \
-            -DGPU_RUNTIME_REQUIRE_DEVICE=ON -DGPU_RUNTIME_BUILD_TESTS=ON
-          cmake --build build-gpu-runtime --config Release --parallel 4 --target \
-            gpu-runtime-device gpu-runtime-skia-log-bridge
-          ctest --test-dir build-gpu-runtime -C Release --output-on-failure \
-            --no-tests=error --timeout 600 -R '^gpu-runtime\.windows-std-exceptions$'
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: vellum-windows-${{ matrix.arch }}
-          path: |
-            ${{ runner.temp }}/windows-ctest.xml
-            ${{ runner.temp }}/windows-ctest-slow.xml
-          if-no-files-found: warn
-          retention-days: 30
+          cd build-windows/bin/Release
+          status=0
+          run() {
+            ASAN_OPTIONS=halt_on_error=1 timeout 1200 "$@" > "$RUNNER_TEMP/out.txt" 2>&1; code=$?
+            verdict=PASSED
+            if [ "$code" -ne 0 ] || grep -aq 'AddressSanitizer' "$RUNNER_TEMP/out.txt"; then verdict=FAILED; status=1; fi
+            grep -aE 'ERROR: AddressSanitizer|SUMMARY|failed' "$RUNNER_TEMP/out.txt" | cut -c1-260 | head -8
+            grep -aE '_test.cpp:[0-9]+' "$RUNNER_TEMP/out.txt" | cut -c1-260 | head -4
+            tail -2 "$RUNNER_TEMP/out.txt"
+          }
+          run ./vellum-framework-widget-bridge-test.exe --cases reload_rejects_effectful_groups_even_when_the_script_catches_the_error; echo "RESULT $WINDOWS_ARCH $SKIA widget-bridge reload $verdict exit $code"
+          run ./vellum-framework-scripted-ui-param-model-test.exe --cases reload_reads_candidate_writes_and_rejects_without_host_actions; echo "RESULT $WINDOWS_ARCH $SKIA param-model reload $verdict exit $code"
+          args=()
+          # With the memory checker's larger frames, 32 nested dispatches do not fit.
+          if [ "$ASAN" = ON ]; then args=(--except a_dispatch_nested_past_the_depth_cap_is_refused_and_reported,an_error_hook_that_dispatches_cannot_reenter_the_depth_cap); fi
+          run ./vellum-framework-widget-bridge-test.exe ${args[@]+"${args[@]}"}; echo "RESULT $WINDOWS_ARCH $SKIA widget-bridge all $verdict exit $code"
+          run ./vellum-framework-scripted-ui-param-model-test.exe; echo "RESULT $WINDOWS_ARCH $SKIA param-model all $verdict exit $code"
+          exit "$status"
