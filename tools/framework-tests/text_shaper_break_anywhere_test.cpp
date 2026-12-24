@@ -70,4 +70,29 @@ FRAMEWORK_TEST(normal_wrap_overflows_the_same_mixed_style_token) {
     CHECK(widest_rich_line(BreakMode::normal) > kBox + 0.5f);
 }
 
+// A line can end with less room than one glyph. The next style span then starts
+// a new line; taking one glyph anyway would overflow the box. The box is sized
+// from the measured glyph, so the case does not depend on the installed font.
+FRAMEWORK_TEST(anywhere_breaks_before_a_span_when_no_glyph_fits) {
+    vellum::canvas::AttributedString one;
+    one.append(std::string(12, 'x'), vellum::canvas::Color::rgba8(0, 0, 0, 255));
+    TextShaper shaper;
+    const float span = shaper.prepare(one).total_width();
+    const float glyph = span / 12.0f;
+    CHECK(glyph > 1.0f);
+
+    vellum::canvas::AttributedString text;
+    for (int i = 0; i < 4; ++i)
+        text.append(std::string(12, 'x'),
+                    vellum::canvas::Color::rgba8(i % 2 ? 255 : 0, 0, 0, 255));
+    const auto prepared = shaper.prepare(text);
+    for (const auto mode : {BreakMode::anywhere, BreakMode::break_word}) {
+        const float box = 2.0f * span + 0.5f * glyph;
+        const auto layout = shaper.layout_with_lines(prepared, box, 0, 0, mode);
+        CHECK(layout.lines.size() == 2);
+        for (const auto& line : layout.lines)
+            CHECK(line.width <= box);
+    }
+}
+
 int main() { return framework_test::run_all(); }
