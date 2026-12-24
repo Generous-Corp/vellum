@@ -2441,6 +2441,8 @@ private:
     vellum::view::mac_frame_timing::MacDisplayLinkDriver display_link_;
     NSTimer* hidden_frame_timer_ = nil;
     std::atomic<bool> needs_repaint_{true};
+    render::FrameRetry retry_;      // main thread, as is retry_scheduled_
+    bool retry_scheduled_ = false;
     // Whether the last frame rendered by render_frame() reached its intended
     // output. Written on the main thread by render_frame() and read by the
     // inspector's frame-evidence producer, also on the main thread; atomic so
@@ -2881,8 +2883,8 @@ private:
         }
         if (!canvas) {
             fprintf(stderr, "[gpu-host] skia begin_frame returned null\n");
-            skia_surface_->present_frame(*gpu_surface_, skia_surface_->last_frame_outcome());
-            needs_repaint_.store(true, std::memory_order_relaxed);
+            needs_repaint_.store(false, std::memory_order_relaxed);
+            settle_retry(skia_surface_->present_frame(*gpu_surface_, skia_surface_->last_frame_outcome()));
             return false;
         }
 
@@ -2987,10 +2989,33 @@ private:
             tracker_.clear();  // next frame starts clean
             if (partial_repaint_enabled_) clear_pending_dirty();  // partial: no paint_root here
         } else {
-            needs_repaint_.store(true, std::memory_order_relaxed);
-            if (partial_repaint_enabled_) mark_dirty();
+            tracker_.invalidate_all();  // whichever frame comes next draws everything
         }
+        settle_retry(outcome);
         return captured;  // the READBACK result; the present outcome is handled above
+    }
+
+    // A frame that did not reach the drawable is drawn again after a delay, a few
+    // times. A frame that always fails then waits for the next real repaint,
+    // instead of painting at every vsync for ever.
+    void settle_retry(render::FrameOutcome outcome) {
+        retry_.finish(outcome, render::FrameRetry::Clock::now());
+        schedule_retry();
+    }
+
+    void schedule_retry() {
+        if (!retry_.pending() || retry_scheduled_) return;
+        retry_scheduled_ = true;
+        const auto alive = render_dispatch_alive_;
+        const auto delay = std::chrono::nanoseconds(render::FrameRetry::delay).count();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
+            if (!alive->load(std::memory_order_acquire)) return;
+            retry_scheduled_ = false;
+            if (retry_.take_due(render::FrameRetry::Clock::now()))
+                needs_repaint_.store(true, std::memory_order_relaxed);
+            else
+                schedule_retry();  // a later frame failed, and its retry is not due yet
+        });
     }
 
     // CVDisplayLink callback — fires on the display's vsync

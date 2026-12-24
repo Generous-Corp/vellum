@@ -799,7 +799,7 @@ int main() {
 #if SK_MILESTONE >= 160
         oom_retries_once_and_preserves_output_size();
         a_rejected_submission_fails_its_frame();
-    effect_allocation_failure_retries_through_dawn_pressure();
+        effect_allocation_failure_retries_through_dawn_pressure();
         two_editors_keep_distinct_devices_and_drop_stale_readback();
 #endif
         only_the_render_thread_recreates();

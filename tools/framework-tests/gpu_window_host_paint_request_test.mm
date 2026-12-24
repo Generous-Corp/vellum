@@ -2,7 +2,7 @@
 // view that animates that way gets one frame per vsync instead of freezing
 // after its first frame, and a view that asks for nothing stops painting. Once a
 // window's close callback has run it paints nothing more until its loop runs
-// again.
+// again. A frame that Dawn always rejects is tried a few times, not for ever.
 //
 // The window is created hidden and never ordered in. Its frames come from the
 // hidden-window frame timer, which drives the same frame callback the display
@@ -12,14 +12,19 @@
 #include "gpu_required.hpp"
 
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
+#include <vellum/render/gpu_surface.hpp>
+#include <vellum/render/skia_surface.hpp>
 #include <vellum/view/view.hpp>
 #include <vellum/view/window_host.hpp>
+
+#include "webgpu/webgpu_cpp.h"
 
 #import <AppKit/AppKit.h>
 #import <objc/message.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -137,6 +142,63 @@ FRAMEWORK_TEST(an_idle_view_stops_painting) {
                 root.paints - settled);
     CHECK(settled >= 1);
     CHECK(root.paints - settled <= 1);
+    host.reset();
+}
+
+// Runs the host's loop for `seconds` and returns how often `root` painted.
+int paints_during(double seconds, WindowHost& host, const Animator& root) {
+    const int before = root.paints;
+    bool timed_out = false;
+    NSTimer* deadline = arm_deadline(seconds, &timed_out);
+    host.run_event_loop_until([] { return true; });
+    [deadline invalidate];
+    return root.paints - before;
+}
+
+// Writes past the end of a buffer with every submission, which Dawn refuses.
+wgpu::Queue rejecting_queue;
+wgpu::Buffer rejecting_buffer;
+bool write_past_end(bool accepted) {
+    const std::uint32_t value = 0;
+    rejecting_queue.WriteBuffer(rejecting_buffer, 64, &value, sizeof(value));
+    return accepted;
+}
+
+FRAMEWORK_TEST(a_frame_that_is_always_rejected_is_tried_a_few_times_only) {
+    using vellum::render::FrameRetry;
+    using vellum::render::SkiaSurface;
+    [NSApplication sharedApplication];
+    Animator root;
+    auto host = make_hidden_host(root);
+    CHECK(host != nullptr && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    host->repaint();
+    CHECK(paints_during(0.5, *host, root) >= 1);
+    CHECK(host->last_frame_gpu_submission_observed());
+
+    const auto& device = *static_cast<wgpu::Device*>(host->gpu_surface()->dawn_device_handle());
+    wgpu::BufferDescriptor small{};
+    small.size = 4;
+    small.usage = wgpu::BufferUsage::CopyDst;
+    rejecting_buffer = device.CreateBuffer(&small);
+    rejecting_queue = device.GetQueue();
+    SkiaSurface::set_insert_outcome_hook_for_testing(write_past_end);
+    host->repaint();
+    const int tries = paints_during(2.0, *host, root);
+    CHECK(!host->last_frame_gpu_submission_observed());
+    const int later = paints_during(1.0, *host, root);
+    SkiaSurface::set_insert_outcome_hook_for_testing(nullptr);
+    rejecting_queue = nullptr;
+    rejecting_buffer = nullptr;
+    std::printf("rejected: %d paint(s), then %d\n", tries, later);
+    CHECK(tries == 1 + static_cast<int>(FrameRetry::limit));
+    CHECK(later == 0);
+
+    // The next real repaint draws, and a new failure would be retried again.
+    host->repaint();
+    CHECK(paints_during(0.5, *host, root) == 1);
+    CHECK(host->last_frame_gpu_submission_observed());
     host.reset();
 }
 
