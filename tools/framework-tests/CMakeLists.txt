@@ -1351,11 +1351,25 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
         X11::X11 X11::Xfixes X11::Xtst)
     # Plays the desktop's accessibility bus. An earlier test can have started the
     # real one on the session bus they share, so this test gets a bus of its own.
+    # That bus names no service directory, so the real one cannot start there.
+    set(_vellum_test_bus "${CMAKE_CURRENT_BINARY_DIR}/session_bus_without_services.conf")
+    file(WRITE "${_vellum_test_bus}" [=[
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+]=])
     vellum_add_framework_test(linux-plugin-view-host-x11-accessibility
         SOURCES linux_plugin_view_host_x11_accessibility_test.cpp
         UNITS Vellum::MirrorView_core
-        LAUNCHER dbus-run-session
-            "--config-file=${CMAKE_CURRENT_SOURCE_DIR}/session_bus_without_services.conf" --)
+        LAUNCHER dbus-run-session "--config-file=${_vellum_test_bus}" --)
     target_link_libraries(vellum-framework-linux-plugin-view-host-x11-accessibility-test PRIVATE
         X11::X11)
     # Reads the editor back from the DAW's window, so it needs a GPU.

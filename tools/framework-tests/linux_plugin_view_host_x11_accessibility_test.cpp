@@ -3,9 +3,9 @@
 // names the session bus as the accessibility bus, and learns the editor's
 // address from the editor's own Embed call. It then reads the editor as a
 // screen reader does. It needs an X server and a session bus of its own on which
-// the desktop's real accessibility service cannot start:
+// the desktop's real accessibility service cannot start. CTest gives it that bus:
 //
-//   xvfb-run -a dbus-run-session --config-file=session_bus_without_services.conf -- <this test>
+//   xvfb-run -a ctest -R linux-plugin-view-host-x11-accessibility
 
 #include "framework_test.hpp"
 #include "x11_display.hpp"
