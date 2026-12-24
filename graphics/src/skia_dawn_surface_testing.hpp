@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace vellum::graphics::testing {
@@ -78,6 +79,17 @@ void fail_surface_rebuilds(std::uint32_t count) noexcept;
 
 /// Makes the device lost while each of the next `count` frames is submitted.
 void lose_device_during_frames(std::uint32_t count) noexcept;
+
+/// Raises a Dawn validation error with each of the next `count` submissions.
+void invalidate_submits(std::uint32_t count) noexcept;
+
+/// Dawn errors other than out-of-memory that no error scope caught, in this
+/// process.
+struct UncapturedErrors final {
+    std::uint64_t count = 0;
+    std::string last;
+};
+[[nodiscard]] UncapturedErrors uncaptured_errors_reported();
 
 /// Applies the surface's rule that a layer holding a plot is unbounded below
 /// scale 0.25, to commands lowered without a scale.

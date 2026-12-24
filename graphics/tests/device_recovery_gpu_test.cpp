@@ -627,6 +627,26 @@ void loss_during_a_frame() {
     expect_matches_fresh(*surface, scene, "the frame after an in-flight loss is complete");
 }
 
+// A validation error drops the work it names, so it must be reported. A clean
+// frame reports none.
+void validation_errors_are_reported() {
+    auto surface = make_surface();
+    const Scene scene = base_scene();
+    if (!surface) return;
+    const auto before = hooks::uncaptured_errors_reported();
+    if (!render(*surface, scene, "a valid frame renders")) return;
+    const auto clean = hooks::uncaptured_errors_reported();
+    expect(clean.count == before.count, "a valid frame raises no Dawn error", clean.last);
+    hooks::invalidate_submits(1U);
+    std::string error;
+    (void)surface->render(scene, &error);
+    hooks::invalidate_submits(0U);
+    const auto after = hooks::uncaptured_errors_reported();
+    expect(after.count == clean.count + 1U &&
+               after.last.find("Vellum submit validation test") != std::string::npos,
+           "a Dawn validation error is reported with its message", after.last);
+}
+
 #if SK_MILESTONE >= 160
 void oom_retries_once_and_preserves_output_size() {
     auto device = make_device();
@@ -772,6 +792,7 @@ int main() {
         replacement_lost_on_creation();
         failed_rebuild_keeps_the_shared_device();
         loss_during_a_frame();
+        validation_errors_are_reported();
 #if SK_MILESTONE >= 160
         oom_retries_once_and_preserves_output_size();
         effect_allocation_failure_retries_through_dawn_pressure();

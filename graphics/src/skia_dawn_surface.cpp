@@ -16,6 +16,7 @@
 #include "skia_dawn_surface_test_access.hpp"
 #include <gpu_runtime/gpu_diagnostics.hpp>
 #include "../../gpu-runtime/src/detail/graphite_pressure.hpp"
+#include "../../gpu-runtime/src/detail/log.hpp"
 #include <gpu_runtime/gpu_surface.hpp>
 
 #include "animation_testing.hpp"
@@ -144,6 +145,9 @@ std::atomic<std::uint32_t> losing_frames{0U};
 std::atomic<std::uint32_t> ooming_submits{0U};
 std::atomic<std::uint32_t> ooming_effect_layers{0U};
 #endif
+std::atomic<std::uint32_t> invalid_submits{0U};
+std::mutex uncaptured_errors_mutex;
+testing::UncapturedErrors uncaptured_errors;
 std::atomic<testing::RecoveryClock> recovery_clock{nullptr};
 
 std::chrono::steady_clock::time_point recovery_now() {
@@ -167,6 +171,23 @@ bool take_injection(std::atomic<std::uint32_t>& count) noexcept {
     while (pending > 0 && !count.compare_exchange_weak(pending, pending - 1U)) {
     }
     return pending > 0;
+}
+
+// Dawn rejects a whole command buffer for one invalid command, so an error
+// nobody reports is a frame that reads back empty with no cause given.
+void report_uncaptured_error(wgpu::ErrorType type, wgpu::StringView message) noexcept {
+    const std::string_view text =
+        message.data == nullptr ? std::string_view{} : std::string_view(message.data, message.length);
+    gpu_runtime::detail::log_error("Vellum graphics: WebGPU error ({}): {}",
+                                   static_cast<int>(type), text);
+    gpu_runtime::emit_gpu_diagnostic(gpu_runtime::GpuDiagnosticSeverity::error,
+                                     "dawn.uncaptured_error", text);
+    try {
+        const std::lock_guard lock(uncaptured_errors_mutex);
+        ++uncaptured_errors.count;
+        uncaptured_errors.last = text;
+    } catch (...) {
+    }
 }
 
 void set_error(std::string* destination, std::string message) {
@@ -2276,11 +2297,19 @@ public:
         auto oom = std::make_shared<std::atomic<std::uint64_t>>(0);
         // Dawn retires the uncaptured-error callback before releasing the loss closure.
         device_descriptor.SetUncapturedErrorCallback(
-            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView,
+            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message,
                std::atomic<std::uint64_t>* epoch) {
-                if (type == wgpu::ErrorType::OutOfMemory)
+                if (type == wgpu::ErrorType::OutOfMemory) {
                     epoch->fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
+                report_uncaptured_error(type, message);
             }, oom.get());
+#else
+        device_descriptor.SetUncapturedErrorCallback(
+            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message) {
+                report_uncaptured_error(type, message);
+            });
 #endif
         device_descriptor.SetDeviceLostCallback(
             wgpu::CallbackMode::AllowSpontaneous,
@@ -4104,7 +4133,14 @@ private:
     }
 
     bool submit_graphite(skgpu::graphite::SyncToCpu sync, std::string* error = nullptr) {
-        context_->submit(sync);
+        if (!context_->submit(sync) && !stale()) {
+            gpu_runtime::detail::log_error("Vellum graphics: Graphite could not submit its work");
+            gpu_runtime::emit_gpu_diagnostic(gpu_runtime::GpuDiagnosticSeverity::error,
+                                             "vellum.graphics.submit_failed",
+                                             "Graphite could not submit its work");
+        }
+        if (take_injection(invalid_submits))
+            device_.InjectError(wgpu::ErrorType::Validation, "Vellum submit validation test");
 #if SK_MILESTONE >= 160
         if (take_injection(ooming_submits))
             device_.InjectError(wgpu::ErrorType::OutOfMemory, "Vellum submit pressure test");
@@ -4546,6 +4582,13 @@ void fail_plot_draws(std::uint32_t count) noexcept { failing_plot_draws = count;
 void fail_surface_rebuilds(std::uint32_t count) noexcept { failing_rebuilds = count; }
 
 void lose_device_during_frames(std::uint32_t count) noexcept { losing_frames = count; }
+
+void invalidate_submits(std::uint32_t count) noexcept { invalid_submits = count; }
+
+UncapturedErrors uncaptured_errors_reported() {
+    const std::lock_guard lock(uncaptured_errors_mutex);
+    return uncaptured_errors;
+}
 
 #if SK_MILESTONE >= 160
 void oom_during_submits(std::uint32_t count) noexcept { ooming_submits = count; }
