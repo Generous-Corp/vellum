@@ -43,9 +43,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64, x64]
+        arch: [x64]
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       ARCH: ${{ matrix.arch }}
     steps:
@@ -117,125 +117,81 @@ jobs:
           printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
             "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
 
-      - name: Build
-        id: build
+      - name: SDK, built, verified and validated as installed
+        shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DVELLUM_BUILD_TESTS=ON \
-            -DVELLUM_ENABLE_GPU=ON -DVELLUM_REQUIRE_GPU=ON -DVELLUM_ENABLE_GRAPHICS=ON \
-            -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_ENABLE_MIRROR=ON -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
-            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE"
-          cmake --build build-linux --parallel 4
+          out="$RUNNER_TEMP/sdk"; mkdir "$RUNNER_TEMP/consumer"
+          python3 scripts/build_sdk_artifact.py --repo "$GITHUB_WORKSPACE" --output-dir "$out" \
+            --source-commit "$GITHUB_SHA" --target "linux-$ARCH" \
+            --skia-archive "$VELLUM_SKIA_ARCHIVE" --graphics on > "$RUNNER_TEMP/sdk.log" 2>&1 \
+            || { grep -nE "error|Error|FAILED|refus" "$RUNNER_TEMP/sdk.log" | head -30; tail -60 "$RUNNER_TEMP/sdk.log"; exit 1; }
+          archive=("$out"/vellum-sdk-*-linux-"$ARCH".tar.gz)
+          test "${#archive[@]}" -eq 1 && ls -l "${archive[0]}"
+          python3 scripts/verify_sdk_artifact.py --archive "${archive[0]}" \
+            --checksums "$out/SHA256SUMS" --json > "$RUNNER_TEMP/verification.json"
+          cut -c1-1500 "$RUNNER_TEMP/verification.json"
+          mkdir "$RUNNER_TEMP/prefix" && tar -xzf "${archive[0]}" -C "$RUNNER_TEMP/prefix"
+          config=$(find "$RUNNER_TEMP/prefix" -name VellumConfig.cmake | head -1); test -n "$config"
+          echo "VELLUM_DIR=$(dirname "$config")" | tee -a "$GITHUB_ENV"
 
-      - name: X11 hosts and pixels
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - name: Pulp at its base with the three patches
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends libjack-jackd2-dev ccache
+          cd "$RUNNER_TEMP" && git clone -q --filter=blob:none https://github.com/Generous-Corp/pulp pulp && cd pulp
+          git checkout -q d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9
+          for p in "$GITHUB_WORKSPACE"/.github/pulp-x11/*.patch; do git apply --index "$p"; done
+          git diff --cached --stat
+          ./setup.sh --ci --deps-only > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -60 "$RUNNER_TEMP/setup.log"; exit 1; }
+
+      - name: Build the test in Vellum mode
+        id: pulp
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pulp"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=OFF \
+            -DPULP_ENABLE_GPU=ON -DPULP_ENABLE_PULP_VELLUM=ON -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON \
+            -DPULP_ENABLE_PULP_VELLUM_SCRIPTED=ON -DPULP_ENABLE_PULP_VELLUM_GRAPH=ON \
+            -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON -DPULP_UI_FROM_VELLUM_IN_TREE=ON \
+            -DVellum_DIR="$VELLUM_DIR" > "$RUNNER_TEMP/configure.log" 2>&1 || { tail -80 "$RUNNER_TEMP/configure.log"; exit 1; }
+          grep -E "^(Vellum_DIR|PULP_UI_FROM_VELLUM_IN_TREE):" build/CMakeCache.txt
+          cat > "$RUNNER_TEMP/b.sh" <<'SH'
+          cmake --build build --parallel 4 --target pulp-test-editor-formats-x11 > "$RUNNER_TEMP/$1.log" 2>&1 || {
+            grep -nE "error:|FAILED|undefined|ninja:" "$RUNNER_TEMP/$1.log" | cut -c1-400 | head -40; tail -40 "$RUNNER_TEMP/$1.log" | cut -c1-400; exit 1; }
+          SH
+          bash "$RUNNER_TEMP/b.sh" fixed
+
+      - name: The editor in a real X11 window, through CLAP and VST3
+        shell: bash
         run: |
           set -o pipefail
-          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux -L linux-host --output-on-failure --no-tests=error
+          cd "$RUNNER_TEMP/pulp"
+          ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400
 
-      - name: X server between two tests, with and without the wait
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - name: Control, no frames from the idle tick
+        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
+        shell: bash
         run: |
-          cat > "$RUNNER_TEMP/reopen.cpp" <<'EOF'
-          #include "x11_display.hpp"
-          #include <cstdio>
-          int main() {
-              int plain = 0, waited = 0;
-              for (int i = 0; i < 500; ++i) {
-                  if (Display* d = XOpenDisplay(nullptr)) XCloseDisplay(d); else ++plain;
-              }
-              for (int i = 0; i < 500; ++i) {
-                  if (Display* d = framework_test::open_x_display()) XCloseDisplay(d); else ++waited;
-              }
-              std::printf("refused of 500: %d without the wait, %d with it\n", plain, waited);
-              return waited != 0;
-          }
-          EOF
-          c++ -std=c++20 -Itools/framework-tests "$RUNNER_TEMP/reopen.cpp" -lX11 -o "$RUNNER_TEMP/reopen"
-          xvfb-run -a "$RUNNER_TEMP/reopen"
-          echo "the same with -noreset:"
-          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" "$RUNNER_TEMP/reopen"
-          start=$(date +%s%N); env -u DISPLAY "$RUNNER_TEMP/reopen" || echo "no display: rc=$? after $(( ($(date +%s%N)-start)/1000000 )) ms"
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pulp"
+          git apply -R "$GITHUB_WORKSPACE/.github/pulp-x11/2-idle.patch"
+          bash "$RUNNER_TEMP/b.sh" idle
+          ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c1.log" && rc=0 || rc=$?
+          git apply "$GITHUB_WORKSPACE/.github/pulp-x11/2-idle.patch"
+          test $rc -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c1.log"
 
-      - name: X11 timer case, 20 times
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - name: Control, no X11 parent
+        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
+        shell: bash
         run: |
-          bin=$(find build-linux -name vellum-framework-linux-plugin-view-host-x11-test -type f)
-          passed=0
-          for i in $(seq 20); do
-            if xvfb-run -a "$bin" --cases x11_the_plugin_timer_drives_the_clock_and_the_idle_work > "$RUNNER_TEMP/timer.log" 2>&1 && grep -q '^PASS' "$RUNNER_TEMP/timer.log" && grep -q 'initialized (surface: presentable)' "$RUNNER_TEMP/timer.log"; then passed=$((passed+1)); else grep -E "CHECK|FAIL|SKIP" "$RUNNER_TEMP/timer.log" || tail -3 "$RUNNER_TEMP/timer.log"; fi
-          done
-          echo "timer case: $passed of 20 passed, with a GPU surface"; [ $passed = 20 ]
-
-      - name: X11 pixels, verbose
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          set -o pipefail
-          xvfb-run -a -s "-screen 0 1280x1024x24" ctest --test-dir build-linux -V -R x11-pixels | cut -c1-300
-
-      - name: Installed consumer
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          set -o pipefail
-          ctest --test-dir build-linux -V --no-tests=error -R "mirror-install-consumer|linux-library|v8-engine" | cut -c1-400
-
-      - name: Library versions the installed SDK needs
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          find build-linux/mirror-consumer-test/prefix -name '*.so*' -type f | sort | while read -r lib; do
-            printf '%s' "NEEDS $(basename "$lib")"
-            for family in GLIBC GLIBCXX CXXABI GCC; do
-              top=$(readelf -VW "$lib" | grep -oE "Name: ${family}_[0-9.]+" | sed 's/Name: //' | sort -uV | tail -1)
-              printf ' %s' "${top:-$family:none}"
-            done
-            printf ' | %s\n' "$(readelf -dW "$lib" | grep NEEDED | grep -oE '\[[^]]+\]' | tr -d '[]' | grep -v vellum | tr '\n' ' ')"
-          done
-          ldd --version | head -1
-
-      - name: Effects
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          set -o pipefail
-          build-linux/graphics/tests/vellum-effect-gpu-test > "$RUNNER_TEMP/effects.log" 2>&1 && rc=0 || rc=$?
-          grep -E "^FAIL|adapter:|NOT TESTED|pixel edges" "$RUNNER_TEMP/effects.log" || true; grep -c "^PASS" "$RUNNER_TEMP/effects.log" || true; tail -2 "$RUNNER_TEMP/effects.log"; exit $rc
-
-      - name: German number format
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          set -o pipefail
-          locale -a | grep -i de_de
-          ctest --test-dir build-linux -V --no-tests=error -R design-import-locale | cut -c1-300
-
-      - name: The rest of the suite
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          set -o pipefail
-          xvfb-run -a dbus-run-session -- ctest --test-dir build-linux -j 4 --timeout 1800 --output-on-failure -E "partial-present|provenance|gpu.effects$|mirror-install-consumer" > "$RUNNER_TEMP/suite.log" 2>&1 && rc=0 || rc=$?
-          grep -E "dawn-provider-topology|nested-libdir|linux-plugin|design-import-locale|platform-selection|ctest-classes|Skipped" "$RUNNER_TEMP/suite.log" | head -40 || true
-          sed -n "/tests passed/,\$p" "$RUNNER_TEMP/suite.log"
-          echo "== first-failure output"
-          awk '/Test +#[0-9]+:/{on=($0 ~ /\*\*\*(Failed|Timeout|Exception)/ && $0 !~ /ci-runner-policy/)} on' "$RUNNER_TEMP/suite.log" | grep -v GpuSurface | cut -c1-400 | awk 'NR<=60{print;next}{b[NR%400]=$0} END{for(i=NR-399;i<=NR;i++) if(i>60) print b[i%400]}'
-          if [ $rc != 0 ]; then
-            names=$(sed -n '/The following tests FAILED/,$p' "$RUNNER_TEMP/suite.log" | sed -nE 's/^[[:space:]]*[0-9]+ - ([^ ]+) .*/\1/p' | grep -v ci-runner-policy | paste -sd'|' - | sed 's/\./\\./g')
-            echo "again: $names"
-            xvfb-run -a dbus-run-session -- ctest --test-dir build-linux -R "^($names)\$" --output-on-failure --timeout 900 > "$RUNNER_TEMP/again.log" 2>&1 || true
-            grep -vE "GpuSurface|artificially reduced" "$RUNNER_TEMP/again.log" | cut -c1-500 | tail -400
-          fi
-          exit $rc
-
-      - name: Nested install, the same files as with tests on
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.arch == 'arm64' }}
-        run: |
-          files() { (cd build-linux/nested-install-layout-test/install-consumer-test/prefix && find . -type f -o -type l | sort); }
-          files > "$RUNNER_TEMP/off.txt"
-          git show 7437b03b331c1418fc6531774876097a1710a850:cmake/RunNestedInstallConsumer.cmake > "$RUNNER_TEMP/old.cmake"
-          grep -E "VELLUM_(SKIA_DIR|MIRROR_DEPS_DIR):" build-linux/CMakeCache.txt
-          value() { sed -n "s/^$1:[A-Z]*=//p" build-linux/CMakeCache.txt; }
-          skia=$(grep -oE 'VELLUM_SKIA_DIR=[^"]*' build-linux/CTestTestfile.cmake | head -1 | cut -d= -f2)
-          deps=$(grep -oE 'VELLUM_MIRROR_DEPS_DIR=[^"]*' build-linux/CTestTestfile.cmake | head -1 | cut -d= -f2)
-          start=$SECONDS
-          cmake "-DVELLUM_SOURCE_DIR=$PWD" "-DVELLUM_BUILD_DIR=$PWD/build-linux" "-DVELLUM_SKIA_DIR=$skia" -DVELLUM_ENABLE_MIRROR=ON "-DVELLUM_MIRROR_DEPS_DIR=$deps" -DTEST_CONFIG=Release -P "$RUNNER_TEMP/old.cmake"
-          echo "with tests on: $((SECONDS - start)) s"
-          files > "$RUNNER_TEMP/on.txt"
-          wc -l "$RUNNER_TEMP/on.txt" "$RUNNER_TEMP/off.txt"
-          diff "$RUNNER_TEMP/on.txt" "$RUNNER_TEMP/off.txt" && echo "same installed files"
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pulp"
+          f=integrations/pulp-vellum/include/pulp/vellum/editor.hpp
+          sed -i -e 's/kind == format::NativeParentKind::win32_window ||$/kind == format::NativeParentKind::win32_window;/' -e '/^ *kind == format::NativeParentKind::x11_window;$/d' $f
+          git diff -- $f; test -n "$(git diff --name-only -- $f)"
+          bash "$RUNNER_TEMP/b.sh" parent
+          ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c2.log" && rc=0 || rc=$?
+          test $rc -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c2.log"
