@@ -1,0 +1,12 @@
+{
+  "framework_path": "framework/core/platform/src/android/permissions_internal.hpp",
+  "change": "added",
+  "target": null,
+  "origin": "pulp",
+  "pulp_path": "core/platform/src/android/permissions_internal.hpp",
+  "pulp_commits": [
+    "b104a6d518524813fc22565af31a4cbf8484cd9e"
+  ],
+  "framework_blob": "af70ee63e3bcc5cebbc161e8901e4f2b60fc1bbd",
+  "reason": "The Android permissions sources include this header."
+}

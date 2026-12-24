@@ -1,0 +1,16 @@
+{
+  "framework_path": "framework/core/platform/src/android/file_provider.cpp",
+  "change": "added",
+  "target": "pulp-platform",
+  "origin": "pulp",
+  "pulp_path": "core/platform/src/android/file_provider.cpp",
+  "pulp_commits": [
+    "b104a6d518524813fc22565af31a4cbf8484cd9e"
+  ],
+  "framework_blob": "1d0284247384c57bb2bf78de4c516df15b598e28",
+  "reason": "The Skia M161 Android closures compile this source.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64"
+  ]
+}
