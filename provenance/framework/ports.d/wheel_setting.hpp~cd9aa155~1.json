@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/view/platform/win/wheel_setting.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Reads how far the user has asked a wheel notch to scroll, for the Windows plug-in editor and the SDL window. Written for Vellum.",
+  "target": null
+}
