@@ -6,8 +6,8 @@ emulator. It compiles no Vellum source and sets no mirror build macro.
 
 - every library loads straight from the APK, and nothing it needs is missing;
 - the app's own `JNI_OnLoad` runs and registers its methods;
-- the SDK's JNI names bind and work: `com.pulp.PulpFileProvider`,
-  `com.pulp.PulpActivity` and `com.vellum.render.VellumGpuSurface`;
+- the SDK's JNI names bind and work: `com.vellum.VellumFileProvider`,
+  `com.vellum.VellumPermissions` and `com.vellum.render.VellumGpuSurface`;
 - `SkiaDawnSurface` presents to the window through Vulkan, judged by a screenshot of
   the composited display;
 - `RenderLoop` delivers one Choreographer callback for each request, none when idle

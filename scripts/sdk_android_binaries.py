@@ -39,6 +39,18 @@ ACCESSIBILITY_ENTRY = re.compile(
 WINDOW_HOST_CREATE = "_ZN6vellum4view10WindowHost6createERNS0_4ViewERKNS0_13WindowOptionsE"
 EDITOR_HOST_CREATE = ("_ZN6vellum4view14PluginViewHost6createERNS0_4ViewENS1_4SizeE",
                       "_ZN6vellum4view14PluginViewHost6createERNS0_4ViewERKNS1_7OptionsE")
+# The Java names the SDK's libraries bind. Every one stays once released. The com.pulp
+# names are for Pulp's own app and are not documented.
+JAVA_METHODS = frozenset({
+    "Java_com_pulp_PulpActivity_nativeOnPermissionResult",
+    "Java_com_pulp_PulpFileProvider_nativeInitAssets",
+    "Java_com_pulp_PulpFileProvider_nativeSetAppDataDir",
+    "Java_com_vellum_VellumFileProvider_nativeInitAssets",
+    "Java_com_vellum_VellumFileProvider_nativeSetAppDataDir",
+    "Java_com_vellum_VellumPermissions_nativeOnPermissionResult",
+    "Java_com_vellum_render_VellumGpuSurface_nativeCreate",
+    "Java_com_vellum_render_VellumGpuSurface_nativeDestroy",
+    "Java_com_vellum_render_VellumGpuSurface_nativeResize"})
 VELLUM_SYMBOL = re.compile(r"_Z.*(?:6vellum|11gpu_runtime)")
 
 
@@ -104,8 +116,9 @@ def check_android_libraries(install_tree: Path, target: str) -> None:
 
     Every Vellum symbol a library needs must be exported by an installed
     library. No library may export a JNI load hook, or define or need an
-    accessibility provider entry point. View Core must export the editor host's
-    entry points.
+    accessibility provider entry point. No library may export a Java
+    method that is not in JAVA_METHODS. A tree with View Core must export the
+    editor host's entry points and every method in JAVA_METHODS.
     """
 
     exported: set[str] = set()
@@ -136,6 +149,11 @@ def check_android_libraries(install_tree: Path, target: str) -> None:
     if WINDOW_HOST_CREATE in exported and (absent := sorted(set(EDITOR_HOST_CREATE) - exported)):
         raise ArtifactError(f"{target} libraries do not export PluginViewHost::create: "
                             f"{', '.join(absent)}")
+    methods = {name for name in exported if name.startswith("Java_")}
+    if extra := sorted(methods - JAVA_METHODS):
+        raise ArtifactError(f"{target} libraries export unlisted Java methods: {', '.join(extra)}")
+    if WINDOW_HOST_CREATE in exported and (absent := sorted(JAVA_METHODS - methods)):
+        raise ArtifactError(f"{target} libraries do not export Java methods: {', '.join(absent)}")
 
 
 def check_no_builder_paths(install_tree: Path, directories: Iterable[Path]) -> None:

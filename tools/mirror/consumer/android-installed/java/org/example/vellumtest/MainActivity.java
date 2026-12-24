@@ -10,8 +10,8 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
-import com.pulp.PulpActivity;
-import com.pulp.PulpFileProvider;
+import com.vellum.VellumFileProvider;
+import com.vellum.VellumPermissions;
 import com.vellum.render.VellumGpuSurface;
 
 /** Shows one Vellum scene. The runner reads the log lines and the screen. */
@@ -38,10 +38,9 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         super.onCreate(state);
         Log.i(TAG, "libraries loaded=true");
         Log.i(TAG, "hooks before " + nativeCheckHooks(0));
-        PulpFileProvider files = new PulpFileProvider();
-        files.nativeInitAssets(this);
-        files.nativeSetAppDataDir(getFilesDir().getAbsolutePath());
-        new PulpActivity().nativeOnPermissionResult(0, true);
+        VellumFileProvider.nativeInitAssets(this);
+        VellumFileProvider.nativeSetAppDataDir(getFilesDir().getAbsolutePath());
+        VellumPermissions.nativeOnPermissionResult(0, true);
         Log.i(TAG, "hooks after " + nativeCheckHooks(1));
 
         boolean ready = nativePrepare(getFilesDir() + "/fonts",

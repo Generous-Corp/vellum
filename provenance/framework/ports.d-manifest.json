@@ -642,6 +642,10 @@
       "sha256": "0bfe1bee34208d6168b9d015376f7a9d88ea39062ac1b27be583964b472052e8"
     },
     {
+      "file": "provenance/framework/ports.d/vellum_java_names.cpp~1a056bed~1.json",
+      "sha256": "6bfeaf2db3f6ddae5b1fe10793b03d8766cfaaa9a0dc4b962214ef884116dd62"
+    },
+    {
       "file": "provenance/framework/ports.d/viewport_projection.cpp~8829ec95~1.json",
       "sha256": "3395a4dd22110ee251b962d1eb4340ffc0009fcb4e4086d0cacfbc07a5cd5c12"
     },
