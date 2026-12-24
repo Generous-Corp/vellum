@@ -228,7 +228,7 @@ python3 scripts/build_sdk_artifact.py \
   --output-dir dist --json
 ```
 
-On `linux-x64`, `windows-x64` and `windows-arm64` the same option composes the GPU + mirror SDK:
+On `linux-x64`, `linux-arm64`, `windows-x64` and `windows-arm64` the same option composes the GPU + mirror SDK:
 `Vellum::Gpu`, the Skia/Dawn provider and the mirror's units for CMake consumers,
 installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
 `bin/` on Windows, with their import libraries in `lib/`). It carries no
