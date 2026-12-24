@@ -16,7 +16,7 @@
     {
       "platforms": ["linux", "windows"],
       "files": ["node/*"],
-      "reason": "The packaged Node runtime belongs to the app commands. Design import uses an installed Node."
+      "reason": "The packaged Node runtime belongs to the app commands. Importing a design into a project uses an installed Node."
     },
     {
       "platforms": ["linux", "windows"],

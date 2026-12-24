@@ -122,7 +122,8 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
         sections.append(
             f"The Vellum SDK for {smaller} contains the GPU renderer, the framework libraries that Pulp uses "
             "and the `vellum` CLI. It has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi, "
-            "so the CLI cannot build, run, test, capture or package apps there."
+            "so the CLI cannot build, run, test, capture or package apps there, "
+            "or import HTML or Claude Design files into a project."
         )
     missing_families = [family for family in ("macOS", "Windows", "Linux", "iOS", "Android", "Web/Wasm")
                        if family not in available_families]

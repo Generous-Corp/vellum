@@ -476,6 +476,7 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn("SDK for their platform; on macOS it includes everything.", notes)
                 self.assertIn(f"The Vellum SDK for {named} contains the GPU renderer", notes)
                 self.assertIn("It has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi", notes)
+                self.assertIn("or import HTML or Claude Design files into a project.", notes)
         self.assertNotIn("It has no app host", release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
 
     def test_missing_platform_asset_does_not_create_a_dead_link(self) -> None:
