@@ -19,6 +19,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -550,9 +551,29 @@ void damage_rule_controls() {
                          {.grow_by_radius = false}});
     }
     {
-        Scene before = filter_scene({drop_shadow()});
-        Scene after = before;
-        node(after, "fx/b").bounds.y += 6.0F;
+        // The member's move also moves the area the shadow is drawn from. A
+        // software adapter then rounds a few unmoved shadow pixels one level
+        // differently, in a full redraw too, so there the area is held still.
+        const auto moved = [](bool area_held) {
+            Scene before = filter_scene({drop_shadow()});
+            if (area_held) {
+                auto& members = node(before, "fx").children;
+                members.push_back(box("fx/h0", {0.0F, 0.0F, 2.0F, 2.0F}, Color::hex(0xFFFFFF)));
+                members.push_back(box("fx/h1", {118.0F, 88.0F, 2.0F, 2.0F}, Color::hex(0xFFFFFF)));
+            }
+            Scene after = before;
+            node(after, "fx/b").bounds.y += 6.0F;
+            return std::pair{std::move(before), std::move(after)};
+        };
+        const bool software = harness::is_software_adapter(adapter_name);
+        if (software) {
+            const auto [before, after] = moved(false);
+            const std::string measured = coverage_detail(damage_coverage(before, after, scale));
+            std::cout << "NOT TESTED on " << adapter_name
+                      << ": a drop shadow whose area moves with a member. Measured: " << measured
+                      << '\n';
+        }
+        const auto [before, after] = moved(software);
         cases.push_back({"a moved member inside a drop shadow", before, after,
                          {.grow_by_radius = false}});
     }
