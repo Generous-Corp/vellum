@@ -33,6 +33,12 @@ namespace units = pulp;
 #include <string>
 #include <string_view>
 
+#ifdef VELLUM_EXPECTED_ORIGIN
+static_assert(units::runtime::kGitSha == std::string_view(VELLUM_EXPECTED_ORIGIN) &&
+                  !units::runtime::kGitDirty,
+              "build info does not name the export's origin commit");
+#endif
+
 namespace {
 
 int fail(const char* what) {
