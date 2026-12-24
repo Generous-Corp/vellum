@@ -4818,7 +4818,7 @@ class ReviewGeneratedPathTests(unittest.TestCase):
         (self.root / "provenance/framework").mkdir(parents=True)
         (self.root / "framework").mkdir()
         (self.root / review_generated_paths.PORTS_MANIFEST).write_text(
-            json.dumps({"schema": "vellum.framework-ports-d-manifest.v1", "rows": []}),
+            json.dumps({"schema": "vellum.framework-ports-d-manifest.v2", "rows": {}}),
             encoding="utf-8")
 
     def write_row(self, path: str, data: bytes, *, origin: str = "pulp", blob: str | None = None) -> None:
@@ -4847,10 +4847,10 @@ class ReviewGeneratedPathTests(unittest.TestCase):
             "proof_inputs = [\"tools/provenance/review_generated_paths.py\"]\n" % path,
             encoding="utf-8")
 
-    def declare_dir(self, directory: str) -> None:
-        (self.root / ".shipyard").mkdir()
+    def declare_dir(self, directory: str, exclude: str = "") -> None:
+        (self.root / ".shipyard").mkdir(exist_ok=True)
         (self.root / ".shipyard/config.toml").write_text(
-            "[review]\n[[review.generated_paths]]\ndir = \"%s\"\n" % directory,
+            "[review]\n[[review.generated_paths]]\ndir = \"%s\"\n%s" % (directory, exclude),
             encoding="utf-8")
 
     def test_an_exact_origin_import_is_excluded(self) -> None:
@@ -4929,7 +4929,8 @@ class ReviewGeneratedPathTests(unittest.TestCase):
         )
 
     def test_existing_platform_declarations_use_the_platform_verifier(self) -> None:
-        self.declare_path("provenance/framework/platforms/linux-x64/canvas.json")
+        # An invented platform: a real manifest's name here would read as an input of the proof.
+        self.declare_path("provenance/framework/platforms/example/unit.json")
         self.assertEqual(review_generated_paths.verify_declared_paths(self.root), [])
 
     def test_declared_paths_reject_traversal(self) -> None:
@@ -4945,6 +4946,22 @@ class ReviewGeneratedPathTests(unittest.TestCase):
             review_generated_paths.verify_declared_paths(self.root),
             [".shipyard/config.toml: generated review directory has no verifier: framework/core"],
         )
+
+    def test_the_ports_row_directory_may_be_declared_only_with_every_file_counted(self) -> None:
+        for exclude in ("", 'exclude = []\n', 'exclude = ["*.json"]\n', 'exclude = ["*", "x"]\n'):
+            with self.subTest(exclude=exclude):
+                self.declare_dir(review_generated_paths.PORTS_ROW_DIR, exclude)
+                self.assertEqual(
+                    review_generated_paths.verify_declared_paths(self.root),
+                    [".shipyard/config.toml: provenance/framework/ports.d must exclude every file from the exemption"])
+        self.declare_dir(review_generated_paths.PORTS_ROW_DIR, 'exclude = ["*"]\n')
+        self.assertEqual(review_generated_paths.verify_declared_paths(self.root), [])
+
+    def test_a_ports_manifest_naming_a_row_twice_is_refused(self) -> None:
+        (self.root / review_generated_paths.PORTS_MANIFEST).write_text(
+            '{"schema": "vellum.framework-ports-d-manifest.v2", "rows": {"a": "1", "a": "2"}}', encoding="utf-8")
+        errors = review_generated_paths.ports_manifest_errors(self.root)
+        self.assertTrue(any("one member twice" in error for error in errors), errors)
 
     def test_ports_manifest_allows_the_last_row_directory_to_be_removed(self) -> None:
         shutil.rmtree(self.root / review_generated_paths.PORTS_ROW_DIR, ignore_errors=True)
