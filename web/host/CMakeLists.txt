@@ -256,8 +256,10 @@ target_link_libraries(vellum-web-view PUBLIC
 target_link_options(vellum-web-view INTERFACE
     "-sMIN_WEBGL_VERSION=2" "-sMAX_WEBGL_VERSION=2" "-sGROWABLE_ARRAYBUFFERS=0")
 # Emscripten aborts at a throw unless every file that catches is compiled with
-# this, and the link has it too. -fwasm-exceptions cannot link the Skia archive:
-# its image and font readers call longjmp the way Emscripten does without it.
+# this, and the link has it too. -fwasm-exceptions needs a
+# Skia built for it: the PNG, JPEG and FreeType code in this archive calls Emscripten's
+# own longjmp, which emcc refuses to link with that flag. In a trial that forced the
+# link, a corrupt PNG killed the module.
 target_compile_options(vellum-web-view PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
 target_link_options(vellum-web-view INTERFACE "-fexceptions")
 set_target_properties(vellum-web-view PROPERTIES OUTPUT_NAME vellum_web_view)
