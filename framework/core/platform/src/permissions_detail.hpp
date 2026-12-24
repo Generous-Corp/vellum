@@ -5,11 +5,11 @@
 // PermissionsOverride guard works on every platform, and backends call
 // override_lookup() before dispatching a real OS query/prompt.
 
-#include <pulp/platform/permissions.hpp>
+#include <vellum/platform/permissions.hpp>
 #include <optional>
 
-namespace pulp::platform::detail {
+namespace vellum::platform::detail {
 
 std::optional<PermissionState> override_lookup(Permission p);
 
-}  // namespace pulp::platform::detail
+}  // namespace vellum::platform::detail
