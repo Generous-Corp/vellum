@@ -29,8 +29,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: linux-x64, os: ubuntu-24.04 }
-          - { platform: linux-arm64, os: ubuntu-24.04-arm }
           - { platform: windows-x64, os: windows-2022, arch: x64 }
           - { platform: windows-arm64, os: windows-11-arm, arch: ARM64 }
     runs-on: ${{ matrix.os }}
@@ -81,7 +79,8 @@ jobs:
       - name: Build the three programs
         run: |
           keep=(); case "$SDK_PLATFORM" in linux-*) keep=(-- -k 0);; esac
-          cmake --build build --config Release --parallel 4 --target $PROGRAMS "${keep[@]}"
+          icu=; case "$SDK_PLATFORM" in windows-*) icu=vellum-skia-icu-data;; esac
+          cmake --build build --config Release --parallel 4 --target $PROGRAMS $icu "${keep[@]}"
       - name: Build this folder's tests
         id: tests
         if: ${{ !cancelled() }}
