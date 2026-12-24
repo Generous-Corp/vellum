@@ -23,6 +23,7 @@
 #include <vellum/view/design_frame_view.hpp>
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/pointer_dispatch.hpp>
 
 #include <cstdlib>
 #include <new>
@@ -1824,6 +1825,38 @@ TEST_CASE("sync_from_host_params writes nothing back to the surface",
 
     CHECK(params.set_calls == 0);             // a pull is a read, not a write
     CHECK(params.gesture_log.empty());        // and never a gesture bracket
+}
+
+
+// A press-flash button holds its parameter at 1 only while it is pressed. A
+// press that is taken away, as by an editor that closes, must not leave it there.
+TEST_CASE("A cancel puts a press-flash button's parameter back to 0 with one write",
+          "[view][host-param]") {
+    const std::string svg = R"(<svg width="100" height="100"></svg>)";
+    DesignFrameElement button;
+    button.kind = DesignFrameElement::Kind::toggle;
+    button.flash = true;
+    button.x = 10;
+    button.y = 10;
+    button.w = 40;
+    button.h = 40;
+    button.param_key = "next";
+    DesignFrameView view(svg, {button}, 0, 0, 100, 100);
+    view.set_bounds({0, 0, 100, 100});
+    FakeHostParamSurface surface;
+    surface.values["next"] = 0.0;
+    view.set_host_params(&surface);
+    view.route_changes_to_host_params(true);
+
+    vellum::view::HostPointerSession session(view);
+    REQUIRE(session.press({30, 30}, vellum::view::MouseButton::left, 0, 1));
+    REQUIRE(surface.values["next"] == 1.0);
+    REQUIRE(surface.set_calls == 1);
+
+    session.cancel(0, /*buttons_lost=*/true);
+    session.cancel(0, /*buttons_lost=*/true);
+    REQUIRE(surface.values["next"] == 0.0);
+    REQUIRE(surface.set_calls == 2);
 }
 
 int main() { return framework_test::run_all(); }
