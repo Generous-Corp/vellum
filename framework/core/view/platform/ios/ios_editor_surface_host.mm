@@ -622,6 +622,7 @@ private:
 #ifdef VELLUM_HAS_SKIA
 #include "include/core/SkMilestone.h"
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/render/render_loop.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/host_frame_pump.hpp>
@@ -925,6 +926,7 @@ class IOSGpuPluginViewHost : public PluginViewHost {
 public:
     IOSGpuPluginViewHost(View& root, const Options& opts)
         : root_(root), size_(opts.size),
+          background_rgb_(opts.background_rgb & 0xFFFFFFu),
           alive_(std::make_shared<std::atomic<bool>>(true)) {
         @autoreleasepool {
             root_.set_frame_clock(&frame_clock_);
@@ -1083,9 +1085,11 @@ public:
             advance_host_frame(&root_, frame_clock_, tick_result.dt);
             needs_repaint_.store(true, std::memory_order_relaxed);
         }
-        if (needs_repaint_.exchange(false, std::memory_order_relaxed)) {
+        const bool draw = needs_repaint_.exchange(false, std::memory_order_relaxed);
+        render::apply_display_rate_change((__bridge void*)display_link_,
+                                          rate_boost_.on_vsync(draw));
+        if (draw)
             render_frame();
-        }
     }
 
     void set_size(uint32_t w, uint32_t h) override {
@@ -1119,6 +1123,18 @@ public:
     // through the same wgpu::Surface that paints the editor.
     render::GpuSurface* gpu_surface() const override {
         return gpu_surface_.get();
+    }
+
+    GpuCacheUsage gpu_cache_usage() const override {
+        if (!skia_surface_)
+            return {};
+        const auto bytes = skia_surface_->gpu_cache_bytes();
+        return {bytes.budgeted, bytes.purgeable};
+    }
+
+    void release_gpu_caches() override {
+        if (skia_surface_)
+            skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
     }
 
     void set_idle_callback(std::function<void()> callback) override {
@@ -1203,6 +1219,7 @@ public:
 private:
     View& root_;
     Size size_;
+    std::uint32_t background_rgb_ = kEditorHostClearRgb;  ///< Options::background_rgb
     VellumMetalPluginView* metal_view_ = nil;
     VellumIOSDragDrop* drag_drop_ = nil;
     std::unique_ptr<render::GpuSurface> gpu_surface_;
@@ -1211,6 +1228,8 @@ private:
     // Measured-dt source, fed by the CADisplayLink's targetTimestamp.
     HostFramePump frame_pump_;
     std::atomic<bool> needs_repaint_{false};
+    // Requests the panel maximum frame rate while frames are drawn.
+    render::DisplayRateBoost rate_boost_;
     CADisplayLink* display_link_ = nil;
     VellumIOSPluginDisplayLinkTarget* display_link_target_ = nil;
     std::function<void()> idle_callback_;
@@ -1275,6 +1294,7 @@ private:
 
     void stop_display_link() {
         frame_pump_.suspend();
+        render::apply_display_rate_change((__bridge void*)display_link_, rate_boost_.on_stop());
         @autoreleasepool {
             if (display_link_) {
                 [display_link_ invalidate];
@@ -1295,9 +1315,9 @@ private:
         if (cv) {
             const float bw = static_cast<float>(size_.width);
             const float bh = static_cast<float>(size_.height);
-            // Clear at host bounds first so any design-viewport letterbox bars
-            // share the design background color.
-            cv->set_fill_color(canvas::Color::rgba8(30, 30, 46));
+            // The editor's own background first, at host bounds: the whole
+            // frame until the document mounts, the letterbox bars after.
+            cv->set_fill_color(canvas::Color::hex(background_rgb_));
             cv->fill_rect(0, 0, bw, bh);
 
             float sx, sy, tx, ty;
@@ -1363,34 +1383,24 @@ private:
 
 #endif // VELLUM_HAS_SKIA
 
-namespace vellum::view {
+namespace vellum::view::detail {
 
-// Factory functions
-std::unique_ptr<PluginViewHost> PluginViewHost::create(View& root, Size size) {
-    auto host = std::make_unique<IOSPluginViewHost>(root, size);
-    root.set_plugin_view_host(host.get());
-    return host;
-}
-
-std::unique_ptr<PluginViewHost> PluginViewHost::create(View& root, const Options& options) {
+// PluginViewHost::create() (src/plugin_view_host.cpp) calls this and binds the
+// host it returns to the view tree.
+std::unique_ptr<PluginViewHost> make_platform_plugin_view_host(
+    View& root, const PluginViewHost::Options& options) {
 #ifdef VELLUM_HAS_SKIA
     if (options.use_gpu) {
         auto host = std::make_unique<IOSGpuPluginViewHost>(root, options);
-        if (host->is_gpu_backed()) {
-            root.set_plugin_view_host(host.get());
-            return host;
-        }
+        if (host->is_gpu_backed()) return host;
         // GPU init failed — fall back to the CoreGraphics host so the editor
         // never disappears. The runtime scream-guard in the adapter
         // (`warn_if_unexpected_cpu_fallback`) logs the mismatch loudly.
-        host.reset();
     }
 #endif
-    auto host = std::make_unique<IOSPluginViewHost>(root, options.size);
-    root.set_plugin_view_host(host.get());
-    return host;
+    return std::make_unique<IOSPluginViewHost>(root, options.size);
 }
 
-} // namespace vellum::view
+} // namespace vellum::view::detail
 
 #endif // TARGET_OS_IOS
