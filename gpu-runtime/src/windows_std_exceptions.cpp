@@ -14,6 +14,16 @@
 // differ, and a constructor from here with a destructor from an archive crashes.
 // A class added below needs every constructor and helper the archives define.
 // tests/check_windows_std_exceptions.cmake refuses any member from an archive.
+//
+// Archive code uses these copies too. It reserves the smaller object of its own
+// layout, so a constructor from here writes up to 8 bytes past it. That is safe
+// only because archive code never goes on after building one: its next call is
+// always stdext::exception::_Raise, which ends the process. See _Raise below.
+//
+// Limit: many of the archives' stream functions (flush, some operator<<) have
+// clear() inlined and end the process where they should throw. A stream with
+// exceptions() set can still abort if the linker keeps one of those. Only
+// archives built with exceptions fix that.
 
 #if defined(_HAS_EXCEPTIONS) && !_HAS_EXCEPTIONS
 #error "This file must be compiled with exceptions"
@@ -21,6 +31,8 @@
 
 #include <cstddef>
 #include <format>
+#include <intrin.h>
+#include <ios>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -29,9 +41,21 @@
 #include <variant>
 #include <vector>
 
+// What the archives call instead of throw. Their version first calls a virtual
+// function that only their classes have, which would read past the end of our
+// vtables. This one ends the process at once, as theirs does after that call.
+namespace stdext {
+class exception {
+public:
+    [[noreturn]] __declspec(noinline) void _Raise() const {
+        __fastfail(5);  // FAST_FAIL_INVALID_ARG, the code of _invoke_watson
+    }
+};
+} // namespace stdext
+
 namespace gpu_runtime::detail {
 
-void use_std_exceptions(int which) {
+void use_std_exceptions(int which, std::ios& stream) {
     const std::string text = "text";
     const auto code = std::make_error_code(std::errc::invalid_argument);
     switch (which) {
@@ -49,6 +73,13 @@ void use_std_exceptions(int which) {
     case 11: std::_Throw_tree_length_error();
     case 12: std::_Throw_format_error("text");
     case 13: std::_Throw_system_error(std::errc::invalid_argument);
+    case 14: std::_Throw_system_error_from_std_win_error(static_cast<__std_win_error>(87));
+    case 15: throw std::ios_base::failure("text", code);
+    case 16: stream.std::ios_base::clear(std::ios_base::badbit); break;
+    case 17: stream.std::ios_base::clear(std::ios_base::badbit, true); break;
+    case 18: stream.clear(std::ios_base::badbit, true); break;
+    case 19: stream.setstate(std::ios_base::badbit, true); break;
+    case 20: stdext::exception()._Raise();
     default: break;
     }
 }

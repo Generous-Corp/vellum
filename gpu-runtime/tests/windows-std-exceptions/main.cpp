@@ -1,10 +1,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <ios>
+#include <system_error>
 
 extern std::uintptr_t thrown_text;
 void throw_string();
 void throw_c_string();
+void throw_stream_failure();
+void fail_stream();
 bool use_dawn();
 
 namespace {
@@ -19,6 +23,16 @@ bool keeps_message(const char* what, void (*thrower)()) {
     }
     return false;
 }
+
+bool keeps_code(const char* what, void (*thrower)(), const std::error_code& code) {
+    try {
+        thrower();
+    } catch (const std::ios_base::failure& error) {
+        std::printf("%s: %s (%d)\n", what, error.what(), error.code().value());
+        return error.code() == code;
+    }
+    return false;
+}
 } // namespace
 
 int main() {
@@ -28,5 +42,13 @@ int main() {
     }
     const bool string = keeps_message("std::string", throw_string);
     const bool c_string = keeps_message("const char*", throw_c_string);
-    return string && c_string ? 0 : 3;
+    // First, because the archives' stream functions end the process.
+    if (!string || !c_string) {
+        return 3;
+    }
+    const bool failure = keeps_code("ios_base::failure", throw_stream_failure,
+                                    std::make_error_code(std::errc::io_error));
+    const bool stream = keeps_code("failed stream", fail_stream,
+                                   std::make_error_code(std::io_errc::stream));
+    return failure && stream ? 0 : 4;
 }

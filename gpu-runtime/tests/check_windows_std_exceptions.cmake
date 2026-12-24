@@ -7,7 +7,7 @@
 # The symbol field must start with the class member or function: names such as
 # $unwind$??_Gbad_optional_access@std@@ are exception tables, which the map lists
 # for discarded copies too.
-set(_exception "^ *[0-9a-f]+:[0-9a-f]+ +([?][?]([01]|_7|_E|_G)[A-Za-z_]*(_error|bad_[a-z_]+)@std@@|[?]_Throw_[a-z_]+@std@@)")
+set(_exception "^ *[0-9a-f]+:[0-9a-f]+ +([?][?]([01]|_7|_E|_G)([A-Za-z_]*(_error|bad_[a-z_]+)|failure@ios_base)@std@@|[?]clear@ios_base@std@@|[?](clear|setstate)@[?][$]basic_ios@D|[?]_Throw_[a-z_]+@std@@|[?]_Raise@exception@stdext@@)")
 set(_archive "(skia|dawn_combined|skparagraph|skshaper|skunicode_core|skunicode_icu|skresources|svg):[^ ]+$")
 
 function(archive_exceptions out_var)
@@ -31,6 +31,31 @@ if(NOT _bad OR _good)
     message(FATAL_ERROR "the check does not tell the archives' copies from ours")
 endif()
 
+# Theirs calls through a vtable entry that only their classes have.
+archive_exceptions(_raise
+    " 0001:00000200 ?_Raise@exception@stdext@@QEBAXXZ 0000000180001200 f i dawn_combined:time_zone.cc.obj")
+if(NOT _raise)
+    message(FATAL_ERROR "the check accepts the archives' _Raise")
+endif()
+
+# Stream errors: the class, and the functions that throw it.
+foreach(_symbol IN ITEMS
+        "??0failure@ios_base@std@@QEAA@PEBDAEBVerror_code@2@@Z"
+        "??1failure@ios_base@std@@UEAA@XZ"
+        "??_7failure@ios_base@std@@6B@"
+        "??_Gfailure@ios_base@std@@UEAAPEAXI@Z"
+        "?clear@ios_base@std@@QEAAXH@Z"
+        "?clear@ios_base@std@@QEAAXH_N@Z"
+        "?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z"
+        "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z"
+        "?_Throw_system_error_from_std_win_error@std@@YAXW4__std_win_error@@@Z")
+    archive_exceptions(_stream
+        " 0001:00000300 ${_symbol} 0000000180001300 f i dawn_combined:time_zone.cc.obj")
+    if(NOT _stream)
+        message(FATAL_ERROR "the check accepts the archives' ${_symbol}")
+    endif()
+endforeach()
+
 # All members must come from one side, so one of the archives' members next to
 # our constructor is refused too.
 archive_exceptions(_mixed " 0001:00000000 ${_name} windows_std_exceptions.obj"
@@ -40,7 +65,7 @@ if(NOT _count EQUAL 1)
     message(FATAL_ERROR "the check accepts members from both sides")
 endif()
 
-file(STRINGS "${MAP}" _lines REGEX "@std@@")
+file(STRINGS "${MAP}" _lines REGEX "@std(ext)?@@")
 set(_ours "${_lines}")
 list(FILTER _ours INCLUDE REGEX "[?][?]0runtime_error@std@@QEAA@AEBV[?][$]basic_string")
 if(NOT _ours)
