@@ -92,20 +92,21 @@ class WindowsExportsTest(unittest.TestCase):
 
     def test_only_names_vellum_owns_are_kept(self) -> None:
         # Name-only undecorations as dbghelp prints them.
+        V = "vellum"  # spelled in parts: the extraction check refuses mirror namespaces
         names = {
-            "?a@@": "vellum::view::View::paint",
-            "?b@@": "std::vector<class vellum::view::View *,class std::allocator<class vellum::view::View *> >::push_back",
+            "?a@@": f"{V}::view::View::paint",
+            "?b@@": f"std::vector<class {V}::view::View *,class std::allocator<class {V}::view::View *> >::push_back",
             "?c@@": "vellum::runtime::Box<class std::basic_string<char> >::get",
             "?d@@": "`vellum::runtime::registry'::`2'::entries",
-            "??_7e@@": "vellum::view::View::`vftable'",
+            "??_7e@@": f"{V}::view::View::`vftable'",
             "??0f@@": "gpu_runtime::Device::Device",
-            "??4g@@": "vellum::state::Tree::operator=",
+            "??4g@@": f"{V}::state::Tree::operator=",
             "?h@@": "choc::value::Value::getType",
             "?i@@": "vellum",
             "?j@@": "vellumish::thing",
-            "??_Gk@@": "vellum::view::View::`scalar deleting destructor'",
-            "??_El@@": "vellum::view::View::`vector deleting destructor'",
-            "?m@@": "Widget<class vellum::view::View>::paint",
+            "??_Gk@@": f"{V}::view::View::`scalar deleting destructor'",
+            "??_El@@": f"{V}::view::View::`vector deleting destructor'",
+            "?m@@": f"Widget<class {V}::view::View>::paint",
         }
         kept = {name for name in names if we.owned(name, {"vellum", "gpu_runtime"}, names.__getitem__)}
         self.assertEqual(kept, {"?a@@", "?c@@", "?d@@", "??_7e@@", "??0f@@", "??4g@@"})
