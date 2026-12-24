@@ -1392,6 +1392,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     self.animationTimer = [NSTimer scheduledTimerWithTimeInterval:1.0/60.0
         repeats:YES block:^(NSTimer* timer) {
             (void)timer;
+            const ScopedKeepAlive keep_alive(self);
             if (!self.frameClock && ![self animationTimerHasWork]) {
                 [self.animationTimer invalidate];
                 self.animationTimer = nil;
@@ -1403,7 +1404,9 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
                 // animating, and every tick repaints below.
                 auto tick = vellum::view::begin_host_frame(
                     self.rootView, *self.frameClock, *self.framePump, now, /*needs_repaint=*/true);
-                vellum::view::advance_host_frame(self.rootView, *self.frameClock, tick.dt);
+                if (tick.closed ||
+                    !vellum::view::advance_host_frame(self.rootView, *self.frameClock, tick.dt))
+                    return;
             } else if (self.rootView) {
                 self.rootView->advance_gesture_recognizers();
             }
@@ -1760,7 +1763,8 @@ public:
             // loop.)
             idle_timer_ = [NSTimer timerWithTimeInterval:1.0/30.0
                 repeats:YES block:^(NSTimer*) {
-                    if (idle_callback_) idle_callback_();
+                    // A copy: the callback may close the window and this host.
+                    if (const auto idle = idle_callback_) idle();
                 }];
             [[NSRunLoop currentRunLoop] addTimer:idle_timer_
                                          forMode:NSRunLoopCommonModes];
