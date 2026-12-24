@@ -886,7 +886,8 @@ def static_archives(install_tree: Path, target: str) -> list[Path]:
 
 # MSVC records full object and source paths, and /Brepro hashes them into the
 # object stamps, so a Windows build needs the same directory every time.
-WINDOWS_BUILD_ROOT = "vellum-sdk-artifact-windows-build"
+# No longer than the random name it replaces, so no build path grows.
+WINDOWS_BUILD_ROOT = "vellum-sdk-artifact-winbuild"
 
 
 @contextlib.contextmanager

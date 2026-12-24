@@ -99,6 +99,9 @@ def clear_macho_signature_padding(path: Path) -> None:
 
 # What a shipped Windows binary names instead of a builder directory.
 NEUTRAL_ROOT = "V:\\vellum-root"
+# The files a compiler or linker writes. A builder path anywhere else is a
+# mistake in what the build installs, to be fixed there and not rewritten.
+COMPILED_SUFFIXES = (".lib", ".dll", ".exe", ".obj", ".pyd", ".node")
 
 
 def windows_path_forms(path: str) -> list[str]:
@@ -142,7 +145,7 @@ def builder_root_patterns(forms: list[str]) -> list[tuple[re.Pattern[bytes], re.
 
 def rewrite_builder_roots(install_tree: Path, roots: Iterable[str], keep: Iterable[str] = (),
                           forms=windows_path_forms) -> dict[str, int]:
-    """Replace builder directories in every shipped file, then refuse any left.
+    """Replace builder directories in compiled files, then refuse any file naming one.
 
     cl.exe writes each object's full path into the object (and lib.exe into the
     member names), and __FILE__ expands to the full source path; MSVC has no
@@ -162,7 +165,7 @@ def rewrite_builder_roots(install_tree: Path, roots: Iterable[str], keep: Iterab
             continue
         relative = path.relative_to(install_tree).as_posix()
         data = original = path.read_bytes()
-        if relative not in kept:
+        if relative not in kept and path.suffix.lower() in COMPILED_SUFFIXES:
             count = 0
             for replace, _, encoding in patterns:
                 unit = len("a".encode(encoding))
