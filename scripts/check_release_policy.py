@@ -2580,6 +2580,14 @@ fi'''),
         )}]],
 
 }
+# The next pull request gives dry-run-gate's `gate` step the job's read-only
+# token, so it can see a dry run that is already green. This variant is the
+# committed job with that one env entry added; that pull request writes the
+# entry into the list above and removes this.
+GATE_JOB = ("release-tag.yml", "dry-run-gate")
+RUN_ALLOWLIST[GATE_JOB].append([
+    {**entry, "env": {**entry["env"], "GH_TOKEN": "${{ github.token }}"}} if entry.get("id") == "gate" else entry
+    for entry in RUN_ALLOWLIST[GATE_JOB][0]])
 
 
 def run_body_problems(name: str, workflow: str, allowlist: dict | None = None) -> list[str]:
