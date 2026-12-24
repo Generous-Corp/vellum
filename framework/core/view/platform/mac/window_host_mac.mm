@@ -26,7 +26,7 @@
 #include "window_host_mac_metal_view.h"
 #include "window_host_mac_open_documents.h"
 #include "window_host_mac_view.h"
-#include "host_test_faults.hpp"
+#include "../host_test_faults.hpp"
 
 #include <TargetConditionals.h>
 
