@@ -6,10 +6,20 @@
 
 #include "stopped_input_scenes.hpp"
 
+#include <vellum/view/text_editor.hpp>
+#include <vellum/view/widgets.hpp>
+
+#include <UIAutomation.h>
+#include <wrl/client.h>
+
+#include <memory>
+#include <thread>
+
 namespace {
 
 using namespace vellum::view;
 using namespace framework_test;
+using Microsoft::WRL::ComPtr;
 
 int g_parent_presses = 0;
 
@@ -111,6 +121,138 @@ FRAMEWORK_TEST(a_key_goes_to_the_host_application_at_once) {
         CHECK(driver.keys_handed_on() == handed_on + 1);
         CHECK(calls == before);
     });
+}
+
+// Runs `steps` as a screen reader would, on a thread of its own, while this
+// thread keeps answering for the editor.
+void as_screen_reader(HWND editor, const std::function<void(IUIAutomation&, IUIAutomationElement&)>& steps) {
+    std::atomic<bool> done{false};
+    std::thread client([&] {
+        CHECK(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)));
+        {
+            ComPtr<IUIAutomation> automation;
+            ComPtr<IUIAutomationElement> window;
+            CHECK(SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
+                                             IID_PPV_ARGS(automation.GetAddressOf()))));
+            if (automation) {
+                CHECK(SUCCEEDED(automation->ElementFromHandle(editor, window.GetAddressOf())));
+            }
+            CHECK(window != nullptr);
+            if (window) steps(*automation.Get(), *window.Get());
+        }
+        CoUninitialize();
+        done = true;
+    });
+    while (!done) {
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+        pump();
+    }
+    client.join();
+}
+
+ComPtr<IUIAutomationElement> element_named(IUIAutomation& automation, IUIAutomationElement& window,
+                                           const wchar_t* name) {
+    VARIANT key{};
+    key.vt = VT_BSTR;
+    key.bstrVal = SysAllocString(name);
+    ComPtr<IUIAutomationCondition> condition;
+    CHECK(SUCCEEDED(automation.CreatePropertyCondition(UIA_NamePropertyId, key,
+                                                       condition.GetAddressOf())));
+    VariantClear(&key);
+    ComPtr<IUIAutomationElement> element;
+    if (condition) {
+        CHECK(SUCCEEDED(window.FindFirst(TreeScope_Descendants, condition.Get(),
+                                         element.GetAddressOf())));
+    }
+    CHECK(element != nullptr);
+    return element;
+}
+
+template <typename Pattern>
+ComPtr<Pattern> pattern_of(IUIAutomationElement& element, PATTERNID id) {
+    ComPtr<IUnknown> unknown;
+    ComPtr<Pattern> pattern;
+    CHECK(SUCCEEDED(element.GetCurrentPattern(id, unknown.GetAddressOf())));
+    if (unknown) CHECK(SUCCEEDED(unknown.As(&pattern)));
+    CHECK(pattern != nullptr);
+    return pattern;
+}
+
+FRAMEWORK_TEST(a_screen_reader_can_no_longer_change_anything) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    CHECK(SUCCEEDED(com));
+    int changes = 0;
+    View root;
+    root.set_bounds({0, 0, 120, 80});
+    auto fader = std::make_unique<Fader>();
+    fader->set_access_label("Fader");
+    fader->set_bounds({0, 0, 20, 80});
+    fader->on_change = [&](float) { ++changes; };
+    root.add_child(std::move(fader));
+    auto text = std::make_unique<TextEditor>();
+    text->set_access_label("Text");
+    text->set_bounds({30, 0, 40, 20});
+    text->on_change = [&](const std::string&) { ++changes; };
+    root.add_child(std::move(text));
+    const auto add_button = [&](const char* label, float y) {
+        auto button = std::make_unique<View>();
+        button->set_focusable(true);
+        button->set_access_role(View::AccessRole::button);
+        button->set_access_label(label);
+        button->set_bounds({80, y, 20, 20});
+        View* added = button.get();
+        root.add_child(std::move(button));
+        return added;
+    };
+    const View* first_view = add_button("First", 0);
+    const View* second_view = add_button("Second", 40);
+
+    open_editor(root, [&](InputDriver& driver) {
+        const auto editor = static_cast<HWND>(driver.host->native_handle());
+        as_screen_reader(editor, [&](IUIAutomation& automation, IUIAutomationElement& window) {
+            auto fader = element_named(automation, window, L"Fader");
+            auto text = element_named(automation, window, L"Text");
+            auto first = element_named(automation, window, L"First");
+            auto second = element_named(automation, window, L"Second");
+            if (!fader || !text || !first || !second) return;
+            // Held from before the call, as a real client would.
+            auto range = pattern_of<IUIAutomationRangeValuePattern>(*fader.Get(),
+                                                                   UIA_RangeValuePatternId);
+            auto value = pattern_of<IUIAutomationValuePattern>(*text.Get(), UIA_ValuePatternId);
+            if (!range || !value) return;
+            const auto set_text = [&](const wchar_t* to) {
+                BSTR string = SysAllocString(to);
+                const HRESULT result = value->SetValue(string);
+                SysFreeString(string);
+                return result;
+            };
+            CHECK(SUCCEEDED(range->SetValue(0.25)));
+            CHECK(changes == 1);
+            CHECK(SUCCEEDED(set_text(L"before")));
+            CHECK(changes == 2);
+            first->SetFocus();
+            CHECK(first_view->has_focus());
+
+            // From this thread: the call may come from any.
+            CHECK(driver.host->stop_input());
+            // What a client gets back for a refusal is up to Windows.
+            range->SetValue(0.75);
+            set_text(L"after");
+            second->SetFocus();
+            CHECK(!second_view->has_focus());
+            CHECK(changes == 2);
+            // It can still read, and is told that nothing can be changed.
+            double position = 0;
+            CHECK(SUCCEEDED(range->get_CurrentValue(&position)));
+            CHECK(position > 0.24 && position < 0.26);
+            BOOL flag = TRUE;
+            CHECK(SUCCEEDED(fader->get_CurrentIsEnabled(&flag)));
+            CHECK(!flag);
+            CHECK(SUCCEEDED(range->get_CurrentIsReadOnly(&flag)));
+            CHECK(flag);
+        });
+    });
+    if (SUCCEEDED(com)) CoUninitialize();
 }
 
 }  // namespace

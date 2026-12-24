@@ -826,7 +826,7 @@ public:
     /// then the click, then a focus change), so a callback of that event can still
     /// start after this has returned. No later or queued event starts one: no
     /// pointer, wheel, gesture, key, text, input method, focus or drag and drop
-    /// event. That includes held drag motion, clicks that wait on the run loop,
+    /// event, and no value, text or focus set by a screen reader. That includes held drag motion, clicks that wait on the run loop,
     /// and long presses that wait on time.
     ///
     /// What the views were in the middle of is forgotten without a callback, on
@@ -840,8 +840,9 @@ public:
     /// View code still runs for painting and layout, the frame clock and
     /// animations, resize and idle callbacks, GPU surface notifications, script
     /// timers, reads by a screen reader, and changes your own code makes to the
-    /// tree, on_detached() included. Native child views, such as an embedded web view or a native text
-    /// field, get their input from the system and are not stopped.
+    /// tree, on_detached() included. Native child views, such as an embedded web
+    /// view or a native text field, get their input from the system and are not
+    /// stopped.
     bool stop_input() noexcept {
         input_stopped_.store(true, std::memory_order_release);
         return supports_stop_input();

@@ -1426,6 +1426,8 @@ if(WIN32)
         UNITS Vellum::MirrorView_core)
     set_tests_properties(vellum.framework.windows-editor-stop-input
         PROPERTIES RESOURCE_LOCK windows-desktop TIMEOUT 120)
+    target_link_libraries(vellum-framework-windows-editor-stop-input-test
+        PRIVATE ole32 oleaut32)
     vellum_add_framework_test(windows-sdl-window-wheel
         SOURCES windows_sdl_window_wheel_test.cpp
         UNITS Vellum::MirrorView_core)
