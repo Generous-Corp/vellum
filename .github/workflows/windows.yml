@@ -196,7 +196,7 @@ jobs:
               -R '^vellum\.framework\.windows-accessibility$' > "$1.log" 2>&1
             code=$?
             echo "== $1: ctest exit $code"
-            grep -E "PASS|FAIL|CHECK|cases,|not checked" "$1.log" | cut -c1-220
+            grep -E "PASS|FAIL|CHECK|cases,|not checked|at the point|above the test|the name is" "$1.log" | cut -c1-220
           }
           # The control may only change the lines meant.
           control() { # label file expected-case...
