@@ -1,6 +1,7 @@
 // The SDL window host on a real X server: it creates a mapped window of the
 // requested size, follows a content-size request, and delivers a pointer click
-// that the X server (not the test) generated through the XTest extension.
+// and wheel turns that the X server (not the test) generated through the XTest
+// extension.
 // Run it under Xvfb (`xvfb-run`); it exits 77 (skipped) without a display.
 //
 // The loop is driven from the host's idle callback, so every step runs on the
@@ -8,9 +9,9 @@
 // returns.
 //
 // `--control` runs the same scenario with the two actions left out: no resize
-// request and no injected click. It passes only if the window keeps its size
-// and no click arrives. That proves the geometry and click readings can come
-// back unchanged, so the main run's changes come from the host and not from
+// request and no injected input. It passes only if the window keeps its size
+// and no click or wheel turn arrives. That proves the readings can come back
+// unchanged, so the main run's changes come from the host and not from
 // the measurement.
 
 #include "framework_test.hpp"
@@ -24,6 +25,7 @@
 #include <cstring>
 #include <memory>
 #include <thread>
+#include <vector>
 
 #if defined(__linux__) && !defined(__ANDROID__)
 
@@ -39,7 +41,11 @@ bool g_control = false;
 
 struct ClickProbe : view::View {
     int ups = 0;
+    std::vector<view::MouseEvent> wheels;
     void on_mouse_up(view::Point) override { ++ups; }
+    void on_mouse_event(const view::MouseEvent& event) override {
+        if (event.is_wheel) wheels.push_back(event);
+    }
 };
 
 struct Geometry {
@@ -124,6 +130,13 @@ FRAMEWORK_TEST(window_is_created_resized_and_receives_a_server_click) {
                 XTestFakeButtonEvent(display, 1, False, CurrentTime);
                 XSync(display, False);
             }
+        } else if (ticks == 18 && window != 0 && !g_control) {
+            // Wheel buttons: 5 turns down, 7 to the right.
+            for (const unsigned button : {5u, 7u}) {
+                XTestFakeButtonEvent(display, button, True, CurrentTime);
+                XTestFakeButtonEvent(display, button, False, CurrentTime);
+            }
+            XSync(display, False);
         } else if (ticks == 26 && window != 0) {
             send_close(display, window);
         } else if (ticks > 60) {
@@ -154,10 +167,20 @@ FRAMEWORK_TEST(window_is_created_resized_and_receives_a_server_click) {
         CHECK(resized.width == initial.width);
         CHECK(resized.height == initial.height);
         CHECK(root.ups == 0);
+        CHECK(root.wheels.empty());
     } else {
         CHECK(resized.width == kRequestedWidth);
         CHECK(resized.height == kRequestedHeight);
         CHECK(root.ups == 1);
+        // 120 pixels a notch, as in Chromium.
+        CHECK(root.wheels.size() == 2);
+        if (root.wheels.size() == 2) {
+            CHECK(!root.wheels[0].scroll_precise);
+            CHECK(root.wheels[0].scroll_pixels_y(300) == 120.0f);
+            CHECK(root.wheels[0].scroll_pixels_x(400) == 0.0f);
+            CHECK(root.wheels[1].scroll_pixels_x(400) == 120.0f);
+            CHECK(root.wheels[1].scroll_pixels_y(300) == 0.0f);
+        }
     }
     host.reset();
     XCloseDisplay(display);
