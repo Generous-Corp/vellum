@@ -428,6 +428,18 @@ class ReleaseNotesTest(unittest.TestCase):
     }
     DOWNLOAD_BASE = f"https://github.com/{REPOSITORY}/releases/download/v0.2.8"
 
+    def test_the_windows_limits_appear_only_with_an_archive_that_carries_skia_or_dawn(self) -> None:
+        limit = "Known limits on Windows"
+        self.assertNotIn(limit, release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
+        self.assertNotIn(limit, release_notes.render(
+            self.REPOSITORY, "v0.2.8", {"vellum-rmlui-sdk-0.2.8-windows-x64.zip"}))
+        for name in ("vellum-sdk-0.2.8-windows-x64.zip", "vellum-sdk-0.2.8-windows-arm64.zip",
+                     "vellum-gpu-runtime-0.2.8-windows-x64.tar.gz"):
+            with self.subTest(name=name):
+                notes = release_notes.render(self.REPOSITORY, "v0.2.8", {name})
+                self.assertIn(limit, notes)
+                self.assertIn("do not go on using Skia or Dawn", notes)
+
     def test_a_release_without_a_parity_record_says_so(self) -> None:
         sys.path.insert(0, str(ROOT / "tools/provenance"))
         self.addCleanup(sys.path.remove, str(ROOT / "tools/provenance"))
