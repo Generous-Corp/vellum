@@ -1,0 +1,149 @@
+name: Android emulator
+
+# Packs the x86_64 SDK, builds an app from the archive alone, and runs it on a
+# headless Android 14 emulator. scripts/android_installed_consumer.py judges the
+# app by its log and by screenshots of the display: drawing and fonts, rotation,
+# background and return, a hidden host, a lost surface, touch, and the refusal
+# of an editor window. It ends by requiring that a wrong color is refused.
+#
+# The emulator draws with SwiftShader, a Vulkan driver that runs on the CPU, so
+# this says nothing about a real GPU driver, and nothing about arm64-v8a.
+#
+# Advisory: not a required check, and never run on merge groups.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'foundation/**'
+      - 'framework/**'
+      - 'gpu-runtime/**'
+      - 'tools/mirror/**'
+      - 'scripts/android_installed_consumer.py'
+      - 'scripts/build_sdk_artifact.py'
+      - '.github/workflows/android-emulator.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'foundation/**'
+      - 'framework/**'
+      - 'gpu-runtime/**'
+      - 'tools/mirror/**'
+      - 'scripts/android_installed_consumer.py'
+      - 'scripts/build_sdk_artifact.py'
+      - '.github/workflows/android-emulator.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('vellum-android-emulator-pr-{0}', github.ref) || format('vellum-android-emulator-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  ANDROID_NDK_VERSION: 30.0.14904198
+  # No git call may wait for a person. A configure or install that clones or
+  # fetches over HTTPS (RmlUi's FetchContent, the mirror's pinned fetches,
+  # emsdk) and is refused by the server must fail at once, not sit on a
+  # credential prompt until the job times out. The checkout keeps no
+  # credentials, so no step needs a helper. Git asks its helpers before it
+  # looks at the terminal, and a keychain helper blocks on a locked keychain,
+  # so the empty value clears every helper the runner's own git config names
+  # and the askpass programs answer no at once.
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
+
+jobs:
+  android-emulator:
+    name: android-emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      VELLUM_RENDERER_PLATFORM: android-x86_64
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the pinned NDK and the emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          # `yes` ends on SIGPIPE once the licenses are answered, so the answer
+          # runs outside pipefail.
+          (set +o pipefail; yes | "$sdkmanager" --licenses > /dev/null) || true
+          "$sdkmanager" --install "ndk;${ANDROID_NDK_VERSION}" emulator platform-tools \
+            "platforms;android-35" "build-tools;36.1.0" \
+            "system-images;android-34;google_apis;x86_64" > /dev/null
+          grep -Fx "Pkg.BaseRevision = $ANDROID_NDK_VERSION" \
+            "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/source.properties"
+
+      - name: Let the emulator use KVM
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The emulator does not start without libpulse, even with sound off.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libpulse0 > /dev/null
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+
+      - name: Download the locked renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py \
+            --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
+            --step "Download and verify the locked Skia and Dawn archive" \
+            --output "$RUNNER_TEMP/renderer.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/renderer.sh"
+
+      - name: Pack the SDK
+        shell: bash
+        env:
+          CCACHE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          python3 -I scripts/build_sdk_artifact.py --target android-x86_64 \
+            --android-ndk "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" \
+            --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk"
+
+      - name: Run an app built from the packed SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          archives=("$RUNNER_TEMP"/sdk/vellum-sdk-*-android-x86_64.tar.gz)
+          test "${#archives[@]}" = 1
+          sha256="$(grep -F "  ${archives[0]##*/}" "$RUNNER_TEMP/sdk/SHA256SUMS" | cut -d' ' -f1)"
+          python3 -I scripts/android_installed_consumer.py --archive "${archives[0]}" --sha256 "$sha256" \
+            --work-directory "$RUNNER_TEMP/run" --android-sdk "$ANDROID_HOME" \
+            --ndk "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" --java-home "$JAVA_HOME_17_X64" \
+            --abi x86_64 --gpu swiftshader_indirect
+
+      - name: Keep the screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: android-emulator-evidence
+          path: |
+            ${{ runner.temp }}/run/*.png
+            ${{ runner.temp }}/run/*.json
+            ${{ runner.temp }}/run/*.log
+          if-no-files-found: ignore
+          retention-days: 7
