@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -23,13 +24,55 @@ from sdk_target_profile import ArtifactError
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCER = ROOT / ".github/workflows/sdk-desktop-release.yml"
 PLATFORMS = tuple(release.DESKTOP_RELEASE_LEGS)
-SOURCE = "a" * 40
+REPOSITORY, TAG, SOURCE, RUN = "Generous-Corp/vellum", "dry-run/v0.2.13/7-1", "a" * 40, 41
 
 
 def matrix_of(*platforms: str) -> str:
     rows = [{"platform": "darwin-arm64", "source_artifact": "vellum-gpu-macos-arm64-evidence"}]
     rows += [{"platform": name, "source_artifact": f"vellum-gpu-{name}-evidence"} for name in platforms]
     return json.dumps({"include": rows}, separators=(",", ":"))
+
+
+def producer_run(**changes) -> dict:
+    return {"id": RUN, "name": "Desktop SDK producer", "path": ".github/workflows/sdk-desktop-release.yml",
+            "event": "push", "head_branch": TAG, "head_sha": SOURCE, "status": "completed",
+            "conclusion": "success", "run_attempt": 1, **changes}
+
+
+class Waiting(unittest.TestCase):
+    def wait(self, *answers: object) -> tuple[int, float]:
+        """Run the wait on a fake clock; the last answer repeats."""
+        now = [0.0]
+        queue = list(answers)
+
+        def answer(*_):
+            value = queue.pop(0) if len(queue) > 1 else queue[0]
+            if isinstance(value, Exception):
+                raise value
+            return [{"workflow_runs": value}]
+
+        with mock.patch.object(release, "gh_json", side_effect=answer), contextlib.redirect_stderr(io.StringIO()):
+            result = release.await_desktop_run(REPOSITORY, TAG, SOURCE, clock=lambda: now[0],
+                                               sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+        return result, now[0]
+
+    def test_a_run_that_starts_late_or_finishes_later_is_waited_for(self) -> None:
+        offline = subprocess.CalledProcessError(1, "gh")
+        running = producer_run(status="in_progress", conclusion=None)
+        self.assertEqual(self.wait([], offline, [running], [producer_run()]), (RUN, 180.0))
+
+    def test_a_missing_failed_or_late_run_refuses_the_release(self) -> None:
+        running = producer_run(status="queued", conclusion=None)
+        for name, answer, message in (
+                ("absent", [], "no desktop producer run started"),
+                ("another tag's", [producer_run(head_branch="v0.2.13")], "no desktop producer run started"),
+                ("late", [running], "did not finish in time"),
+                ("unreadable", subprocess.CalledProcessError(1, "gh"), "did not finish in time"),
+                ("failed", [producer_run(conclusion="failure")], "ended as failure"),
+                ("timed out", [producer_run(conclusion="timed_out")], "ended as timed_out"),
+                ("two runs", [producer_run(), producer_run(id=42)], "more than one")):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, message):
+                self.wait(answer)
 
 
 class ProducerHelper(unittest.TestCase):
