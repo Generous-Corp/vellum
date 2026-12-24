@@ -414,7 +414,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     "-framework MetalKit"
     "-framework QuartzCore"
     objc)
-elseif(WIN32)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     target_link_libraries(vellum-skia-dawn-provider PRIVATE
         d3d12 dxgi dxguid onecore user32 gdi32 shell32 ole32 advapi32 bcrypt)
 elseif(ANDROID)
