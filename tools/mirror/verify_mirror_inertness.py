@@ -348,6 +348,18 @@ class ViewAudioFloor(frozenset):
     owned_classes: frozenset[str] = frozenset()
 
 
+def owning_symbols(listing: str, strong: set[str]) -> set[str]:
+    """The strong definitions that make an archive the owner of a class.
+
+    GNU unique (`u`) is how GCC emits a static inside an inline function on
+    ELF. It is vague linkage, like W/V, and Mach-O marks the same symbol weak:
+    every archive that compiles the header has a copy, so it owns nothing. It
+    is still a definition, so it stays in the floor.
+    """
+    unique = {name for _, name, kind in nm_symbols.entries(listing) if kind == "u"}
+    return strong - (unique - nm_symbols.defined_strong(listing))
+
+
 def build_floor(listing: str, darwin_listing: str | None = None) -> ViewAudioFloor:
     strong, _ = floor_strength(listing, darwin_listing)
     try:
@@ -356,7 +368,11 @@ def build_floor(listing: str, darwin_listing: str | None = None) -> ViewAudioFlo
         raise EvidenceError(str(error)) from error
     floor = ViewAudioFloor(canonical(name) for name in names.values()
                            if ARCHIVE_VIEW_AUDIO_OWNED.search(canonical(name)))
-    floor.owned_classes = frozenset(canonical(cls) for cls in rtti_ownership.owned_classes(strong, names))
+    owning = owning_symbols(listing, strong)
+    owned = rtti_ownership.owned_classes(owning, names)
+    # A strong vtable or typeinfo is emitted only where the class is defined.
+    owned |= {cls for cls in (rtti_ownership.rtti_class(names[symbol]) for symbol in owning) if cls}
+    floor.owned_classes = frozenset(canonical(cls) for cls in owned)
     return floor
 
 

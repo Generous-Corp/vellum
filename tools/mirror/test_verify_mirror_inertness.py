@@ -191,6 +191,52 @@ class ElfFloorTest(unittest.TestCase):
         self.assertEqual(pulp["defined_any"](ELF_FLOOR_LISTING) - weak, ELF_FLOOR_STRONG)
 
 
+# What a Linux pulp-view-audio archive holds of DesignFrameView, a view-core
+# class: its inline members and the static inside one of them. OwnedWidget is
+# the archive's own.
+UNIQUE_LISTING = (
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZN4pulp4view11OwnedWidget5paintEv T 0 10\n"
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZNK4pulp4view15DesignFrameView15intrinsic_widthEv W 0 8\n"
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZGVZNK4pulp4view15DesignFrameView14element_actionB5cxx11EiE6kEmpty u 0 8\n"
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZZNK4pulp4view15DesignFrameView14element_actionB5cxx11EiE6kEmpty u 0 20\n"
+)
+DESIGN_FRAME_RTTI = ("typeinfo for vellum::view::DesignFrameView", "typeinfo name for vellum::view::DesignFrameView",
+                     "vtable for vellum::view::DesignFrameView")
+
+
+class UniqueSymbolOwnershipTest(unittest.TestCase):
+    """GNU unique is vague linkage: it owns no class, and is still a definition."""
+
+    def findings(self, listing: str, *names: str) -> list[str]:
+        return vi.symbol_report({"provider": list(names)}, view_unit_packaged=True,
+                                floor=vi.build_floor(listing), name_debts=vi.NAME_DEBTS)["audio"]
+
+    def test_an_inline_functions_static_does_not_own_design_frame_view(self) -> None:
+        self.assertEqual(self.findings(UNIQUE_LISTING, *DESIGN_FRAME_RTTI), [])
+        self.assertEqual(vi.build_floor(UNIQUE_LISTING).owned_classes, {"pulp::view::OwnedWidget"})
+        # Mach-O marks the same static weak, and gives the same answer.
+        weak = UNIQUE_LISTING.replace(" u 0 ", " V 0 ")
+        self.assertEqual(vi.build_floor(weak).owned_classes, {"pulp::view::OwnedWidget"})
+
+    def test_a_strong_method_vtable_or_typeinfo_still_owns_the_class(self) -> None:
+        for symbol in ("_ZN4pulp4view15DesignFrameView5paintEv T", "_ZTVN4pulp4view15DesignFrameViewE D",
+                       "_ZTIN4pulp4view15DesignFrameViewE R"):
+            with self.subTest(symbol=symbol):
+                listing = UNIQUE_LISTING + f"libpulp-view-audio.a[frame.cpp.o]: {symbol} 0 10\n"
+                self.assertEqual(self.findings(listing, *DESIGN_FRAME_RTTI),
+                                 [f"provider: {name}" for name in DESIGN_FRAME_RTTI])
+
+    def test_a_strong_copy_of_a_unique_symbol_still_owns(self) -> None:
+        line = UNIQUE_LISTING.splitlines()[-1]
+        self.assertIn("pulp::view::DesignFrameView",
+                      vi.build_floor(UNIQUE_LISTING + line.replace(" u ", " D ") + "\n").owned_classes)
+
+    def test_a_copy_of_the_unique_symbol_itself_still_fails(self) -> None:
+        names = ["vellum::view::DesignFrameView::element_action[abi:cxx11](int) const::kEmpty",
+                 "guard variable for vellum::view::DesignFrameView::element_action[abi:cxx11](int) const::kEmpty"]
+        self.assertEqual(self.findings(UNIQUE_LISTING, *names), [f"provider: {name}" for name in names])
+
+
 # `nm -g -P` and `nm -g -m` of one Mach-O archive. Apple's nm prints the weak
 # inline definition and the weak vtable with strong letters; only -m marks them.
 MACHO_P = (
