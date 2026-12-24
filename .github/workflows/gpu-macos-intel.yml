@@ -98,6 +98,10 @@ jobs:
                       a_list_in_a_window_scrolls_with_the_fingers \
                       no_view_hears_input_after_it_was_stopped \
                       no_view_in_an_editor_hears_input_after_it_was_stopped \
+                      a_callback_that_waits_in_the_event_loop_survives_the_stop \
+                      a_callback_may_close_the_editor \
+                      a_screen_reader_still_reads_a_stopped_editor \
+                      a_dying_view_does_not_ask_a_dead_host \
                       a_click_that_still_waits_is_dropped; do
             grep -q "PASS $case" "$RUNNER_TEMP/new.log" || { echo "::error::$case did not pass"; exit 1; }
           done
@@ -133,7 +137,23 @@ jobs:
           }
           changed() { git diff --quiet -- "$1" && { echo "::error::nothing changed in $1"; exit 1; }; return 0; }
 
-          sed -i '' '/emit_element_changed(drag_, 0.0f);/d' $view/src/design_frame_view.cpp; changed $view/src/design_frame_view.cpp
-          build design-frame-host-param
-          fails no-write-on-cancel design-frame-host-param "FAIL A cancel puts a press-flash"
+          one() { # label case wanted-exit(pass|fail)
+            local log="$RUNNER_TEMP/$1.log" code
+            "$(find build -name vellum-framework-plugin-view-host-stop-input-test -type f | head -1)" --cases "$2" > "$log" 2>&1
+            code=$?
+            echo "== $1: $2 exit $code"
+            grep -E "^(PASS|FAIL|SKIP)|CHECK|AddressSanitizer|^ *#[0-6] |cases," "$log" | cut -c1-200 | head -24
+            if [ "$3" = pass ]; then grep -q "PASS $2" "$log" || { echo "::error::$1: $2 did not pass"; bad=1; }
+            else [ "$code" -ne 0 ] && ! grep -q "PASS $2" "$log" || { echo "::error::$1: $2 did not fail"; bad=1; }; fi
+          }
+          m=$view/platform/mac/window_host_mac.mm
+          cp .proof/first_stop.mm $m; changed $m
+          build plugin-view-host-stop-input
+          one root-cleared a_callback_that_waits_in_the_event_loop_survives_the_stop fail
+          one root-cleared-reader a_screen_reader_still_reads_a_stopped_editor fail
+          one root-cleared-same-binary a_click_that_still_waits_is_dropped pass
+          cp .proof/before_close.mm $m
+          build plugin-view-host-stop-input
+          one no-close-guard a_callback_may_close_the_editor fail
+          one no-close-guard-stop a_callback_that_waits_in_the_event_loop_survives_the_stop pass
           exit "$bad"

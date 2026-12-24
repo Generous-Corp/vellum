@@ -10,6 +10,10 @@
 #include <vellum/view/ui_components.hpp>
 
 #include <chrono>
+#include <cstddef>
+#include <cstring>
+#include <memory>
+#include <new>
 
 namespace {
 
@@ -186,6 +190,34 @@ FRAMEWORK_TEST(another_editor_keeps_its_input) {
             CHECK(!second.host->input_stopped());
         });
     });
+}
+
+// A view can outlive its host without being told: only a host from create()
+// takes itself off the tree. The dead host's memory is filled so that a view
+// that still asks it reads "stopped" and drops the gesture without a callback.
+FRAMEWORK_TEST(a_dying_view_does_not_ask_a_dead_host) {
+    int began = 0;
+    int cancelled = 0;
+    auto root = std::make_unique<View>();
+    root->set_bounds({0, 0, 120, 80});
+    auto pan = std::make_unique<PanRecognizer>();
+    pan->set_min_distance(2);
+    pan->on_began = [&](GestureRecognizer&) { ++began; };
+    pan->on_cancelled = [&](GestureRecognizer&) { ++cancelled; };
+    root->add_gesture_recognizer(std::move(pan));
+
+    alignas(RoutingHost) std::byte memory[sizeof(RoutingHost)];
+    auto* host = new (memory) RoutingHost(*root);
+    root->set_plugin_view_host(host);
+    HostPointerSession pointer(*root);
+    pointer.press({60, 40}, MouseButton::left, 0, 1);
+    pointer.motion({60, 20}, 0, 1);
+    CHECK(began == 1);
+
+    host->~RoutingHost();
+    std::memset(memory, 1, sizeof(memory));
+    root.reset();
+    CHECK(cancelled == 1);
 }
 
 // A host that does not say it can stop its input is not taken at its word.
