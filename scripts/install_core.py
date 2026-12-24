@@ -1125,8 +1125,10 @@ def inspect_open_archive(
         stream = handle.extractfile(member)
         if stream is None:
             raise InstallError(f"artifact member cannot be read: {row['path']}")
+        # Only iOS archives are read for this: a universal macOS SDK holds fat ones.
         if (
-            row["path"].endswith(STATIC_ARCHIVE_SUFFIX)
+            metadata["target"].startswith("ios-")
+            and row["path"].endswith(STATIC_ARCHIVE_SUFFIX)
             and not stream.peek(len(STATIC_ARCHIVE_MAGIC)).startswith(STATIC_ARCHIVE_MAGIC)
         ):
             raise InstallError(f"artifact library is not a static archive: {row['path']}")
