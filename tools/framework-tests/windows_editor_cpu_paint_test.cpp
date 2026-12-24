@@ -1,0 +1,335 @@
+// A Windows editor window without a GPU: one that asked for none, one whose GPU
+// fails to start, and one that loses it later. The colours are read back from
+// the screen, because drawing that the window accepts can still stay invisible.
+
+#include "framework_test.hpp"
+
+#include <vellum/canvas/canvas.hpp>
+#include <vellum/platform/win32_sane.hpp>
+#include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/view.hpp>
+
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <utility>
+#include <vector>
+
+using namespace vellum::view;
+using State = PluginViewHost::GpuSurfaceState;
+
+namespace {
+
+bool run_until(const std::function<bool()>& done, double seconds) {
+    const auto start = std::chrono::steady_clock::now();
+    while (!done()) {
+        if (std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() >
+            seconds)
+            return false;
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 5, QS_ALLINPUT);
+    }
+    return true;
+}
+
+struct Environment {
+    Environment(const char* name, const char* value) : name_(name) {
+        SetEnvironmentVariableA(name, value);
+    }
+    ~Environment() { SetEnvironmentVariableA(name_, nullptr); }
+    const char* name_;
+};
+constexpr const char* allow_software = "VELLUM_WINDOWS_ALLOW_SOFTWARE_GPU";
+constexpr const char* init_fails = "VELLUM_TEST_PLUGIN_GPU_INIT_FAILS";
+constexpr const char* frames_fail = "VELLUM_TEST_PLUGIN_GPU_FRAMES_FAIL";
+
+// One colour, with a second one over the right half.
+struct Scene : View {
+    uint32_t left = 0xC02040;
+    uint32_t right = 0x20A060;
+    std::function<void()> next_paint;  // runs once, before anything is drawn
+    void paint(vellum::canvas::Canvas& canvas) override {
+        if (const auto call = std::exchange(next_paint, nullptr)) call();
+        canvas.set_fill_color(vellum::canvas::Color::hex(left));
+        canvas.fill_rect(0, 0, 200, 300);
+        canvas.set_fill_color(vellum::canvas::Color::hex(right));
+        canvas.fill_rect(200, 0, 200, 300);
+    }
+};
+
+HWND make_parent() {
+    HWND parent = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"editor parent",
+                                  WS_POPUP | WS_VISIBLE, 40, 40, 900, 700, nullptr, nullptr,
+                                  GetModuleHandleW(nullptr), nullptr);
+    UpdateWindow(parent);
+    return parent;
+}
+
+struct Editor {
+    HWND parent = make_parent();
+    Scene root;
+    std::unique_ptr<PluginViewHost> host;
+    float scale;
+
+    explicit Editor(bool use_gpu, float with_scale = 1.0f, bool needs_gpu = false)
+        : scale(with_scale) {
+        root.set_bounds({0, 0, 400, 300});
+        root.set_requires_gpu_host(needs_gpu);
+        PluginViewHost::Options options;
+        options.size = {400, 300};
+        options.use_gpu = use_gpu;
+        host = PluginViewHost::create(root, options);
+        host->set_scale_factor(scale);
+    }
+    ~Editor() {
+        host.reset();
+        DestroyWindow(parent);
+    }
+    HWND window() const { return static_cast<HWND>(host->native_handle()); }
+    HWND cover() const { return GetWindow(window(), GW_CHILD); }
+
+    POINT on_screen(int x, int y) const {
+        POINT point{static_cast<LONG>(x * scale), static_cast<LONG>(y * scale)};
+        ClientToScreen(window(), &point);
+        return point;
+    }
+    // The colour on the screen at a logical position, as 0xRRGGBB.
+    uint32_t screen(int x, int y) const {
+        const POINT point = on_screen(x, y);
+        const HDC dc = GetDC(nullptr);
+        const COLORREF colour = GetPixel(dc, point.x, point.y);
+        ReleaseDC(nullptr, dc);
+        return static_cast<uint32_t>(GetRValue(colour)) << 16 |
+               static_cast<uint32_t>(GetGValue(colour)) << 8 | GetBValue(colour);
+    }
+    bool shows_scene(double seconds = 5) const {
+        const auto close = [](uint32_t a, uint32_t b) {
+            for (int shift = 0; shift < 24; shift += 8)
+                if (std::abs(static_cast<int>(a >> shift & 255) -
+                             static_cast<int>(b >> shift & 255)) > 3)
+                    return false;
+            return true;
+        };
+        const bool shown = run_until([&] {
+            return close(screen(10, 200), root.left) && close(screen(390, 290), root.right) &&
+                   close(screen(190, 200), root.left) && close(screen(210, 200), root.right);
+        }, seconds);
+        if (!shown)
+            std::printf("  screen %06x %06x, expected %06x %06x\n",
+                        static_cast<unsigned>(screen(10, 200)),
+                        static_cast<unsigned>(screen(390, 290)),
+                        static_cast<unsigned>(root.left), static_cast<unsigned>(root.right));
+        return shown;
+    }
+    void recolour(uint32_t left, uint32_t right) {
+        root.left = left;
+        root.right = right;
+        root.request_repaint();
+    }
+};
+
+// Whether the machine can show a GPU editor at all, a software one included.
+bool has_gpu(const Editor& e) {
+    if (e.host->is_gpu_backed()) return true;
+    framework_test::skip_case("no D3D12 adapter, not even a software one");
+    return false;
+}
+
+FRAMEWORK_TEST(an_editor_that_wants_no_gpu_is_painted) {
+    for (const float scale : {1.0f, 1.5f}) {
+        Editor e(false, scale);
+        CHECK(e.host->gpu_surface_state() == State::unavailable);
+        CHECK(!e.host->capture_back_buffer_png().empty());
+        e.host->attach_to_parent(e.parent);
+        CHECK(e.shows_scene());
+        CHECK(!e.host->is_gpu_backed());
+        CHECK(e.cover() == nullptr);
+        e.recolour(0x102030, 0xE0D0C0);
+        CHECK(e.shows_scene());
+        e.host->set_size(400, 320);
+        CHECK(e.shows_scene());
+    }
+}
+
+FRAMEWORK_TEST(an_uncovered_editor_is_painted_whole) {
+    Editor e(false);
+    e.host->attach_to_parent(e.parent);
+    CHECK(e.shows_scene());
+    HWND other = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"", WS_POPUP | WS_VISIBLE, 40, 40, 150,
+                                 700, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    UpdateWindow(other);
+    // Changes under the other window and beside it, then shows both at once.
+    e.root.left = 0x3050F0;
+    e.root.right = 0xF0E020;
+    DestroyWindow(other);
+    RedrawWindow(e.window(), nullptr, nullptr, RDW_INVALIDATE);
+    CHECK(e.shows_scene());
+}
+
+FRAMEWORK_TEST(a_gpu_that_does_not_start_leaves_a_painted_editor) {
+    for (const char* stage : {"1", "after-surface"}) {
+        const Environment fail(init_fails, stage);
+        Editor e(true, 1.5f, /*needs_gpu=*/true);
+        CHECK(e.host->gpu_surface_state() == State::pending);
+        CHECK(e.root.child_count() == 0);
+        e.host->attach_to_parent(e.parent);
+        CHECK(e.host->gpu_surface_state() == State::unavailable);
+        CHECK(!e.host->is_gpu_backed());
+        CHECK(e.root.child_count() == 1);  // the notice
+        CHECK(e.shows_scene());
+        e.host.reset();
+        CHECK(e.root.child_count() == 0);
+    }
+}
+
+FRAMEWORK_TEST(nobody_waits_for_a_surface_once_attached) {
+    Editor e(true);
+    e.host->attach_to_parent(e.parent);
+    std::printf("gpu backed: %d\n", e.host->is_gpu_backed());
+    CHECK(e.host->gpu_surface_state() != State::pending);
+    CHECK((e.host->gpu_surface_state() == State::ready) == e.host->is_gpu_backed());
+    CHECK(e.shows_scene());
+}
+
+FRAMEWORK_TEST(an_editor_that_needs_the_gpu_takes_a_software_one) {
+    bool available = false;
+    {
+        const Environment allow(allow_software, "1");
+        Editor e(true);
+        e.host->attach_to_parent(e.parent);
+        available = has_gpu(e);
+    }
+    if (!available) return;
+    Editor e(true, 1.0f, /*needs_gpu=*/true);
+    e.host->attach_to_parent(e.parent);
+    CHECK(e.host->is_gpu_backed());
+    CHECK(e.root.child_count() == 0);
+    CHECK(e.shows_scene());
+}
+
+FRAMEWORK_TEST(an_editor_that_loses_its_gpu_is_painted_and_gets_it_back) {
+    const Environment allow(allow_software, "1");
+    Editor e(true, 1.5f, /*needs_gpu=*/true);
+    std::vector<State> states;
+    const auto subscription = e.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) { states.push_back(status.state); });
+    e.host->attach_to_parent(e.parent);
+    if (!has_gpu(e)) return;
+    CHECK(e.shows_scene());
+    {
+        const Environment fail(frames_fail, "1");
+        e.recolour(0x3050F0, 0xF0E020);
+        CHECK(run_until([&] { return !e.host->is_gpu_backed(); }, 10));
+        CHECK(e.host->gpu_surface_state() == State::unavailable);
+        CHECK(e.root.child_count() == 1);
+        CHECK(e.shows_scene());
+        e.recolour(0x102030, 0xE0D0C0);
+        CHECK(e.shows_scene());
+        // The window over the old GPU one leaves the pointer to the editor.
+        CHECK(e.cover() != nullptr);
+        CHECK(WindowFromPoint(e.on_screen(100, 200)) == e.window());
+    }
+    e.host->detach();
+    CHECK(e.host->gpu_surface_state() == State::pending);
+    e.host->attach_to_parent(e.parent);
+    CHECK(e.host->is_gpu_backed());
+    CHECK(e.cover() == nullptr);
+    CHECK(e.root.child_count() == 0);
+    e.recolour(0x208040, 0x8040C0);
+    CHECK(e.shows_scene());
+    CHECK((states == std::vector<State>{State::pending, State::ready, State::unavailable,
+                                        State::pending, State::ready}));
+}
+
+FRAMEWORK_TEST(another_parent_gets_a_new_gpu_surface) {
+    const Environment allow(allow_software, "1");
+    Editor e(true);
+    int made = 0;
+    const auto subscription = e.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) { made += status.state == State::ready; });
+    e.host->attach_to_parent(e.parent);
+    if (!has_gpu(e)) return;
+    CHECK(e.shows_scene());
+    e.host->attach_to_parent(e.parent);
+    CHECK(made == 1);
+    HWND second = make_parent();
+    e.host->attach_to_parent(second);
+    CHECK(made == 2);
+    e.recolour(0x3050F0, 0xF0E020);
+    CHECK(e.shows_scene());
+    e.host->detach();
+    DestroyWindow(second);
+}
+
+FRAMEWORK_TEST(an_editor_whose_window_is_destroyed_has_no_surface) {
+    const Environment allow(allow_software, "1");
+    Editor e(true);
+    e.host->attach_to_parent(e.parent);
+    if (!has_gpu(e)) return;
+    DestroyWindow(e.parent);
+    CHECK(e.host->gpu_surface() == nullptr);
+    CHECK(e.host->gpu_surface_state() == State::unavailable);
+    CHECK(!e.host->present_first_frame());
+}
+
+// A view may detach, move or close the editor from inside its own paint, and
+// the rest of the tree still draws afterwards.
+FRAMEWORK_TEST(painting_may_detach_or_close_the_editor) {
+    const Environment allow(allow_software, "1");
+    for (const bool use_gpu : {false, true}) {
+        for (const bool capture : {false, true}) {
+            const auto paint = [&](PluginViewHost& host) {
+                if (capture) return !host.capture_back_buffer_png().empty();
+                return host.present_first_frame();
+            };
+            Editor e(use_gpu);
+            e.host->attach_to_parent(e.parent);
+            if (use_gpu && !has_gpu(e)) return;
+            CHECK(e.shows_scene());
+
+            e.root.next_paint = [&] { e.host->detach(); };
+            paint(*e.host);
+            CHECK(!e.root.next_paint);
+            CHECK(!e.host->is_attached());
+            CHECK(e.host->gpu_surface() == nullptr);
+            e.host->attach_to_parent(e.parent);
+            CHECK(e.host->is_gpu_backed() == use_gpu);
+            e.recolour(0x3050F0, 0xF0E020);
+            CHECK(e.shows_scene());
+
+            HWND second = make_parent();
+            e.root.next_paint = [&] { e.host->attach_to_parent(second); };
+            paint(*e.host);
+            CHECK(GetParent(e.window()) == second);
+            CHECK(run_until([&] { return e.host->is_gpu_backed() == use_gpu; }, 5));
+            CHECK(e.host->gpu_surface_state() == (use_gpu ? State::ready : State::unavailable));
+            e.recolour(0x102030, 0xE0D0C0);
+            CHECK(e.shows_scene());
+            e.host->attach_to_parent(e.parent);
+            DestroyWindow(second);
+            CHECK(e.shows_scene());
+
+            e.root.next_paint = [&] { e.host.reset(); };
+            CHECK(!paint(*e.host));
+            CHECK(!e.host);
+        }
+        // The window goes away under the paint, but not the host.
+        Editor e(use_gpu);
+        e.host->attach_to_parent(e.parent);
+        if (use_gpu && !has_gpu(e)) return;
+        CHECK(e.shows_scene());
+        e.root.next_paint = [&] { DestroyWindow(e.parent); };
+        CHECK(!e.host->present_first_frame());
+        CHECK(e.host->gpu_surface_state() == State::unavailable);
+    }
+}
+
+}  // namespace
+
+int main() { return framework_test::run_all(); }

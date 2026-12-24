@@ -18,15 +18,19 @@
 #include "include/core/SkMilestone.h"
 #include <vellum/view/window_host.hpp>
 
+#include "../cpu_editor_frame.hpp"
 #include "accessibility_win_internal.hpp"
+#include "software_adapter_policy.hpp"
 
 #include <bitset>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -51,6 +55,14 @@ HCURSOR load_cursor(View::CursorStyle style) {
 
 class WinPluginViewHost;
 LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+LRESULT CALLBACK cpu_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+
+bool environment_is(const char* name, const char* expected) {
+    // Asked of Windows, not of this module's C runtime, which keeps a copy.
+    char value[32];
+    const DWORD length = GetEnvironmentVariableA(name, value, sizeof(value));
+    return length > 0 && length < sizeof(value) && std::strcmp(value, expected) == 0;
+}
 
 ATOM register_host_class() {
     static std::once_flag once;
@@ -69,6 +81,17 @@ ATOM register_host_class() {
     return atom;
 }
 
+bool register_cpu_window_class() {
+    static const bool registered = [] {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = cpu_window_proc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"VellumPluginEditorCpuFrameWin32";
+        return RegisterClassW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+    }();
+    return registered;
+}
+
 class WinPluginViewHost final : public PluginViewHost {
 public:
     WinPluginViewHost(View& root, const Options& options)
@@ -77,7 +100,10 @@ public:
           use_gpu_(options.use_gpu), present_policy_(options.present_policy),
           enable_gpu_timing_(options.enable_gpu_timing),
           shares_keyboard_(options.keyboard == Options::Keyboard::shared_with_host) {
-        mark_gpu_surface_pending();
+        // The GPU's surface is made on attach. An editor that wants none has
+        // its answer now.
+        if (use_gpu_) mark_gpu_surface_pending();
+        else paint_on_cpu();
         if (!register_host_class()) {
             publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
             return;
@@ -110,9 +136,8 @@ public:
         guard_input([this] { lose_pointer(); });
         if (is_attached() && GetFocus() == hwnd_) return_keyboard();
         guard_input([this] { stop_frames(); });
-        invalidate_gpu_surface();
-        skia_.reset();
-        gpu_.reset();
+        release_gpu(GpuSurfaceState::unavailable);
+        guard_input([this] { gpu_notice_.hide(root_); });
         if (hwnd_)
             DestroyWindow(hwnd_);
         hwnd_ = nullptr;
@@ -127,6 +152,7 @@ public:
             detach();
             return;
         }
+        if (GetParent(hwnd_) != parent_hwnd && !forget_presentation()) return;
         SetWindowLongPtrW(hwnd_, GWL_STYLE,
                           (GetWindowLongPtrW(hwnd_, GWL_STYLE) & ~WS_POPUP) |
                               WS_CHILD | WS_VISIBLE);
@@ -134,7 +160,9 @@ public:
         // The parent may be on a monitor with another DPI.
         use_window_dpi();
         apply_native_size(SWP_SHOWWINDOW);
+        const auto alive = pointer_.alive_token();
         ensure_surface();
+        if (!*alive || !is_attached()) return;
         start_frames();
         repaint();
     }
@@ -150,7 +178,7 @@ public:
         guard_input([this] { stop_frames(); });
         if (*alive) guard_input([this] { lose_pointer(); });
         if (*alive) guard_input([this] { release_keyboard(); });
-        if (!*alive || !hwnd_) return;
+        if (!*alive || !hwnd_ || !forget_presentation()) return;
         // Without its parent this is a top-level window: hide it first, or it
         // would stay on the desktop.
         ShowWindow(hwnd_, SW_HIDE);
@@ -226,53 +254,152 @@ public:
     render::GpuSurface* gpu_surface() const override { return gpu_.get(); }
     bool present_first_frame() override { return paint(); }
 
+    // One paint, which nothing may start inside another. A view may close,
+    // detach or attach the editor while it paints, so the surfaces it draws in
+    // are kept until the paint is over.
+    struct PaintScope {
+        explicit PaintScope(WinPluginViewHost& host)
+            : host_(host), alive_(host.pointer_.alive_token()) { host_.painting_ = true; }
+        ~PaintScope() { if (open()) host_.painting_ = false; }
+        PaintScope(const PaintScope&) = delete;
+        PaintScope& operator=(const PaintScope&) = delete;
+
+        // Called after layout, which may have changed them.
+        void keep_surfaces() {
+            on_cpu_ = host_.cpu_paint_;
+            gpu_ = host_.gpu_;
+            skia_ = host_.skia_;
+        }
+        render::GpuSurface& gpu() const { return *gpu_; }
+        render::SkiaSurface& skia() const { return *skia_; }
+
+        bool open() const { return *alive_; }
+        // Whether the window still shows what is drawn here.
+        bool current() const {
+            return open() && host_.hwnd_ && host_.skia_ == skia_ && host_.cpu_paint_ == on_cpu_;
+        }
+
+    private:
+        WinPluginViewHost& host_;
+        decltype(std::declval<HostPointerSession&>().alive_token()) alive_;
+        bool on_cpu_ = false;
+        // The Skia surface goes first.
+        std::shared_ptr<render::GpuSurface> gpu_;
+        std::shared_ptr<render::SkiaSurface> skia_;
+    };
+
     std::vector<uint8_t> capture_back_buffer_png() override {
-        if (!gpu_ready_ || !gpu_->begin_frame()) return {};
-        auto* canvas = skia_->begin_frame();
+        if (painting_) return {};
+        PaintScope scope(*this);
+        layout_scene();
+        if (!scope.open()) return {};
+        scope.keep_surfaces();
+        if (!gpu_ready_) {
+            CpuEditorFrame frame;
+            if (!rasterize_scene(frame, CpuPixelOrder::rgba)) return {};
+            return render::HeadlessSurface::encode_png(
+                {std::move(frame.pixels), frame.width, frame.height});
+        }
+        auto& gpu = scope.gpu();
+        auto& skia = scope.skia();
+        if (!gpu.begin_frame()) return {};
+        gpu_drew_in_window_ = true;
+        auto* canvas = skia.begin_frame();
         // No drawable to wrap: settle the frame through the surface, so the
         // acquired drawable is not presented as ready and a retry is queued.
-        const auto submitted = canvas ? (paint_scene(*canvas), skia_->end_frame())
-                                      : skia_->last_frame_outcome();
+        const auto submitted = canvas ? (paint_scene(*canvas), skia.end_frame())
+                                      : skia.last_frame_outcome();
+        if (!scope.current()) {
+            if (scope.open()) repaint();
+            return {};
+        }
         std::vector<uint8_t> pixels;
         uint32_t width = 0, height = 0;
-        const bool ok = skia_->read_current_rgba(pixels, width, height);
+        const bool ok = skia.read_current_rgba(pixels, width, height);
         // Present through the surface, so a failed native present is
         // reported and recovered like any other frame.
-        const auto presented = skia_->present_frame(*gpu_, submitted);
+        const auto presented = skia.present_frame(gpu, submitted);
         if (render::settle_frame(presented).request_repaint) repaint();
         if (!ok) return {};
         return render::HeadlessSurface::encode_png({std::move(pixels), width, height});
     }
 
+    // Layout and the views' own painting may run code that closes the editor,
+    // changes its size or asks for a paint of its own.
     bool paint() {
+        if (!hwnd_) return false;
+        if (painting_) {
+            needs_repaint_ = true;
+            return false;
+        }
+        // An editor attached from inside a paint has no surface yet: the window
+        // cannot have a second one while that paint still draws in the first.
+        const auto alive = pointer_.alive_token();
+        ensure_surface();
+        if (!*alive || !hwnd_) return false;
 #if SK_MILESTONE >= 160
         if (retry_.pending()) return false;
+#endif
+        PaintScope scope(*this);
+        layout_scene();
+        if (!scope.open() || !hwnd_) return false;
+        scope.keep_surfaces();
+#if SK_MILESTONE >= 160
         // Seed from this attempt, never from a previous Skia frame.
         attempt_outcome_ = render::FrameOutcome::failed;
-        const bool reached_output = paint_once();
+        const bool reached_output = paint_once(scope);
+        if (!scope.current()) {
+            if (scope.open()) repaint();
+            return false;
+        }
         if (is_attached()) retry_.finish(attempt_outcome_, render::FrameRetry::Clock::now());
         if (retry_.pending() && !SetTimer(hwnd_, retry_timer_id, 300, nullptr))
             retry_.cancel();
+        // The surface rebuilds a lost device by itself, so frames that still
+        // fail after the last retry mean that the GPU is not coming back.
+        if (!reached_output && gpu_ready_ && is_attached() && !retry_.pending()) {
+            runtime::log_warn("[plugin-gpu-host] gpu frames keep failing falling_back=cpu-paint");
+            retry_.cancel();
+            paint_on_cpu();
+            if (scope.open()) repaint();
+        }
         return reached_output;
     }
 
-    bool paint_once() {
+    bool paint_once(const PaintScope& scope) {
 #endif
-        if (!gpu_ready_ || !gpu_->begin_frame()) return false;
-        auto* canvas = skia_->begin_frame();
+        if (cpu_paint_) {
+            const bool reached = present_cpu_frame();
+            if (!reached || !scope.current()) return false;
+#if SK_MILESTONE >= 160
+            attempt_outcome_ = render::FrameOutcome::presented;
+#endif
+            clear_pending_dirty();
+            return true;
+        }
+        // VELLUM_TEST_PLUGIN_GPU_FRAMES_FAIL=1 makes GPU frames fail, for tests.
+        if (!gpu_ready_ || environment_is("VELLUM_TEST_PLUGIN_GPU_FRAMES_FAIL", "1") ||
+            !scope.gpu().begin_frame())
+            return false;
+        gpu_drew_in_window_ = true;
+        auto& gpu = scope.gpu();
+        auto& skia = scope.skia();
+        auto* canvas = skia.begin_frame();
         if (!canvas) {
 #if SK_MILESTONE >= 160
             // Settle through the surface so the unwrapped drawable is
             // discarded and recovered, not presented as ready.
             attempt_outcome_ =
-                skia_->present_frame(*gpu_, skia_->last_frame_outcome());
+                skia.present_frame(gpu, skia.last_frame_outcome());
 #else
-            gpu_->end_frame();
+            gpu.end_frame();
 #endif
             return false;
         }
         paint_scene(*canvas);
-        const auto outcome = skia_->present_frame(*gpu_, skia_->end_frame());
+        const auto drawn = skia.end_frame();
+        if (!scope.current()) return false;
+        const auto outcome = skia.present_frame(gpu, drawn);
 #if SK_MILESTONE >= 160
         attempt_outcome_ = outcome;
 #endif
@@ -296,13 +423,13 @@ public:
         // Windows may deliver a timer early or leave an old message queued.
         if (!retry_.take_due(render::FrameRetry::Clock::now())) return;
         KillTimer(hwnd_, retry_timer_id);
-        paint();
+        guard_input([this] { paint(); });
 #endif
     }
 
     void handle_paint_message() {
         needs_repaint_ = false;
-        paint();
+        guard_input([this] { paint(); });
     }
 
     // One frame: scripts, hover, the clock and its animations, then a paint if
@@ -599,11 +726,13 @@ public:
         cancel_retry();
         owns_capture_ = false;
         hwnd_ = nullptr;
+        cpu_window_ = nullptr;
         accessibility_.release();
-        // Last, since views hear that their press is over and the clock is gone,
-        // and may close the editor.
+        // Last, since views hear that their press, the surface and the clock are
+        // gone, and may close the editor.
         const auto alive = pointer_.alive_token();
         guard_input([this] { lose_pointer(); });
+        if (*alive) guard_input([this] { release_gpu(GpuSurfaceState::unavailable); });
         if (*alive) guard_input([this] { stop_frames(); });
     }
 
@@ -741,19 +870,63 @@ private:
         repaint();
     }
 
+    // Observers hear that the surface is gone while it still exists, and one of
+    // them may close the editor. Returns whether it is still open.
+    bool release_gpu(GpuSurfaceState next) {
+        const auto alive = pointer_.alive_token();
+        publish_gpu_surface(nullptr, next);
+        if (!*alive) return false;
+        gpu_ready_ = false;
+        skia_.reset();
+        gpu_.reset();
+        return true;
+    }
+
+    // A window under another parent starts over, with the GPU if the editor
+    // wants it: another monitor may be another adapter's, and a driver that had
+    // failed may be back.
+    bool forget_presentation() {
+        if (!use_gpu_) return true;
+        cancel_retry();
+        if (!release_gpu(GpuSurfaceState::pending)) return false;
+        if (HWND window = std::exchange(cpu_window_, nullptr)) DestroyWindow(window);
+        cpu_paint_ = false;
+        return true;
+    }
+
+    // From here on this window shows frames drawn in memory, and nobody is left
+    // waiting for a GPU surface.
+    void paint_on_cpu() {
+        cpu_paint_ = true;
+        if (release_gpu(GpuSurfaceState::unavailable)) gpu_notice_.show(root_);
+    }
+
     void ensure_surface() {
-        if (gpu_ready_ || gpu_ || !use_gpu_ || !hwnd_ || !is_attached()) return;
+        if (gpu_ready_ || cpu_paint_ || painting_ || !is_attached()) return;
+        if (create_surface()) {
+            const auto alive = pointer_.alive_token();
+            gpu_ready_ = true;
+            publish_gpu_surface(gpu_.get(), GpuSurfaceState::ready);
+            if (*alive) gpu_notice_.hide(root_);
+            return;
+        }
+        paint_on_cpu();
+    }
+
+    bool create_surface() {
+        // VELLUM_TEST_PLUGIN_GPU_INIT_FAILS makes the GPU fail to start, for
+        // tests: `1` before there is a device, `after-surface` once it has one.
+        constexpr const char* init_fails = "VELLUM_TEST_PLUGIN_GPU_INIT_FAILS";
+        if (environment_is(init_fails, "1")) return false;
         std::string proc_error;
         if (!render::ensure_editor_dawn_procs(&proc_error)) {
             report_gpu_failure("Dawn is not available: " + proc_error);
-            publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
-            return;
+            return false;
         }
         gpu_ = render::GpuSurface::create_dawn();
         if (!gpu_) {
             report_gpu_failure("this build has no Dawn device");
-            publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
-            return;
+            return false;
         }
         render::GpuSurface::Config config;
         config.width = window_.native_width();
@@ -763,29 +936,31 @@ private:
         config.backend_preference =
             render::GpuSurface::AdapterBackendPreference::d3d12;
         config.native_surface_handle = hwnd_;
-        if (!gpu_->initialize(config)) {
+        if (!gpu_->initialize(config) || environment_is(init_fails, "after-surface")) {
             report_gpu_failure("the D3D12 surface did not initialize");
-            invalidate_gpu_surface();
-            gpu_.reset();
-            return;
+            return false;
+        }
+        // Windows without a GPU driver offers one emulated on the CPU, which is
+        // slower than drawing there directly. A root that needs the GPU gets it
+        // anyway: drawing directly would leave parts of it out.
+        if (!root_.requires_gpu_host() &&
+            win_render::prefer_raster(gpu_->adapter_info(),
+                                      environment_is("VELLUM_WINDOWS_ALLOW_SOFTWARE_GPU", "1"))) {
+            runtime::log_info("[plugin-gpu-host] software adapter painting=cpu");
+            use_gpu_ = false;
+            return false;
         }
         render::SkiaSurface::Config skia_config;
         skia_config.width = window_.width();
         skia_config.height = window_.height();
         skia_config.scale_factor = window_.scale();
         skia_ = render::SkiaSurface::create(*gpu_, skia_config);
-        if (!skia_ || !skia_->is_available()) {
-            report_gpu_failure("Skia could not draw on the surface");
-            invalidate_gpu_surface();
-            skia_.reset();
-            gpu_.reset();
-            return;
-        }
-        gpu_ready_ = true;
-        publish_gpu_surface(gpu_.get(), GpuSurfaceState::ready);
+        if (skia_ && skia_->is_available()) return true;
+        report_gpu_failure("Skia could not draw on the surface");
+        return false;
     }
 
-    // A failed editor tries again on later messages; say each reason once.
+    // An editor tries again under another parent; say each reason once.
     void report_gpu_failure(const std::string& reason) {
         if (reason == gpu_failure_) return;
         gpu_failure_ = reason;
@@ -799,6 +974,61 @@ private:
             skia_->resize(window_.width(), window_.height(), window_.scale());
     }
 
+    // Before a frame begins, so that a layout callback finds none open.
+    void layout_scene() {
+        if (!has_design_viewport() || !root_presentation_allowed()) return;
+        root_.set_bounds({0, 0, design_width_, design_height_});
+        root_.layout_children_if_needed();
+    }
+
+    bool rasterize_scene(CpuEditorFrame& frame, CpuPixelOrder order) {
+        const auto alive = pointer_.alive_token();
+        if (!cpu_layers_) cpu_layers_ = canvas::SkiaCanvas::create_retained_layer_store();
+        return paint_cpu_editor_frame(frame, window_.native_width(), window_.native_height(),
+                                      window_.scale(), order, cpu_layers_,
+                                      [this](canvas::Canvas& canvas) { paint_scene(canvas); }) &&
+               *alive;
+    }
+
+    bool present_cpu_frame() {
+        // The editor may be gone after this, so it paints into a local.
+        CpuEditorFrame frame = std::move(cpu_frame_);
+        if (!rasterize_scene(frame, CpuPixelOrder::bgra) || !cpu_paint_) return false;
+        bool reached = false;
+        const HWND window = cpu_paint_window();
+        if (const HDC dc = window ? GetDC(window) : nullptr) {
+            const int width = static_cast<int>(frame.width);
+            const int height = static_cast<int>(frame.height);
+            BITMAPINFO info{};
+            info.bmiHeader.biSize = sizeof(info.bmiHeader);
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -height;  // rows from the top
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            reached = SetDIBitsToDevice(dc, 0, 0, frame.width, frame.height, 0, 0, 0, frame.height,
+                                        frame.pixels.data(), &info, DIB_RGB_COLORS) > 0;
+            ReleaseDC(window, dc);
+        }
+        cpu_frame_ = std::move(frame);
+        return reached;
+    }
+
+    // Windows shows no ordinary drawing in a window that a GPU swap chain has
+    // presented to, not even after the swap chain is gone. Such a window gets a
+    // child that covers it. Pointer messages pass through to this window.
+    HWND cpu_paint_window() {
+        if (!gpu_drew_in_window_) return hwnd_;
+        if (!cpu_window_ && register_cpu_window_class())
+            cpu_window_ = CreateWindowExW(0, L"VellumPluginEditorCpuFrameWin32", L"",
+                                          WS_CHILD | WS_VISIBLE, 0, 0, 1, 1, hwnd_, nullptr,
+                                          GetModuleHandleW(nullptr), this);
+        if (cpu_window_)
+            SetWindowPos(cpu_window_, HWND_TOP, 0, 0, static_cast<int>(window_.native_width()),
+                         static_cast<int>(window_.native_height()), SWP_NOACTIVATE);
+        return cpu_window_;
+    }
+
     void paint_scene(canvas::Canvas& canvas) {
         canvas.set_fill_color(canvas::Color::hex(background_rgb_));
         canvas.fill_rect(0, 0, window_.exact_width(), window_.exact_height());
@@ -808,8 +1038,6 @@ private:
             root_.paint_all(canvas);
             return;
         }
-        root_.set_bounds({0, 0, design_width_, design_height_});
-        root_.layout_children_if_needed();
         const int saved = canvas.save_count();
         canvas.save();
         canvas.translate(tx, ty);
@@ -853,6 +1081,13 @@ private:
     bool use_gpu_ = false;
     bool gpu_ready_ = false;
     std::string gpu_failure_;
+    bool cpu_paint_ = false;
+    bool painting_ = false;
+    bool gpu_drew_in_window_ = false;
+    HWND cpu_window_ = nullptr;
+    CpuEditorFrame cpu_frame_;
+    std::shared_ptr<canvas::SkiaCanvas::RetainedLayerStore> cpu_layers_;
+    GpuUnavailableNotice gpu_notice_;
     bool destroying_ = false;
     PresentPolicy present_policy_ = PresentPolicy::nonblocking;
     bool enable_gpu_timing_ = false;
@@ -860,9 +1095,31 @@ private:
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
     bool design_top_align_ = false;
-    std::unique_ptr<render::GpuSurface> gpu_;
-    std::unique_ptr<render::SkiaSurface> skia_;
+    // Shared with a paint in progress; see PaintScope.
+    std::shared_ptr<render::GpuSurface> gpu_;
+    std::shared_ptr<render::SkiaSurface> skia_;
 };
+
+// The window over one that the GPU has drawn in; see cpu_paint_window().
+LRESULT CALLBACK cpu_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_NCCREATE)
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(
+            reinterpret_cast<const CREATESTRUCTW*>(lparam)->lpCreateParams));
+    switch (message) {
+    case WM_NCHITTEST:
+        return HTTRANSPARENT;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        ValidateRect(hwnd, nullptr);
+        if (auto* host = reinterpret_cast<WinPluginViewHost*>(
+                GetWindowLongPtrW(hwnd, GWLP_USERDATA)); host && !host->is_destroying())
+            host->repaint();
+        return 0;
+    default:
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+}
 
 LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     auto* host = reinterpret_cast<WinPluginViewHost*>(
@@ -883,10 +1140,12 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
                 return result;
             break;
         case WM_PAINT: {
+            // Ended first: until then drawing is clipped to the part that was
+            // uncovered, and a frame may show changes anywhere.
             PAINTSTRUCT paint{};
             BeginPaint(hwnd, &paint);
-            host->handle_paint_message();
             EndPaint(hwnd, &paint);
+            host->handle_paint_message();
             return 0;
         }
         case WM_TIMER:
