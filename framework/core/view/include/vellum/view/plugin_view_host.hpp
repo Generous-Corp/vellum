@@ -285,6 +285,12 @@ public:
 
     /// Out-of-line: clears this host's View-tree back-pointer and the
     /// back-pointer of every NativeViewHost still attached to this host.
+    ///
+    /// Destroying a platform host can call the views' own code: a control that is
+    /// still pressed gets on_mouse_cancel(), and views and observers hear that
+    /// the GPU surface and the frame clock are gone. The View tree and everything
+    /// those callbacks use must therefore outlive the host, and none of them may
+    /// use the host itself. detach() calls on_mouse_cancel() in the same way.
     virtual ~PluginViewHost();
 
     // Get the native view handle to pass to the DAW host. A non-null host view

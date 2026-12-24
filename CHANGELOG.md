@@ -7,6 +7,10 @@
   each line on macOS. Trackpad values are the same as before. A script that
   multiplied the old line count itself must stop doing so, or read `deltaMode`:
   0 is pixels, and 2 is pages, for a Windows user who scrolls a page at a time.
+- Closing or detaching a plug-in editor while the user holds a control now calls
+  the control's `on_mouse_cancel()`, on macOS and Windows, so that it can end its
+  automation gesture. The call can come from inside the `PluginViewHost`
+  destructor: whatever `on_mouse_cancel()` uses must outlive the host.
 
 ## 0.2.0
 
