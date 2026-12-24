@@ -10,16 +10,34 @@
 
 #include <emscripten/emscripten.h>
 #include <emscripten/stack.h>
+#include <malloc.h>
 
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 using namespace vellum;
 using namespace vellum::view;
 
 namespace {
+
+/// Bytes left behind by `times` calls that each throw, or -1 if one did not. The
+/// first calls fill caches and are not counted.
+template <typename Call>
+int bytes_left_by_errors(int times, Call call) {
+    std::size_t before = 0;
+    for (int i = -10; i < times; ++i) {
+        if (i == 0) before = mallinfo().uordblks;
+        try {
+            call();
+            return -1;
+        } catch (const std::exception&) {
+        }
+    }
+    return static_cast<int>(mallinfo().uordblks - before);
+}
 
 /// Blue, or green once pressed.
 class Lamp : public View {
@@ -30,6 +48,15 @@ public:
     }
     void paint(canvas::Canvas& canvas) override {
         ++paints;
+        if (failing_recordings > 0) {
+            recording_leak = bytes_left_by_errors(failing_recordings, [&] {
+                canvas.record_scene(10, 10, [](canvas::Canvas& recorded) {
+                    recorded.fill_rect(0, 0, 5, 5);
+                    throw std::runtime_error("paint");
+                });
+            });
+            failing_recordings = 0;
+        }
         canvas.set_fill_color(lit ? canvas::Color::rgba8(0, 200, 0) : canvas::Color::rgba8(0, 0, 200));
         canvas.fill_rect(0, 0, bounds().width, bounds().height);
         if (repaint_while_painting > 0 && repaint_while_painting--)
@@ -38,6 +65,8 @@ public:
     bool lit = false;
     int paints = 0;
     int repaint_while_painting = 0;
+    int failing_recordings = 0;
+    int recording_leak = -1;
 };
 
 struct Editor {
@@ -92,6 +121,16 @@ EMSCRIPTEN_KEEPALIVE const char* host_read_theme(const char* json) {
         return hold("error");
     }
 }
+
+EMSCRIPTEN_KEEPALIVE int host_theme_leak(const char* json, int times) {
+    return bytes_left_by_errors(times, [&] { Theme::from_json(json); });
+}
+
+EMSCRIPTEN_KEEPALIVE void host_fail_recordings(int times) {
+    editor->lamp->failing_recordings = times;
+    editor->lamp->request_repaint();
+}
+EMSCRIPTEN_KEEPALIVE int host_recording_leak() { return editor->lamp->recording_leak; }
 
 EMSCRIPTEN_KEEPALIVE int host_open(const char* selector) {
     vellum::web::install_browser_window_host(selector);

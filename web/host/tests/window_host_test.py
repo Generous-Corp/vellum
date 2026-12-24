@@ -31,6 +31,12 @@ def verify(page: Page) -> None:
     nested = """call('host_read_theme', 'string', '{{"a":'.repeat({0}) + '1' + '}}'.repeat({0}))"""
     page.expect(nested.format(512), "read", "it reads a document 512 levels deep")
     page.expect(nested.format(513), "error", "and catches the error one level deeper")
+    leak = "call('host_theme_leak', 'number', {}, 1000)"
+    page.expect(leak.format("""'{"a":[1,"b",{"c":'"""), 0, "a thousand broken themes leave no memory behind")
+    page.expect(leak.format("'['.repeat(513)"), 0, "nor do a thousand too deep")
+    page.fixture("call('host_fail_recordings', null, 1000)")
+    page.fixture("framesIn(500)")
+    page.expect("call('host_recording_leak', 'number')", 0, "nor do a thousand recordings whose painting throws")
     page.click(10, 10)
     page.expect("pixel(10, 10)", GREEN, "a press reaches the view and shows")
     page.click(100, 10)

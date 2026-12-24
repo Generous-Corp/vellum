@@ -222,6 +222,15 @@ list(TRANSFORM _vellum_web_view_sources PREPEND "${_vellum_web_framework}/core/"
 # SkFontMgr's type information is not exported by the archive.
 set_source_files_properties("${_vellum_web_framework}/core/canvas/src/css_weight_font_manager.cpp"
     PROPERTIES COMPILE_OPTIONS "-fno-rtti")
+# With -fexceptions, a call that can throw past a local with a destructor goes through
+# JavaScript, and nearly all of an editor's are in these two files. They catch nothing, and
+# record_scene is their only function that runs a caller's code. Past the others only an
+# allocation failure can be thrown, which then skips their destructors.
+set_source_files_properties("${_vellum_web_framework}/core/canvas/src/skia_canvas.cpp"
+    PROPERTIES COMPILE_OPTIONS
+    "-sEXCEPTION_CATCHING_ALLOWED=_ZN6vellum6canvas10SkiaCanvas12record_sceneEffRKNSt3__28functionIFvRNS0_6CanvasEEEE")
+set_source_files_properties("${_vellum_web_framework}/core/canvas/src/font_resolver.cpp"
+    PROPERTIES COMPILE_OPTIONS "-fignore-exceptions")
 
 add_library(vellum-web-view STATIC
     ${_vellum_web_view_sources}
@@ -256,10 +265,10 @@ target_link_libraries(vellum-web-view PUBLIC
 target_link_options(vellum-web-view INTERFACE
     "-sMIN_WEBGL_VERSION=2" "-sMAX_WEBGL_VERSION=2" "-sGROWABLE_ARRAYBUFFERS=0")
 # Emscripten aborts at a throw unless every file that catches is compiled with
-# this, and the link has it too. -fwasm-exceptions needs a
-# Skia built for it: the PNG, JPEG and FreeType code in this archive calls Emscripten's
-# own longjmp, which emcc refuses to link with that flag. In a trial that forced the
-# link, a corrupt PNG killed the module.
+# this, and the link has it too. -fwasm-exceptions needs a Skia built for it: the PNG,
+# JPEG and FreeType code in this archive calls Emscripten's own longjmp, which emcc
+# refuses to link with that flag. In a trial that forced the link, a corrupt PNG
+# killed the module.
 target_compile_options(vellum-web-view PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
 target_link_options(vellum-web-view INTERFACE "-fexceptions")
 set_target_properties(vellum-web-view PROPERTIES OUTPUT_NAME vellum_web_view)
