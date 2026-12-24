@@ -504,6 +504,13 @@ class ReleaseNotesTest(unittest.TestCase):
                                      {"vellum-sdk-0.2.8-windows-x64.tar.gz"})
         self.assertIn("Not yet available: macOS, Linux, iOS, Android, Web/Wasm.", notes)
 
+    def test_ios_limits_are_named_only_when_an_ios_sdk_is_present(self) -> None:
+        for kind in ("device", "simulator"):
+            notes = release_notes.render(self.REPOSITORY, "v0.2.8", {f"vellum-sdk-0.2.8-ios-{kind}-arm64.tar.gz"})
+            self.assertIn("text fields cannot be typed into yet, and VoiceOver does not work yet.", notes)
+            self.assertIn("| iOS 16.3+ |", notes)
+        self.assertNotIn("VoiceOver", release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
+
     def test_all_shipping_families_remove_not_yet_available_line(self) -> None:
         platforms = ("darwin-arm64", "windows-x64", "linux-x64", "ios-device-arm64",
                      "android-arm64-v8a", "wasm32")

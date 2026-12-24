@@ -26,6 +26,7 @@
 #include "window_host_mac_metal_view.h"
 #include "window_host_mac_open_documents.h"
 #include "window_host_mac_view.h"
+#include "host_test_faults.hpp"
 
 #include <TargetConditionals.h>
 
@@ -2523,6 +2524,7 @@ private:
     bool retry_scheduled_ = false;
     render::GpuStart gpu_start_;    // main thread, as is gpu_start_scheduled_
     bool gpu_start_scheduled_ = false;
+    unsigned long gpu_starts_ = 0;  // main thread
     // Whether the last frame rendered by render_frame() reached its intended
     // output. Written on the main thread by render_frame() and read by the
     // inspector's frame-evidence producer, also on the main thread; atomic so
@@ -2689,7 +2691,9 @@ private:
     // Starts the GPU, and tries again later when that fails. The window has no CPU
     // painting to fall back to, so without a GPU it stays blank.
     void try_gpu_start() {
-        if (gpu_start_.attempt(render::GpuStart::Clock::now(), [this] { return start_gpu(); })) {
+        const bool forced_failure = test_faults::gpu_start_fails(gpu_starts_++);
+        if (gpu_start_.attempt(render::GpuStart::Clock::now(),
+                               [&] { return !forced_failure && start_gpu(); })) {
             tracker_.invalidate_all();
             needs_repaint_.store(true, std::memory_order_relaxed);
         } else {

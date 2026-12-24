@@ -18,8 +18,8 @@ PLATFORM_MINIMUMS = {
     "Windows": "Windows 10+",
     "Linux": (f"glibc {LINUX_GLIBC_MINIMUM}+ and libstdc++ with GLIBCXX_{LINUX_LIBSTDCXX_MINIMUM} (GCC 13.2+) for "
               "SDK libraries; Ubuntu 24.04+, not 22.04"),
-    "iOS device": "iOS 16+",
-    "iOS simulator": "iOS 16+",
+    "iOS device": "iOS 16.3+",
+    "iOS simulator": "iOS 16.3+",
     "Android": "API 26+",
     "Web/Wasm": "WebAssembly-capable browser",
 }
@@ -147,6 +147,13 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
             f"The Apple silicon SDK libraries target macOS {MACOS_SDK_MINIMUM} or later. "
             f"The `vellum` CLI and native macOS `.app` bundles it packages require macOS {MACOS_CLI_MINIMUM} or later. "
             "The CLI packages static web output separately for hosting and use in a browser."
+        )
+
+    if any(f"vellum-sdk-{tag[1:]}-ios-{kind}-arm64.{ext}" in assets
+           for kind in ("device", "simulator") for ext in ARCHIVE_EXTENSIONS):
+        sections.append(
+            "Known limits of editors on iOS: text fields cannot be typed into yet, "
+            "and VoiceOver does not work yet."
         )
 
     installer = []

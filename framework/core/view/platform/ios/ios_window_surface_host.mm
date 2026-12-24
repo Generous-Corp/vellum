@@ -117,7 +117,7 @@ static vellum::events::MainThreadDispatcher::Backend make_uikit_main_thread_back
 - (void)setupHoverIfAvailable {
     if (@available(iOS 13.0, *)) {
         UIHoverGestureRecognizer *hover =
-            [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(handleHover:)];
+            [[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(handleHover:)] autorelease];
         [self addGestureRecognizer:hover];
     }
 }
@@ -187,11 +187,14 @@ public:
             if (root_view_) {
                 root_view_.onResize = nil;
                 root_view_.rootView = nullptr;
+                // Later, because a touch in the view may be what closes the window.
+                [root_view_ autorelease];
                 root_view_ = nil;
             }
             if (window_) {
                 [window_ setHidden:YES];
                 window_.rootViewController = nil;
+                [window_ autorelease];
                 window_ = nil;
             }
         }
@@ -280,7 +283,7 @@ public:
                 }
             };
 
-            UIViewController *vc = [[UIViewController alloc] init];
+            UIViewController *vc = [[[UIViewController alloc] init] autorelease];
             // The tree fills the safe area. Its root stays at 0,0 there, which overlays
             // and hit testing rely on.
             vc.view.backgroundColor = [UIColor colorWithRed:30 / 255.0 green:30 / 255.0 blue:46 / 255.0 alpha:1];
@@ -396,10 +399,13 @@ public:
             metal_view_.onResize = nil;
             metal_view_.rootView = nullptr;
             metal_view_.pointTransform = nil;
+            // Later, because a touch in the view may be what closes the window.
+            [metal_view_ autorelease];
         }
         if (window_) {
             [window_ setHidden:YES];
             window_.rootViewController = nil;
+            [window_ autorelease];
             window_ = nil;
         }
         if (display_link_target_)
@@ -566,7 +572,7 @@ public:
 
             gpu_start_.attempt(render::GpuStart::Clock::now(), [this] { return start_gpu(); });
 
-            UIViewController *vc = [[UIViewController alloc] init];
+            UIViewController *vc = [[[UIViewController alloc] init] autorelease];
             vc.view = metal_view_;
             window_.rootViewController = vc;
             [window_ makeKeyAndVisible];
@@ -644,6 +650,7 @@ private:
                 [display_link_ invalidate];
                 display_link_ = nil;
             }
+            [display_link_target_ autorelease];  // its tick may be running
             display_link_target_ = nil;
         }
     }
