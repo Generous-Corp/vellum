@@ -59,6 +59,17 @@ class ArchiveRules(unittest.TestCase):
         self.assertIn("does not define its anchor", self.errors({name: []}, [name])[0])
         self.assertIn("nothing makes the linker load it", self.errors({"libnew.a": []}, ["libnew.a"])[0])
 
+    def test_a_class_that_another_copy_would_define_needs_the_identity_tag(self):
+        for kind, name in (("local", "SDL_uikitview"), ("strong", "PulpRenderLoopDisplayLinkTarget"),
+                           ("local", "GpuRuntimeMetalView"), ("local", "VellumMirrorMetalView"),
+                           ("local", "SDLUITextField_cd34"), ("local", "HIDBLEManager")):
+            with self.subTest(name=name):
+                (error,) = self.errors({"libother.a": [(kind, "_OBJC_CLASS_$_" + name)]})
+                self.assertIn(f"libother.a: the Objective-C class {name} lacks", error)
+        self.assertEqual(self.errors({"libother.a": [
+            ("local", "_OBJC_CLASS_$_SDL_uikitview_ab12"), ("strong", "_OBJC_CLASS_$_VellumTouchView"),
+            ("undefined", "_OBJC_CLASS_$_UIView")]}), [])
+
     def test_every_anchor_is_defined_and_forced_by_its_target(self):
         cmake = (ROOT / "integrations/vellum-auv3-ios/CMakeLists.txt").read_text()
         source = (ROOT / "integrations/vellum-auv3-ios/ios_au_editor_controller.mm").read_text()
@@ -131,6 +142,15 @@ class Prelink(unittest.TestCase):
         self.assertEqual((found["_vellum_draw"], found["_inflate"], found["_table"]), ("strong", "local", "local"))
         self.assertTrue(tool.self_registering(first))
         self.assertEqual(first.read_bytes(), self.prelink([code], [zlib], output="again.o").read_bytes())
+
+    def test_a_class_made_local_is_still_reported(self):
+        source = ("#import <Foundation/Foundation.h>\n@interface SDL_uikitview : NSObject\n@end\n"
+                  "@implementation SDL_uikitview\n@end\nint vellum_draw(void) { return 1; }\n")
+        code = self.archive("libcode.a", source, suffix=".m")
+        found = tool.symbols(self.prelink([code]))
+        self.assertIn(("local", "_OBJC_CLASS_$_SDL_uikitview"), found)
+        (error,) = tool.untagged_classes({PROVIDER: found}, PROVIDER)
+        self.assertIn("SDL_uikitview lacks", error)
 
     def test_a_missing_symbol_of_ours_is_refused_unless_an_archive_beside_defines_it(self):
         code = self.archive("libcode.a", "int vellum_other(void); int vellum_draw(void) { return vellum_other(); }\n")
