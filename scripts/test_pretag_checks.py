@@ -156,12 +156,14 @@ class Fixture(unittest.TestCase):
             return replay
 
         started = pc.datetime.now(pc.timezone.utc).replace(microsecond=0)
-        with mock.patch.object(pc, "Runner", side_effect=runner):
+        with mock.patch.object(pc, "Runner", side_effect=runner), \
+                mock.patch.object(pc, "require_dry_run") as rehearsed:
             self.assertEqual(pc.main([
                 "--root", str(self.root), "--tag", "v0.1.10", "--commit", self.commit,
                 "--snapshot-output", str(output / snapshot.name),
                 "--release-bump-output", str(output / evidence.name), "--pretag-replay",
             ]), 0)
+        rehearsed.assert_called_once_with(self.root.resolve(), "v0.1.10", self.commit)
         exported = json.loads((output / snapshot.name).read_text())
         captured = pc.datetime.fromisoformat(exported.pop("captured_at").replace("Z", "+00:00"))
         self.assertGreaterEqual(captured, started)
@@ -169,6 +171,29 @@ class Fixture(unittest.TestCase):
         self.assertEqual(exported, json.loads(snapshot.read_text()))
         self.assertEqual((output / evidence.name).read_bytes(), evidence.read_bytes())
         self.assertEqual(self.ran(), [check.step for check in pc.CHECKS])
+
+    def test_the_selector_refuses_the_tag_without_a_green_dry_run(self) -> None:
+        import release_dry_run  # noqa: PLC0415
+        selector = ["--tag", "v0.1.10", "--commit", self.commit, "--root", str(self.root)]
+        replay = [*selector, "--pretag-replay", "--snapshot-output", str(self.temp / "a"),
+                  "--release-bump-output", str(self.temp / "b")]
+        refused = release_dry_run.DryRunError("sdk-android-release concluded failure: https://example/runs/1")
+        for args, job, checks, expected, asked in (
+                (replay, "select-release-commit", 0, 1, True), (replay, "", 0, 1, True),
+                (replay, "select-release-commit", 1, 1, False),  # a content failure refuses without the wait
+                (replay, "sign-dry-run-tag", 0, 0, False), (selector, "", 0, 0, False)):
+            with self.subTest(job=job, checks=checks, replay=args is replay), \
+                    mock.patch.dict(os.environ, GITHUB_JOB=job, GITHUB_RUN_ID="41", GITHUB_RUN_ATTEMPT="2"), \
+                    mock.patch.object(pc, "Runner") as runner, \
+                    mock.patch.object(release_dry_run, "require_green", side_effect=refused) as green, \
+                    mock.patch("sys.stderr") as stderr:
+                runner.return_value.main.return_value = checks
+                self.assertEqual(pc.main(args), expected)
+                self.assertEqual(green.called, asked)
+                if asked:
+                    green.assert_called_once_with(self.root.resolve(), self.commit, "0.1.10", 41, 2)
+                    said = "".join(call.args[0] for call in stderr.write.call_args_list)
+                    self.assertIn("sdk-android-release concluded failure: https://example/runs/1", said)
 
     def test_explicit_selector_replay_requires_both_destinations(self) -> None:
         for missing in ("--snapshot-output", "--release-bump-output"):
