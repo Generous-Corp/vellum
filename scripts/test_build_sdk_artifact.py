@@ -1475,13 +1475,24 @@ class TargetsAndToolchains(unittest.TestCase):
                 self.assertEqual(builder.target_name(), expected)
 
     def test_darwin_keeps_the_prefix_map_flags_for_every_language(self):
-        temporary = Path("/tmp/vellum-sdk-artifact-abcdefgh")
+        temporary = Path("/nowhere/vellum-sdk-artifact-abcdefgh")
         flags = builder.deterministic_build_flags("darwin-arm64", temporary, "/vellum-sdk-artifact")
         expected = (f"-ffile-prefix-map={temporary}=/vellum-sdk-artifact "
                     f"-fmacro-prefix-map={temporary}=/vellum-sdk-artifact "
                     f"-fdebug-prefix-map={temporary}=/vellum-sdk-artifact")
         self.assertEqual(flags, {f"CMAKE_{language}_FLAGS": expected
                                  for language in ("C", "CXX", "OBJC", "OBJCXX")})
+
+    def test_a_temporary_root_behind_a_link_is_mapped_in_both_spellings(self):
+        # A macOS temporary directory is under /var, which links to /private/var.
+        with tempfile.TemporaryDirectory() as text:
+            real = Path(text).resolve() / "real"
+            real.mkdir()
+            link = real.with_name("link")
+            link.symlink_to(real)
+            flags = builder.deterministic_build_flags("darwin-x64", link, "/c")["CMAKE_CXX_FLAGS"].split()
+        self.assertEqual(flags, [f"-f{kind}-prefix-map={root}=/c" for root in (link, real)
+                                 for kind in ("file", "macro", "debug")])
 
     def test_linux_always_links_a_build_id(self):
         flags = builder.deterministic_build_flags("linux-x64", Path("/t"), "/c")

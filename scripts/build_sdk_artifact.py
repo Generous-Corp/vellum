@@ -897,11 +897,13 @@ def deterministic_build_flags(target: str, temporary: Path,
         return {f"CMAKE_{name}_FLAGS_INIT": "/Brepro" for name in (
             "C", "CXX", "EXE_LINKER", "SHARED_LINKER", "STATIC_LINKER",
         )}
-    path_map_flags = " ".join((
-        f"-ffile-prefix-map={temporary}={canonical_root}",
-        f"-fmacro-prefix-map={temporary}={canonical_root}",
-        f"-fdebug-prefix-map={temporary}={canonical_root}",
-    ))
+    # macOS temporary directories sit under /var, a link to /private/var, and
+    # CMake gives fetched sources the resolved spelling. Map both.
+    path_map_flags = " ".join(
+        f"-f{kind}-prefix-map={root}={canonical_root}"
+        for root in dict.fromkeys((temporary, temporary.resolve()))
+        for kind in ("file", "macro", "debug")
+    )
     flags = {f"CMAKE_{language}_FLAGS": path_map_flags
              for language in ("C", "CXX", "OBJC", "OBJCXX")}
     if target.startswith("linux-"):
