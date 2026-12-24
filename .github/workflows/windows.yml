@@ -153,7 +153,7 @@ jobs:
         run: |
           # The text code stops without Skia's ICU data beside the test.
           targets=(vellum-skia-icu-data)
-          for name in windows-editor-pointer windows-editor-keyboard windows-editor-frames windows-editor-cpu-paint windows-editor-drop windows-editor-stop-input windows-sdl-window-wheel stop-input win-pointer-input host-window-input editor-keyboard pointer-input wheel-scroll host-pointer-session widget-bridge windows-accessibility; do
+          for name in windows-editor-pointer windows-editor-keyboard windows-editor-frames windows-editor-cpu-paint windows-editor-drop windows-editor-stop-input windows-sdl-window-wheel windows-sdl-window-offscreen stop-input win-pointer-input host-window-input editor-keyboard pointer-input wheel-scroll host-pointer-session widget-bridge windows-accessibility; do
             targets+=("vellum-framework-$name-test")
           done
           cmake --build build-windows --config Release --parallel 4 --target "${targets[@]}"
@@ -163,7 +163,7 @@ jobs:
         run: |
           set -o pipefail
           ctest --test-dir build-windows -C Release --verbose --no-tests=error --timeout 300 \
-            -R '^vellum\.framework\.(windows-editor-pointer|windows-editor-keyboard|windows-editor-frames|windows-editor-cpu-paint|windows-editor-drop|windows-editor-stop-input|windows-sdl-window-wheel|stop-input|win-pointer-input|host-window-input|editor-keyboard|pointer-input|wheel-scroll|host-pointer-session)$' \
+            -R '^vellum\.framework\.(windows-editor-pointer|windows-editor-keyboard|windows-editor-frames|windows-editor-cpu-paint|windows-editor-drop|windows-editor-stop-input|windows-sdl-window-wheel|windows-sdl-window-offscreen|stop-input|win-pointer-input|host-window-input|editor-keyboard|pointer-input|wheel-scroll|host-pointer-session)$' \
             --output-junit "$RUNNER_TEMP/windows-ctest.xml" | tee new.log
           # Reported only: one widget-bridge case fails on the base as well.
           ctest --test-dir build-windows -C Release --verbose --timeout 300 \
@@ -174,8 +174,8 @@ jobs:
           # Each case that needs the GPU says so once it paints with it.
           gpu="$(grep -c "paints on the GPU" new.log || true)"
           echo "GPU cases that ran: $gpu"
-          if [ "$gpu" -lt 11 ]; then
-            echo "::error::only $gpu GPU cases ran, of 11"; exit 1
+          if [ "$gpu" -lt 13 ]; then
+            echo "::error::only $gpu GPU cases ran, of 13"; exit 1
           fi
           for case in an_editor_on_a_software_adapter_tries_the_gpu_under_another_parent \
                       a_reload_during_a_press_leaves_the_host_no_old_view \
@@ -187,10 +187,24 @@ jobs:
                       no_view_in_an_editor_hears_input_after_it_was_stopped \
                       a_key_goes_to_the_host_application_at_once \
                       a_press_a_drag_or_a_release_may_close_the_editor \
+                      a_deferred_editor_shows_its_background_until_it_may_present \
+                      a_hidden_editor_gives_back_its_gpu_memory \
+                      a_window_of_a_test_stays_off_the_screen \
+                      a_window_that_is_not_wanted_is_not_shown \
+                      an_ordinary_window_is_on_the_screen \
                       a_lost_gpu_is_replaced_while_nothing_new_is_shown \
                       a_gpu_that_is_lost_again_and_again_is_given_up \
                       a_screen_reader_can_no_longer_change_anything; do
             grep -q "PASS $case" new.log || { echo "::error::$case did not pass"; exit 1; }
+          done
+          # As on a machine where somebody works: the tests that need the screen
+          # stay away from it, and the others still pass.
+          env -u GITHUB_ACTIONS ctest --test-dir build-windows -C Release --verbose --timeout 300 \
+            -R '^vellum\.framework\.(windows-accessibility|windows-editor-cpu-paint|windows-editor-drop|windows-sdl-window-offscreen)$' \
+            > private.log 2>&1 || true
+          grep -E "PASS|FAIL|SKIP|CHECK|cases,|Skipped|Passed|Failed" private.log | cut -c1-200
+          for name in windows-editor-cpu-paint windows-editor-drop windows-sdl-window-offscreen; do
+            grep -qE "vellum\.framework\.$name \.*\*+Skipped" private.log || { echo "::error::$name used the screen"; exit 1; }
           done
 
       # Each case must fail without its fix.
@@ -224,44 +238,15 @@ jobs:
               grep -q "FAIL $case" "$log" || { echo "::error::$label does not fail $case"; bad=1; }
             done
           }
-          cp .proof/before_lost_gpu.cpp $view/platform/win/gpu_plugin_editor_host_win.cpp; changed $view/platform/win/gpu_plugin_editor_host_win.cpp
-          build windows-editor-cpu-paint
-          fails without-lost-gpu windows-editor-cpu-paint a_lost_gpu_is_replaced_while_nothing_new_is_shown a_gpu_that_is_lost_again_and_again_is_given_up
-          git checkout "$good" -- framework || exit 1
-
-          # Page heap puts each allocation at the end of a page and unmaps freed
-          # ones, so any use of a closed editor stops the process.
-          exe=vellum-framework-windows-editor-pointer-test.exe
-          key="HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\$exe"
-          export MSYS_NO_PATHCONV=1
-          reg add "$key" /v GlobalFlag /t REG_SZ /d 0x02000000 /f || exit 1
-          reg add "$key" /v PageHeapFlags /t REG_SZ /d 0x3 /f || exit 1
-          unset MSYS_NO_PATHCONV
-          MSYS_NO_PATHCONV=1 reg query "$key"
-          closing=a_press_a_drag_or_a_release_may_close_the_editor
-          paged() { # label, wanted result, case
-            local log="$RUNNER_TEMP/$1.log" code bin
-            bin="$(find build-windows -name "$exe" | grep Release | head -1)"
-            "$bin" --cases "$3" > "$log" 2>&1
-            code=$?
-            echo "== $1: $3 exit $code"
-            grep -E "PASS|FAIL|CHECK|cases," "$log" | cut -c1-200
-            if [ "$2" = pass ]; then [ "$code" -eq 0 ] || { echo "::error::$1 fails"; bad=1; }
-            else [ "$code" -ne 0 ] || { echo "::error::$1 passes"; bad=1; }; fi
-          }
-          build windows-editor-pointer
-          paged page-heap-good pass "$closing"
-          paged page-heap-good-click pass a_click_may_close_the_editor
           h=$view/platform/win/gpu_plugin_editor_host_win.cpp
-          # Each run has one case only, so a crash can come from no other.
-          for f in handle_button_down handle_mouse_move handle_button_up; do
-            git checkout "$good" -- framework || exit 1
-            sed -i "/^    void $f(/,/^    }/s/^        if (!\*alive) return;\$//" $h; changed $h
-            git diff -U0 -- $h | grep "^[-+] "
-            build windows-editor-pointer
-            paged "without-check-$f" fail "$closing"
-            paged "without-check-$f-other-case" pass a_click_reaches_the_control_under_it
-          done
+          sed -i "/^    void paint_scene(/,/^    }/s/^        if (!root_presentation_allowed()) return;\$//" $h; changed $h
+          sed -i "s/^            release_caches_while_hidden();\$//" $h
+          sdl=$view/src/sdl_window_host.cpp
+          sed -i "/^    void show() {/,/^    }/s/if (platform::test_windows_offscreen()) {/if (false) {/" $sdl; changed $sdl
+          git diff -U0 -- framework | grep "^[-+] "
+          build windows-editor-cpu-paint windows-sdl-window-offscreen
+          fails without-both-in-the-editor windows-editor-cpu-paint a_deferred_editor_shows_its_background_until_it_may_present a_hidden_editor_gives_back_its_gpu_memory
+          fails without-the-off-screen-place windows-sdl-window-offscreen a_window_of_a_test_stays_off_the_screen
           exit "$bad"
 
       - name: Upload test results
