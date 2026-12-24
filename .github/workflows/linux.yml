@@ -40,6 +40,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" fetch
       - name: build
+        id: build
         shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" build
@@ -52,6 +53,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" controls
       - name: commits
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" commits
@@ -61,6 +63,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
+        mode: [plain, vellum]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
@@ -87,4 +90,4 @@ jobs:
       - name: consumer
         shell: bash
         working-directory: ${{ runner.temp }}
-        run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" consumer
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" consumer ${{ matrix.mode }}

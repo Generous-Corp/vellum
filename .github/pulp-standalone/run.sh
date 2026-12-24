@@ -64,7 +64,7 @@ controls)
     "if (echo || width < 1 || height < 1)" "if (echo || width > 0 || height < 1)"
   if [ "${RUNNER_OS:-}" = Windows ]; then
     control "no frames while the window is moved" ${P}_window.cpp \
-      "            live.frame_();" "            (void)live;"
+      "            live.frame_(event->window.windowID);" "            (void)live;"
     control "minimized settings are only raised" ${P}_window.cpp \
       "SDL_RestoreWindow(window_);" "{}"
   else
@@ -80,9 +80,18 @@ controls)
   fi ;;
 consumer)
   # Install the SDK, hide the checkout, and build and run a project outside it.
-  args=(-DPULP_BUILD_TESTS=OFF -DPULP_ENABLE_GPU=OFF)
+  if [ "$2" = vellum ]; then
+    skia=linux-x64; [ "${RUNNER_OS:-}" = Windows ] && skia=windows-x64
+    python3 tools/scripts/fetch_skia_for_release.py $skia --dest external/skia-build 2>&1 | tail -5
+    dir=$PWD; [ "${RUNNER_OS:-}" = Windows ] && dir=$(cygpath -m "$PWD")
+    args=(-DPULP_BUILD_TESTS=OFF -DPULP_ENABLE_GPU=ON -DSKIA_DIR="$dir/external/skia-build"
+      -DPULP_ENABLE_PULP_VELLUM=ON -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON -DPULP_ENABLE_PULP_VELLUM_GRAPH=ON
+      -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON -DPULP_UI_FROM_VELLUM_IN_TREE=ON)
+  else args=(-DPULP_BUILD_TESTS=OFF -DPULP_ENABLE_GPU=OFF); fi
   [ "${RUNNER_OS:-}" = Windows ] && args+=(-DFETCHCONTENT_BASE_DIR="$PWD/fc" -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl)
   configure build-sdk "${args[@]}"
+  grep -E "UI from Vellum|SDL3 enabled" build-sdk-configure.log | head -5 || true
+  grep -c standalone_contract_editor_sdl_window build-sdk/build.ninja
   cmake --build build-sdk --parallel 4 --target pulp-sdk-install-dependencies -- -k 0 > sdk.log 2>&1 || {
     grep -nE "error|FAILED|undefined|unresolved" sdk.log | cut -c1-400 | head -40; exit 1; }
   work=$(cd .. && pwd)/outside; mkdir -p "$work"

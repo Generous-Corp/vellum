@@ -32,6 +32,7 @@ jobs:
         working-directory: ${{ runner.temp }}/pulp
         run: tools/ci/windows_build_env.ps1
       - name: build
+        id: build
         shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" build
@@ -44,11 +45,16 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" controls
       - name: commits
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" commits
 
   consumer:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [plain, vellum]
     runs-on: windows-2022
     timeout-minutes: 150
     steps:
@@ -71,4 +77,4 @@ jobs:
       - name: consumer
         shell: bash
         working-directory: ${{ runner.temp }}
-        run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" consumer
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" consumer ${{ matrix.mode }}
