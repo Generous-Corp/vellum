@@ -17,6 +17,11 @@ emulator. It compiles no Vellum source and sets no mirror build macro.
 - an emoji and two Thai letters come from the system fonts, while an unassigned code
   point draws the missing-glyph box;
 - no GPU time is reported, because Vellum measures it on Metal only;
+- `WindowHost` draws a `View` tree into the app's surface: a surface that arrives before
+  the tree, one destroyed while the tree is being painted, a replaced host, pause while
+  animating, and rotation all end in the right pixels, on screen and read back;
+- without the installed window host, and for a plug-in editor, creation is refused with
+  an error in logcat under the tag `Vellum`;
 - the same pixel check refuses a scene with one wrong colour.
 
 An emulator proves none of this for a phone's own GPU driver.
@@ -37,7 +42,9 @@ python3 scripts/android_installed_consumer.py \
 
 What an app must do, as this one does:
 
-- Register the Dawn bootstrap before any Vellum GPU call, including
+- To draw a `View` tree, call `install_android_window_host()` once and follow
+  `<vellum/view/android_window_host.hpp>`, as `HostActivity` does.
+- To draw with the lower-level GPU API instead, register the Dawn bootstrap before any Vellum GPU call, including
   `VellumGpuSurface.nativeCreate`. There is no Java call for it.
 - Ship `share/vellum/fonts` as assets, copy them to a directory, and pass it as
   `font_directory`. The SDK cannot read fonts inside an APK.

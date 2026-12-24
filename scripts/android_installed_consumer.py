@@ -389,8 +389,21 @@ class Session:
     def count(self, prefix: str) -> int:
         return sum(line.startswith(prefix + " ") for line in self.lines())
 
-    def start(self, *extras: str) -> None:
-        self.emulator.adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", *extras)
+    def start(self, *extras: str, activity: str = "MainActivity") -> None:
+        self.emulator.adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.{activity}", *extras)
+
+    def restart(self, *extras: str, activity: str = "MainActivity") -> None:
+        """Start a new process with an empty log."""
+        self.emulator.adb("shell", "am", "force-stop", PACKAGE)
+        self.emulator.adb("logcat", "-c")
+        self.start(*extras, activity=activity)
+
+    def check_survived(self, pid: str) -> None:
+        if self.pid() != pid:
+            raise CheckFailed("the app was restarted during the run")
+        crashes = self.emulator.adb("logcat", "-d", "-b", "crash").strip()
+        if any(not line.startswith("-----") for line in crashes.splitlines()):
+            raise CheckFailed(f"the crash log is not empty:\n{crashes[-2000:]}")
 
     def pid(self) -> str:
         return self.emulator.adb("shell", "pidof", PACKAGE).strip()
@@ -472,20 +485,79 @@ def check_app(session: Session) -> dict[str, object]:
     adb("shell", "settings", "put", "system", "user_rotation", "0")
     settled(4, "portrait-again", GREY)
 
-    if session.pid() != pid:
-        raise CheckFailed("the app was restarted during the run")
-    crashes = adb("logcat", "-d", "-b", "crash").strip()
-    if any(not line.startswith("-----") for line in crashes.splitlines()):
-        raise CheckFailed(f"the crash log is not empty:\n{crashes[-2000:]}")
+    session.check_survived(pid)
     return evidence
+
+
+def check_host_pixels(line: str, layout: Layout) -> None:
+    """The host's own readback has the surface's size and the four colours."""
+    values = expect_fields(line, width=str(layout.width), height=str(layout.height))
+    colours = [tuple(map(int, colour.split(","))) for colour in values["colours"].split(";")]
+    if len(colours) != 4 or not all(map(near, colours, QUADRANTS.values())):
+        raise CheckFailed(f"the host drew {colours}, not {list(QUADRANTS.values())}")
+
+
+def check_window_host(session: Session) -> dict[str, object]:
+    """The SDK's own window host, through every way its surface can come and go."""
+    adb = session.emulator.adb
+    activity = "HostActivity"
+    session.restart(activity=activity)
+    expect_fields(session.wait("host-install"), early="0", editor="0", first="1", second="1")
+    expect_fields(session.wait("host-surface"), tree="0", attached="0")
+    expect_fields(session.wait("host-tree"), surface_first="1", attached="1")
+    pid = session.pid()
+    checked: list[str] = []
+
+    def settled(layouts: int, name: str) -> Layout:
+        checked.append(name)
+        layout = Layout(session.wait("layout", layouts))
+        expect_fields(session.wait("host-idle", len(checked)), paints="0")
+        check_host_pixels(session.wait("host-pixels", len(checked)), layout)
+        screen = session.shot(f"host-{name}")
+        for (x, y), colour in QUADRANTS.items():
+            expect_colour(screen, f"{name} quadrant", layout.fraction(x, y), colour)
+        return layout
+
+    settled(1, "surface-before-tree")
+    refused = adb("logcat", "-d", "-v", "raw", "-s", "Vellum:E")
+    for message in ("no Android window host is installed", "no plug-in editor host on Android"):
+        if message not in refused:
+            raise CheckFailed(f"logcat has no Vellum error saying {message!r}")
+
+    session.start("--es", "step", "drop", activity=activity)
+    expect_fields(session.wait("host-dropped"), attached_in_paint="0", submitted="0",
+                  reattached="1")
+    settled(1, "destroyed-while-painting")
+    session.start("--es", "step", "recreate", activity=activity)
+    settled(1, "replaced-host")
+
+    session.start("--es", "step", "animate", activity=activity)
+    time.sleep(2)
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    paused = fields(session.wait("host-destroyed"))["paints"]
+    drawn = int(paused) - 3
+    if drawn < 30:
+        raise CheckFailed(f"an animating host painted only {drawn} times in two seconds")
+    time.sleep(1)
+    session.start(activity=activity)
+    resumed = fields(session.wait("host-resumed", session.count("host-paused") + 1))["paints"]
+    if resumed != paused:
+        raise CheckFailed(f"the host painted while paused: {paused} became {resumed}")
+    settled(2, "paused-while-animating")
+
+    adb("shell", "settings", "put", "system", "user_rotation", "1")
+    layout = settled(3, "landscape")
+    if layout.width <= layout.height:
+        raise CheckFailed(f"rotation left a {layout.width}x{layout.height} view")
+    adb("shell", "settings", "put", "system", "user_rotation", "0")
+    settled(4, "portrait-again")
+    session.check_survived(pid)
+    return {"checked": checked, "animated_paints": drawn}
 
 
 def check_wrong_colour_fails(session: Session) -> str:
     """The same pixel check must refuse a scene drawn with one wrong quadrant."""
-    adb = session.emulator.adb
-    adb("shell", "am", "force-stop", PACKAGE)
-    adb("logcat", "-c")
-    session.start("--ez", "wrong_colour", "true")
+    session.restart("--ez", "wrong_colour", "true")
     layout = Layout(session.wait("layout"))
     session.wait("burst")
     try:
@@ -538,6 +610,8 @@ def main() -> int:
         session = Session(emulator, work)
         receipt["checks"] = check_app(session)
         (work / "app.log").write_text(emulator.adb("logcat", "-d"))
+        receipt["window_host"] = check_window_host(session)
+        (work / "host.log").write_text(emulator.adb("logcat", "-d"))
         receipt["wrong_colour_refused"] = check_wrong_colour_fails(session)
         receipt["result"] = "passed"
         return 0

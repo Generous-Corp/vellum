@@ -8,7 +8,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Vellum CONFIG REQUIRED
     PATHS "${VELLUM_SDK_PREFIX}/lib/cmake/Vellum" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 
-add_library(vellum_installed_test SHARED app.cpp)
+add_library(vellum_installed_test SHARED app.cpp window_host.cpp)
 target_link_libraries(vellum_installed_test PRIVATE
     Vellum::Gpu Vellum::DawnHeaders Vellum::MirrorView_core Vellum::MirrorRender_2d
     Vellum::MirrorCanvas Vellum::MirrorFoundation android log)
