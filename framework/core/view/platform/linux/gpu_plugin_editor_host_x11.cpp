@@ -10,6 +10,7 @@
 #include <vellum/view/window_host.hpp>
 #include <vellum/render/gpu_loss.hpp>
 #include <vellum/render/gpu_pass.hpp>
+#include <vellum/render/gpu_proc_installer.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include "include/core/SkMilestone.h"
@@ -26,6 +27,7 @@
 #include <bitset>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <utility>
 
 namespace vellum::view::detail {
@@ -676,25 +678,35 @@ private:
     }
 
     bool create_surface() {
+        std::string error;
+        if (!render::ensure_editor_dawn_procs(&error))
+            return no_gpu_painting("Dawn is not available: " + error);
         gpu_ = render::GpuSurface::create_dawn();
-        if (!gpu_) return false;
+        if (!gpu_) return no_gpu_painting("this build has no Dawn device");
         render::GpuSurface::Config config;
         config.width = static_cast<uint32_t>(size_.width * scale_factor_);
         config.height = static_cast<uint32_t>(size_.height * scale_factor_);
         config.vsync = vsync_;
         render::GpuSurface::X11NativeHandle native{display_, window_};
         config.native_surface_handle = &native;
-        if (!gpu_->initialize(config)) return false;
+        if (!gpu_->initialize(config))
+            return no_gpu_painting("the X11 surface did not initialize");
         render::SkiaSurface::Config skia_config;
         skia_config.width = size_.width;
         skia_config.height = size_.height;
         skia_config.scale_factor = scale_factor_;
         skia_ = render::SkiaSurface::create(*gpu_, skia_config);
-        if (!skia_ || !skia_->is_available()) return false;
+        if (!skia_ || !skia_->is_available())
+            return no_gpu_painting("Skia could not draw on the surface");
         auto device = render::GpuDevice::from_surface(*gpu_);
-        if (!device) return false;
+        if (!device) return no_gpu_painting(device.error().message);
         gpu_device_ = std::move(device).value();
         return true;
+    }
+
+    bool no_gpu_painting(const std::string& reason) {
+        runtime::log_error("Plug-in editor: no GPU painting, {}", reason);
+        return false;
     }
 
     // Observers hear that the surface is gone while it still exists, and one of
