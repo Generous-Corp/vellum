@@ -100,15 +100,23 @@ def output_path(project: Path, value: str | None, default: str, label: str) -> P
     return path
 
 
+# The SDK targets that carry the application backend, and the slices a native
+# component is built for so it loads wherever the packaged app runs.
+COMPONENT_ARCHITECTURES = {
+    "darwin-arm64": ("arm64",),
+    "darwin-universal": ("arm64", "x86_64"),
+}
+
+
 def sdk_root() -> Path:
     configured = os.environ.get("VELLUM_SDK_ROOT")
     if not configured:
         raise BackendFailure("VELLUM_SDK_ROOT is required", status="invalid_sdk")
     root = Path(configured).expanduser().resolve()
     metadata = load_json(root / "metadata.json", "vellum.sdk-artifact.v1", "sdk_metadata")
-    if metadata.get("target") != "darwin-arm64" or metadata.get("capabilities", {}).get("gpu_renderer") is not True:
+    if metadata.get("target") not in COMPONENT_ARCHITECTURES or metadata.get("capabilities", {}).get("gpu_renderer") is not True:
         raise BackendFailure(
-            "Installed SDK does not provide the macOS arm64 GPU application backend",
+            "Installed SDK does not provide the macOS GPU application backend",
             status="capability_unavailable",
             exit_code=4,
         )
@@ -332,6 +340,7 @@ def build_component_modules(
     projected_abi = include_root / "vellum/components/abi.h"
     projected_abi.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(abi, projected_abi)
+    architectures = [flag for arch in COMPONENT_ARCHITECTURES[metadata["target"]] for flag in ("-arch", arch)]
     compiler = component_compiler()
     macos_sdk = component_sdk_root()
     destination.mkdir(parents=True)
@@ -344,7 +353,7 @@ def build_component_modules(
         validate_component_source(source)
         output = destination / f"{declaration['id']}.dylib"
         run_checked([
-            compiler, "-std=c++20", "-dynamiclib", "-fvisibility=hidden",
+            compiler, *architectures, "-std=c++20", "-dynamiclib", "-fvisibility=hidden",
             "-fvisibility-inlines-hidden", "-DVELLUM_COMPONENT_BUILD=1",
             "-isysroot", str(macos_sdk),
             f"-mmacosx-version-min={MACOS_MINIMUM_VERSION}",

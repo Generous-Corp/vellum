@@ -85,6 +85,7 @@ EXPECTED_RUNNERS = {
         '["macos-15"]',
     ),
     "sdk-release.yml": ("__mixed__", ""),
+    "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
     "sdk-linux-arm64.yml": (
         "VELLUM_LINUX_ARM64_SDK_RUNS_ON_JSON",
         '["ubuntu-24.04-arm"]',
@@ -177,16 +178,19 @@ STERILE_RUNS_ON = (
 # Helper jobs in gpu-macos.yml, by name, with their exact runner. They never
 # run a proof, so they are not held to the GPU selector.
 GPU_HOSTED_JOBS = {
-    "sdk-android-release": "runs-on: ubuntu-latest",
     "sdk-intel-release": "runs-on: macos-15-intel",
-    "sdk-ios-device-release": "runs-on: macos-15",
-    "sdk-ios-simulator-release": "runs-on: macos-15",
     "cancel-destroyed-groups": "runs-on: ubuntu-24.04",
     "gpu-input-key-lookup": "runs-on: ubuntu-24.04",
     "decide": DECIDE_RUNS_ON,
     # Builds no GPU proof: the off-slot packaging measurement, always hosted
     # because it executes merge-group candidate code.
     "gpu-package-offslot": "runs-on: macos-15",
+}
+# The iOS and Android SDK legs, outside the release until they qualify.
+MOBILE_SDK_JOBS = {
+    "sdk-ios-device-release": "macos-15",
+    "sdk-ios-simulator-release": "macos-15",
+    "sdk-android-release": "ubuntu-latest",
 }
 # decide runs only when switched on and only where it can decide, so with the
 # variable unset the proof job starts exactly as it did before.
@@ -499,7 +503,7 @@ PULP_VIEW_AUDIO_FETCHES = {
     PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH,
     "sdk-release.yml": PULP_VIEW_AUDIO_RELEASE_FETCH,
 }
-# The iOS release legs run as independent jobs, so each materializes the same
+# The iOS SDK legs run as independent jobs, so each materializes the same
 # attested archive in its own output directory. Keep both forms byte-for-byte
 # reviewed just like the shared fetch above.
 PULP_VIEW_AUDIO_IOS_FETCHES = {
@@ -529,7 +533,7 @@ PULP_VIEW_AUDIO_IOS_FETCHES = {
             --json > "$RUNNER_TEMP/sdk-ios-simulator/pulp-view-audio-archive.json"''',
 }
 PULP_VIEW_AUDIO_IOS_FETCHES_BY_WORKFLOW = {
-    PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_IOS_FETCHES,
+    "sdk-mobile-qualification.yml": PULP_VIEW_AUDIO_IOS_FETCHES,
 }
 # The single use of the pinned repository outside the fetch step.
 PINNED_PULP_GIT_DIR_USE = f"            --mirror-edge-pulp-root {PINNED_PULP_GIT_DIR} \\"
@@ -1855,13 +1859,19 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         legacy = {f"{self.records.ROOT}/{key}" for key in ("linux-x64", "windows-x64")}
         platform_dirs = {f"{self.records.ROOT}/{key}" for key in self.records.IDENTITIES
                          if key != self.records.RECEIPT_PLATFORM}
-        self.assertEqual(set(dirs), platform_dirs - legacy)
+        # Ledger rows are declared only to be counted: a new row file must not read as a planted one.
+        ledger = "provenance/framework/ports.d"
+        self.assertEqual(set(dirs), (platform_dirs - legacy) | {ledger})
+        self.assertEqual(dirs[ledger]["exclude"], ["*"])
         self.assertEqual({str(Path(entry["path"]).parent) for entry in paths}, legacy)
-        self.assertEqual(self.review["generated_index_inputs"], [self.records.INDEX])
+        self.assertEqual(self.review["generated_index_inputs"],
+                         [self.records.INDEX, "provenance/framework/ports.d-manifest.json"])
         reference = {name: paths[0][name] for name in ("proof_check", "proof_step", "proof_inputs")}
         for entry in self.declared:
             with self.subTest(entry=entry.get("dir", entry.get("path"))):
                 self.assertEqual({name: entry[name] for name in reference}, reference)
+                if entry.get("dir") == ledger:
+                    continue
                 if "dir" in entry:
                     self.assertEqual(entry["exclude"], ["record.json"])
                 elif entry in paths:
@@ -1962,9 +1972,8 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
             row.parent.mkdir(parents=True)
             row.write_bytes(b"{}\n")
             manifest.write_text(json.dumps({
-                "schema": "vellum.framework-ports-d-manifest.v1",
-                "rows": [{"file": row.relative_to(root).as_posix(),
-                          "sha256": hashlib.sha256(row.read_bytes()).hexdigest()}],
+                "schema": "vellum.framework-ports-d-manifest.v2",
+                "rows": {row.relative_to(root).as_posix(): hashlib.sha256(row.read_bytes()).hexdigest()},
             }), encoding="utf-8")
             row.write_bytes(row.read_bytes() + b"\n")
             errors = verifier.ports_manifest_errors(root)
@@ -2803,6 +2812,10 @@ class RunnerPolicyTests(unittest.TestCase):
                     len(GPU_HOSTED_JOBS),
                     "a hosted selector appears outside the hosted helper jobs",
                 )
+            if path.name == "sdk-mobile-qualification.yml":
+                document = load_workflow_strict(text)
+                self.assertEqual({job: body["runs-on"] for job, body in document["jobs"].items()}, MOBILE_SDK_JOBS)
+                continue
             if path.name == "sdk-release.yml":
                 jobs = workflow_jobs(text)
                 selector = "runs-on: ${{ fromJSON(vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}"
@@ -3490,21 +3503,35 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("vellum.provider-exports-in-tree", checks)
         self.assertIn("vellum.framework.modifier-keys", checks)
 
-    def test_android_release_produces_both_abi_artifacts(self) -> None:
-        gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
-        jobs = workflow_jobs(gpu)
+    def test_mobile_qualification_is_not_a_release_producer(self) -> None:
+        def triggers(document: dict) -> dict:
+            # YAML 1.1 reads `on` as true, and each parser spells that key its own way.
+            return next(document[key] for key in ("on", True, "true") if key in document)
+
+        document = load_workflow_strict((WORKFLOWS / "sdk-mobile-qualification.yml").read_text())
+        self.assertEqual(set(triggers(document)), {"workflow_dispatch", "schedule"})
+        self.assertEqual(document["permissions"], {"actions": "read", "attestations": "read", "contents": "read"})
+        for job in MOBILE_SDK_JOBS:
+            self.assertNotIn("if", document["jobs"][job])
+        release = load_workflow_strict((WORKFLOWS / "sdk-release.yml").read_text())
+        producers = triggers(release)["workflow_run"]["workflows"]
+        self.assertEqual(producers, [load_workflow_strict((WORKFLOWS / "gpu-macos.yml").read_text())["name"]])
+
+    def test_android_qualification_produces_both_abi_artifacts(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "sdk-mobile-qualification.yml").read_text())
         self.assertIn("sdk-android-release", list(jobs))
         producer = jobs["sdk-android-release"]
         for line in ("    name: sdk-android-release", "    runs-on: ubuntu-latest"):
             self.assertIn(line, producer.splitlines())
-        self.assertIn("github.event_name == 'push'", producer)
-        for ref in ("refs/tags/v", "refs/tags/dry-run/v"):
-            self.assertIn(f"startsWith(github.ref, '{ref}')", producer)
         for forbidden in ("    strategy:", "    environment:", "continue-on-error:", "secrets."):
             self.assertNotIn(forbidden, producer)
         self.assertIn("persist-credentials: false", producer)
         self.assertIn("ANDROID_NDK_VERSION: 30.0.14904198", producer)
         steps = job_step_blocks(producer)
+        # A preview NDK reports Pkg.Revision with a suffix (30.0.14904198-beta1),
+        # and only Pkg.BaseRevision equals the version sdkmanager installs.
+        install = steps["Install the pinned NDK"]
+        self.assertIn('grep -Fx "Pkg.BaseRevision = $ANDROID_NDK_VERSION"', install)
         build = steps["Build both Android SDKs"]
         for required in ("for abi in arm64-v8a x86_64", "--target", "--android-ndk",
                          "build_sdk_artifact.py", "compare_sdk_archives.py",
@@ -3529,6 +3556,10 @@ class RunnerPolicyTests(unittest.TestCase):
         for ref in ("refs/tags/v", "refs/tags/dry-run/v"):
             self.assertIn(f"startsWith(github.ref, '{ref}')", producer)
         self.assertIn("runs-on: macos-15-intel", producer)
+        # The selector knows the job by this name; without it, only a 60-minute
+        # timeout identifies it, and the job's four builds need longer.
+        self.assertIn("    name: sdk-intel-release", producer.splitlines())
+        self.assertIn("    timeout-minutes: 180", producer.splitlines())
         self.assertIn("name: vellum-gpu-macos-intel-evidence", producer)
         self.assertIn("compare_sdk_archives.py", producer)
 
@@ -3554,8 +3585,7 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertEqual(outputs["legacy-only"], "true")
             self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
                              ["darwin-arm64"])
-            android_producer = workflow_jobs(gpu)["sdk-android-release"]
-            workflow.write_text(gpu.replace("  sdk-android-release:\n" + android_producer, ""))
+            workflow.write_text(gpu)
             git("add", ".github")
             git("commit", "-q", "-m", "Intel release")
             new = git("rev-parse", "HEAD")
@@ -3567,12 +3597,27 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertEqual(outputs["legacy-only"], "false")
             matrix = json.loads(outputs["matrix"])
             self.assertEqual([leg["platform"] for leg in matrix["include"]],
-                             ["darwin-arm64", "darwin-x64", "ios-device-arm64", "ios-simulator-arm64"])
+                             ["darwin-arm64", "darwin-x64"])
             self.assertEqual(matrix["include"][1]["source_artifact"],
                              "vellum-gpu-macos-intel-evidence")
-            workflow.write_text(gpu)
+            # The mobile legs return to the release by moving back into this file.
+            mobile = workflow_jobs((WORKFLOWS / "sdk-mobile-qualification.yml").read_text())
+            with_mobile = gpu.rstrip("\n") + "\n\n" + "\n".join(
+                f"  {job}:\n{body.rstrip()}\n" for job, body in mobile.items())
+            for half in ("sdk-ios-device-release", "sdk-ios-simulator-release"):
+                workflow.write_text(with_mobile.replace(f"  {half}:\n{mobile[half].rstrip()}\n", ""))
+                git("add", ".github")
+                git("commit", "-q", "-m", f"without {half}")
+                output.write_text("")
+                result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True, text=True,
+                                        env={**os.environ, "SOURCE_COMMIT": git("rev-parse", "HEAD"),
+                                             "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT)})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("iOS release jobs must be declared together", result.stderr)
+                self.assertEqual(output.read_text(), "")
+            workflow.write_text(with_mobile)
             git("add", ".github")
-            git("commit", "-q", "-m", "Android release producer")
+            git("commit", "-q", "-m", "mobile release producers")
             android_source = git("rev-parse", "HEAD")
             output.write_text("")
             subprocess.run(["bash", "-c", selector], cwd=root, check=True,
@@ -3635,11 +3680,12 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)", root)
         self.assertIn('"--provider-map=${_map}"', root)
         # The effective architecture falls back to the compiler's default, and
-        # the arm64-pinned design pipeline refuses an x86_64 configure where it is built.
+        # the design pipeline builds for it: the Intel universal leg carries these tools.
         self.assertRegex(root, r'if\(NOT VELLUM_TARGET_ARCHITECTURE\)\s+set\(VELLUM_TARGET_ARCHITECTURE "\$\{CMAKE_SYSTEM_PROCESSOR\}"\)')
-        pipeline = (ROOT / "authoring/design_pipeline/CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertRegex(pipeline, r'return\(\)\s+endif\(\)\s+(#[^\n]*\n\s*)*if\(VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64"\)\s+message\(FATAL_ERROR\s+"Vellum: the design pipeline is arm64-only')
-        self.assertLess(pipeline.index("the design pipeline is arm64-only"), pipeline.index("add_library(vellum-design-pipeline"))
+        for path in ("CMakeLists.txt", "design_debug/CMakeLists.txt"):
+            pipeline = (ROOT / "authoring/design_pipeline" / path).read_text(encoding="utf-8")
+            pins = re.findall(r"OSX_ARCHITECTURES\s+(\S+)", pipeline)
+            self.assertEqual(set(pins), {"${VELLUM_TARGET_ARCHITECTURE}"}, path)
         block = root[root.index(guard):]
         provider_block = block[:block.index("\n        add_executable(vellum-legacy-config-caller-test")]
         for name in ("vellum.provider-exports-in-tree", "vellum.provider-public-api",
@@ -3686,8 +3732,8 @@ class RunnerPolicyTests(unittest.TestCase):
         gpu = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
         jobs = workflow_jobs(gpu)
         self.assertEqual(sorted(jobs), ["cancel-destroyed-groups", "decide", "gpu-input-key-lookup",
-                                        "gpu-macos-arm64", "gpu-package-offslot", "sdk-android-release", "sdk-intel-release",
-                                        "sdk-ios-device-release", "sdk-ios-simulator-release", "sterile-consumer"])
+                                        "gpu-macos-arm64", "gpu-package-offslot", "sdk-intel-release",
+                                        "sterile-consumer"])
         # A job skipped because a job it needs failed reports a passing required
         # check, so neither proof job may depend on the helper. The proof job
         # needs only decide, and runs whatever it concluded.
@@ -3736,10 +3782,13 @@ class RunnerPolicyTests(unittest.TestCase):
             "Prove and install the gpu-runtime package for mirror consumers",
             "Prove the RmlUi SDK archive is reproducible and consumable",
             "Build matching universal application payload",
-            "Build both Android SDKs",
             "Build the Intel SDK twice and compare the archives",
+        ])
+        steps, _ = workflow_items(files[".github/workflows/sdk-mobile-qualification.yml"])
+        self.assertEqual([step["name"] for step in steps if runs_archive_proof(step)], [
             "Build the device SDK release artifact",
             "Build the simulator SDK release artifact",
+            "Build both Android SDKs",
         ])
         disable = '          CCACHE_DISABLE: "1"\n'
         launcher = '            ${VELLUM_CCACHE_LAUNCHER:+"-DCMAKE_CXX_COMPILER_LAUNCHER=$VELLUM_CCACHE_LAUNCHER"} \\\n'

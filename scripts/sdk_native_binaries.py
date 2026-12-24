@@ -53,6 +53,48 @@ def canonicalize_macho_temp_root(path: Path) -> None:
     path.write_bytes(data)
 
 
+def clear_macho_signature_padding(path: Path) -> None:
+    """Zero the unused bytes between a Mach-O signature and the end of its slot.
+
+    LC_CODE_SIGNATURE reserves more space than the signature blob uses. When
+    codesign replaces a signature it leaves the old bytes in that padding,
+    including page hashes of paths that differ between builds. No page hash
+    covers the padding, so clearing it keeps the signature valid.
+    """
+
+    data = bytearray(path.read_bytes())
+    if len(data) < 32 or data[:4] != b"\xcf\xfa\xed\xfe":
+        raise ArtifactError(f"signed binary is not a thin little-endian Mach-O 64 file: {path}")
+    command_count, command_bytes = struct.unpack_from("<II", data, 16)
+    command_end = 32 + command_bytes
+    if command_end > len(data):
+        raise ArtifactError(f"signed binary has malformed Mach-O load commands: {path}")
+    offset = 32
+    slots: list[tuple[int, int]] = []
+    for _ in range(command_count):
+        if offset + 8 > command_end:
+            raise ArtifactError(f"signed binary has a truncated Mach-O command: {path}")
+        command, size = struct.unpack_from("<II", data, offset)
+        if size < 8 or offset + size > command_end:
+            raise ArtifactError(f"signed binary has an invalid Mach-O command size: {path}")
+        if command == 0x1D:
+            if size != 16:
+                raise ArtifactError(f"signed binary has a malformed LC_CODE_SIGNATURE: {path}")
+            slots.append(struct.unpack_from("<II", data, offset + 8))
+        offset += size
+    if len(slots) != 1:
+        raise ArtifactError(f"signed binary must contain exactly one LC_CODE_SIGNATURE: {path}")
+    start, reserved = slots[0]
+    if reserved < 12 or start + reserved > len(data):
+        raise ArtifactError(f"signed binary has an out-of-range signature: {path}")
+    magic, used = struct.unpack_from(">II", data, start)
+    if magic != 0xFADE0CC0 or not 12 <= used <= reserved:
+        raise ArtifactError(f"signed binary has a malformed signature blob: {path}")
+    padding = reserved - used
+    data[start + used:start + reserved] = bytes(padding)
+    path.write_bytes(data)
+
+
 def native_identity(kind: str, relative: str, commit: str, target: str) -> bytes:
     """A stable 32-byte identity for one installed binary of one SDK build."""
 

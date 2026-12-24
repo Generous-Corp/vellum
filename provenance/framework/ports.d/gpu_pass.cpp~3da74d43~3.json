@@ -1,0 +1,15 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/render/src/gpu_pass.cpp",
+  "origin": "native",
+  "platforms": [
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64"
+  ],
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "The Linux x64 render closure also compiles the existing GPU pass source.",
+  "target": "pulp-render"
+}
