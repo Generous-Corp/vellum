@@ -1410,11 +1410,17 @@ if(WIN32)
         UNITS Vellum::MirrorView_core)
     set_tests_properties(vellum.framework.windows-editor-cpu-paint
         PROPERTIES RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77)
+    vellum_add_framework_test(windows-editor-drop
+        SOURCES windows_editor_drop_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-drop
+        PROPERTIES RESOURCE_LOCK windows-desktop)
+    target_link_libraries(vellum-framework-windows-editor-drop-test PRIVATE ole32 shell32)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
         windows_accessibility_test.cpp windows_editor_pointer_test.cpp
         windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp
-        windows_editor_cpu_paint_test.cpp)
+        windows_editor_cpu_paint_test.cpp windows_editor_drop_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no

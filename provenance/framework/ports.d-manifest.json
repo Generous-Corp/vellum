@@ -46,6 +46,10 @@
       "sha256": "0e303aab2e6ff2e750aa48b0017cc053b0a69344274c1bd481019e4f657addea"
     },
     {
+      "file": "provenance/framework/ports.d/editor_drop_target.hpp~9e385ca5~1.json",
+      "sha256": "7fc46765246d867becc55f03c43c6c492f4147a8d2ca002c98b93eb8b74e9a9a"
+    },
+    {
       "file": "provenance/framework/ports.d/file_dialog_async.cpp~541c7795~1.json",
       "sha256": "f5a373f2955715f507f4ea004177f36bb027b3c2d0649352337addbd66533908"
     },

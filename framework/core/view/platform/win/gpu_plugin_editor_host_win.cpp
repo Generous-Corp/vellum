@@ -20,6 +20,7 @@
 
 #include "../cpu_editor_frame.hpp"
 #include "accessibility_win_internal.hpp"
+#include "editor_drop_target.hpp"
 #include "software_adapter_policy.hpp"
 
 #include <bitset>
@@ -132,6 +133,7 @@ public:
         cancel_retry();
         if (hwnd_)
             SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
+        drops_.close();
         // A control still held would otherwise never hear that its press ended.
         guard_input([this] { lose_pointer(); });
         if (is_attached() && GetFocus() == hwnd_) return_keyboard();
@@ -163,6 +165,8 @@ public:
         const auto alive = pointer_.alive_token();
         ensure_surface();
         if (!*alive || !is_attached()) return;
+        drops_.open(root_, hwnd_, [this](int x, int y) { return root_point(x, y); },
+                    [this] { repaint(); });
         start_frames();
         repaint();
     }
@@ -174,6 +178,7 @@ public:
     void detach() override {
         cancel_retry();
         if (!hwnd_) return;
+        drops_.close();
         const auto alive = pointer_.alive_token();
         guard_input([this] { stop_frames(); });
         if (*alive) guard_input([this] { lose_pointer(); });
@@ -722,6 +727,8 @@ public:
         return vellum_uia_handle_wm_getobject(accessibility_.get(), hwnd, wparam, lparam);
     }
 
+    void handle_window_closing() { drops_.close(); }
+
     void handle_window_destroyed() {
         cancel_retry();
         owns_capture_ = false;
@@ -1059,6 +1066,7 @@ private:
     std::function<void(uint32_t, uint32_t)> resize_callback_;
     HostPointerSession pointer_{root_};
     HoverCursorTracker hover_cursor_;
+    win_drop::DropRegistration drops_;
     ClickCounter clicks_;
     bool owns_capture_ = false;
     bool tracking_leave_ = false;
@@ -1160,6 +1168,9 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
             break;
         case WM_ERASEBKGND:
             return 1;
+        case WM_DESTROY:
+            host->handle_window_closing();
+            break;
         case WM_SIZE:
             host->guard_input([&] { host->handle_size_message(); });
             return 0;
