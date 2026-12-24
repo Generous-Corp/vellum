@@ -458,6 +458,7 @@ class DeclaredUnitsTest(unittest.TestCase):
 
 
 IOS = frozenset({"ios-device-arm64", "ios-simulator-arm64"})
+ANDROID = frozenset({"android-arm64-v8a", "android-x86_64"})
 
 
 class PlatformScopeTest(unittest.TestCase):
@@ -638,12 +639,14 @@ class PlatformScopeTest(unittest.TestCase):
             "framework/core/platform/platform/linux/file_dialog_portal_linux.cpp",
         ):
             with self.subTest(path=path):
-                self.assertEqual(scopes.get(path), expected)
+                # The Android closures compile the same two event backends.
+                android = ANDROID if "/core/events/" in path else frozenset()
+                self.assertEqual(scopes.get(path), expected | android)
 
     def test_shared_linux_sources_keep_macos_and_gain_windows_scope(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"}) | IOS
+        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"}) | IOS | ANDROID
         for directory, sources in (
             ("platform", ("dialog_session", "open_url", "platform_dialogs_stub")),
             ("render", ("gpu_capabilities", "wgsl_compile", "wgsl_diagnostics")),
@@ -719,7 +722,7 @@ class PlatformScopeTest(unittest.TestCase):
     def test_dialog_sources_are_scoped_to_every_platform(self) -> None:
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
-        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"}) | IOS
+        expected = frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"}) | IOS | ANDROID
         for source in ("alert", "file_dialog_async", "popup_menu_async"):
             path = f"framework/core/platform/src/{source}.cpp"
             with self.subTest(path=path):
@@ -812,7 +815,7 @@ class PlatformScopeTest(unittest.TestCase):
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
         self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
-                         frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"}) | IOS)
+                         frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"}) | IOS | ANDROID)
 
     def test_main_thread_dependent_sources_include_linux_arm64_and_windows_x64(self) -> None:
         # These sources are compiled by the platform records for all three
@@ -822,7 +825,7 @@ class PlatformScopeTest(unittest.TestCase):
         for name in ("file_drag.cpp", "file_drag_stub.cpp", "popup_window_stub.cpp"):
             with self.subTest(name=name):
                 self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"),
-                                 frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"}) | IOS)
+                                 frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"}) | IOS | ANDROID)
 
     def test_platform_extensions_preserve_prior_scope_rows(self) -> None:
         rows, errors = fp.load(HERE.parents[1])
@@ -837,7 +840,7 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(name=name):
                 path = f"framework/core/platform/src/{name}"
                 history = [row for row in rows if row["framework_path"] == path
-                           and not IOS & set(row.get("platforms", ()))]
+                           and not (IOS | ANDROID) & set(row.get("platforms", ()))]
                 _, _, prior_scopes_by_path, errors = fp.replay_scoped(history[:-1], set())
                 self.assertEqual(errors, [])
                 self.assertEqual(prior_scopes_by_path.get(path), prior_scope)
