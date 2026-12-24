@@ -1,7 +1,6 @@
 // Files and text dropped on a Windows editor window. Real OLE drags, with the
 // pointer on the window, unless a case is about one call of the protocol.
 
-#include "framework_test.hpp"
 #include "windows_test_window.hpp"
 
 #include "../../framework/core/view/platform/win/editor_drop_target.hpp"
@@ -278,4 +277,4 @@ FRAMEWORK_TEST(a_view_that_throws_refuses_the_drop) {
 
 }  // namespace
 
-int main() { return framework_test::run_all(); }
+int main() { return framework_test::run_all_on_the_screen(); }
