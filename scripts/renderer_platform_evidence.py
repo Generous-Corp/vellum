@@ -89,7 +89,8 @@ TOOLCHAIN_PLATFORMS = WASM_PLATFORMS
 # A release may carry a separate iOS statement. All other platforms share one.
 SEPARATE_ATTESTATION_PLATFORMS = frozenset({"ios-device-arm64", "ios-simulator-arm64"})
 SHARED_ATTESTATION_PLATFORMS = frozenset({
-    "android-arm64-v8a", "android-x86_64", "linux-arm64", "linux-x64", "windows-x64"}) | WASM_PLATFORMS
+    "android-arm64-v8a", "android-x86_64", "linux-arm64", "linux-x64", "windows-arm64",
+    "windows-x64"}) | WASM_PLATFORMS
 
 
 def platform_keys(root: Path) -> set[str]:

@@ -85,7 +85,7 @@ EXPECTED_RUNNERS = {
         '["macos-15"]',
     ),
     # Hosted runners only: one selection job, and the build job whose matrix
-    # picks among three literal labels.
+    # picks among four literal labels.
     "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
@@ -503,12 +503,13 @@ PULP_VIEW_AUDIO_RELEASE_FETCH = PULP_VIEW_AUDIO_FETCH.replace(
     '--root "$GITHUB_WORKSPACE"', '--root "$RUNNER_TEMP/release-source-pin"', 1
 )
 # A workflow added since the isolation lint runs the fetch without this
-# directory on sys.path. Only -I differs.
-PULP_VIEW_AUDIO_ISOLATED_FETCH = PULP_VIEW_AUDIO_FETCH.replace("python3 tools/", "python3 -I tools/", 1)
+# directory on sys.path, and names the platform whose archive it pins.
+PULP_VIEW_AUDIO_DESKTOP_FETCH = PULP_VIEW_AUDIO_FETCH.replace("python3 tools/", "python3 -I tools/", 1).replace(
+    "Generous-Corp/pulp \\\n", 'Generous-Corp/pulp \\\n            --platform "$SDK_PLATFORM" \\\n', 1)
 PULP_VIEW_AUDIO_FETCHES = {
     PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH,
     "sdk-release.yml": PULP_VIEW_AUDIO_RELEASE_FETCH,
-    "sdk-desktop-release.yml": PULP_VIEW_AUDIO_ISOLATED_FETCH,
+    "sdk-desktop-release.yml": PULP_VIEW_AUDIO_DESKTOP_FETCH,
 }
 # The iOS SDK legs run as independent jobs, so each materializes the same
 # attested archive in its own output directory. Keep both forms byte-for-byte
@@ -1060,7 +1061,8 @@ INTEL_CONDITIONAL_RUNS_ON = {
 
 DESKTOP_RUNS_ON = (
         "${{ fromJSON(matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
-        "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || '[\"windows-2022\"]') }}")
+        "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
+        "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || '[\"windows-11-arm\"]') }}")
 
 
 def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:

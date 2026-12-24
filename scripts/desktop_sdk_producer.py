@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform as host
 from pathlib import Path
 import re
 import shutil
@@ -36,7 +37,12 @@ RENDERER_ASSETS = {
     "linux-x64": "skia-build-linux-x64-gpu-release.zip",
     "linux-arm64": "skia-build-linux-arm64-gpu-release.zip",
     "windows-x64": "skia-build-win-x64-gpu-release.zip",
+    "windows-arm64": "skia-build-win-arm64-gpu-release.zip",
 }
+# The machine each SDK's own check must run on, as platform.machine() names it.
+MACHINES = {"linux-x64": "x86_64", "linux-arm64": "aarch64", "windows-x64": "AMD64", "windows-arm64": "ARM64"}
+# The Visual Studio component and developer script for each Windows target.
+MSVC_TOOLS = {"windows-x64": ("VC.Tools.x86.x64", "vcvars64.bat"), "windows-arm64": ("VC.Tools.ARM64", "vcvarsarm64.bat")}
 # What the installed validation reads from a Visual Studio developer shell.
 MSVC_VARIABLES = ("INCLUDE", "LIB", "LIBPATH", "VCINSTALLDIR", "VCToolsInstallDir", "VCToolsVersion",
                   "VSINSTALLDIR", "WindowsSdkDir", "WindowsSDKVersion", "VSCMD_ARG_TGT_ARCH")
@@ -149,15 +155,43 @@ def developer_environment(before: Mapping[str, str], listing: str) -> tuple[dict
     return variables, [entry for entry in folded.get("PATH", "").split(";") if entry and entry.casefold() not in known]
 
 
-def export_msvc(env: Mapping[str, str]) -> None:
-    """Give the job's later steps the x64 compiler, linker and dumpbin."""
+def check_machine(platform: str) -> None:
+    if host.machine() != MACHINES[platform]:
+        raise ValueError(f"the {platform} SDK cannot be checked on a {host.machine()} runner")
+
+
+def validate_installed(platform: str, directory: Path, view_audio_receipt: Path, consumer: Path) -> None:
+    """Install the SDK and build and run its consumer, as the release does for a tagged build.
+
+    A manual run has no release to validate it, so it does this itself.
+    """
+    import sdk_installed_consumer
+
+    check_machine(platform)
+    archive = sdk_archive(platform, directory)
+    verification = json.loads(subprocess.run(
+        [sys.executable, "-I", str(SCRIPT_DIR / "verify_sdk_artifact.py"), "--archive", str(archive),
+         "--checksums", str(directory / "SHA256SUMS"), "--json"], check=True, stdout=subprocess.PIPE).stdout)
+    if verification["target"] != platform or verification["claims"]["gpu_renderer"] is not True:
+        raise ValueError(f"the archive is not a {platform} SDK that claims its GPU renderer")
+    consumer.mkdir()
+    receipt = sdk_installed_consumer.validate_gpu_mirror_sdk(
+        verification, archive, consumer, forbid_path=ROOT, require_release_claims=False,
+        view_audio_archive=Path(release.read_json(view_audio_receipt)["archive"]))
+    for name, value in (("sdk-verification.json", verification), ("sdk-installed-validation.json", receipt)):
+        (directory / name).write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def export_msvc(platform: str, env: Mapping[str, str]) -> None:
+    """Give the job's later steps the target's compiler, linker and dumpbin."""
+    component, script_name = MSVC_TOOLS[platform]
     installer = Path(env.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio/Installer"
     found = subprocess.run([str(installer / "vswhere.exe"), "-latest", "-products", "*", "-requires",
-                            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"],
+                            f"Microsoft.VisualStudio.Component.{component}", "-property", "installationPath"],
                            check=True, capture_output=True, text=True).stdout.strip()
-    script = Path(found) / "VC/Auxiliary/Build/vcvars64.bat"
+    script = Path(found) / "VC/Auxiliary/Build" / script_name
     if not found or not script.is_file():
-        raise ValueError("no Visual Studio installation with the x64 tools")
+        raise ValueError(f"no Visual Studio installation with the {platform} tools")
     listing = subprocess.run(f'cmd /d /s /c ""{script}" >nul && set"', check=True, capture_output=True, text=True).stdout
     variables, entries = developer_environment(env, listing)
     with open(env["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as output:
@@ -177,7 +211,11 @@ def main(argv: list[str] | None = None) -> int:
         commands.choices[name].add_argument("--directory", type=Path, required=True)
     commands.choices["stage"].add_argument("--view-audio-receipt", type=Path, required=True)
     commands.choices["bind"].add_argument("--renderer", type=Path, required=True)
-    commands.add_parser("export-msvc")
+    for name in ("check-machine", "validate-installed"):
+        commands.add_parser(name).add_argument("--platform", required=True, choices=sorted(DESKTOP_RELEASE_LEGS))
+    for name in ("directory", "view-audio-receipt", "consumer"):
+        commands.choices["validate-installed"].add_argument(f"--{name}", type=Path, required=True)
+    commands.add_parser("export-msvc").add_argument("--platform", required=True, choices=sorted(MSVC_TOOLS))
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(newline="\n")  # bash reads these lines on Windows too
@@ -193,8 +231,12 @@ def main(argv: list[str] | None = None) -> int:
             stage(args.platform, args.directory, args.view_audio_receipt)
         elif args.command == "bind":
             bind(args.platform, args.directory, args.renderer, os.environ)
+        elif args.command == "check-machine":
+            check_machine(args.platform)
+        elif args.command == "validate-installed":
+            validate_installed(args.platform, args.directory, args.view_audio_receipt, args.consumer)
         else:
-            export_msvc(os.environ)
+            export_msvc(args.platform, os.environ)
     except (ArtifactError, DownloadError, KeyError, OSError, TypeError, ValueError, tarfile.TarError,
             subprocess.SubprocessError) as error:
         print(f"desktop SDK producer: {error}", file=sys.stderr)

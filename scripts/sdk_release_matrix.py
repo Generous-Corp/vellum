@@ -48,10 +48,8 @@ DESKTOP_RELEASE_LEGS = {
     "linux-x64": {"enabled": False, "runner": "ubuntu-24.04"},
     "linux-arm64": {"enabled": False, "runner": "ubuntu-24.04-arm"},
     "windows-x64": {"enabled": False, "runner": "windows-2022"},
+    "windows-arm64": {"enabled": False, "runner": "windows-11-arm"},
 }
-# Windows ARM64 has a build profile but no release leg. It is held to the desktop
-# rules here so that a stray archive is never read as a macOS GPU proof output.
-DESKTOP_PLATFORMS = (*DESKTOP_RELEASE_LEGS, "windows-arm64")
 DESKTOP_WORKFLOW = ".github/workflows/sdk-desktop-release.yml"
 DESKTOP_WORKFLOW_NAME = "Desktop SDK producer"
 
@@ -627,7 +625,7 @@ APPLICATION_PROFILES = {
 
 IOS_PLATFORMS = ("ios-device-arm64", "ios-simulator-arm64")
 ANDROID_PLATFORMS = ("android-arm64-v8a", "android-x86_64")
-PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, *DESKTOP_PLATFORMS))
+PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, *DESKTOP_RELEASE_LEGS))
 
 
 def validate_platform_pair(platforms: list[str]) -> None:
@@ -652,7 +650,7 @@ def publication_contract(platform: str) -> dict[str, bool]:
     """
     if platform == UNIVERSAL_PLATFORM:
         return {"companions": False, "web_payload": False}
-    sdk_only = platform == "darwin-x64" or platform in DESKTOP_PLATFORMS or platform in IOS_PLATFORMS
+    sdk_only = platform == "darwin-x64" or platform in DESKTOP_RELEASE_LEGS or platform in IOS_PLATFORMS
     return {"companions": not sdk_only, "web_payload": not sdk_only}
 
 
@@ -978,7 +976,7 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
         "ios-simulator-arm64": "sdk-ios-simulator-release",
         "android-arm64-v8a": "sdk-android-release",
         "android-x86_64": "sdk-android-release",
-        **{name: desktop_job(name) for name in DESKTOP_PLATFORMS},
+        **{name: desktop_job(name) for name in DESKTOP_RELEASE_LEGS},
     }.get(platform, "gpu-macos-arm64")
     matches = [row for row in jobs if row.get("name") == expected_name]
     expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()
