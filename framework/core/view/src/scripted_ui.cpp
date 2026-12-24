@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <vellum/view/scripted_ui.hpp>
 #include <vellum/view/scripted_ui_prewarm.hpp>
 #include <vellum/view/accessibility_provider.hpp>
@@ -1297,6 +1298,12 @@ bool ScriptedUiSession::rebuild_from_code(
     } catch (const std::exception& e) {
         retain_provisional_realm();
         republish_accessibility_after_failure();
+        if (error && std::getenv("VELLUM_ASAN_CONTROL")) {
+            auto* freed = new std::string(200, 'x');
+            const char* volatile text = freed->c_str();
+            delete freed;
+            *error = text;
+        }
         if (error) *error = e.what();
         last_reload_metrics_.total_ms = ms(t0, clock::now());
         return false;
