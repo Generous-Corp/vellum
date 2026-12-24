@@ -168,7 +168,7 @@ class GraphitePressureBoundary(unittest.TestCase):
         gpu = (ROOT / "gpu-runtime/src/gpu_surface_dawn.cpp").read_text()
         scene = (ROOT / "graphics/src/skia_dawn_surface.cpp").read_text()
         self.assertRegex(gpu, r"ErrorType::OutOfMemory\)\s*\{\s*signals->oom.store")
-        self.assertRegex(scene, r"ErrorType::OutOfMemory\)\s*epoch->fetch_add")
+        self.assertRegex(scene, r"ErrorType::OutOfMemory\)\s*\{\s*signals->oom.fetch_add")
         self.assertIn("const bool oom = dawn_epoch != dawn_oom_seen_;", scene)
         self.assertRegex(gpu, r"bool failed_acquire\(\)[^}]*device_lost\(\) \|\| has_oom\(\)")
         self.assertRegex(scene, r"auto fail = \[&\]\(int saved\)[^}]*poll_graphite_pressure")

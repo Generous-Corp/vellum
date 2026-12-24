@@ -275,6 +275,11 @@ public:
     /// or that contains a node kind outside `is_known_kind` is refused before
     /// any drawing; the surface stays usable and a capture still returns the
     /// last frame that rendered successfully.
+    ///
+    /// A frame fails when Dawn reports a validation or internal error while it
+    /// is submitted or presented, since Dawn then drops its work. Dawn reports
+    /// these during the call. One that arrives later is logged, and fails the
+    /// frame being submitted when it arrives, if any.
     [[nodiscard]] bool render(const Scene& scene, std::string* error = nullptr);
 
     /// Draws `scene`, repainting only what changed since the previous frame
