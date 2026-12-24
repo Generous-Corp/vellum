@@ -21,7 +21,8 @@ import zipfile
 from sdk_native_binaries import check_elf_image, elf_build_id_offsets
 from sdk_target_profile import ArtifactError
 
-SHT_PROGBITS, SHT_SYMTAB, SHT_DYNSYM = 1, 2, 11
+SHT_PROGBITS, SHT_SYMTAB, SHT_DYNAMIC, SHT_DYNSYM = 1, 2, 6, 11
+DT_NEEDED = 1
 STB_LOCAL, STB_WEAK = 0, 2
 
 # No Android library may export these. The runtime looks JNI_OnLoad up through
@@ -111,11 +112,31 @@ def elf_symbols(data: bytes, sections: list[tuple[int, int, int, int]], path: Pa
     return symbols
 
 
+def elf_needed_libraries(data: bytes, sections: list[tuple[int, int, int, int]], path: Path) -> list[str]:
+    """The names of the libraries the file asks the loader for."""
+
+    names = []
+    for kind, offset, size, link in sections:
+        if kind != SHT_DYNAMIC:
+            continue
+        if link >= len(sections) or size % 16:
+            raise ArtifactError(f"installed ELF file has a malformed dynamic section: {path}")
+        strings, strings_end = sections[link][1], sections[link][1] + sections[link][2]
+        for tag, value in struct.iter_unpack("<QQ", data[offset:offset + size]):
+            if tag != DT_NEEDED:
+                continue
+            end = data.find(b"\0", strings + value, strings_end)
+            if end < 0:
+                raise ArtifactError(f"installed ELF file has an unterminated library name: {path}")
+            names.append(data[strings + value:end].decode("utf-8", "replace"))
+    return names
+
+
 def check_android_libraries(install_tree: Path, target: str) -> None:
     """Refuse an Android tree whose libraries do not resolve one another.
 
-    Every Vellum symbol a library needs must be exported by an installed
-    library. No library may export a JNI load hook, or define or need an
+    Every Vellum symbol a library needs must be exported by itself or by an
+    installed library it loads, directly or through another. No library may export a JNI load hook, or define or need an
     accessibility provider entry point. No library may export a Java
     method that is not in JAVA_METHODS. A tree with View Core must export the
     editor host's entry points and every method in JAVA_METHODS.
@@ -123,6 +144,8 @@ def check_android_libraries(install_tree: Path, target: str) -> None:
 
     exported: set[str] = set()
     needed: dict[str, set[str]] = {}
+    by_name: dict[str, set[str]] = {}
+    loads: dict[str, list[str]] = {}
     for path in shared_libraries(install_tree):
         relative = path.relative_to(install_tree).as_posix()
         data = path.read_bytes()
@@ -138,13 +161,23 @@ def check_android_libraries(install_tree: Path, target: str) -> None:
             raise ArtifactError(f"{relative} names an accessibility provider entry point "
                                 f"{target} does not have: {', '.join(provider)}")
         exported |= exports
+        if path.name in by_name:
+            raise ArtifactError(f"{target} install tree carries two libraries named {path.name}")
+        by_name[path.name] = exports
+        loads[path.name] = elf_needed_libraries(data, sections, path)
         needed[relative] = {name for name, binding, defined in dynamic
                             if not defined and binding != STB_WEAK and VELLUM_SYMBOL.match(name)}
     if not needed:
         raise ArtifactError(f"{target} install tree carries no shared library")
     for relative, names in needed.items():
-        if missing := sorted(names - exported):
-            raise ArtifactError(f"{relative} needs symbols no installed library exports: "
+        reached, pending = set(), [PurePosixPath(relative).name]
+        while pending:
+            if (name := pending.pop()) in by_name and name not in reached:
+                reached.add(name)
+                names = names - by_name[name]
+                pending += loads[name]
+        if missing := sorted(names):
+            raise ArtifactError(f"{relative} needs symbols no installed library it loads exports: "
                                 f"{', '.join(missing[:5])}")
     if WINDOW_HOST_CREATE in exported and (absent := sorted(set(EDITOR_HOST_CREATE) - exported)):
         raise ArtifactError(f"{target} libraries do not export PluginViewHost::create: "

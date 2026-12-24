@@ -10,10 +10,13 @@
 
 #include <android/log.h>
 #include <android/native_window_jni.h>
+#include <dawn/dawn_proc.h>
+#include <dawn/native/DawnNative.h>
 
 #include <chrono>
 #include <memory>
 #include <thread>
+#include <utility>
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "VellumTest", __VA_ARGS__)
 
@@ -27,13 +30,47 @@ struct State {
     std::unique_ptr<vv::WindowHost> host;
     bool resumed = false;
     bool drop_next_paint = false;
+    bool lose_in_frame = false;
+    bool lose_after_frame = false;
+    int lost_gpus = 0;
     int attached_in_paint = -1;
     int paints = 0;
+    int paints_before_surface = 0;
 };
 
 State& state() {
     static State instance;
     return instance;
+}
+
+// The newest GPU, null once it is lost. The SDK does not offer the host's device, so this
+// stands between it and Dawn.
+WGPUDevice newest_gpu = nullptr;
+WGPURequestDeviceCallbackInfo gpu_request;
+
+WGPUFuture request_gpu(WGPUAdapter adapter, const WGPUDeviceDescriptor* descriptor,
+                       WGPURequestDeviceCallbackInfo request) {
+    gpu_request = request;
+    request.callback = [](WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView message,
+                          void* first, void* second) {
+        newest_gpu = device;
+        gpu_request.callback(status, device, message, first, second);
+    };
+    return dawn::native::GetProcs().adapterRequestDevice(adapter, descriptor, request);
+}
+
+void watch_for_gpus() {
+    DawnProcTable procs = dawn::native::GetProcs();
+    procs.adapterRequestDevice = request_gpu;
+    dawnProcSetProcs(&procs);
+}
+
+// The GPU stops working, as after a driver reset. One that already did is not counted again.
+void break_gpu() {
+    auto* gpu = std::exchange(newest_gpu, nullptr);
+    if (!gpu) return;
+    dawn::native::GetProcs().deviceForceLoss(gpu, WGPUDeviceLostReason_Unknown, {"test", 4});
+    ++state().lost_gpus;
 }
 
 // Four different corners, so a flip, a rotation or swapped channels all show.
@@ -64,6 +101,7 @@ public:
         fill(w, 0, 0x00FF00);
         fill(0, h, 0x0000FF);
         fill(w, h, 0xFFFF00);
+        if (s.lose_in_frame) break_gpu();
         if (!s.drop_next_paint) return;
         // The surface goes away in the middle of a frame.
         s.drop_next_paint = false;
@@ -78,6 +116,7 @@ void start(JNIEnv*, jclass) {
     const bool editor = vv::PluginViewHost::create(root, vv::PluginViewHost::Options{}) != nullptr;
     const bool first = vv::install_android_window_host();
     const bool second = vv::install_android_window_host();
+    watch_for_gpus();
     LOG("host-install early=%d editor=%d first=%d second=%d", early, editor, first, second);
 }
 
@@ -87,6 +126,7 @@ void surface(JNIEnv* env, jclass, jobject surface, jint width, jint height, jflo
     if (s.surface.window) ANativeWindow_release(s.surface.window);
     s.surface = {window, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
                  density};
+    s.paints_before_surface = s.paints;
     LOG("host-surface tree=%d attached=%d", s.host != nullptr,
         s.host && vv::attach_android_surface(*s.host, s.surface));
 }
@@ -130,7 +170,10 @@ void pause(JNIEnv*, jclass) {
 
 void animate(JNIEnv*, jclass, jboolean on) {
     auto& host = state().host;
-    if (on) host->set_idle_callback([] { state().host->mark_dirty(); });
+    if (on) host->set_idle_callback([] {
+        if (state().lose_after_frame) break_gpu();
+        state().host->mark_dirty();
+    });
     else host->set_idle_callback({});
 }
 
@@ -144,6 +187,20 @@ void reattach(JNIEnv*, jclass) {
     LOG("host-dropped attached-in-paint=%d submitted=%d reattached=%d", s.attached_in_paint,
         s.host->last_frame_gpu_submission_observed(),
         vv::attach_android_surface(*s.host, s.surface));
+}
+
+void lose_gpu(JNIEnv*, jclass) {
+    break_gpu();
+    state().host->mark_dirty();
+}
+
+// Loses every GPU while a frame is drawn, or between frames once it has shown one, as
+// after a drawing that hangs it. Returns how many were lost since the last call.
+jint keep_losing_gpu(JNIEnv*, jclass, jboolean in_frame, jboolean after_frame) {
+    auto& s = state();
+    s.lose_in_frame = in_frame;
+    s.lose_after_frame = after_frame;
+    return std::exchange(s.lost_gpus, 0);
 }
 
 jboolean touch(JNIEnv* env, jclass, jobject event) {
@@ -182,6 +239,8 @@ void main_thread(JNIEnv*, jclass) {
 
 jint paints(JNIEnv*, jclass) { return state().paints; }
 
+jint paints_on_surface(JNIEnv*, jclass) { return state().paints - state().paints_before_surface; }
+
 jbyteArray capture(JNIEnv* env, jclass) {
     const auto png = state().host->capture_back_buffer_png();
     const auto size = static_cast<jsize>(png.size());
@@ -205,10 +264,13 @@ bool register_host_activity(JNIEnv* env) {
         {"nativeAnimate", "(Z)V", reinterpret_cast<void*>(animate)},
         {"nativeDropNextPaint", "()V", reinterpret_cast<void*>(drop_next_paint)},
         {"nativeReattach", "()V", reinterpret_cast<void*>(reattach)},
+        {"nativeLoseGpu", "()V", reinterpret_cast<void*>(lose_gpu)},
+        {"nativeKeepLosingGpu", "(ZZ)I", reinterpret_cast<void*>(keep_losing_gpu)},
         {"nativeTouch", "(Landroid/view/MotionEvent;)Z", reinterpret_cast<void*>(touch)},
         {"nativeDesign", "()V", reinterpret_cast<void*>(design)},
         {"nativeMainThread", "()V", reinterpret_cast<void*>(main_thread)},
         {"nativePaints", "()I", reinterpret_cast<void*>(paints)},
+        {"nativePaintsOnSurface", "()I", reinterpret_cast<void*>(paints_on_surface)},
         {"nativeCapture", "()[B", reinterpret_cast<void*>(capture)},
     };
     return env->RegisterNatives(activity, methods, sizeof(methods) / sizeof(methods[0])) == JNI_OK;

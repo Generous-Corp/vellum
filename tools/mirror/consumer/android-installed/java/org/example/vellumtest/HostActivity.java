@@ -12,12 +12,14 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 
 /** Draws a View tree through the SDK's window host. The runner sends a "step" for each check. */
 public final class HostActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "VellumTest";
     private SurfaceView view;
     private boolean hasTree;
+    private int sizes;
 
     private static native void nativeStart();
     private static native void nativeSurface(Surface surface, int width, int height, float density);
@@ -28,10 +30,13 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeAnimate(boolean on);
     private static native void nativeDropNextPaint();
     private static native void nativeReattach();
+    private static native void nativeLoseGpu();
+    private static native int nativeKeepLosingGpu(boolean inFrame, boolean afterFrame);
     private static native boolean nativeTouch(MotionEvent event);
     private static native void nativeDesign();
     private static native void nativeMainThread();
     private static native int nativePaints();
+    private static native int nativePaintsOnSurface();
     private static native byte[] nativeCapture();
 
     static {
@@ -60,6 +65,16 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
         } else if ("recreate".equals(step)) {
             nativeTree();
             check();
+        } else if ("lose-gpu".equals(step)) {
+            // Android resumes the Activity right after this call, and that repaints too.
+            view.postDelayed(() -> {
+                nativeLoseGpu();
+                check();
+            }, 500);
+        } else if ("keep-losing-gpu".equals(step)) {
+            view.postDelayed(() -> keepLosingGpu(false), 500);
+        } else if ("keep-losing-shown-gpu".equals(step)) {
+            view.postDelayed(() -> keepLosingGpu(true), 500);
         } else if ("animate".equals(step)) {
             nativeAnimate(true);
         } else if ("touch".equals(step)) {
@@ -72,6 +87,15 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
             send(MotionEvent.ACTION_MOVE, 0.4f, 0.7f);
             send(MotionEvent.ACTION_POINTER_UP, 0.4f, 0.7f);
             send(MotionEvent.ACTION_CANCEL, 0.7f);
+        } else if ("hide".equals(step)) {
+            // Hidden while its surface stays, as behind a dialog. Android resumes the
+            // Activity right after this call, so hide it once that is over.
+            view.postDelayed(this::hideForAMoment, 200);
+        } else if ("lose-surface".equals(step)) {
+            // The surface goes away and comes back while the Activity stays in front.
+            send(MotionEvent.ACTION_DOWN, 0.5f);
+            view.setVisibility(View.GONE);
+            view.postDelayed(() -> view.setVisibility(View.VISIBLE), 500);
         } else if ("hold".equals(step)) {
             send(MotionEvent.ACTION_DOWN, 0.5f);
         }
@@ -99,13 +123,43 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
         event.recycle();
     }
 
+    /** The host must stop starting a GPU that never lasts, and start it again once shown. */
+    private void keepLosingGpu(boolean afterFrame) {
+        nativeKeepLosingGpu(!afterFrame, afterFrame);
+        nativeAnimate(true);
+        view.postDelayed(() -> {
+            int before = nativePaints();
+            view.postDelayed(() -> {
+                Log.i(TAG, "host-gpu-lost gpus=" + nativeKeepLosingGpu(false, false)
+                    + " paints=" + (nativePaints() - before));
+                nativeAnimate(false);
+                nativePause();
+                nativeResume();
+                check();
+            }, 1000);
+        }, 4000);
+    }
+
+    private void hideForAMoment() {
+        send(MotionEvent.ACTION_DOWN, 0.5f);
+        nativeAnimate(true);
+        nativePause();
+        int before = nativePaints();
+        view.postDelayed(() -> {
+            Log.i(TAG, "host-hidden paints=" + (nativePaints() - before));
+            nativeAnimate(false);
+            nativeResume();
+        }, 500);
+    }
+
     /** Once drawing has settled, reports whether the host stays idle and what it drew. */
     private void check() {
         nativeAnimate(false);
         view.postDelayed(() -> {
             int before = nativePaints();
             view.postDelayed(() -> {
-                Log.i(TAG, "host-idle paints=" + (nativePaints() - before));
+                Log.i(TAG, "host-idle paints=" + (nativePaints() - before)
+                    + " drawn=" + (nativePaintsOnSurface() > 0));  // before the capture draws one
                 byte[] png = nativeCapture();
                 Bitmap image = BitmapFactory.decodeByteArray(png, 0, png.length);
                 if (image == null) {
@@ -131,6 +185,14 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         float density = getResources().getDisplayMetrics().density;
         nativeSurface(holder.getSurface(), width, height, density);
+        // A rotation can pass through a size that lasts a fraction of a second.
+        int size = ++sizes;
+        view.postDelayed(() -> {
+            if (size == sizes) settle(width, height, density);
+        }, 1000);
+    }
+
+    private void settle(int width, int height, float density) {
         int[] origin = new int[2];
         view.getLocationOnScreen(origin);
         Log.i(TAG, "layout x=" + origin[0] + " y=" + origin[1] + " width=" + width
@@ -148,6 +210,7 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
     }
 
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        ++sizes;
         nativeSurfaceDestroyed();
     }
 
