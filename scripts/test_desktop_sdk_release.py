@@ -711,16 +711,27 @@ class Workflows(unittest.TestCase):
     def step(self, name: str) -> str:
         return PRODUCER.read_text().split(f"      - name: {name}\n", 1)[1].split("\n      - name: ", 1)[0]
 
-    def test_a_manual_run_builds_a_commit_on_main_and_checks_the_installed_sdk(self) -> None:
+    def test_a_manual_run_builds_a_commit_on_main(self) -> None:
         manual = "        if: github.event_name == 'workflow_dispatch'"
         ancestry = self.step("Require a manual run's commit to be on main")
         self.assertTrue(ancestry.startswith(f"{manual}\n"))
         self.assertIn("git fetch --no-tags origin main", ancestry)
         self.assertIn('git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD', ancestry)
-        for name in ("Prepare the Linux check of a manual run", "Prepare the Windows check of a manual run",
-                     "Install and check the SDK of a manual run"):
-            self.assertTrue(self.step(name).startswith(manual), name)
-        self.assertIn("validate-installed", self.step("Install and check the SDK of a manual run"))
+
+    def test_every_run_checks_the_installed_sdk_before_it_is_kept(self) -> None:
+        build = PRODUCER.read_text().split("\n  build:\n", 1)[1]
+        # The job itself runs on a tag push as well as by hand.
+        self.assertEqual(re.findall(r"(?m)^    if: (.+)$", build), ["needs.select.outputs.platforms != '[]'"])
+        self.assertNotIn("github.event_name", build)
+        for system, script in (("Linux", "install_linux_sdk_deps.sh"), ("Windows", "export-msvc")):
+            step = self.step(f"Prepare the {system} check of the installed SDK")
+            self.assertTrue(step.startswith(f"        if: startsWith(matrix.platform, '{system.lower()}-')\n"), step)
+            self.assertIn(script, step)
+        check = self.step("Install and check the SDK")
+        self.assertIn("validate-installed", check)
+        self.assertNotRegex(check, r"(?m)^        (if|continue-on-error):")
+        names = re.findall(r"(?m)^      - name: (.+)$", build)
+        self.assertLess(names.index("Install and check the SDK"), names.index("Retain the SDK and its release evidence"))
 
     def test_each_leg_verifies_its_renderer_and_fetches_its_own_view_audio_archive(self) -> None:
         self.assertIn('verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json "$SDK_PLATFORM"',

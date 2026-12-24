@@ -156,7 +156,8 @@ is compared tree to tree, so a release file changed and changed back within it d
 
 `release-tag.yml` makes a release tag only when a dry run of equivalent source passed every job a pushed tag's own GPU
 and provenance runs need (`release_dry_run.REQUIRED_JOBS`), and the SDK finalizer run it started passed every job in
-`FINALIZER_JOBS`: each platform's installed SDK, the universal SDK and the draft release. Two commits are equivalent when their trees differ only by
+`FINALIZER_JOBS`: each platform's installed SDK, the universal SDK and the draft release. Each Linux and Windows leg that
+commit enables in `DESKTOP_RELEASE_LEGS` adds its build and its finalizer check (`release_dry_run.required_jobs`). Two commits are equivalent when their trees differ only by
 what an observatory reconcile may change: the cursor, the two reports and new event files.
 
 A push whose commit would be tagged starts a dry run of that commit, unless the newest dry run of equivalent source is
@@ -171,9 +172,10 @@ needed. When a leg fails, no tag is made, and the error names each failed leg, i
 
 A dry run can only tag a reconciled commit on `main`: the release key signs nothing else, and a tag runs the workflows
 of the commit it names, so signing a branch would run unreviewed code under a release-key signature. To rehearse a
-change before it lands, run `gpu-macos.yml` by hand on its branch with `release_legs` on. It builds the same legs with no
+change before it lands, run `gpu-macos.yml` by hand on its branch with `release_legs` on. It builds the Intel leg too, with no
 tag, key or draft. It does not count as the green dry run; the push that would sign the release starts that itself.
-Every release leg also builds nightly on `main`.
+The Intel leg also builds nightly on `main`. The Linux and Windows legs do not: start `sdk-desktop-release.yml` by hand
+for one, on a commit already on `main`.
 
 The finalizer run is matched by the GPU run id in the first step name of its `release-platforms` job. A finalizer that
 cannot be matched counts as unfinished, so the tag is refused at the deadline. `clean-dry-run` is not required: it
@@ -198,7 +200,8 @@ What a dry run cannot show: the immutable-release attestation GitHub writes afte
 Two workflows make a missing release loud instead of silent:
 
 - `release-watchdog.yml` opens one issue per workflow (`Release pipeline failed: <name>`) when `version-at-land.yml`
-  or `release-tag.yml` fails on `main`, or when the GPU proof, provenance or SDK finalizer fails for a release tag,
+  or `release-tag.yml` fails on `main`, or when the GPU proof, provenance, desktop SDK producer or SDK
+  finalizer fails for a release tag,
   and closes it on the next successful run. A failed dry run has its own issue (`Release rehearsal failed: <name>`),
   and so has the nightly GPU proof when a release leg or the reproducibility check fails
   (`Nightly release legs failed`). The issue names each failed job, its step, its first error and an owner (the

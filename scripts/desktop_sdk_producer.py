@@ -164,7 +164,7 @@ def check_machine(platform: str) -> None:
 def validate_installed(platform: str, directory: Path, view_audio_receipt: Path, consumer: Path) -> None:
     """Install the SDK and build and run its consumer, as the release does for a tagged build.
 
-    A manual run has no release to validate it, so it does this itself.
+    Every producer run does this, so a dry run or a manual run shows it too.
     """
     import sdk_installed_consumer
 

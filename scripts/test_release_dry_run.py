@@ -1288,8 +1288,10 @@ class Gate(unittest.TestCase):
     def test_every_script_the_release_legs_name_is_a_release_path(self) -> None:
         text = (WORKFLOWS / "gpu-macos.yml").read_text()
         legs = text[text.index("\n  sdk-intel-release:\n"):text.index("\n  sterile-consumer:\n")]
+        legs += (WORKFLOWS / "sdk-desktop-release.yml").read_text()
         named = set(re.findall(r"\b(?:scripts|tools/mirror)/[\w./-]+\.(?:py|sh|cmake)\b", legs))
-        self.assertIn("scripts/build_sdk_artifact.py", named)
+        self.assertLessEqual({"scripts/build_sdk_artifact.py", "scripts/desktop_sdk_producer.py",
+                              "scripts/verify_sdk_renderer_platform.sh"}, named)
         # Every version bump rewrites install.sh, and a bump's push starts a dry run anyway; install_core.py
         # is a payload the legs copy unchanged.
         self.assertEqual(named - set(dry.RELEASE_PATHS), {"scripts/install.sh", "scripts/install_core.py"})
@@ -1595,21 +1597,24 @@ class GreenRehearsal(unittest.TestCase):
                          {"name": dry.SIGN_JOB, "status": status, "conclusion": conclusion, "started_at": self.SIGNED}]
 
     def dry_run(self, tag: str = DRY_TAG, commit: str | None = None, created: str = "2026-12-24T01:01:00Z",
-                status: str = "completed", **conclusions: str | None) -> None:
+                status: str = "completed", required: dict | None = None, **conclusions: str | None) -> None:
         """Both runs of dry-run tag `tag`; `conclusions` overrides a job's (None: unfinished, "absent": no row).
 
         A GPU run that succeeds also starts a green finalizer run.
         """
-        for path, required in dry.REQUIRED_JOBS.items():
+        required = required or dry.required_jobs(self.history.root, self.commit)
+        for path, names in required.items():
+            if path == dry.FINALIZER_PATH:
+                continue
             number = 100 + len(self.runs)
             green = status == "completed" and all(conclusions.get(self.key(name), "success") == "success"
-                                                  for name in required)
+                                                  for name in names)
             self.runs.append({"id": number, "path": path, "head_branch": tag, "head_sha": commit or self.commit,
                               "status": status, "created_at": created, "html_url": f"https://example/runs/{number}",
                               "conclusion": None if status != "completed" else "success" if green else "failure"})
-            self.jobs[number] = self.rows(required, conclusions)
+            self.jobs[number] = self.rows(names, conclusions)
             if path == GPU_RUN and green:
-                self.finalizer(number)
+                self.finalizer(number, extra=required[dry.FINALIZER_PATH][len(dry.FINALIZER_JOBS):])
 
     @staticmethod
     def key(name: str) -> str:
@@ -1852,6 +1857,53 @@ class GreenRehearsal(unittest.TestCase):
                 changed = self.history.land(self.history.commit("change"))
                 self.assertIn("no dry run of equivalent source exists",
                               self.refusal(self.history.land(self.history.reconcile(changed))))
+
+    def enable_desktop_legs(self, *platforms: str) -> dict[str, tuple[str, ...]]:
+        """Land a source whose own leg table enables `platforms`; returns the jobs that then decide its tag."""
+        table = {name: {**row, "enabled": name in platforms} for name, row in matrix.DESKTOP_RELEASE_LEGS.items()}
+        self.history.branch(self.history.main)
+        self.history.write(matrix.DESKTOP_WORKFLOW, "name: x\n")
+        self.history.write(matrix.DESKTOP_TABLE_SOURCE, f"DESKTOP_RELEASE_LEGS = {table!r}\n")
+        self.commit = self.history.land(self.history.reconcile(self.history.land(self.history.commit("legs"))))
+        return dry.required_jobs(self.history.root, self.commit)
+
+    def test_a_disabled_desktop_leg_is_not_required(self) -> None:
+        macos = {**dry.REQUIRED_JOBS, dry.FINALIZER_PATH: dry.FINALIZER_JOBS}
+        self.assertEqual(dry.required_jobs(self.history.root, self.commit), macos)
+        self.assertEqual(self.enable_desktop_legs(), macos)
+        self.dry_run()
+        self.assertEqual(self.require(), DRY_TAG)
+
+    def test_enabling_a_desktop_leg_makes_it_required(self) -> None:
+        required = self.enable_desktop_legs("linux-x64", "windows-arm64")
+        legs = ("sdk-linux-x64-release", "sdk-windows-arm64-release")
+        checks = ("validate-sdk-artifacts (linux-x64)", "validate-sdk-artifacts (windows-arm64)")
+        self.assertEqual(required, {**dry.REQUIRED_JOBS, matrix.DESKTOP_WORKFLOW: legs,
+                                    dry.FINALIZER_PATH: (*dry.FINALIZER_JOBS, *checks)})
+        self.dry_run(required=required)
+        self.assertEqual(self.require(), DRY_TAG)
+        self.assertEqual(self.green(), DRY_TAG)
+        for name in (*legs, *checks):
+            for result in ("failure", "skipped", "absent"):
+                with self.subTest(name=name, result=result):
+                    self.runs, self.finalizers = [], []
+                    self.dry_run(required=required, **{self.key(name): result})
+                    if name in checks:
+                        self.finalizers = []
+                        self.finalizer(100, extra=checks, **{self.key(name): result})
+                    self.assertIn(f"{name} concluded ", self.refusal())
+                    self.assertIsNone(self.green())
+        self.runs, self.finalizers = [], []
+        self.dry_run(required={path: names for path, names in required.items() if path != matrix.DESKTOP_WORKFLOW})
+        self.assertIn(f"has not finished {matrix.DESKTOP_WORKFLOW}", self.refusal())
+
+    def test_an_unreadable_desktop_table_refuses(self) -> None:
+        self.enable_desktop_legs("linux-x64")
+        self.history.branch(self.commit)
+        self.history.write(matrix.DESKTOP_TABLE_SOURCE, "DESKTOP_RELEASE_LEGS = dict(a=1)\n")
+        self.commit = self.history.commit("computed")
+        self.assertIn("cannot be read", self.refusal())
+        self.assertIsNone(self.green())
 
     def test_the_required_jobs_are_every_job_the_tags_own_runs_need(self) -> None:
         def jobs(path: str) -> dict[str, str]:
