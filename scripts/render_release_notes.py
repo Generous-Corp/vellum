@@ -40,7 +40,7 @@ PACKAGES = (
 )
 # Platforms whose SDK has no design import tools. A test holds this to
 # sdk_platform_differences.json, because this file runs on its own in the finalizer.
-WITHOUT_DESIGN_TOOLS = ("Windows",)
+WITHOUT_DESIGN_TOOLS = ("Linux", "Windows")
 
 
 LEGACY_BODY = (

@@ -30,7 +30,7 @@
       "reason": "The design debug runner uses macOS capture code."
     },
     {
-      "platforms": ["windows"],
+      "platforms": ["linux", "windows"],
       "files": ["sdk/bin/vellum-design-tool", "sdk/bin/vellum-source-adapter",
                 "sdk/bin/vellum-design-emit", "sdk/share/vellum/source-detection.json"],
       "reason": "The design import tools are not built for this platform in this version."
