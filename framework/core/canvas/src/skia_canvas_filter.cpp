@@ -13,6 +13,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -122,6 +123,31 @@ double parse_filter_arg_length(const std::string& tok) {
     return v; // bare number or "px" suffix both treated as pixels
 }
 
+// Reads up to four numbers from the parentheses of an rgb() or hsl() color. A
+// trailing '%' is dropped. Returns false for a component that is not a finite
+// number, so the caller can use its fallback color.
+bool read_color_numbers(const std::string& str, float (&vals)[4]) {
+    auto inner = str.substr(str.find('(') + 1);
+    inner = inner.substr(0, inner.find(')'));
+    int n = 0;
+    std::istringstream ss(inner);
+    std::string tok;
+    while (std::getline(ss, tok, ',') && n < 4) {
+        while (!tok.empty() && tok[0] == ' ')
+            tok.erase(0, 1);
+        if (!tok.empty() && tok.back() == '%')
+            tok.pop_back();
+        try {
+            vals[n] = std::stof(tok);
+        } catch (const std::exception&) {
+            return false;
+        }
+        if (!std::isfinite(vals[n++]))
+            return false;
+    }
+    return true;
+}
+
 // Parse a CSS color string into SkColor. Supports #hex, rgb()/rgba(),
 // hsl()/hsla(), "transparent", and a subset of named colors.
 // Defaults to black on parse failure.
@@ -158,16 +184,9 @@ SkColor parse_css_color_to_skcolor(const std::string& str) {
 
     // rgb(r, g, b) / rgba(r, g, b, a)
     if (str.substr(0, 4) == "rgb(" || str.substr(0, 5) == "rgba(") {
-        auto inner = str.substr(str.find('(') + 1);
-        inner = inner.substr(0, inner.find(')'));
         float vals[4] = {0, 0, 0, 1};
-        int n = 0;
-        std::istringstream ss(inner);
-        std::string tok;
-        while (std::getline(ss, tok, ',') && n < 4) {
-            while (!tok.empty() && tok[0] == ' ') tok.erase(0, 1);
-            vals[n++] = std::stof(tok);
-        }
+        if (!read_color_numbers(str, vals))
+            return SK_ColorBLACK;
         uint8_t r = static_cast<uint8_t>(std::clamp(vals[0] / 255.0f, 0.0f, 1.0f) * 255.0f + 0.5f);
         uint8_t g = static_cast<uint8_t>(std::clamp(vals[1] / 255.0f, 0.0f, 1.0f) * 255.0f + 0.5f);
         uint8_t b = static_cast<uint8_t>(std::clamp(vals[2] / 255.0f, 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -177,17 +196,9 @@ SkColor parse_css_color_to_skcolor(const std::string& str) {
 
     // hsl(h, s%, l%) / hsla(h, s%, l%, a)
     if (str.substr(0, 4) == "hsl(" || str.substr(0, 5) == "hsla(") {
-        auto inner = str.substr(str.find('(') + 1);
-        inner = inner.substr(0, inner.find(')'));
         float vals[4] = {0, 0, 0, 1};
-        int n = 0;
-        std::istringstream ss(inner);
-        std::string tok;
-        while (std::getline(ss, tok, ',') && n < 4) {
-            while (!tok.empty() && tok[0] == ' ') tok.erase(0, 1);
-            if (tok.back() == '%') tok.pop_back();
-            vals[n++] = std::stof(tok);
-        }
+        if (!read_color_numbers(str, vals))
+            return SK_ColorBLACK;
         float h = std::fmod(vals[0], 360.0f) / 360.0f;
         float s = vals[1] / 100.0f;
         float l = vals[2] / 100.0f;

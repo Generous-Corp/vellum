@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <exception>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -124,7 +125,11 @@ std::optional<SkColor> parse_color_token(const std::string& s, size_t& i) {
             while (i < s.size() && (std::isdigit(static_cast<unsigned char>(s[i])) ||
                                     s[i]=='.' || s[i]=='-' || s[i]=='+')) ++i;
             if (start == i) return false;
-            out = std::stof(s.substr(start, i - start));
+            try {
+                out = std::stof(s.substr(start, i - start));
+            } catch (const std::exception&) {
+                return false; // for example only "." or "-"
+            }
             mask_skip_ws(s, i);
             // skip optional %
             if (i < s.size() && s[i]=='%') { out = out * 2.55f; ++i; mask_skip_ws(s, i); }
@@ -207,7 +212,12 @@ sk_sp<SkShader> parse_linear_gradient_mask(const std::string& value,
         while (k < inner.size() && (std::isdigit(static_cast<unsigned char>(inner[k])) ||
                                     inner[k] == '.' || inner[k] == '-' || inner[k] == '+')) ++k;
         if (k > numstart) {
-            float ang = std::stof(inner.substr(numstart, k - numstart));
+            float ang = 0.0f;
+            try {
+                ang = std::stof(inner.substr(numstart, k - numstart));
+            } catch (const std::exception&) {
+                return nullptr;
+            }
             mask_skip_ws(inner, k);
             if (k + 3 <= inner.size() && inner.compare(k, 3, "deg") == 0) {
                 k += 3;
