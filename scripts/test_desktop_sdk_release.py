@@ -159,12 +159,36 @@ class Selection(unittest.TestCase):
         self.assertEqual(self.select(workflow=None, table=None).returncode, 0)
         before = self.output
         disabled = re.sub(r'"enabled": True', '"enabled": False', self.profile)
-        for changes in ({"table": disabled}, {"workflow": None, "table": "PROFILES = {}\n"},
-                        {"workflow": None, "table": disabled}):
+        # The producer joins this history last: a source after it must carry it.
+        for changes in ({"workflow": None, "table": "PROFILES = {}\n"}, {"workflow": None, "table": disabled},
+                        {"table": disabled}):
             with self.subTest(changes=list(changes)):
                 done = self.select(**changes)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual(self.output, before)
+
+    def test_a_source_that_removed_the_producer_is_refused(self) -> None:
+        def removed(done: subprocess.CompletedProcess) -> None:
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn(f"the release source removed {self.WORKFLOW}", done.stderr)
+            self.assertEqual(self.output, "")
+
+        old = {"workflow": None, "table": "PROFILES = {}\n"}
+        self.assertEqual(self.select(**old).returncode, 0)
+        first = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.select().returncode, 0)
+        producer_commit = self.git("rev-parse", "HEAD")
+        removed(self.select(**old))
+        # Beside the producer's commit, not after it.
+        self.git("checkout", "-q", "--detach", first)
+        self.assertEqual(self.select(**old).returncode, 0, "a source without the producer in its history")
+        # A merge that keeps the side without the file descends from it.
+        self.git("merge", "-q", "-s", "ours", "-m", "merge", producer_commit)
+        removed(self.select(**old))
+        shallow = self.root / "shallow"
+        self.git("clone", "-q", "--depth", "1", f"file://{self.root}", str(shallow))
+        with self.assertRaisesRegex(ValueError, "shallow clone"):
+            release.desktop_legs(self.git("rev-parse", "HEAD"), shallow)
 
     def test_each_enabled_leg_joins_the_release_matrix(self) -> None:
         for platforms in (*((name,) for name in PLATFORMS), PLATFORMS):
