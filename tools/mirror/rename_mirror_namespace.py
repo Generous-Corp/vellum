@@ -520,10 +520,11 @@ def native_refusals(sp: Spelling, root: Path, native_root: Path, native, writes:
         if path.is_relative_to(root) or any(part in collisions.SKIP_DIRS or part.startswith("build")
                                             for part in relative.parts[:-1]):
             continue
-        if relative.as_posix() in exempt_paths or relative.as_posix().startswith(exempt_prefixes or ("\0",)):
-            continue
         data = path.read_bytes()
         native_blobs.setdefault(git_blob(data), relative.as_posix())
+        # Exempt files may use the mirror's names, never be copies of its files.
+        if relative.as_posix() in exempt_paths or relative.as_posix().startswith(exempt_prefixes or ("\0",)):
+            continue
         if path.suffix.lower() in OBJC_SOURCE_SUFFIXES and b"\0" not in data:
             for name in declaration.findall(data.decode("utf-8", errors="replace")):
                 native_classes.setdefault(name, relative.as_posix())
