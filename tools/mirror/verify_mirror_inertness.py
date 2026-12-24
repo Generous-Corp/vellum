@@ -104,7 +104,8 @@ DEBTS = {debt: spellings[0] for debt, spellings in DEBT_SPELLINGS.items()}
 # demangled symbols of one Pulp view-core definition whose name reads as audio
 # but which no view-audio floor rule attributes to view-audio. `rules` names the
 # checks it may answer; `file` is the Pulp source that defines it.
-_RTTI_PREFIX = r"(?:(?:typeinfo name for|typeinfo for|vtable for) )?"
+# MSVC keeps a type descriptor of its own for `const T`.
+_RTTI_PREFIX = r"(?:(?:typeinfo name for|typeinfo for(?: const)?|vtable for) )?"
 # The compiler may split a cold path out of a function. LLVM's demangler writes
 # it as `name (.cold.N)`, GNU's as `name [clone .cold]`.
 _COLD_PART = r" (?:\(\.cold\.\d+\)|\[clone \.cold(?:\.\d+)?\])"
@@ -112,11 +113,15 @@ _COLD = rf"(?:{_COLD_PART})?"
 # WaveformRecorder::set_state stores one closure in a std::function. libc++ names
 # that wrapper __func<closure...>, matched in the debt itself; libstdc++ emits
 # these two members of _Function_handler instead, and only they are declared.
+# MSVC leaves the type descriptor of its _Func_impl_no_alloc; the number is the
+# scope of the closure inside the function.
 _RECORDER_FUNCTION_HANDLER = (
     rf"^std::_Function_handler<void \(\), {_NS}::view::WaveformRecorder::set_state"
     rf"\({_NS}::view::WaveformRecorder::State, {_NS}::view::Notify\)::\{{lambda\(\)#1\}}>::"
     r"(?:_M_invoke\(std::_Any_data const&\)"
-    rf"|_M_manager\(std::_Any_data&, std::_Any_data const&, std::_Manager_operation\)){_COLD}$")
+    rf"|_M_manager\(std::_Any_data&, std::_Any_data const&, std::_Manager_operation\)){_COLD}$"
+    rf"|^typeinfo for std::_Func_impl_no_alloc<`{_NS}::view::WaveformRecorder::set_state"
+    rf"\({_NS}::view::WaveformRecorder::State, {_NS}::view::Notify\)'::`\d+'::<lambda_1>, void>$")
 NAME_DEBTS = {
     "view-core-level-display": {
         "rules": ["no-audio-symbols"],
