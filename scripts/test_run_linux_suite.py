@@ -93,7 +93,11 @@ class LinuxSuiteTest(unittest.TestCase):
                     self.assertIn(f"::error::{name} was skipped", said)
 
     def test_an_expected_skip_may_start_to_pass(self) -> None:
-        self.assertEqual(self.run_suite(status={SKIPS: "run"})[0], 0)
+        notice = f"::notice::{SKIPS} no longer skips on Linux"
+        self.assertNotIn(notice, self.run_suite()[2])
+        code, _, said = self.run_suite(status={SKIPS: "run"})
+        self.assertEqual(code, 0)
+        self.assertIn(notice, said)
 
     def test_a_registered_test_that_did_not_run_fails(self) -> None:
         code, _, said = self.run_suite(lost=["a.plain"])

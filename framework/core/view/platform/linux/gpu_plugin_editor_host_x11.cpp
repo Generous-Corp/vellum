@@ -412,7 +412,7 @@ private:
             } else if (event.type == ClientMessage || event.type == SelectionNotify) {
                 const bool views_ran = drop_target_.handle(
                     event, root_, [this](Point point) { return window_to_root_point(point); },
-                    [&] { return *alive; });
+                    [&]() -> bool { return *alive; });
                 if (*alive && views_ran) needs_repaint_ = true;
             } else {
                 handle_input(event);

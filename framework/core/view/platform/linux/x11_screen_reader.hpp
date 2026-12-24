@@ -4,6 +4,8 @@
 #include <vellum/view/accessibility_provider.hpp>
 #include <vellum/view/view.hpp>
 
+#include <dlfcn.h>
+
 #include <atomic>
 #include <memory>
 #include <system_error>
@@ -50,8 +52,20 @@ public:
 private:
     enum class Desktop { asked, ready, absent };
 
+    // Keeps the library this code is in loaded until the process ends, because
+    // the thread below may still run when the application is done with it. An
+    // application that has this code in its own program needs no pin.
+    static void stay_loaded() {
+        static const char here = 0;
+        Dl_info library{};
+        if (!dladdr(&here, &library) || !library.dli_fname) return;
+        if (void* pinned = dlopen(library.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE))
+            dlclose(pinned);  // the pin stays
+    }
+
     // Not joined, so that closing the window never waits for the desktop.
     void ask_desktop() {
+        stay_loaded();
         desktop_ = std::make_shared<std::atomic<Desktop>>(Desktop::asked);
         try {
             std::thread([state = desktop_] {
