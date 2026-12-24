@@ -18,22 +18,16 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
 
 HOST_LABEL = "linux-host"
-METAL = "the test environment asks for a Metal adapter only"
 NO_NULL_ADAPTER = "the Linux Skia/Dawn archive has no Null adapter"
 # What a Linux build is known not to test, and why. A test that no longer
 # skips passes here too, and the run asks for its line to be removed.
 EXPECTED_SKIPS = {
-    "vellum.gpu.rectangle-batches": METAL,
-    "vellum.gpu.test-environment": METAL,
-    "vellum.gpu.frame-driver": METAL,
-    "vellum.gpu.layer-cache": METAL,
-    "vellum.gpu.text-layout": METAL,
-    "vellum.gpu.plots": METAL,
     "vellum.framework.wgsl-validate-accepts-valid": NO_NULL_ADAPTER,
     "vellum.framework.wgsl-validate-rejects-invalid": NO_NULL_ADAPTER,
     "vellum.framework.wgsl-validate-creates-stamp-dir": NO_NULL_ADAPTER,
@@ -55,6 +49,18 @@ def results(junit: Path) -> dict[str, str]:
     """Each test's status in a ctest JUnit file: `run`, `fail`, `notrun` or `disabled`."""
     return {case.get("name", ""): case.get("status", "")
             for case in ElementTree.parse(junit).getroot().iter("testcase")}
+
+
+def untested_parts(log: Path) -> list[str]:
+    """What tests that ran say they could not check here, from ctest's own log,
+    which keeps the output of a test that passes."""
+    found, name = [], ""
+    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+        if start := re.match(r"\d+/\d+ Testing: (.+)", line):
+            name = start.group(1)
+        elif line.startswith("NOT TESTED on "):
+            found.append(f"{name}: {line}")
+    return found
 
 
 def problems(tests: dict[str, set[str]], without: list[str], seen: dict[str, str]) -> list[str]:
@@ -88,18 +94,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.without:
         left_out = ["-E", "^(" + "|".join(name.replace(".", r"\.") for name in args.without) + ")$"]
         print("Left out of this run: " + ", ".join(args.without), flush=True)
-    failed, seen = False, {}
+    failed, seen, untested = False, {}, []
+    log = args.build_dir / "Testing/Temporary/LastTest.log"
     for name, selection in (
             ("beside", ["-LE", f"^(gpu|{HOST_LABEL})$", "-j", str(os.cpu_count() or 1)]),
             ("drawing", ["-L", "^gpu$", "-LE", f"^{HOST_LABEL}$", "-j", "1"])):
         # Absolute, because ctest reads a relative name from the build directory.
         junit = (args.build_dir / f"linux-suite-{name}.xml").resolve()
         junit.unlink(missing_ok=True)
+        log.unlink(missing_ok=True)
         run = subprocess.run([*ctest, *selection, *left_out, "--no-tests=error",
                               "--output-on-failure", "--output-junit", str(junit)])
         failed = failed or run.returncode != 0
         if junit.is_file():
             seen.update(results(junit))
+        if log.is_file():
+            untested += untested_parts(log)
     for problem in problems(tests, args.without, seen):
         print(f"::error::{problem}", file=sys.stderr)
         failed = True
@@ -107,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Linux suite: {len(tests)} registered, {len(seen) - len(skipped)} ran, {len(skipped)} skipped")
     for name in skipped:
         print(f"  not tested on Linux: {name}: {EXPECTED_SKIPS.get(name, 'unexpected')}")
+    for part in untested:
+        print(f"  {part}")
     for name in sorted(EXPECTED_SKIPS):
         if seen.get(name) == "run":
             print(f"::notice::{name} no longer skips on Linux: remove it from EXPECTED_SKIPS")

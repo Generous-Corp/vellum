@@ -143,6 +143,7 @@ jobs:
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 
       - name: Build
+        id: build
         run: cmake --build build-linux --parallel 4
 
       # Everything but the linux-host tests, which run below. A skip that
@@ -177,6 +178,7 @@ jobs:
           fi
 
       - name: Test Linux hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           set -euo pipefail
           # A host test that exits 77 (no display, XTest or session bus) is a
@@ -329,6 +331,7 @@ jobs:
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 
       - name: Build
+        id: build
         run: cmake --build build-linux-arm64 --parallel 4
 
       # Everything but the linux-host tests, which run below. A skip that
@@ -339,6 +342,7 @@ jobs:
           python3 -I scripts/run_linux_suite.py --build-dir build-linux-arm64
 
       - name: Test Linux hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           set -euo pipefail
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux-arm64 \
