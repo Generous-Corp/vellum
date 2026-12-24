@@ -1,0 +1,50 @@
+name: Throwaway font probe
+
+# Throwaway branch only, never merged: draws two strings with the packaged
+# design tool on each platform and prints the numbers.
+on:
+  push:
+    branches: [throwaway/design-tools-probe]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    name: font probe (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, os: ubuntu-24.04 }
+          - { platform: windows-x64, os: windows-2022 }
+          - { platform: windows-arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - name: Install the Linux runtime libraries
+        if: startsWith(matrix.platform, 'linux-')
+        run: bash scripts/install_linux_sdk_deps.sh "${{ matrix.platform }}"
+      - name: Draw the strings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: "1"
+        run: |
+          set -euo pipefail
+          gh run download 51668023232 --repo "$GITHUB_REPOSITORY" \
+            --name "throwaway-package-${{ matrix.platform }}-1" --dir package
+          mkdir sdk
+          archive="$(find package -name 'vellum-sdk-*.tar.gz' | sort | head -1)"
+          tar -xzf "$archive" -C sdk
+          ext=; case "${{ matrix.platform }}" in windows-*) ext=.exe;; esac
+          VELLUM_DESIGN_TOOL="$PWD/sdk/sdk/bin/vellum-design-tool$ext" python cli/tests/font_probe.py cli/tests
