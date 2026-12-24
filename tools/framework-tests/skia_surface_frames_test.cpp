@@ -320,11 +320,12 @@ FRAMEWORK_TEST(a_frame_whose_submission_dawn_rejects_is_failed_and_the_device_is
             small.usage = wgpu::BufferUsage::CopyDst;
             buffer = device.CreateBuffer(&small);
             queue = device.GetQueue();
-            SkiaSurface::set_insert_outcome_hook_for_testing([](bool accepted) {
-                const std::uint32_t value = 0;
-                queue.WriteBuffer(buffer, 64, &value, sizeof(value));
-                return accepted;
-            });
+            SkiaSurface::set_insert_outcome_hook_for_testing(write_past_end);
+        }
+        static bool write_past_end(bool accepted) {
+            const std::uint32_t value = 0;
+            queue.WriteBuffer(buffer, 64, &value, sizeof(value));
+            return accepted;
         }
         ~Rejection() {
             SkiaSurface::set_insert_outcome_hook_for_testing(nullptr);
