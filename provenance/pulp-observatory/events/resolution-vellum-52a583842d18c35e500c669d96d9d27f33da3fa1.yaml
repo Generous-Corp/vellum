@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-52a583842d18c35e500c669d96d9d27f33da3fa1",
+  "kind": "resolution",
+  "created_at": "2026-12-24T18:30:00Z",
+  "resolves": "vellum-52a583842d18c35e500c669d96d9d27f33da3fa1",
+  "disposition": "framework-only",
+  "rationale": "Teaches Vellum's check of the single Dawn owner to read ELF libraries. Test code only. In Pulp d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9, git grep finds 0 files for test_dawn_provider_topology, provider_map_symbols, duplicate_got_binds, has_symbol_table; the control begin_host_frame finds 19 files. The word run_text occurs in 8 Pulp files as part of other names (run_text_tool, _run_text, run_text_semantics_browser); none reads a library.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "52a583842d18c35e500c669d96d9d27f33da3fa1"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
