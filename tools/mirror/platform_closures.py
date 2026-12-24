@@ -65,7 +65,7 @@ IDENTITIES = {
     "linux-x64": ("Linux", "x86_64"),
     "linux-arm64": ("Linux", "aarch64"),
     "windows-x64": ("Windows", "AMD64"),
-    "windows-arm64": ("Windows", "ARM64"),
+    "windows-arm64": ("Windows", "arm64"),
     "ios-device-arm64": ("iOS", "arm64"),
     "ios-simulator-arm64": ("iOS", "arm64"),
     "android-arm64-v8a": ("Android", "aarch64"),
@@ -169,6 +169,9 @@ def platform_of(system: str, processor: str, apple_sdk: str = "") -> str:
         if processor != "arm64":
             raise RecordError(f"no platform key for iOS on {processor}")
         return key
+    # CMake on a native Windows ARM64 host reports ARM64; Pulp's exporter records arm64.
+    if system == "Windows" and processor == "ARM64":
+        processor = "arm64"
     matches = [key for key, identity in IDENTITIES.items() if identity == (system, processor)
                and not key.startswith("ios-")]
     if len(matches) != 1:
@@ -237,13 +240,18 @@ def _check_options_claims(at: str, options: dict[str, Any]) -> None:
             raise RecordError(f"{at}: {name} is {value!r}, but the record claims {claim}")
 
 
+def _recorded_processor(system: str, processor: Any) -> Any:
+    # The windows-arm64 record from the earlier export spells the processor ARM64.
+    return "arm64" if system == "Windows" and processor == "ARM64" else processor
+
+
 def _check_options_platform(at: str, key: str, options: dict[str, Any]) -> None:
     """The recorded options must configure the platform the index files the record under."""
     system, processor = IDENTITIES[key]
     if options.get("CMAKE_SYSTEM_NAME") != system:
         raise RecordError(f"{at}: configure options target {options.get('CMAKE_SYSTEM_NAME')!r}, "
                           f"but {key} is {system}")
-    if options.get("CMAKE_SYSTEM_PROCESSOR") != processor:
+    if _recorded_processor(system, options.get("CMAKE_SYSTEM_PROCESSOR")) != processor:
         raise RecordError(f"{at}: configure options target processor {options.get('CMAKE_SYSTEM_PROCESSOR')!r}, "
                           f"but {key} is {processor}")
     if system == "iOS":
@@ -384,7 +392,7 @@ def _check_identity(at: str, key: str, identity: Any) -> None:
     if not isinstance(identity, dict):
         raise RecordError(f"{at}: configure identity must be an object")
     system, processor = IDENTITIES[key]
-    if (identity.get("system"), identity.get("processor")) != (system, processor):
+    if (identity.get("system"), _recorded_processor(system, identity.get("processor"))) != (system, processor):
         raise RecordError(f"{at}: {key} is built for {system} {processor}, but the configure identity is "
                           f"{identity.get('system')} {identity.get('processor')}")
     if identity.get("build_type") != "Release" or identity.get("skia") is not True or identity.get("gpu") is not True:
