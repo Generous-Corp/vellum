@@ -2125,7 +2125,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
             "export_receipt": "export.json",
         }
         descriptor_digest = "c" * 64
-        for platform in ("darwin-universal", "darwin-arm64", "linux-x64", "windows-x64",
+        for platform in ("darwin-universal", "darwin-arm64", *matrix.DESKTOP_RELEASE_LEGS,
                          "darwin-x64", *matrix.IOS_PLATFORMS):
             required = platform != "darwin-x64"
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
@@ -2134,9 +2134,14 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 trusted.mkdir()
                 for name, _, _ in matrix.RECEIPTS:
                     (trusted / name).write_text(json.dumps({"mirror": {}}))
-                runner_temp = PureWindowsPath(r"D:\a\_temp") if platform == "windows-x64" else root
+                runner_temp = PureWindowsPath(r"D:\a\_temp") if platform.startswith("windows-") else root
                 receipt = fetch.fetch_receipt(descriptor, descriptor_digest, runner_temp / "pulp-view-audio")
                 (trusted / "pulp-view-audio-archive.json").write_text(json.dumps(receipt))
+                rendering = trusted / "trusted-installed-rendering.json"
+                rendering.write_text(json.dumps(matrix.LINUX_RENDERING))
+                index = root / fetch.INDEX_PATH
+                index.parent.mkdir(parents=True)
+                index.write_text((ROOT / fetch.INDEX_PATH).read_text())
                 source = root / "source-fetch.json"
 
                 def verify() -> None:
@@ -2145,10 +2150,22 @@ class IOSSdkReleaseContract(unittest.TestCase):
                         root, source_fetch_receipt=source)
 
                 with mock.patch.object(matrix, "assess_sdk"), \
-                        mock.patch.object(fetch, "check_descriptor", return_value=(descriptor, descriptor_digest)), \
-                        mock.patch.object(matrix, "check_mirror_install"):
+                        mock.patch.object(fetch, "check_descriptor", return_value=(descriptor, descriptor_digest)) as pinned, \
+                        mock.patch.object(matrix, "check_mirror_install") as mirror:
                     source.write_text(json.dumps(receipt))
                     verify()
+                    desktop = platform in matrix.DESKTOP_RELEASE_LEGS
+                    self.assertEqual(pinned.call_args.args[2], platform if desktop else "darwin-arm64")
+                    self.assertEqual(mirror.call_args.args[2], root / (
+                        fetch.newest_receipt_path(json.loads(index.read_text())) if desktop else "export.json"))
+                    if platform.startswith("linux-"):
+                        rendering.write_text(json.dumps({**matrix.LINUX_RENDERING, "requested_vulkan_driver": "other"}))
+                        with self.assertRaisesRegex(ValueError, "software Vulkan driver"):
+                            verify()
+                        rendering.unlink()
+                        with self.assertRaises(FileNotFoundError):
+                            verify()
+                        rendering.write_text(json.dumps(matrix.LINUX_RENDERING))
                     source.write_text(json.dumps({**receipt, "archive_sha256": "e" * 64}))
                     if required:
                         with self.assertRaisesRegex(ValueError, "differs from the release source descriptor"):

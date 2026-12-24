@@ -86,9 +86,10 @@ PROFILES = {
 
 
 # The Linux and Windows SDKs a release can carry, and the hosted runner that
-# builds each one. sdk-desktop-release.yml builds the enabled rows for a release
-# tag. No release reads this table yet, so an enabled row would be built and
-# left out: keep every row disabled until sdk-release.yml requires these legs.
+# builds and validates each one. sdk-desktop-release.yml builds the enabled
+# rows for a release tag, and sdk-release.yml reads this table at the tagged
+# commit, so an enabled row that produced no SDK fails that release. The value
+# stays a literal: the release reads it without running the tagged file.
 # sdk_release_matrix.py keeps an equal copy, because the release policy lets it
 # import only policy files; cli/tests/test_gpu_mirror_validation.py compares them.
 DESKTOP_RELEASE_LEGS = {
