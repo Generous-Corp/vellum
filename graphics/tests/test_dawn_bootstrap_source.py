@@ -23,7 +23,18 @@ ALLOWED = {
     ROOT / "mirror" / "core" / "render" / "src" / "gpu_proc_installer_native.cpp",
     # The framework port keeps the native default for non-mirror builds.
     ROOT / "framework" / "core" / "render" / "src" / "gpu_proc_installer_native.cpp",
+    # A test app outside the SDK. It wraps the table Vellum installed, to find the GPU
+    # device that it then loses. test_the_test_app_is_not_packed keeps it outside.
+    ROOT / "tools" / "mirror" / "consumer" / "android-installed" / "window_host.cpp",
 }
+
+TEST_APP = "tools/mirror/consumer/android-installed"
+SDK_PACKERS = ("scripts/build_sdk_artifact.py", "scripts/build_sterile_acceptance_bundle.py")
+# An install or a copy of the app's folder or of one that holds it.
+PACKS_TEST_APP = re.compile(
+    r"android-installed|"
+    r"(?:install\s*\(\s*DIRECTORY|copytree\s*\()[^)]*?[\"/\s]tools(?:/mirror(?:/consumer)?)?/?[\"\s]"
+)
 
 
 PRESSURE_REFERENCES = re.compile(
@@ -248,6 +259,32 @@ class GraphitePressureBoundary(unittest.TestCase):
                     pressure_references_outside_renderer(relative, path.read_text(errors="replace")),
                     relative,
                 )
+
+    def test_the_test_app_is_not_packed(self):
+        self.assertTrue((ROOT / TEST_APP / "window_host.cpp").is_file())
+        lists = [ROOT / name for name in SDK_PACKERS]
+        for path in ROOT.rglob("*"):
+            relative = path.relative_to(ROOT)
+            if any(part == ".git" or part.startswith("build") for part in relative.parts):
+                continue
+            if relative.as_posix().startswith(TEST_APP + "/"):
+                continue
+            if path.name == "CMakeLists.txt" or path.suffix == ".cmake":
+                lists.append(path)
+        self.assertIn(ROOT / "CMakeLists.txt", lists)
+        self.assertIn(ROOT / "tools/mirror/VellumMirror.cmake", lists)
+        for path in lists:
+            self.assertIsNone(PACKS_TEST_APP.search(path.read_text(errors="replace")), path)
+
+    def test_the_packing_audit_detects_the_app_and_its_folders(self):
+        for source in (
+            f'install(FILES {TEST_APP}/window_host.cpp DESTINATION share)',
+            'install(DIRECTORY tools/mirror/consumer/ DESTINATION share)',
+            'install(DIRECTORY "${PROJECT_SOURCE_DIR}/tools/mirror" DESTINATION share)',
+            'shutil.copytree(repo / "tools", payload / "tools")',
+        ):
+            self.assertIsNotNone(PACKS_TEST_APP.search(source), source)
+        self.assertIsNone(PACKS_TEST_APP.search('install(DIRECTORY include/ DESTINATION include)'))
 
     def test_boundary_detects_an_audio_side_dependency(self):
         source = '#include "detail/graphite_pressure.hpp"'
