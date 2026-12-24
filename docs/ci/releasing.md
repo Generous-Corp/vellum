@@ -46,7 +46,9 @@ so a release carries none of them. `sdk-release.yml` reads that table at the
 tagged commit. For each enabled leg it waits up to three hours for the producer
 run, holds that run and its job to the tag, the commit and the runner, then
 validates the SDK on the same kind of runner. A leg that is missing, failed or
-late fails the release; it is never left out. These legs publish the SDK
+late fails the release; it is never left out. A tagged table that has no row
+for a leg `main` enables fails it too; a disabled leg needs a row that says so.
+These legs publish the SDK
 archive and its two verification records, without the gpu-runtime and RmlUi
 archives.
 

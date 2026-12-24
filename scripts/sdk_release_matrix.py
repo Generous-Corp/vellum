@@ -154,6 +154,11 @@ def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
         if (not isinstance(row, dict) or set(row) != {"enabled", "runner"} or type(row["enabled"]) is not bool
                 or row["runner"] != DESKTOP_RELEASE_LEGS[platform]["runner"]):
             raise ValueError(f"the tagged desktop release table has a malformed {platform} row")
+    missing = [platform for platform, row in DESKTOP_RELEASE_LEGS.items() if row["enabled"] and platform not in table]
+    if missing:
+        # Leaving a leg out takes an explicit disabled row in the tagged source.
+        raise ValueError(f"the tagged desktop release table does not mention {', '.join(missing)}, "
+                         "which this release workflow enables")
     return [(platform, f"vellum-gpu-{platform}-evidence")
             for platform in DESKTOP_RELEASE_LEGS if table.get(platform, {}).get("enabled")]
 

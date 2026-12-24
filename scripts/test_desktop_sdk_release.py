@@ -171,6 +171,17 @@ class Selection(unittest.TestCase):
                 desktop = [row for row in self.platforms() if row[0] in PLATFORMS]
                 self.assertEqual(desktop, [(name, f"vellum-gpu-{name}-evidence") for name in platforms])
 
+    def test_a_tagged_table_must_name_every_leg_this_workflow_enables(self) -> None:
+        with_all = {name: {**row, "enabled": name == "windows-arm64"} for name, row in release.DESKTOP_RELEASE_LEGS.items()}
+        with mock.patch.object(release, "DESKTOP_RELEASE_LEGS", with_all):
+            table = {name: {**row, "enabled": False} for name, row in with_all.items()}
+            self.assertEqual(release.desktop_legs_from_table(f"DESKTOP_RELEASE_LEGS = {table}\n"), [])
+            del table["linux-x64"]  # Not enabled here either, so the source may predate it.
+            self.assertEqual(release.desktop_legs_from_table(f"DESKTOP_RELEASE_LEGS = {table}\n"), [])
+            del table["windows-arm64"]
+            with self.assertRaisesRegex(ValueError, "does not mention windows-arm64"):
+                release.desktop_legs_from_table(f"DESKTOP_RELEASE_LEGS = {table}\n")
+
     def test_an_unreadable_or_inconsistent_source_is_refused(self) -> None:
         enabled = self.enable("linux-x64")
         for name, changes, message in (
@@ -699,6 +710,22 @@ class Workflows(unittest.TestCase):
         script = step_script(FINALIZER, "Require renderer release eligibility at the release source")
         case = next(line for line in script.splitlines() if "android-x86_64" in line and line.rstrip().endswith(")"))
         self.assertLessEqual(set(PLATFORMS), set(case.strip().rstrip(")").split("|")))
+        # Run the loop against a source whose evidence differs from this checkout's.
+        loop = script[script.index('legs="$(python3 -I scripts/sdk_release_matrix.py legs)"'):]
+        loop = loop[:loop.index('done <<< "$legs"\n') + len('done <<< "$legs"\n')]
+        fakes = ('git() { [ "$1 $2" = "show $SOURCE_COMMIT:provenance/renderer-platform-evidence.json" ] || return 1; '
+                 'echo "tagged evidence"; }\n'
+                 'python3() { case "$*" in *renderer_platform_evidence.py*) '
+                 'while [ "$1" != --evidence ]; do shift; done; cat "$2" >> "$RUNNER_TEMP/seen" ;; '
+                 '*) command python3 "$@" ;; esac; }\n')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "renderer-lock.json").write_text((ROOT / "gpu-runtime/renderer-lock.json").read_text())
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", fakes + loop], cwd=ROOT, capture_output=True,
+                                  text=True, env={**os.environ, "lock_root": directory, "RUNNER_TEMP": directory,
+                                                  "SOURCE_COMMIT": SOURCE, "RELEASE_MATRIX": matrix_of(*PLATFORMS)})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual((root / "seen").read_text(), "tagged evidence\n" * len(PLATFORMS))
         source = step_script(FINALIZER, "Bind the exact successful build run and signed tag")
         self.assertIn("sdk_release_matrix.py verify-desktop-run\n", source)
         download = step_script(FINALIZER, "Download the exact source-run GPU artifact")
