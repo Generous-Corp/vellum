@@ -826,10 +826,10 @@ jobs:
             --output "$RUNNER_TEMP/release-trust.json"
           printf 'tag-object=%s\n' "$tag_object_sha" >> "$GITHUB_OUTPUT"
 
-      # release_dry_run.require_green reads this name after the dry run's tag is
-      # deleted: it says which signed tag object this run checked.
+      # The tag object this run checked; release_dry_run.require_green reads it here.
       - name: Signed tag object ${{ steps.source.outputs.tag-object }}
-        run: 'true'
+        run: |
+          true
 
       - name: Download exact release-shaped artifacts
         env:

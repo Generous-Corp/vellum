@@ -536,11 +536,11 @@ jobs:
             --output "$RUNNER_TEMP/promotion-release-tag-trust.json"
           printf 'object=%s\n' "$tag_object_sha" >> "$GITHUB_OUTPUT"
 
-      # release_dry_run.require_green reads this name after the dry run's tag is
-      # deleted: it says which signed tag object this run checked.
+      # The tag object this run checked; release_dry_run.require_green reads it here.
       - name: Signed tag object ${{ steps.promotion-tag.outputs.object }}
         if: startsWith(github.ref, 'refs/tags/dry-run/')
-        run: 'true'
+        run: |
+          true
 
       - name: Check out authoritative Pulp with full history
         # Start from the literal default branch. Pull-request and merge-queue

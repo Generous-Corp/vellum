@@ -1425,11 +1425,11 @@ class GreenRehearsal(unittest.TestCase):
             if path == GPU_RUN and green:
                 self.finalizer(number)
 
-    def name_tag(self, run: int, *objects: str) -> None:
+    def name_tag(self, run: int, objects: tuple[str, ...] = (TAG_OBJECT,)) -> None:
         """Make `run`'s first job name these tag objects, or the usual one."""
         steps = self.jobs[run][0]["steps"] if self.jobs[run] else []
         steps[:] = [step for step in steps if "tag object" not in step["name"]] + [
-            {"name": f"Signed tag object {name}", "conclusion": "success"} for name in objects or (TAG_OBJECT,)]
+            {"name": f"Signed tag object {name}", "conclusion": "success"} for name in objects]
 
     @staticmethod
     def key(name: str) -> str:
@@ -1618,19 +1618,18 @@ class GreenRehearsal(unittest.TestCase):
 
     def test_every_run_must_name_one_signed_tag_object(self) -> None:
         # Never green, and never an error that ends the wait: the last case turns green later.
-        for run in (100, 101, 500):
-            for objects in ((), ("e" * 40,), (TAG_OBJECT, TAG_OBJECT), (TAG_OBJECT, "e" * 40), ("not-an-object",)):
-                with self.subTest(run=run, objects=objects):
+        for runs in ((100,), (101,), (500,), (100, 101, 500)):
+            for objects in ((), ("e" * 40,) * len(runs), (TAG_OBJECT, TAG_OBJECT), (TAG_OBJECT, "e" * 40), ("not-an-object",)):
+                with self.subTest(runs=runs, objects=objects):
                     self.runs, self.finalizers, self.slept = [], [], 0
                     self.dry_run()
-                    self.name_tag(run, *objects)
-                    if not objects:
-                        self.jobs[run][0]["steps"].pop()
+                    for run in runs:
+                        self.name_tag(run, objects)
                     message = self.refusal()
                     self.assertIn("no green dry run in 5 hours", message)
                     self.assertIn("do not each name the same commit and signed tag object", message)
         self.slept = 0
-        self.assertEqual(self.require(sleep=lambda _: self.name_tag(500)), DRY_TAG)
+        self.assertEqual(self.require(sleep=lambda seconds: (self.sleep(seconds), [self.name_tag(run) for run in runs])), DRY_TAG)
         # A failed step names nothing.
         self.jobs[500][0]["steps"][-1]["conclusion"] = "failure"
         self.assertIn("do not each name", self.refusal())
