@@ -10,13 +10,10 @@
 #include <vellum/view/ui_components.hpp>
 
 #include <chrono>
-<<<<<<< HEAD
-=======
 #include <cstddef>
 #include <cstring>
 #include <memory>
 #include <new>
->>>>>>> win/stop-input
 
 namespace {
 
@@ -195,8 +192,6 @@ FRAMEWORK_TEST(another_editor_keeps_its_input) {
     });
 }
 
-<<<<<<< HEAD
-=======
 // A view can outlive its host without being told: only a host from create()
 // takes itself off the tree. The dead host's memory is filled so that a view
 // that still asks it reads "stopped" and drops the gesture without a callback.
@@ -225,7 +220,6 @@ FRAMEWORK_TEST(a_dying_view_does_not_ask_a_dead_host) {
     CHECK(cancelled == 1);
 }
 
->>>>>>> win/stop-input
 // A host that does not say it can stop its input is not taken at its word.
 FRAMEWORK_TEST(a_host_without_support_says_so) {
     class Plain final : public PluginViewHost {
