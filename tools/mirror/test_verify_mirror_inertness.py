@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -395,6 +396,53 @@ class DemanglerTest(unittest.TestCase):
                                side_effect=vi.rtti_ownership.DemangleError("control not demangled")):
             with self.assertRaisesRegex(vi.EvidenceError, "cannot demangle"):
                 vi.demangle(["__ZN4pulp1xEv"])
+
+
+@unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(tool) for tool in ("clang", "lipo", "nm")),
+                     "requires Apple object tools")
+class UniversalImageTest(unittest.TestCase):
+    """Apple's nm reads only the host's slice, so every slice must be named."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def image(self, planted: str) -> Path:
+        slices = []
+        for arch in ("arm64", "x86_64"):
+            source = self.root / f"{arch}.c"
+            source.write_text("int shared(void) { return 1; }\n" + (f"int only_{arch}(void);\n"
+                              f"int uses(void) {{ return only_{arch}(); }}\n" if arch == planted else "")
+                              + ("int planted(void) { return 2; }\n" if arch == planted else ""))
+            slices.append(self.root / f"{arch}.dylib")
+            subprocess.run(["clang", "-arch", arch, "-dynamiclib", "-undefined", "dynamic_lookup",
+                            "-o", str(slices[-1]), str(source)], check=True)
+        output = self.root / f"universal-{planted}.dylib"
+        subprocess.run(["lipo", "-create", *map(str, slices), "-output", str(output)], check=True)
+        return output
+
+    def test_a_symbol_in_either_slice_is_read(self) -> None:
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                symbols = vi.image_symbols(self.image(arch))
+                self.assertIn("_planted", symbols)
+                self.assertIn(f"_only_{arch}", symbols)
+                self.assertEqual(symbols.count("_shared"), 1)
+
+    def test_a_definition_missing_from_either_slice_does_not_count(self) -> None:
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                defined = vi.image_defined_symbols(self.image(arch))
+                self.assertIn("_shared", defined)
+                self.assertNotIn("_planted", defined)
+
+    def test_a_single_architecture_image_reads_as_before(self) -> None:
+        self.image("x86_64")
+        thin = self.root / "x86_64.dylib"
+        self.assertEqual(vi.slice_flags(thin), [[]])
+        self.assertIn("_planted", vi.image_defined_symbols(thin))
+        self.assertNotIn("_only_x86_64", vi.image_defined_symbols(thin))
 
 
 class VerifyTest(unittest.TestCase):
