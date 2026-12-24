@@ -248,6 +248,25 @@ FRAMEWORK_TEST(a_key_the_input_method_took_does_not_reach_the_parent) {
     CHECK(Editor::count(WM_KEYUP, VK_F5) == 2);
 }
 
+FRAMEWORK_TEST(a_key_the_parent_holds_is_released_there_despite_an_input_method) {
+    constexpr LPARAM repeat = LPARAM{1} << 30;
+    Editor e;
+    e.click_field();
+    // Pressed at the parent before the field took the keyboard; the input
+    // method only sees it repeat.
+    SendMessageW(e.child, WM_KEYDOWN, VK_PROCESSKEY, key_lparam('A', true) | repeat);
+    SendMessageW(e.child, WM_KEYUP, 'A', key_lparam('A', false));
+    pump();
+    CHECK(Editor::count(WM_KEYUP, 'A') == 1);
+    g_parent_keys.clear();
+    // A press the input method did take stays its own while it repeats.
+    SendMessageW(e.child, WM_KEYDOWN, VK_PROCESSKEY, key_lparam('A', true));
+    SendMessageW(e.child, WM_KEYDOWN, VK_PROCESSKEY, key_lparam('A', true) | repeat);
+    SendMessageW(e.child, WM_KEYUP, 'A', key_lparam('A', false));
+    pump();
+    CHECK(g_parent_keys.empty());
+}
+
 FRAMEWORK_TEST(alt_gr_types_a_character) {
     Editor e;
     e.click_field();

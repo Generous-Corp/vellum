@@ -348,6 +348,12 @@ public:
         PaintScope scope(*this);
         layout_scene();
         if (!scope.open() || !hwnd_) return false;
+        if (!cpu_paint_ && !gpu_ready_) {
+            // Layout attached the editor elsewhere. The next paint makes its
+            // surface; this one has not failed, so there is nothing to retry.
+            repaint();
+            return false;
+        }
         scope.keep_surfaces();
 #if SK_MILESTONE >= 160
         // Seed from this attempt, never from a previous Skia frame.
@@ -635,7 +641,7 @@ public:
         const bool system = message == WM_SYSKEYDOWN || message == WM_SYSKEYUP;
         PluginKeyOffer offer;
         offer.key = {win_input::key_code_from_virtual_key(key), modifiers, down,
-                     (lparam & (LPARAM{1} << 30)) != 0};
+                     is_repeat(lparam)};
         // A key with no character, such as a function or media key, is never text.
         offer.is_function_key = MapVirtualKeyW(key, MAPVK_VK_TO_CHAR) == 0;
         const auto open = [alive]() -> bool { return *alive; };
@@ -684,9 +690,12 @@ public:
     // which key was pressed, but the release names it.
     void handle_text_key(UINT message, WPARAM wparam, LPARAM lparam) {
         ignore_characters_ = false;
-        if (wparam == VK_PROCESSKEY)
-            input_method_keys_.set(physical_key(lparam),
-                                   message == WM_KEYDOWN || message == WM_SYSKEYDOWN);
+        if (wparam != VK_PROCESSKEY) return;
+        const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+        // A repeat says nothing about who had the press: the host application
+        // may hold a key from before the text field took the keyboard.
+        if (down && is_repeat(lparam)) return;
+        input_method_keys_.set(physical_key(lparam), down);
     }
 
     // The keyboard went to another window: a text field left open would
@@ -805,6 +814,7 @@ private:
 
     // The scan code and the extended-key bit.
     static size_t physical_key(LPARAM lparam) { return (lparam >> 16) & 0x1FF; }
+    static bool is_repeat(LPARAM lparam) { return (lparam & (LPARAM{1} << 30)) != 0; }
     static bool key_down(int key) { return (GetKeyState(key) & 0x8000) != 0; }
     static uint16_t mouse_modifiers(WPARAM wparam) {
         return win_input::mouse_modifiers(static_cast<uint32_t>(wparam), key_down(VK_MENU),

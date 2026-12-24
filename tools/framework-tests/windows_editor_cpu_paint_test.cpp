@@ -54,6 +54,10 @@ struct Scene : View {
     uint32_t left = 0xC02040;
     uint32_t right = 0x20A060;
     std::function<void()> next_paint;  // runs once, before anything is drawn
+    std::function<void()> next_resize;
+    void on_resized() override {
+        if (const auto call = std::exchange(next_resize, nullptr)) call();
+    }
     void paint(vellum::canvas::Canvas& canvas) override {
         if (const auto call = std::exchange(next_paint, nullptr)) call();
         canvas.set_fill_color(vellum::canvas::Color::hex(left));
@@ -136,7 +140,10 @@ struct Editor {
 
 // Whether the machine can show a GPU editor at all, a software one included.
 bool has_gpu(const Editor& e) {
-    if (e.host->is_gpu_backed()) return true;
+    if (e.host->is_gpu_backed()) {
+        std::printf("  paints on the GPU\n");
+        return true;
+    }
     framework_test::skip_case("no D3D12 adapter, not even a software one");
     return false;
 }
@@ -328,6 +335,28 @@ FRAMEWORK_TEST(painting_may_detach_or_close_the_editor) {
         CHECK(!e.host->present_first_frame());
         CHECK(e.host->gpu_surface_state() == State::unavailable);
     }
+}
+
+// Layout runs before the paint has a surface to draw in. An editor it moves is
+// painted at once, not after the wait that follows a failed frame.
+FRAMEWORK_TEST(layout_may_move_the_editor_to_another_window) {
+    const Environment allow(allow_software, "1");
+    Editor e(true);
+    e.host->attach_to_parent(e.parent);
+    if (!has_gpu(e)) return;
+    CHECK(e.shows_scene());
+    e.host->set_design_viewport(400, 300);
+    HWND second = make_parent();
+    e.root.set_bounds({0, 0, 100, 100});  // for the next layout to undo
+    e.root.next_resize = [&] { e.host->attach_to_parent(second); };
+    e.host->present_first_frame();
+    CHECK(!e.root.next_resize);
+    CHECK(GetParent(e.window()) == second);
+    CHECK(e.host->present_first_frame());
+    CHECK(e.host->is_gpu_backed());
+    CHECK(e.shows_scene());
+    e.host.reset();
+    DestroyWindow(second);
 }
 
 }  // namespace
