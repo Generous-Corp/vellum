@@ -826,8 +826,9 @@ public:
     /// then the click, then a focus change), so a callback of that event can still
     /// start after this has returned. No later or queued event starts one: no
     /// pointer, wheel, gesture, key, text, input method, focus or drag and drop
-    /// event, and no value, text or focus set by a screen reader. That includes held drag motion, clicks that wait on the run loop,
-    /// and long presses that wait on time.
+    /// event, and no value, text or focus set by a screen reader. That includes
+    /// held drag motion, clicks that wait on the run loop, and long presses that
+    /// wait on time.
     ///
     /// What the views were in the middle of is forgotten without a callback, on
     /// the root view as on the others. That holds for a held press
