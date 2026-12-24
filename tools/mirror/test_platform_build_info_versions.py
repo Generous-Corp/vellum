@@ -59,8 +59,10 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as generated:
                 record, units = mirror_package.platform_closures.load_record(repo, platform)
                 build_receipt = mirror_package.platform_build_receipt(receipt, record)
-                self.assertEqual(build_receipt["pulp_sha"], "d20bee087367a464eeda0de2561b3d6c5f902618")
-                self.assertEqual(build_receipt["build_info_version"], "1.306.0")
+                expected = (("e9b2c57acc5d21190b28fb6f4cc9841e48f634bf", "1.307.0")
+                            if platform.startswith("windows-")
+                            else ("d20bee087367a464eeda0de2561b3d6c5f902618", "1.306.0"))
+                self.assertEqual((build_receipt["pulp_sha"], build_receipt["build_info_version"]), expected)
                 headers = [
                     (name, {**closure, "generated_inputs": [
                         row for row in closure.get("generated_inputs", []) if "build_info.hpp" in row["path"]
