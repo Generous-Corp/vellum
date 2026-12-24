@@ -1697,6 +1697,11 @@ bool close_over_layers(const Scene& scene, const std::vector<PaintCommand>& comm
             layers.push_back(intersection(extents[begin] ? *extents[begin] : target, target));
             continue;
         }
+        if (group_layer && blend_mode_clears_backdrop(command.blend_mode)) {
+            // Its layer reaches as far as the clip, so a cut anywhere resizes it.
+            layers.push_back(target);
+            continue;
+        }
         if (group_layer) {
             layers.push_back(intersection(
                 region_area(commands, extents, begin, PaintCommand::Kind::begin_layer,

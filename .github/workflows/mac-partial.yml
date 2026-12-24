@@ -44,12 +44,15 @@ jobs:
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF -DVELLUM_REQUIRE_GPU=ON -DVELLUM_ENABLE_AUTHORING=OFF \
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
             -DVELLUM_ENABLE_MIRROR=ON -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR"
-          cmake --build "$RUNNER_TEMP/build" --parallel 3 --target vellum-partial-present-test
+          cmake --build "$RUNNER_TEMP/build" --parallel 3 --target vellum-partial-present-test vellum-effect-gpu-test
       - name: Test
         shell: bash
         run: |
           set +e -uo pipefail
-          ctest --test-dir "$RUNNER_TEMP/build" -R '^vellum[.]gpu[.]partial-present$' --timeout 3000 -V > out.txt 2>&1; code=$?
-          echo "PASS lines $(grep -c 'PASS ' out.txt)"
-          grep -E '(FAIL|control|SWEEPS|NOT TESTED|tolerance used|rounded|gradient|Passed|Failed|passed|failed|Timeout)' out.txt | cut -c1-420
+          code=0
+          for t in partial-present effects; do
+            ctest --test-dir "$RUNNER_TEMP/build" -R "^vellum[.]gpu[.]$t\$" --timeout 3000 -V > out.txt 2>&1 || code=1
+            echo "=== $t; PASS lines $(grep -c 'PASS ' out.txt)"
+            grep -E '(FAIL|PROBE|control|SWEEPS|NOT TESTED|destination_in|mesh|Passed|Failed|tests passed|Timeout)' out.txt | cut -c1-420
+          done
           exit $code

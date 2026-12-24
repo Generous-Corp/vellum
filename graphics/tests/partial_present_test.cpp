@@ -2027,7 +2027,8 @@ void blend_sweeps() {
                                   .control = prefix + "negative control: without its enclosure "
                                                       "rule a swept edge cuts a " + name +
                                              " group visibly",
-                                  .off = {.enclose_group_layers = false}},
+                                  .off = {.enclose_group_layers = false},
+                                  .needs_partial = !blend_mode_clears_backdrop(mode)},
                                  sweep);
                 } else {
                     expect_identical_sweep(what, sweep({}));
@@ -2038,6 +2039,23 @@ void blend_sweeps() {
                     sweep_damage_edges(blend_scene(400.0F, 300.0F, mode), scale,
                                        {.layer_cache = cached}));
             }
+        }
+        for (const bool cached : {false, true}) {
+            Scene texts = solid_backdrops();
+            SceneNode group{.id = "texts", .kind = SceneNode::Kind::group,
+                            .bounds = {60.3F, 44.7F, 270.0F, 210.0F}, .opacity = 0.7F};
+            group.children.push_back(translucent_box("texts/box", {10.4F, 20.6F, 200.0F, 120.0F},
+                                                     Color::hex(0x3B82F6), 0.7F, 30.0F));
+            group.children.push_back({.id = "texts/label", .kind = SceneNode::Kind::text,
+                                      .bounds = {30.0F, 60.0F, 180.0F, 24.0F},
+                                      .text_runs = {{.text = "A faded label",
+                                                     .style = {.font_family = "Inter", .font_size = 18.0F,
+                                                               .color = Color::hex(0xE5E7EB)}}}});
+            texts.root.children.push_back(std::move(group));
+            const auto count = sweep_damage_edges(texts, scale, {.layer_cache = cached});
+            expect(count.differing == 0 && count.partial > 0,
+                   size + (cached ? "cache on " : "cache off ") + "PROBE faded group with text",
+                   sweep_detail(count));
         }
         Scene fading = solid_backdrops();
         fading.root.children.push_back(fading_group(BlendMode::difference));
