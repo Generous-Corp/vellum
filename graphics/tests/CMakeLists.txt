@@ -187,10 +187,23 @@ target_include_directories(vellum-effect-gpu-test PRIVATE
 set_target_properties(vellum-effect-gpu-test PROPERTIES
     MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
     BUILD_RPATH "$<TARGET_FILE_DIR:vellum-gpu>")
-add_test(NAME vellum.gpu.effects
-    COMMAND vellum-effect-gpu-test)
-set_tests_properties(vellum.gpu.effects PROPERTIES
+# One test may take 300 seconds; all parts of this one together come close to it.
+add_test(NAME vellum.gpu.effects-checks
+    COMMAND vellum-effect-gpu-test --part checks)
+add_test(NAME vellum.gpu.effects-filter-sweeps
+    COMMAND vellum-effect-gpu-test --part filter-sweeps)
+add_test(NAME vellum.gpu.effects-backdrop-sweeps
+    COMMAND vellum-effect-gpu-test --part backdrop-sweeps)
+set_tests_properties(vellum.gpu.effects-checks vellum.gpu.effects-filter-sweeps
+    vellum.gpu.effects-backdrop-sweeps PROPERTIES
     SKIP_RETURN_CODE 77)
+# The program fails if one of its parts is not registered above.
+get_property(_vellum_effect_parts DIRECTORY PROPERTY TESTS)
+list(FILTER _vellum_effect_parts INCLUDE REGEX "^vellum[.]gpu[.]effects-")
+list(TRANSFORM _vellum_effect_parts REPLACE "^vellum[.]gpu[.]effects-" "")
+list(JOIN _vellum_effect_parts " " _vellum_effect_parts)
+target_compile_definitions(vellum-effect-gpu-test PRIVATE
+    "VELLUM_EFFECT_PARTS=\"${_vellum_effect_parts}\"")
 
 add_executable(vellum-layer-text-extent-test layer_text_extent_test.cpp)
 target_link_libraries(vellum-layer-text-extent-test PRIVATE Vellum::Gpu)
