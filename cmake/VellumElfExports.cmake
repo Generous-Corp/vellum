@@ -74,6 +74,11 @@ ${_patterns}  local:
     foreach(_library IN LISTS _libraries)
         target_link_options("${_library}" PRIVATE "LINKER:--version-script,${_script}")
         set_property(TARGET "${_library}" APPEND PROPERTY LINK_DEPENDS "${_script}")
+        # A library that needs a name another one no longer exports fails here,
+        # not in the first program that loads it.
+        if(NOT VELLUM_ENABLE_ADDRESS_SANITIZER)
+            target_link_options("${_library}" PRIVATE "LINKER:-z,defs")
+        endif()
         list(APPEND _files "$<TARGET_FILE:${_library}>")
     endforeach()
     if(NOT VELLUM_BUILD_TESTS OR NOT _files)

@@ -803,6 +803,13 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         target_link_libraries("${_library}" PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_whole}>"
             ${_third_party})
+        # The runtime unit compiles pugixml and exports none of it, so on
+        # Linux the state unit, which parses with it too, carries its own copy.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _vellum_mirror_unit STREQUAL "state-core")
+            target_sources("${_library}" PRIVATE
+                "${VELLUM_MIRROR_SOURCE_DIR}/external/pugixml/pugixml.cpp")
+            target_compile_features("${_library}" PRIVATE cxx_std_20)
+        endif()
         if(WIN32)
             vellum_mirror_windows_export_def("${_image}"
                 "vellum-mirror-${_vellum_mirror_unit}${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 1 ${_whole})
