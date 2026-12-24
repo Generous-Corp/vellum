@@ -28,6 +28,9 @@ def verify(page: Page) -> None:
 
     page.expect("call('host_read_theme', 'string', '{}')", "read", "it reads a theme")
     page.expect("call('host_read_theme', 'string', '{')", "error", "and catches the error in a broken one")
+    nested = """call('host_read_theme', 'string', '{{"a":'.repeat({0}) + '1' + '}}'.repeat({0}))"""
+    page.expect(nested.format(512), "read", "it reads a document 512 levels deep")
+    page.expect(nested.format(513), "error", "and catches the error one level deeper")
     page.click(10, 10)
     page.expect("pixel(10, 10)", GREEN, "a press reaches the view and shows")
     page.click(100, 10)

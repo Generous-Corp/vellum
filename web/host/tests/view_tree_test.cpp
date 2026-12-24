@@ -5,6 +5,8 @@
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/widgets.hpp>
 
+#include <choc/text/choc_JSON.h>
+
 #include "skia_unicode.hpp"
 
 #include <cstdint>
@@ -12,7 +14,11 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
+
+// Themes, tokens and layouts are parsed with this header. Unpatched, it has no limit.
+static_assert(choc::json::maximumNestingDepth == 512);
 
 namespace {
 
@@ -79,6 +85,9 @@ bool within(const std::set<std::size_t>& rows, const Rect& bounds) {
 int main() {
     // The locked archive links ICU's data, so no data file is loaded.
     check(vellum::canvas::shared_sk_unicode() != nullptr, "ICU starts without a data file");
+
+    check(choc::json::parse(std::string_view("[1, 2] rest", 6)).size() == 2,
+          "the JSON parser stops at the end of its input");
 
     Editor editor;
     const auto first = editor.paint();

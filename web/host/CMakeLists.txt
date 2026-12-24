@@ -60,11 +60,13 @@ target_compile_definitions(vellum-web-skia INTERFACE
     SK_GANESH SK_GL "SK_TRIVIAL_ABI=[[clang::trivial_abi]]")
 
 include(FetchContent)
-# Both at the commits the framework closures pin. Only choc's queue headers are
-# used, which the mirror's choc patches do not touch.
+find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+# Both at the commits the framework closures pin, and choc with the mirror's
+# patches to its JSON parser, which limit how deep a document nests.
 FetchContent_Declare(choc
     GIT_REPOSITORY https://github.com/danielraffel/choc.git
     GIT_TAG b586f33d1c9e8bee98c2b420a5b20bf525c3c7be
+    PATCH_COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch_choc.py" <SOURCE_DIR>
     SOURCE_SUBDIR headers-only)
 FetchContent_Declare(yoga
     GIT_REPOSITORY https://github.com/facebook/yoga.git
