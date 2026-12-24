@@ -19,6 +19,7 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
     private static final String TAG = "VellumTest";
     private SurfaceView view;
     private boolean hasTree;
+    private int sizes;
 
     private static native void nativeStart();
     private static native void nativeSurface(Surface surface, int width, int height, float density);
@@ -155,6 +156,14 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         float density = getResources().getDisplayMetrics().density;
         nativeSurface(holder.getSurface(), width, height, density);
+        // A rotation can pass through a size that lasts a fraction of a second.
+        int size = ++sizes;
+        view.postDelayed(() -> {
+            if (size == sizes) settle(width, height, density);
+        }, 1000);
+    }
+
+    private void settle(int width, int height, float density) {
         int[] origin = new int[2];
         view.getLocationOnScreen(origin);
         Log.i(TAG, "layout x=" + origin[0] + " y=" + origin[1] + " width=" + width
@@ -172,6 +181,7 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
     }
 
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        ++sizes;
         nativeSurfaceDestroyed();
     }
 

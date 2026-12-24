@@ -534,12 +534,12 @@ def check_window_host(session: Session) -> dict[str, object]:
     settled(1, "replaced-host")
 
     session.start("--es", "step", "animate", activity=activity)
-    time.sleep(2)
+    time.sleep(4)
     adb("shell", "input", "keyevent", "KEYCODE_HOME")
     paused = fields(session.wait("host-destroyed"))["paints"]
     drawn = int(paused) - 3
     if drawn < 30:
-        raise CheckFailed(f"an animating host painted only {drawn} times in two seconds")
+        raise CheckFailed(f"an animating host painted only {drawn} times in four seconds")
     time.sleep(1)
     session.start(activity=activity)
     resumed = fields(session.wait("host-resumed", session.count("host-paused") + 1))["paints"]

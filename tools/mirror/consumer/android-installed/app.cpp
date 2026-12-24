@@ -329,6 +329,8 @@ void on_resume(JNIEnv*, jclass) {
 
 jint frames(JNIEnv*, jclass) { return app().frames; }
 
+jboolean in_burst(JNIEnv*, jclass) { return app().burst_left > 0; }
+
 void touch(JNIEnv*, jclass, jint action, jfloat x, jfloat y) {
     auto& a = app();
     if (!a.surface) return;
@@ -373,6 +375,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativePause", "()V", reinterpret_cast<void*>(on_pause)},
         {"nativeResume", "()V", reinterpret_cast<void*>(on_resume)},
         {"nativeFrames", "()I", reinterpret_cast<void*>(frames)},
+        {"nativeInBurst", "()Z", reinterpret_cast<void*>(in_burst)},
         {"nativeTouch", "(IFF)V", reinterpret_cast<void*>(touch)},
     };
     const auto count = static_cast<jint>(sizeof(methods) / sizeof(methods[0]));
