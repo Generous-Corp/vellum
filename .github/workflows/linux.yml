@@ -162,7 +162,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends libjack-jackd2-dev ccache
           cd "$RUNNER_TEMP" && git clone -q --filter=blob:none https://github.com/Generous-Corp/pulp pulp && cd pulp
           git checkout -q d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9
-          for p in "$GITHUB_WORKSPACE"/.github/pulp-x11/*.patch; do git apply --index "$p"; done
+          at() { got=$(git write-tree); echo "tree $got: $1"; test "$got" = "$2"; }
+          p="$GITHUB_WORKSPACE/.github/pulp-x11"
+          git apply --index "$p/1-parent.patch"; at "parent commits up to 3d410c953" 088762d8d2da11470c317449327f051ab4b4b411
+          git apply --index "$p/2-idle.patch"; at "idle tick a641462a5" ee167b65f25598c01d37605fdbdbc655220c5e6c
+          for n in 3-test 4-hide-show 7-link 8-vst3-hide; do git apply --index "$p/$n.patch"; done; at "test a6cdf0dc1" dfafc5eb2e4761bf3f99ddf7fb8acfd6a043b171
+          for n in 5-retired 6-hide-frees; do git apply --index "$p/$n.patch"; done; at "with 9aefc80a2 and 784bcca49" d898f39df5f2c6822d0fd2a09486f0b1c11bb89a
           git diff --cached --stat
           ./setup.sh --ci --deps-only > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -60 "$RUNNER_TEMP/setup.log"; exit 1; }
 
@@ -191,31 +196,31 @@ jobs:
           cd "$RUNNER_TEMP/pulp"
           ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400
 
-      - name: Control, no frames from the idle tick
+      - name: Control 1, without the idle tick a641462a5
         if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/pulp"
-          f=integrations/pulp-vellum/include/pulp/vellum/editor.hpp
-          s='idle_drives_frames_ = parent.kind == format::NativeParentKind::x11_window;'
-          test "$(grep -cF "$s" $f)" = 1
-          sed -i "s/$s/idle_drives_frames_ = false;/" $f
+          cd "$RUNNER_TEMP/pulp"; p="$GITHUB_WORKSPACE/.github/pulp-x11"
+          git apply --index -R "$p/6-hide-frees.patch"; git apply --index -R "$p/2-idle.patch"
+          git apply --index "$p/control/6-hide-frees-without-idle.patch"
+          test "$(git write-tree)" = 3887c647c78f3b57d65c4f93433a3754f2c6a98c
           bash "$RUNNER_TEMP/b.sh" idle
           ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c1.log" && rc=0 || rc=$?
-          sed -i "s/idle_drives_frames_ = false;/$s/" $f
-          test "$(grep -cF "$s" $f)" = 1
-          test $rc -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c1.log"
+          git apply --index -R "$p/control/6-hide-frees-without-idle.patch"
+          git apply --index "$p/2-idle.patch"; git apply --index "$p/6-hide-frees.patch"
+          test "$(git write-tree)" = d898f39df5f2c6822d0fd2a09486f0b1c11bb89a
+          test "$rc" -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c1.log"
 
-      - name: Control, no X11 parent
+      - name: Control 2, without the X11 parent commits
         if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/pulp"
-          f=integrations/pulp-vellum/include/pulp/vellum/editor.hpp
-          sed -i -e 's/kind == format::NativeParentKind::win32_window ||$/kind == format::NativeParentKind::win32_window;/' -e '/^ *kind == format::NativeParentKind::x11_window;$/d' $f
-          git diff -- $f; test -n "$(git diff --name-only -- $f)"
+          test "$(git write-tree)" = d898f39df5f2c6822d0fd2a09486f0b1c11bb89a
+          git apply --index -R "$GITHUB_WORKSPACE/.github/pulp-x11/1-parent.patch"
+          test "$(git write-tree)" = 892e95c05315313e9989f5c30a36a83c48927fc9
           bash "$RUNNER_TEMP/b.sh" parent
           ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c2.log" && rc=0 || rc=$?
-          test $rc -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c2.log"
+          test "$rc" -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c2.log"
