@@ -7,6 +7,8 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <filesystem>
+#include <system_error>
 
 namespace {
 
@@ -45,7 +47,10 @@ int main(int argc, char** argv) {
                      provider_count);
         return 1;
     }
-    if (provider_image != argv[1]) {
+    // glibc names an image by the path it was found under, run path and all, so
+    // the same file can read .../mirror/lib/../../lib/<provider>.
+    std::error_code error;
+    if (!std::filesystem::equivalent(provider_image, argv[1], error)) {
         std::fprintf(stderr,
                      "runtime image census: provider image was %s, expected %s\n",
                      provider_image.c_str(), argv[1]);
