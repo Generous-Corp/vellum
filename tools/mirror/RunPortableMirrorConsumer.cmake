@@ -177,10 +177,10 @@ _run("installed headers match the mirror" "${Python3_EXECUTABLE}"
     "${_mirror_tools}/gpu_surface_guard.py" check
     --include-dir "${_prefix}/mirror/include" --repo "${VELLUM_SOURCE_DIR}" ${_guard_args})
 if(_guarded)
-    foreach(_case skia_surface gpu_surface)
-        set(_dir "${_work}/gpu-guard-${_case}")
-        file(WRITE "${_dir}/consumer.cpp"
-            "#include <vellum/render/${_case}.hpp>\nint main() { return 0; }\n")
+    foreach(_case vellum/render/skia_surface.hpp vellum/render/gpu_surface.hpp)
+        string(MAKE_C_IDENTIFIER "${_case}" _case_key)
+        set(_dir "${_work}/gpu-guard-${_case_key}")
+        file(WRITE "${_dir}/consumer.cpp" "#include <${_case}>\nint main() { return 0; }\n")
         file(WRITE "${_dir}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.24)
 project(VellumMirrorGpuGuardConsumer LANGUAGES CXX)
@@ -192,7 +192,7 @@ target_link_libraries(gpu-guard-consumer PRIVATE Vellum::MirrorCanvas)
 ]=])
         _configure_command(_configure "${_dir}" "${_dir}/build")
         _run("GPU guard consumer configure (${_case})" ${_configure})
-        _refused("GPU guard on ${_case}.hpp" "not part of the installed mirror's supported surface"
+        _refused("GPU guard on ${_case}" "not part of the installed mirror's supported surface"
             "${CMAKE_COMMAND}" --build "${_dir}/build" --config Release)
     endforeach()
 endif()
