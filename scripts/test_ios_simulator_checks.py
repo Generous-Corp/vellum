@@ -435,7 +435,7 @@ class WorkflowConfigureTest(unittest.TestCase):
     def test_the_deployment_target_is_below_the_runner_runtimes(self):
         # The SDK's own version as a minimum OS can exceed the simulator runtime on the image.
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
-        self.assertIn("-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0", workflow)
+        self.assertIn("-DCMAKE_OSX_DEPLOYMENT_TARGET=16.3", workflow)
 
 
 if __name__ == "__main__":
