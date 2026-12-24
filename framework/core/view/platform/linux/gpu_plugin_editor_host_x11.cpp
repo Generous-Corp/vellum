@@ -23,6 +23,7 @@
 #include <X11/keysym.h>
 
 #include "x11_cursor.hpp"
+#include "x11_drop_target.hpp"
 #include "x11_resize_echo.hpp"
 #include "x11_screen_reader.hpp"
 #include "x11_text_input.hpp"
@@ -143,6 +144,7 @@ public:
         // A held key then repeats its press only, so a release is a real one.
         XkbSetDetectableAutoRepeat(display_, True, nullptr);
         XSetWindowBackground(display_, window_, background_rgb_);
+        drop_target_.open(display_, window_);
 
         start_gpu();
     }
@@ -155,6 +157,7 @@ public:
 #endif
         const IgnoreXErrors ignore(display_);
         if (display_ && window_) {
+            drop_target_.close();
             return_keyboard();
             text_input_.close();
             XUnmapWindow(display_, window_);
@@ -215,6 +218,7 @@ public:
         // The time until the next attach is not animation time.
         frame_pump_.suspend();
         ticked_ = false;
+        drop_target_.cancel(root_);  // last, because a view may destroy this host
     }
 
     // The next tick paints. Until the plug-in's timer has started ticking, an
@@ -370,6 +374,11 @@ private:
                 }
             } else if (event.type == DestroyNotify) {
                 window_destroyed();
+            } else if (event.type == ClientMessage || event.type == SelectionNotify) {
+                const bool views_ran = drop_target_.handle(
+                    event, root_, [this](Point point) { return window_to_root_point(point); },
+                    [&] { return *alive; });
+                if (*alive && views_ran) needs_repaint_ = true;
             } else {
                 handle_input(event);
             }
@@ -478,7 +487,8 @@ private:
         retry_.cancel();
 #endif
         gpu_given_up_ = false;
-        if (release_gpu(GpuSurfaceState::unavailable)) abandon_input();
+        if (release_gpu(GpuSurfaceState::unavailable) && abandon_input())
+            drop_target_.cancel(root_);
     }
 
     // The key events are the DAW's unless this window has the keyboard: a
@@ -939,6 +949,7 @@ private:
     HoverCursorTracker hover_cursor_;
     X11Cursor cursor_;
     X11ScreenReader screen_reader_;
+    X11DropTarget drop_target_;
     ClickCounter clicks_;
     const bool owns_keyboard_;
     bool keyboard_borrowed_ = false;

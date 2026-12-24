@@ -366,6 +366,10 @@
       "sha256": "f5a4b95fc3cb2924bea9442fa96bc531a49a12413dfc0a34bad4a57f22051f30"
     },
     {
+      "file": "provenance/framework/ports.d/x11_drop_target.hpp~f89113e3~1.json",
+      "sha256": "15611d7c35c5cbb93797cdc365b3df855ede1602a14f6bdfba753bb5fad30b26"
+    },
+    {
       "file": "provenance/framework/ports.d/x11_screen_reader.hpp~01ac6163~1.json",
       "sha256": "503e0af203f4720fe2c44c797bb81e63b6f67cce56b8e5498c5fd2f1e36ed6a9"
     },
