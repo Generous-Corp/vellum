@@ -16,6 +16,7 @@ import hashlib
 from pathlib import Path
 import re
 import struct
+from typing import Iterable
 
 from sdk_target_profile import ArtifactError
 
@@ -93,6 +94,60 @@ def clear_macho_signature_padding(path: Path) -> None:
     padding = reserved - used
     data[start + used:start + reserved] = bytes(padding)
     path.write_bytes(data)
+
+
+# What a shipped Windows binary names instead of a builder directory.
+NEUTRAL_ROOT = "V:\\vellum-root"
+
+
+def builder_root_patterns(root: str) -> list[tuple[re.Pattern[bytes], str]]:
+    """How a build writes `root` into a binary: either separator, any case, UTF-8 or UTF-16.
+
+    The match ends at a separator or a terminator, so a sibling whose name only
+    starts with the root is left alone.
+    """
+    parts = [part for part in re.split(r"[\\/]+", root) if part]
+    if len(parts) < 3:
+        raise ArtifactError(f"builder root is too broad to rewrite: {root!r}")
+    patterns = []
+    for encoding in ("utf-8", "utf-16-le"):
+        separator = b"(?:" + b"|".join(re.escape(mark.encode(encoding)) for mark in ("\\", "/")) + b")+"
+        body = separator.join(re.escape(part.encode(encoding)) for part in parts)
+        continued = b"(?!(?:" + b"|".join(
+            re.escape(mark.encode(encoding)) for mark in "abcdefghijklmnopqrstuvwxyz0123456789_-") + b"))"
+        patterns.append((re.compile(body + continued, re.IGNORECASE), encoding))
+    return patterns
+
+
+def rewrite_builder_roots(install_tree: Path, roots: Iterable[str], keep: Iterable[str] = ()) -> None:
+    """Replace builder directories in every shipped file, then refuse any left.
+
+    cl.exe writes each object's full path into the object (and lib.exe into the
+    member names), and __FILE__ expands to the full source path; MSVC has no
+    supported prefix map for either, third-party sources included. The
+    replacement has the match's length, so no offset or size moves. `keep` names
+    signed vendor files, which are not ours to change (and are still checked).
+    """
+    patterns = [pattern for root in sorted(set(roots), key=len, reverse=True)
+                for pattern in builder_root_patterns(root)]
+    kept = set(keep)
+    left = []
+    for path in sorted(install_tree.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        relative = path.relative_to(install_tree).as_posix()
+        data = original = path.read_bytes()
+        if relative not in kept:
+            for pattern, encoding in patterns:
+                unit = len("a".encode(encoding))
+                data = pattern.sub(lambda match: (NEUTRAL_ROOT + "_" * len(match.group()))[
+                    :len(match.group()) // unit].encode(encoding), data)
+            if data != original:
+                path.write_bytes(data)
+        if any(pattern.search(data) for pattern, _ in patterns):
+            left.append(relative)
+    if left:
+        raise ArtifactError(f"shipped files still name a builder directory: {', '.join(left)}")
 
 
 def native_identity(kind: str, relative: str, commit: str, target: str) -> bytes:
