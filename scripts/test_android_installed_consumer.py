@@ -124,6 +124,15 @@ class ParsingTest(unittest.TestCase):
             with self.assertRaises(aic.CheckFailed):
                 aic.expect_fields(line, data_dir="set")
 
+    def test_the_hosts_readback_is_checked(self) -> None:
+        layout = aic.Layout(LAYOUT)
+        line = "host-pixels width=600 height=800 colours=255,0,0;0,255,0;0,0,255;255,255,0"
+        aic.check_host_pixels(line, layout)
+        for wrong in (line.replace("600", "300"), line.replace("255,255,0", "0,0,0"),
+                      line.removesuffix(";255,255,0")):
+            with self.assertRaises(aic.CheckFailed):
+                aic.check_host_pixels(wrong, layout)
+
     def test_the_archive_digest_is_checked_before_unpacking(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             archive = Path(directory) / "sdk.tar.gz"

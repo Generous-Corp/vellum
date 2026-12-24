@@ -1,5 +1,7 @@
 // The native half of the installed-SDK Android test app. It includes only headers
 // from the packed SDK, draws one scene to an ANativeWindow, and logs what it saw.
+#include "window_host.hpp"
+
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/canvas/font_resolver.hpp>
 #include <vellum/graphics/dawn_native_bootstrap.hpp>
@@ -25,10 +27,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
-#include <thread>
 #include <vector>
-
-#include <unistd.h>
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "VellumTest", __VA_ARGS__)
 
@@ -114,19 +113,6 @@ struct App {
 App& app() {
     static App instance;
     return instance;
-}
-
-// The SDK reports GPU errors on stderr, which Android discards.
-void send_stderr_to_the_log() {
-    int ends[2];
-    if (pipe(ends) != 0) return;
-    dup2(ends[1], STDERR_FILENO);
-    close(ends[1]);
-    std::thread([input = fdopen(ends[0], "r")] {
-        char line[1024];
-        while (input && std::fgets(line, sizeof(line), input))
-            __android_log_print(ANDROID_LOG_WARN, "VellumStderr", "%s", line);
-    }).detach();
 }
 
 // What the SDK itself reads back, to tell a drawing fault from a presenting one.
@@ -390,8 +376,8 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeTouch", "(IFF)V", reinterpret_cast<void*>(touch)},
     };
     const auto count = static_cast<jint>(sizeof(methods) / sizeof(methods[0]));
-    if (env->RegisterNatives(activity, methods, count) != JNI_OK) return JNI_ERR;
-    send_stderr_to_the_log();
+    if (env->RegisterNatives(activity, methods, count) != JNI_OK || !register_host_activity(env))
+        return JNI_ERR;
     LOG("jni-onload registered=%d", count);
     return JNI_VERSION_1_6;
 }
