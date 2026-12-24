@@ -29,6 +29,8 @@ add_executable(editor editor.cpp
 target_link_libraries(editor PRIVATE Vellum::WebView)
 target_link_options(editor PRIVATE
     "-sENVIRONMENT=node" "-sALLOW_MEMORY_GROWTH=1" "-sEXIT_RUNTIME=1" "-sASSERTIONS=1")
+# The same sources as a module for a page, which nothing here can run.
+vellum_add_web_editor(page SOURCES editor.cpp EXPORTED_FUNCTIONS page_open ASSETS CMakeLists.txt)
 # Linking is not enough: a header and library built differently trap when run.
 add_custom_command(TARGET editor POST_BUILD
     COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:editor>" VERBATIM)

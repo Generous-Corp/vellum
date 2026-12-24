@@ -7,6 +7,7 @@
 #include <vellum/view/theme_presets.hpp>
 #include <vellum/web/browser_window_host.hpp>
 #include <vellum/view/widgets.hpp>
+#include <vellum/view/window_host.hpp>
 
 #include "include/core/SkPaint.h"
 #include "include/core/SkShader.h"
@@ -30,6 +31,14 @@ void check(bool ok, const char* what) {
 }
 
 } // namespace
+
+// What the page's module exports. There is no page here, so it is only linked.
+extern "C" int page_open() {
+    static view::View root;
+    web::install_browser_window_host();
+    static const auto window = view::WindowHost::create(root, view::WindowOptions{});
+    return window != nullptr;
+}
 
 int main() {
     constexpr state::ParamID kMix = 1;
@@ -84,9 +93,6 @@ int main() {
     skia_paint.setShader(SkShaders::Color(SK_ColorRED));
     check(skia_paint.getShader() != nullptr, "Skia keeps a shader passed to it");
 
-    // There is no page here, so the window cannot open; it must still link.
-    if (failures > 100)
-        web::install_browser_window_host();
     runtime::log_info("editor finished");
     if (failures == 0)
         std::puts("web view consumer passed");

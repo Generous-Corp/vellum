@@ -92,7 +92,7 @@ WEB_VIEW_ARCHIVES = WEB_VIEW_SKIA_ARCHIVES | {
 WEB_VIEW_REQUIRED = frozenset(
     {f"view/lib/{name}" for name in WEB_VIEW_ARCHIVES}
     | {f"view/lib/cmake/VellumWebView/VellumWebView{name}.cmake"
-       for name in ("Config", "Targets", "Targets-release")}
+       for name in ("Config", "Editor", "Targets", "Targets-release")}
 )
 # The one generated web/view/ file that passes compile definitions to a consumer.
 # It may name the switches listed here; the native-name rules refuse any other Pulp name.

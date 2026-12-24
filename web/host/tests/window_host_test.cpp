@@ -65,6 +65,17 @@ const char* hold(const std::string& text) {
 
 extern "C" {
 
+/// Exported by vellum_add_web_editor, which also packs the asset.
+int host_asset_bytes(const char* path) {
+    std::FILE* file = std::fopen(path, "rb");
+    if (!file)
+        return -1;
+    std::fseek(file, 0, SEEK_END);
+    const long size = std::ftell(file);
+    std::fclose(file);
+    return static_cast<int>(size);
+}
+
 EMSCRIPTEN_KEEPALIVE int host_open(const char* selector) {
     vellum::web::install_browser_window_host(selector);
     auto next = std::make_unique<Editor>();

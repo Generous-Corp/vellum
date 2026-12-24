@@ -15,7 +15,7 @@ install(EXPORT VellumWebViewTargets NAMESPACE Vellum::
     DESTINATION lib/cmake/VellumWebView ${_vellum_web_install})
 configure_file(cmake/VellumWebViewConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/VellumWebViewConfig.cmake" @ONLY)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/VellumWebViewConfig.cmake"
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/VellumWebViewConfig.cmake" cmake/VellumWebViewEditor.cmake
     DESTINATION lib/cmake/VellumWebView ${_vellum_web_install})
 
 # EXCLUDED_HEADERS in scripts/build_web_payload.py names each header left out,

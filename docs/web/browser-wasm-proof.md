@@ -106,8 +106,23 @@ CMake at the folder:
 ```cmake
 find_package(VellumWebView CONFIG REQUIRED
     PATHS "/path/to/sdk/web/view" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-target_link_libraries(editor PRIVATE Vellum::WebView)
+vellum_add_web_editor(editor
+    SOURCES editor.cpp
+    EXPORTED_FUNCTIONS editor_open
+    ASSETS impulse.wav)
 ```
+
+This builds `editor.js`, `editor.wasm` and `editor.data`. The page imports the
+first, and calls the functions named, which must be `extern "C"`:
+
+```js
+const { default: create } = await import("./editor.js");
+const editor = await create();
+editor.ccall("editor_open", null, ["string"], ["#canvas"]);
+```
+
+Each asset opens as `/<file name>`. An editor is single-threaded. To link the
+library into some other kind of target, use `Vellum::WebView` directly.
 
 `web/host/tests/consumer` is a complete example. `scripts/build_web_payload.py`
 builds it against the folder it is about to ship and runs it, so a missing

@@ -246,6 +246,9 @@ target_link_options(vellum-web-view INTERFACE
 set_target_properties(vellum-web-view PROPERTIES OUTPUT_NAME vellum_web_view)
 
 include(cmake/InstallWebView.cmake)
+# As an SDK's consumer has them.
+add_library(Vellum::WebView ALIAS vellum-web-view)
+include(cmake/VellumWebViewEditor.cmake)
 
 if(VELLUM_BUILD_TESTS)
     add_subdirectory(tests)

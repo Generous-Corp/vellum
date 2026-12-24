@@ -51,9 +51,13 @@ vellum_web_page_module(vellum-web-input-web-test
 add_test(NAME vellum.web.input-web
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/input_web_test.py"
         "${CMAKE_CURRENT_BINARY_DIR}/input-web")
-add_executable(vellum-web-window-host-test window_host_test.cpp)
-vellum_web_page_module(vellum-web-window-host-test
-    "${CMAKE_CURRENT_BINARY_DIR}/window-host" window_host_test.html)
+# Built as a consumer builds an editor.
+vellum_add_web_editor(vellum-web-window-host-test SOURCES window_host_test.cpp
+    EXPORTED_FUNCTIONS host_asset_bytes ASSETS window_host_test.html)
+target_link_options(vellum-web-window-host-test PRIVATE "-sASSERTIONS=1")
+set_target_properties(vellum-web-window-host-test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/window-host")
+configure_file(window_host_test.html "${CMAKE_CURRENT_BINARY_DIR}/window-host/index.html" COPYONLY)
 add_test(NAME vellum.web.window-host
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/window_host_test.py"
         "${CMAKE_CURRENT_BINARY_DIR}/window-host")
