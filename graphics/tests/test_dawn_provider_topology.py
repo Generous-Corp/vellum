@@ -5,7 +5,12 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
+
+ELF = sys.platform == "linux"
+# Mach-O adds an underscore to every C name; ELF does not.
+PREFIX = "" if ELF else "_"
 
 
 def provider_map_symbols(provider: Path, paths: list[Path]) -> set[str]:
@@ -24,8 +29,21 @@ def provider_map_symbols(provider: Path, paths: list[Path]) -> set[str]:
     return symbols
 
 
+def run_text(*command: str) -> str:
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+
+def has_symbol_table(path: Path) -> bool:
+    return " .symtab " in run_text("readelf", "-SW", str(path))
+
+
 def defined_symbols(path: Path, *, exported: bool = False) -> set[str]:
     # Include private definitions: an export list must not hide a second copy.
+    if ELF:
+        # A stripped image keeps only its dynamic symbols.
+        table = ["-D"] if exported or not has_symbol_table(path) else []
+        output = run_text("nm", *table, "--defined-only", str(path))
+        return {line.split()[-1].split("@")[0] for line in output.splitlines() if line.split()}
     output = subprocess.run(
         ["nm", "-gU" if exported else "-U", str(path)], check=True, capture_output=True, text=True
     ).stdout
@@ -59,12 +77,27 @@ def import_owners(path: Path) -> dict[str, str]:
     return owners
 
 
+def elf_imports(path: Path) -> list[str]:
+    """Each name an ELF image imports, once for every symbol version it wants."""
+
+    imports = {line.split()[-1] for line in run_text("nm", "-D", "-u", str(path)).splitlines()}
+    return [name.split("@")[0] for name in imports]
+
+
 def duplicate_got_binds(path: Path) -> list[str]:
     """Imports bound by more than one GOT slot.
 
     The linker orders duplicate slots for one import differently from link to
     link, so an image that has them does not link to the same bytes twice.
     """
+
+    if ELF:
+        slots = Counter(
+            (fields[2], fields[4]) for fields in
+            (line.split() for line in run_text("readelf", "-rW", str(path)).splitlines())
+            if len(fields) > 4 and fields[2].endswith(("_GLOB_DAT", "_JUMP_SLOT", "_JUMP_SLO")))
+        require(bool(slots), f"{path.name} reports no GOT slots")
+        return sorted(f"{kind} {name}" for (kind, name), count in slots.items() if count > 1)
 
     output = subprocess.run(
         ["dyld_info", "-fixups", str(path)], check=True, capture_output=True, text=True
@@ -116,14 +149,18 @@ def main() -> int:
     # provider's export list intentionally hides these definitions, so use its
     # public image only for the installed check and keep duplicate-owner checks
     # on every consumer image. In-tree runs supply maps and retain full proof.
-    symbols[provider] = defined_symbols(provider, exported=not bool(map_paths))
+    # An ELF provider that is not stripped still names its private definitions,
+    # which is the same full proof without a map.
+    full = bool(map_paths) or (ELF and has_symbol_table(provider))
+    symbols[provider] = defined_symbols(provider, exported=not full)
     if map_paths:
         symbols[provider].update(provider_map_symbols(provider, map_paths))
     # Concrete non-inline entry points from both declaration families. The
     # definitions may remain private to the provider dylib; they must not be
     # required to cross a frontend dylib boundary.
-    if map_paths:
-        for symbol in ("_dawnProcSetProcs", "_dawnProcGetVersion", "__ZN6SkFont7setSizeEf"):
+    if full:
+        for name in ("dawnProcSetProcs", "dawnProcGetVersion", "_ZN6SkFont7setSizeEf"):
+            symbol = PREFIX + name
             require(symbol in symbols[provider], f"provider does not own {symbol}")
             for path in (host, gpu, *mirror):
                 require(symbol not in symbols[path], f"{path.name} defines a second {symbol}")
@@ -136,17 +173,25 @@ def main() -> int:
     for path, definitions in symbols.items():
         owns_native = any("GetProcs" in symbol for symbol in definitions)
         owns_bootstrap = any("register_dawn_bootstrap" in symbol for symbol in definitions)
-        if map_paths or path != provider:
+        if full or path != provider:
             require(owns_native == (path == provider),
                     f"{path.name} has incorrect dawn::native::GetProcs ownership")
             require(owns_bootstrap == (path == provider),
                     f"{path.name} has incorrect Dawn bootstrap coordinator ownership")
-    owners = import_owners(provider)
-    require(bool(owners), f"{provider.name} reports no bound imports")
-    for symbol, owner in sorted(owners.items()):
-        if symbol in CORESERVICES_LIBM_REEXPORTS:
-            require(owner == "libSystem",
-                    f"{provider.name} binds {symbol} to {owner}, not libSystem")
+    if ELF:
+        # An ELF image records a version, not an owner, for each import. Two
+        # versions of one name are the same fault: which one it gets is not fixed.
+        imports = elf_imports(provider)
+        require(bool(imports), f"{provider.name} reports no imports")
+        twice = sorted(name for name, count in Counter(imports).items() if count > 1)
+        require(not twice, f"{provider.name} imports two versions of: " + ", ".join(twice))
+    else:
+        owners = import_owners(provider)
+        require(bool(owners), f"{provider.name} reports no bound imports")
+        for symbol, owner in sorted(owners.items()):
+            if symbol in CORESERVICES_LIBM_REEXPORTS:
+                require(owner == "libSystem",
+                        f"{provider.name} binds {symbol} to {owner}, not libSystem")
     duplicates = duplicate_got_binds(provider)
     require(not duplicates,
             f"{provider.name} binds one import from several GOT slots: " + ", ".join(duplicates))
