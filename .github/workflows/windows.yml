@@ -74,7 +74,7 @@ jobs:
       - name: Probe
         shell: bash
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           sdk="$(cygpath -m "$PWD/sdk/pulp-sdk")"
           bad=0
           for mode in natural last fixed; do
