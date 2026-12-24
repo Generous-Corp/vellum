@@ -4178,14 +4178,15 @@ class IndexedRecordGeneratedInputsTest(unittest.TestCase):
                     self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
 
 
-class IndexedSourceTest(unittest.TestCase):
-    def test_indexed_closure_sources_match_the_framework_and_ports_ledger(self) -> None:
+class IndexedClosureSourceTest(unittest.TestCase):
+    def test_closure_sources_match_the_framework_and_ports_ledger(self) -> None:
         repo = HERE.parents[1]
         _, added, removed, scopes = mp.framework_file_set_scoped(repo)
         rows, errors = mp.framework_ports.load(repo)
         self.assertEqual(errors, [])
         overrides = mp.framework_ports.platform_targets(rows)
-        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64",
+                         "ios-device-arm64", "ios-simulator-arm64"):
             _, units = mp.platform_closures.load_record(repo, platform)
             for unit, closure in units:
                 for target in closure["targets"]:

@@ -1,0 +1,22 @@
+{
+  "framework_path": "framework/core/runtime/src/plugin_instance_hooks.cpp",
+  "change": "scoped",
+  "target": "pulp-runtime",
+  "origin": "pulp",
+  "pulp_path": "core/runtime/src/plugin_instance_hooks.cpp",
+  "pulp_commits": [
+    "2d04e54d652d59a5193b13f66139aef349a493ac",
+    "236f6b2bc7ef341092b68fa76da8026f047c9e62"
+  ],
+  "framework_blob": null,
+  "reason": "The Skia M161 mobile closures also compile this source.",
+  "platforms": [
+    "ios-device-arm64",
+    "ios-simulator-arm64",
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64",
+    "windows-arm64",
+    "windows-x64"
+  ]
+}

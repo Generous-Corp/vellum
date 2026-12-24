@@ -45,6 +45,29 @@ def pressure_references_outside_renderer(path: str, source: str) -> bool:
     return path not in PRESSURE_OWNERS and PRESSURE_REFERENCES.search(source) is not None
 
 
+DETAIL_INCLUDE = re.compile(r'#include "([^"]*)"')
+
+
+def public_gpu_runtime_includes(path: Path) -> list[str]:
+    """Which gpu-runtime internals `path` includes that need its public headers.
+
+    Windows and Linux compile Vellum's own device layer without gpu-runtime's
+    include directory, so an internal header it shares must not use one.
+    """
+    found, seen, queue = [], {path.resolve()}, [path.resolve()]
+    while queue:
+        current = queue.pop()
+        source = current.read_text(encoding="utf-8")
+        if current != path.resolve() and "#include <gpu_runtime/" in source:
+            found.append(current.name)
+        for name in DETAIL_INCLUDE.findall(source):
+            header = (current.parent / name).resolve()
+            if header not in seen and "detail" in header.parts and header.is_file():
+                seen.add(header)
+                queue.append(header)
+    return sorted(found)
+
+
 HOSTS = (
     "framework/core/view/platform/win/gpu_plugin_editor_host_win.cpp",
     "framework/core/view/platform/linux/gpu_plugin_editor_host_x11.cpp",
@@ -102,6 +125,29 @@ def settlement_errors(source: str, field: str, action: str) -> list[str]:
     return [] if re.search(pattern, source) else [f"{action} not gated on {field}"]
 
 
+def ios_retry_errors(source: str) -> list[str]:
+    """Every frame's outcome reaches the bounded retry, which alone asks for a rejected frame again."""
+    contracts = {
+        "bounded scheduler": r"render::FrameRetry retry_;",
+        "requests and due retries draw":
+            r"const bool draw = take_frame_request\(needs_repaint_, retry_, now\);",
+        "outcome settled by the retry":
+            r"if \(draw\)\s*(?:\{\s*)?settle_retry\(retry_, render_frame\(\), now\);",
+        "failed begin outcome":
+            r"\w+ \? skia_surface_->end_frame\(\) : skia_surface_->last_frame_outcome\(\);",
+        "present outcome":
+            r"(?:return|const auto (\w+) =) skia_surface_->present_frame\(\*gpu_surface_, submitted\);"
+            r"(?(1)[^}]*return \1;)",
+    }
+    source = re.sub(r"//.*", "", source)
+    errors = [name for name, pattern in contracts.items() if not re.search(pattern, source)]
+    if source.count("render_frame()") != 2:  # its definition and the one settled call
+        errors.append("a frame drawn outside the retry")
+    if re.search(r"\brequest_repaint\)\s*(?:\{\s*)?needs_repaint_", source):
+        errors.append("a failed frame redrawn on every tick")
+    return errors
+
+
 def capture_errors(source: str) -> list[str]:
     start = source.find("capture_back_buffer_png() override {")
     if start < 0:
@@ -122,6 +168,18 @@ def capture_errors(source: str) -> list[str]:
 
 
 class GraphitePressureBoundary(unittest.TestCase):
+    def test_the_framework_device_layer_needs_no_gpu_runtime_include_path(self) -> None:
+        render = ROOT / "framework" / "core" / "render" / "src"
+        for source in sorted(render.glob("*.cpp")):
+            if source.name == "gpu_runtime_hooks.cpp":
+                continue  # Compiled only where the device layer is gpu-runtime's.
+            with self.subTest(source=source.name):
+                self.assertEqual(public_gpu_runtime_includes(source), [])
+        # The check sees a header that does need it.
+        self.assertEqual(
+            public_gpu_runtime_includes(ROOT / "gpu-runtime" / "src" / "gpu_surface_dawn.cpp"),
+            ["dawn_errors.hpp", "log.hpp"])
+
     def test_editor_retries_use_current_status_and_a_delayed_ui_wake(self):
         for name in HOSTS:
             with self.subTest(name=name):
@@ -186,7 +244,7 @@ class GraphitePressureBoundary(unittest.TestCase):
         gpu = (ROOT / "gpu-runtime/src/gpu_surface_dawn.cpp").read_text()
         scene = (ROOT / "graphics/src/skia_dawn_surface.cpp").read_text()
         self.assertRegex(gpu, r"ErrorType::OutOfMemory\)\s*\{\s*signals->oom.store")
-        self.assertRegex(scene, r"ErrorType::OutOfMemory\)\s*epoch->fetch_add")
+        self.assertRegex(scene, r"ErrorType::OutOfMemory\)\s*\{\s*signals->oom.fetch_add")
         self.assertIn("const bool oom = dawn_epoch != dawn_oom_seen_;", scene)
         self.assertRegex(gpu, r"bool failed_acquire\(\)[^}]*device_lost\(\) \|\| has_oom\(\)")
         self.assertRegex(scene, r"auto fail = \[&\]\(int saved\)[^}]*poll_graphite_pressure")
@@ -209,8 +267,7 @@ class GraphitePressureBoundary(unittest.TestCase):
         for name in IOS_HOSTS:
             with self.subTest(name=name):
                 source = (ROOT / name).read_text()
-                self.assertEqual(
-                    settlement_errors(source, "request_repaint", "needs_repaint_.store(true"), [])
+                self.assertEqual(ios_retry_errors(source), [])
                 self.assertNotIn("== render::FrameOutcome::recreate", source)
 
     def test_captures_present_through_the_surface(self):
@@ -256,6 +313,21 @@ class GraphitePressureBoundary(unittest.TestCase):
                     f"        const bool ok = {skia}read_current_rgba(px, w, h);\n"
                     f"        {gpu}end_frame();\n"
                     "    }\n"))
+
+    def test_ios_retry_audit_rejects_a_dropped_or_unbounded_retry(self):
+        settled = "settle_retry(retry_, render_frame(), now);"
+        for name in IOS_HOSTS:
+            source = (ROOT / name).read_text()
+            self.assertEqual(source.count(settled), 1, name)
+            for changed, error in (
+                ("(void)render_frame();", "outcome settled by the retry"),
+                (settled + " render_frame();", "a frame drawn outside the retry"),
+                (settled + " if (render::settle_frame(shown).request_repaint)"
+                           " needs_repaint_.store(true);",
+                 "a failed frame redrawn on every tick"),
+            ):
+                with self.subTest(name=name, error=error):
+                    self.assertEqual(ios_retry_errors(source.replace(settled, changed)), [error])
 
     def test_audio_and_worker_sources_do_not_reference_render_recovery(self):
         suffixes = {".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".mm"}

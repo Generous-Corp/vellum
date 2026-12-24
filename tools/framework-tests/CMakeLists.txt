@@ -884,6 +884,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
         SOURCES skia_surface_frames_test.cpp
         UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
     target_include_directories(vellum-framework-skia-surface-frames-test PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios"
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     vellum_framework_gpu_probe(skia-surface-frames)
     # Canvas path fills and strokes rasterized on the device and read back.
@@ -1773,10 +1774,11 @@ else()
         plugin_view_host_stationary_hover_test.mm)
 endif()
 
-# iOS-only: compiled by tools/mirror/consumer/ios-auv3 against the iOS simulator
-# SDK, never by this macOS tree. Naming it here keeps the guard below honest.
+# iOS-only: compiled by tools/mirror/consumer/ios-auv3 and ios-installed against
+# the iOS SDKs, never by this macOS tree. Naming them here keeps the guard below
+# honest.
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-    ios_au_editor_controller_test.mm)
+    ios_au_editor_controller_test.mm ios_installed_app_test.mm)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_executable(vellum-framework-accessibility-geometry-test accessibility_geometry_test.mm)

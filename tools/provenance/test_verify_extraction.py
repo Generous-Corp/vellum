@@ -1025,6 +1025,7 @@ class VerifyExtractionTests(unittest.TestCase):
             "tools/mirror/consumer/cross_image_main.cpp",
             "tools/mirror/consumer/direct_gpu_main.cpp",
             "tools/mirror/consumer/direct_main.cpp",
+            "tools/mirror/consumer/ios-installed-runtime/app.mm",
             "tools/mirror/consumer/main.cpp",
             "tools/mirror/consumer/plugin_view_host_main.mm",
             "tools/mirror/consumer/native-gpu-editor/editor.cpp",
@@ -1155,7 +1156,9 @@ class VerifyExtractionTests(unittest.TestCase):
     def test_recorded_framework_name_debt_holds_on_this_tree(self) -> None:
         if not (ROOT / "framework").is_dir():
             self.skipTest("this checkout has no framework/")
-        errors, totals = verify_extraction.framework_debt_errors(ROOT)
+        # As the verifier runs it: a byte-identical Pulp import keeps its source's names.
+        errors, totals = verify_extraction.framework_debt_errors(
+            ROOT, verify_extraction.exact_origin_import_paths(ROOT))
         self.assertEqual(errors, [])
         self.assertGreater(totals["pulp-package-or-target"], 0)  # control: the scan reads framework/
 
