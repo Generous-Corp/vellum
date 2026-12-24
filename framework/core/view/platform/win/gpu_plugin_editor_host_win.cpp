@@ -267,9 +267,13 @@ public:
         const auto bytes = skia_->gpu_cache_bytes();
         return {bytes.budgeted, bytes.purgeable};
     }
+    // Does not wait for a frame that the GPU still works on. The next frame
+    // ticks free what that one used, unless the editor paints again first.
     void release_gpu_caches() override {
-        if (skia_ && !painting_)
-            skia_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+        if (painting_) return;
+        caches_in_use_ = false;
+        release_due_ = true;
+        continue_release();
     }
 
     // One paint, which nothing may start inside another. A view may close,
@@ -279,7 +283,8 @@ public:
         explicit PaintScope(WinPluginViewHost& host)
             : host_(host), alive_(host.pointer_.alive_token()) {
             host_.painting_ = true;
-            host_.caches_released_ = false;
+            host_.caches_in_use_ = true;
+            host_.release_due_ = false;
         }
         ~PaintScope() { if (open()) host_.painting_ = false; }
         PaintScope(const PaintScope&) = delete;
@@ -476,9 +481,12 @@ public:
     void handle_frame_timer() {
         // A callback that runs its own message loop must not start another frame.
         if (in_frame_ || !frames_running_) return;
-        if (!IsWindowVisible(hwnd_)) {
+        const bool visible = IsWindowVisible(hwnd_);
+        // A program may keep many editors open and show one.
+        if (!visible && caches_in_use_) release_gpu_caches();
+        else continue_release();
+        if (!visible) {
             frame_pump_.note_frame_skipped();
-            release_caches_while_hidden();
             return;
         }
         const auto alive = pointer_.alive_token();
@@ -487,13 +495,11 @@ public:
         if (*alive) in_frame_ = false;
     }
 
-    // A program may keep many editors open and show one. What the GPU still
-    // works on is freed by a later tick, which does not wait for it.
-    void release_caches_while_hidden() {
-        if (caches_released_ || painting_) return;
+    void continue_release() {
+        if (!release_due_ || painting_) return;
         // Asked first: a frame that ends during the release may leave some.
-        caches_released_ = !skia_ || skia_->gpu_frames_in_flight() <= 0;
-        release_gpu_caches();
+        release_due_ = skia_ && skia_->gpu_frames_in_flight() > 0;
+        if (skia_) skia_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
     }
 
     void run_frame() {
@@ -1169,7 +1175,8 @@ private:
     std::string gpu_failure_;
     bool cpu_paint_ = false;
     bool painting_ = false;
-    bool caches_released_ = false;  // since the last paint
+    bool caches_in_use_ = false;  // since the last release
+    bool release_due_ = false;
     bool gpu_drew_in_window_ = false;
     HWND cpu_window_ = nullptr;
     CpuEditorFrame cpu_frame_;
