@@ -199,7 +199,7 @@ jobs:
           done
           # As on a machine where somebody works: the tests that need the screen
           # stay away from it, and the others still pass.
-          env -u GITHUB_ACTIONS ctest --test-dir build-windows -C Release --verbose --timeout 300 \
+          env -u RUNNER_ENVIRONMENT ctest --test-dir build-windows -C Release --verbose --timeout 300 \
             -R '^vellum\.framework\.(windows-accessibility|windows-editor-cpu-paint|windows-editor-drop|windows-sdl-window-offscreen)$' \
             > private.log 2>&1 || true
           grep -E "PASS|FAIL|SKIP|CHECK|cases,|Skipped|Passed|Failed" private.log | cut -c1-200
