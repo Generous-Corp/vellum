@@ -189,6 +189,7 @@ public:
         if (owns_keyboard_) XSelectInput(display_, parent_window, FocusChangeMask);
         XFlush(display_);
         attached_ = true;
+        hidden_ = false;
         if (owns_keyboard_ && daw_is_active()) take_keyboard(CurrentTime);
         if (!try_given_up_gpu_again()) return;
         repaint();
@@ -208,6 +209,9 @@ public:
         XReparentWindow(display_, window_, DefaultRootWindow(display_), 0, 0);
         XFlush(display_);
         attached_ = false;
+        // No later tick is certain, so this waits for the last frame.
+        if (skia_ && !gpu_lost()) skia_->wait_for_submitted_work();
+        became_hidden();
         // The time until the next attach is not animation time.
         frame_pump_.suspend();
         ticked_ = false;
@@ -266,6 +270,16 @@ public:
     render::GpuSurface* gpu_surface() const override { return gpu_.get(); }
     bool present_first_frame() override { return paint(); }
 
+    GpuCacheUsage gpu_cache_usage() const override {
+        if (!skia_) return {};
+        const auto bytes = skia_->gpu_cache_bytes();
+        return {bytes.budgeted, bytes.purgeable};
+    }
+
+    void release_gpu_caches() override {
+        if (skia_) skia_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+    }
+
     void set_scale_factor(float scale) override {
         if (scale <= 0.0f) return;
         const IgnoreXErrors ignore(display_);
@@ -284,12 +298,14 @@ public:
     // clock and its animations, then at most one frame. Each step may destroy
     // or detach this host.
     void advance_frame(double timestamp_seconds) override {
+        release_hidden_caches();
         // A timer may still be queued when the editor is removed.
         if (!display_ || !attached_) return;
         const auto alive = pointer_.alive_token();
         const auto still_open = [&] { return *alive && attached_; };
         ticked_ = true;
         if (!drain_x_events() || !still_open()) return;
+        look_whether_hidden(timestamp_seconds);
         // An editor that shows nothing new has to notice a lost GPU as well.
         if (gpu_lost()) needs_repaint_ = true;
         if (should_dispatch_host_frame(frame_pump_, needs_repaint_, wants_ticks(),
@@ -302,7 +318,7 @@ public:
             if (tick.should_render) advance_host_frame(&root_, frame_clock_, tick.dt);
             if (!still_open()) return;
             // A subscriber that shows nothing new keeps the ticks, not the frames.
-            if (host_frame_composites(tick, needs_repaint_)) paint();
+            if (host_frame_composites(tick, needs_repaint_) && !hidden_) paint();
             if (!still_open()) return;
             animating_ = tick.animating;
         }
@@ -312,7 +328,7 @@ public:
     void pump_x_events() override {
         if (!display_ || !drain_x_events()) return;
         const auto alive = pointer_.alive_token();
-        if (attached_ && needs_repaint_) paint();
+        if (attached_ && needs_repaint_ && !hidden_) paint();
         if (*alive) retry_failed_frame();
     }
 
@@ -330,10 +346,12 @@ private:
         while (XPending(display_)) {
             XEvent event{};
             XNextEvent(display_, &event);
+            // Read first: Xlib clears the key code of a press that ends a letter.
+            const std::size_t pressed = event.type == KeyPress ? key_index(event.xkey) : 0;
             if (XFilterEvent(&event, None)) {
                 // The input method has the press, so its release is no key of
                 // the DAW's either. It may still hand the press back.
-                if (event.type == KeyPress) composing_keys_[key_index(event.xkey)] = true;
+                if (event.type == KeyPress) composing_keys_[pressed] = true;
                 continue;
             }
             if (event.type == MappingNotify) {
@@ -349,6 +367,7 @@ private:
                 continue;
             }
             if (event.type == Expose) {
+                hidden_ = false;
                 needs_repaint_ = true;  // one frame per pump, after all its input
             } else if (event.type == ConfigureNotify) {
                 // An echo of an earlier set_size() must not undo a later one.
@@ -363,6 +382,8 @@ private:
                     const auto resized = resize_callback_;
                     if (resized) resized(width, height);
                 }
+            } else if (event.type == UnmapNotify) {
+                next_look_ = 0.0;  // hidden, or only moved to another parent
             } else if (event.type == DestroyNotify) {
                 window_destroyed();
             } else {
@@ -379,6 +400,37 @@ private:
         if (window_)
             if (const auto style = hover_cursor_.poll(root_)) cursor_.show(display_, window_, *style);
         return true;
+    }
+
+    // X sends this window no event when the DAW hides a window around it, so a
+    // tick asks, once a second.
+    void look_whether_hidden(double now) {
+        if (now < next_look_ && next_look_ - now <= 1.0) return;
+        next_look_ = now + 1.0;
+        const IgnoreXErrors ignore(display_);
+        XWindowAttributes seen{};
+        if (!XGetWindowAttributes(display_, window_, &seen)) return;
+        const bool was_hidden = std::exchange(hidden_, seen.map_state != IsViewable);
+        if (hidden_ && !was_hidden) became_hidden();
+        if (!hidden_ && was_hidden) needs_repaint_ = true;
+    }
+
+    // A hidden editor paints nothing, so its caches would only hold memory. The
+    // surfaces stay, and the window's next Expose paints again.
+    void became_hidden() {
+        caches_unwanted_ = true;
+        release_hidden_caches();
+    }
+
+    // What the GPU still draws with cannot be freed, and hiding must not make
+    // the DAW wait. So later ticks go on until no frame is left.
+    void release_hidden_caches() {
+        if (!caches_unwanted_) return;
+        caches_unwanted_ = false;
+        if (!skia_ || gpu_lost()) return;
+        // Asked first: a frame that ends during the release can leave some behind.
+        caches_unwanted_ = skia_->gpu_frames_in_flight() > 0;
+        release_gpu_caches();
     }
 
     Point root_point(int x, int y) const {
@@ -466,6 +518,7 @@ private:
         frame_pump_.suspend();
         ticked_ = false;
         keyboard_borrowed_ = false;
+        keys_selected_ = false;
         text_input_.close();
         forget_keys();
 #if SK_MILESTONE >= 160
@@ -548,7 +601,7 @@ private:
     }
 
     void take_keyboard(Time time) {
-        if (keyboard_borrowed_) return;
+        if (keyboard_borrowed_ || !window_) return;
         XGetInputFocus(display_, &previous_focus_, &previous_revert_);
         if (previous_focus_ == window_) return;
         select_events(true);
@@ -737,13 +790,14 @@ private:
     void retry_failed_frame() {
 #if SK_MILESTONE >= 160
         if (!attached_) retry_.cancel();
-        else if (retry_.take_due(render::FrameRetry::Clock::now())) paint();
+        else if (!hidden_ && retry_.take_due(render::FrameRetry::Clock::now())) paint();
 #endif
     }
 
     bool paint() {
         const IgnoreXErrors ignore(display_);
         needs_repaint_ = false;
+        caches_unwanted_ = hidden_;  // a first frame can come while it is hidden
 #if SK_MILESTONE >= 160
         if (retry_.pending()) return false;
 #endif
@@ -930,6 +984,9 @@ private:
     bool animating_ = false;
     bool ticked_ = false;  // advance_frame() runs since the attach
     bool attached_ = false;
+    bool hidden_ = false;      // it, or a window around it, is unmapped
+    double next_look_ = 0.0;
+    bool caches_unwanted_ = false;  // hidden, and a frame still uses some
     bool gpu_ready_ = false;
     float scale_factor_ = 1.0f;
     float design_width_ = 0.0f;

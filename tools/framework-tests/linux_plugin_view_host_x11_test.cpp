@@ -14,6 +14,7 @@
 #include <X11/keysym.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -539,6 +540,37 @@ FRAMEWORK_TEST(x11_other_layouts_and_dead_keys_type_their_letters) {
         CHECK(event.xkey.keycode != kEqual);
         CHECK(event.xkey.keycode != kE);
     }
+}
+
+// A callback may open a window whose own loop runs the plug-in's timer.
+FRAMEWORK_TEST(x11_a_tick_inside_a_callback_handles_the_events_that_follow) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* field = editor.add<TextEditor>({20, 20, 200, 30});
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.click(100, 35);
+    std::string inside;
+    int depth = 0, deepest = 0;
+    field->on_change = [&](const std::string&) {
+        deepest = std::max(deepest, ++depth);
+        if (depth == 1) {
+            editor.host->advance_frame(20.0);
+            inside = field->text();
+        }
+        --depth;
+    };
+    // Three keys wait when the tick begins.
+    for (const KeySym symbol : {XK_a, XK_b, XK_c})
+        for (const int down : {True, False})
+            XTestFakeKeyEvent(display, XKeysymToKeycode(display, symbol), down, CurrentTime);
+    XSync(display, False);
+    usleep(20000);
+    editor.host->advance_frame(19.0);
+    editor.settle();
+    CHECK(deepest == 2);
+    CHECK(inside == "abc");
+    CHECK(field->text() == "abc");
 }
 
 FRAMEWORK_TEST(x11_a_text_callback_may_destroy_the_editor) {
