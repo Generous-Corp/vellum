@@ -360,8 +360,10 @@ BUILD_INFO_INPUTS = {
 PLATFORM_BUILD_INFO_VERSIONS = {
     # Darwin arm64 m161 export: Pulp 1a5a21161cc7 and its 1.305.2 SDK.
     "1a5a21161cc746a9b67f67b3ff438ead0602dbc6": "1.305.2",
+    # The Linux m161 exports and their view-audio archives.
+    "c7de27c5224eaa47fce71ec8cdb49b636b593318": "1.307.0",
+    # The iOS and Android m161 exports.
     "b104a6d518524813fc22565af31a4cbf8484cd9e": "1.306.0",
-    "d20bee087367a464eeda0de2561b3d6c5f902618": "1.306.0",
     "5634b008db55543aa9a1e6812317198356ed88da": "1.300.0",
     "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
     "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",

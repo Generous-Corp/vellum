@@ -96,10 +96,15 @@ def main() -> int:
             sys.stderr.write("frames at different times should differ\n")
             return 1
         # Control: on the wall clock the same scenario shape is not repeatable.
-        wall_first = run(host, bundle, root / "w1", False)
-        time.sleep(0.01)
-        wall_second = run(host, bundle, root / "w2", False)
-        if wall_first == wall_second:
+        # The bundle draws Date.now() % 200, so two runs can start on the same
+        # phase and match by chance. One differing run proves the point; a
+        # clock that really is frozen matches every time.
+        wall_first = run(host, bundle, root / "w0", False)
+        for attempt in range(1, 5):
+            time.sleep(0.01 * attempt)
+            if run(host, bundle, root / f"w{attempt}", False) != wall_first:
+                break
+        else:
             sys.stderr.write("wall-clock control did not differ\n")
             return 1
     return 0
