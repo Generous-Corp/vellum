@@ -43,3 +43,12 @@ target_include_directories(vellum-web-skia-surface-test PRIVATE
 add_test(NAME vellum.web.skia-surface
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/run_browser_test.py"
         --root "${CMAKE_CURRENT_BINARY_DIR}/skia-surface" --page index.html)
+
+# Input a page cannot make for itself, sent through DevTools.
+add_executable(vellum-web-input-web-test input_web_test.cpp)
+vellum_web_page_module(vellum-web-input-web-test
+    "${CMAKE_CURRENT_BINARY_DIR}/input-web" input_web_test.html)
+add_test(NAME vellum.web.input-web
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/input_web_test.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/input-web")
+set_tests_properties(vellum.web.input-web PROPERTIES SKIP_RETURN_CODE 77)

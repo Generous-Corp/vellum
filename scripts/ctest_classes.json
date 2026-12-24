@@ -507,6 +507,7 @@
       "vellum.web.browser-smoke",
       "vellum.web.editor-session",
       "vellum.web.editor-session-negative-control",
+      "vellum.web.input-web",
       "vellum.web.phase3-exact-browser",
       "vellum.web.skia-surface",
       "vellum.web.superconvolver-view",
@@ -1237,6 +1238,13 @@
     ],
     "vellum.web.editor-session-negative-control": [
       "web/tests/run_editor_session_browser.py"
+    ],
+    "vellum.web.input-web": [
+      "web/host/src/input_web.cpp",
+      "web/host/tests/input_web_test.cpp",
+      "web/host/tests/input_web_test.html",
+      "web/host/tests/input_web_test.py",
+      "web/host/tests/page_driver.py"
     ],
     "vellum.web.phase3-exact-browser": [
       "web/tests/run_text_semantics_browser.py"

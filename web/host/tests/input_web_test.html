@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Browser input</title>
+<style>
+body { margin: 0; height: 3000px; }
+#canvas { position: absolute; left: 40px; top: 30px; width: 300px; height: 200px; }
+input { position: absolute; top: 260px; }
+</style>
+<input id="before">
+<canvas id="canvas"></canvas>
+<input id="after">
+<script type="module">
+const errors = [];
+addEventListener('error', (event) => errors.push(String(event.message)));
+addEventListener('unhandledrejection', (event) => errors.push(String(event.reason)));
+const canvas = document.getElementById('canvas');
+const field = () => document.querySelector('textarea');
+const settle = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+const { default: create } = await import('./vellum-web-input-web-test.js');
+const module = await create();
+const call = (name, result, ...args) => module.ccall(name, result, args.map((a) => typeof a), args);
+// Keeps the test away from the clipboard of the machine it runs on.
+navigator.clipboard.writeText = async () => {};
+call('input_start', null);
+await settle();
+
+window.__editorFixture = {
+  booted: true,
+  errors,
+  settle,
+  events: () => settle().then(() => call('input_events', 'string')),
+  text: (index) => call('input_text', 'string', index),
+  focus: (index) => call('input_focus', null, index),
+  running: () => call('input_running', 'number'),
+  destroyOnPress: () => call('input_destroy_on_press', null),
+  active: () => document.activeElement.id || document.activeElement.tagName,
+  give: (id) => document.getElementById(id).focus(),
+  fieldBox: () => { const box = field().getBoundingClientRect(); return [box.left, box.top, box.height]; },
+  fields: () => document.querySelectorAll('textarea').length,
+  cursor: () => canvas.style.cursor,
+  scrolled: () => { const y = scrollY; scrollTo(0, 0); return y; },
+  style: (name, value) => { canvas.style[name] = value; },
+  loseCapture: (id) => canvas.releasePointerCapture(id),
+  // A key as Windows reports it with AltGr held, which DevTools cannot send.
+  key: (init) => field().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })),
+  // The event the browser sends for a paste, without the real clipboard.
+  paste: (text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', text);
+    return field().dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+  },
+};
+</script>

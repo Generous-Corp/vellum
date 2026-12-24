@@ -63,7 +63,9 @@ ctest --test-dir build-web-view -R 'vellum\.web\.(page-services|input-router|vie
 ```
 
 These tests run in Node. `vellum.web.input-router` sends pointers, touches and
-keys into a View tree as the page listeners do, without a browser. `vellum.web.view-tree` lays out and paints with Skia's
+keys into a View tree as the page listeners do, without a browser. `vellum.web.input-web`
+sends real ones to the listeners in headless Chrome, along with compositions, pastes
+and changes of focus, size and pixel ratio; it needs `VELLUM_CHROME_PATH`. `vellum.web.view-tree` lays out and paints with Skia's
 CPU surface, so it says nothing about WebGL. `vellum.web.skia-surface` does: it
 draws through Skia on WebGL2 in headless Chrome, and covers resizing, two canvases
 on a page, and context loss and recovery. `vellum.web.view-tree` also links every object of the

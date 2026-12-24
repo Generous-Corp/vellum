@@ -146,6 +146,7 @@ set(_vellum_web_view_sources
     view/src/gesture.cpp
     view/src/gpu_surface_observer.cpp
     view/src/grid_layout.cpp
+    view/src/hover_cursor.cpp
     view/src/image_cache.cpp
     view/src/inspector_facts.cpp
     view/src/knob_sprite_paint.cpp
@@ -202,6 +203,7 @@ add_library(vellum-web-view STATIC
     ${_vellum_web_view_sources}
     src/clipboard_web.cpp
     src/input_router.cpp
+    src/input_web.cpp
     src/render_loop_web.cpp
     src/skia_surface_web.cpp)
 foreach(_unit IN ITEMS platform runtime events simd state dataplane canvas render view)
