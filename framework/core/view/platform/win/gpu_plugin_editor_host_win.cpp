@@ -262,12 +262,25 @@ public:
     render::GpuSurface* gpu_surface() const override { return gpu_.get(); }
     bool present_first_frame() override { return paint(); }
 
+    GpuCacheUsage gpu_cache_usage() const override {
+        if (!skia_) return {};
+        const auto bytes = skia_->gpu_cache_bytes();
+        return {bytes.budgeted, bytes.purgeable};
+    }
+    void release_gpu_caches() override {
+        if (skia_ && !painting_)
+            skia_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+    }
+
     // One paint, which nothing may start inside another. A view may close,
     // detach or attach the editor while it paints, so the surfaces it draws in
     // are kept until the paint is over.
     struct PaintScope {
         explicit PaintScope(WinPluginViewHost& host)
-            : host_(host), alive_(host.pointer_.alive_token()) { host_.painting_ = true; }
+            : host_(host), alive_(host.pointer_.alive_token()) {
+            host_.painting_ = true;
+            host_.caches_released_ = false;
+        }
         ~PaintScope() { if (open()) host_.painting_ = false; }
         PaintScope(const PaintScope&) = delete;
         PaintScope& operator=(const PaintScope&) = delete;
@@ -465,12 +478,21 @@ public:
         if (in_frame_ || !frames_running_) return;
         if (!IsWindowVisible(hwnd_)) {
             frame_pump_.note_frame_skipped();
+            release_caches_while_hidden();
             return;
         }
         const auto alive = pointer_.alive_token();
         in_frame_ = true;
         guard_input([this] { run_frame(); });
         if (*alive) in_frame_ = false;
+    }
+
+    // A program may keep many editors open and show one. What the GPU still
+    // works on is freed by a later tick, which does not wait for it.
+    void release_caches_while_hidden() {
+        if (caches_released_ || painting_) return;
+        release_gpu_caches();
+        caches_released_ = !skia_ || skia_->gpu_frames_in_flight() <= 0;
     }
 
     void run_frame() {
@@ -1146,6 +1168,7 @@ private:
     std::string gpu_failure_;
     bool cpu_paint_ = false;
     bool painting_ = false;
+    bool caches_released_ = false;  // since the last paint
     bool gpu_drew_in_window_ = false;
     HWND cpu_window_ = nullptr;
     CpuEditorFrame cpu_frame_;
