@@ -462,6 +462,7 @@ private:
 }  // namespace vellum::view
 
 #ifdef VELLUM_HAS_SKIA
+#include "ios_frame_request.hpp"
 #include "ios_touch_view.hpp"
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/render_loop.hpp>
@@ -538,7 +539,7 @@ public:
         root_.set_window_host(nullptr);
     }
 
-    void show() override {}
+    void show() override { restart_frames(needs_repaint_, retry_); }
     void hide() override {}
     bool is_visible() const override { return window_ != nil && !window_.isHidden; }
     render::GpuSurface* gpu_surface() const override { return gpu_surface_.get(); }
@@ -613,11 +614,12 @@ public:
             advance_host_frame(&root_, frame_clock_, tick_result.dt);
             needs_repaint_.store(true, std::memory_order_relaxed);
         }
-        const bool draw = needs_repaint_.exchange(false, std::memory_order_relaxed);
+        const auto now = render::FrameRetry::Clock::now();
+        const bool draw = take_frame_request(needs_repaint_, retry_, now);
         render::apply_display_rate_change((__bridge void*)display_link_,
                                           rate_boost_.on_vsync(draw));
         if (draw)
-            render_frame();
+            retry_.finish(render_frame(), now);
     }
 
     void set_close_callback(std::function<void()> cb) override {
@@ -729,7 +731,7 @@ public:
             dispatcher_token_ = vellum::events::MainThreadDispatcher::register_backend(
                 make_uikit_main_thread_backend());
             start_display_link();
-            needs_repaint_.store(true, std::memory_order_relaxed);
+            restart_frames(needs_repaint_, retry_);
 
             runtime::log_info("iOS GPU: window host ready ({}x{} physical)", pw, ph);
         }
@@ -750,6 +752,8 @@ private:
     // run loop in NSRunLoopCommonModes), so no atomic is needed.
     std::function<void()> idle_callback_;
     std::atomic<bool> needs_repaint_{false};
+    // Redraws a failed frame after a delay, a limited number of times.
+    render::FrameRetry retry_;
     // Requests the panel maximum frame rate while frames are drawn.
     render::DisplayRateBoost rate_boost_;
     std::shared_ptr<std::atomic<bool>> host_liveness_ =
@@ -798,9 +802,9 @@ private:
         }
     }
 
-    void render_frame() {
-        if (!gpu_surface_ || !skia_surface_) return;
-        if (!gpu_surface_->begin_frame()) return;
+    render::FrameOutcome render_frame() {
+        if (!gpu_surface_ || !skia_surface_) return render::FrameOutcome::failed;
+        if (!gpu_surface_->begin_frame()) return render::FrameOutcome::failed;
 
         auto* canvas = skia_surface_->begin_frame();
         if (canvas) {
@@ -842,9 +846,7 @@ private:
 
         const auto submitted =
             canvas ? skia_surface_->end_frame() : skia_surface_->last_frame_outcome();
-        const auto presented = skia_surface_->present_frame(*gpu_surface_, submitted);
-        if (render::settle_frame(presented).request_repaint)
-            needs_repaint_.store(true, std::memory_order_relaxed);
+        return skia_surface_->present_frame(*gpu_surface_, submitted);
     }
 
     void handle_resize(float width, float height) {
@@ -866,7 +868,7 @@ private:
             if (!alive_token || !alive_token->load(std::memory_order_acquire))
                 return;
         }
-        needs_repaint_.store(true, std::memory_order_relaxed);
+        restart_frames(needs_repaint_, retry_);
     }
 };
 
