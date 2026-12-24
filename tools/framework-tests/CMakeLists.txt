@@ -1244,7 +1244,13 @@ target_include_directories(vellum-wgsl-validate PRIVATE
 # helper sources compiled here see the same device layer.
 target_compile_definitions(vellum-wgsl-validate PRIVATE
     "$<TARGET_PROPERTY:vellum-mirror-render-2d,INTERFACE_COMPILE_DEFINITIONS>")
-target_link_libraries(vellum-wgsl-validate PRIVATE VellumGpuRuntime::Device VellumGpuRuntime::Dawn)
+if(WIN32)
+    # The device layer is in the provider DLL and sees only a bootstrap
+    # registered there, so the tool links no device library of its own.
+    target_link_libraries(vellum-wgsl-validate PRIVATE Vellum::Gpu Vellum::DawnHeaders)
+else()
+    target_link_libraries(vellum-wgsl-validate PRIVATE VellumGpuRuntime::Device VellumGpuRuntime::Dawn)
+endif()
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET Vellum::MirrorGpu_device_api)
     # Linux and Windows compile Pulp's own device layer, which defines
     # vellum::render::GpuSurface::create_dawn() that the tool calls.
