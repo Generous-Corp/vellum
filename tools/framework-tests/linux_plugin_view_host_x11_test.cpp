@@ -647,6 +647,8 @@ FRAMEWORK_TEST(x11_errors_pass_through_two_plugins_nested_guards) {
 
 }  // namespace
 
-int main() {
-    return framework_test::run_all();
+// `--cases a` runs one case alone: an X error nobody handles ends the process,
+// which hides the result of every case after it.
+int main(int argc, char** argv) {
+    return framework_test::run_all(argc, argv);
 }
