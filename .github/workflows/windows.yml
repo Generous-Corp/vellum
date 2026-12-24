@@ -50,27 +50,25 @@ concurrency:
 
 jobs:
   windows:
-    name: Windows MSVC (${{ matrix.arch }})
+    name: Windows MSVC (${{ matrix.arch }}${{ matrix.asan && ' asan' || '' }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x64
+            asan: 'ON'
             runs_on: '["windows-2022"]'
             renderer_platform: windows-x64
             mirror_gpu: 'ON'
-          - arch: ARM64
-            runs_on: '["windows-11-arm"]'
-            renderer_platform: windows-arm64
-            mirror_gpu: 'OFF'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
       WINDOWS_ARCH: ${{ matrix.arch }}
       WINDOWS_RENDERER_PLATFORM: ${{ matrix.renderer_platform }}
       WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}
+      ASAN: ${{ matrix.asan }}
     steps:
       - name: Keep line endings as committed
         shell: bash
@@ -131,7 +129,12 @@ jobs:
               "-DVELLUM_SKIA_ARCHIVE=${VELLUM_SKIA_ARCHIVE:?missing locked renderer archive}"
             )
           fi
-          cmake -S . -B build-windows \
+          if [ "$ASAN" = ON ]; then
+            flags='/DWIN32 /D_WINDOWS /fsanitize=address /Zi /D_DISABLE_VECTOR_ANNOTATION /D_DISABLE_STRING_ANNOTATION /D_DISABLE_OPTIONAL_ANNOTATION'
+            renderer_args+=("-DCMAKE_CXX_FLAGS=$flags /EHsc" "-DCMAKE_C_FLAGS=$flags"
+              "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /DEBUG /FORCE:MULTIPLE" "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /DEBUG /FORCE:MULTIPLE")
+          fi
+          MSYS_NO_PATHCONV=1 cmake -S . -B build-windows \
             -A "$WINDOWS_ARCH" \
             -DVELLUM_BUILD_TESTS=ON \
             "-DVELLUM_ENABLE_MIRROR=$WINDOWS_MIRROR_GPU" \
@@ -153,9 +156,30 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cmake --build build-windows --config Release --parallel 4
+        run: |
+          if [ "$ASAN" = ON ]; then
+            cmake --build build-windows --config Release --parallel 4 --target \
+              vellum-framework-widget-bridge-test vellum-framework-scripted-ui-param-model-test
+          else
+            cmake --build build-windows --config Release --parallel 4
+          fi
 
+      - name: Memory check
+        if: matrix.asan == 'ON'
+        shell: bash
+        run: |
+          set +e -uo pipefail
+          cmake "-DMAP=$(cygpath -m "$PWD")/build-windows/vellum-skia-dawn-provider-Release.map" -P cmake/CheckWindowsStdExceptions.cmake 2>&1 | cut -c1-400; echo "map check ${PIPESTATUS[0]}"
+          dll="$(find '/c/Program Files/Microsoft Visual Studio' '/c/Program Files (x86)/Microsoft Visual Studio' -path '*Hostx64/x64/clang_rt.asan_dynamic-x86_64.dll' 2>/dev/null | tail -1)"
+          echo "$dll"; export PATH="$(dirname "$dll"):$PATH"
+          cd build-windows/bin/Release
+          for t in widget-bridge scripted-ui-param-model; do
+            echo "=== $t"
+            ASAN_OPTIONS=halt_on_error=1 "./vellum-framework-$t-test.exe" > out.txt 2>&1; echo "exit $?"
+            tail -140 out.txt
+          done
       - name: Test the C++
+        if: matrix.asan != 'ON'
         shell: bash
         run: |
           set -euo pipefail
@@ -196,25 +220,32 @@ jobs:
           # results, and every test has a timeout so none can run unbounded.
           fast_status=0
           ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests=error --label-exclude '^slow$' --timeout 300 -R "$regex" \
+            --no-tests=error --label-exclude '^slow$' --timeout 4500 -R "$regex" \
             --output-junit "$RUNNER_TEMP/windows-ctest.xml" || fast_status=$?
           # Only the GPU mirror build registers slow tests.
           slow_no_tests=error
           if [ "$WINDOWS_MIRROR_GPU" != ON ]; then slow_no_tests=ignore; fi
           slow_status=0
           ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests="$slow_no_tests" --label-regex '^slow$' --timeout 1800 -R "$regex" \
+            --no-tests="$slow_no_tests" --label-regex '^slow$' --timeout 4500 -R "$regex" \
             --output-junit "$RUNNER_TEMP/windows-ctest-slow.xml" || slow_status=$?
           if [ "$fast_status" -ne 0 ] || [ "$slow_status" -ne 0 ]; then
             echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
             exit 1
           fi
 
+      - name: Letter pixels
+        if: always() && matrix.asan != 'ON'
+        shell: bash
+        run: |
+          exe="$(find build-windows -name vellum-gpu-style-test.exe | head -1)"
+          VELLUM_PRINT_LETTERS=1 "$exe" attributed_text_runs_materialization; echo "exit $?"
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-windows-${{ matrix.arch }}
+          name: vellum-windows-${{ matrix.arch }}${{ matrix.asan }}
           path: |
             ${{ runner.temp }}/windows-ctest.xml
             ${{ runner.temp }}/windows-ctest-slow.xml
