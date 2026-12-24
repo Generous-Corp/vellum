@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-cf32d11e03f5bc108ae801ecd19ba902fc3d3a0f",
+  "kind": "resolution",
+  "created_at": "2026-12-24T16:34:02Z",
+  "resolves": "vellum-cf32d11e03f5bc108ae801ecd19ba902fc3d3a0f",
+  "disposition": "not-applicable",
+  "rationale": "Vellum's window surface now opens on a system that offers RGBA8 but not BGRA8, as Android's Vulkan loader does. Pulp already handles this. At Pulp main d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9, core/render/src/gpu_surface_dawn.cpp lines 641-651 take BGRA8 when it is offered and otherwise the first format the system offers. core/render/src/skia_surface.cpp lines 65-79 map RGBA8 to a Skia color type, and lines 275-292 and 850-868 choose that type from the format of the texture being drawn, so there is nothing to port. The change is in Vellum's own graphics/src/skia_dawn_surface.cpp, which Pulp does not have: at the same commit `git grep -l -w SkiaDawnSurface -- core` finds 0 files, and the control `git grep -l -w SkiaSurface -- core` finds 20. This is from reading the code; nothing was run in Pulp. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "cf32d11e03f5bc108ae801ecd19ba902fc3d3a0f"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}

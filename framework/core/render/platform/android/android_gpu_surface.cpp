@@ -59,8 +59,8 @@ bool AndroidGpuSurface::create(ANativeWindow* window, std::uint32_t width,
         config.width = scaled_extent(width, impl_->scale);
         config.height = scaled_extent(height, impl_->scale);
         config.native_surface_handle = window;
-        config.backend_preference =
-            gpu_runtime::GpuSurface::AdapterBackendPreference::vulkan;
+        // The `vulkan` preference is for software adapters only and refuses a real
+        // GPU. Dawn's own choice on Android is already Vulkan.
         if (!impl_->surface->initialize(config)) {
             impl_->error = "AndroidGpuSurface: Dawn Vulkan initialization failed";
         } else {
