@@ -58,7 +58,7 @@ class FetchTest(unittest.TestCase):
             "workflow": {"run_id": "4242", "workflow_sha": WORKFLOW_SHA},
             "symbol_floor": {"name": "pulp-view-audio-symbol-floor.txt", "sha256": sha(FLOOR), "symbols": 2},
             "symbol_floor_gate": {"exit_code": 0, "sha256": sha(GATE)},
-            "rebuild": {"kind": "separate-build-dir", "identical": True},
+            "rebuild": {"kind": "separate-build-dir", "identical": True, "sha256": sha(ARCHIVE)},
         }
         self.floor, self.gate = FLOOR, GATE
         self.assets: dict[str, bytes] = {}
@@ -222,7 +222,8 @@ class FetchTest(unittest.TestCase):
         records = self.root / "provenance/framework/platforms"
         pinned = {**linux, "platform": windows, "source_sha": windows_sha, "workflow_sha": windows_sha,
                   "release_tag": f"artifact/pulp-view-audio-{windows}/{windows_sha}",
-                  "platform_record": f"provenance/framework/platforms/{windows}/record.json"}
+                  "platform_record": f"provenance/framework/platforms/{windows}/record.json",
+                  "rebuild": "same-path-rebuild"}
         self.write_descriptor(pinned, windows)
 
         def write_records(linux_sha: str, other_sha: str) -> None:
@@ -274,7 +275,8 @@ class FetchTest(unittest.TestCase):
             with self.subTest(platform=platform):
                 self.pin_linux(platform=platform,
                                release_tag=f"artifact/pulp-view-audio-{platform}/{self.LINUX_SHA}",
-                               platform_record=f"provenance/framework/platforms/{platform}/record.json")
+                               platform_record=f"provenance/framework/platforms/{platform}/record.json",
+                               **({"rebuild": "same-path-rebuild"} if platform.startswith("windows-") else {}))
                 pinned = json.loads((self.root / fva.descriptor_path(self.LINUX)).read_text(encoding="utf-8"))
                 self.write_descriptor(pinned, platform)
                 self.write_record(platform)
@@ -560,12 +562,45 @@ class FetchTest(unittest.TestCase):
         for platform, accepted in kinds.items():
             for kind in ("separate-build-dir", "same-path-rebuild"):
                 with self.subTest(platform=platform, kind=kind):
-                    manifest = dict(self.manifest, rebuild={"kind": kind, "identical": True})
+                    manifest = dict(self.manifest, rebuild={"kind": kind, "identical": True, "sha256": sha(ARCHIVE)})
                     if kind == accepted:
                         fva.check_floor(manifest, paths, platform)
                     else:
                         with self.assertRaisesRegex(fva.Mismatch, f"identical {accepted.removesuffix('-rebuild')} rebuild"):
                             fva.check_floor(manifest, paths, platform)
+
+    def test_a_macos_or_linux_archive_with_only_a_same_path_proof_is_refused(self) -> None:
+        # The whole fetch, not the helper: a release attested with the Windows
+        # kind of proof does not pass for another platform.
+        self.manifest["rebuild"] = {"kind": "same-path-rebuild", "identical": True, "sha256": sha(ARCHIVE)}
+        self.publish()
+        with self.assertRaisesRegex(fva.Mismatch, "identical separate-build-dir rebuild"):
+            self.fetch()
+        self.pin_linux()
+        for path in self.out.iterdir():
+            path.unlink()
+        with self.assertRaisesRegex(fva.Mismatch, "identical separate-build-dir rebuild"):
+            self.fetch_linux()
+
+    def test_a_descriptor_must_declare_its_platforms_kind_of_proof(self) -> None:
+        self.pin_linux(rebuild="same-path-rebuild")
+        with self.assertRaisesRegex(fva.Mismatch, "linux-arm64 requires 'separate-build-dir'"):
+            self.fetch_linux()
+        self.pin_linux(platform="windows-x64", release_tag=f"artifact/pulp-view-audio-windows-x64/{self.LINUX_SHA}",
+                       platform_record="provenance/framework/platforms/windows-x64/record.json")
+        pinned = json.loads((self.root / fva.descriptor_path(self.LINUX)).read_text(encoding="utf-8"))
+        self.write_record("windows-x64")
+        self.write_descriptor(pinned, "windows-x64")
+        with self.assertRaisesRegex(fva.Mismatch, "windows-x64 requires 'same-path-rebuild'"):
+            fva.check_descriptor(self.root, REPO, "windows-x64")
+        self.write_descriptor(dict(pinned, rebuild="same-path-rebuild"), "windows-x64")
+        fva.check_descriptor(self.root, REPO, "windows-x64")
+
+    def test_a_rebuild_of_other_bytes_is_refused(self) -> None:
+        self.manifest["rebuild"]["sha256"] = "0" * 64
+        self.publish()
+        with self.assertRaisesRegex(fva.Mismatch, "is not the archive's"):
+            self.fetch()
 
     def test_an_empty_floor_the_manifest_agrees_with_is_still_refused(self) -> None:
         self.floor = b""
