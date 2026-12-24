@@ -6,7 +6,7 @@
 # 3.25 is the first version whose `cmake -E env` takes --modify and --.
 cmake_minimum_required(VERSION 3.25)
 
-foreach(_required VELLUM_SOURCE_DIR VELLUM_BUILD_DIR VELLUM_MIRROR_DEPS_DIR VELLUM_MIRROR_ORIGIN VELLUM_INSTALL_LIBDIR VELLUM_INSTALL_BINDIR Python3_EXECUTABLE VELLUM_TARGET_SYSTEM_NAME)
+foreach(_required VELLUM_SOURCE_DIR VELLUM_BUILD_DIR VELLUM_MIRROR_DEPS_DIR VELLUM_MIRROR_ORIGIN VELLUM_INSTALL_LIBDIR VELLUM_INSTALL_BINDIR Python3_EXECUTABLE VELLUM_TARGET_SYSTEM_NAME VELLUM_GENERATOR VELLUM_CXX_COMPILER)
     if(NOT DEFINED ${_required})
         message(FATAL_ERROR "mirror consumer test: ${_required} was not supplied")
     endif()
@@ -65,10 +65,15 @@ function(_refused label pattern)
     message(STATUS "${label}: refused, ok")
 endfunction()
 
-set(_generator)
-find_program(_ninja ninja)
-if(_ninja)
-    set(_generator -G Ninja)
+# Consumers are built the way this build was: left to itself, CMake can choose a
+# compiler that cannot link the libraries (MinGW's, on a Windows host that has
+# it). Visual Studio finds its own compiler and takes the architecture instead.
+set(_generator -G "${VELLUM_GENERATOR}")
+if(NOT "${VELLUM_GENERATOR_PLATFORM}" STREQUAL "")
+    list(APPEND _generator -A "${VELLUM_GENERATOR_PLATFORM}")
+endif()
+if(NOT VELLUM_GENERATOR MATCHES "^Visual Studio")
+    list(APPEND _generator "-DCMAKE_CXX_COMPILER=${VELLUM_CXX_COMPILER}")
 endif()
 # `cmake` arguments that configure `source` against the installed package. An
 # executable lands in <build>/bin whatever the generator's configurations.
