@@ -1461,5 +1461,14 @@ class PlatformSpelling(unittest.TestCase):
                     vi.check_image_target(image, other)
 
 
+
+class BuildTreeConsumerTarget(unittest.TestCase):
+    def test_an_arm64_windows_build_names_its_machine_type(self) -> None:
+        script = (Path(__file__).resolve().parent / "RunPortableMirrorConsumer.cmake").read_text(encoding="utf-8")
+        self.assertIn('if(NOT _elf AND VELLUM_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64)$")\n'
+                      "    set(_target_args --target windows-arm64)", script)
+        self.assertIn('--image "${_consumer_image}" ${_target_args}', script)
+
+
 if __name__ == "__main__":
     unittest.main()

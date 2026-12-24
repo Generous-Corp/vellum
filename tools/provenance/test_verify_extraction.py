@@ -1034,6 +1034,7 @@ class VerifyExtractionTests(unittest.TestCase):
             "tools/mirror/consumer/direct_main.cpp",
             "tools/mirror/consumer/ios-installed-runtime/app.mm",
             "tools/mirror/consumer/main.cpp",
+            "tools/mirror/consumer/plugin_view_host_headless_main.cpp",
             "tools/mirror/consumer/plugin_view_host_main.mm",
             "tools/mirror/consumer/native-gpu-editor/editor.cpp",
             "tools/mirror/consumer/native-gpu-editor/gpu_runtime.cpp",
