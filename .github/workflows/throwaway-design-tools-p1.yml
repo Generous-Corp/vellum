@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         job: [package]
-        platform: [linux-x64, linux-arm64]
+        platform: [linux-x64]
     runs-on: ${{ matrix.platform == 'linux-x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 120
     env:
@@ -80,6 +80,12 @@ jobs:
           done
           cmp "$RUNNER_TEMP/sdk/SHA256SUMS" "$RUNNER_TEMP/sdk-second/SHA256SUMS"
           tar -tzf "$RUNNER_TEMP"/sdk/vellum-sdk-*.tar.gz | grep -E 'sdk/bin/|source-detection' | sort
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: matrix.job == 'package'
+        with:
+          name: p1-package-${{ matrix.platform }}
+          path: ${{ runner.temp }}/sdk
+          retention-days: 3
       - name: Fetch and verify the pinned Pulp view-audio archive
         if: matrix.job == 'package'
         env:
@@ -106,6 +112,13 @@ jobs:
           from pathlib import Path
           sys.path.insert(0, "scripts")
           import sdk_installed_consumer
+          real = sdk_installed_consumer.validate_installed_mirror
+          def printed(*args, **kwargs):
+              result = real(*args, **kwargs)
+              proof = result["inertness"]
+              print(json.dumps({"checks": proof["checks"], "findings": proof["findings"]}, indent=1)[:60000], flush=True)
+              return result
+          sdk_installed_consumer.validate_installed_mirror = printed
           evidence = sdk_installed_consumer.validate_gpu_mirror_sdk(
               json.loads(Path(sys.argv[2]).read_text()), Path(sys.argv[1]), Path(sys.argv[3]),
               forbid_path=Path(sys.argv[4]), require_release_claims=False,
