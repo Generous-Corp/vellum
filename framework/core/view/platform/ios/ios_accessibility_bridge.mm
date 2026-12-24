@@ -206,7 +206,7 @@ NSArray<UIAccessibilityElement *>* create_accessibility_elements(
     NSMutableArray* elements = [NSMutableArray arrayWithCapacity:accessible.size()];
     for (auto* view : accessible) {
         VellumAccessibilityElement* element =
-            [[[VellumAccessibilityElement alloc] initWithAccessibilityContainer:container] autorelease];
+            [[VellumAccessibilityElement alloc] initWithAccessibilityContainer:container];
         [element captureView:view root:&root];
         [elements addObject:element];
     }
