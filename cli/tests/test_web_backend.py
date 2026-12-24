@@ -111,6 +111,18 @@ class LiveBrowserGateTests(unittest.TestCase):
         self.assertAlmostEqual(gradient["radiusY"], 1.581138830)
         self.assertEqual(gradient["stops"][0]["color"], "#ffffff15")
 
+    def test_computed_opacity_preserves_group_compositing(self) -> None:
+        self.assertIn("opacity", CAPTURE_STYLE_NAMES)
+        for computed, expected in (("0", {"opacity": 0}), ("0.5", {"opacity": 0.5}), ("1", None)):
+            with self.subTest(opacity=computed):
+                child = {"kind": "view", "properties": {}}
+                node = {"kind": "view", "properties": {}, "children": [child]}
+                lower_computed_material(node, {"opacity": computed}, (0, 0, 80, 80))
+                self.assertEqual(node.get("compositing"), expected)
+                self.assertNotIn("compositing", child)
+        with self.assertRaisesRegex(BackendFailure, "invalid computed CSS opacity"):
+            lower_computed_material({"kind": "view", "properties": {}}, {"opacity": "nan"}, None)
+
     def test_computed_material_rejects_elliptical_border_radius(self) -> None:
         node = {"kind": "view", "properties": {}}
         with self.assertRaisesRegex(BackendFailure, "elliptical border radius top-left") as raised:
@@ -375,6 +387,19 @@ class ChromeDiscoveryTests(unittest.TestCase):
 
 
 class BrowserCaptureLoweringTests(unittest.TestCase):
+    def test_document_canvas_fills_only_a_transparent_page(self) -> None:
+        promote = BACKEND_MODULE["_promote_page_background"]
+        body = {"name": "body", "properties": {"computedStyles": {
+            "background-color": "rgba(0, 0, 0, 0)", "background-image": "none"}}}
+        html = {"name": "html", "properties": {"computedStyles": {
+            "background-color": "rgba(0, 0, 0, 0)", "background-image": "none"}}, "children": [body]}
+        root = {"properties": {}, "children": [html]}
+        promote(root, "rgb(18, 18, 18)")
+        self.assertEqual(root["properties"]["paint"], {"backgroundColor": "#121212"})
+        body["properties"]["paint"] = {"backgroundColor": "#443322"}
+        promote(root, "rgb(18, 18, 18)")
+        self.assertEqual(root["properties"]["paint"], {"backgroundColor": "#443322"})
+
     CANVAS_PNG = base64.b64encode(
         b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
         b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"

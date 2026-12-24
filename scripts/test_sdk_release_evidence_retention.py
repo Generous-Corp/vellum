@@ -431,7 +431,7 @@ class RendererBindingTest(unittest.TestCase):
         self.assertEqual(finalizer["env"]["LEGACY_ONLY"],
                          "${{ needs.release-platforms.outputs.legacy-only }}")
         body, = [step["run"] for step in finalizer["steps"]
-                 if "renderer-assets.tsv" in step.get("run", "")]
+                 if "verify-renderer-binding" in step.get("run", "")]
         command, = re.findall(r"(python3 -I scripts/sdk_release_matrix\.py verify-renderer-binding[^\n]*)", body)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -460,11 +460,15 @@ class RendererBindingTest(unittest.TestCase):
     def test_each_leg_requires_the_fetched_archive_digest(self) -> None:
         workflow = yaml.safe_load(WORKFLOW.read_text())
         steps = workflow["jobs"]["finalize-sdk-release"]["steps"]
+        eligibility, = [step["run"] for step in steps
+                        if "renderer-assets.tsv" in step.get("run", "")]
         body, = [step["run"] for step in steps
-                 if "renderer-assets.tsv" in step.get("run", "")]
+                 if "verify-renderer-binding" in step.get("run", "")]
         command, = re.findall(r"(python3 -I scripts/sdk_release_matrix\.py verify-renderer-binding[^\n]*)", body, re.S)
         self.assertIn('"$lock_root/renderer-archive"', command)
-        self.assertIn('proof+=("--$flag" "$lock_root/renderer-$flag")', body)
+        self.assertIn('proof+=("--$flag" "$lock_root/renderer-$flag")', eligibility)
+        for step in (eligibility, body):
+            self.assertIn('lock_root="$RUNNER_TEMP/release-source-renderer-lock"', step)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "renderer-archive").write_bytes(b"fetched renderer archive")
@@ -584,7 +588,7 @@ class RendererBindingTest(unittest.TestCase):
     def test_duplicate_binding_members_are_rejected(self) -> None:
         workflow = yaml.safe_load(WORKFLOW.read_text())
         steps = workflow["jobs"]["finalize-sdk-release"]["steps"]
-        body, = [step["run"] for step in steps if "renderer-assets.tsv" in step.get("run", "")]
+        body, = [step["run"] for step in steps if "verify-renderer-binding" in step.get("run", "")]
         command, = re.findall(r"(python3 -I scripts/sdk_release_matrix\.py verify-renderer-binding[^\n]*)", body, re.S)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
