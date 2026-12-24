@@ -34,7 +34,7 @@
 #include <vellum/runtime/log.hpp>
 #include <vellum/runtime/trace.hpp>
 
-#include "../../../../gpu-runtime/src/detail/dawn_errors.hpp"
+#include "../../../../gpu-runtime/src/detail/dawn_error_log.hpp"
 
 namespace vellum::render {
 
