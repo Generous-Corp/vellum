@@ -135,6 +135,8 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // `dispatch_block_create` blocks do not, and cancelling a non-dispatch
     // block aborts.
     std::shared_ptr<std::atomic<bool>> _deferredClickAlive;
+    // Input was stopped, and what this view held of it is gone.
+    BOOL _inputForgotten;
     BOOL _pendingFirstMouse;
     // Holds drag motion between presented frames. See
     // -submitDragSample:modifiers:clickCount: for the ordering rules that
@@ -184,12 +186,13 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
         _deferredClickAlive->store(false);
 }
 
-// Clearing `rootView` leaves the view as it is after teardown, which every
-// handler already allows for.
+// `rootView` stays set: the editor is still open, a screen reader still reads
+// it, and a handler further up the stack may still be finishing its event.
 - (vellum::view::View*)inputRoot {
     vellum::view::View* root = self.rootView;
     if (!root || !root->drop_stopped_input()) return root;
-    self.rootView = nullptr;
+    if (_inputForgotten) return nullptr;
+    _inputForgotten = YES;
     _dragTargetCapture.reset();
     _pointerCoalescer.reset();
     _hoverCursor.clear_pointer();
