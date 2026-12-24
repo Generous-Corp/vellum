@@ -1594,7 +1594,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     # window is never ordered in.
     vellum_add_framework_test(plugin-view-host-wheel
         SOURCES plugin_view_host_wheel_test.mm
-        UNITS Vellum::MirrorView_core)
+        UNITS Vellum::MirrorView_core Vellum::MirrorView_script)
     target_link_libraries(vellum-framework-plugin-view-host-wheel-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-wheel PROPERTIES TIMEOUT 60)

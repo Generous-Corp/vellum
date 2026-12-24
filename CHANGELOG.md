@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Scripts now get `wheel` events in pixels, as in a browser. For a classic mouse
+  wheel, `deltaX` and `deltaY` change from a count of lines to pixels, 40 for
+  each line on macOS. Trackpad values are the same as before. A script that
+  multiplied the old line count itself must stop doing so, or read `deltaMode`:
+  0 is pixels, and 2 is pages, for a Windows user who scrolls a page at a time.
+
 ## 0.2.0
 
 The UI framework units that Vellum used to carry as a copy of Pulp are now
