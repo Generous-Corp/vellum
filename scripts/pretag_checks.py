@@ -489,7 +489,8 @@ def require_dry_run(root: Path, tag: str, commit: str) -> None:
     import release_dry_run  # noqa: PLC0415
 
     try:
-        green = release_dry_run.require_green(root, commit, tag[1:], os.environ.get("GITHUB_RUN_ID", ""))
+        green = release_dry_run.require_green(root, commit, tag[1:], int(os.environ.get("GITHUB_RUN_ID", 0)),
+                                              int(os.environ.get("GITHUB_RUN_ATTEMPT", 0)))
     except release_dry_run.DryRunError as error:
         raise PretagError(f"{tag} has no green release dry run: {error}") from error
     print(f"{green} passed every release leg on source equivalent to {commit}", flush=True)

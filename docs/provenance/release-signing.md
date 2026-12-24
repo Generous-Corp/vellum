@@ -172,8 +172,11 @@ A commit at or before `sdk-release.yml`'s `legacy_boundary`, or one for which th
 step does not pick the Intel SDK, is refused before any run is read. A new release must ship the Intel and universal SDKs; the finalizer's legacy-only path only serves
 tags that already exist, and finalizing one of those does not come through here.
 
-The finalizer run is matched by the GPU run id in the first step name of its `release-platforms` job. A finalizer that
-cannot be matched counts as unfinished, so the tag is refused at the deadline. `clean-dry-run` is not required: it
+The finalizer run is matched by the GPU run id and attempt in the first step name of its `release-platforms` job, so
+an earlier attempt's finalizer never counts. The GPU run, the provenance run and the finalizer each check the tag's
+signature and then run a step named `Signed tag object <sha>`, which stays readable after the tag is deleted. All
+three must name the same object, on the same commit. Evidence that is missing or does not match counts as unfinished,
+so the tag is refused at the deadline. `clean-dry-run` is not required: it
 only deletes the dry run's draft and tag.
 
 1. `sign-dry-run-tag`, in the `release` environment, picks the newest observatory-reconciled commit on `main`

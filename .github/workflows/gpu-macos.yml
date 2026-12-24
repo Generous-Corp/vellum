@@ -2138,6 +2138,12 @@ jobs:
           printf 'VELLUM_TAG_OBJECT_SHA=%s\n' \
             "$VELLUM_TAG_OBJECT_SHA" >> "$GITHUB_ENV"
 
+      # release_dry_run.require_green reads this name after the dry run's tag is
+      # deleted: it says which signed tag object this run checked.
+      - name: Signed tag object ${{ env.VELLUM_TAG_OBJECT_SHA }}
+        if: startsWith(github.ref, 'refs/tags/dry-run/')
+        run: 'true'
+
       - name: Gate every release mutation on exact provenance readiness
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/authority/')
         shell: bash

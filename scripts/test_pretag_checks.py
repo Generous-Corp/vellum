@@ -183,7 +183,7 @@ class Fixture(unittest.TestCase):
                 (replay, "select-release-commit", 1, 1, False),  # a content failure refuses without the wait
                 (replay, "sign-dry-run-tag", 0, 0, False), (selector, "", 0, 0, False)):
             with self.subTest(job=job, checks=checks, replay=args is replay), \
-                    mock.patch.dict(os.environ, GITHUB_JOB=job, GITHUB_RUN_ID="41"), \
+                    mock.patch.dict(os.environ, GITHUB_JOB=job, GITHUB_RUN_ID="41", GITHUB_RUN_ATTEMPT="2"), \
                     mock.patch.object(pc, "Runner") as runner, \
                     mock.patch.object(release_dry_run, "require_green", side_effect=refused) as green, \
                     mock.patch("sys.stderr") as stderr:
@@ -191,7 +191,7 @@ class Fixture(unittest.TestCase):
                 self.assertEqual(pc.main(args), expected)
                 self.assertEqual(green.called, asked)
                 if asked:
-                    green.assert_called_once_with(self.root.resolve(), self.commit, "0.1.10", "41")
+                    green.assert_called_once_with(self.root.resolve(), self.commit, "0.1.10", 41, 2)
                     said = "".join(call.args[0] for call in stderr.write.call_args_list)
                     self.assertIn("sdk-android-release concluded failure: https://example/runs/1", said)
 
