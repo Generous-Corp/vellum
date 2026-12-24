@@ -291,6 +291,7 @@ public:
     /// the GPU surface and the frame clock are gone. The View tree and everything
     /// those callbacks use must therefore outlive the host, and none of them may
     /// use the host itself. detach() calls on_mouse_cancel() in the same way.
+    /// After stop_input(), neither calls it.
     virtual ~PluginViewHost();
 
     // Get the native view handle to pass to the DAW host. A non-null host view
@@ -810,7 +811,58 @@ public:
     virtual void set_scale_factor(float scale) { (void)scale; }
     virtual float scale_factor() const { return 1.0f; }
 
+    /// Stops all input to this host's views, for good. For a plug-in whose
+    /// processor goes away while its editor is still open, for example an Audio
+    /// Unit that is disposed of on a worker thread.
+    ///
+    /// Call it from any thread. It only sets an atomic flag: it takes no lock,
+    /// waits for nothing, runs no view code, and may be called twice. The caller
+    /// keeps the host alive until it returns. False means that this host does not
+    /// support it, and input can still arrive. The macOS editor host returns
+    /// true.
+    ///
+    /// An input event that the main thread is already handling when this is
+    /// called may still finish. One event can make several callbacks (a release,
+    /// then the click, then a focus change), so a callback of that event can still
+    /// start after this has returned. No later or queued event starts one: no
+    /// pointer, wheel, gesture, key, text, input method, focus or drag and drop
+    /// event, and no value, text or focus set by a screen reader. That includes held drag motion, clicks that wait on the run loop,
+    /// and long presses that wait on time.
+    ///
+    /// What the views were in the middle of is forgotten without a callback, on
+    /// the root view as on the others. That holds for a held press
+    /// (on_mouse_cancel()), a gesture in progress (on_cancelled), a drag (the
+    /// receiver's leave_drag()), an open dropdown and a focused view (blur or
+    /// commit). None of them is called back later either: not when its view is
+    /// removed or destroyed, and not in detach() or the destructor. Keys go to the
+    /// host application, as if the editor had no focus.
+    ///
+    /// View code still runs for painting and layout, the frame clock and
+    /// animations, resize and idle callbacks, GPU surface notifications, script
+    /// timers, reads by a screen reader, and changes your own code makes to the
+    /// tree, on_detached() included. Native child views, such as an embedded web
+    /// view or a native text field, get their input from the system and are not
+    /// stopped.
+    bool stop_input() noexcept {
+        input_stopped_.store(true, std::memory_order_release);
+        return supports_stop_input();
+    }
+    /// Whether stop_input() was called. Any thread.
+    bool input_stopped() const noexcept {
+        return input_stopped_.load(std::memory_order_acquire);
+    }
+
+protected:
+    /// True in a host that routes all its input through the functions in
+    /// pointer_dispatch.hpp, plugin_key_routing.hpp and drag_drop.hpp, or asks
+    /// View::drop_stopped_input() itself before it calls a view. Called from any
+    /// thread.
+    virtual bool supports_stop_input() const noexcept { return false; }
+
 private:
+    static_assert(std::atomic<bool>::is_always_lock_free);
+    std::atomic<bool> input_stopped_{false};
+
     bool presentation_deferred_ = false;
     bool presentation_resumed_ = false;
 
