@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Refuse a Linux library that exports anything but Vellum's own symbols.
 
-    check_elf_exports.py [--plant] --version NODE [--data-namespace NAME ...] LIB...
+    check_elf_exports.py [--plant] --version NODE --namespace NAME ... LIB...
 
 ELF resolves a reference by name across images, so an exported Dawn, SDL or
 mbedTLS symbol can be shared with a host or with another plug-in's copy of
 Vellum. Every exported definition must be a Vellum C entry point or live in a
-Vellum namespace, must carry this build's version NODE, and must not be
+namespace NAME, must carry this build's version NODE, and must not be
 STB_GNU_UNIQUE, which the loader shares across the process whatever its version.
 
 --plant adds one export of each refused kind, and must make the check fail.
@@ -19,7 +19,6 @@ import re
 import subprocess
 import sys
 
-NAMESPACES = ("vellum", "gpu_runtime")
 C_ENTRY = re.compile(r"(?:vellum_\w+|wgpu[A-Z]\w*)\Z")
 PLANTED = (("T", "dawnProcSetProcs", None), ("T", "SDL_Init", None),
            ("T", "_ZN6SkFont7setSizeEf", None), ("T", "vellum_planted_unversioned", ""),
@@ -61,11 +60,11 @@ def problems(rows: list[tuple[str, str, str]], version: str, owned: re.Pattern[s
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--version", required=True)
-    parser.add_argument("--data-namespace", action="append", default=[])
+    parser.add_argument("--namespace", action="append", required=True)
     parser.add_argument("--plant", action="store_true")
     parser.add_argument("libraries", nargs="+")
     args = parser.parse_args()
-    owned = owned_pattern([*NAMESPACES, *args.data_namespace])
+    owned = owned_pattern(args.namespace)
     status = 0
     for library in args.libraries:
         rows = exports(library)

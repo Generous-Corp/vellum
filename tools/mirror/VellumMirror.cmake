@@ -583,14 +583,13 @@ if(TARGET pulp-view-core)
 endif()
 
 # The remaining packaging rules share one platform split. Darwin keeps its
-# symbol-list and re-export controls. Linux limits exports with a version script
-# (cmake/VellumElfExports.cmake); the other declared platforms use ordinary
-# shared-library exports.
+# symbol-list and re-export controls. The top-level build limits what every
+# library exports on Linux (cmake/VellumElfExports.cmake); the other declared
+# platforms use ordinary shared-library exports.
 vellum_mirror_require_packaging()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set(_vellum_mirror_install_rpath "@loader_path;@loader_path/../../${CMAKE_INSTALL_LIBDIR}")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    include("${PROJECT_SOURCE_DIR}/cmake/VellumElfExports.cmake")
     set(_vellum_mirror_install_rpath "\$ORIGIN;\$ORIGIN/../../${CMAKE_INSTALL_LIBDIR}")
 else()
     set(_vellum_mirror_install_rpath "")
@@ -840,15 +839,6 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         target_link_options("${_image}" PRIVATE
             "LINKER:-exported_symbols_list,${_exports}")
         set_property(TARGET "${_image}" APPEND PROPERTY LINK_DEPENDS "${_exports}")
-    endif()
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set(_data_namespaces)
-        foreach(_binary IN LISTS VELLUM_MIRROR_BINARY_DATA_TARGETS)
-            _vellum_mirror_key(_bkey "${_binary}")
-            list(APPEND _data_namespaces "${VELLUM_MIRROR_BINARY_${_bkey}_NAMESPACE}")
-        endforeach()
-        set(_vellum_mirror_data_namespaces ${_data_namespaces})
-        vellum_limit_elf_exports("${_image}" "${VELLUM_MIRROR_ROOT_NAMESPACE}" ${_data_namespaces})
     endif()
     if(_vellum_mirror_darwin)
         target_link_options("${_image}" PRIVATE "LINKER:-dead_strip_dylibs")

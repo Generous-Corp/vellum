@@ -81,6 +81,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-gnu-unique>")
     endif()
+    # Once every library exists, so that a new one is covered too.
+    cmake_language(DEFER CALL vellum_limit_elf_exports)
 endif()
 
 # The minimum macOS every Vellum binary declares. It is 13.3, not the 13.0 the
@@ -136,10 +138,6 @@ if(VELLUM_ENABLE_V8 AND NOT VELLUM_ENABLE_MIRROR)
 endif()
 if(VELLUM_ENABLE_MIRROR)
     include(tools/mirror/VellumMirror.cmake)
-endif()
-
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET vellum-skia-dawn-provider)
-    vellum_limit_elf_exports(vellum-skia-dawn-provider)
 endif()
 
 if(VELLUM_ENABLE_GRAPHICS)
@@ -920,28 +918,6 @@ if(VELLUM_BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}" -m unittest
             tools.mirror.test_mirror_platform_targets
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET vellum-skia-dawn-provider)
-        vellum_elf_version_node(_vellum_elf_version)
-        set(_vellum_elf_check "${Python3_EXECUTABLE}" -I
-            "${CMAKE_CURRENT_SOURCE_DIR}/tools/mirror/check_elf_exports.py"
-            --version "${_vellum_elf_version}")
-        foreach(_namespace IN LISTS _vellum_mirror_data_namespaces)
-            list(APPEND _vellum_elf_check --data-namespace "${_namespace}")
-        endforeach()
-        if(VELLUM_ENABLE_TRACING)
-            list(APPEND _vellum_elf_check --data-namespace perfetto --data-namespace protozero)
-        endif()
-        set(_vellum_elf_libraries "$<TARGET_FILE:vellum-skia-dawn-provider>")
-        foreach(_unit IN LISTS _vellum_mirror_unit_libraries)
-            list(APPEND _vellum_elf_libraries "$<TARGET_FILE:${_unit}>")
-        endforeach()
-        add_test(NAME vellum.linux-library-exports
-            COMMAND ${_vellum_elf_check} ${_vellum_elf_libraries})
-        add_test(NAME vellum.linux-library-exports-control
-            COMMAND ${_vellum_elf_check} --plant ${_vellum_elf_libraries})
-        set_tests_properties(vellum.linux-library-exports-control PROPERTIES
-            PASS_REGULAR_EXPRESSION "dawnProcSetProcs: not a Vellum symbol.*5 refused")
-    endif()
     if(VELLUM_PACKAGE_HAS_MIRROR)
         add_test(NAME vellum.mirror-export-targets
             COMMAND "${CMAKE_COMMAND}"
