@@ -5,6 +5,7 @@
 // elsewhere on the test machine's desktop cannot interleave.
 
 #include "framework_test.hpp"
+#include "held_press_scenes.hpp"
 
 #include <vellum/platform/win32_sane.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -393,6 +394,41 @@ FRAMEWORK_TEST(an_exception_from_a_control_ends_only_its_press) {
     CHECK(GetCapture() != e.child);
     e.click(130, 90);
     CHECK(clicks == 2);
+}
+
+// Opens an editor on `root` and sends it the pointer as Windows does.
+void drive_editor(View& root,
+                  const std::function<void(framework_test::HeldPressDriver&)>& steps) {
+    HWND parent = CreateWindowExW(0, L"STATIC", L"editor parent", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                  40, 40, 400, 300, nullptr, nullptr, GetModuleHandleW(nullptr),
+                                  nullptr);
+    PluginViewHost::Options options;
+    options.size = {120, 80};
+    auto host = PluginViewHost::create(root, options);
+    host->attach_to_parent(parent);
+    Editor::pump();
+    const auto send = [&](UINT message, WPARAM wparam, float x, float y) {
+        SendMessageW(static_cast<HWND>(host->native_handle()), message, wparam,
+                     MAKELPARAM(static_cast<short>(x), static_cast<short>(y)));
+    };
+    framework_test::HeldPressDriver driver;
+    driver.press = [&](float x, float y) { send(WM_LBUTTONDOWN, MK_LBUTTON, x, y); };
+    driver.drag = [&](float x, float y) { send(WM_MOUSEMOVE, MK_LBUTTON, x, y); };
+    driver.release = [&](float x, float y) { send(WM_LBUTTONUP, 0, x, y); };
+    driver.close = [&] { host.reset(); };
+    steps(driver);
+    host.reset();
+    DestroyWindow(parent);
+    Editor::pump();
+}
+
+FRAMEWORK_TEST(a_reload_during_a_press_leaves_the_host_no_old_view) {
+    for (const bool goes_on : {true, false})
+        framework_test::check_reload_during_a_press(goes_on, drive_editor);
+}
+
+FRAMEWORK_TEST(a_close_after_the_gestures_ended_ends_none_twice_and_writes_nothing) {
+    framework_test::check_close_after_the_gestures_ended(drive_editor);
 }
 
 }  // namespace
