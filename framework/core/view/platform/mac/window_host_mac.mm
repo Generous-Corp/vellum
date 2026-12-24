@@ -3039,10 +3039,13 @@ private:
         return captured && outcome != render::FrameOutcome::failed;
     }
 
-    // A frame that did not reach the drawable is drawn again after a delay, a few
-    // times. A frame that always fails then waits for the next real repaint,
-    // instead of painting at every vsync for ever.
+    // A frame that did not reach the drawable is drawn again after a delay. One
+    // that always fails is tried a few times and then waits for the next real
+    // repaint, instead of painting at every vsync for ever. A lost device or a
+    // lack of memory (`recreate`) can last longer, and nothing else would ask for
+    // a frame once it is over, so those are tried without a limit.
     void settle_retry(render::FrameOutcome outcome) {
+        if (outcome == render::FrameOutcome::recreate) retry_.cancel();
         retry_.finish(outcome, render::FrameRetry::Clock::now());
         schedule_retry();
     }
