@@ -17,7 +17,7 @@ import tempfile
 import textwrap
 import unittest
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -410,6 +410,7 @@ class PublishStep(unittest.TestCase):
         self.assertTrue(github.current()["releases"][0]["draft"])
 
     def test_one_draft_covers_a_two_platform_matrix(self) -> None:
+        # The first target carries the companion archives; the second publishes only its SDK.
         platforms = ("darwin-arm64", "linux-x64")
         done, github = self.run_publish("true", platforms=platforms)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -419,20 +420,22 @@ class PublishStep(unittest.TestCase):
         root = github.root / "runner-temp"
         lines = []
         for platform in platforms:
+            companions = self.assertIn if platform == "darwin-arm64" else self.assertNotIn
             for kind in ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk"):
                 name = f"{kind}-0.1.10-{platform}.tar.gz"
-                self.assertIn(name, uploaded)
+                (self.assertIn if kind == "vellum-sdk" else companions)(name, uploaded)
                 if kind == "vellum-sdk":
                     lines.append(f"{hashlib.sha256(f'{kind} {platform}'.encode()).hexdigest()}  {name}")
             if platform.startswith("darwin-"):
                 sidecar = f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip"
                 lines.append(f"{hashlib.sha256((root / 'gpu' / platform / sidecar).read_bytes()).hexdigest()}  {sidecar}")
             suffix = "" if platform == "darwin-arm64" else f"-{platform}"
-            for name in ("sdk-verification", "sdk-installed-validation", "web-payload",
-                         "gpu-runtime-verification", "rmlui-sdk-verification"):
+            for name in ("sdk-verification", "sdk-installed-validation"):
                 self.assertIn(f"{name}{suffix}.json", uploaded)
+            for name in ("web-payload", "gpu-runtime-verification", "rmlui-sdk-verification"):
+                companions(f"{name}{suffix}.json", uploaded)
             for kind in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
-                self.assertIn(f"{kind}{suffix}.sha256", uploaded)
+                companions(f"{kind}{suffix}.sha256", uploaded)
         for name in ("install.sh", "install_core.py"):
             lines.append(f"{hashlib.sha256((root / 'trusted' / name).read_bytes()).hexdigest()}  {name}")
         self.assertEqual((root / "trusted/SHA256SUMS").read_text().splitlines(), sorted(lines))
@@ -460,6 +463,7 @@ class PublishStep(unittest.TestCase):
 
     def test_six_platform_rehearsal_resumes_with_the_same_link_free_notes(self) -> None:
         platforms = ("darwin-arm64", "darwin-x64", "windows-x64", "windows-arm64", "linux-x64", "linux-arm64")
+        sdk_only = {"darwin-x64", *matrix.DESKTOP_RELEASE_LEGS}
         tag = "publish-rehearsal/41-2"
         first, github = self.run_publish("true", tag=tag, platforms=platforms)
         self.assertEqual(first.returncode, 0, first.stderr[-2000:])
@@ -470,7 +474,7 @@ class PublishStep(unittest.TestCase):
         for platform in platforms:
             suffix = "" if platform == "darwin-arm64" else f"-{platform}"
             expected_assets.update({f"vellum-sdk-0.1.10-{platform}.tar.gz"})
-            if platform not in {"darwin-x64", "linux-arm64"}:
+            if platform not in sdk_only:
                 expected_assets.update({f"vellum-gpu-runtime-0.1.10-{platform}.tar.gz",
                                         f"vellum-rmlui-sdk-0.1.10-{platform}.tar.gz",
                                         f"gpu-runtime-verification{suffix}.json",
@@ -480,11 +484,11 @@ class PublishStep(unittest.TestCase):
             expected_assets.update({f"sdk-verification{suffix}.json", f"sdk-installed-validation{suffix}.json"})
             if platform.startswith("darwin-"):
                 expected_assets.add(f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip")
-            if platform not in {"darwin-x64", "linux-arm64"}:
+            if platform not in sdk_only:
                 expected_assets.add(f"web-payload{suffix}.json")
         expected_assets.add("release-assets-verification.json")
         self.assertEqual(len(release["assets"]), len(expected_assets))
-        self.assertEqual(len(release["assets"]), 55)
+        self.assertEqual(len(release["assets"]), 34)
         for platform in ("darwin-arm64", "darwin-x64"):
             self.assertIn(f"vellum-sdk-0.1.10-{platform}-provider.dSYM.zip",
                           {asset["name"] for asset in release["assets"]})
@@ -1378,6 +1382,8 @@ class Gate(unittest.TestCase):
             "scripts/verify_release_tag.py",
             "scripts/verify_release_tag_ruleset.py",
             "scripts/version_at_land.py",
+            "gpu-runtime/renderer-lock.json",
+            "scripts/build_sdk_artifact.py",
         ):
             with self.subTest(path=path):
                 self.assertEqual(self.push({path: "x\n"})[0], True)
@@ -1387,6 +1393,17 @@ class Gate(unittest.TestCase):
                 run, reason = self.push(files)
                 self.assertFalse(run)
                 self.assertIn("changes no release-path file", reason)
+
+    def test_every_script_the_release_legs_name_is_a_release_path(self) -> None:
+        text = (WORKFLOWS / "gpu-macos.yml").read_text()
+        legs = text[text.index("\n  sdk-intel-release:\n"):text.index("\n  sterile-consumer:\n")]
+        named = set(re.findall(r"\b(?:scripts|tools/mirror)/[\w./-]+\.(?:py|sh|cmake)\b", legs))
+        self.assertIn("scripts/build_sdk_artifact.py", named)
+        # Every version bump rewrites install.sh, and a bump's push starts a dry run anyway; install_core.py
+        # is a payload the legs copy unchanged.
+        self.assertEqual(named - set(dry.RELEASE_PATHS), {"scripts/install.sh", "scripts/install_core.py"})
+        for path in dry.RELEASE_PATHS:
+            self.assertTrue((ROOT / path).is_file(), path)
 
     def test_a_release_notes_renderer_only_change_triggers_a_dry_run(self) -> None:
         run, reason = self.push({"scripts/render_release_notes.py": "x\n"})
@@ -1498,6 +1515,168 @@ class Gate(unittest.TestCase):
         run, reason = dry.gate(history.root, "push", "f" * 40, after, self.runs())
         self.assertFalse(run)
         self.assertIn("cannot be read", reason)
+
+
+class FailureReport(unittest.TestCase):
+    """The first error a failed job printed, not the exit code that ended it."""
+
+    LOG = "\n".join(f"2026-12-24T03:26:27.0Z {line}" for line in (
+        "##[group]Run earlier", "##[endgroup]", "error: from a step that passed", "##[group]Run set -e",
+        "\x1b[36;1mecho error: the script itself\x1b[0m", "##[endgroup]", "-- Configuring",
+        "CMake Error at tools/mirror/VellumMirror.cmake:125 (message):", "  the mirror `cannot` be packaged",
+        "", "  @someone record\x07", "Call Stack", "##[error]Process completed with exit code 1.",
+        "error: from cleanup"))
+
+    def job(self, name: str = "sdk-ios-device-release", step: str = "Build it", conclusion: str = "failure") -> dict:
+        return {"id": 7, "name": name, "conclusion": conclusion, "html_url": "https://example/job/7",
+                "steps": [{"name": "Check out", "conclusion": "success"}, {"name": step, "conclusion": conclusion}]}
+
+    def report(self, *jobs: dict, nightly: bool = False, log=None) -> str:
+        return dry.failures("5", nightly, lambda path, key: list(jobs), log or (lambda job: self.LOG))
+
+    def test_the_first_error_of_the_failed_step_is_reported(self) -> None:
+        self.assertEqual(dry.error_lines(self.LOG), [
+            "CMake Error at tools/mirror/VellumMirror.cmake:125 (message):", "  the mirror `cannot` be packaged",
+            "  @someone record\\x07"])
+        text = self.report(self.job(), self.job("passed", conclusion="success"))
+        self.assertIn('**sdk-ios-device-release** concluded `failure` at step "Build it": https://example/job/7', text)
+        self.assertIn("\n      CMake Error at", text)
+        self.assertNotIn("**passed**", text)
+        self.assertNotIn("Process completed", text)
+
+    def test_a_step_with_no_known_error_reports_its_last_line(self) -> None:
+        log = "\n".join(f"t {line}" for line in ("##[endgroup]", "first", "100% Unzipping", "##[error]Process completed with exit code 1."))
+        self.assertEqual(dry.error_lines(log), ["100% Unzipping"])
+        self.assertEqual(dry.error_lines("t ##[error]Process completed with exit code 1."), [])
+        self.assertEqual(dry.error_lines("t ##[endgroup]\nt ##[error]the tag is wrong"), ["##[error]the tag is wrong"])
+
+    def test_an_unreadable_log_still_names_the_leg(self) -> None:
+        def log(job: int) -> str:
+            raise subprocess.CalledProcessError(1, "gh")
+
+        self.assertIn("**sdk-ios-device-release**", self.report(self.job(), log=log))
+        self.assertIn("could not be read", self.report(self.job(), log=log))
+
+    def test_a_nightly_reports_release_legs_and_reproducibility_only(self) -> None:
+        self.assertIn("sdk-ios", self.report(self.job(), nightly=True))
+        self.assertIn("gpu-macos", self.report(self.job("gpu-macos-arm64", dry.REPRODUCIBLE_STEP), nightly=True))
+        self.assertEqual(self.report(self.job("gpu-macos-arm64", "Run tests"), nightly=True), "")
+        self.assertIn(f"- name: {dry.REPRODUCIBLE_STEP}\n", (WORKFLOWS / "gpu-macos.yml").read_text())
+
+    def test_the_log_is_read_by_both_gh_generations(self) -> None:
+        refused, read = subprocess.CompletedProcess([], 1, "", ""), subprocess.CompletedProcess([], 0, "log", "")
+        for answers in ([read], [refused, read]):
+            with mock.patch.object(dry.subprocess, "run", side_effect=answers) as run:
+                self.assertEqual(dry.job_log(7), "log")
+                self.assertEqual(run.call_count, len(answers))
+
+
+class Watchdog(unittest.TestCase):
+    """The watchdog step, run as written against a stand-in gh and report script."""
+
+    GH = """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+open(os.environ["CALLS"], "a").write(json.dumps(args) + "\\n")
+if "issues" == args[3].rsplit("/", 1)[-1] and "GET" in args:
+    if os.environ["TITLE"] == os.environ["OPEN"]:
+        print(9)
+elif args[2].endswith("/jobs?per_page=100"):
+    print(os.environ["SIGNED"])
+"""
+
+    def run_step(self, workflow: str = "Locked macOS GPU proof", conclusion: str = "failure", event: str = "push",
+                 branch: str = DRY_TAG, opened: str = "", report: str = "- **sdk-intel-release** differs",
+                 signed: str = "", exits: int = 0) -> tuple[list[list[str]], str]:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "bin").mkdir()
+            (root / "scripts").mkdir()
+            (root / "bin/gh").write_text(self.GH)
+            (root / "bin/gh").chmod(0o755)
+            (root / "scripts/release_dry_run.py").write_text(
+                f"import sys\nopen({str(root / 'asked')!r}, 'w').write(' '.join(sys.argv[1:]))\n"
+                f"print({report!r}, end='')\nsys.exit({exits})\n")
+            (root / "calls").write_text("")
+            done = subprocess.run(
+                ["bash", "-e", "-c", step_script("release-watchdog.yml", "Maintain the tracking issue")], cwd=root,
+                env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "CALLS": str(root / "calls"),
+                     "OPEN": opened, "SIGNED": signed, "RUNNER_TEMP": str(root), "GITHUB_REPOSITORY": REPOSITORY,
+                     "WORKFLOW": workflow, "CONCLUSION": conclusion, "EVENT": event, "HEAD_BRANCH": branch,
+                     "RUN_URL": "https://example/runs/5", "RUN_ID": "5", "HEAD_SHA": "a" * 40, "OWNER": "the owner"},
+                capture_output=True, text=True, check=False)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
+            self.asked = (root / "asked").read_text() if (root / "asked").exists() else ""
+            body = (root / "body.md").read_text() if (root / "body.md").exists() else ""
+        return [call for call in calls if "POST" in call or "PATCH" in call], body
+
+    def test_a_failed_dry_run_opens_its_own_issue_with_the_leg_and_an_owner(self) -> None:
+        writes, body = self.run_step(opened="Release pipeline failed: Locked macOS GPU proof")
+        self.assertEqual(len(writes), 1)
+        self.assertIn("title=Release rehearsal failed: Locked macOS GPU proof", writes[0])
+        for text in ("- **sdk-intel-release** differs", "Owner: the owner.", "https://example/runs/5",
+                     "No release tag was made."):
+            self.assertIn(text, body)
+        self.assertNotIn("retire the tag", body)
+        self.assertEqual(self.asked, "failures --run-id 5")
+
+    def test_a_repeated_failure_updates_the_issue_and_notifies(self) -> None:
+        writes, _ = self.run_step(opened="Release rehearsal failed: Locked macOS GPU proof")
+        self.assertEqual([(call[2], call[3].rsplit("issues", 1)[1]) for call in writes],
+                         [("PATCH", "/9"), ("POST", "/9/comments")])
+
+    def test_a_release_tag_failure_keeps_its_own_issue_and_advice(self) -> None:
+        writes, body = self.run_step(branch="v0.1.10")
+        self.assertIn("title=Release pipeline failed: Locked macOS GPU proof", writes[0])
+        self.assertIn("retire the tag", body)
+
+    def test_a_refused_tag_is_not_called_frozen(self) -> None:
+        writes, body = self.run_step("Sign the release tag", branch="main")
+        self.assertIn("title=Release pipeline failed: Sign the release tag", writes[0])
+        self.assertIn("no release tag was made", body)
+        self.assertNotIn("retire the tag", body)
+
+    def test_a_finalizer_failure_advises_for_a_dry_run_and_a_release(self) -> None:
+        writes, body = self.run_step(dry.FINALIZER, event="workflow_run", branch="main")
+        self.assertIn(f"title=Release pipeline failed: {dry.FINALIZER}", writes[0])
+        self.assertIn("If a dry run started this, no release tag was made: land the fix", body)
+        self.assertIn("retire the tag", body)
+
+    def test_a_red_nightly_leg_opens_an_owned_issue_and_other_nightly_failures_do_not(self) -> None:
+        writes, body = self.run_step(event="schedule", branch="main")
+        self.assertIn("title=Nightly release legs failed", writes[0])
+        self.assertIn("Owner: the owner.", body)
+        self.assertEqual(self.asked, "failures --run-id 5 --nightly")
+        self.assertEqual(self.run_step(event="schedule", branch="main", report="")[0], [])
+
+    def test_a_run_whose_jobs_cannot_be_read_is_still_reported(self) -> None:
+        for event, branch in (("push", DRY_TAG), ("schedule", "main")):
+            writes, body = self.run_step(event=event, branch=branch, report="", exits=1)
+            self.assertEqual(len(writes), 1)
+            self.assertIn("could not be read", body)
+
+    def test_only_a_success_of_the_same_kind_closes_an_issue(self) -> None:
+        nightly, rehearsal = "Nightly release legs failed", "Release rehearsal failed: Locked macOS GPU proof"
+        for opened, event, branch, closes in (
+                (rehearsal, "push", DRY_TAG, True), (rehearsal, "push", "v0.1.10", False),
+                (rehearsal, "schedule", "main", False), (nightly, "schedule", "main", True),
+                (nightly, "push", DRY_TAG, False)):
+            with self.subTest(opened=opened, event=event, branch=branch):
+                writes, _ = self.run_step(conclusion="success", event=event, branch=branch, opened=opened)
+                self.assertEqual(any("state=closed" in call for call in writes), closes)
+
+    def test_a_tag_workflow_run_that_signed_nothing_closes_nothing(self) -> None:
+        opened = "Release pipeline failed: Sign the release tag"
+        for signed, closes in (("", False), ("sign-dry-run-tag", True)):
+            writes, _ = self.run_step("Sign the release tag", "success", branch="main", opened=opened, signed=signed)
+            self.assertEqual(any("state=closed" in call for call in writes), closes)
+
+    def test_the_watchdog_admits_the_nightly_and_can_read_runs(self) -> None:
+        text = (WORKFLOWS / "release-watchdog.yml").read_text()
+        self.assertIn("  actions: read\n", text)
+        self.assertIn("&& github.event.workflow_run.event == 'schedule'\n"
+                      "        && github.event.workflow_run.head_branch == 'main')", text)
 
 
 GPU_RUN, PROVENANCE_RUN = dry.REQUIRED_JOBS
@@ -2276,7 +2455,7 @@ class Wiring(unittest.TestCase):
 
 class IOSSdkReleaseContract(unittest.TestCase):
     def test_publication_companion_gate_matches_each_platform_contract(self) -> None:
-        for platform in ("darwin-x64", *matrix.IOS_PLATFORMS, "darwin-arm64"):
+        for platform in ("darwin-x64", *matrix.IOS_PLATFORMS, *matrix.DESKTOP_RELEASE_LEGS, "darwin-arm64"):
             with self.subTest(platform=platform):
                 done = subprocess.run(
                     [sys.executable, "-I", "scripts/sdk_release_matrix.py", "publication-companions",
@@ -2326,7 +2505,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 trusted.mkdir()
                 for name, _, _ in matrix.RECEIPTS:
                     (trusted / name).write_text(json.dumps({"mirror": {}}))
-                receipt = fetch.fetch_receipt(descriptor, descriptor_digest, root / "pulp-view-audio")
+                runner_temp = PureWindowsPath(r"D:\a\_temp") if platform == "windows-x64" else root
+                receipt = fetch.fetch_receipt(descriptor, descriptor_digest, runner_temp / "pulp-view-audio")
                 (trusted / "pulp-view-audio-archive.json").write_text(json.dumps(receipt))
                 source = root / "source-fetch.json"
 
@@ -2431,8 +2611,9 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 ))
         self.assertTrue(matrix.application_profile("darwin-universal"))
 
-    def test_ios_publication_has_only_sdk_assets_and_receipts(self) -> None:
-        for platform in matrix.IOS_PLATFORMS:
+    def test_sdk_only_publication_has_only_sdk_assets_and_receipts(self) -> None:
+        # The gpu-runtime and RmlUi companions are built for darwin-arm64 only.
+        for platform in (*matrix.IOS_PLATFORMS, *matrix.DESKTOP_RELEASE_LEGS):
             with self.subTest(platform=platform):
                 self.assertEqual(matrix.publication_contract(platform),
                                  {"companions": False, "web_payload": False})
@@ -2584,7 +2765,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
                     (root / "source-run-jobs.json").write_text(json.dumps(jobs))
                     env = dict(os.environ, RUNNER_TEMP=temp, SOURCE_COMMIT=source,
                                SOURCE_RUN_ID="41", LEGACY_ONLY="false", platform=platform,
-                               leg_root=str(leg), lock_root=str(lock_root))
+                               leg_root=str(leg), lock_root=str(lock_root),
+                               jobs=str(root / "source-run-jobs.json"))
 
                     def verify(value: dict) -> subprocess.CompletedProcess:
                         binding_path.write_text(json.dumps(value))

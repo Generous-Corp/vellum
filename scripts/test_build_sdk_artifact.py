@@ -1377,6 +1377,118 @@ class NormalizeElf(unittest.TestCase):
             self.normalized(bytes(data))
 
 
+def with_load_config(data: bytes, *, chpe: int, size: int = 0x138) -> bytes:
+    """make_pe's image with a load configuration in its section."""
+
+    image = bytearray(data) + bytes(0x200)
+    struct.pack_into("<IIII", image, 0x58 + 240 + 8, 0x400, 0x1000, 0x400, 0x200)
+    struct.pack_into("<II", image, 0x58 + 112 + 10 * 8, 0x1200, size)
+    struct.pack_into("<I", image, 0x400, size)
+    if size >= 0xD0:
+        struct.pack_into("<Q", image, 0x400 + 0xC8, chpe)
+    return bytes(image)
+
+
+def coff_library(*members: tuple[str, bytes]) -> bytes:
+    data = b"!<arch>\n"
+    for name, body in members:
+        data += name.encode().ljust(16) + b"0".ljust(12) + b"0".ljust(6) * 2 + b"644".ljust(8)
+        data += str(len(body)).encode().ljust(10) + b"`\n" + body + b"\n" * (len(body) % 2)
+    return data
+
+
+def coff_object(machine: int) -> bytes:
+    return struct.pack("<HHIIIHH", machine, 0, 0, 0, 0, 0, 0)
+
+
+def short_import(machine: int) -> bytes:
+    return struct.pack("<HHHHIIHH", 0, 0xFFFF, 0, machine, 0, 5, 0, 0) + b"f\0d.\0"
+
+
+X64, ARM64, ARM64EC, ARM64X = 0x8664, 0xAA64, 0xA641, 0xA64E
+
+
+class WindowsArm64Binaries(unittest.TestCase):
+    """A windows-arm64 tree holds only ARM64 code; x64 and ARM64EC are other ABIs."""
+
+    def normalize(self, relative: str, data: bytes, target="windows-arm64") -> list[str]:
+        with tempfile.TemporaryDirectory() as text:
+            write(Path(text), relative, data)
+            return builder.normalize_native_binaries(Path(text), COMMIT, target, {})
+
+    def test_an_arm64_image_is_normalized(self):
+        for data in (make_pe(machine=ARM64), with_load_config(make_pe(machine=ARM64), chpe=0),
+                     # A load configuration too short to have the field.
+                     with_load_config(make_pe(machine=ARM64), chpe=0, size=0x70)):
+            self.assertEqual(self.normalize("bin/vellum.dll", data), ["bin/vellum.dll"])
+
+    def test_an_image_of_another_machine_is_refused(self):
+        for machine in (X64, ARM64EC, ARM64X):
+            with self.subTest(machine=hex(machine)), \
+                    self.assertRaisesRegex(builder.ArtifactError, "not built for windows-arm64"):
+                self.normalize("bin/vellum.dll", make_pe(machine=machine))
+
+    def test_an_image_with_arm64ec_code_is_refused_whatever_machine_it_names(self):
+        # A linked ARM64X image names ARM64 and an ARM64EC image names x64.
+        for machine, target in ((ARM64, "windows-arm64"), (X64, "windows-x64")):
+            data = with_load_config(make_pe(machine=machine), chpe=0x180001000)
+            with self.subTest(target=target), \
+                    self.assertRaisesRegex(builder.ArtifactError, f"ARM64EC code and is not built for {target}"):
+                self.normalize("bin/vellum.dll", data, target)
+
+    def test_a_signed_vendor_image_with_arm64ec_code_is_refused(self):
+        data = with_load_config(make_pe(machine=ARM64), chpe=0x180001000)
+        listed = {"bin/vendor.dll": hashlib.sha256(data).hexdigest()}
+        with tempfile.TemporaryDirectory() as text:
+            write(Path(text), "bin/vendor.dll", data)
+            with self.assertRaisesRegex(builder.ArtifactError, "ARM64EC code"):
+                builder.normalize_native_binaries(Path(text), COMMIT, "windows-arm64", listed)
+
+    def test_an_arm64_library_passes_with_the_linkers_tables(self):
+        self.assertEqual(self.normalize("lib/vellum.lib", coff_library(
+            ("/", b"\0\0\0\0"), ("//", b"long name.obj\0"), ("/<XFGHASHMAP>/", b"\0\0\0\0"),
+            ("a.obj/", coff_object(ARM64)), ("/0", short_import(ARM64)))), [])
+
+    def test_a_library_member_of_another_machine_is_refused(self):
+        for machine in (X64, ARM64EC, ARM64X):
+            for name, body in (("a.obj/", coff_object(machine)), ("/0", coff_object(machine)),
+                               ("d.dll/", short_import(machine))):
+                data = coff_library(("/", b"\0\0\0\0"), ("ok.obj/", coff_object(ARM64)), (name, body))
+                with self.subTest(machine=hex(machine), name=name), \
+                        self.assertRaisesRegex(builder.ArtifactError, "member not built for windows-arm64"):
+                    self.normalize("lib/vellum.lib", data)
+
+    def test_a_truncated_library_is_refused(self):
+        whole = coff_library(("a.obj/", coff_object(ARM64)))
+        for data, message in ((whole[:-1], "truncated member"), (whole[:40], "malformed member header")):
+            with self.subTest(message=message), self.assertRaisesRegex(builder.ArtifactError, message):
+                self.normalize("lib/vellum.lib", data)
+
+
+class WebAssemblyHasNoSdkArchive(unittest.TestCase):
+    def test_a_build_that_names_a_webassembly_target_is_refused_before_it_configures(self):
+        with tempfile.TemporaryDirectory() as text:
+            native = write(Path(text), "skia.zip", b"native renderer archive")
+            for target in ("wasm32", "wasm32-simd"):
+                for skia in ([], ["--skia-archive", str(native)]):
+                    args = builder.parser().parse_args(["--target", target, "--output-dir", text, *skia])
+                    with self.subTest(target=target, skia=bool(skia)), \
+                            mock.patch.object(builder, "verify_cli_identity"), \
+                            mock.patch.object(builder, "source_identity", return_value=(COMMIT, True)), \
+                            mock.patch.object(builder, "run", side_effect=AssertionError("ran a command")), \
+                            self.assertRaisesRegex(builder.ArtifactError, "has no SDK archive: .*--web-payload"):
+                        builder.build(args)
+
+    def test_the_locked_webassembly_renderers_carry_no_dawn(self):
+        # Both profiles need Vellum::Gpu, which links Dawn. If a WebAssembly row
+        # gains it, the refusal above has to be decided again.
+        lock = json.loads((Path(builder.__file__).parents[1] / "gpu-runtime/renderer-lock.json").read_text())
+        rows = {key: row for key, row in lock["platforms"].items() if key.startswith("wasm")}
+        self.assertEqual(set(rows), set(builder.WEBASSEMBLY_RENDERERS))
+        for key, row in rows.items():
+            self.assertNotIn("libdawn_combined.a", row["archives"], key)
+
+
 class NormalizePe(unittest.TestCase):
     def normalized(self, data: bytes, relative="bin/vellum-gpu.dll", target="windows-x64") -> bytes:
         with tempfile.TemporaryDirectory() as text:
@@ -1560,7 +1672,7 @@ class TargetProfiles(unittest.TestCase):
         ])
 
     def test_gpu_mirror_targets_build_without_authoring(self):
-        for target in ("darwin-x64", "linux-x64", "linux-arm64", "windows-x64"):
+        for target in ("darwin-x64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
             with self.subTest(target=target):
                 profile = builder.sdk_profile(target)
                 self.assertFalse(profile.application)
@@ -1571,7 +1683,7 @@ class TargetProfiles(unittest.TestCase):
                 ])
 
     def test_a_target_without_a_profile_is_refused(self):
-        for target in ("windows-arm64", "test"):
+        for target in ("windows-arm64ec", "test"):
             with self.subTest(target=target), \
                     self.assertRaisesRegex(builder.ArtifactError, "no pinned-Skia SDK profile"):
                 builder.sdk_profile(target)
@@ -1903,7 +2015,8 @@ class ProfileInstallChecks(unittest.TestCase):
     def test_a_gpu_mirror_tree_is_complete_without_authoring_or_rmlui(self):
         for target, layout in (("linux-x64", (".so", "lib", "lib")),
                                ("linux-arm64", (".so", "lib", "lib")),
-                               ("windows-x64", (".dll", "bin", ""))):
+                               ("windows-x64", (".dll", "bin", "")),
+                               ("windows-arm64", (".dll", "bin", ""))):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
                 gpu_mirror_tree(Path(text), *layout)
                 builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
@@ -1956,7 +2069,7 @@ class SignedVendorBinaries(unittest.TestCase):
 
     def test_malformed_rows_are_refused(self):
         for bad in (self.row(sha256="A" * 64), self.row(path="../vendor.dll"), self.row(path="/bin/v.dll"),
-                    self.row(target="windows-arm64"), self.row(publisher=""), {**self.row(), "extra": "x"}):
+                    self.row(target="windows-arm64ec"), self.row(publisher=""), {**self.row(), "extra": "x"}):
             with self.subTest(row=bad), self.assertRaisesRegex(builder.ArtifactError, "malformed row"):
                 builder.signed_vendor_binaries("windows-x64", self.listing([bad]))
         with self.assertRaisesRegex(builder.ArtifactError, "repeats bin/vendor.dll"):
