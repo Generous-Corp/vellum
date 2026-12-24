@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -212,8 +213,11 @@ class Workflows(unittest.TestCase):
         for path in (ROOT / ".github/workflows").glob("*.yml"):
             first = next(line for line in path.read_text().splitlines() if line.startswith("name:"))
             names[path.name] = first.split(":", 1)[1].strip()
-        for workflow in ("version-at-land.yml", "release-tag.yml", "gpu-macos.yml", "provenance.yml",
-                         "sdk-release.yml"):
+        # A dry run starts every workflow that produces a release, so its tag filter names them.
+        started = {path.name for path in (ROOT / ".github/workflows").glob("*.yml")
+                   if re.search(r"(?m)^    tags: \[.*'dry-run/", path.read_text())}
+        self.assertLessEqual({"gpu-macos.yml", "provenance.yml", "sdk-desktop-release.yml"}, started)
+        for workflow in sorted({"version-at-land.yml", "release-tag.yml", "sdk-release.yml"} | started):
             with self.subTest(workflow=workflow):
                 self.assertIn(f"      - {names[workflow]}\n", text)
                 self.assertIn(f"'{names[workflow]}'", text)
