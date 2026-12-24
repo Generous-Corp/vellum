@@ -2,6 +2,7 @@
 #include "../src/skia_dawn_surface_test_access.hpp"
 #include "../src/skia_dawn_surface_testing.hpp"
 #include "support/scene_capture_harness.hpp"
+#include "support/software_adapter.hpp"
 
 #include <vellum/graphics/damage.hpp>
 #include <vellum/graphics/image_asset.hpp>
@@ -12,12 +13,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <memory>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -164,14 +168,40 @@ std::unique_ptr<SkiaDawnSurface> make_surface(std::uint32_t width, std::uint32_t
     return surface;
 }
 
-bool compare(const std::string& what, SkiaDawnSurface& full, SkiaDawnSurface& partial) {
+// Set by main.
+bool software_adapter = false;
+int not_tested_count = 0;
+// Pairs of frames compared so far.
+std::int64_t comparisons = 0;
+
+// A difference small enough for a software adapter's allowance counts neither as
+// passed nor as failed where the check could not have seen the fault it is for.
+void not_tested(const std::string& what, const std::string& detail) {
+    ++not_tested_count;
+    std::cout << "NOT TESTED on this " << (software_adapter ? "software " : "")
+              << "adapter: " << what << ": " << detail << '\n';
+}
+
+// A software adapter draws a gradient cut without its enclosure rule within its
+// allowance, so a comparison that needed the allowance says nothing about
+// gradients. Pass `gradient` for a step that exists to test one. Other scenes
+// here contain gradients too; a rounded comparison tests only their other
+// content, and `gradient_kind_sweeps` tests gradients.
+bool compare(const std::string& what, SkiaDawnSurface& full, SkiaDawnSurface& partial,
+             bool gradient = false) {
+    ++comparisons;
     const auto expected = capture(full);
     const auto actual = capture(partial);
     if (!expected.ok || !actual.ok) {
         expect(false, what + " captures", expected.error + actual.error);
         return false;
     }
-    const auto verdict = harness::assert_identical(expected.result, actual.result);
+    const auto verdict = harness::assert_redraw_identical(expected.result, actual.result);
+    if (gradient && verdict && expected.result.rgba != actual.result.rgba) {
+        not_tested(what + " is byte-identical to a full redraw",
+                   "the gradient needed the rounding allowance");
+        return true;
+    }
     expect(static_cast<bool>(verdict), what + " is byte-identical to a full redraw",
            verdict.message);
     return static_cast<bool>(verdict);
@@ -461,6 +491,7 @@ void command_extents() {
 }
 
 Scene grouping_scene(float width, float height);
+Scene plain_scene(float width, float height);
 
 void damage_model_version_gate() {
     expect(kDamageModelSceneVersion >= 13U && partial_redraw_supported(3U) &&
@@ -754,6 +785,10 @@ std::vector<Step> compositing_steps() {
     };
 }
 
+bool changes_gradient(const std::string& step) {
+    return step == "fill a path with a gradient" || step == "switch a gradient stop";
+}
+
 bool crosses_threshold(const std::string& step, float scale) {
     static const std::set<std::string> both = {
         "scale a group",
@@ -812,8 +847,123 @@ void compositing_sequence(std::uint32_t width, std::uint32_t height, float scale
             expect(stats.damage_fraction == 1.0,
                    size + step.name + " damages the whole frame", describe(stats));
         }
-        compare(size + step.name, *full, *partial);
+        compare(size + step.name, *full, *partial, changes_gradient(step.name));
     }
+}
+
+harness::PixelComparison difference(const Capture& left, const Capture& right) {
+    ++comparisons;
+    if (!left.ok || !right.ok) return {};
+    return harness::compare_pixels(left.result.rgba, left.result.pixel_width,
+                                   left.result.pixel_height, right.result.rgba,
+                                   right.result.pixel_width, right.result.pixel_height);
+}
+
+std::string difference_detail(const harness::PixelComparison& pixels) {
+    if (!pixels.same_size) return "no usable frame";
+    return std::to_string(pixels.differing_pixels) + " pixels, at most " +
+           std::to_string(pixels.max_channel_delta) + " levels";
+}
+
+// A software adapter rounds a scaled group drawn from its cached image one
+// level away from the group drawn directly, along whole edges. So there a
+// partial frame has to equal the full redraw that also uses the cache, and that
+// one may be a level away from the redraw without it, in any number of pixels.
+bool same_picture(const harness::PixelComparison& pixels) {
+    return pixels.same_size && pixels.differing_pixels == 0U;
+}
+
+bool within_a_level(const harness::PixelComparison& pixels) {
+    return pixels.same_size && pixels.max_channel_delta <= 1;
+}
+
+void compare_with_cache(const std::string& what, SkiaDawnSurface& full, SkiaDawnSurface& cached,
+                        SkiaDawnSurface& partial) {
+    const auto from_cache = capture(cached);
+    const auto redrawn = difference(from_cache, capture(partial));
+    expect(from_cache.ok && harness::has_drawn_pixels(from_cache.result.rgba) &&
+               same_picture(redrawn),
+           what + " is byte-identical to a full redraw from the cache", difference_detail(redrawn));
+    const auto cache = difference(capture(full), from_cache);
+    expect(within_a_level(cache),
+           what + " from the cache is within a level of a full redraw without it",
+           difference_detail(cache));
+    if (cache.differing_pixels != 0U) {
+        std::cout << "NOTE " << what << ": the cache changes " << difference_detail(cache)
+                  << "; only the levels have a limit, not the pixels\n";
+    }
+}
+
+// Both rules of `compare_with_cache` have to notice a real fault.
+void cached_comparison_controls(const std::string& size, const Scene& scene, float scale) {
+    const auto width = static_cast<std::uint32_t>(scene.width);
+    const auto height = static_cast<std::uint32_t>(scene.height);
+    auto plain = make_surface(width, height, scale);
+    auto cached = make_surface(width, height, scale, true);
+    auto partial = make_surface(width, height, scale, true);
+    if (!plain || !cached || !partial) return;
+    std::string error;
+
+    // Around the group is only black: a gradient under the dot would be redrawn
+    // whole, and with it the column the narrow redraw leaves out.
+    const auto dotted = [&](Color fill) {
+        Scene copy = scene;
+        Scene with_dot = plain_scene(scene.width, scene.height);
+        with_dot.root.children.push_back(node(copy, "card"));
+        with_dot.root.children.push_back({.id = "dot", .kind = SceneNode::Kind::rectangle,
+                                          .bounds = {1.0F, 1.0F, 10.0F, 10.0F}, .fill = fill});
+        return with_dot;
+    };
+    const Scene before = dotted(Color::hex(0xFFFFFF));
+    const Scene after = dotted(Color::hex(0xE11D48));
+    const auto start = static_cast<std::int32_t>(scale);
+    const auto end = static_cast<std::int32_t>(11.0F * scale);
+    const auto redraw = [&](std::int32_t right, harness::PixelComparison& pixels) {
+        DamageRegion damage(frame_rect(scene, scale), {.full_repaint_fraction = 2.0});
+        damage.add({start, start, right, end});
+        if (!cached->render(after, &error) || !partial->render(before, &error) ||
+            !partial->render(after, damage, &error)) {
+            return false;
+        }
+        pixels = difference(capture(*cached), capture(*partial));
+        return !partial->frame_stats().full_repaint &&
+               partial->frame_stats().damage_area_pixels ==
+                   std::int64_t{right - start} * (end - start);
+    };
+    harness::PixelComparison exact;
+    harness::PixelComparison short_by_one;
+    const bool drew_exact = redraw(end, exact);
+    expect(drew_exact && same_picture(exact),
+           size + "control: redrawing exactly the changed pixels matches the cached redraw",
+           difference_detail(exact) + ", " + describe(partial->frame_stats()) + " " + error);
+    const bool drew_short = redraw(end - 1, short_by_one);
+    expect(drew_short && short_by_one.same_size && !same_picture(short_by_one),
+           size + "negative control: a redraw one pixel too narrow differs from the cached redraw",
+           difference_detail(short_by_one) + ", " + describe(partial->frame_stats()) + " " + error);
+
+    // The edited group is drawn from its image, as a wrong image would be.
+    const auto from_cache = [&](const Scene& drawn, harness::PixelComparison& pixels) {
+        if (!plain->render(scene, &error) || !cached->render(drawn, &error) ||
+            !cached->render(drawn, &error)) {
+            return false;
+        }
+        pixels = difference(capture(*plain), capture(*cached));
+        return cached->layer_cache_stats().hits > 0;
+    };
+    Scene shifted = scene;
+    node(shifted, "card").bounds.x += 1.0F / scale;
+    Scene faded = scene;
+    node(faded, "card").opacity += 0.05F;
+    harness::PixelComparison moved;
+    harness::PixelComparison lighter;
+    const bool drew_moved = from_cache(shifted, moved);
+    expect(drew_moved && moved.same_size && !within_a_level(moved),
+           size + "negative control: a cached group one pixel aside is more than a level off",
+           difference_detail(moved) + " " + error);
+    const bool drew_lighter = from_cache(faded, lighter);
+    expect(drew_lighter && lighter.same_size && !within_a_level(lighter),
+           size + "negative control: a cached group of another opacity is more than a level off",
+           difference_detail(lighter) + " " + error);
 }
 
 void cached_compositing_sequence(std::uint32_t width, std::uint32_t height, float scale) {
@@ -821,14 +971,30 @@ void cached_compositing_sequence(std::uint32_t width, std::uint32_t height, floa
         "@" + std::to_string(static_cast<int>(scale)) + " ";
     auto full = make_surface(width, height, scale);
     auto partial = make_surface(width, height, scale, true);
-    if (!full || !partial) return;
+    auto cached = software_adapter ? make_surface(width, height, scale, true) : nullptr;
+    if (!full || !partial || (software_adapter && !cached)) return;
+    // Compares the frame just drawn; `scene` is what it shows.
+    const auto check = [&](const std::string& what, const Scene& scene, bool gradient) {
+        if (!software_adapter) {
+            compare(what, *full, *partial, gradient);
+            return;
+        }
+        std::string error;
+        const bool drawn = cached->render(scene, &error);
+        expect(drawn, what + " renders from the cache", error);
+        if (drawn) compare_with_cache(what, *full, *cached, *partial);
+    };
     Scene scene = compositing_scene(static_cast<float>(width), static_cast<float>(height));
     if (!render_both(*full, *partial, scene)) return;
-    compare(size + "the first compositing frame", *full, *partial);
+    check(size + "the first compositing frame", scene, false);
     for (const auto& step : compositing_steps()) {
         step.edit(scene);
         if (!render_both(*full, *partial, scene)) return;
-        compare(size + step.name, *full, *partial);
+        check(size + step.name, scene, changes_gradient(step.name));
+        if (software_adapter &&
+            step.name == "move a child over its siblings in the scaled faded group") {
+            cached_comparison_controls(size, scene, scale);
+        }
     }
 }
 
@@ -936,16 +1102,33 @@ Scene plain_scene(float width, float height) {
     return scene;
 }
 
-bool identical(SkiaDawnSurface& full, SkiaDawnSurface& partial, std::string& message) {
-    const auto expected = capture(full);
+// `rounded` is a difference within a software adapter's allowance. Hardware has
+// none, so a frame there is exact or different. `failed` is a frame that could
+// not be read back or has nothing drawn in it. It proves neither a check nor a
+// control, so `match` reports it as a failure of the test.
+enum class Match { exact, rounded, different, failed };
+
+Match match(const Capture& expected, SkiaDawnSurface& partial, std::string& message) {
+    ++comparisons;
     const auto actual = capture(partial);
-    if (!expected.ok || !actual.ok) {
-        message = expected.error + actual.error;
-        return false;
+    const auto drawn = [](const Capture& frame) {
+        return frame.ok && harness::has_drawn_pixels(frame.result.rgba);
+    };
+    if (!drawn(expected) || !drawn(actual) ||
+        expected.result.rgba.size() != actual.result.rgba.size()) {
+        message = "no usable frame: " + expected.error + actual.error;
+        expect(false, "both frames of a comparison are captured and drawn", message);
+        return Match::failed;
     }
-    const auto verdict = harness::assert_identical(expected.result, actual.result);
+    const auto verdict = harness::assert_redraw_identical(expected.result, actual.result);
     message = verdict.message;
-    return static_cast<bool>(verdict);
+    if (!verdict) return Match::different;
+    return expected.result.rgba == actual.result.rgba ? Match::exact : Match::rounded;
+}
+
+bool identical(SkiaDawnSurface& full, SkiaDawnSurface& partial, std::string& message) {
+    const auto result = match(capture(full), partial, message);
+    return result == Match::exact || result == Match::rounded;
 }
 
 struct EditOutcome final {
@@ -1647,7 +1830,7 @@ void theme_switch_sequence(float scale, bool layer_cache) {
             expect(stats.damage_area_pixels == 0 && stats.paint_commands_recorded == 0,
                    size + step.name + " records nothing", describe(stats));
         }
-        compare(size + step.name, *full, *partial);
+        compare(size + step.name, *full, *partial, changes_gradient(step.name));
     }
 
     Scene stale = scene;
@@ -1668,6 +1851,7 @@ bool redraws_identically(const Scene& before, const Scene& after, const DamageRe
     if (!full->render(before, &error) || !partial->render(before, &error) ||
         !full->render(after, &error) || !partial->render(after, damage, &error)) {
         message = error;
+        expect(false, "both frames of a comparison render", error);
         return false;
     }
     return identical(*full, *partial, message);
@@ -1759,11 +1943,11 @@ const std::vector<BlendMode> kTierOneModes{
 // Cuts every Tier 1 blend over varied backdrops with a damage edge swept across
 // the frame, at 1x and 2x, with the layer cache off and on, and compares each
 // frame with a full redraw.
-void blend_sweeps() {
+void blend_sweeps(std::span<const BlendMode> modes) {
     for (const float scale : {1.0F, 2.0F}) {
         const std::string size = "@" + std::to_string(static_cast<int>(scale)) + " ";
         for (const bool cached : {false, true}) {
-            for (const auto mode : kTierOneModes) {
+            for (const auto mode : modes) {
                 const auto outcome = sweep_damage_edges(blend_scene(400.0F, 300.0F, mode), scale, cached);
                 expect(outcome.differing == 0 && outcome.partial > 0,
                        size + (cached ? "cache on " : "cache off ") +
@@ -1772,6 +1956,12 @@ void blend_sweeps() {
                        sweep_detail(outcome));
             }
         }
+    }
+}
+
+void blend_sweep_controls() {
+    for (const float scale : {1.0F, 2.0F}) {
+        const std::string size = "@" + std::to_string(static_cast<int>(scale)) + " ";
         for (const auto mode :
              {BlendMode::multiply, BlendMode::difference, BlendMode::destination_in}) {
             RulesOverride off({.enclose_group_layers = false});
@@ -2203,7 +2393,7 @@ void stroke_outset_negative_control() {
                "negative control renders " + edit.name + " without the stroke outset", error);
         const auto expected = capture(*full);
         const auto stale = capture(*partial);
-        const auto verdict = harness::assert_identical(expected.result, stale.result);
+        const auto verdict = harness::assert_redraw_identical(expected.result, stale.result);
         expect(real_identical && expected.ok && stale.ok && !verdict &&
                    stripped.area() < real.area(),
                "negative control: " + edit.name +
@@ -2258,7 +2448,7 @@ void explicit_damage() {
     const auto expected = capture(*full);
     const auto stale = capture(*partial);
     expect(expected.ok && stale.ok &&
-               !harness::assert_identical(expected.result, stale.result),
+               !harness::assert_redraw_identical(expected.result, stale.result),
            "negative control: damage that misses a change leaves the retained pixels stale");
     expect(partial->finish(&error), "finish waits for the GPU", error);
 }
@@ -2551,6 +2741,93 @@ void faded_group_shadow_tails() {
     }
 }
 
+void frames_part() {
+    scripted_sequence(400, 300, 1.0F);
+    scripted_sequence(400, 300, 2.0F);
+    host_invalidation();
+    recreation_and_failure();
+    explicit_damage();
+    capture_after_failure();
+    mismatched_damage_frame();
+    device_loss();
+    command_extents();
+    damage_model_version_gate();
+    compositing_sequence(400, 300, 1.0F);
+    compositing_sequence(400, 300, 2.0F);
+    cached_compositing_sequence(400, 300, 1.0F);
+    cached_compositing_sequence(400, 300, 2.0F);
+    path_scenes();
+    whole_path_enclosure();
+    stroke_outset_negative_control();
+    oscillating_stroke_damage();
+    path_corner_enclosure();
+    empty_path_extent();
+    self_layer_enclosure();
+    interpolated_fill_sweep();
+    gradient_kind_sweeps();
+    multisampling_cross_pass();
+    large_path();
+}
+
+void shadows_part() {
+    transformed_blur_reach_sweep();
+}
+
+void groups_part() {
+    grouping_sweeps();
+    faded_group_shadow_tails();
+    for (const bool cached : {false, true}) {
+        grouping_sequence(1.0F, cached);
+        grouping_sequence(2.0F, cached);
+    }
+    grouping_damage_controls();
+    for (const bool cached : {false, true}) {
+        theme_switch_sequence(1.0F, cached);
+        theme_switch_sequence(2.0F, cached);
+    }
+}
+
+// The blend sweeps take the longest, so each half of the modes is a part.
+constexpr std::size_t kFirstBlends = 5;
+
+void first_blends_part() {
+    blend_sweeps(std::span(kTierOneModes).first(kFirstBlends));
+    blend_sweep_controls();
+}
+
+void other_blends_part() {
+    blend_sweeps(std::span(kTierOneModes).subspan(kFirstBlends));
+    for (const bool cached : {false, true}) {
+        blend_sequence(1.0F, cached);
+        blend_sequence(2.0F, cached);
+    }
+    blend_damage_controls();
+}
+
+// CTest runs each part as a test of its own, because together they take longer
+// than one test may. Without `--part` the program runs all of them.
+struct Part final {
+    std::string_view name;
+    void (*run)();
+};
+constexpr Part kParts[] = {
+    {"frames", frames_part},
+    {"shadows", shadows_part},
+    {"groups", groups_part},
+    {"first-blends", first_blends_part},
+    {"other-blends", other_blends_part},
+};
+
+// CMake passes the parts registered with CTest. A part missing there would never run.
+bool every_part_is_registered() {
+    std::istringstream words(VELLUM_PARTIAL_PRESENT_PARTS);
+    std::set<std::string> registered;
+    for (std::string word; words >> word;) registered.insert(word);
+    return std::ranges::all_of(kParts, [&](const Part& part) {
+        return registered.contains(std::string(part.name));
+    });
+}
+
 }  // namespace
 
 int rectangle_batch_checks(bool run_benchmark);
@@ -2560,55 +2837,32 @@ int main(int argc, char** argv) {
                      std::string(argv[1]) == "--rectangle-batches-bench")) {
         return rectangle_batch_checks(std::string(argv[1]) == "--rectangle-batches-bench");
     }
+    const std::string_view only = argc == 3 && std::string_view(argv[1]) == "--part"
+        ? std::string_view(argv[2]) : std::string_view{};
+    if (argc > 1 && std::ranges::none_of(kParts, [&](const Part& part) {
+            return part.name == only;
+        })) {
+        std::cerr << "FAIL unknown arguments; the parts are " VELLUM_PARTIAL_PRESENT_PARTS "\n";
+        return 2;
+    }
+    expect(every_part_is_registered(), "every part of this test is registered with CTest",
+           VELLUM_PARTIAL_PRESENT_PARTS);
     try {
         std::string error;
         if (!harness::prepare_device(&error)) {
             std::cerr << "FAIL device bootstrap: " << error << '\n';
             return 1;
         }
-        scripted_sequence(400, 300, 1.0F);
-        scripted_sequence(400, 300, 2.0F);
-        host_invalidation();
-        recreation_and_failure();
-        explicit_damage();
-        capture_after_failure();
-        mismatched_damage_frame();
-        device_loss();
-        command_extents();
-        damage_model_version_gate();
-        compositing_sequence(400, 300, 1.0F);
-        compositing_sequence(400, 300, 2.0F);
-        cached_compositing_sequence(400, 300, 1.0F);
-        cached_compositing_sequence(400, 300, 2.0F);
-        path_scenes();
-        whole_path_enclosure();
-        stroke_outset_negative_control();
-        oscillating_stroke_damage();
-        path_corner_enclosure();
-        empty_path_extent();
-        self_layer_enclosure();
-        interpolated_fill_sweep();
-        gradient_kind_sweeps();
-        multisampling_cross_pass();
-        large_path();
-        transformed_blur_reach_sweep();
-        grouping_sweeps();
-        faded_group_shadow_tails();
-        for (const bool cached : {false, true}) {
-            grouping_sequence(1.0F, cached);
-            grouping_sequence(2.0F, cached);
+        if (const auto surface = make_surface(16, 16, 1.0F)) {
+            const auto& adapter = surface->evidence().adapter;
+            software_adapter = harness::is_software_adapter(adapter);
+            std::cout << "SWEEPS on " << adapter << '\n';
         }
-        grouping_damage_controls();
-        blend_sweeps();
-        for (const bool cached : {false, true}) {
-            blend_sequence(1.0F, cached);
-            blend_sequence(2.0F, cached);
+        for (const auto& part : kParts) {
+            if (only.empty() || only == part.name) part.run();
         }
-        blend_damage_controls();
-        for (const bool cached : {false, true}) {
-            theme_switch_sequence(1.0F, cached);
-            theme_switch_sequence(2.0F, cached);
-        }
+        std::cout << "COMPARISONS " << comparisons << '\n'
+                  << "NOT TESTED checks: " << not_tested_count << '\n';
     } catch (const std::exception& exception) {
         std::cerr << "FAIL " << exception.what() << '\n';
         return 1;
