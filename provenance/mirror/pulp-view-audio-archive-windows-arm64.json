@@ -5,6 +5,7 @@
   "source_sha": "e9b2c57acc5d21190b28fb6f4cc9841e48f634bf",
   "platform_record": "provenance/framework/platforms/windows-arm64/record.json",
   "release_tag": "artifact/pulp-view-audio-windows-arm64/e9b2c57acc5d21190b28fb6f4cc9841e48f634bf",
+  "rebuild": "same-path-rebuild",
   "workflow_run_id": 51615993311,
   "workflow_sha": "e9b2c57acc5d21190b28fb6f4cc9841e48f634bf",
   "archive": {
