@@ -116,11 +116,19 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     if unknown_archives:
         raise ValueError("unmapped release archives: " + ", ".join(unknown_archives))
 
+    smaller = " and ".join(family for family in ("Linux", "Windows") if family in available_families)
+    everything = "on macOS it includes everything" if smaller else "it includes everything"
     sections = [
-        "Most people want the Vellum SDK for their platform; it includes everything. "
+        f"Most people want the Vellum SDK for their platform; {everything}. "
         "The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own.",
         "\n".join(rows),
     ]
+    if smaller:
+        sections.append(
+            f"The Vellum SDK for {smaller} contains the GPU renderer, the framework libraries that Pulp uses "
+            "and the `vellum` CLI. It has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi, "
+            "so the CLI cannot build, run, test, capture or package apps there."
+        )
     missing_families = [family for family in ("macOS", "Windows", "Linux", "iOS", "Android", "Web/Wasm")
                        if family not in available_families]
     if missing_families:
