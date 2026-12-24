@@ -281,6 +281,9 @@ class ProviderDsym(unittest.TestCase):
                 dwarf = Path(arguments[-1]) / "Contents/Resources/DWARF" / provider.name
                 dwarf.parent.mkdir(parents=True, exist_ok=True)
                 dwarf.write_bytes(random_root)
+                relocations = Path(arguments[-1]) / "Contents/Resources/Relocations/aarch64/provider.yml"
+                relocations.parent.mkdir(parents=True, exist_ok=True)
+                relocations.write_bytes(b"binary-path: '/tmp/vellum-sdk-artifact-abcdef12/install/p.dylib'\n")
 
             def fake_tool_output(arguments):
                 if "--uuid" in arguments:
@@ -295,8 +298,11 @@ class ProviderDsym(unittest.TestCase):
             with zipfile.ZipFile(sidecar) as archive:
                 dwarf_name = "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM/Contents/Resources/DWARF/" + provider.name
                 dwarf = archive.read(dwarf_name)
+                relocations = archive.read(
+                    "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM/Contents/Resources/Relocations/aarch64/provider.yml")
             self.assertNotIn(random_root, dwarf)
             self.assertIn(builder.MACHO_TEMP_ROOT + b"/src/provider.cpp\0", dwarf)
+            self.assertEqual(relocations, b"binary-path: '/tmp/" + builder.MACHO_TEMP_ROOT + b"/install/p.dylib'\n")
 
     def test_archive_ignores_dsym_file_mtimes_and_modes(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1146,11 +1152,93 @@ class NormalizeMachoDylibs(unittest.TestCase):
                  mock.patch.object(builder, "canonicalize_macho_temp_root",
                                    side_effect=lambda path: normalized.append(path.name)), \
                  mock.patch.object(builder, "rewrite_macho_uuid"), \
+                 mock.patch.object(builder, "clear_macho_signature_padding") as cleared, \
                  mock.patch.object(builder, "run",
                                    side_effect=lambda arguments, **_: signed.append(Path(arguments[-1]).name)):
                 builder.normalize_macho_dylibs(tree, "0" * 40, "darwin-arm64")
             self.assertEqual(normalized, ["libvellum-gpu.dylib", "libvellum-rmlui-core.0.1.10.dylib"])
             self.assertEqual(sorted(set(signed)), normalized)
+            self.assertEqual([call.args[0].name for call in cleared.call_args_list], normalized)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "needs the Apple linker, strip and codesign")
+class ReproducibleMachO(unittest.TestCase):
+    """Two builds of one source under different temporary roots must match."""
+
+    def build(self, root: Path, *flags: str) -> Path:
+        source = root / "source.cpp"
+        source.write_text("".join(f"int value_{n}() {{ return {n}; }}\n" for n in range(400))
+                          + "int main() { return value_7(); }\n")
+        built = root / "built"
+        for command in (
+            ["c++", "-arch", "x86_64", "-g", "-c", str(source), "-o", str(root / "source.o")],
+            ["c++", "-arch", "x86_64", *flags, str(root / "source.o"), "-o", str(built),
+             f"-Wl,-rpath,{root}/lib"],
+        ):
+            subprocess.run(command, check=True, capture_output=True)
+        return built
+
+    def pair(self, name: str, *flags: str) -> list[Path]:
+        paths = []
+        for token in ("aaaaaaaa", "bbbbbbbb"):
+            root = self.root / f"vellum-sdk-artifact-{token}"
+            root.mkdir()
+            built = self.build(root, *flags)
+            installed = root / "install" / name
+            installed.parent.mkdir(parents=True)
+            shutil.copy2(built, installed)
+            paths.append(installed)
+        return paths
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_a_dylib_signed_before_and_after_strip_is_identical(self):
+        paths = self.pair("lib/libvellum-skia-dawn-provider-x.dylib", "-dynamiclib")
+        self.assertNotEqual(paths[0].read_bytes(), paths[1].read_bytes())
+        for path in paths:
+            tree = path.parents[1]
+            builder.normalize_macho_dylibs(tree, "0" * 40, "darwin-x64", canonicalize_paths=False)
+            builder.run(["strip", "-S", str(path)])
+            builder.normalize_macho_dylibs(tree, "0" * 40, "darwin-x64")
+        self.assertEqual(paths[0].read_bytes(), paths[1].read_bytes())
+
+    def test_the_intel_probe_is_identical(self):
+        paths = self.pair("bin/vellum-gpu-adapter-probe")
+        for path in paths:
+            builder.run(["strip", "-S", str(path)])
+        self.assertNotEqual(paths[0].read_bytes(), paths[1].read_bytes())
+        for path in paths:
+            builder.normalize_darwin_binaries(
+                path.parents[1], "0" * 40, "darwin-x64", builder.sdk_profile("darwin-x64"))
+        self.assertEqual(paths[0].read_bytes(), paths[1].read_bytes())
+
+    def test_padding_is_cleared_and_the_signature_still_verifies(self):
+        path = self.pair("bin/tool")[0]
+        subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True, capture_output=True)
+        data = bytearray(path.read_bytes())
+        offset = 32
+        for _ in range(struct.unpack_from("<I", data, 16)[0]):
+            command, size = struct.unpack_from("<II", data, offset)
+            if command == 0x1D:
+                start, reserved = struct.unpack_from("<II", data, offset + 8)
+            offset += size
+        used = struct.unpack_from(">I", data, start + 4)[0]
+        self.assertGreater(reserved, used)
+        data[start + used:start + reserved] = b"\xa5" * (reserved - used)
+        path.write_bytes(data)
+        builder.clear_macho_signature_padding(path)
+        cleared = path.read_bytes()
+        self.assertEqual(cleared[start + used:start + reserved], bytes(reserved - used))
+        self.assertEqual(cleared[:start + used], bytes(data[:start + used]))
+        subprocess.run(["codesign", "--verify", "--strict", str(path)], check=True, capture_output=True)
+
+    def test_an_unsigned_binary_is_refused(self):
+        path = self.pair("bin/tool")[0]
+        with self.assertRaisesRegex(builder.ArtifactError, "exactly one LC_CODE_SIGNATURE"):
+            builder.clear_macho_signature_padding(path)
 
 
 
@@ -1483,13 +1571,14 @@ class TargetProfiles(unittest.TestCase):
         self.assertIn('if profile and target.startswith("darwin-"):', source)
         self.assertIn("normalize_darwin_binaries(install_tree, commit, target, profile)", source)
 
-    def test_a_gpu_mirror_darwin_sdk_normalizes_dylibs_but_no_executables(self):
+    def test_a_gpu_mirror_darwin_sdk_normalizes_dylibs_and_the_installed_probe(self):
         with tempfile.TemporaryDirectory() as text, \
                 mock.patch.object(builder, "normalize_macho_dylibs") as dylibs, \
                 mock.patch.object(builder, "normalize_macho_executable") as executable:
+            probe = touch(Path(text), "bin/vellum-gpu-adapter-probe")
             builder.normalize_darwin_binaries(Path(text), COMMIT, "darwin-x64", builder.sdk_profile("darwin-x64"))
         dylibs.assert_called_once_with(Path(text), COMMIT, "darwin-x64")
-        executable.assert_not_called()
+        executable.assert_called_once_with(probe, COMMIT, "darwin-x64")
 
     def test_the_application_darwin_sdk_normalizes_dylibs_and_executables(self):
         with tempfile.TemporaryDirectory() as text, \
