@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path, PureWindowsPath
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -22,6 +24,12 @@ ROOT = Path(__file__).resolve().parents[1]
 PRODUCER = ROOT / ".github/workflows/sdk-desktop-release.yml"
 PLATFORMS = tuple(release.DESKTOP_RELEASE_LEGS)
 SOURCE = "a" * 40
+
+
+def matrix_of(*platforms: str) -> str:
+    rows = [{"platform": "darwin-arm64", "source_artifact": "vellum-gpu-macos-arm64-evidence"}]
+    rows += [{"platform": name, "source_artifact": f"vellum-gpu-{name}-evidence"} for name in platforms]
+    return json.dumps({"include": rows}, separators=(",", ":"))
 
 
 class ProducerHelper(unittest.TestCase):
@@ -210,6 +218,87 @@ class Receipts(unittest.TestCase):
         for value, platform in cases:
             with self.subTest(archive=value["archive"], platform=platform), self.assertRaises(ValueError):
                 release.check_view_audio_receipt(value, descriptor, "c" * 64, None, platform)
+
+
+class SourcePin(unittest.TestCase):
+    """The release checks each desktop SDK against the archive its own source commit pins."""
+
+    def setUp(self) -> None:
+        import platform_closures as records
+        import fetch_view_audio_archive as fetch
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.repo, self.pin = self.root / "repo", self.root / "release-source-pin"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        receipts = json.loads((ROOT / fetch.INDEX_PATH).read_text())
+        self.export = fetch.newest_receipt_path(receipts)
+        self.files = {fetch.INDEX_PATH: json.dumps(receipts), self.export: "{}", fetch.DESCRIPTOR_PATH: "darwin"}
+        self.index = records.INDEX
+        listed = {name: f"{records.ROOT}/{name}/record.json" for name in PLATFORMS}
+        self.files[self.index] = json.dumps({"platforms": listed})
+        for name in PLATFORMS:
+            self.files |= {listed[name]: f"record {name}", fetch.descriptor_path(name): f"pin {name}"}
+
+    def materialize(self, platform: str | None = None, matrix: str | None = None) -> subprocess.CompletedProcess:
+        for name, text in self.files.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text(text)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run([*git, "add", "-A"], cwd=self.repo, check=True)
+        subprocess.run([*git, "commit", "-qm", "fixture", "--allow-empty"], cwd=self.repo, check=True)
+        env = {**os.environ, "RUNNER_TEMP": str(self.root),
+               "SOURCE_COMMIT": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()}
+        env |= {name: value for name, value in (("RELEASE_PLATFORM", platform), ("RELEASE_MATRIX", matrix)) if value}
+        return subprocess.run([sys.executable, "-I", str(ROOT / "scripts/sdk_release_matrix.py"), "materialize-pin"],
+                              cwd=self.repo, env=env, capture_output=True, text=True)
+
+    def copied(self) -> set[str]:
+        return {path.relative_to(self.pin).as_posix() for path in self.pin.rglob("*.json")}
+
+    def test_a_job_copies_only_the_pins_of_the_platforms_it_checks(self) -> None:
+        import fetch_view_audio_archive as fetch
+        darwin = {fetch.INDEX_PATH, self.export, fetch.DESCRIPTOR_PATH}
+        self.assertEqual(self.materialize("darwin-arm64").returncode, 0)
+        self.assertEqual(self.copied(), darwin)
+        done = self.materialize("windows-arm64")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        own = {self.index, fetch.descriptor_path("windows-arm64"), self.index.replace("index", "windows-arm64/record")}
+        self.assertEqual(self.copied(), darwin | own)
+        self.assertEqual(self.materialize(matrix=matrix_of(*PLATFORMS)).returncode, 0)
+        self.assertLessEqual({fetch.descriptor_path(name) for name in PLATFORMS}, self.copied())
+
+    def test_a_missing_record_or_pin_refuses_the_release(self) -> None:
+        import fetch_view_audio_archive as fetch
+        name = fetch.descriptor_path("linux-x64")
+        del self.files[name]
+        self.assertNotEqual(self.materialize("linux-x64").returncode, 0)
+        for listed in ({}, {"linux-x64": "provenance/framework/platforms/linux-arm64/record.json"}):
+            self.files |= {name: "pin", self.index: json.dumps({"platforms": listed})}
+            with self.subTest(listed=listed):
+                self.assertIn("no linux-x64 closure record", self.materialize("linux-x64").stderr)
+
+    def test_each_desktop_leg_fetches_its_own_archive_and_the_others_the_mac_one(self) -> None:
+        wanted = {**{name: name for name in PLATFORMS}, "darwin-arm64": "darwin-arm64", "darwin-x64": "darwin-arm64",
+                  "android-arm64": "darwin-arm64"}
+        for platform, archive in wanted.items():
+            done = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/sdk_release_matrix.py"), "view-audio-platform"],
+                                  env={**os.environ, "RELEASE_PLATFORM": platform}, capture_output=True, text=True, check=True)
+            self.assertEqual(done.stdout, f"{archive}\n")
+
+    def test_the_archive_path_comes_from_this_jobs_receipt(self) -> None:
+        fetched = self.root / "pulp-view-audio"
+        fetched.mkdir()
+        archive, receipt = fetched / "pulp-view-audio.lib", self.root / "pulp-view-audio-archive.json"
+        archive.write_bytes(b"x")
+        receipt.write_text(json.dumps({"archive": str(archive)}))
+        self.assertEqual(release.view_audio_archive(self.root), archive.as_posix())
+        (self.root / "other.lib").write_bytes(b"x")
+        for named in (self.root / "other.lib", fetched / "missing.lib"):
+            receipt.write_text(json.dumps({"archive": str(named)}))
+            with self.subTest(named=named.name), self.assertRaisesRegex(ValueError, "names no archive"):
+                release.view_audio_archive(self.root)
 
 
 class Workflows(unittest.TestCase):
