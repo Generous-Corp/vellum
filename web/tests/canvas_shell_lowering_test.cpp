@@ -895,6 +895,7 @@ bool digest_covers_fields() {
         {"letter spacing", [](Command& c) { c.letter_spacing = 1.0F; }},
         {"underline", [](Command& c) { c.underline = true; }},
         {"strikethrough", [](Command& c) { c.strikethrough = true; }},
+        {"italic", [](Command& c) { c.italic = true; }},
         {"text run", [](Command& c) { c.text_runs = {TextRun{.text = "a"}}; }},
         {"mesh", [&](Command& c) { c.mesh = mesh; }},
         {"path", [&](Command& c) { c.path = path; }},
@@ -923,6 +924,15 @@ bool digest_covers_fields() {
             std::cerr << "the command digest ignores " << name << "\n";
             return false;
         }
+    }
+    Command upright = base;
+    upright.kind = Command::Kind::text;
+    upright.text_runs = {TextRun{.text = "a"}};
+    Command italic = upright;
+    italic.text_runs.front().style.italic = true;
+    if (digest(upright) == digest(italic)) {
+        std::cerr << "the command digest ignores italic text runs\n";
+        return false;
     }
     Command first = base;
     first.plot = plot;

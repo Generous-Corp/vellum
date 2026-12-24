@@ -720,6 +720,8 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
 - (BOOL)capturePng:(std::vector<std::uint8_t>&)png error:(std::string&)error;
 - (BOOL)dispatchPointer:(vellum::app_host::PointerPhase)phase
                      at:(vellum::graphics::Point)point error:(std::string&)error;
+- (BOOL)dispatchHostAction:(std::string_view)action payload:(std::string_view)payload
+                     error:(std::string*)error;
 - (BOOL)resizeSurfaceForCurrentBounds:(std::string*)error;
 @end
 
@@ -954,6 +956,12 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     [self requestFrame];
     _accessibility->sync(_rendered.accessibility_nodes);
     return YES;
+}
+
+- (BOOL)dispatchHostAction:(std::string_view)action payload:(std::string_view)payload
+                     error:(std::string*)error {
+    return _application->dispatch(action, payload, _rendered, error) &&
+           [self finishMutation:error];
 }
 
 - (BOOL)performSemanticPress:(const std::string&)nodeId {
@@ -1556,6 +1564,16 @@ bool vellum::app_host::capture_application_view(
         return false;
     }
     return [static_cast<VellumApplicationView*>(view) capturePng:png error:error];
+}
+
+bool vellum::app_host::dispatch_application_action(
+    NSView* view, std::string_view action, std::string_view payload_json, std::string& error) {
+    if (![NSThread isMainThread] || ![view isKindOfClass:VellumApplicationView.class] || action.empty()) {
+        error = "action dispatch requires a Vellum application view, a named action and the UI thread";
+        return false;
+    }
+    return [static_cast<VellumApplicationView*>(view) dispatchHostAction:action
+                                                               payload:payload_json error:&error];
 }
 
 bool vellum::app_host::dispatch_application_pointer(

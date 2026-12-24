@@ -42,7 +42,8 @@ def fixture_workflows(failing: str | None = None) -> dict[str, str]:
             lines += [f"  {job}:", "    runs-on: x", "    steps:"]
             for _, check in [row for row in rows if row[0] == job]:
                 step_id = {"Resolve the exact authority lifecycle phase": "authority-phase",
-                           "Resolve the committed Pulp observatory cursor": "observatory-cursor"}.get(check.step)
+                           "Resolve the committed Pulp observatory cursor": "observatory-cursor",
+                           "Select release platforms": "platforms"}.get(check.step)
                 lines += [f"      - name: {check.step}"]
                 if check.when:
                     lines += [f"        if: {check.when[0]} == '{check.when[1]}'"]
@@ -54,6 +55,9 @@ def fixture_workflows(failing: str | None = None) -> dict[str, str]:
                     lines += ["          echo phase=active >> \"$GITHUB_OUTPUT\""]
                 if step_id == "observatory-cursor":
                     lines += ["          echo pulp-sha=${CURSOR} >> \"$GITHUB_OUTPUT\""]
+                if step_id == "platforms":
+                    lines += ["          echo 'matrix={\"include\":[]}' >> \"$GITHUB_OUTPUT\"",
+                              "          echo legacy-only=false >> \"$GITHUB_OUTPUT\""]
                 if check.step == failing:
                     lines += ["          exit 1"]
         result[workflow] = "\n".join(lines) + "\n"
@@ -359,9 +363,103 @@ class Coverage(unittest.TestCase):
             ("provenance.yml", "Test authority protocol and negative controls"),
             ("provenance.yml", "Verify two-way observatory health and negative controls"),
             ("sdk-release.yml", "Fetch and verify the pinned Pulp view-audio archive"),
+            ("sdk-release.yml", "Select release platforms"),
             ("sdk-release.yml", "Require renderer release eligibility at the release source"),
         }
         self.assertLessEqual(required, {(check.workflow, check.step) for check in pc.CHECKS})
+
+
+class ReleaseMatrix(unittest.TestCase):
+    """The finalizer's replay reads the matrix the workflow's own release-platforms step selects."""
+
+    SELECT = pc.Check("sdk-release.yml", "release-platforms", "Select release platforms")
+    ELIGIBLE = pc.Check("sdk-release.yml", "finalize-sdk-release",
+                        "Require renderer release eligibility at the release source")
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.temp = Path(temporary.name)
+        self.text = (pc.ROOT / ".github/workflows/sdk-release.yml").read_text()
+        self.runner = pc.Runner(pc.ROOT, "v0.1.10", pc.git("rev-parse", "HEAD", cwd=pc.ROOT), self.temp)
+
+    def finalizer(self, run: str) -> str:
+        """A finalizer whose replayed step is `run`."""
+        return (f"jobs:\n  finalize-sdk-release:\n    steps:\n      - name: {self.ELIGIBLE.step}\n"
+                f"        run: |\n          {run}\n")
+
+    def test_the_selected_matrix_reaches_the_finalizer_step(self) -> None:
+        # An ambient value must not stand in for the one the workflow selects.
+        self.runner.environment.update(RELEASE_MATRIX="ambient", LEGACY_ONLY="ambient")
+        self.assertTrue(self.runner.run(self.SELECT, self.text))
+        seen = self.temp / "seen"
+        self.assertTrue(self.runner.run(self.ELIGIBLE, self.finalizer(
+            f"python3 -I scripts/sdk_release_matrix.py legs > '{seen}' && echo \"$LEGACY_ONLY\" >> '{seen}'")))
+        lines = seen.read_text().splitlines()
+        self.assertEqual(lines[-1], "false")
+        platforms = [line.split()[0] for line in lines[:-1]]
+        matrix = json.loads(self.runner.expressions["steps.platforms.outputs.matrix"])
+        self.assertEqual(platforms, [entry["platform"] for entry in matrix["include"]])
+        self.assertIn("darwin-arm64", platforms)
+
+    def test_a_missing_or_empty_selection_refuses_before_the_step_runs(self) -> None:
+        for key in ("matrix", "legacy-only"):
+            for value in (None, ""):
+                outputs = {"steps.platforms.outputs.matrix": "{}", "steps.platforms.outputs.legacy-only": "false"}
+                outputs[f"steps.platforms.outputs.{key}"] = value
+                self.runner.expressions.update(outputs)
+                if value is None:
+                    del self.runner.expressions[f"steps.platforms.outputs.{key}"]
+                with self.subTest(key=key, value=value), mock.patch.object(pc.subprocess, "run") as run, \
+                        self.assertRaisesRegex(pc.PretagError, "is unresolved"):
+                    self.runner.run(self.ELIGIBLE, self.text)
+                run.assert_not_called()
+
+    def test_every_job_variable_taken_from_another_job_is_replayed(self) -> None:
+        # Such a variable reaches a replayed step unset unless JOB_ENV names the step output behind it.
+        try:
+            import yaml  # noqa: PLC0415
+        except ImportError:
+            self.skipTest("PyYAML is not installed")
+        for workflow, job in dict.fromkeys((check.workflow, check.job) for check in pc.CHECKS):
+            document = yaml.safe_load((pc.ROOT / ".github/workflows" / workflow).read_text())
+            expected = {}
+            for name, value in (document["jobs"][job].get("env") or {}).items():
+                needed = re.search(r"needs\.([\w-]+)\.outputs\.([\w-]+)", str(value))
+                if needed:
+                    expected[name] = document["jobs"][needed[1]]["outputs"][needed[2]]
+            with self.subTest(workflow=workflow, job=job):
+                self.assertEqual(expected, {name: "${{ %s }}" % output
+                                            for name, output in pc.JOB_ENV.get((workflow, job), ())})
+
+    def test_the_eligibility_step_stops_when_the_matrix_is_unreadable(self) -> None:
+        # Its platform loop reads the matrix: a failed read must not leave an empty loop that passes.
+        run = pc.read_step(self.text, self.ELIGIBLE.job, self.ELIGIBLE.step).run
+        self.assertNotIn('<<< "$(', run)
+        loop = run[run.index('legs="$('):run.index("python3 -I tools/provenance/verify_renderer_dependency.py")]
+        env = {key: value for key, value in os.environ.items() if key != "RELEASE_MATRIX"}
+        for matrix in (None, "", "{}", '{"include":[]}'):
+            with self.subTest(matrix=matrix):
+                done = subprocess.run(["bash", "-e", "-c", "set -euo pipefail\n" + loop + "\necho passed"],
+                                      cwd=pc.ROOT, env=env if matrix is None else {**env, "RELEASE_MATRIX": matrix},
+                                      capture_output=True, text=True, check=False)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertNotIn("passed", done.stdout)
+                self.assertIn("sdk-release-matrix:", done.stderr)
+
+    def test_the_source_run_bindings_stay_in_the_finalizer_and_out_of_the_replay(self) -> None:
+        for check in pc.CHECKS:
+            text = (pc.ROOT / ".github/workflows" / check.workflow).read_text()
+            run = pc.read_step(text, check.job, check.step).run
+            for unavailable in ("verify-renderer-binding", "SOURCE_RUN_ID", "source-run-jobs.json"):
+                self.assertNotIn(unavailable, run, check.step)
+        job = self.ELIGIBLE.job
+        eligible = pc.read_step(self.text, job, self.ELIGIBLE.step)
+        binding = pc.read_step(self.text, job, "Bind each renderer leg to its source job")
+        publish = pc.read_step(self.text, job, "Publish only through live no-bypass controls")
+        self.assertIn("sdk_release_matrix.py verify-renderer-binding", binding.run)
+        self.assertIsNone(binding.condition)
+        self.assertEqual((binding.position, publish.position), (eligible.position + 1, eligible.position + 2))
 
 
 class Reader(unittest.TestCase):

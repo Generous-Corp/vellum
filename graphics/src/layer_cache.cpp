@@ -113,6 +113,7 @@ bool same_shadows(const std::vector<BoxShadow>& a, const std::vector<BoxShadow>&
 
 bool same_style(const TextStyle& a, const TextStyle& b) {
     return a.font_family == b.font_family && a.font_weight == b.font_weight &&
+           a.italic == b.italic &&
            same_float(a.font_size, b.font_size) &&
            same_float(a.letter_spacing, b.letter_spacing) && same_color(a.color, b.color) &&
            a.underline == b.underline && a.strikethrough == b.strikethrough;
@@ -209,7 +210,7 @@ bool same_paint(const PaintCommand& a, const PaintCommand& b) {
            same_float(a.font_size, b.font_size) && a.font_family == b.font_family &&
            a.font_weight == b.font_weight && same_float(a.letter_spacing, b.letter_spacing) &&
            a.underline == b.underline && a.strikethrough == b.strikethrough &&
-           same_runs(a.text_runs, b.text_runs) && same_text_layout(a.text_layout, b.text_layout) &&
+           a.italic == b.italic && same_runs(a.text_runs, b.text_runs) && same_text_layout(a.text_layout, b.text_layout) &&
            a.missing_glyph_box == b.missing_glyph_box && same_float(a.opacity, b.opacity) &&
            same_radii(a.corner_radii, b.corner_radii) &&
            a.layer_unbounded == b.layer_unbounded && a.layer_isolated == b.layer_isolated &&
@@ -315,6 +316,7 @@ std::uint64_t hash_command(const PaintCommand& command) {
     hash.text(command.font_family);
     hash.number(static_cast<std::uint64_t>(command.font_weight));
     hash.real(command.letter_spacing);
+    hash.number(command.italic ? 1U : 0U);
     hash.number((command.underline ? 1U : 0U) | (command.strikethrough ? 2U : 0U) |
                 (command.layer_unbounded ? 4U : 0U) | (command.layer_isolated ? 8U : 0U));
     hash.real(command.clip_rect.x);
@@ -330,6 +332,7 @@ std::uint64_t hash_command(const PaintCommand& command) {
         hash.number(static_cast<std::uint64_t>(run.style.font_weight));
         hash.real(run.style.font_size);
         hash.real(run.style.letter_spacing);
+        hash.number(run.style.italic ? 1U : 0U);
         hash.color(run.style.color);
         hash.number((run.style.underline ? 1U : 0U) | (run.style.strikethrough ? 2U : 0U));
         hash.number(run.inherits_color ? 1U : 0U);

@@ -128,6 +128,7 @@ console.log(mount(app).renderJSON());
 def material_values(tree: dict) -> dict:
     panel = tree["semantic:html-proof-root"]["style"]
     title = tree["semantic:html-proof-title"]["children"][0]["style"]
+    copy = tree["semantic:html-proof-copy"]["children"][0]["style"]
     button = tree["semantic:html-proof-button"]["style"]
     document = next(item for item in tree.values() if item.get("accessibilityLabel") == "#document")
     return {
@@ -139,6 +140,7 @@ def material_values(tree: dict) -> dict:
         "titleColor": title.get("color"),
         "titleFont": title.get("fontFamily"),
         "titleWeight": title.get("fontWeight"),
+        "copySlant": copy.get("fontStyle"),
         "titleLetterSpacing": title.get("letterSpacing"),
         "buttonFill": button.get("backgroundColor"),
         "buttonGradients": button.get("backgroundGradients"),
@@ -155,6 +157,7 @@ def check_material(node: str, design: Path, work: Path) -> None:
         "titleColor": "#b45309",
         "titleFont": '"Courier New", monospace',
         "titleWeight": 700,
+        "copySlant": "italic",
         "titleLetterSpacing": -1,
         "buttonFill": "#134e4a",
         "buttonGradients": [

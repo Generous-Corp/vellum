@@ -112,7 +112,8 @@ std::filesystem::path font_directory(std::string_view requested) {
 
 SkFontStyle font_style(const ParagraphRunStyle& style) {
     return {std::clamp(style.font_weight, 100, 900),
-            SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant};
+            SkFontStyle::kNormal_Width,
+            style.italic ? SkFontStyle::kItalic_Slant : SkFontStyle::kUpright_Slant};
 }
 
 struct PackagedFontSet {

@@ -89,6 +89,7 @@ struct PaintCommand final {
     float letter_spacing = 0.0F;
     bool underline = false;
     bool strikethrough = false;
+    bool italic = false;
     std::vector<TextRun> text_runs;
     /// On a `text` command, the node's `SceneNode::text_layout`.
     std::optional<TextLayout> text_layout;

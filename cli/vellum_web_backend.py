@@ -1095,12 +1095,24 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         weight = computed.get("font-weight", "")
         if re.fullmatch(r"[0-9]{1,4}", weight):
             typography["fontWeight"] = int(weight)
+        if computed.get("font-style") == "italic":
+            typography["fontStyle"] = "italic"
         spacing = _computed_length(computed.get("letter-spacing", ""))
         if spacing is not None:
             typography["letterSpacing"] = spacing
         if typography:
             properties["text"] = typography
         return
+    opacity_text = computed.get("opacity", "")
+    if opacity_text:
+        try:
+            opacity = float(opacity_text)
+        except ValueError:
+            opacity = None
+        if opacity is None or not 0 <= opacity <= 1:
+            raise BackendFailure("invalid computed CSS opacity", status="test_failed")
+        if opacity < 1:
+            node["compositing"] = {"opacity": opacity}
     paint: dict[str, Any] = {}
     background = _computed_color(computed.get("background-color", ""))
     if background and (len(background) == 7 or not background.endswith("00")):
@@ -1173,7 +1185,7 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         properties["paint"] = paint
 
 
-def _promote_page_background(root: dict[str, Any]) -> None:
+def _promote_page_background(root: dict[str, Any], document_canvas: str | None = None) -> None:
     html_node = next((child for child in root["children"] if child["name"] == "html"), None)
     if html_node is None:
         return
@@ -1188,14 +1200,19 @@ def _promote_page_background(root: dict[str, Any]) -> None:
     paint = source.get("paint", {})
     background = {key: paint.pop(key) for key in ("backgroundColor", "backgroundGradients")
                   if key in paint}
-    if not background:
-        html_scheme = computed.get("color-scheme", "normal")
-        source_computed = source.get("computedStyles", {})
-        source_color = _computed_color(source_computed.get("background-color", ""))
-        if (html_scheme in {"normal", "light", "only light"} and
-                source_color == "#00000000" and
-                source_computed.get("background-image", "none") == "none"):
-            background["backgroundColor"] = "#ffffff"
+    source_styles = source.get("computedStyles", {})
+    source_color = _computed_color(source_styles.get("background-color", ""))
+    if (not background and source_color and len(source_color) == 9 and
+            source_color.endswith("00") and
+            source_styles.get("background-image", "none") == "none"):
+        if document_canvas:
+            canvas = _computed_color(document_canvas)
+            if canvas and len(canvas) == 7:
+                background["backgroundColor"] = canvas
+        else:
+            html_scheme = computed.get("color-scheme", "normal")
+            if html_scheme in {"normal", "light", "only light"}:
+                background["backgroundColor"] = "#ffffff"
     if background:
         root["properties"]["paint"] = background
 
@@ -1249,6 +1266,7 @@ def lower_dom_snapshot(
     interaction_evidence: list[dict[str, Any]] | None = None,
     canvas_captures: dict[int, dict[str, Any]] | None = None,
     authored_events: list[list[Any]] | None = None,
+    document_canvas: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
     """Lower Chrome's bounded DOMSnapshot into the browser capture source model."""
     documents = snapshot.get("documents")
@@ -1430,7 +1448,7 @@ def lower_dom_snapshot(
     }
     root = source_nodes[root_index]
     assert root is not None
-    _promote_page_background(root)
+    _promote_page_background(root, document_canvas)
     root["properties"]["captureEvidence"] = evidence
     return root, assets, evidence
 
@@ -1787,6 +1805,7 @@ def run_chrome_interaction_capture(
                             if len(svg_captures) != len(static_svg_indices):
                                 raise CdpClientError("Static SVG artwork capture was incomplete")
                             canvas_captures.update(svg_captures)
+                        document_canvas = client.capture_document_canvas()
                     except CdpClientError as error:
                         raise BackendFailure(
                             f"Browser capture failed: {error}", status="test_failed",
@@ -1798,6 +1817,7 @@ def run_chrome_interaction_capture(
                         interaction_evidence=evidence,
                         canvas_captures=canvas_captures,
                         authored_events=authored_events,
+                        document_canvas=document_canvas,
                     )
                     browser = discovery.get("Browser")
                     if not isinstance(browser, str) or not browser:
