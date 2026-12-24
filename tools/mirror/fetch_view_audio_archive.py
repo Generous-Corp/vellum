@@ -3,9 +3,9 @@
 
 A package with a view unit proves its view-audio debts inert against the
 symbols Pulp's pulp-view-audio archive defines (verify_mirror_inertness.py
---view-audio-archive). That archive must come from the same Pulp commit the
-mirror was exported from, built by Pulp's own hosted workflow, never from a
-local build. provenance/mirror/pulp-view-audio-archive.json pins it:
+--view-audio-archive). That archive must come from the same Pulp commit as the
+closures the mirror is built from, built by Pulp's own hosted workflow, never
+from a local build. provenance/mirror/pulp-view-audio-archive.json pins it:
 
 Pulp publishes one release per platform, because a symbol floor only fits the
 object format and C++ library it was read from. Each platform has its own
@@ -13,8 +13,12 @@ descriptor and its own release tag; the name above is darwin-arm64's, the
 default, and another platform's ends in -<platform>.json. The rules are the
 same for all of them:
 
-  * source_sha must equal the newest export receipt's pulp_sha, and the
-    descriptor must name that receipt;
+  * source_sha must equal the pulp_sha of the closures the platform is built
+    from, and the descriptor must name the file that records them. For
+    darwin-arm64 that is the newest export receipt (export_receipt). For every
+    other platform it is the platform's own record under
+    provenance/framework/platforms (platform_record); a platform the index
+    lists no record for is refused, and the receipt never stands in for it;
   * the six release assets of Pulp's immutable artifact/pulp-view-audio/<sha>
     release (archive, manifest, symbol floor, floor-gate output, SHA256SUMS,
     Sigstore bundle) are each pinned by sha256, and the output directory holds
@@ -35,7 +39,7 @@ same for all of them:
         --output-dir DIR [--platform linux-arm64] [--json]
     fetch_view_audio_archive.py --root . --repository Generous-Corp/pulp --check
 
-`--check` validates the descriptor against the receipt without the network.
+`--check` validates the descriptor against that file without the network.
 Any unpinned, missing or mismatched input fails closed.
 
 Exit codes: 0 = verified, 1 = mismatch, 2 = descriptor unusable or unpinned.
@@ -88,6 +92,8 @@ TAG_PREFIXES = {
     LEGACY_PLATFORM: "artifact/pulp-view-audio",
     "linux-arm64": "artifact/pulp-view-audio-linux-arm64",
     "linux-x64": "artifact/pulp-view-audio-linux-x64",
+    "windows-arm64": "artifact/pulp-view-audio-windows-arm64",
+    "windows-x64": "artifact/pulp-view-audio-windows-x64",
 }
 SHA40 = re.compile(r"^([0-9a-f]{64}|[0-9a-f]{40})$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -147,6 +153,32 @@ def newest_receipt(root: Path) -> tuple[str, dict[str, Any]]:
     return relative, receipt
 
 
+def platform_record(root: Path, platform: str) -> tuple[str, dict[str, Any]]:
+    """The indexed closure record of a platform the export receipt does not describe."""
+    # Loaded here so the darwin-arm64 path depends on nothing but the receipt.
+    records = _load_sibling("platform_closures")
+    try:
+        listed = records.index(root)
+    except records.RecordError as error:
+        raise Unusable(str(error)) from error
+    if platform not in listed:
+        raise Unusable(f"{records.INDEX} lists no closure record for {platform}")
+    relative = listed[platform]
+    record = load_json(root / relative)
+    if not isinstance(record, dict) or record.get("schema") != records.RECORD_SCHEMA:
+        raise Unusable(f"{relative} is not a {records.RECORD_SCHEMA} record")
+    if record.get("platform") != platform:
+        raise Unusable(f"{relative} records platform {record.get('platform')!r}, not {platform!r}")
+    return relative, record
+
+
+def closure_source(root: Path, platform: str) -> tuple[str, str, dict[str, Any]]:
+    """The descriptor key, path and contents of the file that pins the platform's Pulp commit."""
+    if platform == LEGACY_PLATFORM:
+        return ("export_receipt", *newest_receipt(root))
+    return ("platform_record", *platform_record(root, platform))
+
+
 def descriptor_path(platform: str) -> str:
     if platform == LEGACY_PLATFORM:
         return DESCRIPTOR_PATH
@@ -162,21 +194,22 @@ def check_descriptor(root: Path, repository: str,
     descriptor, data = load_json_document(root / path)
     if not isinstance(descriptor, dict) or descriptor.get("schema") != DESCRIPTOR_SCHEMA:
         raise Unusable(f"{path} is not a {DESCRIPTOR_SCHEMA} descriptor")
-    relative, receipt = newest_receipt(root)
+    key, relative, source = closure_source(root, platform)
+    noun = key.rpartition("_")[2]
     problems = []
     if descriptor.get("platform", LEGACY_PLATFORM) != platform:
         problems.append(f"{path} pins platform {descriptor.get('platform', LEGACY_PLATFORM)!r}, not {platform!r}")
     if descriptor.get("pulp_repository") != repository:
         problems.append(f"descriptor repository {descriptor.get('pulp_repository')!r} != {repository!r}")
-    if receipt.get("pulp_repository") != repository:
-        problems.append(f"receipt repository {receipt.get('pulp_repository')!r} != {repository!r}")
-    if descriptor.get("export_receipt") != relative:
-        problems.append(f"descriptor names receipt {descriptor.get('export_receipt')!r}, newest is {relative!r}")
+    if source.get("pulp_repository") != repository:
+        problems.append(f"{noun} repository {source.get('pulp_repository')!r} != {repository!r}")
+    if descriptor.get(key) != relative:
+        problems.append(f"descriptor names {noun} {descriptor.get(key)!r}, not {relative!r}")
     source_sha = descriptor.get("source_sha")
     if not isinstance(source_sha, str) or not SHA40.fullmatch(source_sha):
         raise Unusable(f"descriptor source_sha {source_sha!r} is not a full commit")
-    if source_sha != receipt.get("pulp_sha"):
-        problems.append(f"descriptor source_sha {source_sha} != receipt pulp_sha {receipt.get('pulp_sha')}")
+    if source_sha != source.get("pulp_sha"):
+        problems.append(f"descriptor source_sha {source_sha} != {noun} pulp_sha {source.get('pulp_sha')}")
     if descriptor.get("release_tag") != f"{TAG_PREFIXES[platform]}/{source_sha}":
         problems.append(f"release_tag {descriptor.get('release_tag')!r} is not this commit's {platform} archive release")
     if problems:
