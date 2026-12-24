@@ -76,5 +76,14 @@ class WindowsRuntimeBlockTest(unittest.TestCase):
                 self.assertIn(f"vellum_copy_windows_runtime({executable})", text)
 
 
+class NestedInstallConsumerTest(unittest.TestCase):
+    def test_the_inner_ctest_names_the_configuration(self) -> None:
+        # Visual Studio trees register no test for a ctest run without -C.
+        text = (ROOT / "cmake" / "RunNestedInstallConsumer.cmake").read_text(encoding="utf-8")
+        self.assertIn('list(APPEND _ctest_config_args -C "${TEST_CONFIG}")', text)
+        run = text[text.index('COMMAND "${CMAKE_CTEST_COMMAND}"'):]
+        self.assertIn("${_ctest_config_args}", run[:run.index("RESULT_VARIABLE")])
+
+
 if __name__ == "__main__":
     unittest.main()
