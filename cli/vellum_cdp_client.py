@@ -614,7 +614,7 @@ class CdpClient:
             for fraction in (0.25, 0.5, 0.75, 1.0):
                 self.command("Input.dispatchMouseEvent", {
                     "type": "mouseMoved", "x": x + dx * fraction, "y": y + dy * fraction,
-                    "button": "none", "buttons": 1})
+                    "button": "left", "buttons": 1})
         finally:
             self.command("Input.dispatchMouseEvent", {
                 "type": "mouseReleased", "x": end_x, "y": end_y, "button": "left", "clickCount": 1})
