@@ -412,7 +412,7 @@ def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher
                            selected: set[str] | None = None) -> list[str]:
     """Sigstore-verify selected platform bundles against their ZIP and legal manifest.
 
-    iOS has per-platform bundles. Android, Linux, Windows x64 and WASM use the
+    iOS has per-platform bundles. Android, Linux, Windows and WASM use the
     release's shared bundle. WASM also verifies its emsdk receipt. With no
     platform selection, verify iOS and WASM.
     """
