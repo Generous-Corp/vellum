@@ -7,7 +7,7 @@
 # The symbol field must start with the class member or function: names such as
 # $unwind$??_Gbad_optional_access@std@@ are exception tables, which the map lists
 # for discarded copies too.
-set(_exception "^ *[0-9a-f]+:[0-9a-f]+ +([?][?]([01]|_7|_G)[A-Za-z_]*(_error|bad_[a-z_]+)@std@@|[?]_Throw_[a-z_]+@std@@)")
+set(_exception "^ *[0-9a-f]+:[0-9a-f]+ +([?][?]([01]|_7|_E|_G)[A-Za-z_]*(_error|bad_[a-z_]+)@std@@|[?]_Throw_[a-z_]+@std@@)")
 set(_archive "(skia|dawn_combined|skparagraph|skshaper|skunicode_core|skunicode_icu|skresources|svg):[^ ]+$")
 
 function(archive_exceptions out_var)
@@ -29,6 +29,15 @@ archive_exceptions(_good " 0001:00000000 ${_name} windows_std_exceptions.obj"
     " 0001:fd000000       ?dtor$0@?0??_Throw_bad_optional_access@std@@YAXXZ@4HA 0000000180000000 f   svg:svg.SkSVGNode.obj")
 if(NOT _bad OR _good)
     message(FATAL_ERROR "the check does not tell the archives' copies from ours")
+endif()
+
+# All members must come from one side, so one of the archives' members next to
+# our constructor is refused too.
+archive_exceptions(_mixed " 0001:00000000 ${_name} windows_std_exceptions.obj"
+    " 0001:00000100 ??1runtime_error@std@@UEAA@XZ 0000000180001100 f i dawn_combined:time_zone.cc.obj")
+list(LENGTH _mixed _count)
+if(NOT _count EQUAL 1)
+    message(FATAL_ERROR "the check accepts members from both sides")
 endif()
 
 file(STRINGS "${MAP}" _lines REGEX "@std@@")

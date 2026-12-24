@@ -9,6 +9,11 @@
 // one exists to be kept. It is linked as an object file, not a library: the
 // linker reads objects before any library, whole-archive ones included.
 // VellumGpuRuntime::Dawn carries it (cmake/GpuRuntimeDawn.cmake).
+//
+// Rule: all members of one class must come from the same side. The two layouts
+// differ, and a constructor from here with a destructor from an archive crashes.
+// A class added below needs every constructor and helper the archives define.
+// tests/check_windows_std_exceptions.cmake refuses any member from an archive.
 
 #if defined(_HAS_EXCEPTIONS) && !_HAS_EXCEPTIONS
 #error "This file must be compiled with exceptions"
