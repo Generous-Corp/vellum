@@ -2138,6 +2138,12 @@ jobs:
           printf 'VELLUM_TAG_OBJECT_SHA=%s\n' \
             "$VELLUM_TAG_OBJECT_SHA" >> "$GITHUB_ENV"
 
+      # The tag object this run checked; release_dry_run.require_green reads it here.
+      - name: Signed tag object ${{ env.VELLUM_TAG_OBJECT_SHA }}
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && startsWith(github.ref, 'refs/tags/dry-run/')
+        run: |
+          true
+
       - name: Gate every release mutation on exact provenance readiness
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref, 'refs/tags/authority/')
         shell: bash
@@ -2604,11 +2610,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "::notice::In-VM sterile-consumer journey: $result (mode $MODE; seal $SEAL, journey $JOURNEY, evidence $EVIDENCE, restore $RESTORE)"
   sdk-intel-release:
+    name: sdk-intel-release
     if: >-
       github.event_name == 'push' &&
       (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    # Two GPU SDK builds take about 44 minutes here, and the universal payload
+    # is two larger builds.
+    timeout-minutes: 180
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
       CMAKE_OSX_ARCHITECTURES: x86_64

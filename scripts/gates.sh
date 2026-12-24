@@ -30,7 +30,9 @@
 #
 # The --full checks read Pulp from a clone this script owns: it clones over
 # HTTPS once into the approved worktree root's vellum-gates-cache/pulp-src and
-# fetches there. It never touches any other checkout. VELLUM_GATES_CACHE and
+# fetches there under a lock. Each run checks Pulp out into a directory of its
+# own, removed when it exits, so runs on one host cannot move each other's
+# commit. It never touches any other checkout. VELLUM_GATES_CACHE and
 # VELLUM_GATES_UPSTREAM_CLONE may select locations below that same root.
 #
 # When the diff touches release-path files and the planning directory variable is set, the tag
@@ -129,16 +131,39 @@ KEY_SHA="${NAME}_sha"
 KEY_COMMIT="${NAME}_commit"
 KEY_ACCEPTANCE="${NAME}_acceptance_merge_commit"
 UPSTREAM_SRC="${VELLUM_GATES_UPSTREAM_CLONE:-$CACHE/pulp-src}"
-if ! path_under_root "$UPSTREAM_SRC"; then
-  echo "gates: VELLUM_GATES_UPSTREAM_CLONE must be under $WORKTREE_ROOT" >&2
-  exit 2
-fi
+# Resolve aliases before deriving the cache lock, including for a clone that
+# has yet to be created.
+UPSTREAM_SRC="$(python3 -I - "$WORKTREE_ROOT" "$UPSTREAM_SRC" <<'PYCODE'
+import os
+import sys
+
+root, clone = map(os.path.realpath, sys.argv[1:])
+if clone == root or os.path.commonpath((root, clone)) != root:
+    raise SystemExit(f"gates: VELLUM_GATES_UPSTREAM_CLONE must be under {sys.argv[1]}")
+print(clone)
+PYCODE
+)" || exit 2
 UPSTREAM_URL="${VELLUM_GATES_UPSTREAM_URL:-https://github.com/Generous-Corp/pulp.git}"
 POLICY_REQUIREMENTS="${VELLUM_GATES_POLICY_REQUIREMENTS:-$ROOT/scripts/release_policy_requirements.txt}"
 POLICY_PYTHON=""
 POLICY_WORKTREE=""
+# This run's checkouts of the upstream project, named by its pid so a later run
+# can remove what a killed one left.
+CHECKOUTS=""
+
+remove_dead_checkouts() {
+  local dir pid
+  for dir in "$CACHE"/checkouts/*.*; do
+    pid="$(basename "$dir")"
+    pid="${pid%%.*}"
+    if [[ -d "$dir" && "$pid" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$pid" 2>/dev/null; then
+      rm -rf "$dir"
+    fi
+  done
+}
 
 cleanup() {
+  if [[ -n "$CHECKOUTS" ]]; then rm -rf "$CHECKOUTS"; fi
   if [[ -n "$POLICY_WORKTREE" ]]; then
     git -C "$ROOT" worktree remove --force "$POLICY_WORKTREE" >/dev/null 2>&1 || true
   fi
@@ -146,6 +171,8 @@ cleanup() {
   find "$WORK" -depth -type d -empty -delete 2>/dev/null || true
 }
 trap cleanup EXIT
+mkdir -p "$CACHE/checkouts" && remove_dead_checkouts
+CHECKOUTS="$(mktemp -d "$CACHE/checkouts/$$.XXXXXX")" || exit 2
 
 passed=()
 failed=()
@@ -257,9 +284,30 @@ skip_check() {
   skipped+=("$1")
 }
 
-# upstream_at <cache-name> <sha>: a detached shared clone of Pulp at an exact commit.
+# upstream_at <name> <sha>: this run's own detached clone of Pulp at an exact
+# commit, sharing the cached clone's objects. Runs share only the cached clone,
+# and take a lock to change it.
 upstream_at() {
-  local name="$1" sha="$2" dir="$CACHE/$1"
+  local sha="$2" dir="$CHECKOUTS/$1"
+  mkdir -p "$(dirname "$UPSTREAM_SRC")"
+  exec 8>>"$UPSTREAM_SRC.lock" || return 1
+  if ! python3 -I - <<'PY'
+import fcntl
+import time
+deadline = time.monotonic() + 900
+while True:
+    try:
+        fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except OSError:
+        if time.monotonic() > deadline:
+            raise SystemExit(1)
+        time.sleep(0.2)
+PY
+  then
+    echo "gates: another run has held $UPSTREAM_SRC.lock for 15 minutes" >&2
+    return 1
+  fi
   if [[ ! -d "$UPSTREAM_SRC/.git" ]]; then
     local clone_err
     if ! clone_err="$(git clone -q --no-checkout "$UPSTREAM_URL" "$UPSTREAM_SRC" 2>&1)"; then
@@ -271,33 +319,37 @@ upstream_at() {
       return 1
     fi
   fi
+  # Maintenance must finish under the lock. Command substitutions need explicit
+  # failure checks because Bash can clear errexit inside them.
+  git -C "$UPSTREAM_SRC" config gc.autoDetach false || return 1
+  git -C "$UPSTREAM_SRC" config maintenance.autoDetach false || return 1
   if ! git -C "$UPSTREAM_SRC" fetch -q --no-tags origin main >&2; then
     echo "gates: cannot refresh upstream main; refusing to use a stale clone" >&2
     return 1
   fi
   if ! git -C "$UPSTREAM_SRC" cat-file -e "$sha^{commit}" 2>/dev/null; then
-    git -C "$UPSTREAM_SRC" fetch --no-tags origin "$sha" >&2
+    git -C "$UPSTREAM_SRC" fetch --no-tags origin "$sha" >&2 || return 1
   fi
   if [[ ! -d "$dir/.git" ]]; then
-    git clone -q --shared --no-checkout "$UPSTREAM_SRC" "$dir" >&2
-  fi
-  if ! git -C "$dir" cat-file -e "$sha^{commit}" 2>/dev/null; then
-    git -C "$dir" fetch -q --no-tags "$UPSTREAM_SRC" "$sha" >&2
+    git clone -q --shared --no-checkout "$UPSTREAM_SRC" "$dir" >&2 || return 1
   fi
   # The verifiers judge commits against refs/remotes/origin/main, so that ref
   # must be the upstream project's real main, not a local branch of the clone.
-  git -C "$dir" fetch -q --no-tags "$UPSTREAM_SRC" '+refs/remotes/origin/main:refs/remotes/origin/main' >&2
-  git -C "$dir" checkout -q --force --detach "$sha" >&2
+  git -C "$dir" fetch -q --no-tags "$UPSTREAM_SRC" '+refs/remotes/origin/main:refs/remotes/origin/main' >&2 || return 1
+  exec 8>&-
+  git -C "$dir" checkout -q --force --detach "$sha" >&2 || return 1
   [[ "$(git -C "$dir" rev-parse HEAD)" == "$sha" ]] || return 1
   printf '%s\n' "$dir"
 }
 
-# upstream_bare_at <sha>: a bare repository whose HEAD is the commit, as CI builds it.
+# upstream_bare_at <sha>: this run's own bare repository whose HEAD is the
+# commit, as CI builds it. It borrows the cached clone's objects.
 upstream_bare_at() {
-  local sha="$1" dir="$CACHE/mirror-edge-pulp.git"
-  [[ -d "$dir" ]] || git init -q --bare "$dir" >&2
-  git -C "$dir" fetch -q --no-tags "$UPSTREAM_SRC" "$sha" >&2
-  git -C "$dir" update-ref --no-deref HEAD "$sha"
+  local sha="$1" dir="$CHECKOUTS/mirror-edge-pulp.git"
+  git init -q --bare "$dir" >&2 || return 1
+  printf '%s\n' "$UPSTREAM_SRC/.git/objects" >"$dir/objects/info/alternates" || return 1
+  git -C "$dir" fetch -q --no-tags "$UPSTREAM_SRC" "$sha" >&2 || return 1
+  git -C "$dir" update-ref --no-deref HEAD "$sha" || return 1
   [[ "$(git -C "$dir" rev-parse HEAD)" == "$sha" ]] || return 1
   printf '%s\n' "$dir"
 }
