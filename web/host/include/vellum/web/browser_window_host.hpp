@@ -1,0 +1,19 @@
+#pragma once
+
+// WindowHost for a page: a View tree in a <canvas>, drawn with WebGL2.
+//
+// The page gives the canvas its size in CSS, and the tree follows it. A canvas
+// whose CSS leaves the size open keeps the one it has when the host is created.
+// run_event_loop() returns at once, since the page owns the event loop: keep
+// the host and the tree alive, and clean up in the close callback.
+
+#include <string>
+
+namespace vellum::web {
+
+/// Makes WindowHost::create() put its window in the canvas `canvas_selector`
+/// finds. Creation fails, with the reason in the log, when there is no such
+/// canvas, another window still has it, or the browser has no WebGL2.
+void install_browser_window_host(std::string canvas_selector = "#canvas");
+
+} // namespace vellum::web

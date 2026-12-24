@@ -106,6 +106,7 @@ def classify(paths: list[str]) -> tuple[bool, str]:
 GPU_RELEVANT = (
     re.compile(r"graphics/.*"),
     re.compile(r"gpu-runtime/.*"),
+    re.compile(r"web/host/.*"),
     re.compile(r"apps/.*\.(?:c|cc|cpp|cxx|h|hh|hpp|mm|metal|wgsl)"),
     re.compile(r".*\.(metal|wgsl)"),
     re.compile(r"provenance/third-party-lock\.json"),
