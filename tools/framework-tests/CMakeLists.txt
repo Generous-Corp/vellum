@@ -1372,6 +1372,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
         set_tests_properties(vellum.framework.${_linux_display_test} PROPERTIES
             RESOURCE_LOCK vellum-x11-display)
     endforeach()
+    # They wait a moment for the server. One that never answers is a failure, not
+    # a skip.
+    foreach(_linux_display_test IN ITEMS linux-sdl-window-x11 linux-plugin-view-host-x11
+            linux-plugin-view-host-x11-pixels)
+        add_test(NAME vellum.framework.${_linux_display_test}-no-server-failure
+            COMMAND "${CMAKE_COMMAND}"
+                -DTEST_EXECUTABLE=$<TARGET_FILE:vellum-framework-${_linux_display_test}-test>
+                -DTEST_ENVIRONMENT=DISPLAY=:32123
+                "-DEXPECTED_OUTPUT=does not answer"
+                -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+        set_tests_properties(vellum.framework.${_linux_display_test}-no-server-failure
+            PROPERTIES LABELS "framework;linux-host" TIMEOUT 90)
+    endforeach()
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES ${_vellum_linux_host_sources})
 endif()
