@@ -63,15 +63,23 @@ class ScanTest(unittest.TestCase):
 
     def test_a_personal_name_from_any_machine_fails(self) -> None:
         samples = {
-            b"\0/Users/jdoe/build/skia/x.cc\0": "/Users/jdoe/",
-            b"-I/home/jdoe/src/include": "/home/jdoe/",
-            b"file:///home/jdoe/x.map": "/home/jdoe/",
-            b"see https://example.com/a /home/jdoe/x": "/home/jdoe/",
-            rb"C:\Users\Jane Doe\src\x.cpp": "C:\\Users\\Jane Doe\\",
-            rb"c:\\users\\jdoe\\src": "c:\\\\users\\\\jdoe\\",
-            b"D:/Users/jdoe/x": "D:/Users/jdoe/",
-            b"x" * (scan.CHUNK - 9) + b"/Users/jdoe/x": "/Users/jdoe/",
+            b"\0/Users/jdoe/build/skia/x.cc\0": "/Users/jdoe",
+            b"-I/home/jdoe/src/include": "/home/jdoe",
+            b"file:///home/jdoe/x.map": "/home/jdoe",
+            b"see https://example.com/a /home/jdoe/x": "/home/jdoe",
+            b"http://localhost:5173/@fs/Users/jdoe/p/x.ts": "/Users/jdoe",
+            b'"cwd":"/Users/jdoe"': "/Users/jdoe",
+            b"HOME=/home/jdoe\0": "/home/jdoe",
+            rb'"\/Users\/jdoe\/x"': r"\/Users\/jdoe",
+            "/home/jos\u00e9/x".encode(): "/home/jos\u00e9",
+            "C:\\Users\\Jos\u00e9 M\\x".encode(): "C:\\Users\\Jos\u00e9 M",
+            rb"C:\Users\Jane Doe\src\x.cpp": r"C:\Users\Jane Doe",
+            rb"c:\\users\\jdoe\\src": r"c:\\users\\jdoe",
+            b"D:/Users/jdoe/x": "D:/Users/jdoe",
         }
+        # A name at every distance from the end of a read, where one window hands over to the next.
+        for before in range(1, 24):
+            samples[b"x" * (scan.CHUNK - before) + b"/Users/jdoe/x" + b" " * 600] = "/Users/jdoe"
         for content, expected in samples.items():
             with self.subTest(expected, size=len(content)):
                 status, report = self.run_main(self.archive({"sdk/lib/libx.dylib": content}))
@@ -92,7 +100,7 @@ class ScanTest(unittest.TestCase):
         status, report = self.run_main(path)
         self.assertEqual(status, 1)
         self.assertEqual(report["archives"][0]["hits"],
-                         [{"member": "sdk/x", "needle": "/Users/jdoe/", "where": "name"}])
+                         [{"member": "sdk/x", "needle": "/Users/jdoe", "where": "name"}])
 
     def test_shared_accounts_and_web_addresses_pass(self) -> None:
         # What the 0.2.12 archives carry on macOS, Linux and Windows.
@@ -101,6 +109,14 @@ class ScanTest(unittest.TestCase):
                         b'pick("/Users/me/Presets")', b"/home/and nothing else, so Space",
                         b"{@link http://www.currency-iso.org/en/home/tables/table-a1.html ISO 4217}"):
             with self.subTest(content):
+                status, report = self.run_main(self.archive({"sdk/x": content}))
+                self.assertEqual((status, report["archives"][0]["hits"]), (0, []))
+
+    def test_a_web_address_passes_wherever_a_read_ends(self) -> None:
+        address = b"http://www.currency-iso.org/en/home/tables/table-a1.html "
+        for before in [*range(0, 80, 4), *range(480, 600, 4)]:
+            with self.subTest(before):
+                content = b" " * (scan.CHUNK - before) + address + b" " * 800
                 status, report = self.run_main(self.archive({"sdk/x": content}))
                 self.assertEqual((status, report["archives"][0]["hits"]), (0, []))
 

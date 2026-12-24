@@ -11,9 +11,9 @@ The needles are the builder's exact roots. `--builder-roots-from-env` derives
 them on the runner: the runner directory (the parent of `_work`),
 RUNNER_WORKSPACE, RUNNER_TEMP, RUNNER_TOOL_CACHE, the per-user Darwin
 directory in its `/var` and `/private/var` spellings, and the home's
-`Library/` and dot entries. A generic `/Users/` rule would be wrong: the
-bundled node binary and the Skia provider carry `/Users/...` strings from
-their own, third-party build machines. A needle that is the home directory
+`Library/` and dot entries. The bundled node binary and the Skia provider carry
+`/Users/...` strings from their own, third-party build machines, so the builder's
+roots never include `/Users/` itself. A needle that is the home directory
 itself or an ancestor of it is dropped (the home's own `Library/` and dot
 entries cover it), so a runner whose work directory sits directly in the home
 cannot turn the scan into a `/Users/<name>/` rule. Any other needle with fewer
@@ -21,7 +21,9 @@ than two path components (`/Volumes/`) is refused.
 
 No path from any machine, a third-party one included, may name a person. A home
 directory (`/Users/<name>/`, `/home/<name>/`, `C:\\Users\\<name>\\`) fails unless its
-name is in SHARED_ACCOUNTS; a web address that contains `/home/` is not a path.
+name is in SHARED_ACCOUNTS. `/home/` inside a web address is not a path. A folder
+named `home` inside a longer path does fail: rename it, or add the name after it.
+UTF-16 text is not searched.
 
 The scan must read something: an archive with no members or no bytes fails.
 It reads every member's name, link target and bytes; it does not descend into
@@ -44,9 +46,12 @@ CHUNK = 4 * 1024 * 1024
 # Names that belong to no person: hosted runners, the machine that builds node,
 # the browser's home in Emscripten, Windows' shared folder, and `me` in examples.
 SHARED_ACCOUNTS = frozenset({b"runner", b"runneradmin", b"runner~1", b"admin", b"web_user", b"public", b"me"})
+# The name ends at a slash, a quote or a NUL. A slash may be escaped, as in JSON.
+_NAME = rb"[A-Za-z0-9._~\x80-\xff-]"
+_END = rb"(?=[\\/\"'\x00])"
 HOME_DIRECTORY = re.compile(
-    rb"(?:/Users|/home)/([A-Za-z0-9._~-]{1,64})/"
-    rb"|[A-Za-z]:[\\/]{1,2}[Uu][Ss][Ee][Rr][Ss][\\/]{1,2}([A-Za-z0-9._~-][A-Za-z0-9._~ -]{0,63})[\\/]")
+    rb"\\?/(?:Users|home)\\?/(" + _NAME + rb"{1,64})" + _END +
+    rb"|[A-Za-z]:[\\/]{1,2}[Uu][Ss][Ee][Rr][Ss][\\/]{1,2}(" + _NAME + rb"(?:" + _NAME + rb"| ){0,63})" + _END)
 WEB_ADDRESS = re.compile(rb"https?://[^\s\"'<>\x00]*\Z")
 # Longest match plus the text before it that WEB_ADDRESS looks at.
 HOME_CONTEXT = 256
@@ -87,11 +92,24 @@ def usable_needles(needles: list[str], home: str) -> tuple[list[str], list[str]]
     return kept, dropped
 
 
-def personal_homes(data: bytes) -> set[str]:
-    """The home directories in `data` whose name is not a known shared account."""
-    return {match.group().decode() for match in HOME_DIRECTORY.finditer(data)
-            if (match.group(1) or match.group(2)).lower() not in SHARED_ACCOUNTS
-            and not WEB_ADDRESS.search(data, max(0, match.start() - HOME_CONTEXT), match.start())}
+def personal_homes(data: bytes, judged: int = 0) -> set[str]:
+    """The home directories in `data` whose name is not a known shared account.
+
+    A match that ends within the first `judged` bytes is left out: the window
+    before read it with all of its context.
+    """
+    found = set()
+    for match in HOME_DIRECTORY.finditer(data):
+        if match.end() < judged or (match.group(1) or match.group(2)).lower() in SHARED_ACCOUNTS:
+            continue
+        if b"home" in match.group()[:7] and WEB_ADDRESS.search(
+                data, max(0, match.start() - HOME_CONTEXT), match.start()):
+            continue
+        try:
+            found.add(match.group().decode())
+        except UnicodeDecodeError:
+            pass  # bytes of a binary, not a name
+    return found
 
 
 def scan(archive: Path, needles: list[str]) -> tuple[list[dict[str, str]], int, int]:
@@ -109,7 +127,7 @@ def scan(archive: Path, needles: list[str]) -> tuple[list[dict[str, str]], int, 
             for text in texts:
                 # A link target may be the home directory itself, with no slash after it.
                 hits.extend({"member": member.name, "needle": home, "where": "name"}
-                            for home in sorted(personal_homes(text + b"/")))
+                            for home in sorted(personal_homes(text + b"\0")))
                 for needle, raw in encoded:
                     if raw in text:
                         hits.append({"member": member.name, "needle": needle, "where": "name"})
@@ -125,7 +143,7 @@ def scan(archive: Path, needles: list[str]) -> tuple[list[dict[str, str]], int, 
                 for needle, raw in encoded:
                     if needle not in found and raw in window:
                         found.add(needle)
-                found |= personal_homes(window)
+                found |= personal_homes(window, len(tail))
                 tail = window[-overlap:]
             hits.extend({"member": member.name, "needle": needle, "where": "content"}
                         for needle in sorted(found))
