@@ -76,8 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^publish-rehearsal/[1-9][0-9]*-[1-9][0-9]*$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; }
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            > "$RUNNER_TEMP/releases-before.json"
+          bash scripts/read_releases.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/releases-before.json"
           leftover_releases="$(jq -r '[.[][] | select(.tag_name | startswith("publish-rehearsal/")) | .tag_name] | join(" ")' \
             "$RUNNER_TEMP/releases-before.json")"
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/publish-rehearsal/" \
@@ -230,6 +229,12 @@ jobs:
     environment: app-key
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
     steps:
+      - name: Check out main's release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
       - name: Mint one-repository cleanup token
         id: token
         uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3
@@ -257,7 +262,7 @@ jobs:
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" --jq .message | head -n 1)" = "$message"
             tag_present=true
           fi
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          bash scripts/read_releases.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/releases.json"
           jq -e '[.[][]] | length > 0' "$RUNNER_TEMP/releases.json" > /dev/null
           rows="$(jq -r --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)] | .[] | "\(.id) \(.draft) \(.immutable)"' \
             "$RUNNER_TEMP/releases.json")"
@@ -271,7 +276,7 @@ jobs:
             echo "deleted tag $RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
           fi
           # Both must now be gone.
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases-after.json"
+          bash scripts/read_releases.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/releases-after.json"
           test "$(jq --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)] | length' "$RUNNER_TEMP/releases-after.json")" = 0
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" > /dev/null 2>&1; then
             echo "::error::tag $RELEASE_TAG is still present"

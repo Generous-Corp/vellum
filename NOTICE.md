@@ -632,8 +632,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## esbuild
 
-The optional macOS arm64 GPU SDK redistributes esbuild 0.28.1 and its matching
-platform binary for installed TS, JS, and JSX application bundling.
+The macOS arm64 and universal GPU SDKs redistribute esbuild 0.28.1 and its
+matching platform binaries for installed TS, JS, and JSX application bundling.
 
 MIT License
 
@@ -661,9 +661,10 @@ Vellum's own source is licensed under the MIT terms in `LICENSE.md`.
 
 ## TypeScript
 
-The optional macOS arm64 GPU SDK redistributes TypeScript 7.0.2 and its
+The macOS arm64 and universal GPU SDKs redistribute TypeScript 7.0.2 and its
 matching `@typescript/typescript-darwin-arm64` binary under `ui/node_modules/`
-for installed type checking of application code.
+for installed type checking of application code. The universal SDK adds the
+`@typescript/typescript-darwin-x64` binary.
 
 Copyright (c) Microsoft Corporation. Licensed under the Apache License,
 Version 2.0, reproduced in the "Apache License, Version 2.0" section above.
@@ -673,9 +674,10 @@ TypeScript incorporates.
 
 ## Node.js runtime
 
-The optional macOS arm64 GPU SDK redistributes the unmodified official
-Node.js 20.20.2 darwin-arm64 executable at `node/`, so authoring tools do not
-depend on the developer's Node.js installation.
+The macOS arm64 GPU SDK redistributes the unmodified official Node.js 20.20.2
+darwin-arm64 executable at `node/`, so authoring tools do not depend on the
+developer's Node.js installation. The universal SDK joins the official 20.20.2
+darwin-arm64 and darwin-x64 executables into one file there.
 
 Copyright Node.js contributors. Node.js is released under the MIT License
 and bundles third-party components under their own licenses. The complete

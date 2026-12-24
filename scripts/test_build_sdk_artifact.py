@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import inspect
 import importlib.util
@@ -281,6 +282,9 @@ class ProviderDsym(unittest.TestCase):
                 dwarf = Path(arguments[-1]) / "Contents/Resources/DWARF" / provider.name
                 dwarf.parent.mkdir(parents=True, exist_ok=True)
                 dwarf.write_bytes(random_root)
+                relocations = Path(arguments[-1]) / "Contents/Resources/Relocations/aarch64/provider.yml"
+                relocations.parent.mkdir(parents=True, exist_ok=True)
+                relocations.write_bytes(b"binary-path: '/tmp/vellum-sdk-artifact-abcdef12/install/p.dylib'\n")
 
             def fake_tool_output(arguments):
                 if "--uuid" in arguments:
@@ -295,8 +299,11 @@ class ProviderDsym(unittest.TestCase):
             with zipfile.ZipFile(sidecar) as archive:
                 dwarf_name = "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM/Contents/Resources/DWARF/" + provider.name
                 dwarf = archive.read(dwarf_name)
+                names = archive.namelist()
             self.assertNotIn(random_root, dwarf)
             self.assertIn(builder.MACHO_TEMP_ROOT + b"/src/provider.cpp\0", dwarf)
+            # The release's sidecar check refuses any file but the DWARF and Info.plist.
+            self.assertFalse([name for name in names if "Relocations" in name])
 
     def test_archive_ignores_dsym_file_mtimes_and_modes(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1146,11 +1153,93 @@ class NormalizeMachoDylibs(unittest.TestCase):
                  mock.patch.object(builder, "canonicalize_macho_temp_root",
                                    side_effect=lambda path: normalized.append(path.name)), \
                  mock.patch.object(builder, "rewrite_macho_uuid"), \
+                 mock.patch.object(builder, "clear_macho_signature_padding") as cleared, \
                  mock.patch.object(builder, "run",
                                    side_effect=lambda arguments, **_: signed.append(Path(arguments[-1]).name)):
                 builder.normalize_macho_dylibs(tree, "0" * 40, "darwin-arm64")
             self.assertEqual(normalized, ["libvellum-gpu.dylib", "libvellum-rmlui-core.0.1.10.dylib"])
             self.assertEqual(sorted(set(signed)), normalized)
+            self.assertEqual([call.args[0].name for call in cleared.call_args_list], normalized)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "needs the Apple linker, strip and codesign")
+class ReproducibleMachO(unittest.TestCase):
+    """Two builds of one source under different temporary roots must match."""
+
+    def build(self, root: Path, *flags: str) -> Path:
+        source = root / "source.cpp"
+        source.write_text("".join(f"int value_{n}() {{ return {n}; }}\n" for n in range(400))
+                          + "int main() { return value_7(); }\n")
+        built = root / "built"
+        for command in (
+            ["c++", "-arch", "x86_64", "-g", "-c", str(source), "-o", str(root / "source.o")],
+            ["c++", "-arch", "x86_64", *flags, str(root / "source.o"), "-o", str(built),
+             f"-Wl,-rpath,{root}/lib"],
+        ):
+            subprocess.run(command, check=True, capture_output=True)
+        return built
+
+    def pair(self, name: str, *flags: str) -> list[Path]:
+        paths = []
+        for token in ("aaaaaaaa", "bbbbbbbb"):
+            root = self.root / f"vellum-sdk-artifact-{token}"
+            root.mkdir()
+            built = self.build(root, *flags)
+            installed = root / "install" / name
+            installed.parent.mkdir(parents=True)
+            shutil.copy2(built, installed)
+            paths.append(installed)
+        return paths
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_a_dylib_signed_before_and_after_strip_is_identical(self):
+        paths = self.pair("lib/libvellum-skia-dawn-provider-x.dylib", "-dynamiclib")
+        self.assertNotEqual(paths[0].read_bytes(), paths[1].read_bytes())
+        for path in paths:
+            tree = path.parents[1]
+            builder.normalize_macho_dylibs(tree, "0" * 40, "darwin-x64", canonicalize_paths=False)
+            builder.run(["strip", "-S", str(path)])
+            builder.normalize_macho_dylibs(tree, "0" * 40, "darwin-x64")
+        self.assertEqual(paths[0].read_bytes(), paths[1].read_bytes())
+
+    def test_the_intel_probe_is_identical(self):
+        paths = self.pair("bin/vellum-gpu-adapter-probe")
+        for path in paths:
+            builder.run(["strip", "-S", str(path)])
+        self.assertNotEqual(paths[0].read_bytes(), paths[1].read_bytes())
+        for path in paths:
+            builder.normalize_darwin_binaries(
+                path.parents[1], "0" * 40, "darwin-x64", builder.sdk_profile("darwin-x64"))
+        self.assertEqual(paths[0].read_bytes(), paths[1].read_bytes())
+
+    def test_padding_is_cleared_and_the_signature_still_verifies(self):
+        path = self.pair("bin/tool")[0]
+        subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True, capture_output=True)
+        data = bytearray(path.read_bytes())
+        offset = 32
+        for _ in range(struct.unpack_from("<I", data, 16)[0]):
+            command, size = struct.unpack_from("<II", data, offset)
+            if command == 0x1D:
+                start, reserved = struct.unpack_from("<II", data, offset + 8)
+            offset += size
+        used = struct.unpack_from(">I", data, start + 4)[0]
+        self.assertGreater(reserved, used)
+        data[start + used:start + reserved] = b"\xa5" * (reserved - used)
+        path.write_bytes(data)
+        builder.clear_macho_signature_padding(path)
+        cleared = path.read_bytes()
+        self.assertEqual(cleared[start + used:start + reserved], bytes(reserved - used))
+        self.assertEqual(cleared[:start + used], bytes(data[:start + used]))
+        subprocess.run(["codesign", "--verify", "--strict", str(path)], check=True, capture_output=True)
+
+    def test_an_unsigned_binary_is_refused(self):
+        path = self.pair("bin/tool")[0]
+        with self.assertRaisesRegex(builder.ArtifactError, "exactly one LC_CODE_SIGNATURE"):
+            builder.clear_macho_signature_padding(path)
 
 
 
@@ -1387,13 +1476,24 @@ class TargetsAndToolchains(unittest.TestCase):
                 self.assertEqual(builder.target_name(), expected)
 
     def test_darwin_keeps_the_prefix_map_flags_for_every_language(self):
-        temporary = Path("/tmp/vellum-sdk-artifact-abcdefgh")
+        temporary = Path("/nowhere/vellum-sdk-artifact-abcdefgh")
         flags = builder.deterministic_build_flags("darwin-arm64", temporary, "/vellum-sdk-artifact")
         expected = (f"-ffile-prefix-map={temporary}=/vellum-sdk-artifact "
                     f"-fmacro-prefix-map={temporary}=/vellum-sdk-artifact "
                     f"-fdebug-prefix-map={temporary}=/vellum-sdk-artifact")
         self.assertEqual(flags, {f"CMAKE_{language}_FLAGS": expected
                                  for language in ("C", "CXX", "OBJC", "OBJCXX")})
+
+    def test_a_temporary_root_behind_a_link_is_mapped_in_both_spellings(self):
+        # A macOS temporary directory is under /var, which links to /private/var.
+        with tempfile.TemporaryDirectory() as text:
+            real = Path(text).resolve() / "real"
+            real.mkdir()
+            link = real.with_name("link")
+            link.symlink_to(real)
+            flags = builder.deterministic_build_flags("darwin-x64", link, "/c")["CMAKE_CXX_FLAGS"].split()
+        self.assertEqual(flags, [f"-f{kind}-prefix-map={root}=/c" for root in (link, real)
+                                 for kind in ("file", "macro", "debug")])
 
     def test_linux_always_links_a_build_id(self):
         flags = builder.deterministic_build_flags("linux-x64", Path("/t"), "/c")
@@ -1483,13 +1583,14 @@ class TargetProfiles(unittest.TestCase):
         self.assertIn('if profile and target.startswith("darwin-"):', source)
         self.assertIn("normalize_darwin_binaries(install_tree, commit, target, profile)", source)
 
-    def test_a_gpu_mirror_darwin_sdk_normalizes_dylibs_but_no_executables(self):
+    def test_a_gpu_mirror_darwin_sdk_normalizes_dylibs_and_the_installed_probe(self):
         with tempfile.TemporaryDirectory() as text, \
                 mock.patch.object(builder, "normalize_macho_dylibs") as dylibs, \
                 mock.patch.object(builder, "normalize_macho_executable") as executable:
+            probe = touch(Path(text), "bin/vellum-gpu-adapter-probe")
             builder.normalize_darwin_binaries(Path(text), COMMIT, "darwin-x64", builder.sdk_profile("darwin-x64"))
         dylibs.assert_called_once_with(Path(text), COMMIT, "darwin-x64")
-        executable.assert_not_called()
+        executable.assert_called_once_with(probe, COMMIT, "darwin-x64")
 
     def test_the_application_darwin_sdk_normalizes_dylibs_and_executables(self):
         with tempfile.TemporaryDirectory() as text, \
@@ -1603,6 +1704,22 @@ class InstalledMirrorBuildOrigin(unittest.TestCase):
             self.assertEqual(consumer.mirror_build_origin(Path(temporary), "darwin-arm64", "a" * 40),
                              "a" * 40)
 
+    def test_every_macos_sdk_names_the_one_macos_export(self):
+        record = {"schema": "vellum.framework-platform-closure.v1", "platform": "macos-arm64",
+                  "pulp_repository": "Generous-Corp/pulp", "pulp_sha": "b" * 40}
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "share/provenance/platform"
+            directory.mkdir(parents=True)
+            (directory / "record.json").write_text(json.dumps(record))
+            for target in ("darwin-arm64", "darwin-x64", "darwin-universal"):
+                self.assertEqual(consumer.mirror_build_origin(Path(temporary), target, "a" * 40), "b" * 40)
+            with self.assertRaises(ValidationError):
+                consumer.mirror_build_origin(Path(temporary), "linux-x64", "a" * 40)
+            for platform, target in (("linux-x64", "darwin-x64"), ("ios-device-arm64", "darwin-arm64")):
+                (directory / "record.json").write_text(json.dumps({**record, "platform": platform}))
+                with self.assertRaises(ValidationError):
+                    consumer.mirror_build_origin(Path(temporary), target, "a" * 40)
+
     def test_invalid_platform_records_do_not_fall_back_to_the_receipt(self):
         record = {"schema": "vellum.framework-platform-closure.v1", "platform": "macos-arm64",
                   "pulp_repository": "Generous-Corp/pulp", "pulp_sha": "b" * 40}
@@ -1692,7 +1809,6 @@ class InstalledSdkLauncher(unittest.TestCase):
 
 class IntelInstalledConsumerProbes(unittest.TestCase):
     def test_architecture_and_launcher_failures_refuse_a_receipt(self):
-        from contextlib import ExitStack
         from sdk_release_matrix import NATIVE_RELEASE_COMMANDS
 
         for failure in (None, "architecture", "launcher"):
@@ -1707,7 +1823,7 @@ class IntelInstalledConsumerProbes(unittest.TestCase):
                 commands = []
                 def run(command, **kwargs):
                     commands.append(command)
-                    if failure == "architecture" and command[:3] == ["lipo", "-verify_arch", "x86_64"]:
+                    if failure == "architecture" and command[0] == "lipo":
                         raise ValidationError("architecture probe failed")
                 stack.enter_context(mock.patch.object(consumer, "extract_archive", side_effect=extract))
                 stack.enter_context(mock.patch.object(consumer, "runtime_images", return_value={"gpu": "lib/libgpu.dylib"}))
@@ -1732,9 +1848,55 @@ class IntelInstalledConsumerProbes(unittest.TestCase):
                     self.assertTrue(receipt["checks"]["installed_x64_binaries"])
                     self.assertTrue(receipt["checks"]["installed_cli_identity"])
                     self.assertEqual([command for command in commands if command[0] == "lipo"], [
-                        ["lipo", "-verify_arch", "x86_64", str(prefix / "lib/libgpu.dylib")],
-                        ["lipo", "-verify_arch", "x86_64", str(prefix / "lib/libmirror.a")]])
+                        ["lipo", str(prefix / "lib/libgpu.dylib"), "-verify_arch", "x86_64"],
+                        ["lipo", str(prefix / "lib/libmirror.a"), "-verify_arch", "x86_64"]])
                     launcher.assert_called_once_with(prefix)
+
+    @unittest.skipUnless(os.name == "posix", "uses a shell script as lipo")
+    def test_the_architecture_probe_runs_under_xcode_16_4(self):
+        # That lipo takes every word after -verify_arch as an architecture, so
+        # it refuses a path there. Later ones accept either order.
+        from sdk_release_matrix import NATIVE_RELEASE_COMMANDS
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            tools = root / "tools"
+            tools.mkdir()
+            lipo = tools / "lipo"
+            lipo.write_text("""#!/bin/sh
+image=
+if [ "$1" != -verify_arch ]; then image=$1; shift; fi
+[ "$1" = -verify_arch ] || exit 64
+shift
+for arch in "$@"; do
+    case $arch in
+        x86_64|arm64) ;;
+        *) echo "lipo: unknown architecture specification flag: $arch" >&2; exit 1 ;;
+    esac
+    [ -n "$image" ] && [ "$(cat "$image")" = "$arch" ] || exit 1
+done
+""")
+            lipo.chmod(0o755)
+            stack.enter_context(mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}))
+            stack.enter_context(mock.patch.object(consumer, "runtime_images", return_value={}))
+            # The probe is done once the launcher check starts.
+            stack.enter_context(mock.patch.object(consumer, "validate_sdk_launcher",
+                                                  side_effect=ValidationError("reached the launcher")))
+            verification = {"target": "darwin-x64", "sha256": "a" * 64, "claims": {
+                "gpu_renderer": True, "targets": {target: {"commands": dict.fromkeys(NATIVE_RELEASE_COMMANDS, False)}
+                                                  for target in ("macos", "web")}}}
+            for name, arch, expected in (("intel", "x86_64", "reached the launcher"),
+                                         ("arm", "arm64", "command failed")):
+                def extract(*args):
+                    touch(args[1] / "sdk", "lib/cmake/Vellum/VellumConfig.cmake").write_text("Vellum::Gpu")
+                    touch(args[1] / "sdk", consumer.RUNTIME_IMAGES_MANIFEST)
+                    touch(args[1] / "sdk", "lib/libgpu.dylib").write_text(arch)
+                work = root / name
+                work.mkdir()
+                with self.subTest(image=arch), mock.patch.object(consumer, "extract_archive", side_effect=extract):
+                    with self.assertRaisesRegex(ValidationError, expected) as refused:
+                        consumer.validate_gpu_mirror_sdk(verification, work / "sdk.tar.gz", work)
+                    self.assertNotIn("unknown architecture", str(refused.exception))
 
 
 class ProfileInstallChecks(unittest.TestCase):

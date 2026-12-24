@@ -232,6 +232,10 @@ import rtti_ownership  # noqa: E402
 LIBRARY_GLOBS = ("*.dylib", "*.so", "*.so.*", "*.a", "*.dll")
 
 
+# Mach-O universal headers (FAT_MAGIC, FAT_MAGIC_64), big-endian on disk.
+FAT_MAGIC = (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
+
+
 class EvidenceError(RuntimeError):
     pass
 
@@ -475,32 +479,59 @@ def demangle(names: list[str]) -> list[str]:
     return [mapping[name] for name in names]
 
 
-def image_symbols(path: Path) -> list[str]:
+def slice_flags(path: Path) -> list[list[str]]:
+    """The nm flags that read each slice of `path`.
+
+    Apple's nm lists only the host's slice of a universal image, so the others
+    would pass unread. A single-architecture image needs no flag.
+    """
+    with path.open("rb") as image:
+        if image.read(4) not in FAT_MAGIC:
+            return [[]]
+    lipo = shutil.which("lipo")
+    if not lipo:
+        raise EvidenceError("lipo is required to read a universal image")
+    listed = subprocess.run([lipo, "-archs", str(path)], capture_output=True, text=True, check=False)
+    if listed.returncode or not listed.stdout.split():
+        raise EvidenceError(f"lipo failed on {path}: {listed.stderr.strip()}")
+    return [["-arch", arch] for arch in listed.stdout.split()]
+
+
+def nm_names(path: Path, *flags: str) -> list[str]:
     nm = shutil.which("nm")
     if not nm:
         raise EvidenceError("nm is required")
     # -j lists every defined and undefined symbol name, one per line.
-    listed = subprocess.run([nm, "-j", str(path)], capture_output=True, text=True, check=False)
+    listed = subprocess.run([nm, *flags, "-j", str(path)], capture_output=True, text=True, check=False)
     if listed.returncode:
         raise EvidenceError(f"nm failed on {path}: {listed.stderr.strip()}")
-    names = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    return [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+
+
+def image_symbols(path: Path) -> list[str]:
+    """Demangled symbols of `path`, those only a later slice lists included."""
+    slices = [nm_names(path, *flags) for flags in slice_flags(path)]
+    if not all(slices):
+        raise EvidenceError(f"a slice of {path} lists no symbols")
+    names = list(slices[0])
+    for others in slices[1:]:
+        seen = set(names)
+        names += [name for name in others if name not in seen]
     return [line for line in demangle(names) if line]
 
 
 def image_defined_symbols(path: Path) -> list[str]:
-    """Demangled symbols `path` defines: its symbols minus the undefined ones."""
-    nm = shutil.which("nm")
-    if not nm:
-        raise EvidenceError("nm is required")
-    runs = [subprocess.run([nm, *flags, str(path)], capture_output=True, text=True, check=False)
-            for flags in (["-j"], ["-j", "-u"])]
-    for run in runs:
-        if run.returncode:
-            raise EvidenceError(f"nm failed on {path}: {run.stderr.strip()}")
-    undefined = {line.strip() for line in runs[1].stdout.splitlines() if line.strip()}
-    names = [line.strip() for line in runs[0].stdout.splitlines()
-             if line.strip() and line.strip() not in undefined]
-    return [line for line in demangle(names) if line]
+    """Demangled symbols every slice of `path` defines: its symbols minus the undefined ones.
+
+    This serves only checks that require a symbol; forbidden symbols are read
+    with `image_symbols`, which reports what any slice lists.
+    """
+    slices = []
+    for flags in slice_flags(path):
+        undefined = set(nm_names(path, *flags, "-u"))
+        slices.append([name for name in nm_names(path, *flags) if name not in undefined])
+    everywhere = set(slices[0]).intersection(*slices[1:])
+    return [line for line in demangle([name for name in slices[0] if name in everywhere]) if line]
 
 
 def shipped_debt_headers(prefix: Path) -> dict[str, list[Path]]:
@@ -734,8 +765,8 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     pulp_kept_references = [hit for hits in referenced.values() for hit in hits]
     # An export counts only where a packaged library defines it: a library
     # that merely references the symbol does not provide it.
-    packaged_symbols = [symbol for names in defined_symbols.values() for symbol in names]
-    host_exports = [symbol for symbol in packaged_symbols
+    symbols_every_slice_defines = [symbol for names in defined_symbols.values() for symbol in names]
+    host_exports = [symbol for symbol in symbols_every_slice_defines
                     if any(re.search(pattern, symbol) for pattern in PLUGIN_VIEW_HOST_EXPORTS)]
     checks = {
         "no-widgets-gate-definition": not definition,
