@@ -31,6 +31,42 @@ std::string wrap_tree(std::string_view children) {
       "children":[)JSON") + std::string(children) + "]}}";
 }
 
+bool imported_form_state() {
+    using namespace vellum::authoring;
+    const std::string source = wrap_tree(R"JSON(
+        {"type":"view","id":"pressure","style":{"width":80,"height":20},
+         "events":{"change":"named:pressure"},
+         "importedFormState":{"native_theme":"native","ua_control":"range",
+           "ua_min":"0","ua_max":"100","ua_step":"any","ua_value":"65"},
+         "children":[]},
+        {"type":"view","id":"mute","importedFormState":{"native_theme":"native",
+           "ua_control":"checkbox","ua_checked":"1","ua_disabled":""},"children":[]}
+    )JSON");
+    RenderedApplication rendered;
+    std::string error;
+    if (!materialize_rendered_tree(source, rendered, &error) ||
+        rendered.imported_form_controls.size() != 2) {
+        std::cerr << "imported form state: " << error << '\n';
+        return false;
+    }
+    const auto& slider = rendered.imported_form_controls[0];
+    const auto& checkbox = rendered.imported_form_controls[1];
+    const bool retained =
+        slider.node_id == "pressure" && slider.kind == ImportedFormControl::Kind::range &&
+        slider.min == "0" && slider.max == "100" && slider.step == "any" &&
+        slider.value == "65" && slider.change_action == "named:pressure" &&
+        near(slider.bounds.width, 80) && checkbox.node_id == "mute" &&
+        checkbox.kind == ImportedFormControl::Kind::checkbox &&
+        checkbox.checked && checkbox.disabled;
+    const std::string malformed = wrap_tree(R"JSON(
+        {"type":"view","id":"pressure","importedFormState":{"native_theme":"native",
+           "ua_control":"range","ua_value":65},"children":[]}
+    )JSON");
+    return retained && !materialize_rendered_tree(malformed, rendered, &error) &&
+           error == "imported form state fields require bounded strings" &&
+           rendered.imported_form_controls.size() == 2;
+}
+
 bool box_material() {
     using namespace vellum::graphics;
     constexpr std::string_view content = R"JSON(
@@ -2707,7 +2743,7 @@ int main() {
 
 
 
-    return box_material() && rounded_border_corner_pixel_regression() && compositing_keys() &&
+    return imported_form_state() && box_material() && rounded_border_corner_pixel_regression() && compositing_keys() &&
            explicit_zero_layout() && transform_pivots_once() && transform_ignores_locale() &&
            image_nodes() && path_nodes() && plot_nodes() && grouping_keys() &&
            animation_tracks() && blend_mode_key() && token_receipts() && token_slots() &&
