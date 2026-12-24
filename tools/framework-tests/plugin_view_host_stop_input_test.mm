@@ -256,9 +256,9 @@ FRAMEWORK_TEST(a_screen_reader_still_reads_a_stopped_editor) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        return run_all();
+        return run_all(argc, argv);
     }
 }
