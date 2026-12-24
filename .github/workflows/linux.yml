@@ -159,7 +159,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends libjack-jackd2-dev ccache gdb
+          sudo apt-get install -y --no-install-recommends libjack-jackd2-dev ccache gdb valgrind
           cd "$RUNNER_TEMP" && git clone -q --filter=blob:none https://github.com/Generous-Corp/pulp pulp && cd pulp
           git checkout -q d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9
           at() { got=$(git write-tree); echo "tree $got: $1"; test "$got" = "$2"; }
@@ -170,6 +170,7 @@ jobs:
           for n in 5-retired 6-hide-frees; do git apply --index "$p/$n.patch"; done; at "with 9aefc80a2 and 784bcca49" d898f39df5f2c6822d0fd2a09486f0b1c11bb89a
           git apply --index "$p/9-callback.patch"; at "test 19e0fd344" bc4c373dd943f84139cb2b4f8e7154b893446070
           git apply --index "$p/10-port.patch"; at "port 93758aa07" ac47930e4f8961444fa2ca260c5412f1fc8492ac
+          git apply --index "$p/11-close.patch"; at "editor closed inside its own call, e2824f05c" c17a2c911ecd6f86892e9282c00ea53756f9a528
           git diff --cached --stat
           ./setup.sh --ci --deps-only > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -60 "$RUNNER_TEMP/setup.log"; exit 1; }
 
@@ -228,6 +229,43 @@ jobs:
           done
           exit "$rc"
 
+      - name: The real close under valgrind
+        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/vg.sh" <<'SH'
+          # vg.sh NAME: the CLAP and the VST3 case under valgrind; reads and writes of freed memory only.
+          cd "$RUNNER_TEMP/pulp/build/integrations/pulp-vellum-tests"
+          for f in CLAP VST3; do
+            log="$RUNNER_TEMP/vg-$1-$f.log"; rc=0
+            LP_NUM_THREADS=1 timeout 1500 xvfb-run -a valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-limit=no \
+              ./pulp-test-editor-formats-x11 "a scripted $f editor follows its host in an X11 window" > "$log" 2>&1 || rc=$?
+            n=$(grep -acE "Invalid (read|write|free)|Process terminating" "$log" || true)
+            echo "== $1 $f: exit $rc, $n invalid accesses"; grep -aE "ERROR SUMMARY|assertions|All tests passed|FAILED:" "$log" | cut -c1-200 | head -12
+            grep -aE -A45 "Invalid (read|write|free)|Process terminating" "$log" | cut -c1-260 | head -150
+            grep -aq "ERROR SUMMARY" "$log" || { echo "valgrind did not finish"; tail -20 "$log" | cut -c1-300; }
+          done
+          SH
+          bash "$RUNNER_TEMP/vg.sh" fixed
+          for f in CLAP VST3; do
+            grep -aq "ERROR SUMMARY" "$RUNNER_TEMP/vg-fixed-$f.log"
+            if grep -aqE "Invalid (read|write|free)|Process terminating" "$RUNNER_TEMP/vg-fixed-$f.log"; then echo "$f touches freed memory"; exit 1; fi
+          done
+
+      - name: Pulp's own test of a close inside a call
+        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pulp"
+          cmake --build build --parallel 4 --target pulp-test-vellum-scripted-wiring > "$RUNNER_TEMP/wiring.log" 2>&1 || {
+            grep -nE "error:|FAILED|undefined" "$RUNNER_TEMP/wiring.log" | cut -c1-400 | head -30; exit 1; }
+          exe=$(find build -name pulp-test-vellum-scripted-wiring -type f -perm -u+x | head -1); test -n "$exe"
+          export CI=0 PULP_HEADLESS=0 PULP_TEST_MODE=0 PULP_DISABLE_PLUGIN_EDITOR=0 PULP_EDITOR_PREWARM=1 DISPLAY=:0
+          "$exe" "[close-in-call]" 2>&1 | tee "$RUNNER_TEMP/w.txt" | tail -30; grep -q "All tests passed" "$RUNNER_TEMP/w.txt"
+          valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-exitcode=99 --show-mismatched-frees=no "$exe" "[close-in-call]" 2>&1 | cut -c1-260 | tail -80
+
       - name: Where it crashes
         env:
           MALLOC_PERTURB_: "165"
@@ -249,13 +287,26 @@ jobs:
           cd "$RUNNER_TEMP/pulp"; p="$GITHUB_WORKSPACE/.github/pulp-x11"
           git apply --index -R "$p/6-hide-frees.patch"; git apply --index -R "$p/2-idle.patch"
           git apply --index "$p/control/6-hide-frees-without-idle.patch"
-          test "$(git write-tree)" = d7de67b786de9f0875de9469f7e12498eff87b48
+          test "$(git write-tree)" = a704668c094b5eb12704161659d74440f21a0c63
           bash "$RUNNER_TEMP/b.sh" idle
           ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c1.log" && rc=0 || rc=$?
           git apply --index -R "$p/control/6-hide-frees-without-idle.patch"
           git apply --index "$p/2-idle.patch"; git apply --index "$p/6-hide-frees.patch"
-          test "$(git write-tree)" = ac47930e4f8961444fa2ca260c5412f1fc8492ac
+          test "$(git write-tree)" = c17a2c911ecd6f86892e9282c00ea53756f9a528
           test "$rc" -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c1.log"
+
+      - name: Control 3, without the close fix in Pulp
+        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pulp"
+          test "$(git write-tree)" = c17a2c911ecd6f86892e9282c00ea53756f9a528
+          git apply --index -R "$GITHUB_WORKSPACE/.github/pulp-x11/11-close.patch"
+          test "$(git write-tree)" = ac47930e4f8961444fa2ca260c5412f1fc8492ac
+          bash "$RUNNER_TEMP/b.sh" close
+          bash "$RUNNER_TEMP/vg.sh" control3
+          grep -aqE "Invalid (read|write|free)" "$RUNNER_TEMP/vg-control3-CLAP.log"
 
       - name: Control 2, without the X11 parent commits
         if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
@@ -263,6 +314,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/pulp"
+          if [ "$(git write-tree)" = c17a2c911ecd6f86892e9282c00ea53756f9a528 ]; then git apply --index -R "$GITHUB_WORKSPACE/.github/pulp-x11/11-close.patch"; fi
           test "$(git write-tree)" = ac47930e4f8961444fa2ca260c5412f1fc8492ac
           git apply --index -R "$GITHUB_WORKSPACE/.github/pulp-x11/1-parent.patch"
           test "$(git write-tree)" = f8f0760fc2297511991549d5a2f9b9793dd6a7a9
