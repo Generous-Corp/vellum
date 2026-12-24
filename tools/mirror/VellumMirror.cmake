@@ -492,10 +492,6 @@ if(TARGET pulp-view-core AND APPLE)
         target_sources(pulp-view-core PRIVATE
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/mac/gpu_plugin_editor_host_mac.mm"
             "${PROJECT_SOURCE_DIR}/framework/core/view/platform/mac/window_host_mac_metal_view.mm")
-        # Lets Vellum's own tests force GPU and frame failures; never in a released SDK.
-        if(VELLUM_BUILD_TESTS)
-            target_compile_definitions(pulp-view-core PRIVATE VELLUM_HOST_TEST_FAULTS=1)
-        endif()
     endif()
     target_include_directories(pulp-view-core PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/view/include")
