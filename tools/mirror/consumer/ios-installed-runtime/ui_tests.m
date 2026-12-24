@@ -225,21 +225,17 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [self waitFor:kCyan at:kButton zoom:1 name:@"held-press-ended"];
 }
 
-// VELLUM_TEST_GPU_STARTS_FAIL makes a host's first GPU starts fail. One failure must not
+// VELLUM_TEST_GPU_STARTS_FAIL makes a window's first GPU starts fail. One failure must not
 // leave it blank. With more failures than tries it stays blank, so the setting does work.
-- (void)requireDrawingAfterAFailedGpuStart:(NSString *)mode {
-    [self launch:mode failedGpuStarts:@"99"];
+- (void)testWindowDrawsAfterAFailedGpuStart {
+    [self launch:@"window" failedGpuStarts:@"99"];
     [NSThread sleepForTimeInterval:4];
-    Shot *blank = [self shot:[mode stringByAppendingString:@"-never-started"]];
+    Shot *blank = [self shot:@"never-started"];
     XCTAssertNotNil(cornersFault(blank, whole(blank)), @"the GPU started although every start should fail");
-    [self launch:mode failedGpuStarts:@"1"];
-    [self waitForCorners:[mode stringByAppendingString:@"-started-late"]];
-    [self requireMovingStrip:[mode stringByAppendingString:@"-started-late"]];
+    [self launch:@"window" failedGpuStarts:@"1"];
+    [self waitForCorners:@"started-late"];
+    [self requireMovingStrip:@"started-late"];
 }
-
-- (void)testWindowDrawsAfterAFailedGpuStart { [self requireDrawingAfterAFailedGpuStart:@"window"]; }
-
-- (void)testEditorDrawsAfterAFailedGpuStart { [self requireDrawingAfterAFailedGpuStart:@"editor"]; }
 
 // UIKit cancels the touch while the finger is still down. That is not a click.
 - (void)testCancelledTouch {

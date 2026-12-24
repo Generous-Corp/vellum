@@ -483,7 +483,6 @@ private:
 #include "include/core/SkMilestone.h"
 #include "ios_frame_request.hpp"
 #include <vellum/render/gpu_proc_installer.hpp>
-#include <vellum/render/gpu_start.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/render_loop.hpp>
 #include <vellum/render/skia_surface.hpp>
@@ -583,10 +582,7 @@ public:
                 UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             metal_view_.onWindowChange = ^{ this->handle_window_change(); };
             metal_view_.onLayout = ^{ this->handle_layout(); };
-            metal_view_.onActive = ^{
-                if (!skia_surface_) gpu_start_.allow_retries(render::GpuStart::Clock::now());
-                restart_frames(needs_repaint_, retry_);
-            };
+            metal_view_.onActive = ^{ restart_frames(needs_repaint_, retry_); };
 
             // Native drag-and-drop. Map a drop point through the Metal view's
             // LIVE pointTransform (the inverse design-viewport map touches use).
@@ -628,9 +624,34 @@ public:
             // "Not yet" until the pair below actually exists, so a consumer
             // observing mid-construction never reads the null as "CPU host".
             mark_gpu_surface_pending();
-            gpu_start_.attempt(render::GpuStart::Clock::now(), [this] { return start_gpu(); });
-            publish_gpu_surface(gpu_surface_.get(), gpu_surface_ ? GpuSurfaceState::ready
-                                                                 : GpuSurfaceState::unavailable);
+            // A plug-in has no app code to register Dawn, so the editor does.
+            std::string proc_error;
+            if (render::ensure_editor_dawn_procs(&proc_error))
+                gpu_surface_ = render::GpuSurface::create_dawn();
+            else
+                runtime::log_error("Plug-in editor: no GPU painting, Dawn is not available: {}",
+                                   proc_error);
+            if (gpu_surface_) {
+                render::GpuSurface::Config gpu_cfg{};
+                gpu_cfg.width = pw;
+                gpu_cfg.height = ph;
+                gpu_cfg.native_surface_handle = (__bridge void*)layer;
+                if (gpu_surface_->initialize(gpu_cfg)) {
+                    render::SkiaSurface::Config skia_cfg{};
+                    skia_cfg.width = opts.size.width;
+                    skia_cfg.height = opts.size.height;
+                    skia_cfg.scale_factor = static_cast<float>(scale_);
+                    skia_surface_ = render::SkiaSurface::create(*gpu_surface_, skia_cfg);
+                    if (!skia_surface_) gpu_surface_.reset();
+                } else {
+                    gpu_surface_.reset();
+                }
+            }
+            // Publish the decided state exactly once, either way.
+            publish_gpu_surface(gpu_surface_.get(),
+                                gpu_surface_ && skia_surface_
+                                    ? GpuSurfaceState::ready
+                                    : GpuSurfaceState::unavailable);
         }
     }
 
@@ -703,7 +724,7 @@ public:
     void set_nominal_frame_dt(float dt) { frame_pump_.set_nominal_dt(dt); }
 
     void tick(double frame_time) {
-        const auto alive = alive_;  // outlives a host that a callback below destroys
+        const auto alive = alive_;  // outlives a host that the callback destroys
         if (!alive->load(std::memory_order_acquire)) return;
         // Pump idle (scripted poll: async results, timers, rAF) FIRST so any
         // request_repaint they trigger is seen below.
@@ -718,11 +739,6 @@ public:
             needs_repaint_.store(true, std::memory_order_relaxed);
         }
         const auto now = render::FrameRetry::Clock::now();
-        if (gpu_start_.take_due(now) && gpu_start_.attempt(now, [this] { return start_gpu(); })) {
-            restart_frames(needs_repaint_, retry_);
-            publish_gpu_surface(gpu_surface_.get(), GpuSurfaceState::ready);
-            if (!alive->load(std::memory_order_acquire)) return;
-        }
         const bool draw = take_frame_request(needs_repaint_, retry_, now);
         render::apply_display_rate_change((__bridge void*)display_link_,
                                           rate_boost_.on_vsync(draw));
@@ -868,7 +884,6 @@ private:
     std::atomic<bool> needs_repaint_{false};
     // Redraws a failed frame after a delay, a limited number of times.
     render::FrameRetry retry_;
-    render::GpuStart gpu_start_;
     // Requests the panel maximum frame rate while frames are drawn.
     render::DisplayRateBoost rate_boost_;
     CADisplayLink* display_link_ = nil;
@@ -886,40 +901,6 @@ private:
     // the main run loop and stop on -invalidate, but the token makes a racing
     // teardown safe and matches the cross-platform contract.
     std::shared_ptr<std::atomic<bool>> alive_;
-
-    // Creates the surfaces at the editor's present size. False leaves neither.
-    // The caller publishes them: an observer may close the editor.
-    bool start_gpu() {
-        // A plug-in has no app code to register Dawn, so the editor does.
-        std::string proc_error;
-        if (!render::ensure_editor_dawn_procs(&proc_error)) {
-            runtime::log_error("Plug-in editor: no GPU painting, Dawn is not available: {}",
-                               proc_error);
-            return false;
-        }
-        gpu_surface_ = render::GpuSurface::create_dawn();
-        if (!gpu_surface_) {
-            runtime::log_error("Plug-in editor: no GPU painting, this build has no Dawn device");
-            return false;
-        }
-        // GpuSurface takes physical pixels, SkiaSurface the logical size and the scale.
-        render::GpuSurface::Config gpu_config{};
-        gpu_config.width = static_cast<uint32_t>(size_.width * scale_);
-        gpu_config.height = static_cast<uint32_t>(size_.height * scale_);
-        gpu_config.native_surface_handle = (__bridge void*)[metal_view_ metalLayer];
-        if (gpu_surface_->initialize(gpu_config)) {
-            render::SkiaSurface::Config skia_config{};
-            skia_config.width = size_.width;
-            skia_config.height = size_.height;
-            skia_config.scale_factor = static_cast<float>(scale_);
-            skia_surface_ = render::SkiaSurface::create(*gpu_surface_, skia_config);
-        }
-        if (skia_surface_ && skia_surface_->is_available()) return true;
-        runtime::log_error("Plug-in editor: no GPU painting, the surface did not start");
-        skia_surface_.reset();
-        gpu_surface_.reset();
-        return false;
-    }
 
     // Prefer the view's window-screen scale; fall back to the view's own
     // content scale, then the main screen. Updated on layout / window change.
