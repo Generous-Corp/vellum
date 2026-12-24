@@ -236,8 +236,8 @@ public:
             owned,
         };
         /// Defaults to a plug-in host's sharing. A standalone or app window
-        /// that embeds this host sets `owned`. macOS honours it; other
-        /// platform hosts deliver keys as before.
+        /// that embeds this host sets `owned`. macOS and Windows honour it;
+        /// other platform hosts deliver keys as before.
         Keyboard keyboard = Keyboard::shared_with_host;
 
         /// The caller presents the open frame. attach_to_parent() parents the

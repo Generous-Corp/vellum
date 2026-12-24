@@ -1395,9 +1395,15 @@ if(WIN32)
     # These share the desktop's cursor, focus and topmost windows.
     set_tests_properties(vellum.framework.windows-editor-pointer
         PROPERTIES RESOURCE_LOCK windows-desktop)
+    vellum_add_framework_test(windows-editor-keyboard
+        SOURCES windows_editor_keyboard_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-keyboard
+        PROPERTIES RESOURCE_LOCK windows-desktop)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        windows_accessibility_test.cpp windows_editor_pointer_test.cpp)
+        windows_accessibility_test.cpp windows_editor_pointer_test.cpp
+        windows_editor_keyboard_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
