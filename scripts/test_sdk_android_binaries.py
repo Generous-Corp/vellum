@@ -91,7 +91,7 @@ class InstalledLibraries(AndroidTree):
 
     def test_a_hidden_jni_load_hook_and_jni_methods_pass(self):
         self.write("lib/libprovider.so", make_library(
-            defines=("Java_com_vellum_render_VellumGpuSurface_nativeAttach",),
+            defines=("Java_com_vellum_render_VellumGpuSurface_nativeCreate",),
             local=("JNI_OnLoad",), hidden=("JNI_OnLoad",)))
         android.check_android_libraries(self.install, TARGET)
 
@@ -114,8 +114,21 @@ class InstalledLibraries(AndroidTree):
             with self.subTest(present=present):
                 self.write("lib/libprovider.so", make_library(defines=(window, *present)))
                 self.refuse("do not export PluginViewHost::create")
-        self.write("lib/libprovider.so", make_library(defines=(window, *editor)))
+        self.write("lib/libprovider.so",
+                   make_library(defines=(window, *editor, *android.JAVA_METHODS)))
         android.check_android_libraries(self.install, TARGET)
+
+    def test_the_java_methods_are_exactly_the_listed_ones(self):
+        view_core = (android.WINDOW_HOST_CREATE, *android.EDITOR_HOST_CREATE)
+        for name in sorted(android.JAVA_METHODS):
+            with self.subTest(missing=name):
+                self.write("lib/libprovider.so", make_library(
+                    defines=(*view_core, *(android.JAVA_METHODS - {name}))))
+                self.refuse(f"do not export Java methods: {name}$")
+        extra = "Java_com_vellum_view_VellumView_nativeTouch"
+        self.write("lib/libprovider.so", make_library(
+            defines=(*view_core, *android.JAVA_METHODS, extra)))
+        self.refuse(f"export unlisted Java methods: {extra}$")
 
     def test_a_tree_without_checkable_libraries_is_refused(self):
         self.install.mkdir()

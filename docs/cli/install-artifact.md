@@ -379,6 +379,18 @@ start without the one it defines. Drive the view from an Android `Surface`
 instead. The SDL window host also registers no accessibility provider on
 Android or iOS, so TalkBack and VoiceOver find nothing in it.
 
+An Android app declares these static native methods to reach the libraries. The SDK
+ships no Java classes, and no released name is removed:
+
+| Class | Methods |
+| --- | --- |
+| `com.vellum.VellumFileProvider` | `nativeInitAssets(Context)`, `nativeSetAppDataDir(String)` |
+| `com.vellum.VellumPermissions` | `nativeOnPermissionResult(int, boolean)` |
+| `com.vellum.render.VellumGpuSurface` | `nativeCreate(Surface, int, int, float)`, `nativeResize(int, int)`, `nativeDestroy()` |
+
+The libraries also export three `com.pulp` names. They are for Pulp's own app and
+are not public API.
+
 The Android libraries ship without debug information. The builder writes it to
 `vellum-sdk-<version>-<target>-symbols.zip` beside the SDK archive, with one
 debug file per shared library, under the library's install path and with its

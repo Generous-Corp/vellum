@@ -489,6 +489,12 @@ if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(pulp-view-core PRIVATE X11::X11)
 endif()
 
+# The com.vellum names an app declares for the platform library.
+if(TARGET pulp-platform AND CMAKE_SYSTEM_NAME STREQUAL "Android")
+    target_sources(pulp-platform PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/platform/platform/android/vellum_java_names.cpp")
+endif()
+
 # Android has no editor host. PluginViewHost::create refuses there.
 if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Android")
     target_sources(pulp-view-core PRIVATE
