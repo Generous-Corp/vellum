@@ -162,8 +162,8 @@ def reconcile_npm_binaries(arm: dict, intel: dict, arm_dirs: set, intel_dirs: se
         varying = {"name", "cpu"}
         if label == "esbuild":
             varying.add("description")
-            for package, cpu in zip(packages, ("arm64", "x64")):
-                if package.get("description") != f"The darwin-{cpu} binary for esbuild, a JavaScript bundler.":
+            for package, system in zip(packages, ("macOS ARM 64-bit", "macOS 64-bit")):
+                if package.get("description") != f"The {system} binary for esbuild, a JavaScript bundler.":
                     raise ValueError("esbuild package description differs")
         if {k: v for k, v in packages[0].items() if k not in varying} != {
                 k: v for k, v in packages[1].items() if k not in varying}:
@@ -193,6 +193,18 @@ def reconcile_npm_binaries(arm: dict, intel: dict, arm_dirs: set, intel_dirs: se
         raise ValueError("npm installed lock differs outside the architecture packages")
     locks[0]["packages"].update(combined)
     arm[lock_path] = intel[lock_path] = (json_bytes(locks[0]), arm[lock_path][1])
+
+
+def reconcile_package_config(arm: dict, intel: dict) -> None:
+    """Let the CMake package accept either architecture, or both, which the joined libraries now carry."""
+    name = "sdk/lib/cmake/Vellum/VellumConfig.cmake"
+    line = 'set(_vellum_package_architectures "{}")\n'
+    for files, architecture in ((arm, "arm64"), (intel, "x86_64")):
+        data, mode = files[name]
+        own = line.format(architecture).encode()
+        if data.count(own) != 1:
+            raise ValueError(f"CMake package config does not declare exactly {architecture}")
+        files[name] = (data.replace(own, line.format("arm64;x86_64").encode()), mode)
 
 
 def combine_sidecar(arm: Path, intel: Path, output: Path) -> None:
@@ -241,6 +253,7 @@ def combine_archive(arm: Path, intel: Path, output: Path) -> dict[str, object]:
             raise ValueError("SDK profile or source metadata differs between universal legs")
         special = {"metadata.json", "node/provenance.json"}
         reconcile_npm_binaries(arm_files, intel_files, arm_dirs, intel_dirs)
+        reconcile_package_config(arm_files, intel_files)
     if set(arm_files) != set(intel_files) or arm_dirs != intel_dirs:
         missing_arm = sorted(set(intel_files) - set(arm_files))
         missing_intel = sorted(set(arm_files) - set(intel_files))

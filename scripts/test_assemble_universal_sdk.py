@@ -145,12 +145,15 @@ class UniversalAssemblyTest(unittest.TestCase):
             "sdk/lib/libvellum-gpu.dylib": b"\xcf\xfa\xed\xfe" + cpu.encode(),
             "sdk/lib/libconsumer.a": b"!<arch>\n" + cpu.encode(),
             "sdk/include/application.h": b"application API",
+            "sdk/lib/cmake/Vellum/VellumConfig.cmake":
+                f'set(_vellum_package_architectures "{"arm64" if cpu == "arm64" else "x86_64"}")\n'.encode(),
             "node/bin/node": b"\xcf\xfa\xed\xfe node" + cpu.encode(),
             "node/LICENSE": b"Node license " * 20,
         }
         root = f"ui/node_modules/@esbuild/darwin-{cpu}/"
         package = {"name": "@esbuild/darwin-" + cpu, "cpu": [cpu], "os": ["darwin"],
-                   "version": "0.24.0", "description": f"The darwin-{cpu} binary for esbuild, a JavaScript bundler."}
+                   "version": "0.24.0", "description": "The macOS ARM 64-bit binary for esbuild, a JavaScript bundler."
+                   if cpu == "arm64" else "The macOS 64-bit binary for esbuild, a JavaScript bundler."}
         files[root + "package.json"] = json.dumps(package).encode()
         files[root + "README.md"] = cpu.encode()
         files[root + "bin/esbuild"] = b"\xcf\xfa\xed\xfe esbuild" + cpu.encode()
@@ -206,10 +209,18 @@ class UniversalAssemblyTest(unittest.TestCase):
                 self.assertIn(b"x64", data)
             package = json.loads(files[f"ui/node_modules/@typescript/typescript-darwin-{cpu}/package.json"][0])
             self.assertEqual(package["cpu"], [cpu])
+        self.assertEqual(files["sdk/lib/cmake/Vellum/VellumConfig.cmake"][0],
+                         b'set(_vellum_package_architectures "arm64;x86_64")\n')
         lock = json.loads(files["ui/node_modules/.package-lock.json"][0])["packages"]
         self.assertEqual({name for name in lock if "darwin" in name}, {
             f"node_modules/{stem}{cpu}" for stem in ("@esbuild/darwin-", "@typescript/typescript-darwin-")
             for cpu in ("arm64", "x64")})
+
+    def test_a_package_config_for_the_wrong_architecture_is_refused(self):
+        arm, intel = self.native_payload("darwin-arm64"), self.native_payload("darwin-x64")
+        name = "sdk/lib/cmake/Vellum/VellumConfig.cmake"
+        with self.assertRaisesRegex(ValueError, "does not declare exactly x86_64"):
+            assembler.reconcile_package_config({name: (arm[name], 0o644)}, {name: (arm[name], 0o644)})
 
     def test_an_unexpected_npm_package_difference_is_refused(self):
         root = "ui/node_modules/@typescript/typescript-darwin-x64/"
