@@ -28,10 +28,13 @@ same for all of them:
     digest. Everywhere but Windows the second build runs in a separate build
     directory. Windows is the one exception (same-path rebuild, a weaker proof:
     it shows nothing about another directory), and its descriptor must say so
-    in "rebuild". Measured on both architectures, two directories differ only
-    in each object's S_OBJNAME record in .debug$S, which holds the object's
-    absolute path, and in the checksums and offsets that follow from it; code,
-    data, relocations and symbols are identical.
+    in "rebuild". Measured on both architectures at Pulp
+    45305599a2b5ec02f2199255007e83c9423289ca, not at the pinned commit: two
+    directories differ in each object's S_OBJNAME record in .debug$S, which
+    holds the object's absolute path, in the checksums and offsets that follow
+    from it, and in each object header's TimeDateStamp (probably a -Brepro
+    content hash, not proven); code, data, relocations and symbols are
+    identical.
     https://github.com/Generous-Corp/vellum/issues/1573 tracks removing the
     exception;
   * the manifest must name the same platform, commit, archive digest, size and
@@ -104,7 +107,8 @@ TAG_PREFIXES = {
     "windows-arm64": "artifact/pulp-view-audio-windows-arm64",
     "windows-x64": "artifact/pulp-view-audio-windows-x64",
 }
-# The rebuild that proves a platform's archive repeats byte for byte.
+# The rebuild that proves a platform's archive repeats byte for byte (on
+# Windows, only at the same path).
 SEPARATE_DIR, SAME_PATH = "separate-build-dir", "same-path-rebuild"
 REBUILD_KINDS = {platform: SAME_PATH if platform.startswith("windows-") else SEPARATE_DIR
                  for platform in TAG_PREFIXES}
