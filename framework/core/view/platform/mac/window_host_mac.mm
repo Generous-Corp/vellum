@@ -351,7 +351,9 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
     // needs the difference to size its scroll step.
     const vellum::view::WheelAttributes attributes{modifiers_from_ns_flags(event.modifierFlags),
                                                    event.hasPreciseScrollingDeltas == YES};
-    vellum::view::deliver_mouse_wheel(*self.rootView, pt, static_cast<float>(event.scrollingDeltaX),
+    // AppKit's values say how far the content moves; ours how far the view does,
+    // positive to the right and down.
+    vellum::view::deliver_mouse_wheel(*self.rootView, pt, static_cast<float>(-event.scrollingDeltaX),
                                       static_cast<float>(-event.scrollingDeltaY), attributes, host);
 }
 
