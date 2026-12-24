@@ -818,8 +818,8 @@ public:
     /// Call it from any thread. It only sets an atomic flag: it takes no lock,
     /// waits for nothing, runs no view code, and may be called twice. The caller
     /// keeps the host alive until it returns. False means that this host does not
-    /// support it, and input can still arrive. The macOS editor host returns
-    /// true.
+    /// support it, and input can still arrive. The macOS and Windows editor hosts
+    /// return true.
     ///
     /// An input event that the main thread is already handling when this is
     /// called may still finish. One event can make several callbacks (a release,

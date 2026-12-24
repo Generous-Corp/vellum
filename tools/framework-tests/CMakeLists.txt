@@ -1421,6 +1421,13 @@ if(WIN32)
     set_tests_properties(vellum.framework.windows-editor-drop
         PROPERTIES RESOURCE_LOCK windows-desktop)
     target_link_libraries(vellum-framework-windows-editor-drop-test PRIVATE ole32 shell32)
+    vellum_add_framework_test(windows-editor-stop-input
+        SOURCES windows_editor_stop_input_test.cpp
+        UNITS Vellum::MirrorView_core)
+    set_tests_properties(vellum.framework.windows-editor-stop-input
+        PROPERTIES RESOURCE_LOCK windows-desktop TIMEOUT 120)
+    target_link_libraries(vellum-framework-windows-editor-stop-input-test
+        PRIVATE ole32 oleaut32)
     vellum_add_framework_test(windows-sdl-window-wheel
         SOURCES windows_sdl_window_wheel_test.cpp
         UNITS Vellum::MirrorView_core)
@@ -1429,7 +1436,7 @@ else()
         windows_accessibility_test.cpp windows_editor_pointer_test.cpp
         windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp
         windows_editor_cpu_paint_test.cpp windows_editor_drop_test.cpp
-        windows_sdl_window_wheel_test.cpp)
+        windows_sdl_window_wheel_test.cpp windows_editor_stop_input_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no

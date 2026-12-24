@@ -36,8 +36,9 @@
 - New: `PluginViewHost::stop_input()` ends all input to an editor's views, from
   any thread and without waiting. It is for a plug-in whose processor goes away
   while its editor is still open. No view hears of the input that this cuts off,
-  and keys go to the host application. The macOS editor supports it; other
-  hosts return false. The header says what can still run afterwards.
+  keys go to the host application, and a screen reader can read but no longer
+  change anything. The macOS and Windows editors support it;
+  other hosts return false. The header says what can still run afterwards.
 
 ## 0.2.0
 

@@ -708,7 +708,9 @@ public:
         if (end_editor_key_input(root_) && *alive) repaint();
     }
 
-    bool needs_keyboard() const { return !shares_keyboard_ || editor_needs_keyboard(root_); }
+    bool needs_keyboard() const {
+        return !input_stopped() && (!shares_keyboard_ || editor_needs_keyboard(root_));
+    }
 
     // Windows asks for the cursor again on every move.
     void apply_cursor() const {
@@ -756,6 +758,9 @@ public:
     }
 
     bool is_destroying() const { return destroying_; }
+
+protected:
+    bool supports_stop_input() const noexcept override { return true; }
 
 private:
     bool has_design_viewport() const {
