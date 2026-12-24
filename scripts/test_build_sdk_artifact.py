@@ -2191,6 +2191,16 @@ class SignedVendorBinaries(unittest.TestCase):
                 sdk_native_binaries.rewrite_builder_roots(tree, [root])
             self.assertEqual((tree / "a.lib").read_bytes(), content)
 
+    def test_a_text_file_naming_a_builder_directory_is_refused_not_rewritten(self):
+        root = r"D:\a\vellum\vellum"
+        content = b'set(DEP_DIR "D:/a/vellum/vellum/deps")\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            tree = Path(temporary)
+            (tree / "VellumConfig.cmake").write_bytes(content)
+            with self.assertRaisesRegex(builder.ArtifactError, "still name a builder directory: VellumConfig"):
+                sdk_native_binaries.rewrite_builder_roots(tree, [root])
+            self.assertEqual((tree / "VellumConfig.cmake").read_bytes(), content)
+
     def test_no_program_database_path_is_left_and_the_checksum_holds(self):
         with tempfile.TemporaryDirectory() as temporary:
             image = Path(temporary) / "a.dll"
