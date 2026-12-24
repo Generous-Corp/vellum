@@ -450,6 +450,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_android_installed_consumer.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_ios_static_provider.py",
         "isolated": true
       },

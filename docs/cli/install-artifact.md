@@ -371,14 +371,30 @@ and on dispatch, compares the archives and retains separate per-ABI evidence.
 Releases carry no Android or iOS SDK yet. These archives do not prove
 installed consumption, lifecycle, input or Vulkan readback on a device.
 
-An Android SDK carries no emoji font of its own and draws color emoji with the
-device's font. A device with no system emoji font shows no color emoji.
+An Android SDK carries no emoji font of its own. A `View` draws color emoji with
+the device's font, and a device without one shows no color emoji. Text in a
+`Scene` uses only the packaged fonts, so it has no emoji.
 
 SDL is not a supported Android host. The SDK's libraries export no
 `JNI_OnLoad`, so an app's own hook is the only one that runs, and SDL cannot
 start without the one it defines. Drive the view from an Android `Surface`
 instead. The SDL window host also registers no accessibility provider on
 Android or iOS, so TalkBack and VoiceOver find nothing in it.
+
+An Android app declares these static native methods to reach the libraries. The SDK
+ships no Java classes, and no released name is removed:
+
+| Class | Methods |
+| --- | --- |
+| `com.vellum.VellumFileProvider` | `nativeInitAssets(Context)`, `nativeSetAppDataDir(String)` |
+| `com.vellum.VellumPermissions` | `nativeOnPermissionResult(int, boolean)` |
+| `com.vellum.render.VellumGpuSurface` | `nativeCreate(Surface, int, int, float)`, `nativeResize(int, int)`, `nativeDestroy()` |
+
+Pass the application context to `nativeInitAssets`. The libraries keep using its
+assets, so an Activity as context can go away too early.
+
+The libraries also export three `com.pulp` names. They are for Pulp's own app and
+are not public API.
 
 The Android libraries ship without debug information. The builder writes it to
 `vellum-sdk-<version>-<target>-symbols.zip` beside the SDK archive, with one

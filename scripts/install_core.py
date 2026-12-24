@@ -1231,8 +1231,8 @@ def inspect_open_archive(
 
 # What an archive may claim on each target. The native application (the app
 # host, the authoring runtime and the commands built on them) ships only for
-# darwin-arm64; Intel macOS, iOS, Linux, Windows and Android archives carry the GPU
-# renderer and the mirror for CMake consumers. A target outside the table may claim
+# darwin-arm64; Intel macOS, iOS, Linux, Windows and Android archives carry the
+# GPU renderer and the mirror for CMake consumers. A target outside the table may claim
 # neither.
 TARGET_CAPABILITIES = {
     "darwin-arm64": frozenset({"gpu_renderer", "native_application"}),
