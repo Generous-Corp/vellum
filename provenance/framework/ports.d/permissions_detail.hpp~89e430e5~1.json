@@ -7,6 +7,6 @@
   "pulp_commits": [
     "b104a6d518524813fc22565af31a4cbf8484cd9e"
   ],
-  "framework_blob": "fd5a6a12bad4b2de9a231cd5dd73ee98b5007a5a",
+  "framework_blob": "ba6b45f90ad5d033c997571f60769d4dd476860f",
   "reason": "The iOS permissions source includes this header."
 }

@@ -6,15 +6,15 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
-#include <pulp/render/gpu_surface.hpp>
-#include <pulp/runtime/log.hpp>
+#include <vellum/render/gpu_surface.hpp>
+#include <vellum/runtime/log.hpp>
 
-// ── PulpMetalView: UIView backed by CAMetalLayer ────────────────────────────
+// ── VellumMirrorMetalView: UIView backed by CAMetalLayer ────────────────────────────
 
-@interface PulpMetalView : UIView
+@interface VellumMirrorMetalView : UIView
 @end
 
-@implementation PulpMetalView
+@implementation VellumMirrorMetalView
 
 + (Class)layerClass {
     return [CAMetalLayer class];
@@ -28,7 +28,7 @@
 
 // ── IOSMetalSurface ─────────────────────────────────────────────────────────
 
-namespace pulp::render {
+namespace vellum::render {
 
 /// A GPU surface backed by a CAMetalLayer on iOS.
 /// This view can be embedded in the view hierarchy and provides the
@@ -58,7 +58,7 @@ public:
             }
 
             CGRect frame = CGRectMake(0, 0, width, height);
-            view_ = [[PulpMetalView alloc] initWithFrame:frame];
+            view_ = [[VellumMirrorMetalView alloc] initWithFrame:frame];
             view_.multipleTouchEnabled = YES;
 
             CAMetalLayer *layer = [view_ metalLayer];
@@ -123,12 +123,12 @@ public:
     }
 
 private:
-    PulpMetalView* view_ = nil;
+    VellumMirrorMetalView* view_ = nil;
     uint32_t width_ = 0;
     uint32_t height_ = 0;
     bool initialized_ = false;
 };
 
-} // namespace pulp::render
+} // namespace vellum::render
 
 #endif // TARGET_OS_IOS

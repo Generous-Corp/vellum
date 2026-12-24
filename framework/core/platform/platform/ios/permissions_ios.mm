@@ -1,6 +1,6 @@
-// iOS backend for pulp::platform::permissions.
+// iOS backend for vellum::platform::permissions.
 //
-// Maps pulp::platform::Permission onto the iOS system prompts:
+// Maps vellum::platform::Permission onto the iOS system prompts:
 //   Microphone    → AVAudioSession.requestRecordPermission
 //   Camera        → AVCaptureDevice.requestAccessForMediaType:
 //   BluetoothMidi → CBCentralManager.authorization / state observation
@@ -29,11 +29,11 @@
 #import <UserNotifications/UserNotifications.h>
 
 #include "../../src/permissions_detail.hpp"
-#include <pulp/platform/permissions.hpp>
+#include <vellum/platform/permissions.hpp>
 
 #include <dispatch/dispatch.h>
 
-namespace pulp::platform {
+namespace vellum::platform {
 
 namespace {
 
@@ -189,6 +189,6 @@ void request(Permission p, RequestCallback cb) {
 
 bool has_platform_backend() { return true; }
 
-}  // namespace pulp::platform
+}  // namespace vellum::platform
 
 #endif  // TARGET_OS_IOS
