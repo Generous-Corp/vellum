@@ -3631,11 +3631,12 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)", root)
         self.assertIn('"--provider-map=${_map}"', root)
         # The effective architecture falls back to the compiler's default, and
-        # the arm64-pinned design pipeline refuses an x86_64 configure where it is built.
+        # the design pipeline builds for it: the Intel universal leg carries these tools.
         self.assertRegex(root, r'if\(NOT VELLUM_TARGET_ARCHITECTURE\)\s+set\(VELLUM_TARGET_ARCHITECTURE "\$\{CMAKE_SYSTEM_PROCESSOR\}"\)')
-        pipeline = (ROOT / "authoring/design_pipeline/CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertRegex(pipeline, r'return\(\)\s+endif\(\)\s+(#[^\n]*\n\s*)*if\(VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64"\)\s+message\(FATAL_ERROR\s+"Vellum: the design pipeline is arm64-only')
-        self.assertLess(pipeline.index("the design pipeline is arm64-only"), pipeline.index("add_library(vellum-design-pipeline"))
+        for path in ("CMakeLists.txt", "design_debug/CMakeLists.txt"):
+            pipeline = (ROOT / "authoring/design_pipeline" / path).read_text(encoding="utf-8")
+            pins = re.findall(r"OSX_ARCHITECTURES\s+(\S+)", pipeline)
+            self.assertEqual(set(pins), {"${VELLUM_TARGET_ARCHITECTURE}"}, path)
         block = root[root.index(guard):]
         provider_block = block[:block.index("\n        add_executable(vellum-legacy-config-caller-test")]
         for name in ("vellum.provider-exports-in-tree", "vellum.provider-public-api",
