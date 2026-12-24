@@ -50,7 +50,7 @@ concurrency:
 
 jobs:
   windows:
-    name: Windows MSVC (${{ matrix.arch }})
+    name: Two tests at ${{ matrix.ref }}
     strategy:
       fail-fast: false
       matrix:
@@ -59,6 +59,12 @@ jobs:
             runs_on: '["windows-2022"]'
             renderer_platform: windows-x64
             mirror_gpu: 'ON'
+            ref: 621c814b042010d1f1df1e33bb6670e85569f5f9
+          - arch: x64
+            runs_on: '["windows-2022"]'
+            renderer_platform: windows-x64
+            mirror_gpu: 'ON'
+            ref: 8cf555c630e7171255536079573f6d604f9df170
     runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 120
     env:
@@ -80,6 +86,7 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ matrix.ref }}
           persist-credentials: false
 
       - name: Download and verify the locked Skia and Dawn archive
@@ -150,15 +157,26 @@ jobs:
         shell: bash
         run: cmake --build build-windows --config Release --parallel 4 --target vellum-skia-icu-data vellum-framework-widget-bridge-test vellum-framework-scripted-ui-param-model-test
 
-      - name: Test the two
+      - name: Run each test 40 times
         shell: bash
-        run: ctest --test-dir build-windows -C Release -V --no-tests=error -R '^vellum[.]framework[.](widget-bridge|scripted-ui-param-model)$' --output-junit "$RUNNER_TEMP/windows-ctest.xml" | tail -60
+        run: |
+          set +e -uo pipefail
+          export PATH="$PWD/build-windows/bin/Release:$PATH"; status=0
+          ctest --test-dir build-windows -C Release -V -R '^vellum[.]framework[.](widget-bridge|scripted-ui-param-model)$' | tail -30 | cut -c1-300
+          for t in widget-bridge scripted-ui-param-model; do
+            exe="$(find build-windows -name "vellum-framework-$t-test.exe" | head -1)"; pass=0; codes=""
+            for n in $(seq 40); do "$exe" > one.txt 2>&1; c=$?; codes="$codes $c"; if [ $c = 0 ]; then pass=$((pass+1)); else grep -a 'CHECK(' one.txt | cut -c1-160 >> fails.txt; fi; done
+            echo "RESULT $t: $pass of 40 passed; exit codes:$codes"
+            [ $pass = 40 ] || status=1
+          done
+          echo "FAILED CHECKS"; sort fails.txt 2>/dev/null | uniq -c
+          exit $status
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-windows-${{ matrix.arch }}
+          name: vellum-windows-${{ matrix.ref }}
           path: |
             ${{ runner.temp }}/windows-ctest.xml
             ${{ runner.temp }}/windows-ctest-slow.xml
