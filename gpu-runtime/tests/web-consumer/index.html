@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>gpu-runtime in a page</title>
+<script type="module">
+import create from "./gpu-runtime-web-consumer.js";
+
+const NAMES = ["running", "passed", "no device", "refused", "not delivered",
+               "every sample is zero", "wrong samples"];
+
+async function run() {
+  const adapter = await navigator.gpu?.requestAdapter();
+  if (!adapter) return { verdict: "no adapter" };
+  const timed = adapter.features.has("timestamp-query");
+  const device = await adapter.requestDevice({ requiredFeatures: timed ? ["timestamp-query"] : [] });
+  const errors = [];
+  device.addEventListener("uncapturederror", (event) => errors.push(event.error.message));
+  // The control: no command reaches the GPU, so the readback stays zero.
+  if (location.search === "?drop-commands") device.queue.submit = () => {};
+  const module = await create({ preinitializedWebGPUDevice: device });
+  module._start();
+  while (module._verdict() === 0) await new Promise((resolve) => setTimeout(resolve, 2));
+  return { verdict: NAMES[module._verdict()], timed, errors };
+}
+
+const result = await run().catch((error) => ({ verdict: String(error) }));
+await fetch("/result", { method: "POST", body: JSON.stringify(result) });
+</script>

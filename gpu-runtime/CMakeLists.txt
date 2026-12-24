@@ -16,7 +16,9 @@ cmake_minimum_required(VERSION 3.24)
 #                                implementation, the native bootstrap, GPU
 #                                diagnostics and the host hooks. Needs the
 #                                locked Dawn build (GPU_RUNTIME_SKIA_DIR or
-#                                GPU_RUNTIME_RENDERER_ARCHIVE) and no Skia.
+#                                GPU_RUNTIME_RENDERER_ARCHIVE) and no Skia. Under
+#                                Emscripten: compute only, on the emdawnwebgpu
+#                                port cmake/GpuRuntimeDawnWeb.cmake pins.
 #   VellumGpuRuntime::SkiaLogBridge
 #                                STATIC. The one piece that names Skia: routes
 #                                Skia's log handler into the diagnostic sink.
@@ -121,7 +123,16 @@ if(_gpu_runtime_platform MATCHES "^windows-")
 else()
     set(GPU_RUNTIME_DAWN_FILE "libdawn_combined.a")
 endif()
-if(_gpu_runtime_platform)
+if(EMSCRIPTEN)
+    # The browser build: Dawn is Emscripten's pinned port, never the wasm32 Skia
+    # archive. A project that adds this one asks for it with
+    # GPU_RUNTIME_REQUIRE_DEVICE; a page that only draws needs no device library.
+    if(PROJECT_IS_TOP_LEVEL OR GPU_RUNTIME_REQUIRE_DEVICE)
+        include("${CMAKE_CURRENT_LIST_DIR}/cmake/GpuRuntimeDawnWeb.cmake")
+        gpu_runtime_find_web_dawn()
+        set(GPU_RUNTIME_HAS_DEVICE ON)
+    endif()
+elseif(_gpu_runtime_platform)
     include("${CMAKE_CURRENT_LIST_DIR}/cmake/GpuRuntimeDawn.cmake")
     set(_gpu_runtime_dawn_args PLATFORM ${_gpu_runtime_platform}
         SKIA_DIR "${GPU_RUNTIME_SKIA_DIR}" ARCHIVE "${GPU_RUNTIME_RENDERER_ARCHIVE}")
@@ -147,6 +158,12 @@ if(GPU_RUNTIME_HAS_DEVICE)
         src/gpu_surface_dawn.cpp
         src/host_hooks.cpp
         src/render_observer.cpp)
+    if(EMSCRIPTEN)
+        # Compute only: the page owns the surface, the proc table is native Dawn's,
+        # and the device comes from JavaScript.
+        set(_gpu_runtime_device_sources
+            src/gpu_compute.cpp src/gpu_diagnostics.cpp src/host_hooks.cpp)
+    endif()
     add_library(gpu-runtime-device STATIC ${_gpu_runtime_device_sources})
     if(APPLE AND NOT IOS)
         target_sources(gpu-runtime-device PRIVATE src/metal_surface_mac.mm)
@@ -226,6 +243,9 @@ if(GPU_RUNTIME_HAS_DEVICE)
         endif()
     endif()
 
+endif()
+
+if(GPU_RUNTIME_HAS_DEVICE AND NOT EMSCRIPTEN)
     add_library(gpu-runtime-skia-log-bridge STATIC src/skia_log_bridge.cpp)
     add_library(VellumGpuRuntime::SkiaLogBridge ALIAS gpu-runtime-skia-log-bridge)
     set_target_properties(gpu-runtime-skia-log-bridge PROPERTIES
@@ -254,8 +274,12 @@ if(GPU_RUNTIME_BUILD_TESTS)
     target_link_libraries(gpu-runtime-bootstrap-test PRIVATE VellumGpuRuntime::Bootstrap)
     target_compile_definitions(gpu-runtime-bootstrap-test PRIVATE
         GPU_RUNTIME_EXPECTED_VERSION="${PROJECT_VERSION}")
-    add_test(NAME gpu-runtime.bootstrap COMMAND gpu-runtime-bootstrap-test)
-    if(GPU_RUNTIME_HAS_DEVICE)
+    # Its registrations throw, which Emscripten's default build turns into an abort.
+    # A page has no proc table to coordinate.
+    if(NOT EMSCRIPTEN)
+        add_test(NAME gpu-runtime.bootstrap COMMAND gpu-runtime-bootstrap-test)
+    endif()
+    if(GPU_RUNTIME_HAS_DEVICE AND NOT EMSCRIPTEN)
         add_executable(gpu-runtime-device-test tests/device_test.cpp)
         target_link_libraries(gpu-runtime-device-test PRIVATE VellumGpuRuntime::Device VellumGpuRuntime::Dawn)
         target_include_directories(gpu-runtime-device-test PRIVATE src)
@@ -446,7 +470,21 @@ if(GPU_RUNTIME_BUILD_TESTS)
             -DLOCK=${CMAKE_CURRENT_SOURCE_DIR}/renderer-lock.json
             -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/renderer-lock-reader
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/renderer_lock_reader_test.cmake")
-    if(GPU_RUNTIME_INSTALL)
+    add_test(NAME gpu-runtime.web-dawn-pin
+        COMMAND "${CMAKE_COMMAND}"
+            -DPIN_MODULE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/GpuRuntimeDawnWeb.cmake
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/web-dawn-pin
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/web_dawn_pin_test.cmake")
+    if(EMSCRIPTEN AND GPU_RUNTIME_INSTALL AND GPU_RUNTIME_HAS_DEVICE)
+        # Installs this build, links a page against the package and runs it.
+        add_test(NAME gpu-runtime.web-consumer
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/web_consumer_test.py"
+                --build "${CMAKE_CURRENT_BINARY_DIR}" --cmake "${CMAKE_COMMAND}"
+                --toolchain "${CMAKE_TOOLCHAIN_FILE}" --generator "${CMAKE_GENERATOR}"
+                --version "${PROJECT_VERSION}")
+        set_tests_properties(gpu-runtime.web-consumer PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
+    elseif(GPU_RUNTIME_INSTALL)
         add_test(NAME gpu-runtime.install-consumer
             COMMAND "${CMAKE_COMMAND}"
                 -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}
@@ -461,7 +499,10 @@ endif()
 if(GPU_RUNTIME_INSTALL)
     set(_gpu_runtime_install_targets gpu-runtime-device-api gpu-runtime-bootstrap)
     if(GPU_RUNTIME_HAS_DEVICE)
-        list(APPEND _gpu_runtime_install_targets gpu-runtime-device gpu-runtime-skia-log-bridge)
+        list(APPEND _gpu_runtime_install_targets gpu-runtime-device)
+        if(NOT EMSCRIPTEN)
+            list(APPEND _gpu_runtime_install_targets gpu-runtime-skia-log-bridge)
+        endif()
     endif()
     install(TARGETS ${_gpu_runtime_install_targets} EXPORT VellumGpuRuntimeTargets
         ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
@@ -476,7 +517,7 @@ if(GPU_RUNTIME_INSTALL)
     # A published package carries the locked Dawn build it was compiled
     # against, so an audio-only plug-in needs nothing else; the package config
     # checks its digest against the shipped lock before linking it.
-    if(GPU_RUNTIME_HAS_DEVICE AND GPU_RUNTIME_INSTALL_DAWN)
+    if(GPU_RUNTIME_HAS_DEVICE AND GPU_RUNTIME_INSTALL_DAWN AND NOT EMSCRIPTEN)
         if(NOT GPU_RUNTIME_DAWN_LIBRARY)
             message(FATAL_ERROR "gpu-runtime: no checked Dawn library to install")
         endif()
@@ -485,8 +526,13 @@ if(GPU_RUNTIME_INSTALL)
     install(FILES renderer-lock.json cmake/GpuRuntimeRendererLock.cmake
             cmake/GpuRuntimeDawn.cmake
         DESTINATION "${_gpu_runtime_cmake_dir}")
+    set(_gpu_runtime_config cmake/VellumGpuRuntimeConfig.cmake.in)
+    if(EMSCRIPTEN AND GPU_RUNTIME_HAS_DEVICE)
+        set(_gpu_runtime_config cmake/VellumGpuRuntimeWebConfig.cmake.in)
+        install(FILES cmake/GpuRuntimeDawnWeb.cmake DESTINATION "${_gpu_runtime_cmake_dir}")
+    endif()
     configure_package_config_file(
-        cmake/VellumGpuRuntimeConfig.cmake.in
+        ${_gpu_runtime_config}
         "${CMAKE_CURRENT_BINARY_DIR}/VellumGpuRuntimeConfig.cmake"
         INSTALL_DESTINATION "${_gpu_runtime_cmake_dir}")
     write_basic_package_version_file(

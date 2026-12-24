@@ -33,6 +33,23 @@ environment variables `GPU_RUNTIME_SOFTWARE_ADAPTER` and
 `GPU_RUNTIME_LOG_BRIDGE` (a host can keep its own names by setting
 `RuntimeOptions::environment_prefix`).
 
+## In a browser
+
+```sh
+emcmake cmake -S gpu-runtime -B build-gpu-runtime-web -DCMAKE_BUILD_TYPE=Release
+cmake --build build-gpu-runtime-web
+GPU_RUNTIME_REQUIRE_ADAPTER=1 ctest --test-dir build-gpu-runtime-web -R web
+```
+
+Under Emscripten `VellumGpuRuntime::Device` holds `GpuCompute`, the diagnostics and
+the host hooks, and nothing that needs a window. JavaScript creates the device and
+passes it to the module as `preinitializedWebGPUDevice`; only the async operations
+return data. A project that adds this one sets `GPU_RUNTIME_REQUIRE_DEVICE=ON` to get
+the library. `VellumGpuRuntime::Dawn` is Emscripten's `emdawnwebgpu` port.
+`cmake/GpuRuntimeDawnWeb.cmake` pins the port release and lists the proven Emscripten
+versions, and configure stops on any other. An installed package serves only the
+Emscripten version that built it. No release publishes one.
+
 ## Who reads the lock
 
 - `cmake/VellumSkiaDawn.cmake` checks the downloaded archive and its libraries
@@ -64,6 +81,11 @@ record that still has to follow.
   `GpuCompute`.
 - `gpu-runtime.install-consumer` (standalone builds) installs the package and
   builds a consumer that finds it by exact version and reads the shipped lock.
+- `gpu-runtime.web-dawn-pin` runs the browser build's configure check on a proven
+  setup and on five that must be refused.
+- `gpu-runtime.web-consumer` (standalone Emscripten builds) installs the package,
+  builds a page against it and compares every sample it computes on WebGPU. Its
+  control drops the page's GPU commands and must report that every sample is zero.
 
 ### Intel host shader qualification
 
