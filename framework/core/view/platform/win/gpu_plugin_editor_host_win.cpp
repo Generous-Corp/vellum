@@ -1,6 +1,7 @@
 #include <vellum/view/plugin_view_host.hpp>
 
 #include <vellum/platform/win/text_convert.hpp>
+#include <vellum/render/gpu_loss.hpp>
 #include <vellum/render/gpu_pass.hpp>
 #include <vellum/render/gpu_proc_installer.hpp>
 #include <vellum/render/gpu_surface.hpp>
@@ -422,8 +423,7 @@ public:
         auto outcome = skia.present_frame(gpu, drawn);
         // Dawn takes work for a lost GPU without an error, and shows nothing.
         if (gpu_lost()) outcome = render::FrameOutcome::failed;
-        else if (gpu_restarts_ != 0 && ++frames_since_restart_ >= frames_to_trust_gpu)
-            gpu_restarts_ = 0;
+        else gpu_loss_.frame_shown();
 #if SK_MILESTONE >= 160
         attempt_outcome_ = outcome;
 #endif
@@ -433,8 +433,6 @@ public:
 
     static constexpr UINT_PTR retry_timer_id = 1;
     static constexpr UINT_PTR frame_timer_id = 2;
-    static constexpr unsigned max_gpu_restarts = 3;
-    static constexpr unsigned frames_to_trust_gpu = 120;
 
     void cancel_retry() {
 #if SK_MILESTONE >= 160
@@ -930,7 +928,7 @@ private:
         if (!use_gpu_) return true;
         cancel_retry();
         if (!release_gpu(GpuSurfaceState::pending)) return false;
-        gpu_restarts_ = 0;
+        gpu_loss_.reset();
         if (HWND window = std::exchange(cpu_window_, nullptr)) DestroyWindow(window);
         cpu_paint_ = false;
         return true;
@@ -946,11 +944,9 @@ private:
     // A driver that was reset or updated, or a GPU that was taken away.
     bool gpu_lost() const { return gpu_ready_ && gpu_device_.is_lost(); }
 
-    // The window can have one swap chain, so the old one goes first. A GPU that
-    // is lost again and again is given up.
+    // The window can have one swap chain, so the old one goes first.
     void replace_lost_gpu() {
-        frames_since_restart_ = 0;
-        if (++gpu_restarts_ > max_gpu_restarts) {
+        if (!gpu_loss_.may_restart()) {
             runtime::log_warn("[plugin-gpu-host] gpu lost again falling_back=cpu-paint");
             paint_on_cpu();
             return;
@@ -1162,8 +1158,7 @@ private:
     std::shared_ptr<render::GpuSurface> gpu_;
     std::shared_ptr<render::SkiaSurface> skia_;
     render::GpuDevice gpu_device_;  // gpu_'s, to ask whether it was lost
-    unsigned gpu_restarts_ = 0;
-    unsigned frames_since_restart_ = 0;
+    render::GpuLossRecovery gpu_loss_;
 };
 
 // The window over one that the GPU has drawn in; see cpu_paint_window().
