@@ -1,0 +1,307 @@
+name: Cutover integration rehearsal (throwaway)
+
+# Throwaway branch only: builds and tests the tree that holds every platform
+# stack. Never merged.
+on:
+  push:
+    branches: [throwaway/cutover-integration]
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_NDK_VERSION: 30.0.14904198
+  CCACHE_DISABLE: "1"
+  CMAKE_BUILD_PARALLEL_LEVEL: "4"
+  VELLUM_UNLISTED_TEST_POLICY: gpu
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      VELLUM_RENDERER_PLATFORM: linux-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Linux host dependencies
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py --workflow .github/workflows/linux.yml \
+            --job ${{ matrix.arch == 'x64' && 'linux' || 'linux-arm64' }} \
+            --step "Install Linux host dependencies" --output "$RUNNER_TEMP/deps.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/deps.sh"
+      - &renderer
+        name: Download the locked renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py \
+            --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
+            --step "Download and verify the locked Skia and Dawn archive" \
+            --output "$RUNNER_TEMP/renderer.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/renderer.sh"
+      - name: Configure and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DVELLUM_BUILD_TESTS=ON -DVELLUM_ENABLE_GPU=ON -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_ENABLE_GRAPHICS=ON -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
+            -DVELLUM_BUILD_SMOKE_NATIVE=OFF
+          cmake --build build -- -k 0
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: xvfb-run -a dbus-run-session -- python3 -I scripts/rehearsal_ctest.py build Release
+      - name: Fetch the pinned view-audio archive
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I tools/mirror/fetch_view_audio_archive.py --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp --platform linux-${{ matrix.arch }} \
+            --output-dir "$RUNNER_TEMP/view-audio" --json
+      - name: SDK pack
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/build_sdk_artifact.py --output-dir "$RUNNER_TEMP/sdk" --source-commit "$GITHUB_SHA" \
+            --target linux-${{ matrix.arch }} --skia-archive "$VELLUM_SKIA_ARCHIVE" --graphics on
+
+  android:
+    name: Android ${{ matrix.abi }}
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ABI: ${{ matrix.abi }}
+      VELLUM_RENDERER_PLATFORM: android-${{ matrix.abi }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the pinned NDK and the emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py --workflow .github/workflows/android-emulator.yml \
+            --job android-emulator --step "Install the pinned NDK and the emulator" --output "$RUNNER_TEMP/ndk.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/ndk.sh"
+          echo "NDK=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+      - *renderer
+      - name: Canary
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision="$(sed -n 's/^  CHOC_REVISION: *//p' .github/workflows/android.yml)"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          git init --quiet "$RUNNER_TEMP/choc"
+          git -C "$RUNNER_TEMP/choc" fetch --quiet --depth 1 https://github.com/danielraffel/choc.git "$revision"
+          git -C "$RUNNER_TEMP/choc" checkout --quiet --detach FETCH_HEAD
+          cmake -S tools/android -B "$RUNNER_TEMP/android" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DVELLUM_CHOC_ROOT="$RUNNER_TEMP/choc"
+          cmake --build "$RUNNER_TEMP/android"
+          cmake -DSOURCE_ROOT="$GITHUB_WORKSPACE" -P tools/android/test_android_gpu_surface.cmake
+          machine=x86_64; [ "$ABI" = x86_64 ] || machine=aarch64
+          python3 -I tools/android/check_android_objects.py --build-dir "$RUNNER_TEMP/android" \
+            --expect-sources "$(wc -l < "$RUNNER_TEMP/android/android-sources.txt")" --machine "$machine"
+      - name: SDK pack
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python3 -I scripts/build_sdk_artifact.py --target "android-$ABI" --android-ndk "$NDK" \
+            --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk"
+      - name: Let the emulator use KVM
+        if: matrix.abi == 'x86_64'
+        shell: bash
+        run: |
+          python3 -I scripts/extract_workflow_step.py --workflow .github/workflows/android-emulator.yml \
+            --job android-emulator --step "Let the emulator use KVM" --output "$RUNNER_TEMP/kvm.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/kvm.sh"
+      - name: Run an app built from the packed SDK
+        if: matrix.abi == 'x86_64'
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          python3 -I scripts/extract_workflow_step.py --workflow .github/workflows/android-emulator.yml \
+            --job android-emulator --step "Run an app built from the packed SDK" --output "$RUNNER_TEMP/run.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/run.sh"
+
+  ios:
+    name: iOS
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Simulator tests from the iOS workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          n=0
+          for step in "Check renderer platform selection and iOS framework links" \
+                      "Configure the consumer for the simulator" \
+                      "Build the host, the controller proof and the Metal runtime bundles" \
+                      "Check the objects target the simulator" \
+                      "Run the simulator tests with none skipped" \
+                      "Build the AUv3 host and RmlUi Metal sources for iPhoneOS"; do
+            echo "::group::$step"
+            if [ "$n" = 0 ]; then
+              cmake "-DWORK_DIR=$RUNNER_TEMP" -P scripts/test_skia_dawn_platform_selection.cmake
+            else
+              python3 -I scripts/extract_workflow_step.py --workflow .github/workflows/ios.yml \
+                --job ios-simulator --step "$step" --output "$RUNNER_TEMP/ios-$n.sh"
+              bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/ios-$n.sh"
+            fi
+            n=$((n + 1)); echo "::endgroup::"
+          done
+      - name: SDK pack, simulator and device
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl shutdown all || true
+          python3 -I scripts/extract_workflow_step.py \
+            --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
+            --step "Download and verify the locked Skia and Dawn archive" --output "$RUNNER_TEMP/renderer.sh"
+          status=0
+          for target in ios-simulator-arm64 ios-device-arm64; do
+            env_file="$RUNNER_TEMP/$target.env"; : > "$env_file"
+            if GITHUB_ENV="$env_file" VELLUM_RENDERER_PLATFORM=$target \
+                bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/renderer.sh" &&
+              python3 -I scripts/build_sdk_artifact.py --target "$target" \
+                --skia-archive "$(sed -n 's/^VELLUM_SKIA_ARCHIVE=//p' "$env_file")" \
+                --output-dir "$RUNNER_TEMP/sdk-$target"; then
+              echo "RESULT PASSED $target"
+            else
+              status=1; echo "RESULT FAILED $target"
+            fi
+          done
+          exit "$status"
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      VELLUM_RENDERER_PLATFORM: macos-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - *renderer
+      - name: Configure and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ninja > /dev/null || brew install --quiet ninja
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DVELLUM_BUILD_TESTS=ON -DVELLUM_ENABLE_GPU=ON -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_ENABLE_GRAPHICS=ON -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
+            -DVELLUM_BUILD_SMOKE_NATIVE=OFF
+          cmake --build build -- -k 0
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/rehearsal_ctest.py build Release
+
+  # The Python tests that need a compiler, which the local rehearsal had not.
+  policy:
+    name: Python tests that need a compiler (${{ matrix.tree }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tree: combined, ref: '' }
+          - { tree: main, ref: aaac74c2017314230ba97677961ddc7d22e7fbb7 }
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run each and list the failures
+        shell: bash
+        run: |
+          command -v ninja > /dev/null || brew install --quiet ninja
+          status=0
+          for name in install_consumer_msvc_runtime mirror_provider_export_def mirror_provider_link runtime_source \
+              symbol_census unexports_relink windows_exports_cross_configure windows_icu_data_staging \
+              windows_msvc_runtime gpu_diagnostics_port install_consumer_windows_runtime gpu_compute_pool_port \
+              gpu_pass_state_port gpu_runtime_windows_sources mirror_platform_targets platform_cmake; do
+            file="tools/mirror/test_$name.py"
+            [ -f "$file" ] || { echo "RESULT ABSENT $file"; continue; }
+            python3 "$file" > "$RUNNER_TEMP/log" 2>&1 && word=PASSED || { word=FAILED; status=1; cat "$RUNNER_TEMP/log"; }
+            echo "RESULT $word $file $(grep -E '^(OK|FAILED|Ran)' "$RUNNER_TEMP/log" | tr '\n' ' ')"
+          done
+          for file in scripts/test_ci_runner_policy.py scripts/test_build_sdk_artifact.py \
+              scripts/test_sterile_acceptance_bundle.py scripts/test_ctest_classes.py scripts/test_web_compat_packaging.py; do
+            python3 "$file" > "$RUNNER_TEMP/log" 2>&1 && word=PASSED || { word=FAILED; status=1; tail -80 "$RUNNER_TEMP/log"; }
+            echo "RESULT $word $file $(grep -E '^(OK|FAILED|Ran)' "$RUNNER_TEMP/log" | tr '\n' ' ')"
+          done
+          exit "$status"
+
+  web:
+    name: Web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the pinned Emscripten SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py --workflow .github/workflows/gpu-macos.yml \
+            --job gpu-macos-arm64 --step "Install the pinned Emscripten SDK" --output "$RUNNER_TEMP/emsdk.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/emsdk.sh"
+          sudo apt-get update -qq; sudo apt-get install -y -qq ninja-build mesa-vulkan-drivers xvfb > /dev/null
+      - name: gpu-runtime for the browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$VELLUM_EMSDK/emsdk_env.sh"
+          emcmake cmake -S gpu-runtime -B build-gpu-web -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DGPU_RUNTIME_REQUIRE_DEVICE=ON -DGPU_RUNTIME_BUILD_TESTS=ON
+          cmake --build build-gpu-web -- -k 0
+          ctest --test-dir build-gpu-web --output-on-failure --no-tests=error
+      - name: Web payload and the browser core
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$VELLUM_EMSDK/emsdk_env.sh"
+          python3 scripts/build_web_payload.py --source-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/web-payload" --json
+          emcmake cmake -S . -B build-web -G Ninja -DVELLUM_ENABLE_WEB=ON -DVELLUM_ENABLE_GPU=OFF \
+            -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_BUILD_SMOKE_NATIVE=OFF
+          cmake --build build-web --target vellum-web-core vellum-paint-command-test
+          ctest --test-dir build-web -R 'vellum\.(paint-command|web\.)' --output-on-failure --no-tests=error
