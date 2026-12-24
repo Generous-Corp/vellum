@@ -406,7 +406,10 @@ FRAMEWORK_TEST(windows_uia_bounds_and_hit_testing_use_the_live_viewport) {
             CHECK(bounds.right - bounds.left == 12 * scale);
             CHECK(bounds.bottom - bounds.top == 8 * scale);
             // Clicks go through a window that the user must not see.
-            if (!framework_test::may_use_the_screen()) continue;
+            if (!framework_test::may_use_the_screen()) {
+                std::printf("  not checked: the element under a point needs the screen\n");
+                continue;
+            }
             const POINT hit{origin.x + static_cast<LONG>(56 * scale),
                             origin.y + static_cast<LONG>(54 * scale)};
             ComPtr<IUIAutomationElement> from_point;
