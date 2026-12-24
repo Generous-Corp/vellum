@@ -85,9 +85,11 @@
     "provenance/framework/ports.d/wgsl_compile.cpp~40bb4ffc~1.json": "262fce922d223ab400d3b588e643acd9953b5a9e260fd55ea0f2bbf2adce504d",
     "provenance/framework/ports.d/wgsl_compile.cpp~40bb4ffc~2.json": "d7640ddbb30757275d7d6d02d5c7ece330c431719d694babee9b4584cb1e2b09",
     "provenance/framework/ports.d/wgsl_compile.cpp~40bb4ffc~3.json": "202ccda4edb35d7b1e7c762888998fd22a334c6f4174d5cbe12780817fdab327",
+    "provenance/framework/ports.d/wgsl_compile.cpp~40bb4ffc~4.json": "29051ba66ad63ab5c3cde397be1e93260251bd0877fddae0a922ee2e1bb279bf",
     "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~1.json": "1cb3f996c43983be46d9e12773e7a0024ae87d5f386ef18f570ed7a6acbb8f85",
     "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~2.json": "e3e8ef56b80d7c4683ad45d17fb1174bacc35b3f7d78587444886207a8b63816",
     "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~3.json": "c21110d6a0667f3ab63e7a4de31250fbfbeffe596ea07b1d716cdbda8e9c2e1a",
+    "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~4.json": "edbb8c88b2aa69b1d82caf8b7ed159afffc300c490b40e3394adf51afa0ef856",
     "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~1.json": "99f7b1bf36821e4ceac27fceee68b412a11461763a8599873742ddd0dcfd6252",
     "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~2.json": "4425da6079d472cf92fbf3f7926b21475df01da4deed6b5350b1e587341d51a2"
   }

@@ -56,7 +56,7 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
     def test_linux_m161_records_reproduce_the_exported_build_info(self) -> None:
         repo = HERE.parent.parent
         _, receipt = mirror_package.newest_receipt(repo)
-        for platform in ("linux-arm64",):
+        for platform in ("linux-x64", "linux-arm64"):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as generated:
                 record, units = mirror_package.platform_closures.load_record(repo, platform)
                 build_receipt = mirror_package.platform_build_receipt(receipt, record)
