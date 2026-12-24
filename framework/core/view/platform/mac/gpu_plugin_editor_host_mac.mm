@@ -27,6 +27,7 @@
 #include <vellum/view/widgets.hpp>
 #include <vellum/render/frame_trace_adapter.hpp>
 #include <vellum/runtime/trace.hpp>
+#include "../cpu_editor_frame.hpp"
 #include "mac_gpu_host_config.h"
 #include "window_host_mac_internal.hpp"
 #include "window_host_mac_metal_view.h"
@@ -630,7 +631,7 @@ public:
             if (wants_gpu && !fallback_logged.exchange(true))
                 runtime::log_warn("[plugin-gpu-host] gpu init failed falling_back=cpu-paint");
             // However it got here, a root that needs the GPU says it has none.
-            if (root_.requires_gpu_host()) show_gpu_unavailable_notice();
+            gpu_notice_.show(root_);
         }
     }
     // VELLUM_TEST_PLUGIN_GPU_INIT_FAILS makes GPU initialization fail, so a
@@ -644,22 +645,6 @@ public:
         if (std::string(v) == "1") return GpuInitFailure::create;
         if (std::string(v) == "after-surface") return GpuInitFailure::after_surface;
         return GpuInitFailure::none;
-    }
-    // A view that needs the GPU says so in its own tree when it does not get
-    // one: a label, which accessibility reads like any other.
-    void show_gpu_unavailable_notice() {
-        auto label = std::make_unique<Label>(
-            "GPU unavailable: this editor needs the GPU and is shown without it.");
-        label->set_position(View::Position::absolute);
-        label->set_top(8);
-        label->set_left(8);
-        gpu_notice_ = label.get();
-        // add_child() returns nullptr when it attached the child and hands the
-        // child back when it refused it. Keep gpu_notice_ only on attach, so
-        // the destructor removes the label; drop it when the child was refused
-        // (the returned unique_ptr then frees it).
-        const bool refused = root_.add_child(std::move(label)) != nullptr;
-        if (refused) gpu_notice_ = nullptr;
     }
     ~MacPluginViewHost() override {
         alive_->store(false, std::memory_order_release);
@@ -685,7 +670,7 @@ public:
             layer.drawableSize = CGSizeMake(1, 1);
             [CATransaction commit];
         }
-        if (gpu_notice_) root_.remove_child(gpu_notice_);
+        gpu_notice_.hide(root_);
         [view_ removeFromSuperview];
 #if !__has_feature(objc_arc)
         // The constructor's alloc is this host's reference; without the
@@ -872,10 +857,10 @@ public:
             const auto alive = alive_;
             layout_scene();
             if (!alive->load(std::memory_order_acquire)) return {};
-            render::HeadlessSurface::Rgba rgba;
-            if (!rasterize_scene(kRGBA_8888_SkColorType, rgba.pixels, rgba.width, rgba.height))
-                return {};
-            return render::HeadlessSurface::encode_png(rgba);
+            CpuEditorFrame frame;
+            if (!rasterize_scene(CpuPixelOrder::rgba, frame)) return {};
+            return render::HeadlessSurface::encode_png(
+                {std::move(frame.pixels), frame.width, frame.height});
         }
         if (!gpu_ready_) return {};
         // A resize requested while the view had no parent is still pending:
@@ -1638,33 +1623,17 @@ private:
         }
         if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
     }
-    // The scene drawn with Skia's raster backend at the layer's backing
-    // scale, into `pixels` (tightly packed rows of `color_type`).
-    bool rasterize_scene(SkColorType color_type, std::vector<uint8_t>& pixels,
-                         uint32_t& width, uint32_t& height) {
+    // The scene in memory, at the layer's backing scale.
+    bool rasterize_scene(CpuPixelOrder order, CpuEditorFrame& frame) {
         const auto alive = alive_;
         const CGFloat scale = view_.metalLayer.contentsScale > 0 ? view_.metalLayer.contentsScale : 1.0;
-        const auto w = static_cast<int>(std::lround(size_.width * scale));
-        const auto h = static_cast<int>(std::lround(size_.height * scale));
+        const auto w = std::lround(size_.width * scale);
+        const auto h = std::lround(size_.height * scale);
         if (w <= 0 || h <= 0) return false;
-        const SkImageInfo info = SkImageInfo::Make(w, h, color_type, kPremul_SkAlphaType,
-                                                   SkColorSpace::MakeSRGB());
-        // Not cleared: paint_scene() fills the whole frame first.
-        pixels.resize(info.computeMinByteSize());
-        auto surface = SkSurfaces::WrapPixels(info, pixels.data(), info.minRowBytes());
-        if (!surface) return false;
-        SkCanvas* sk = surface->getCanvas();
-        sk->scale(static_cast<float>(scale), static_cast<float>(scale));
-        {
-            canvas::SkiaCanvas c(sk, nullptr, cpu_retained_layers());
-            paint_scene(c);
-            // A layer that was not cacheable has been drawn by now; drop it.
-            c.prune_abandoned_retained_layers();
-        }
-        if (!alive->load(std::memory_order_acquire)) return false;
-        width = static_cast<uint32_t>(w);
-        height = static_cast<uint32_t>(h);
-        return true;
+        return paint_cpu_editor_frame(frame, static_cast<uint32_t>(w), static_cast<uint32_t>(h),
+                                      static_cast<float>(scale), order, cpu_retained_layers(),
+                                      [this](canvas::Canvas& c) { paint_scene(c); }) &&
+               alive->load(std::memory_order_acquire);
     }
     // A CPU frame: the scene rasterized into an image the layer shows. Core
     // Animation commits it with the transaction this paint runs in, so the
@@ -1674,13 +1643,13 @@ private:
         // VELLUM_TEST_CPU_FRAME_FAILS=1 makes a CPU frame miss output, for tests.
         if (const char* v = std::getenv("VELLUM_TEST_CPU_FRAME_FAILS"); v && v[0] == '1')
             return false;
-        auto pixels = std::make_unique<std::vector<uint8_t>>();
-        uint32_t w = 0, h = 0;
-        if (!rasterize_scene(kBGRA_8888_SkColorType, *pixels, w, h)) return false;
+        CpuEditorFrame frame;
+        if (!rasterize_scene(CpuPixelOrder::bgra, frame)) return false;
         // Offscreen output is available through capture, never the native layer.
         if (offscreen_) return true;
+        const uint32_t w = frame.width, h = frame.height;
         const size_t row_bytes = static_cast<size_t>(w) * 4;
-        auto* owned = pixels.release();
+        auto* owned = new std::vector<uint8_t>(std::move(frame.pixels));
         CGDataProviderRef provider = CGDataProviderCreateWithData(
             owned, owned->data(), owned->size(),
             [](void* info, const void*, size_t) { delete static_cast<std::vector<uint8_t>*>(info); });
@@ -1740,7 +1709,7 @@ private:
     // present_cpu_frame()): an editor that asked for no GPU, or one whose GPU
     // could not be initialized.
     bool cpu_paint_ = false;
-    View* gpu_notice_ = nullptr;
+    GpuUnavailableNotice gpu_notice_;
     float fixed_aspect_ratio_ = 0.0f;
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
