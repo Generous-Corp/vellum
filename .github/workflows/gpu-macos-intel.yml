@@ -104,6 +104,7 @@ jobs:
 
       # Each change is taken back, and its test has to fail for that reason.
       - name: Without each protection
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           set +e -uo pipefail
