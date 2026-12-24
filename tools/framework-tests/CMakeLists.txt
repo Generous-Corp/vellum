@@ -401,6 +401,8 @@ vellum_add_framework_test(stationary-hover
 vellum_add_framework_test(design-import-locale
     SOURCES design_import_locale_test.cpp
     UNITS Vellum::MirrorView_core)
+# A host without the German locale skips the case that needs it.
+set_tests_properties(vellum.framework.design-import-locale PROPERTIES SKIP_RETURN_CODE 77)
 
 vellum_add_framework_test(text-shaper-break-anywhere
     SOURCES text_shaper_break_anywhere_test.cpp
