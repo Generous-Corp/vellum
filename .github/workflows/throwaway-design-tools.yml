@@ -88,7 +88,8 @@ jobs:
         continue-on-error: true
         run: |
           keep=(); case "$SDK_PLATFORM" in linux-*) keep=(-- -k 0);; esac
-          cmake --build build --config Release --parallel 4 --target $TESTS "${keep[@]}"
+          icu=; case "$SDK_PLATFORM" in windows-*) icu=vellum-skia-icu-data;; esac
+          cmake --build build --config Release --parallel 4 --target $TESTS $icu "${keep[@]}"
       - name: Run this folder's tests
         if: ${{ !cancelled() }}
         continue-on-error: true
