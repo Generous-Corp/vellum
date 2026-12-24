@@ -1167,6 +1167,9 @@ struct SweepOptions final {
     bool against_cache = false;
     // Take this edge alone.
     std::optional<Edge> only{};
+    // At this edge the frame before shows another background, so the pixels
+    // outside the damage are wrong there.
+    std::optional<Edge> stale{};
 };
 
 struct EdgeRange final {
@@ -1238,7 +1241,9 @@ SweepCount sweep_damage_edges(const Scene& scene, float scale, const SweepOption
         DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
         damage.add(edge.vertical ? PixelRect{edge.at, 0, frame.right, frame.bottom}
                                  : PixelRect{0, edge.at, frame.right, frame.bottom});
-        if (!partial->render(scene, &error) || !partial->render(scene, damage, &error)) {
+        Scene before = scene;
+        if (options.stale == edge) before.background = Color::hex(0xFFFFFF);
+        if (!partial->render(before, &error) || !partial->render(scene, damage, &error)) {
             return {.differing = -1, .first = error};
         }
         if (!count_frame(count, options, expected, *partial, edge)) return count;
@@ -1483,6 +1488,16 @@ void gradient_kind_sweeps() {
             }
         }
     }
+}
+
+// Every sweep has to notice a fault at a single edge it takes, however few that is.
+void one_stale_edge_control() {
+    const Edge edge{true, 1};
+    const auto count = sweep_damage_edges(plain_mask_scene(400.0F, 300.0F, MaskMode::alpha), 1.0F,
+                                          {.stale = edge});
+    expect(count.differing == 1 && count.partial > 0 && count.first_edge == edge,
+           "negative control: one stale column at one edge fails that edge alone",
+           sweep_detail(count));
 }
 
 void grouping_sweeps() {
@@ -2929,6 +2944,7 @@ int main(int argc, char** argv) {
         multisampling_cross_pass();
         large_path();
         transformed_blur_reach_sweep();
+        one_stale_edge_control();
         grouping_sweeps();
         faded_group_shadow_tails();
         for (const bool cached : {false, true}) {
@@ -2950,6 +2966,7 @@ int main(int argc, char** argv) {
         std::cerr << "FAIL " << exception.what() << '\n';
         return 1;
     }
+    std::cout << harness::describe_edge_totals() << '\n';
     std::cout << "partial presentation " << (failures == 0 ? "passed" : "failed") << '\n';
     return failures == 0 ? 0 : 1;
 }

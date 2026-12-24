@@ -24,6 +24,18 @@ struct Edge final {
 
 inline constexpr std::int32_t kSoftwareEdgeStep = 16;
 
+/// How many edges `checked_edges` gave out in this process, and how many it left out.
+struct EdgeTotals final {
+    std::int64_t taken = 0;
+    std::int64_t skipped = 0;
+};
+inline EdgeTotals edge_totals;
+
+[[nodiscard]] inline std::string describe_edge_totals() {
+    return "SWEEPS took " + std::to_string(edge_totals.taken) + " edges and skipped " +
+           std::to_string(edge_totals.skipped);
+}
+
 /// The positions in [first, last) a damage edge takes across `scene`: all of
 /// them on hardware. A software adapter is too slow for that, so it takes every
 /// 16th, and those beside the bounds of anything drawn, where a cut is most
@@ -34,7 +46,10 @@ inline constexpr std::int32_t kSoftwareEdgeStep = 16;
     std::set<Edge> edges;
     const std::int32_t step = software_adapter ? kSoftwareEdgeStep : 1;
     for (std::int32_t edge = first; edge < last; edge += step) edges.insert({vertical, edge});
-    if (!software_adapter) return edges;
+    if (!software_adapter) {
+        edge_totals.taken += static_cast<std::int64_t>(edges.size());
+        return edges;
+    }
     for (const auto& command : make_paint_commands(scene)) {
         const auto& box = command.bounds;
         for (const Point corner : {Point{box.x, box.y}, Point{box.x + box.width, box.y},
@@ -49,6 +64,8 @@ inline constexpr std::int32_t kSoftwareEdgeStep = 16;
             }
         }
     }
+    edge_totals.taken += static_cast<std::int64_t>(edges.size());
+    edge_totals.skipped += last - first - static_cast<std::int64_t>(edges.size());
     return edges;
 }
 
