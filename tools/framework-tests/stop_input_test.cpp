@@ -43,9 +43,10 @@ public:
 
 struct Factory {
     Factory() {
-        PluginViewHost::set_factory([](View& root, const PluginViewHost::Options&) {
+        const auto create = [](View& root, const PluginViewHost::Options&) {
             return std::make_unique<RoutingHost>(root);
-        });
+        };
+        PluginViewHost::set_factory(create);
     }
     ~Factory() { PluginViewHost::clear_factory(); }
 };
