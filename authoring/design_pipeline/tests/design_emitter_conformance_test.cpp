@@ -72,6 +72,12 @@
 #include <cxxabi.h>
 #endif
 
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #ifndef VELLUM_CONFORMANCE_STEMS
 #define VELLUM_CONFORMANCE_STEMS ""
 #endif
@@ -1302,12 +1308,23 @@ TEST_CASE("an asset recovered by content hash stays inside its root and matches 
         for (const char* crafted : {"../outside", "sha256:../outside"}) {
             const auto log = scratch.dir() / "stderr.log";
             std::fflush(stderr);
-            const int saved = dup(fileno(stderr));
-            REQUIRE(std::freopen(log.c_str(), "w", stderr) != nullptr);
+#if defined(_WIN32)
+            const auto stream = ::_fileno(stderr);
+            const int saved = ::_dup(stream);
+#else
+            const auto stream = ::fileno(stderr);
+            const int saved = ::dup(stream);
+#endif
+            REQUIRE(std::freopen(log.string().c_str(), "w", stderr) != nullptr);
             const auto source = source_for(crafted);
             std::fflush(stderr);
-            dup2(saved, fileno(stderr));
-            close(saved);
+#if defined(_WIN32)
+            ::_dup2(saved, stream);
+            ::_close(saved);
+#else
+            ::dup2(saved, stream);
+            ::close(saved);
+#endif
             std::ifstream in(log);
             const std::string logged((std::istreambuf_iterator<char>(in)), {});
             CHECK(source.find("outside.png") == std::string::npos);
@@ -1434,12 +1451,13 @@ TEST_CASE("the conformance comparison reports planted divergences",
         CHECK(compare("js", "f", reference, reference).empty());
     }
     SECTION("paint bounds within half a pixel agree, beyond it diverge") {
-        auto near = reference;
-        near["a"]["paint.bounds"] = "10.400,10.000,90.000,16.000";
-        CHECK(compare("js", "f", reference, near).empty());
-        auto far = reference;
-        far["a"]["paint.bounds"] = "11.000,10.000,90.000,16.000";
-        REQUIRE(compare("js", "f", reference, far).size() == 1);
+        // Not `near` and `far`, which are macros in the Windows headers.
+        auto close_by = reference;
+        close_by["a"]["paint.bounds"] = "10.400,10.000,90.000,16.000";
+        CHECK(compare("js", "f", reference, close_by).empty());
+        auto far_off = reference;
+        far_off["a"]["paint.bounds"] = "11.000,10.000,90.000,16.000";
+        REQUIRE(compare("js", "f", reference, far_off).size() == 1);
     }
     SECTION("a wrong kind, a lost binding and a missing node are each reported") {
         auto candidate = reference;
