@@ -1,4 +1,5 @@
 #include "framework_test.hpp"
+#include "x11_display.hpp"
 
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -22,7 +23,8 @@ using vellum::view::PluginViewHost;
 
 // Xvfb resets when its last client leaves and refuses connections meanwhile, so
 // the next case would skip. One connection stays open across the cases.
-[[maybe_unused]] Display* const keep_server_alive = XOpenDisplay(nullptr);
+[[maybe_unused]] Display* const keep_server_alive =
+    framework_test::open_x_display();
 
 FRAMEWORK_TEST(x11_child_attaches_resizes_and_maps) {
     Display* display = XOpenDisplay(nullptr);
