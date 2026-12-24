@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -176,6 +177,8 @@ std::unique_ptr<SkiaDawnSurface> make_surface(std::uint32_t width, std::uint32_t
 bool software_adapter = false;
 std::string adapter_name;
 int not_tested_count = 0;
+// Pairs of frames compared so far.
+std::int64_t comparisons = 0;
 
 // Controls that find nothing on an adapter, because it draws exactly the same
 // picture without their rule. Any other control that finds nothing fails.
@@ -219,6 +222,7 @@ void not_tested(const std::string& what, const std::string& detail) {
 // content, and `gradient_kind_sweeps` tests gradients.
 bool compare(const std::string& what, SkiaDawnSurface& full, SkiaDawnSurface& partial,
              bool gradient = false) {
+    ++comparisons;
     const auto expected = capture(full);
     const auto actual = capture(partial);
     if (!expected.ok || !actual.ok) {
@@ -881,6 +885,7 @@ void compositing_sequence(std::uint32_t width, std::uint32_t height, float scale
 }
 
 harness::PixelComparison difference(const Capture& left, const Capture& right) {
+    ++comparisons;
     if (!left.ok || !right.ok) return {};
     return harness::compare_pixels(left.result.rgba, left.result.pixel_width,
                                    left.result.pixel_height, right.result.rgba,
@@ -1138,6 +1143,7 @@ enum class Match { exact, rounded, different, failed };
 
 Match match(const Capture& expected, SkiaDawnSurface& partial, std::string& message,
             harness::PixelComparison* difference = nullptr) {
+    ++comparisons;
     const auto actual = capture(partial);
     const auto drawn = [](const Capture& frame) {
         return frame.ok && harness::has_drawn_pixels(frame.result.rgba);
@@ -1691,7 +1697,8 @@ void gradient_kind_sweeps() {
     }
 }
 
-// Every sweep has to notice a fault at a single edge it takes, however few that is.
+// Every sweep has to notice a fault at a single edge it takes, however few that
+// is. Each part of the test runs this control.
 void one_stale_edge_control() {
     const Edge edge{true, 1};
     const auto count = sweep_damage_edges(plain_mask_scene(400.0F, 300.0F, MaskMode::alpha), 1.0F,
@@ -2209,12 +2216,12 @@ Scene blend_control_scene(BlendMode mode) {
 // 2x, with the layer cache off and on, and compares each frame with a full
 // redraw. A blended group is never cached, so its control needs the cache on in
 // one mode only.
-void blend_sweeps() {
+void blend_sweeps(std::span<const BlendMode> modes) {
     for (const float scale : {1.0F, 2.0F}) {
         const std::string size = "@" + std::to_string(static_cast<int>(scale)) + " ";
         for (const bool cached : {false, true}) {
             const std::string prefix = size + (cached ? "cache on " : "cache off ");
-            for (const auto mode : kTierOneModes) {
+            for (const auto mode : modes) {
                 const std::string name(to_string(mode));
                 const Scene scene = blend_control_scene(mode);
                 const auto sweep = [&](SweepOptions options) {
@@ -2247,6 +2254,12 @@ void blend_sweeps() {
                     !clears);
             }
         }
+    }
+}
+
+void faded_blend_sweeps() {
+    for (const float scale : {1.0F, 2.0F}) {
+        const std::string size = "@" + std::to_string(static_cast<int>(scale)) + " ";
         Scene fading = solid_backdrops();
         fading.root.children.push_back(fading_group(BlendMode::difference));
         expect_sweep({.what = size + "a damage edge swept across a faded group with a blended "
@@ -3144,6 +3157,94 @@ void faded_group_shadow_tails() {
     }
 }
 
+void frames_part() {
+    scripted_sequence(400, 300, 1.0F);
+    scripted_sequence(400, 300, 2.0F);
+    host_invalidation();
+    recreation_and_failure();
+    explicit_damage();
+    capture_after_failure();
+    mismatched_damage_frame();
+    device_loss();
+    command_extents();
+    damage_model_version_gate();
+    compositing_sequence(400, 300, 1.0F);
+    compositing_sequence(400, 300, 2.0F);
+    cached_compositing_sequence(400, 300, 1.0F);
+    cached_compositing_sequence(400, 300, 2.0F);
+    path_scenes();
+    whole_path_enclosure();
+    stroke_outset_negative_control();
+    oscillating_stroke_damage();
+    path_corner_enclosure();
+    empty_path_extent();
+    self_layer_enclosure();
+    interpolated_fill_sweep();
+    gradient_kind_sweeps();
+    multisampling_cross_pass();
+    large_path();
+}
+
+void shadows_part() {
+    transformed_blur_reach_sweep();
+    faded_group_shadow_tails();
+}
+
+void groups_part() {
+    grouping_sweeps();
+    for (const bool cached : {false, true}) {
+        grouping_sequence(1.0F, cached);
+        grouping_sequence(2.0F, cached);
+    }
+    grouping_damage_controls();
+    clearing_group_redraw();
+    for (const bool cached : {false, true}) {
+        theme_switch_sequence(1.0F, cached);
+        theme_switch_sequence(2.0F, cached);
+    }
+}
+
+// The blend sweeps take the longest, so each half of the modes is a part.
+constexpr std::size_t kFirstBlends = 5;
+
+void first_blends_part() {
+    blend_sweeps(std::span(kTierOneModes).first(kFirstBlends));
+    faded_blend_sweeps();
+}
+
+void other_blends_part() {
+    blend_sweeps(std::span(kTierOneModes).subspan(kFirstBlends));
+    for (const bool cached : {false, true}) {
+        blend_sequence(1.0F, cached);
+        blend_sequence(2.0F, cached);
+    }
+    blend_damage_controls();
+}
+
+// CTest runs each part as a test of its own, because together they take longer
+// than one test may. Without `--part` the program runs all of them.
+struct Part final {
+    std::string_view name;
+    void (*run)();
+};
+constexpr Part kParts[] = {
+    {"frames", frames_part},
+    {"shadows", shadows_part},
+    {"groups", groups_part},
+    {"first-blends", first_blends_part},
+    {"other-blends", other_blends_part},
+};
+
+// CMake passes the parts registered with CTest. A part missing there would never run.
+bool every_part_is_registered() {
+    std::istringstream words(VELLUM_PARTIAL_PRESENT_PARTS);
+    std::set<std::string> registered;
+    for (std::string word; words >> word;) registered.insert(word);
+    return std::ranges::all_of(kParts, [&](const Part& part) {
+        return registered.contains(std::string(part.name));
+    });
+}
+
 }  // namespace
 
 int rectangle_batch_checks(bool run_benchmark);
@@ -3153,6 +3254,16 @@ int main(int argc, char** argv) {
                      std::string(argv[1]) == "--rectangle-batches-bench")) {
         return rectangle_batch_checks(std::string(argv[1]) == "--rectangle-batches-bench");
     }
+    const std::string_view only = argc == 3 && std::string_view(argv[1]) == "--part"
+        ? std::string_view(argv[2]) : std::string_view{};
+    if (argc > 1 && std::ranges::none_of(kParts, [&](const Part& part) {
+            return part.name == only;
+        })) {
+        std::cerr << "FAIL unknown arguments; the parts are " VELLUM_PARTIAL_PRESENT_PARTS "\n";
+        return 2;
+    }
+    expect(every_part_is_registered(), "every part of this test is registered with CTest",
+           VELLUM_PARTIAL_PRESENT_PARTS);
     try {
         std::string error;
         if (!harness::prepare_device(&error)) {
@@ -3170,57 +3281,19 @@ int main(int argc, char** argv) {
                               : std::string("every edge"))
                       << '\n';
         }
-        scripted_sequence(400, 300, 1.0F);
-        scripted_sequence(400, 300, 2.0F);
-        host_invalidation();
-        recreation_and_failure();
-        explicit_damage();
-        capture_after_failure();
-        mismatched_damage_frame();
-        device_loss();
-        command_extents();
-        damage_model_version_gate();
-        compositing_sequence(400, 300, 1.0F);
-        compositing_sequence(400, 300, 2.0F);
-        cached_compositing_sequence(400, 300, 1.0F);
-        cached_compositing_sequence(400, 300, 2.0F);
-        path_scenes();
-        whole_path_enclosure();
-        stroke_outset_negative_control();
-        oscillating_stroke_damage();
-        path_corner_enclosure();
-        empty_path_extent();
-        self_layer_enclosure();
-        interpolated_fill_sweep();
-        gradient_kind_sweeps();
-        multisampling_cross_pass();
-        large_path();
-        transformed_blur_reach_sweep();
+        for (const auto& part : kParts) {
+            if (only.empty() || only == part.name) part.run();
+        }
+        // Counted before the control that every part repeats, so the counts of
+        // the parts add up to those of a run of all of them.
+        std::cout << harness::describe_edge_totals() << '\n'
+                  << "COMPARISONS " << comparisons << '\n'
+                  << "NOT TESTED checks: " << not_tested_count << '\n';
         one_stale_edge_control();
-        grouping_sweeps();
-        faded_group_shadow_tails();
-        for (const bool cached : {false, true}) {
-            grouping_sequence(1.0F, cached);
-            grouping_sequence(2.0F, cached);
-        }
-        grouping_damage_controls();
-        clearing_group_redraw();
-        blend_sweeps();
-        for (const bool cached : {false, true}) {
-            blend_sequence(1.0F, cached);
-            blend_sequence(2.0F, cached);
-        }
-        blend_damage_controls();
-        for (const bool cached : {false, true}) {
-            theme_switch_sequence(1.0F, cached);
-            theme_switch_sequence(2.0F, cached);
-        }
     } catch (const std::exception& exception) {
         std::cerr << "FAIL " << exception.what() << '\n';
         return 1;
     }
-    std::cout << harness::describe_edge_totals() << '\n'
-              << "NOT TESTED checks: " << not_tested_count << '\n';
     std::cout << "partial presentation " << (failures == 0 ? "passed" : "failed") << '\n';
     return failures == 0 ? 0 : 1;
 }
