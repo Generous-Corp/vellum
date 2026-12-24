@@ -112,6 +112,17 @@ class ParsingTest(unittest.TestCase):
             config = (home / "vellum.avd/config.ini").read_text()
             self.assertIn("image.sysdir.1=system-images/android-34/google_apis/arm64-v8a/\n", config)
 
+    def test_a_touch_is_placed_in_a_letterboxed_tree(self) -> None:
+        tall = aic.Layout("layout x=10 y=20 width=600 height=1000 density=2.0")
+        self.assertEqual(aic.tree_point(tall, 0, 0), (10, 220))
+        self.assertEqual(aic.tree_point(tall, 300, 150), (610, 520))
+        aic.expect_touch("touch-press id=1 x=75.4 y=224.0 finger=1", 1, 75, 225)
+        for line in ("touch-press id=0 x=75.0 y=225.0 finger=1",
+                     "touch-press id=1 x=75.0 y=325.0 finger=1",
+                     "touch-press id=1 x=75.0 y=225.0 finger=0"):
+            with self.assertRaises(aic.CheckFailed):
+                aic.expect_touch(line, 1, 75, 225)
+
     def test_a_restarted_activity_is_named_as_such(self) -> None:
         session = aic.Session(None, Path("."))
         session.lines = lambda: ["libraries loaded=true", "libraries loaded=true", "burst frames=30"]

@@ -550,9 +550,70 @@ def check_window_host(session: Session) -> dict[str, object]:
     if layout.width <= layout.height:
         raise CheckFailed(f"rotation left a {layout.width}x{layout.height} view")
     adb("shell", "settings", "put", "system", "user_rotation", "0")
-    settled(4, "portrait-again")
+    layout = settled(4, "portrait-again")
+    check_touch(session, activity, layout)
     session.check_survived(pid)
-    return {"checked": checked, "animated_paints": drawn}
+    return {"checked": [*checked, "touch", "main-thread"], "animated_paints": drawn}
+
+
+def tree_point(layout: Layout, x: float, y: float) -> tuple[float, float]:
+    """Where a point of the letterboxed 300 by 300 tree is on the screen."""
+    scale = min(layout.width, layout.height) / 300
+    return (layout.x + (layout.width - 300 * scale) / 2 + x * scale,
+            layout.y + (layout.height - 300 * scale) / 2 + y * scale)
+
+
+def expect_touch(line: str, pointer: int, x: float, y: float) -> None:
+    values = expect_fields(line, id=str(pointer), finger="1")
+    if abs(float(values["x"]) - x) > 2 or abs(float(values["y"]) - y) > 2:
+        raise CheckFailed(f"a touch at {x:.0f},{y:.0f} arrived as: {line}")
+
+
+def check_touch(session: Session, activity: str, layout: Layout) -> None:
+    """Android's own input, two fingers, and a touch the app is sent away from."""
+    adb = session.emulator.adb
+    session.start("--es", "step", "touch", activity=activity)
+    session.wait("touch-ready")
+    expect_fields(session.wait("main-thread"), delayed="0", main="1", elsewhere="0", posted="1",
+                  ran="1")
+    late = expect_fields(session.wait("main-thread", 2), delayed="1", main="1")
+    if not 300 <= int(late["ms"]) < 3000:
+        raise CheckFailed(f"work due after 300 ms ran after {late['ms']} ms")
+    time.sleep(1)
+
+    def screen(x: float, y: float) -> list[str]:
+        return [str(round(value)) for value in tree_point(layout, x, y)]
+
+    adb("shell", "input", "tap", *screen(75, 225))
+    expect_touch(session.wait("touch-press"), 0, 75, 225)
+    expect_touch(session.wait("touch-release"), 0, 75, 225)
+    session.wait("touch-click")
+
+    adb("shell", "input", "swipe", *screen(75, 75), *screen(225, 150), "400")
+    expect_touch(session.wait("touch-press", 2), 0, 75, 75)
+    expect_touch(session.wait("touch-release", 2), 0, 225, 150)
+    drags = session.count("touch-drag")
+    if drags < 3:
+        raise CheckFailed(f"a swipe moved only {drags} times")
+
+    def fraction(at: float) -> tuple[float, float]:
+        scale = min(layout.width, layout.height) / 300
+        return tuple(150 + (at - 0.5) * size / scale for size in (layout.width, layout.height))
+
+    session.start("--es", "step", "two-fingers", activity=activity)
+    expect_touch(session.wait("touch-cancel"), 1, *fraction(0.7))
+    expect_touch(session.wait("touch-press", 3), 0, *fraction(0.4))
+    expect_touch(session.wait("touch-press", 4), 1, *fraction(0.6))
+    expect_touch(session.wait("touch-drag", drags + 1), 1, *fraction(0.7))
+    expect_touch(session.wait("touch-release", 3), 0, *fraction(0.4))
+
+    session.start("--es", "step", "hold", activity=activity)
+    session.wait("touch-press", 5)
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    expect_touch(session.wait("touch-cancel", 2), 0, *fraction(0.5))
+    counts = {name: session.count(f"touch-{name}") for name in ("press", "drag", "release", "cancel")}
+    if counts != {"press": 5, "drag": drags + 1, "release": 3, "cancel": 2}:
+        raise CheckFailed(f"touches did not end as expected: {counts}")
 
 
 def check_wrong_colour_fails(session: Session) -> str:
