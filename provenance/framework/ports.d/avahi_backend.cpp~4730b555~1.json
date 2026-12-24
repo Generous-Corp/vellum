@@ -1,0 +1,21 @@
+{
+  "framework_path": "framework/core/events/platform/linux/avahi_backend.cpp",
+  "change": "scoped",
+  "target": "pulp-events",
+  "origin": "pulp",
+  "pulp_path": "core/events/platform/linux/avahi_backend.cpp",
+  "pulp_commits": [
+    "39728e3fd6adce1f970d72b2cbe1932e7b2727bf",
+    "79b67c1ca1f7cbb38b9740b9ed409cdc3d7a9ca9",
+    "d31069d8e3c641ea7943991427b1275f76cc2a56",
+    "70dcb51394e80cba9f65c53d95cc61c021a06c5c"
+  ],
+  "framework_blob": null,
+  "reason": "The Skia M161 Android closures also compile this source.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64",
+    "linux-arm64",
+    "linux-x64"
+  ]
+}

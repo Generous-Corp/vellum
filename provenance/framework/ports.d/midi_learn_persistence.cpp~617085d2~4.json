@@ -1,0 +1,24 @@
+{
+  "framework_path": "framework/core/state/src/midi_learn_persistence.cpp",
+  "change": "scoped",
+  "target": "pulp-state",
+  "origin": "pulp",
+  "pulp_path": "core/state/src/midi_learn_persistence.cpp",
+  "pulp_commits": [
+    "c3dbfd3e9bd95a4332d7692998c7194f044ec67f",
+    "62f989cff75094101139f7a72ad866b208a9a5a3"
+  ],
+  "framework_blob": null,
+  "reason": "The Skia M161 Android closures also compile this source.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64",
+    "ios-device-arm64",
+    "ios-simulator-arm64",
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64",
+    "windows-arm64",
+    "windows-x64"
+  ]
+}
