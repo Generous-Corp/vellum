@@ -1,0 +1,2673 @@
+diff --git a/.agents/skills/ship/SKILL.md b/.agents/skills/ship/SKILL.md
+index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d3a91e4a9c63d5b62a007e0aa5eb79150b273b46 100644
+--- a/.agents/skills/ship/SKILL.md
++++ b/.agents/skills/ship/SKILL.md
+@@ -1169,8 +1169,8 @@ pulp ship package --version 1.0.0 --format appimage \
+ `pulp ship package` on Linux builds a Debian package from the plugin
+ bundles in `build/{VST3,CLAP,LV2}` via `pulp::ship::create_deb`
+ (`ship/platform/linux/package_linux.cpp`), installing them under
+-`/usr/lib/{vst3,clap,lv2}`. When `dpkg-deb` is not on `PATH` it falls back
+-to a `.tar.gz`. Linux has no signing requirement.
++`/usr/lib/{vst3,clap,lv2}`. When the `.deb` cannot be built it prints
++`dpkg-deb`'s reason and falls back to a `.tar.gz`. Linux has no signing requirement.
+ 
+ **AppImage (standalone apps):** `--format appimage` routes to
+ `pulp::ship::create_appimage`, which wraps a single standalone executable
+@@ -1212,6 +1212,13 @@ the compile-time `debian_architecture()` helper in `installer.hpp`, so a
+ native build labels the package for its own arch (arm64/amd64/…) rather
+ than a fixed value. Keep that helper and the package field in sync.
+ 
++**Name and dependencies:** `Package:` is `debian_package_name(product)`, never
++the product name itself, which `dpkg-deb` refuses when it has a space.
++`Depends:` comes from `dpkg-shlibdeps` (package `dpkg-dev`) over the staged ELF
++files. A build host without it still gets a package, plus a warning that it
++lists no dependencies. Print the message `create_deb` returns rather than
++guessing at a cause.
++
+ ### Android: Build → Package (includes Gradle build + optional signing) → Verify
+ 
+ ```bash
+@@ -1248,7 +1255,8 @@ on the Windows lane (a real round-trip needs a cert).
+ 
+ **NSIS installer (W7).** `generate_nsis_script()` is a pure function — assert
+ its output in `test_nsis_installer.cpp` (cross-platform, real verification, no
+-NSIS/Windows needed). It places VST3/CLAP under `$COMMONFILES\{VST3,CLAP}`
++NSIS/Windows needed). It places VST3/CLAP under `$COMMONFILES64\{VST3,CLAP}`
++(without the `64`, NSIS means `Program Files (x86)`)
+ (or `$LOCALAPPDATA\Programs\Common\...` for `--per-user`), and **standalone
+ apps get a Start-menu shortcut** under `$SMPROGRAMS\<publisher>` (removed on
+ uninstall); plugins get none. When you touch the generator, add/extend the
+diff --git a/.github/workflows/install-consumer-smoke.yml b/.github/workflows/install-consumer-smoke.yml
+index 79c74f2a97ad202faec901b1189955e2fba05153..91ea3c52a7e5b0f411393ed41132b20355206dd5 100644
+--- a/.github/workflows/install-consumer-smoke.yml
++++ b/.github/workflows/install-consumer-smoke.yml
+@@ -223,4 +223,14 @@ jobs:
+             exit 1
+           fi
+           echo "OK: no Pulp-internal CMAKE_SOURCE_DIR references in installed CMake config."
++          # A full path to a system library is the build machine's, and other
++          # distributions keep the library elsewhere. libjack is loaded at run
++          # time, so no target may ask a consumer to link it.
++          if grep -nE '(^|[;"> :])/(usr|lib|lib64|opt)/[^;">]*\.(so|a)|LINK_ONLY:jack>' \
++              "$PREFIX"/lib/cmake/Pulp/PulpTargets*.cmake; then
++            echo "::error::Installed targets link a library by its path on this machine, or link libjack. Link by name or load at run time."
++            exit 1
++          fi
++          test -s "$PREFIX/lib/cmake/Pulp/PulpTargets.cmake"
++          echo "OK: installed targets name no system library path."
+         shell: bash
+diff --git a/DEPENDENCIES.md b/DEPENDENCIES.md
+index 377c8be405767c70cbea78e2aaa3d6b4d6cb3b43..f248ed19dc0d4eeae2ffb5fe67f2d59295dd9701 100644
+--- a/DEPENDENCIES.md
++++ b/DEPENDENCIES.md
+@@ -161,7 +161,7 @@ public licensing page (`docs/reference/licensing.md`).
+ | Name | License | How Used | Pulp Boundary | Platform |
+ |------|---------|----------|---------------|----------|
+ | ALSA (alsa-lib / libasound) | LGPL-2.1-or-later | Native audio + MIDI I/O | Dynamically linked (`find_package(ALSA)`); not redistributed | Linux |
+-| JACK (libjack; PipeWire JACK layer) | LGPL-2.1-or-later | Optional low-latency audio | Linked only when found at build time (`PULP_HAS_JACK`); not redistributed | Linux |
++| JACK (libjack; PipeWire JACK layer) | LGPL-2.1-or-later | Optional low-latency audio | Compiled in when its headers are found at build time (`PULP_HAS_JACK`); loaded at run time, never linked or redistributed | Linux |
+ | D-Bus (libdbus-1) | AFL-2.1 OR GPL-2.0-or-later | Desktop IPC transport (portals, AT-SPI, BlueZ) | Runtime `dlopen("libdbus-1.so.3")`; no build-time link, not redistributed | Linux |
+ | BlueZ (org.bluez) | GPL-2.0-or-later (daemon) / LGPL-2.1-or-later (libs) | Bluetooth-LE MIDI scan/connect/GATT | D-Bus IPC to the system `org.bluez` service; not linked or redistributed | Linux |
+ | xdg-desktop-portal | LGPL-2.1-or-later | Native file open/save dialogs | D-Bus IPC; not linked or redistributed | Linux |
+diff --git a/core/audio/CMakeLists.txt b/core/audio/CMakeLists.txt
+index 547a684587cfd63924636eab7292030c669b2b27..c7404bdecf7ca8b3430ae3f378816f0db324e43a 100644
+--- a/core/audio/CMakeLists.txt
++++ b/core/audio/CMakeLists.txt
+@@ -208,17 +208,20 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID)
+     target_link_libraries(pulp-audio PRIVATE ALSA::ALSA)
+ 
+     # Optional JACK support — preferred when available (lower latency, inter-app routing)
+-    # Also works with PipeWire's JACK compatibility layer
++    # Also works with PipeWire's JACK compatibility layer. Only the headers are
++    # needed here: jack_api.cpp loads libjack at run time, so an SDK consumer
++    # neither links it nor needs it installed.
+     find_package(PkgConfig QUIET)
+     if(PkgConfig_FOUND)
+         pkg_check_modules(JACK QUIET jack)
+     endif()
+     if(JACK_FOUND)
+         target_sources(pulp-audio PRIVATE
++            platform/linux/jack_api.cpp
+             platform/linux/jack_device.cpp
+         )
+         target_include_directories(pulp-audio PRIVATE ${JACK_INCLUDE_DIRS})
+-        target_link_libraries(pulp-audio PRIVATE ${JACK_LIBRARIES})
++        target_link_libraries(pulp-audio PRIVATE ${CMAKE_DL_LIBS})
+         target_compile_definitions(pulp-audio PRIVATE PULP_HAS_JACK=1)
+         # Surface JACK availability to sibling subdirectories (e.g. test/)
+         # so the JACK-only test target is registered only when the backend
+diff --git a/core/audio/platform/linux/jack_api.cpp b/core/audio/platform/linux/jack_api.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e7394d5da52118c5a57d9a138248f45bd65bb01
+--- /dev/null
++++ b/core/audio/platform/linux/jack_api.cpp
+@@ -0,0 +1,59 @@
++#include "jack_api.hpp"
++
++#include <dlfcn.h>
++
++namespace pulp::audio::linux_platform {
++
++namespace {
++
++template <typename Fn>
++bool resolve(void* library, const char* name, Fn& out) noexcept {
++    out = reinterpret_cast<Fn>(dlsym(library, name));
++    return out != nullptr;
++}
++
++bool load(JackApi& api) noexcept {
++    // The soname, not the libjack.so link that only development packages carry.
++    void* lib = dlopen("libjack.so.0", RTLD_LAZY | RTLD_LOCAL);
++    if (!lib)
++        return false;
++
++    const bool complete =
++        resolve(lib, "jack_client_open", api.client_open) &&
++        resolve(lib, "jack_client_close", api.client_close) &&
++        resolve(lib, "jack_set_process_callback", api.set_process_callback) &&
++        resolve(lib, "jack_on_shutdown", api.on_shutdown) &&
++        resolve(lib, "jack_activate", api.activate) &&
++        resolve(lib, "jack_deactivate", api.deactivate) &&
++        resolve(lib, "jack_port_register", api.port_register) &&
++        resolve(lib, "jack_port_name", api.port_name) &&
++        resolve(lib, "jack_port_connected", api.port_connected) &&
++        resolve(lib, "jack_port_get_buffer", api.port_get_buffer) &&
++        resolve(lib, "jack_port_get_latency_range", api.port_get_latency_range) &&
++        resolve(lib, "jack_port_set_latency_range", api.port_set_latency_range) &&
++        resolve(lib, "jack_get_ports", api.get_ports) &&
++        resolve(lib, "jack_connect", api.connect) &&
++        resolve(lib, "jack_free", api.free) &&
++        resolve(lib, "jack_get_sample_rate", api.get_sample_rate) &&
++        resolve(lib, "jack_get_buffer_size", api.get_buffer_size);
++    if (!complete) {
++        dlclose(lib);
++        return false;
++    }
++    if (!resolve(lib, "jack_set_latency_callback", api.set_latency_callback) ||
++        !resolve(lib, "jack_recompute_total_latencies", api.recompute_total_latencies)) {
++        api.set_latency_callback = nullptr;
++        api.recompute_total_latencies = nullptr;
++    }
++    return true;
++}
++
++} // namespace
++
++const JackApi* jack_api() noexcept {
++    static JackApi api;
++    static const bool loaded = load(api);
++    return loaded ? &api : nullptr;
++}
++
++} // namespace pulp::audio::linux_platform
+diff --git a/core/audio/platform/linux/jack_api.hpp b/core/audio/platform/linux/jack_api.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e71ffcf32b18774d9cedc93519c759c9a0b3b468
+--- /dev/null
++++ b/core/audio/platform/linux/jack_api.hpp
+@@ -0,0 +1,46 @@
++#pragma once
++
++#ifndef __linux__
++#error "jack_api.hpp is Linux-only"
++#endif
++
++#include <jack/jack.h>
++
++namespace pulp::audio::linux_platform {
++
++/// The JACK client functions Pulp calls, resolved from libjack at run time.
++///
++/// Linking libjack would make every plug-in and app built with the SDK need its
++/// development package to link, and the library itself to start, including on
++/// machines that only use ALSA. The types come from JACK's headers; only the
++/// library is optional.
++struct JackApi {
++    decltype(&::jack_client_open) client_open = nullptr;
++    decltype(&::jack_client_close) client_close = nullptr;
++    decltype(&::jack_set_process_callback) set_process_callback = nullptr;
++    decltype(&::jack_on_shutdown) on_shutdown = nullptr;
++    decltype(&::jack_activate) activate = nullptr;
++    decltype(&::jack_deactivate) deactivate = nullptr;
++    decltype(&::jack_port_register) port_register = nullptr;
++    decltype(&::jack_port_name) port_name = nullptr;
++    decltype(&::jack_port_connected) port_connected = nullptr;
++    decltype(&::jack_port_get_buffer) port_get_buffer = nullptr;
++    decltype(&::jack_port_get_latency_range) port_get_latency_range = nullptr;
++    decltype(&::jack_port_set_latency_range) port_set_latency_range = nullptr;
++    decltype(&::jack_get_ports) get_ports = nullptr;
++    decltype(&::jack_connect) connect = nullptr;
++    decltype(&::jack_free) free = nullptr;
++    decltype(&::jack_get_sample_rate) get_sample_rate = nullptr;
++    decltype(&::jack_get_buffer_size) get_buffer_size = nullptr;
++
++    // Older servers lack these two; both are null unless both exist.
++    decltype(&::jack_set_latency_callback) set_latency_callback = nullptr;
++    decltype(&::jack_recompute_total_latencies) recompute_total_latencies = nullptr;
++};
++
++/// The loaded library, or null when libjack is not installed or lacks a
++/// function Pulp needs. Loads on the first call, so never call it first from
++/// the audio thread. The library stays loaded: JACK runs threads of its own.
++const JackApi* jack_api() noexcept;
++
++} // namespace pulp::audio::linux_platform
+diff --git a/core/audio/platform/linux/jack_device.cpp b/core/audio/platform/linux/jack_device.cpp
+index 23a2a30cfec58325c2c192a2b25cdcac4d9e7c8b..d867128b4e2ded9ab6c96677ddb44357de9cc9ce 100644
+--- a/core/audio/platform/linux/jack_device.cpp
++++ b/core/audio/platform/linux/jack_device.cpp
+@@ -4,9 +4,6 @@
+ #include <cstring>
+ #include <algorithm>
+ 
+-extern "C" int jack_recompute_total_latencies(jack_client_t*)
+-    __attribute__((weak));
+-
+ namespace pulp::audio::linux_platform {
+ 
+ // JACK ports are registered one-per-channel and the device path hard-caps
+@@ -80,8 +77,13 @@ bool JackDevice::open(const DeviceConfig& config) {
+     config_ = config;
+ 
+     // Open a JACK client connection
+-    jack_status_t status;
+-    client_ = jack_client_open(client_name_.c_str(), JackNoStartServer, &status);
++    api_ = jack_api();
++    if (!api_) {
++        runtime::log_error("JACK: libjack is not installed");
++        return false;
++    }
++    jack_status_t status{};
++    client_ = api_->client_open(client_name_.c_str(), JackNoStartServer, &status);
+     if (!client_) {
+         runtime::log_error("JACK: could not connect to server (status 0x{:x})",
+             static_cast<unsigned>(status));
+@@ -89,13 +91,10 @@ bool JackDevice::open(const DeviceConfig& config) {
+     }
+ 
+     // Set callbacks
+-    jack_set_process_callback(client_, process_callback, this);
+-    jack_on_shutdown(client_, shutdown_callback, this);
+-    const bool latency_api_available =
+-        jack_set_latency_callback != nullptr &&
+-        jack_recompute_total_latencies != nullptr;
+-    if (latency_api_available &&
+-        jack_set_latency_callback(client_, latency_callback, this) != 0) {
++    api_->set_process_callback(client_, process_callback, this);
++    api_->on_shutdown(client_, shutdown_callback, this);
++    if (api_->set_latency_callback != nullptr &&
++        api_->set_latency_callback(client_, latency_callback, this) != 0) {
+         runtime::log_error("JACK: could not register latency callback");
+         close();
+         return false;
+@@ -106,7 +105,7 @@ bool JackDevice::open(const DeviceConfig& config) {
+     output_ports_.resize(out_channels);
+     for (int i = 0; i < out_channels; ++i) {
+         std::string port_name = "output_" + std::to_string(i + 1);
+-        output_ports_[i] = jack_port_register(client_, port_name.c_str(),
++        output_ports_[i] = api_->port_register(client_, port_name.c_str(),
+             JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
+         if (!output_ports_[i]) {
+             runtime::log_error("JACK: could not register output port {}", i);
+@@ -120,7 +119,7 @@ bool JackDevice::open(const DeviceConfig& config) {
+     input_ports_.resize(in_channels);
+     for (int i = 0; i < in_channels; ++i) {
+         std::string port_name = "input_" + std::to_string(i + 1);
+-        input_ports_[i] = jack_port_register(client_, port_name.c_str(),
++        input_ports_[i] = api_->port_register(client_, port_name.c_str(),
+             JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
+         if (!input_ports_[i]) {
+             runtime::log_error("JACK: could not register input port {}", i);
+@@ -130,8 +129,8 @@ bool JackDevice::open(const DeviceConfig& config) {
+     }
+ 
+     // Update config with JACK's actual sample rate and buffer size
+-    config_.sample_rate = static_cast<double>(jack_get_sample_rate(client_));
+-    config_.buffer_size = static_cast<int>(jack_get_buffer_size(client_));
++    config_.sample_rate = static_cast<double>(api_->get_sample_rate(client_));
++    config_.buffer_size = static_cast<int>(api_->get_buffer_size(client_));
+     runtime::log_info("JACK: connected as '{}' at {} Hz, buffer {} frames, {} out / {} in",
+         client_name_, config_.sample_rate, config_.buffer_size,
+         out_channels, in_channels);
+@@ -141,8 +140,8 @@ bool JackDevice::open(const DeviceConfig& config) {
+ void JackDevice::close() {
+     if (client_) {
+         if (is_running_.exchange(false, std::memory_order_acq_rel))
+-            jack_deactivate(client_);
+-        jack_client_close(client_);
++            api_->deactivate(client_);
++        api_->client_close(client_);
+         client_ = nullptr;
+     }
+     invalidate_audio_io_timing();
+@@ -163,7 +162,7 @@ bool JackDevice::start(AudioCallback callback) {
+     sample_position_ = 0;
+ 
+     // Activate the client — JACK will start calling process_callback
+-    int err = jack_activate(client_);
++    int err = api_->activate(client_);
+     if (err != 0) {
+         runtime::log_error("JACK: could not activate client (error {})", err);
+         callback_ = nullptr;
+@@ -174,34 +173,33 @@ bool JackDevice::start(AudioCallback callback) {
+     is_running_.store(true, std::memory_order_release);
+ 
+     // Auto-connect to system playback ports
+-    const char** playback_ports = jack_get_ports(client_, nullptr, nullptr,
++    const char** playback_ports = api_->get_ports(client_, nullptr, nullptr,
+         JackPortIsPhysical | JackPortIsInput);
+     if (playback_ports) {
+         for (size_t i = 0; i < output_ports_.size() && playback_ports[i]; ++i) {
+-            jack_connect(client_,
+-                jack_port_name(output_ports_[i]),
++            api_->connect(client_,
++                api_->port_name(output_ports_[i]),
+                 playback_ports[i]);
+         }
+-        jack_free(playback_ports);
++        api_->free(playback_ports);
+     }
+ 
+     // Auto-connect from system capture ports
+-    const char** capture_ports = jack_get_ports(client_, nullptr, nullptr,
++    const char** capture_ports = api_->get_ports(client_, nullptr, nullptr,
+         JackPortIsPhysical | JackPortIsOutput);
+     if (capture_ports) {
+         for (size_t i = 0; i < input_ports_.size() && capture_ports[i]; ++i) {
+-            jack_connect(client_,
++            api_->connect(client_,
+                 capture_ports[i],
+-                jack_port_name(input_ports_[i]));
++                api_->port_name(input_ports_[i]));
+         }
+-        jack_free(capture_ports);
++        api_->free(capture_ports);
+     }
+ 
+     // JACK only defines connected-port latency after graph connections exist.
+     // Recompute requests the server-owned latency callbacks for this graph.
+-    if (jack_set_latency_callback != nullptr &&
+-        jack_recompute_total_latencies != nullptr &&
+-        jack_recompute_total_latencies(client_) != 0)
++    if (api_->recompute_total_latencies != nullptr &&
++        api_->recompute_total_latencies(client_) != 0)
+         invalidate_audio_io_timing();
+ 
+     return true;
+@@ -213,7 +211,7 @@ void JackDevice::stop() {
+     is_running_.store(false, std::memory_order_release);
+ 
+     if (client_) {
+-        jack_deactivate(client_);
++        api_->deactivate(client_);
+     }
+ 
+     callback_ = nullptr;
+@@ -230,8 +228,8 @@ DeviceInfo JackDevice::info() const {
+     if (client_) {
+         info.max_output_channels = static_cast<int>(output_ports_.size());
+         info.max_input_channels = static_cast<int>(input_ports_.size());
+-        info.sample_rates.push_back(static_cast<double>(jack_get_sample_rate(client_)));
+-        info.buffer_sizes.push_back(static_cast<int>(jack_get_buffer_size(client_)));
++        info.sample_rates.push_back(static_cast<double>(api_->get_sample_rate(client_)));
++        info.buffer_sizes.push_back(static_cast<int>(api_->get_buffer_size(client_)));
+     } else {
+         info.max_output_channels = 2;
+         info.max_input_channels = 2;
+@@ -242,12 +240,12 @@ DeviceInfo JackDevice::info() const {
+ }
+ 
+ double JackDevice::sample_rate() const {
+-    if (client_) return static_cast<double>(jack_get_sample_rate(client_));
++    if (client_) return static_cast<double>(api_->get_sample_rate(client_));
+     return config_.sample_rate;
+ }
+ 
+ int JackDevice::buffer_size() const {
+-    if (client_) return static_cast<int>(jack_get_buffer_size(client_));
++    if (client_) return static_cast<int>(api_->get_buffer_size(client_));
+     return config_.buffer_size;
+ }
+ 
+@@ -314,9 +312,9 @@ void JackDevice::publish_latency(jack_latency_callback_mode_t mode) noexcept {
+     jack_latency_range_t aggregate{};
+     const auto& ports = mode == JackCaptureLatency ? input_ports_ : output_ports_;
+     for (auto* port : ports) {
+-        if (jack_port_connected(port) <= 0) continue;
++        if (api_->port_connected(port) <= 0) continue;
+         jack_latency_range_t range{};
+-        jack_port_get_latency_range(port, mode, &range);
++        api_->port_get_latency_range(port, mode, &range);
+         if (!present) {
+             aggregate = range;
+         } else {
+@@ -331,7 +329,7 @@ void JackDevice::publish_latency(jack_latency_callback_mode_t mode) noexcept {
+     const auto& destinations =
+         mode == JackCaptureLatency ? output_ports_ : input_ports_;
+     for (auto* port : destinations)
+-        jack_port_set_latency_range(port, mode, &aggregate);
++        api_->port_set_latency_range(port, mode, &aggregate);
+ 
+     if (mode == JackCaptureLatency) {
+         staged_input_total_latency_frames_ = aggregate.max;
+@@ -352,8 +350,8 @@ void JackDevice::publish_latency(jack_latency_callback_mode_t mode) noexcept {
+         return;
+     }
+     timing_sequence_.fetch_add(1, std::memory_order_acq_rel);
+-    period_frames_.store(jack_get_buffer_size(client_), std::memory_order_relaxed);
+-    timing_sample_rate_hz_.store(jack_get_sample_rate(client_), std::memory_order_relaxed);
++    period_frames_.store(api_->get_buffer_size(client_), std::memory_order_relaxed);
++    timing_sample_rate_hz_.store(api_->get_sample_rate(client_), std::memory_order_relaxed);
+     input_total_latency_frames_.store(
+         staged_input_total_latency_frames_, std::memory_order_relaxed);
+     output_total_latency_frames_.store(
+@@ -371,7 +369,7 @@ int JackDevice::process_callback(jack_nframes_t nframes, void* arg) {
+     if (!self->callback_ || !self->is_running_.load(std::memory_order_relaxed)) {
+         // Silence all outputs
+         for (auto* port : self->output_ports_) {
+-            auto* buf = static_cast<float*>(jack_port_get_buffer(port, nframes));
++            auto* buf = static_cast<float*>(self->api_->port_get_buffer(port, nframes));
+             std::memset(buf, 0, nframes * sizeof(float));
+         }
+         return 0;
+@@ -383,18 +381,18 @@ int JackDevice::process_callback(jack_nframes_t nframes, void* arg) {
+ 
+     for (size_t i = 0; i < self->output_ports_.size() && i < 8; ++i) {
+         out_ptrs[i] = static_cast<float*>(
+-            jack_port_get_buffer(self->output_ports_[i], nframes));
++            self->api_->port_get_buffer(self->output_ports_[i], nframes));
+     }
+     for (size_t i = 0; i < self->input_ports_.size() && i < 8; ++i) {
+         in_ptrs[i] = static_cast<const float*>(
+-            jack_port_get_buffer(self->input_ports_[i], nframes));
++            self->api_->port_get_buffer(self->input_ports_[i], nframes));
+     }
+ 
+     BufferView<const float> input(in_ptrs, self->input_ports_.size(), nframes);
+     BufferView<float> output(out_ptrs, self->output_ports_.size(), nframes);
+ 
+     CallbackContext ctx;
+-    ctx.sample_rate = static_cast<double>(jack_get_sample_rate(self->client_));
++    ctx.sample_rate = static_cast<double>(self->api_->get_sample_rate(self->client_));
+     ctx.buffer_size = static_cast<int>(nframes);
+     ctx.sample_position = self->sample_position_;
+ 
+@@ -413,10 +411,12 @@ void JackDevice::shutdown_callback(void* arg) {
+ }
+ 
+ bool jack_is_available() {
+-    jack_status_t status;
+-    jack_client_t* client = jack_client_open("pulp_probe", JackNoStartServer, &status);
++    const JackApi* api = jack_api();
++    if (!api) return false;
++    jack_status_t status{};
++    jack_client_t* client = api->client_open("pulp_probe", JackNoStartServer, &status);
+     if (client) {
+-        jack_client_close(client);
++        api->client_close(client);
+         return true;
+     }
+     return false;
+@@ -437,13 +437,14 @@ std::vector<DeviceInfo> JackSystem::enumerate_devices() {
+     info.buffer_sizes = {64, 128, 256, 512, 1024};
+     info.is_default_input = true;
+     info.is_default_output = true;
+-    jack_status_t status;
+-    if (jack_client_t* probe = jack_client_open(
+-            "pulp_enum", JackNoStartServer, &status)) {
+-        info.sample_rates = {static_cast<double>(jack_get_sample_rate(probe))};
+-        int bs = static_cast<int>(jack_get_buffer_size(probe));
++    const JackApi* api = jack_api();
++    jack_status_t status{};
++    if (jack_client_t* probe = api ? api->client_open(
++            "pulp_enum", JackNoStartServer, &status) : nullptr) {
++        info.sample_rates = {static_cast<double>(api->get_sample_rate(probe))};
++        int bs = static_cast<int>(api->get_buffer_size(probe));
+         if (bs > 0) info.buffer_sizes = {bs};
+-        jack_client_close(probe);
++        api->client_close(probe);
+     }
+     return {info};
+ }
+diff --git a/core/audio/platform/linux/jack_device.hpp b/core/audio/platform/linux/jack_device.hpp
+index 4d5c6184ee8b43d969afc213d1b40830ddac305d..71606670a94326fc1c6f77ea5cbeab61ed78d907 100644
+--- a/core/audio/platform/linux/jack_device.hpp
++++ b/core/audio/platform/linux/jack_device.hpp
+@@ -6,7 +6,7 @@
+ #error "jack_device.hpp is Linux-only"
+ #endif
+ 
+-#include <jack/jack.h>
++#include "jack_api.hpp"
+ 
+ #include <atomic>
+ #include <cstdint>
+@@ -64,6 +64,7 @@ private:
+     void invalidate_audio_io_timing() noexcept;
+ 
+     std::string client_name_;
++    const JackApi* api_ = nullptr;  // set before client_, and valid while it is
+     jack_client_t* client_ = nullptr;
+     std::vector<jack_port_t*> output_ports_;
+     std::vector<jack_port_t*> input_ports_;
+@@ -88,7 +89,7 @@ private:
+     std::uint32_t staged_output_total_latency_frames_ = 0;
+ };
+ 
+-// Check if a JACK server is available
++// Check if a JACK server is available. False when libjack is not installed.
+ bool jack_is_available();
+ 
+ /// AudioSystem wrapper that routes create_device() to JackDevice when
+diff --git a/core/platform/CMakeLists.txt b/core/platform/CMakeLists.txt
+index 3fa3777deebdb1a5db54194de2256e9ecafb0a18..12cd8a7130dcd38eccba45ed65fed9521e9284e0 100644
+--- a/core/platform/CMakeLists.txt
++++ b/core/platform/CMakeLists.txt
+@@ -76,6 +76,7 @@ elseif(WIN32)
+     target_sources(pulp-platform PRIVATE
+         platform/win/clipboard_win.cpp
+         platform/win/file_dialog_win.cpp
++        platform/win/open_url_win.cpp
+         platform/win/child_process_win.cpp
+         platform/win/environment_win.cpp
+     )
+@@ -99,6 +100,7 @@ elseif(UNIX AND NOT APPLE)
+         platform/linux/clipboard_linux.cpp
+         platform/linux/environment_linux.cpp
+         platform/linux/file_dialog_portal_linux.cpp
++        platform/linux/open_url_linux.cpp
+         platform/posix/child_process_posix.cpp
+     )
+     # dbus.cpp dlopen's libdbus-1 at runtime — needs libdl for dlopen/dlsym.
+diff --git a/core/platform/include/pulp/platform/file_dialog.hpp b/core/platform/include/pulp/platform/file_dialog.hpp
+index 93e8f3a28532fd6eafb9537488701501461d5768..9e01c337f5890d3ca2e9d5c2eb1e2ccf4cf3d840 100644
+--- a/core/platform/include/pulp/platform/file_dialog.hpp
++++ b/core/platform/include/pulp/platform/file_dialog.hpp
+@@ -154,14 +154,21 @@ public:
+     // ── Asynchronous dialogs ───────────────────────────────────────────
+     //
+     // Non-blocking versions for editors, parented to the window that holds
+-    // `parent` (an NSView* on macOS): a sheet on that window, or a free
+-    // standing panel when the view is not in a window yet. Each returns at
++    // `parent` (an NSView* on macOS, an HWND on Windows): a sheet on that
++    // window, or a free standing panel when the view is not in a window yet.
++    // Linux shows the desktop portal's dialog and does not use `parent`. No
++    // install_native_backend() call is needed. Each returns at
+     // once; `done` runs later, exactly once, on the main thread, unless the
+     // MainThreadScope is destroyed first, which closes the panel and drops
+     // `done`. Cancelling gives an empty result. Without a native or async
+     // backend the empty result is delivered asynchronously too, except where
+     // there is no main-thread backend at all (main_thread_supported() is
+-    // false): then `done` runs inline, before the call returns.
++    // false): then `done` runs inline, before the call returns, with what the
++    // blocking dialogs give (nothing until a backend is installed).
++    //
++    // Windows and Linux: filters and `default_path` are not applied, and a
++    // request for files and directories chooses files. A Linux desktop without
++    // the portal gives an empty result.
+ 
+     struct OpenRequest {
+         std::string title = "Open";
+diff --git a/core/platform/include/pulp/platform/open_url.hpp b/core/platform/include/pulp/platform/open_url.hpp
+index 55aedf755209530c6dfad0e912276e7234d98de5..0096871ced5ea47bd49812270ff0d2df10143926 100644
+--- a/core/platform/include/pulp/platform/open_url.hpp
++++ b/core/platform/include/pulp/platform/open_url.hpp
+@@ -26,7 +26,9 @@ const char* to_string(OpenUrlResult result) noexcept;
+ /// insensitive).
+ bool open_url_scheme_allowed(std::string_view url) noexcept;
+ 
+-/// Open `url` (macOS: NSWorkspace). Callable from the main thread.
++/// Open `url` (macOS: NSWorkspace; Windows: the shell; Linux: xdg-open, without
++/// the host's LD_LIBRARY_PATH). Callable from the main thread. On Linux
++/// `opened` means that xdg-open was started: its own result is not known.
+ OpenUrlResult open_url(std::string_view url);
+ 
+ /// Replaces the platform opener (for tests). It receives URLs that passed the
+diff --git a/core/platform/platform/linux/file_dialog_portal_linux.cpp b/core/platform/platform/linux/file_dialog_portal_linux.cpp
+index 29cd14dc945e9670b326f12fc72091a8eeda0342..1549c63db39252960c8319737e1a71fd43965ae8 100644
+--- a/core/platform/platform/linux/file_dialog_portal_linux.cpp
++++ b/core/platform/platform/linux/file_dialog_portal_linux.cpp
+@@ -20,6 +20,9 @@
+ // (no static-init-stripping) and registers the backend on first use when
+ // libdbus is loadable. A host can still override via FileDialog::set_backend.
+ 
++#include "../../src/dialog_internal.hpp"
++#include "../../src/dialog_worker.hpp"
++
+ #include <pulp/platform/dbus.hpp>
+ #include <pulp/platform/file_dialog.hpp>
+ 
+@@ -49,8 +52,129 @@ std::vector<std::string> run_chooser(
+     return paths;
+ }
+ 
++// ── Asynchronous dialogs ─────────────────────────────────────────────────
++// DBus::file_chooser() above cannot be interrupted and gives up after two
++// minutes. A dialog in an editor stays up as long as the user likes and closes
++// with the editor, so this drives the request itself.
++
++constexpr const char* kPortal = "org.freedesktop.portal.Desktop";
++constexpr const char* kRequest = "org.freedesktop.portal.Request";
++
++// (u response, a{sv} results), where results["uris"] is an array of strings.
++// Empty unless the response is 0, which means that the user chose something.
++std::vector<std::string> read_response(DBus::Reader& args) {
++    unsigned code = 2;
++    DBus::Reader results;
++    if (!args.read_uint32(code) || code != 0 || !args.recurse(results))
++        return {};
++    std::vector<std::string> paths;
++    do {
++        DBus::Reader entry, value, uris;
++        std::string key, uri;
++        if (!results.recurse(entry) || !entry.read_string(key))
++            break;
++        if (key != "uris" || !entry.recurse(value) || !value.recurse(uris))
++            continue;
++        while (uris.read_string(uri))
++            paths.push_back(file_uri_to_path(uri));
++    } while (results.next());
++    return paths;
++}
++
++std::vector<std::string> run_chooser_until(const detail::DialogCancelFlag& cancelled,
++                                           const std::string& method, const std::string& title,
++                                           const std::map<std::string, bool>& flags,
++                                           const std::string& default_name) {
++    DBus bus;
++    if (!bus.connect_session())
++        return {};
++    // Subscribed before the call, because the answer may come before its reply
++    // names the request. Nothing is delivered until dispatch() below.
++    std::map<std::string, std::vector<std::string>> answers;
++    if (bus.add_signal_handler(kRequest, "Response",
++                               [&](const std::string& path, const std::string&,
++                                   const std::string&, DBus::Reader& args) {
++                                   answers[path] = read_response(args);
++                               }) == 0)
++        return {};
++
++    std::string request;
++    const bool asked = bus.call_method(
++        kPortal, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser", method,
++        [&](DBus::Writer& args) {
++            args.append_string(""); // no parent window
++            args.append_string(title);
++            auto options = args.open_array("{sv}");
++            auto list = args.sub(options);
++            const auto add = [&](const std::string& key, const char* signature, auto append) {
++                auto entry = list.open_dict_entry();
++                auto pair = list.sub(entry);
++                pair.append_string(key);
++                auto variant = pair.open_variant(signature);
++                auto value = pair.sub(variant);
++                append(value);
++                pair.close_container(variant);
++                list.close_container(entry);
++            };
++            for (const auto& [key, on] : flags)
++                add(key, "b", [on = on](DBus::Writer& w) { w.append_bool(on); });
++            if (!default_name.empty())
++                add("current_name", "s",
++                    [&](DBus::Writer& w) { w.append_string(default_name); });
++            args.close_container(options);
++        },
++        [&](DBus::Reader& reply) { reply.read_string(request); }, 10000);
++    if (!asked || request.empty())
++        return {};
++
++    while (answers.find(request) == answers.end()) {
++        if (cancelled.load(std::memory_order_relaxed)) {
++            bus.call_method(kPortal, request, kRequest, "Close", nullptr, nullptr, 1000);
++            return {};
++        }
++        if (!bus.dispatch(50))
++            return {}; // the bus went away
++    }
++    return answers[request];
++}
++
+ }  // namespace
+ 
++std::function<void()>
++detail::present_native_open(NativeViewHandle, const FileDialog::OpenRequest& request,
++                            std::function<void(std::vector<std::string>)> respond) {
++    if (!request.choose_files && !request.choose_directories)
++        return {};
++    std::map<std::string, bool> flags;
++    if (request.multiple)
++        flags["multiple"] = true;
++    if (!request.choose_files)
++        flags["directory"] = true;
++    return DialogWorker::closer([title = request.title, flags = std::move(flags),
++                                 respond = std::move(respond)](const DialogCancelFlag& cancelled) {
++        respond(run_chooser_until(cancelled, "OpenFile", title, flags, {}));
++    });
++}
++
++std::function<void()>
++detail::present_native_save(NativeViewHandle, const FileDialog::SaveRequest& request,
++                            std::optional<std::string> copy_source,
++                            std::function<void(std::optional<std::string>, std::string)> respond) {
++    return DialogWorker::closer([title = request.title, name = request.default_name,
++                                 source = std::move(copy_source),
++                                 respond = std::move(respond)](const DialogCancelFlag& cancelled) {
++        auto chosen = run_chooser_until(cancelled, "SaveFile", title, {}, name);
++        if (chosen.empty()) {
++            respond(std::nullopt, {});
++        } else if (!source) {
++            respond(std::move(chosen.front()), {});
++        } else {
++            auto [path, error] = copy_to_chosen(*source, std::move(chosen.front()));
++            respond(std::move(path), std::move(error));
++        }
++    });
++}
++
+ // Build the portal-backed FileDialog backend. Pure factory — no global state,
+ // no locking — so the stub can call it while holding its own backend mutex.
+ FileDialog::Backend make_linux_portal_backend() {
+diff --git a/core/platform/platform/linux/open_url_linux.cpp b/core/platform/platform/linux/open_url_linux.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..bf617e00473333c35c1fd20ab8427e78a5d4c8e4
+--- /dev/null
++++ b/core/platform/platform/linux/open_url_linux.cpp
+@@ -0,0 +1,26 @@
++// Opens a link through xdg-open, the desktop's own launcher.
++
++#include "../../src/dialog_internal.hpp"
++
++#include <pulp/platform/child_process.hpp>
++
++namespace pulp::platform::detail {
++
++bool native_open_url(const std::string& url) {
++    // A host such as Ardour points LD_LIBRARY_PATH at the libraries it bundles,
++    // and a browser that loads those dies at start, so the child does not get
++    // it. Without a desktop session xdg-open runs the browser itself and
++    // returns when the user quits it, so it goes to the background. The URL is
++    // an argument, never part of the script.
++    static const char* const script = "unset LD_LIBRARY_PATH\n"
++                                      "command -v xdg-open >/dev/null 2>&1 || exit 127\n"
++                                      "xdg-open \"$1\" </dev/null >/dev/null 2>&1 &\n";
++    ProcessOptions options;
++    options.timeout_ms = 5000;
++    options.capture_stdout = false;
++    options.capture_stderr = false;
++    const ProcessResult result = ChildProcess::run("/bin/sh", {"-c", script, "sh", url}, options);
++    return result.exit_code == 0 && !result.timed_out;
++}
++
++} // namespace pulp::platform::detail
+diff --git a/core/platform/platform/win/file_dialog_win.cpp b/core/platform/platform/win/file_dialog_win.cpp
+index 410121480215ff3f71ac54da1a4e7c32b6579553..6054152e600c37b9d404738a3165a63f2a5a5dc7 100644
+--- a/core/platform/platform/win/file_dialog_win.cpp
++++ b/core/platform/platform/win/file_dialog_win.cpp
+@@ -14,6 +14,9 @@
+ // resolved with __uuidof / IID_PPV_ARGS so we don't depend on the named GUID
+ // constants in uuid.lib; only ole32 is linked.
+ 
++#include "../../src/dialog_internal.hpp"
++#include "../../src/dialog_worker.hpp"
++
+ #include <pulp/platform/file_dialog.hpp>
+ 
+ #ifndef WIN32_LEAN_AND_MEAN
+@@ -69,144 +72,126 @@ std::optional<std::string> item_path(IShellItem* item) {
+     return p;
+ }
+ 
+-// Single-result open/save/folder dialog. `extra` adds option flags
+-// (e.g. FOS_PICKFOLDERS). `save` selects the Save coclass.
+-std::optional<std::string> run_single(bool save,
+-                                      const std::string& title,
+-                                      FILEOPENDIALOGOPTIONS extra,
+-                                      const std::string& default_name,
+-                                      HRESULT* status = nullptr) {
+-    ComInit com;
+-    if (!com.usable()) {
+-        if (status) *status = com.hr;
+-        return std::nullopt;
+-    }
+-
+-    IFileDialog* dlg = nullptr;
+-    HRESULT hr = save
+-        ? CoCreateInstance(__uuidof(FileSaveDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))
+-        : CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg));
+-    if (FAILED(hr) || !dlg) {
+-        if (status) *status = hr;
+-        return std::nullopt;
+-    }
++// What one dialog shows and, for an asynchronous one, how it is closed early.
++struct DialogSpec {
++    bool save = false;
++    std::string title;
++    FILEOPENDIALOGOPTIONS options = 0; // added to the common ones
++    std::string default_name;
++    HWND owner = nullptr;
++    const detail::DialogCancelFlag* cancelled = nullptr;
++};
+ 
+-    std::optional<std::string> result;
+-    FILEOPENDIALOGOPTIONS opts = 0;
+-    dlg->GetOptions(&opts);
+-    dlg->SetOptions(opts | extra | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+-    if (!title.empty()) dlg->SetTitle(utf8_to_utf16(title).c_str());
+-    if (!default_name.empty()) dlg->SetFileName(utf8_to_utf16(default_name).c_str());
++// The dialog this thread shows, for the timer that closes it. IFileDialog
++// belongs to its thread, so another thread can only leave a flag for it.
++thread_local const DialogSpec* t_spec = nullptr;
++thread_local IFileDialog* t_dialog = nullptr;
+ 
+-    hr = dlg->Show(nullptr);
+-    if (SUCCEEDED(hr)) {  // S_OK = picked; cancel → non-S_OK
+-        IShellItem* item = nullptr;
+-        if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+-            result = item_path(item);
+-            item->Release();
+-        }
+-    }
+-    if (status) *status = hr;
+-    dlg->Release();
+-    return result;
++void CALLBACK close_if_cancelled(HWND, UINT, UINT_PTR, DWORD) {
++    // Close fails until the dialog is up; the next tick tries again.
++    if (t_dialog && t_spec->cancelled->load(std::memory_order_relaxed))
++        t_dialog->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));
+ }
+ 
+-// Multi-select folder picker.
+-std::vector<std::string> run_multi_folders(const std::string& title) {
++// Shows one dialog and returns the chosen paths, empty when it was cancelled.
++std::vector<std::string> run_dialog(const DialogSpec& spec) {
+     ComInit com;
+     if (!com.usable())
+         return {};
+-    IFileOpenDialog* dlg = nullptr;
+-    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
+-                                IID_PPV_ARGS(&dlg))) ||
+-        !dlg) {
++    IFileDialog* dlg = nullptr;
++    const HRESULT made = CoCreateInstance(
++        spec.save ? __uuidof(FileSaveDialog) : __uuidof(FileOpenDialog), nullptr,
++        CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg));
++    if (FAILED(made) || !dlg)
+         return {};
+-    }
+-    std::vector<std::string> out;
++
+     FILEOPENDIALOGOPTIONS opts = 0;
+     dlg->GetOptions(&opts);
+-    dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM |
+-                    FOS_NOCHANGEDIR);
+-    if (!title.empty())
+-        dlg->SetTitle(utf8_to_utf16(title).c_str());
+-    if (SUCCEEDED(dlg->Show(nullptr))) {
+-        IShellItemArray* arr = nullptr;
+-        if (SUCCEEDED(dlg->GetResults(&arr)) && arr) {
++    dlg->SetOptions(opts | spec.options | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
++    if (!spec.title.empty())
++        dlg->SetTitle(utf8_to_utf16(spec.title).c_str());
++    if (!spec.default_name.empty())
++        dlg->SetFileName(utf8_to_utf16(spec.default_name).c_str());
++
++    UINT_PTR timer = 0;
++    if (spec.cancelled) {
++        t_spec = &spec;
++        t_dialog = dlg;
++        timer = SetTimer(nullptr, 0, 50, close_if_cancelled);
++    }
++    const HRESULT shown = dlg->Show(spec.owner);
++    if (timer != 0)
++        KillTimer(nullptr, timer);
++    t_dialog = nullptr;
++    t_spec = nullptr;
++
++    std::vector<std::string> out;
++    const auto take = [&out](IShellItem* item) {
++        if (auto path = item_path(item))
++            out.push_back(std::move(*path));
++        if (item)
++            item->Release();
++    };
++    IFileOpenDialog* open = nullptr;
++    if (FAILED(shown)) {
++        // Cancelled, or it could not be shown: nothing was chosen.
++    } else if (spec.save) {
++        IShellItem* item = nullptr;
++        if (SUCCEEDED(dlg->GetResult(&item)))
++            take(item);
++    } else if (SUCCEEDED(dlg->QueryInterface(IID_PPV_ARGS(&open))) && open) {
++        IShellItemArray* items = nullptr;
++        if (SUCCEEDED(open->GetResults(&items)) && items) {
+             DWORD count = 0;
+-            arr->GetCount(&count);
++            items->GetCount(&count);
+             for (DWORD i = 0; i < count; ++i) {
+                 IShellItem* item = nullptr;
+-                if (SUCCEEDED(arr->GetItemAt(i, &item)) && item) {
+-                    if (auto p = item_path(item))
+-                        out.push_back(*p);
+-                    item->Release();
+-                }
++                if (SUCCEEDED(items->GetItemAt(i, &item)))
++                    take(item);
+             }
+-            arr->Release();
++            items->Release();
+         }
++        open->Release();
+     }
+     dlg->Release();
+     return out;
+ }
+ 
++std::optional<std::string> first(std::vector<std::string> paths) {
++    if (paths.empty())
++        return std::nullopt;
++    return std::move(paths.front());
++}
++
++// The top-level window an editor's view belongs to, which the dialog disables
++// while it is up.
++HWND owner_of(NativeViewHandle view) {
++    const HWND window = static_cast<HWND>(view);
++    return IsWindow(window) ? GetAncestor(window, GA_ROOT) : nullptr;
++}
++
+ }  // namespace
+ 
+ FileDialog::Backend make_win_file_dialog_backend() {
+     FileDialog::Backend backend;
+ 
+-    backend.open_file = [](const std::string& title,
+-                           const std::vector<FileFilter>&,
+-                           const std::string&) -> std::optional<std::string> {
+-        return run_single(/*save=*/false, title, 0, "");
++    backend.open_file = [](const std::string& title, const std::vector<FileFilter>&,
++                           const std::string&) {
++        return first(run_dialog({.title = title}));
+     };
+-
+-    backend.open_files = [](const std::string& title,
+-                            const std::vector<FileFilter>&,
+-                            const std::string&) -> std::vector<std::string> {
+-        ComInit com;
+-        if (!com.usable()) return {};
+-        IFileOpenDialog* dlg = nullptr;
+-        if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER,
+-                                    IID_PPV_ARGS(&dlg))) || !dlg) {
+-            return {};
+-        }
+-        std::vector<std::string> out;
+-        FILEOPENDIALOGOPTIONS opts = 0;
+-        dlg->GetOptions(&opts);
+-        dlg->SetOptions(opts | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+-        if (!title.empty()) dlg->SetTitle(utf8_to_utf16(title).c_str());
+-        if (SUCCEEDED(dlg->Show(nullptr))) {
+-            IShellItemArray* arr = nullptr;
+-            if (SUCCEEDED(dlg->GetResults(&arr)) && arr) {
+-                DWORD count = 0;
+-                arr->GetCount(&count);
+-                for (DWORD i = 0; i < count; ++i) {
+-                    IShellItem* item = nullptr;
+-                    if (SUCCEEDED(arr->GetItemAt(i, &item)) && item) {
+-                        if (auto p = item_path(item)) out.push_back(*p);
+-                        item->Release();
+-                    }
+-                }
+-                arr->Release();
+-            }
+-        }
+-        dlg->Release();
+-        return out;
++    backend.open_files = [](const std::string& title, const std::vector<FileFilter>&,
++                            const std::string&) {
++        return run_dialog({.title = title, .options = FOS_ALLOWMULTISELECT});
+     };
+-
+-    backend.save_file = [](const std::string& title,
+-                           const std::vector<FileFilter>&,
+-                           const std::string&,
+-                           const std::string& default_name) -> std::optional<std::string> {
+-        return run_single(/*save=*/true, title, 0, default_name);
++    backend.save_file = [](const std::string& title, const std::vector<FileFilter>&,
++                           const std::string&, const std::string& default_name) {
++        return first(run_dialog({.save = true, .title = title, .default_name = default_name}));
+     };
+-    backend.choose_folder = [](const std::string& title,
+-                               const std::string&) -> std::optional<std::string> {
+-        return run_single(/*save=*/false, title, FOS_PICKFOLDERS, "");
++    backend.choose_folder = [](const std::string& title, const std::string&) {
++        return first(run_dialog({.title = title, .options = FOS_PICKFOLDERS}));
+     };
+-    backend.choose_folders = [](const std::string& title,
+-                                const std::string&) -> std::vector<std::string> {
+-        return run_multi_folders(title);
++    backend.choose_folders = [](const std::string& title, const std::string&) {
++        return run_dialog({.title = title, .options = FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT});
+     };
+     return backend;
+ }
+@@ -226,4 +211,43 @@ FileDialog::SaveCopyBackend make_win_file_dialog_save_copy_backend() {
+     };
+ }
+ 
++std::function<void()>
++detail::present_native_open(NativeViewHandle parent, const FileDialog::OpenRequest& request,
++                            std::function<void(std::vector<std::string>)> respond) {
++    if (!request.choose_files && !request.choose_directories)
++        return {};
++    DialogSpec spec{.title = request.title, .owner = owner_of(parent)};
++    if (request.multiple)
++        spec.options |= FOS_ALLOWMULTISELECT;
++    if (!request.choose_files)
++        spec.options |= FOS_PICKFOLDERS;
++    return DialogWorker::closer([spec = std::move(spec), respond = std::move(respond)](
++                                    const DialogCancelFlag& cancelled) mutable {
++        spec.cancelled = &cancelled;
++        respond(run_dialog(spec));
++    });
++}
++
++std::function<void()>
++detail::present_native_save(NativeViewHandle parent, const FileDialog::SaveRequest& request,
++                            std::optional<std::string> copy_source,
++                            std::function<void(std::optional<std::string>, std::string)> respond) {
++    DialogSpec spec{.save = true,
++                    .title = request.title,
++                    .default_name = request.default_name,
++                    .owner = owner_of(parent)};
++    return DialogWorker::closer([spec = std::move(spec), source = std::move(copy_source),
++                                 respond = std::move(respond)](
++                                    const DialogCancelFlag& cancelled) mutable {
++        spec.cancelled = &cancelled;
++        auto chosen = first(run_dialog(spec));
++        if (!chosen || !source) {
++            respond(std::move(chosen), {});
++            return;
++        }
++        auto [path, error] = copy_to_chosen(*source, std::move(*chosen));
++        respond(std::move(path), std::move(error));
++    });
++}
++
+ }  // namespace pulp::platform
+diff --git a/core/platform/platform/win/open_url_win.cpp b/core/platform/platform/win/open_url_win.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd60c52356504334186b78d44ccb4e6a2e8eff5b
+--- /dev/null
++++ b/core/platform/platform/win/open_url_win.cpp
+@@ -0,0 +1,38 @@
++// Opens a link in the user's default browser or mail client.
++
++#include "../../src/dialog_internal.hpp"
++
++#include <pulp/platform/win/text_convert.hpp>
++
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#include <objbase.h>
++#include <shellapi.h>
++
++namespace pulp::platform::detail {
++
++bool native_open_url(const std::string& url) {
++    // The shell may hand the link to a COM extension, which needs an
++    // apartment. A thread already in another mode is usable as it is.
++    const HRESULT com =
++        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
++
++    const std::wstring wide = win_text::to_wide(url);
++    SHELLEXECUTEINFOW info{};
++    info.cbSize = sizeof info;
++    // No error box: the caller gets the result. NOASYNC because the calling
++    // thread may not pump messages after this returns.
++    info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
++    info.lpVerb = L"open";
++    info.lpFile = wide.c_str();
++    info.nShow = SW_SHOWNORMAL;
++    const bool opened = ShellExecuteExW(&info) != FALSE;
++
++    if (SUCCEEDED(com))
++        CoUninitialize();
++    return opened;
++}
++
++} // namespace pulp::platform::detail
+diff --git a/core/platform/src/dialog_internal.hpp b/core/platform/src/dialog_internal.hpp
+index 1838af0e4eb07c1cfdc60816d553ad027f7a3544..5ff4c28c483e0584a04cdac493bcf3f74cbaad10 100644
+--- a/core/platform/src/dialog_internal.hpp
++++ b/core/platform/src/dialog_internal.hpp
+@@ -111,7 +111,13 @@ inline void bind_to_scope(MainThreadScope& scope,
+     });
+ }
+ 
+-// ── Native backends (platform/mac/*.mm; stubs elsewhere) ─────────────────
++// Copies `source` to the `destination` a save dialog returned (both UTF-8) and
++// gives the two results a save-copy completion takes.
++std::pair<std::optional<std::string>, std::string> copy_to_chosen(const std::string& source,
++                                                                  std::string destination);
++
++// ── Native backends (platform/mac, platform/win, platform/linux) ─────────
++// platform_dialogs_stub.cpp has what a platform does not implement.
+ // Each returns a closer, or an empty function when it cannot show anything.
+ 
+ std::function<void()> present_native_alert(NativeViewHandle parent, const AlertRequest& request,
+diff --git a/core/platform/src/dialog_worker.hpp b/core/platform/src/dialog_worker.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7777715f450915870c831f90527ed4dd9917b351
+--- /dev/null
++++ b/core/platform/src/dialog_worker.hpp
+@@ -0,0 +1,72 @@
++#pragma once
++
++// A thread that shows one blocking native dialog for an asynchronous call.
++
++#include <atomic>
++#include <functional>
++#include <memory>
++#include <thread>
++#include <utility>
++
++#if defined(_WIN32)
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#endif
++
++namespace pulp::platform::detail {
++
++using DialogCancelFlag = std::atomic<bool>;
++
++/// Runs `show` on its own thread, so the host's UI thread keeps running while
++/// the dialog is up. Destroying the worker closes the dialog and waits for the
++/// thread: a plug-in's binary may be unloaded once its editor is gone, and no
++/// thread may still run code from it then. `show` must watch the flag.
++class DialogWorker {
++  public:
++    explicit DialogWorker(std::function<void(const DialogCancelFlag&)> show)
++        : thread_([this, show = std::move(show)] { show(cancelled_); }) {}
++
++    ~DialogWorker() {
++        cancel();
++        // A completion with no main thread to post to runs on this thread and
++        // releases the dialog from there. A thread cannot join itself.
++        if (thread_.get_id() == std::this_thread::get_id()) {
++            thread_.detach();
++            return;
++        }
++#if defined(_WIN32)
++        // The dialog re-enables and activates its owner as it closes, which
++        // sends messages to the thread waiting here. Answer them, or neither
++        // thread moves again.
++        HANDLE handle = thread_.native_handle();
++        while (MsgWaitForMultipleObjects(1, &handle, FALSE, INFINITE, QS_SENDMESSAGE) ==
++               WAIT_OBJECT_0 + 1) {
++            MSG message;
++            PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
++        }
++#endif
++        thread_.join();
++    }
++
++    DialogWorker(const DialogWorker&) = delete;
++    DialogWorker& operator=(const DialogWorker&) = delete;
++
++    void cancel() {
++        // Nothing else is published with the flag, so the order is relaxed.
++        cancelled_.store(true, std::memory_order_relaxed);
++    }
++
++    /// The closer a presenter returns: it owns the worker.
++    static std::function<void()> closer(std::function<void(const DialogCancelFlag&)> show) {
++        auto worker = std::make_shared<DialogWorker>(std::move(show));
++        return [worker] { worker->cancel(); };
++    }
++
++  private:
++    DialogCancelFlag cancelled_{false}; // before thread_, which reads it
++    std::thread thread_;
++};
++
++} // namespace pulp::platform::detail
+diff --git a/core/platform/src/file_dialog_async.cpp b/core/platform/src/file_dialog_async.cpp
+index 791c7f84db68ba51eef6041d9cf3c3684a92a3d3..3458a6c37aa1c007a42e99b74e7b3a9422057c9d 100644
+--- a/core/platform/src/file_dialog_async.cpp
++++ b/core/platform/src/file_dialog_async.cpp
+@@ -1,6 +1,6 @@
+ // Asynchronous file dialogs: routing (async backend, then native panel) and
+ // one-shot delivery through the caller's MainThreadScope. The panels
+-// themselves live in platform/mac/file_dialog_async_mac.mm.
++// themselves live in platform/{mac,win,linux}.
+ 
+ #include <pulp/platform/file_dialog.hpp>
+ 
+@@ -41,8 +41,49 @@ DialogSession settle(MainThreadScope& scope,
+     return DialogSession(state);
+ }
+ 
++// Whether a completion can reach the main thread through `scope`. Without that
++// (a Linux program with no registered HostRunLoop) a dialog on another thread
++// would run the caller's completion there, so the call blocks instead.
++bool can_post(MainThreadScope& scope) {
++    return scope.handle().post([] {});
++}
++
++std::vector<std::string> one(std::optional<std::string> path) {
++    if (!path)
++        return {};
++    return {std::move(*path)};
++}
++
++// The blocking dialogs, which show nothing until a host installs a backend.
++std::vector<std::string> open_blocking(const FileDialog::OpenRequest& r) {
++    if (r.choose_files)
++        return r.multiple ? FileDialog::open_files(r.title, r.filters, r.default_path)
++                          : one(FileDialog::open_file(r.title, r.filters, r.default_path));
++    if (r.choose_directories)
++        return r.multiple ? FileDialog::choose_folders(r.title, r.default_path)
++                          : one(FileDialog::choose_folder(r.title, r.default_path));
++    return {};
++}
++
++std::optional<std::string> save_blocking(const FileDialog::SaveRequest& r) {
++    return FileDialog::save_file(r.title, r.filters, r.default_path, r.default_name);
++}
++
+ } // namespace
+ 
++std::pair<std::optional<std::string>, std::string>
++detail::copy_to_chosen(const std::string& source, std::string destination) {
++    const auto utf8 = [](const std::string& s) {
++        return std::filesystem::path(std::u8string(s.begin(), s.end()));
++    };
++    std::error_code ec;
++    std::filesystem::copy_file(utf8(source), utf8(destination),
++                               std::filesystem::copy_options::overwrite_existing, ec);
++    if (ec)
++        return {std::nullopt, ec.message()};
++    return {std::move(destination), {}};
++}
++
+ void FileDialog::set_async_backend(AsyncBackend backend) {
+     std::lock_guard<std::mutex> lock(g_async_mutex);
+     g_async_backend = std::move(backend);
+@@ -84,6 +125,10 @@ DialogSession FileDialog::open_async(MainThreadScope& scope, NativeViewHandle pa
+         }
+         return settle<Result>(scope, state, finish, {});
+     }
++    if (!can_post(scope)) {
++        finish(open_blocking(request));
++        return DialogSession(state);
++    }
+     state->close = detail::present_native_open(
+         parent, request, [finish](Result paths) { finish(std::move(paths)); });
+     return settle<Result>(scope, state, finish, {});
+@@ -109,6 +154,10 @@ DialogSession FileDialog::save_async(MainThreadScope& scope, NativeViewHandle pa
+         }
+         return settle<Result>(scope, state, finish, std::nullopt);
+     }
++    if (!can_post(scope)) {
++        finish(save_blocking(request));
++        return DialogSession(state);
++    }
+     state->close = detail::present_native_save(
+         parent, request, std::nullopt,
+         [finish](Result path, std::string) { finish(std::move(path)); });
+@@ -136,13 +185,7 @@ FileDialog::save_copy_async(MainThreadScope& scope, NativeViewHandle parent,
+                     finish({std::nullopt, {}});
+                     return;
+                 }
+-                std::error_code ec;
+-                std::filesystem::copy_file(source_path, *path,
+-                                           std::filesystem::copy_options::overwrite_existing, ec);
+-                if (ec)
+-                    finish({std::nullopt, ec.message()});
+-                else
+-                    finish({std::move(path), {}});
++                finish(detail::copy_to_chosen(source_path, std::move(*path)));
+             });
+             auto cancel = backend.cancel;
+             state->close = [cancel, finish] {
+@@ -153,6 +196,11 @@ FileDialog::save_copy_async(MainThreadScope& scope, NativeViewHandle parent,
+         }
+         return settle<Result>(scope, state, finish, {std::nullopt, {}});
+     }
++    if (!can_post(scope)) {
++        auto path = save_blocking(request);
++        finish(path ? detail::copy_to_chosen(source_path, std::move(*path)) : Result{});
++        return DialogSession(state);
++    }
+     state->close =
+         detail::present_native_save(parent, request, std::move(source_path),
+                                     [finish](std::optional<std::string> path, std::string error) {
+diff --git a/core/platform/src/platform_dialogs_stub.cpp b/core/platform/src/platform_dialogs_stub.cpp
+index 91a7b6ce5374954fd0bb9b24e336f01754f9b236..31212410a6ce2c7c537d077beb1148da36966382 100644
+--- a/core/platform/src/platform_dialogs_stub.cpp
++++ b/core/platform/src/platform_dialogs_stub.cpp
+@@ -1,4 +1,6 @@
+-// Platforms without native asynchronous dialogs, alerts or a URL opener:
++// Platforms without native asynchronous dialogs, alerts or a URL opener.
++// Windows and Linux have their own file dialogs and URL opener (platform/win,
++// platform/linux) and take only the alert, menu and content-type stubs here:
+ // every backend reports that it cannot show anything, and the common code
+ // delivers the empty or "unavailable" result: posted on platforms with a
+ // main-thread backend, inline on those without one.
+@@ -20,6 +22,7 @@ std::function<void()> present_native_alert(NativeViewHandle, const AlertRequest&
+     return {};
+ }
+ 
++#if !defined(_WIN32) && (!defined(__linux__) || defined(__ANDROID__))
+ std::function<void()> present_native_open(NativeViewHandle, const FileDialog::OpenRequest&,
+                                           std::function<void(std::vector<std::string>)>) {
+     return {};
+@@ -31,16 +34,17 @@ present_native_save(NativeViewHandle, const FileDialog::SaveRequest&, std::optio
+     return {};
+ }
+ 
++bool native_open_url(const std::string&) {
++    return false;
++}
++#endif
++
+ std::function<void()> present_native_menu(MainThreadScope&, const MenuAnchor&, MenuModel,
+                                           MenuPlacement, std::function<void(std::optional<int>)>,
+                                           std::shared_ptr<void>&) {
+     return {};
+ }
+ 
+-bool native_open_url(const std::string&) {
+-    return false;
+-}
+-
+ std::vector<std::string> native_content_type_ids(const std::vector<FileFilter>&) {
+     return {};
+ }
+diff --git a/core/platform/src/reveal_in_file_manager.cpp b/core/platform/src/reveal_in_file_manager.cpp
+index c33b40d6f11c9256d3f47324a0254dacb8f899eb..dc458e433e02493b0b07d4ddfb646c48d6080e0c 100644
+--- a/core/platform/src/reveal_in_file_manager.cpp
++++ b/core/platform/src/reveal_in_file_manager.cpp
+@@ -71,7 +71,11 @@ RevealOutcome reveal_in_file_manager(const std::filesystem::path& path) {
+     options.timeout_ms = 5000;
+     options.capture_stdout = false;
+     options.capture_stderr = false;
+-    const ProcessResult result = ChildProcess::run("xdg-open", {folder.string()}, options);
++    // Without the host's LD_LIBRARY_PATH: a file manager that loads the
++    // libraries a host bundles can die at start.
++    const ProcessResult result = ChildProcess::run(
++        "/bin/sh", {"-c", "unset LD_LIBRARY_PATH; exec xdg-open \"$1\"", "sh", folder.string()},
++        options);
+     if (result.timed_out)
+         return RevealOutcome::failed;
+     // 127 / -1: the launcher is absent, which is "no file manager", not a failure.
+diff --git a/core/view/CMakeLists.txt b/core/view/CMakeLists.txt
+index aceb23ec52074b46020c2cd268afff40f9b07e57..8930cc81633f9361ed0dcae2a2b27ae73beca9a3 100644
+--- a/core/view/CMakeLists.txt
++++ b/core/view/CMakeLists.txt
+@@ -510,10 +510,14 @@ elseif(UNIX)
+         if(X11_FOUND)
+             # The XDND file-drag backend and the X11 PluginViewHost sources are
+             # added by the legacy platform hosts package when PULP_HAS_X11 is set.
+-            target_link_libraries(pulp-view-core PRIVATE ${X11_LIBRARIES})
++            # Link by name, not ${X11_LIBRARIES}: that is a list of full paths
++            # (and names SM, ICE and Xext, which nothing here uses), and a
++            # static library exports its link line, so the installed SDK would
++            # carry the build machine's library directory to every consumer.
++            target_link_libraries(pulp-view-core PRIVATE X11)
+             target_include_directories(pulp-view-core PRIVATE ${X11_INCLUDE_DIR})
+             target_compile_definitions(pulp-view-core PRIVATE PULP_HAS_X11=1)
+-            target_link_libraries(pulp-view-tooling PRIVATE ${X11_LIBRARIES})
++            target_link_libraries(pulp-view-tooling PRIVATE X11)
+             target_include_directories(pulp-view-tooling PRIVATE ${X11_INCLUDE_DIR})
+             # The native X11 host supplies register_platform_plugin_view_host();
+             # tell the stub not to compile its no-op default (one definition).
+diff --git a/core/view/src/file_browser.cpp b/core/view/src/file_browser.cpp
+index da070222a4a3c5b5624c2b4cbe8fe4bad6c96859..05084c84544ac95236d909da6c52538c409cc01f 100644
+--- a/core/view/src/file_browser.cpp
++++ b/core/view/src/file_browser.cpp
+@@ -193,11 +193,13 @@ void ContentSharer::share_text(const std::string&, void*) {}
+ #else
+ 
+ void ContentSharer::share_file(const std::filesystem::path& file, void*) {
+-    // posix_spawnp with xdg-open — uses PATH lookup, no hardcoded path
++    // xdg-open from PATH, without the host's LD_LIBRARY_PATH: an application
++    // that loads the libraries a host bundles can die at start.
+     std::string path = file.string();
+-    const char* argv[] = {"xdg-open", path.c_str(), nullptr};
++    const char* argv[] = {"sh", "-c", "unset LD_LIBRARY_PATH; exec xdg-open \"$1\"",
++                          "sh", path.c_str(), nullptr};
+     pid_t pid;
+-    posix_spawnp(&pid, "xdg-open", nullptr, nullptr,
++    posix_spawnp(&pid, "/bin/sh", nullptr, nullptr,
+                 const_cast<char**>(argv), environ);
+ }
+ 
+diff --git a/docs/guides/platforms/linux.md b/docs/guides/platforms/linux.md
+index 50161786282383435c4103ae8a3aee1ad4044636..eee952eb8ffdd4fc6a4b880e24b98859b5ca8d86 100644
+--- a/docs/guides/platforms/linux.md
++++ b/docs/guides/platforms/linux.md
+@@ -199,7 +199,16 @@ formats when their SDK/header dependencies are enabled.
+ After `pulp build`, `pulp ship package --version <version>` packages the built
+ VST3, CLAP, and LV2 bundles from `build/{VST3,CLAP,LV2}` as a `.deb` in
+ `artifacts/` using `dpkg-deb`. If `dpkg-deb` is not available, the command
+-falls back to a `.tar.gz` archive of the available plugin format directories.
++falls back to a `.tar.gz` archive of the available plugin format directories
++and prints the reason.
++
++The package name is the product name in lower case, with `-` for spaces and
++other characters Debian does not allow: "Space Echo" becomes `space-echo`. The
++package depends on whatever its binaries link, read with `dpkg-shlibdeps`, so
++install `dpkg-dev` on the build machine; without it the package lists no
++dependencies and the command warns. Those dependencies ask for at least the
++library versions of the build machine, so build on the oldest distribution you
++support.
+ 
+ If no VST3, CLAP, or LV2 bundles are present, the Linux package path fails
+ instead of creating an empty artifact summary.
+diff --git a/docs/guides/platforms/windows.md b/docs/guides/platforms/windows.md
+index 814896d54b38e8bbdc23a6ebab5924b926419bc0..b37150a630f418dee65672805ad9b32ad234edea 100644
+--- a/docs/guides/platforms/windows.md
++++ b/docs/guides/platforms/windows.md
+@@ -184,8 +184,9 @@ pulp ship package --version 1.0.0
+ ```
+ 
+ The installer:
+-- Installs VST3 to `%COMMONFILES%\VST3\`
+-- Installs CLAP to `%COMMONFILES%\CLAP\`
++- Installs VST3 to `%COMMONPROGRAMW6432%\VST3\` (`C:\Program Files\Common Files\VST3`)
++- Installs CLAP to `%COMMONPROGRAMW6432%\CLAP\`
++- Removes a copy that an older Pulp installer put under `C:\Program Files (x86)`
+ - Creates an uninstaller; plugin-only installers do not create Start Menu shortcuts
+ - Registers with Windows Add/Remove Programs
+ 
+@@ -197,7 +198,7 @@ For installs that don't require administrator privileges:
+ pulp ship package --version 1.0.0 --per-user
+ ```
+ 
+-This installs to `%LOCALAPPDATA%\Programs\Common\` instead of `%COMMONFILES%\`.
++This installs to `%LOCALAPPDATA%\Programs\Common\` instead of `%COMMONPROGRAMW6432%\`.
+ 
+ ## CI/CD (GitHub Actions)
+ 
+diff --git a/docs/reference/modules.md b/docs/reference/modules.md
+index 42f0785ec5dae2cee863da35f95a1693d2fe0abc..5e7032c16305c8f13c6468b738179bef28ed61bd 100644
+--- a/docs/reference/modules.md
++++ b/docs/reference/modules.md
+@@ -21,9 +21,9 @@ use without hard-coding macOS, Windows, Linux, iOS, or Web behavior.
+ | Platform detection | `detect.hpp` | Compile-time and runtime platform checks |
+ | Native handles | `native_handle.hpp` | Typed OS window/device handles for adapters |
+ | Clipboard | `clipboard.hpp` | Cross-platform text clipboard access where implemented |
+-| File dialogs | `file_dialog.hpp` | Native open/save panels where implemented. `open_async` / `save_async` / `save_copy_async` are non-blocking sheets on the parent view's window, with one completion on the main thread that is dropped if the `MainThreadScope` dies first; `set_async_backend` lets a host or test supply them |
++| File dialogs | `file_dialog.hpp` | Native open/save panels where implemented. `open_async` / `save_async` / `save_copy_async` do not block the caller: a sheet on the parent view's window on macOS, a dialog owned by that window on Windows, and the desktop portal's dialog on Linux (nothing is shown where no portal runs). Each has one completion on the main thread that is dropped if the `MainThreadScope` dies first, which also closes the dialog. On Linux without a registered host loop the call blocks and uses the backend a standalone host installed; `set_async_backend` lets a host or test supply them |
+ | Alerts | `alert.hpp` | `show_alert_async`: an OK, OK/Cancel or Yes/No alert as a sheet on the parent view's window (NSAlert on macOS), with its result delivered asynchronously; `unavailable` without a window or a native backend. Where the platform has no main-thread backend (`main_thread_supported() == false`, so off Apple without a registered host loop), results are delivered inline instead of posted |
+-| Open URL | `open_url.hpp` | Opens http, https and mailto links in the default application; refuses every other scheme |
++| Open URL | `open_url.hpp` | Opens http, https and mailto links in the default application (macOS, Windows, and Linux through `xdg-open`, which does not get the host's `LD_LIBRARY_PATH`); refuses every other scheme |
+ | Outbound file drag | `file_drag.hpp` | `begin_file_drag` drags existing files out of any native view (macOS: an NSDraggingSession) from inside a pointer-down or drag handler, offering copy and/or move with an optional drag image, and reports the destination's operation once on the main thread. `set_file_drag_recorder` records the request instead, so automation and tests can start a drag without a pointer event |
+ | Popup windows | `popup_window.hpp` | `PopupWindow::open` gives a borderless child window anchored to a rectangle in an editor view, placed below or above it on that view's screen, with a layer-backed content view to draw into (combo lists that must look like the product). It closes on an outside click (consumed, so it never reaches the editor), Escape, focus loss or the parent closing, and silently when its `MainThreadScope` dies |
+ | Popup menus | `popup_menu.hpp` | Native menus. `show_menu_async` (preferred in editors) opens an anchored NSMenu at least as wide as its anchor, with submenus, check marks and per-row text colour, without blocking the caller; the choice arrives once on the main thread and is dropped if the `MainThreadScope` dies. The synchronous `PopupMenu::show` / `show_at_view` block until the menu closes and return the chosen id |
+diff --git a/ship/include/pulp/ship/installer.hpp b/ship/include/pulp/ship/installer.hpp
+index 447e4ddbd1e3761585ac57709be1b756693051d9..22a96d821f5e1da7dde70ffdf7161bda8499d730 100644
+--- a/ship/include/pulp/ship/installer.hpp
++++ b/ship/include/pulp/ship/installer.hpp
+@@ -59,8 +59,30 @@ inline std::string debian_architecture() {
+ #endif
+ }
+ 
++// The Debian package name for a product: lower case, with every run of
++// characters Debian policy does not allow in a name turned into one '-', so
++// "Space Echo (Mk II)" gives "space-echo-mk-ii". Empty when nothing usable is
++// left: a name needs two characters and starts with a letter or a digit.
++inline std::string debian_package_name(const std::string& product) {
++    const auto alnum = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
++    std::string name;
++    for (char c : product) {
++        if (c >= 'A' && c <= 'Z')
++            c = static_cast<char>(c - 'A' + 'a');
++        if (alnum(c) || (!name.empty() && (c == '+' || c == '.')))
++            name += c;
++        else if (!name.empty() && name.back() != '-')
++            name += '-';
++    }
++    while (!name.empty() && !alnum(name.back()) && name.back() != '+')
++        name.pop_back();
++    return name.size() < 2 ? std::string{} : name;
++}
++
+ // Create Linux package artifacts from a build output directory.
+-// create_deb() requires dpkg-deb to be available on PATH.
++// create_deb() requires dpkg-deb to be available on PATH. The package is named
++// debian_package_name(plugin_name) and depends on the packages that own the
++// libraries its binaries link, as dpkg-shlibdeps (package dpkg-dev) reports.
+ bool create_deb(const std::string& plugin_name,
+                 const std::string& version,
+                 const std::string& build_dir,
+@@ -76,9 +98,12 @@ bool create_tar_gz(const std::string& plugin_name,
+ // is VST3, CLAP or LV2. Callers that scan release bytes pass the same list to
+ // the scan and to these functions, so the scanned set cannot drift from the
+ // packaged set. An empty list, or an entry outside those directories, fails.
++// `message` gets the reason for a failure or, for a package that was written,
++// a warning about it (its dependencies could not be read). Empty otherwise.
+ bool create_deb(const std::string& plugin_name, const std::string& version,
+                 const std::string& build_dir, const std::string& output_path,
+-                const std::string& manufacturer, const std::vector<std::string>& bundles);
++                const std::string& manufacturer, const std::vector<std::string>& bundles,
++                std::string* message = nullptr);
+ 
+ bool create_tar_gz(const std::string& plugin_name, const std::string& build_dir,
+                    const std::string& output_path, const std::vector<std::string>& bundles);
+diff --git a/ship/platform/linux/package_linux.cpp b/ship/platform/linux/package_linux.cpp
+index 6775e9b1f58b943065d01c71b2cb9126e02a928a..81f3b02485f953cc2d33a18970998efbefcf58d4 100644
+--- a/ship/platform/linux/package_linux.cpp
++++ b/ship/platform/linux/package_linux.cpp
+@@ -1,5 +1,4 @@
+-// Linux packaging stubs for Pulp
+-// API surface for .deb and AppImage creation
++// Linux packages: .deb, .tar.gz and AppImage.
+ 
+ #include <pulp/ship/codesign.hpp>
+ #include <pulp/platform/child_process.hpp>
+@@ -69,26 +68,107 @@ std::string install_suffix(const std::filesystem::path& bundle) {
+     return {};
+ }
+ 
+-bool write_deb_control(const std::filesystem::path& debian_dir, const std::string& plugin_name,
+-                       const std::string& version, const std::string& manufacturer) {
++std::string trimmed(std::string text) {
++    while (!text.empty() && (text.back() == '\n' || text.back() == ' '))
++        text.pop_back();
++    return text;
++}
++
++bool is_elf(const std::filesystem::path& file) {
++    char magic[4] = {};
++    std::ifstream in(file, std::ios::binary);
++    return in.read(magic, sizeof magic) && std::string(magic, sizeof magic) == "\177ELF";
++}
++
++// The Depends value for the staged binaries. Empty, with `warning` set, when
++// there are binaries but dpkg-shlibdeps cannot tell.
++std::string deb_dependencies(const std::filesystem::path& deb_root, std::string& warning) {
++    namespace fs = std::filesystem;
++    std::vector<std::string> args = {"-O", "--ignore-missing-info"};
++    bool any = false;
++    for (const auto& entry : fs::recursive_directory_iterator(deb_root / "usr")) {
++        if (!entry.is_regular_file() || !is_elf(entry.path()))
++            continue;
++        any = true;
++        const auto file = fs::absolute(entry.path());
++        args.push_back("-l" + file.parent_path().string()); // libraries the bundle carries
++        args.push_back("-e" + file.string());
++    }
++    if (!any)
++        return {};
++
++    // The tool reads debian/control in its working directory and needs no more
++    // of it than a source and a package name.
++    const auto work = deb_root / "shlibdeps";
++    fs::create_directories(work / "debian");
++    std::ofstream(work / "debian" / "control") << "Source: plugin\n\nPackage: plugin\n"
++                                                  "Architecture: any\n";
++    pulp::platform::ProcessOptions options;
++    options.working_directory = work.string();
++    options.timeout_ms = 60000;
++    const auto run = pulp::platform::ChildProcess::run("dpkg-shlibdeps", args, options);
++    fs::remove_all(work);
++
++    const std::string key = "shlibs:Depends=";
++    const auto at = run.stdout_output.find(key);
++    if (run.exit_code == 0 && at != std::string::npos) {
++        const auto from = at + key.size();
++        return run.stdout_output.substr(from, run.stdout_output.find('\n', from) - from);
++    }
++    const std::string why = trimmed(run.stderr_output);
++    warning = "the package lists no dependencies: " +
++              (why.empty() ? std::string("dpkg-shlibdeps did not run (install dpkg-dev)") : why);
++    return {};
++}
++
++bool write_deb_control(const std::filesystem::path& debian_dir, const std::string& package,
++                       const std::string& plugin_name, const std::string& version,
++                       const std::string& manufacturer, const std::string& depends) {
+     std::ofstream ctl(debian_dir / "control");
+     if (!ctl)
+         return false;
+-    ctl << "Package: " << plugin_name << "\n"
++    ctl << "Package: " << package << "\n"
+         << "Version: " << version << "\n"
+         << "Architecture: " << debian_architecture() << "\n"
+-        << "Maintainer: " << manufacturer << "\n"
+-        << "Description: " << plugin_name << " audio plugin\n"
++        << "Maintainer: " << manufacturer << "\n";
++    if (!depends.empty())
++        ctl << "Depends: " << depends << "\n";
++    ctl << "Description: " << plugin_name << " audio plugin\n"
+         << "Section: sound\n"
+         << "Priority: optional\n";
+     return true;
+ }
+ 
+-bool build_deb_from_staging(const std::filesystem::path& deb_root, const std::string& output_path) {
+-    std::string cmd = "dpkg-deb --build \"" + deb_root.string() + "\" \"" + output_path + "\"";
+-    int rc = exec_status(cmd);
++// Writes the control file for what is staged under `deb_root`, builds the
++// package and removes the staging directory.
++bool build_deb_from_staging(const std::filesystem::path& deb_root, const std::string& output_path,
++                            const std::string& plugin_name, const std::string& version,
++                            const std::string& manufacturer, std::string& message) {
++    const std::string package = debian_package_name(plugin_name);
++    if (package.empty()) {
++        message = "no Debian package name can be made from \"" + plugin_name +
++                  "\": it needs two letters or digits";
++        std::filesystem::remove_all(deb_root);
++        return false;
++    }
++    const std::string depends = deb_dependencies(deb_root, message);
++    std::filesystem::create_directories(deb_root / "DEBIAN");
++    if (!write_deb_control(deb_root / "DEBIAN", package, plugin_name, version, manufacturer,
++                           depends)) {
++        message = "cannot write " + (deb_root / "DEBIAN" / "control").string();
++        std::filesystem::remove_all(deb_root);
++        return false;
++    }
++    // Owned by root, whoever builds it.
++    const auto run = pulp::platform::exec(
++        "dpkg-deb", {"--root-owner-group", "--build", deb_root.string(), output_path}, 60000);
+     std::filesystem::remove_all(deb_root);
+-    return rc == 0;
++    if (run.exit_code == 0)
++        return true;
++    message = trimmed(run.stderr_output);
++    if (message.empty())
++        message = "dpkg-deb did not run (is it installed?)";
++    return false;
+ }
+ 
+ bool run_tar(const std::string& build_dir, const std::string& output_path,
+@@ -107,20 +187,26 @@ bool run_tar(const std::string& build_dir, const std::string& output_path,
+ // overload below retains its separate metadata-only .deb behavior.
+ bool create_deb(const std::string& plugin_name, const std::string& version,
+                 const std::string& build_dir, const std::string& output_path,
+-                const std::string& manufacturer, const std::vector<std::string>& bundles) {
++                const std::string& manufacturer, const std::vector<std::string>& bundles,
++                std::string* message) {
+     namespace fs = std::filesystem;
+-    if (bundles.empty())
++    std::string text;
++    std::string& out = message ? *message : text;
++    out.clear();
++    if (bundles.empty()) {
++        out = "no plug-in bundles to package";
+         return false;
+-    for (auto& b : bundles)
+-        if (install_suffix(fs::path(b)).empty())
++    }
++    for (auto& b : bundles) {
++        if (install_suffix(fs::path(b)).empty()) {
++            out = b + " is not in a VST3, CLAP or LV2 directory";
+             return false;
++        }
++    }
+ 
+     auto deb_root = fs::path(build_dir) / "deb-staging";
+     fs::remove_all(deb_root);
+-    auto debian_dir = deb_root / "DEBIAN";
+-    fs::create_directories(debian_dir);
+-    if (!write_deb_control(debian_dir, plugin_name, version, manufacturer))
+-        return false;
++    fs::create_directories(deb_root / "usr");
+ 
+     for (auto& b : bundles) {
+         fs::path src(b);
+@@ -129,7 +215,7 @@ bool create_deb(const std::string& plugin_name, const std::string& version,
+         fs::copy(src, dest / src.filename(),
+                  fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+     }
+-    return build_deb_from_staging(deb_root, output_path);
++    return build_deb_from_staging(deb_root, output_path, plugin_name, version, manufacturer, out);
+ }
+ 
+ // Whole-directory packager: ships everything under the declared VST3/CLAP/LV2
+@@ -141,10 +227,7 @@ bool create_deb(const std::string& plugin_name, const std::string& version,
+ 
+     auto deb_root = fs::path(build_dir) / "deb-staging";
+     fs::remove_all(deb_root);
+-    auto debian_dir = deb_root / "DEBIAN";
+-    fs::create_directories(debian_dir);
+-    if (!write_deb_control(debian_dir, plugin_name, version, manufacturer))
+-        return false;
++    fs::create_directories(deb_root / "usr");
+ 
+     // Copy plugin bundles to standard Linux locations
+     auto copy_dir = [&](const std::string& subdir, const std::string& dest_suffix) {
+@@ -161,7 +244,9 @@ bool create_deb(const std::string& plugin_name, const std::string& version,
+     copy_dir("VST3", "vst3");
+     copy_dir("CLAP", "clap");
+     copy_dir("LV2", "lv2");
+-    return build_deb_from_staging(deb_root, output_path);
++    std::string message;
++    return build_deb_from_staging(deb_root, output_path, plugin_name, version, manufacturer,
++                                  message);
+ }
+ 
+ bool create_tar_gz(const std::string& plugin_name, const std::string& build_dir,
+diff --git a/ship/platform/win/installer_win.cpp b/ship/platform/win/installer_win.cpp
+index 5fe373773fa1140d1f6ccec1ecc242bb6f75d5da..05da2b7a8c22e70d65319f8a88b9d61325a630d9 100644
+--- a/ship/platform/win/installer_win.cpp
++++ b/ship/platform/win/installer_win.cpp
+@@ -10,15 +10,20 @@ namespace pulp::ship {
+ std::string generate_nsis_script(const InstallerConfig& config) {
+     std::ostringstream nsi;
+ 
+-    // Determine install directories
++    // Pulp builds 64-bit plug-ins only. NSIS makes 32-bit installers, in which
++    // the plain $PROGRAMFILES and $COMMONFILES are the "Program Files (x86)"
++    // folders, where 64-bit hosts do not look; the 64 variants are the native ones.
+     std::string install_root = config.per_user_install
+-        ? "$LOCALAPPDATA" : "$PROGRAMFILES";
++        ? "$LOCALAPPDATA" : "$PROGRAMFILES64";
+     std::string vst3_dir = config.per_user_install
+         ? "$LOCALAPPDATA\\Programs\\Common\\VST3"
+-        : "$COMMONFILES\\VST3";
++        : "$COMMONFILES64\\VST3";
+     std::string clap_dir = config.per_user_install
+         ? "$LOCALAPPDATA\\Programs\\Common\\CLAP"
+-        : "$COMMONFILES\\CLAP";
++        : "$COMMONFILES64\\CLAP";
++
++    const std::string uninstall_key =
++        "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + config.product_name;
+ 
+     nsi << "!include \"MUI2.nsh\"\n\n";
+ 
+@@ -70,6 +75,53 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+     // Language
+     nsi << "!insertmacro MUI_LANGUAGE \"English\"\n\n";
+ 
++    if (!config.per_user_install) {
++        // HKLM\Software has a separate 32-bit view, which a 32-bit installer
++        // gets by default.
++        nsi << "Function .onInit\n  SetRegView 64\nFunctionEnd\n\n";
++        nsi << "Function un.onInit\n  SetRegView 64\nFunctionEnd\n\n";
++
++        // Earlier versions of this generator installed to the 32-bit folders and
++        // registered in the 32-bit view, and wrote no uninstaller for a package
++        // without a standalone app. Remove such an install first, or the old
++        // copy and its Add/Remove Programs entry stay behind. The publisher
++        // check leaves another vendor's product of the same name alone; those
++        // versions of `pulp ship package` always wrote "Pulp".
++        nsi << "Section \"-Remove32BitInstall\"\n"
++            << "  SetRegView 32\n"
++            << "  ReadRegStr $R0 HKLM \"" << uninstall_key << "\" \"UninstallString\"\n"
++            << "  ReadRegStr $R1 HKLM \"" << uninstall_key << "\" \"Publisher\"\n"
++            << "  StrCmp $R0 \"\" old_done\n"
++            << "  StrCmp $R1 \"" << config.publisher << "\" old_remove\n"
++            << "  StrCmp $R1 \"Pulp\" old_remove old_done\n"
++            << "old_remove:\n"
++            << "  StrCpy $R2 $R0 \"\" -14\n"
++            << "  StrCmp $R2 \"\\uninstall.exe\" 0 old_files\n"
++            << "  IfFileExists \"$R0\" 0 old_files\n"
++            << "  StrCpy $R2 $R0 -14\n"
++            // `_?=` runs the uninstaller in place, so ExecWait waits for it. It
++            // cannot delete itself then.
++            << "  ExecWait '\"$R0\" /S _?=$R2'\n"
++            << "  Delete \"$R0\"\n"
++            << "  RMDir \"$R2\"\n"
++            << "old_files:\n";
++        for (const auto& plugin : config.plugins) {
++            if (plugin.format != "vst3" && plugin.format != "clap")
++                continue;
++            const auto old = std::string("$COMMONFILES32\\") +
++                             (plugin.format == "vst3" ? "VST3" : "CLAP") + "\\" +
++                             std::filesystem::path(plugin.source_path).filename().string();
++            // A bundle is a directory and a plain plug-in a file; the other
++            // command does nothing.
++            nsi << "  RMDir /r \"" << old << "\"\n"
++                << "  Delete \"" << old << "\"\n";
++        }
++        nsi << "  DeleteRegKey HKLM \"" << uninstall_key << "\"\n"
++            << "old_done:\n"
++            << "  SetRegView 64\n"
++            << "SectionEnd\n\n";
++    }
++
+     // Start-menu shortcuts live under $SMPROGRAMS\<publisher>. Created for
+     // standalone apps so users get a launchable entry; plugins (VST3/CLAP) are
+     // loaded by a DAW and get none. Tracked so the uninstaller can remove the
+@@ -154,6 +206,8 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+ 
+     // Write uninstaller during install
+     nsi << "Section \"-Post\"\n";
++    // Creates $INSTDIR, which no section of a plug-in-only installer does.
++    nsi << "  SetOutPath \"$INSTDIR\"\n";
+     nsi << "  WriteUninstaller \"$INSTDIR\\uninstall.exe\"\n";
+     nsi << "  WriteRegStr " << reg_hive << " \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
+         << config.product_name << "\" \"DisplayName\" \"" << config.product_name << "\"\n";
+diff --git a/test/cmake/app_audio_host_tests.cmake b/test/cmake/app_audio_host_tests.cmake
+index 49d7a3d67a5f28413b48c1d76748552fd37686ee..cb6b26256cc96dbcd55c796e26a320c198ec3226 100644
+--- a/test/cmake/app_audio_host_tests.cmake
++++ b/test/cmake/app_audio_host_tests.cmake
+@@ -253,6 +253,7 @@ pulp_add_test_suite(pulp-test-workgroup GROUP pulp-test-group-app-audio
+ # -I/usr/include breaks libstdc++'s #include_next <stdlib.h>, so drop the
+ # implicit directories before handing the rest to the member.
+ set(_pulp_audio_io_timing_jack_args "")
++set(_pulp_audio_io_timing_jack_libs "")
+ if(PULP_JACK_AVAILABLE)
+     set(_pulp_audio_io_timing_jack_dirs ${JACK_INCLUDE_DIRS})
+     if(_pulp_audio_io_timing_jack_dirs AND CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES)
+@@ -264,12 +265,15 @@ if(PULP_JACK_AVAILABLE)
+             INCLUDE_DIRS ${_pulp_audio_io_timing_jack_dirs})
+     endif()
+     list(APPEND _pulp_audio_io_timing_jack_args COMPILE_DEFINITIONS PULP_HAS_JACK=1)
++    # The test talks to the server itself; pulp::audio does not link libjack.
++    set(_pulp_audio_io_timing_jack_libs ${JACK_LIBRARIES})
+     unset(_pulp_audio_io_timing_jack_dirs)
+ endif()
+ pulp_add_test_suite(pulp-test-audio-io-timing GROUP pulp-test-group-app-audio
+-    LIBRARIES pulp::audio
++    LIBRARIES pulp::audio ${_pulp_audio_io_timing_jack_libs}
+     ${_pulp_audio_io_timing_jack_args})
+ unset(_pulp_audio_io_timing_jack_args)
++unset(_pulp_audio_io_timing_jack_libs)
+ 
+ # AudioWorkgroup ↔ AudioDevice wiring.
+ pulp_add_test_suite(pulp-test-audio-workgroup-wiring
+diff --git a/test/cmake/core_runtime_canvas_signal_tests.cmake b/test/cmake/core_runtime_canvas_signal_tests.cmake
+index 9761c58edd028dfd574cf7eaf7c27564395fb0fa..6517b50184f04e8ea2e4e27c7c319f50b800b1df 100644
+--- a/test/cmake/core_runtime_canvas_signal_tests.cmake
++++ b/test/cmake/core_runtime_canvas_signal_tests.cmake
+@@ -1510,6 +1510,15 @@ pulp_add_test_suite(pulp-test-platform-dialog-delivery
+ target_include_directories(pulp-test-platform-dialog-delivery PRIVATE
+     ${CMAKE_SOURCE_DIR}/core/platform/src)
+ 
++# Links and asynchronous file dialogs through the real platform code.
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++    pulp_add_test_suite(pulp-test-linux-native-dialogs
++        LIBRARIES pulp::platform)
++elseif(WIN32)
++    pulp_add_test_suite(pulp-test-windows-native-dialogs
++        LIBRARIES pulp::platform user32)
++endif()
++
+ # D-Bus client + Linux xdg-desktop-portal file-dialog backend
+ pulp_add_test_suite(pulp-test-dbus GROUP pulp-test-group-core-platform
+     LIBRARIES pulp::platform)
+diff --git a/test/test_jack_device.cpp b/test/test_jack_device.cpp
+index 68baa2c94dc21566f8f25fadcea60131b209cc71..cc306cdc969b07ea23ef4ac16041da671850f3de 100644
+--- a/test/test_jack_device.cpp
++++ b/test/test_jack_device.cpp
+@@ -20,13 +20,43 @@
+ #include <pulp/audio/device.hpp>
+ #include "../core/audio/platform/linux/jack_device.hpp"
+ 
++#include <link.h>
++
+ #include <atomic>
+ #include <chrono>
++#include <string_view>
+ #include <thread>
+ 
+ using namespace pulp::audio;
+ using namespace pulp::audio::linux_platform;
+ 
++namespace {
++
++bool libjack_loaded() {
++    bool found = false;
++    dl_iterate_phdr(
++        [](dl_phdr_info* info, std::size_t, void* out) {
++            if (std::string_view(info->dlpi_name).find("libjack.so") != std::string_view::npos)
++                *static_cast<bool*>(out) = true;
++            return 0;
++        },
++        &found);
++    return found;
++}
++
++// Taken before main(), so before anything could load the library on purpose.
++const bool g_libjack_loaded_at_start = libjack_loaded();
++
++} // namespace
++
++TEST_CASE("JACK: a program that uses pulp::audio starts without libjack", "[audio][jack]") {
++    CHECK_FALSE(g_libjack_loaded_at_start);
++    // The same check sees the library once Pulp has loaded it, so it can fail.
++    if (!jack_api())
++        SKIP("libjack is not installed");
++    CHECK(libjack_loaded());
++}
++
+ TEST_CASE("JACK: enumerate_devices reports a coherent single server device",
+           "[audio][jack][issue-3327]") {
+     JackSystem sys;
+diff --git a/test/test_linux_native_dialogs.cpp b/test/test_linux_native_dialogs.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..af5136fb42d2a4952c4c744663b674b9d5ecb935
+--- /dev/null
++++ b/test/test_linux_native_dialogs.cpp
+@@ -0,0 +1,360 @@
++// Links and asynchronous file dialogs on Linux, against a stand-in xdg-open on
++// PATH and a stand-in desktop portal on the session bus. The portal tests need
++// a bus of their own: run them under `dbus-run-session`.
++
++#include <pulp/platform/dbus.hpp>
++#include <pulp/platform/file_dialog.hpp>
++#include <pulp/platform/main_thread.hpp>
++#include <pulp/platform/open_url.hpp>
++#include <pulp/platform/reveal_in_file_manager.hpp>
++
++#include <catch2/catch_test_macros.hpp>
++
++#include <poll.h>
++#include <unistd.h>
++
++#include <atomic>
++#include <chrono>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <map>
++#include <mutex>
++#include <optional>
++#include <string>
++#include <thread>
++#include <vector>
++
++using namespace pulp::platform;
++using namespace std::chrono_literals;
++namespace fs = std::filesystem;
++
++namespace {
++
++template <typename Pred> bool wait_until(Pred done, std::chrono::milliseconds limit = 10s) {
++    const auto deadline = std::chrono::steady_clock::now() + limit;
++    while (!done()) {
++        if (std::chrono::steady_clock::now() > deadline)
++            return false;
++        std::this_thread::sleep_for(5ms);
++    }
++    return true;
++}
++
++class ScopedEnv {
++  public:
++    ScopedEnv(const char* name, const std::string& value) : name_(name) {
++        if (const char* old = std::getenv(name))
++            old_ = old;
++        ::setenv(name, value.c_str(), 1);
++    }
++    ~ScopedEnv() {
++        if (old_)
++            ::setenv(name_, old_->c_str(), 1);
++        else
++            ::unsetenv(name_);
++    }
++
++  private:
++    const char* name_;
++    std::optional<std::string> old_;
++};
++
++// A directory whose xdg-open writes its argument and LD_LIBRARY_PATH to a file.
++struct FakeOpener {
++    fs::path dir = fs::temp_directory_path() / ("pulp-xdg-open-" + std::to_string(::getpid()));
++    fs::path log = dir / "log";
++    FakeOpener() {
++        fs::create_directories(dir);
++        std::ofstream(dir / "xdg-open")
++            << "#!/bin/sh\n"
++            << "printf '%s|%s' \"$1\" \"${LD_LIBRARY_PATH-unset}\" > '" << log.string()
++            << ".part'\nmv '" << log.string() << ".part' '" << log.string() << "'\n";
++        fs::permissions(dir / "xdg-open", fs::perms::owner_all);
++    }
++    ~FakeOpener() {
++        std::error_code ec;
++        fs::remove_all(dir, ec);
++    }
++    std::string wait_for_log() const {
++        wait_until([&] { return fs::exists(log); });
++        std::ifstream in(log);
++        return {std::istreambuf_iterator<char>(in), {}};
++    }
++};
++
++// A host's UI loop that only watches descriptors, which is what a posted
++// completion needs.
++class FdLoop final : public HostRunLoop {
++  public:
++    bool on_ui_thread() const override { return std::this_thread::get_id() == ui_; }
++    std::uint64_t add_timer(std::chrono::milliseconds, std::function<void()>) override {
++        return next_++;
++    }
++    void remove_timer(std::uint64_t) override {}
++    std::uint64_t add_fd(int fd, std::function<void()> readable) override {
++        fds_[next_] = {fd, std::move(readable)};
++        return next_++;
++    }
++    void remove_fd(std::uint64_t id) override { fds_.erase(id); }
++
++    void poll_once() {
++        const auto fds = fds_; // a callback may remove its own entry
++        for (const auto& [id, entry] : fds) {
++            pollfd p{entry.first, POLLIN, 0};
++            if (fds_.count(id) != 0 && ::poll(&p, 1, 0) > 0)
++                entry.second();
++        }
++    }
++
++  private:
++    std::thread::id ui_ = std::this_thread::get_id();
++    std::map<std::uint64_t, std::pair<int, std::function<void()>>> fds_;
++    std::uint64_t next_ = 1;
++};
++
++struct RegisteredLoop {
++    FdLoop loop;
++    HostRunLoopToken token = register_host_run_loop(loop);
++    ~RegisteredLoop() { unregister_host_run_loop(token); }
++    template <typename Pred> bool run_until(Pred done) {
++        return wait_until([&] {
++            loop.poll_once();
++            return done();
++        });
++    }
++};
++
++// Owns org.freedesktop.portal.Desktop and answers FileChooser calls the way
++// the real portal does: a request path at once, the choice later as a signal.
++class FakePortal {
++  public:
++    enum class Answer { choose, dismiss, wait };
++
++    std::atomic<bool> asked{false};
++    std::atomic<bool> closed{false};
++
++    explicit FakePortal(Answer answer, std::vector<std::string> uris = {})
++        : answer_(answer), uris_(std::move(uris)) {
++        usable_ = bus_.connect_session() && own_name() &&
++                  bus_.register_object(kDesktop, [this](DBus::CallContext& c) { return ask(c); }) &&
++                  bus_.register_object(kRequest, [this](DBus::CallContext& c) {
++                      closed = c.member() == "Close";
++                      c.reply();
++                      return true;
++                  });
++        if (usable_)
++            thread_ = std::thread([this] { serve(); });
++    }
++    ~FakePortal() {
++        stop_ = true;
++        if (thread_.joinable())
++            thread_.join();
++    }
++    bool usable() const { return usable_; }
++    std::string method() {
++        std::lock_guard lock(mutex_);
++        return method_;
++    }
++    std::string title() {
++        std::lock_guard lock(mutex_);
++        return title_;
++    }
++    std::vector<std::string> options() {
++        std::lock_guard lock(mutex_);
++        return options_;
++    }
++
++  private:
++    static constexpr const char* kDesktop = "/org/freedesktop/portal/desktop";
++    static constexpr const char* kRequest = "/org/freedesktop/portal/desktop/request/t/1";
++
++    bool own_name() {
++        return bus_.call_method(
++            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
++            [](DBus::Writer& w) {
++                w.append_string("org.freedesktop.portal.Desktop");
++                w.append_uint32(4); // do not queue behind a real portal
++            },
++            [this](DBus::Reader& r) { r.read_uint32(owned_); }, 2000) &&
++               owned_ == 1;
++    }
++
++    bool ask(DBus::CallContext& call) {
++        {
++            std::lock_guard lock(mutex_);
++            method_ = call.member();
++            std::string parent;
++            DBus::Reader options, entry;
++            call.args().read_string(parent);
++            call.args().read_string(title_);
++            if (call.args().recurse(options)) {
++                do {
++                    std::string key;
++                    if (options.recurse(entry) && entry.read_string(key))
++                        options_.push_back(key);
++                } while (options.next());
++            }
++        }
++        DBus::Writer reply = call.reply();
++        reply.append_object_path(kRequest);
++        asked = true;
++        return true;
++    }
++
++    void serve() {
++        bool answered = false;
++        while (!stop_) {
++            bus_.dispatch(10);
++            if (!asked || answered || answer_ == Answer::wait)
++                continue;
++            answered = true;
++            bus_.emit_signal(kRequest, "org.freedesktop.portal.Request", "Response",
++                             [this](DBus::Writer& w) { respond(w); });
++        }
++    }
++
++    void respond(DBus::Writer& w) {
++        w.append_uint32(answer_ == Answer::choose ? 0 : 1);
++        auto results = w.open_array("{sv}");
++        auto list = w.sub(results);
++        if (answer_ == Answer::choose) {
++            auto entry = list.open_dict_entry();
++            auto pair = list.sub(entry);
++            pair.append_string("uris");
++            auto variant = pair.open_variant("as");
++            auto value = pair.sub(variant);
++            auto array = value.open_array("s");
++            auto items = value.sub(array);
++            for (const auto& uri : uris_)
++                items.append_string(uri);
++            value.close_container(array);
++            pair.close_container(variant);
++            list.close_container(entry);
++        }
++        w.close_container(results);
++    }
++
++    DBus bus_;
++    Answer answer_;
++    std::vector<std::string> uris_;
++    unsigned owned_ = 0;
++    bool usable_ = false;
++    std::atomic<bool> stop_{false};
++    std::mutex mutex_;
++    std::string method_, title_;
++    std::vector<std::string> options_;
++    std::thread thread_;
++};
++
++#define REQUIRE_PORTAL(portal)                                                                     \
++    if (!(portal).usable())                                                                        \
++    SKIP("needs a session bus without a portal (run under dbus-run-session)")
++
++} // namespace
++
++TEST_CASE("open_url starts xdg-open without the host's library path", "[platform][open-url]") {
++    FakeOpener opener;
++    ScopedEnv path("PATH", opener.dir.string() + ":/usr/bin:/bin");
++    ScopedEnv libraries("LD_LIBRARY_PATH", "/host/bundled/lib");
++    // The quoting would show if the URL were ever part of a command line.
++    const std::string url = "https://example.com/?a=1&b=$(id)'\"";
++    REQUIRE(open_url(url) == OpenUrlResult::opened);
++    REQUIRE(opener.wait_for_log() == url + "|unset");
++}
++
++TEST_CASE("open_url reports a missing xdg-open", "[platform][open-url]") {
++    ScopedEnv path("PATH", "/nonexistent");
++    REQUIRE(open_url("https://example.com") == OpenUrlResult::failed);
++}
++
++TEST_CASE("reveal starts xdg-open without the host's library path", "[platform][reveal]") {
++    FakeOpener opener;
++    ScopedEnv path("PATH", opener.dir.string() + ":/usr/bin:/bin");
++    ScopedEnv libraries("LD_LIBRARY_PATH", "/host/bundled/lib");
++    REQUIRE(reveal_in_file_manager(opener.dir / "xdg-open") ==
++            RevealOutcome::opened_containing_folder);
++    REQUIRE(opener.wait_for_log() == opener.dir.string() + "|unset");
++}
++
++TEST_CASE("open_async asks the portal and posts the choice", "[platform][file-dialog][portal]") {
++    FakePortal portal(FakePortal::Answer::choose, {"file:///tmp/a%20b.wav", "file:///tmp/c.wav"});
++    REQUIRE_PORTAL(portal);
++    RegisteredLoop host;
++    MainThreadScope scope;
++    int calls = 0;
++    bool on_ui = false;
++    std::vector<std::string> got;
++    FileDialog::OpenRequest request;
++    request.title = "Load samples";
++    request.multiple = true;
++    auto session = FileDialog::open_async(scope, nullptr, request, [&](std::vector<std::string> p) {
++        ++calls;
++        on_ui = host.loop.on_ui_thread();
++        got = std::move(p);
++    });
++    REQUIRE(calls == 0);
++    REQUIRE(host.run_until([&] { return calls > 0; }));
++    REQUIRE(calls == 1);
++    REQUIRE(on_ui);
++    REQUIRE(got == std::vector<std::string>{"/tmp/a b.wav", "/tmp/c.wav"});
++    REQUIRE(portal.method() == "OpenFile");
++    REQUIRE(portal.title() == "Load samples");
++    REQUIRE(portal.options() == std::vector<std::string>{"multiple"});
++}
++
++TEST_CASE("open_async asks the portal for a folder", "[platform][file-dialog][portal]") {
++    FakePortal portal(FakePortal::Answer::choose, {"file:///tmp/samples"});
++    REQUIRE_PORTAL(portal);
++    RegisteredLoop host;
++    MainThreadScope scope;
++    std::optional<std::vector<std::string>> got;
++    FileDialog::OpenRequest request;
++    request.choose_files = false;
++    request.choose_directories = true;
++    auto session = FileDialog::open_async(scope, nullptr, request,
++                                          [&](std::vector<std::string> p) { got = std::move(p); });
++    REQUIRE(host.run_until([&] { return got.has_value(); }));
++    REQUIRE(*got == std::vector<std::string>{"/tmp/samples"});
++    REQUIRE(portal.options() == std::vector<std::string>{"directory"});
++}
++
++TEST_CASE("a dismissed portal dialog answers with nothing", "[platform][file-dialog][portal]") {
++    FakePortal portal(FakePortal::Answer::dismiss);
++    REQUIRE_PORTAL(portal);
++    RegisteredLoop host;
++    MainThreadScope scope;
++    int calls = 0;
++    std::optional<std::string> got{"sentinel"};
++    FileDialog::SaveRequest request;
++    request.default_name = "take.wav";
++    auto session = FileDialog::save_async(scope, nullptr, request, [&](std::optional<std::string> p) {
++        ++calls;
++        got = std::move(p);
++    });
++    REQUIRE(host.run_until([&] { return calls > 0; }));
++    REQUIRE_FALSE(got.has_value());
++    REQUIRE(portal.method() == "SaveFile");
++    REQUIRE(portal.options() == std::vector<std::string>{"current_name"});
++}
++
++TEST_CASE("closing the scope closes the portal's dialog and drops the answer",
++          "[platform][file-dialog][portal]") {
++    FakePortal portal(FakePortal::Answer::wait);
++    REQUIRE_PORTAL(portal);
++    RegisteredLoop host;
++    int calls = 0;
++    {
++        MainThreadScope scope;
++        auto session = FileDialog::open_async(scope, nullptr, FileDialog::OpenRequest{},
++                                              [&](std::vector<std::string>) { ++calls; });
++        REQUIRE(host.run_until([&] { return portal.asked.load(); }));
++        // The call returned, so the host's loop runs while the dialog is up.
++        host.loop.poll_once();
++        REQUIRE(calls == 0);
++    }
++    REQUIRE(portal.closed);
++    host.loop.poll_once();
++    REQUIRE(calls == 0);
++}
+diff --git a/test/test_linux_packaging.cpp b/test/test_linux_packaging.cpp
+index 516b903a5218d02975d50952c1d6dce5efb65ecb..1a18ec00c880faab430403b10732011196391fa8 100644
+--- a/test/test_linux_packaging.cpp
++++ b/test/test_linux_packaging.cpp
+@@ -521,6 +521,83 @@ TEST_CASE("Linux packaging deb control keeps package metadata literal",
+     REQUIRE(contents.stdout_output.find("./usr/lib/lv2/") == std::string::npos);
+ }
+ 
++TEST_CASE("Debian package names come from product names", "[ship][linux-package]") {
++    using pulp::ship::debian_package_name;
++    REQUIRE(debian_package_name("pulp-meter") == "pulp-meter");
++    REQUIRE(debian_package_name("Space Echo") == "space-echo");
++    REQUIRE(debian_package_name("  Space_Echo (Mk II)! ") == "space-echo-mk-ii");
++    REQUIRE(debian_package_name("Verb++ 2.1") == "verb++-2.1");
++    REQUIRE(debian_package_name("T\xc3\xa9l\xc3\xa9") == "t-l");
++    REQUIRE(debian_package_name("X").empty());
++    REQUIRE(debian_package_name("\xe9\x9f\xb3").empty());
++    REQUIRE(debian_package_name("").empty());
++}
++
++TEST_CASE("Linux packaging builds a deb for a product name with a space",
++          "[ship][linux-package]") {
++    if (!command_available("dpkg-deb"))
++        SKIP("dpkg-deb is required to inspect generated deb archives");
++
++    TempDir temp("deb-space");
++    auto build = temp.path / "build";
++    auto bundle = build / "CLAP" / "Space Echo.clap";
++    write_file(bundle, "clap");
++
++    auto output = temp.path / "Space Echo-1.0.0.deb";
++    std::string message = "stale";
++    REQUIRE(pulp::ship::create_deb("Space Echo", "1.0.0", build.string(), output.string(), "Pulp",
++                                   {bundle.string()}, &message));
++    REQUIRE(message.empty());
++    auto control = run_sh("dpkg-deb --field " + quote(output));
++    REQUIRE_THAT(control.stdout_output, ContainsSubstring("Package: space-echo\n"));
++    REQUIRE_THAT(control.stdout_output, ContainsSubstring("Description: Space Echo audio plugin"));
++    // Nothing in it links a library.
++    REQUIRE(control.stdout_output.find("Depends:") == std::string::npos);
++    auto contents = run_sh("dpkg-deb --contents " + quote(output));
++    REQUIRE_THAT(contents.stdout_output, ContainsSubstring("root/root"));
++}
++
++TEST_CASE("Linux packaging deb depends on what its binaries link", "[ship][linux-package]") {
++    if (!command_available("dpkg-deb") || !command_available("dpkg-shlibdeps"))
++        SKIP("dpkg-deb and dpkg-shlibdeps are required");
++
++    TempDir temp("deb-depends");
++    auto build = temp.path / "build";
++    auto bundle = build / "CLAP" / "Linked.clap";
++    fs::create_directories(bundle.parent_path());
++    fs::copy_file("/bin/ls", bundle); // any program that links the C library
++
++    auto output = temp.path / "linked.deb";
++    std::string message;
++    REQUIRE(pulp::ship::create_deb("Linked", "1.0.0", build.string(), output.string(), "Pulp",
++                                   {bundle.string()}, &message));
++    REQUIRE(message.empty());
++    auto depends = run_sh("dpkg-deb --field " + quote(output) + " Depends");
++    REQUIRE_THAT(depends.stdout_output, ContainsSubstring("libc6"));
++    auto contents = run_sh("dpkg-deb --contents " + quote(output));
++    REQUIRE(contents.stdout_output.find("shlibdeps") == std::string::npos);
++}
++
++TEST_CASE("Linux packaging reports why a deb was not built", "[ship][linux-package]") {
++    TempDir temp("deb-reason");
++    auto build = temp.path / "build";
++    auto bundle = build / "CLAP" / "Reason.clap";
++    write_file(bundle, "clap");
++    auto output = temp.path / "reason.deb";
++    std::string message;
++
++    REQUIRE_FALSE(pulp::ship::create_deb("!", "1.0.0", build.string(), output.string(), "Pulp",
++                                         {bundle.string()}, &message));
++    REQUIRE_THAT(message, ContainsSubstring("no Debian package name"));
++    REQUIRE_FALSE(fs::exists(build / "deb-staging"));
++
++    if (!command_available("dpkg-deb"))
++        SKIP("dpkg-deb is required for the rest");
++    REQUIRE_FALSE(pulp::ship::create_deb("Reason", "not a version", build.string(),
++                                         output.string(), "Pulp", {bundle.string()}, &message));
++    REQUIRE_THAT(message, ContainsSubstring("version"));
++}
++
+ TEST_CASE("Linux packaging reports the host Debian architecture",
+           "[ship][linux-package][issue-3327]") {
+     // The .deb `Architecture:` field must reflect the build host, not the
+diff --git a/test/test_nsis_installer.cpp b/test/test_nsis_installer.cpp
+index 2d6c7eebfb076ef89b76f7932bd72c7d8f28cd83..f43f4fd0934bfc8bd5405e6458b91309dadfffa8 100644
+--- a/test/test_nsis_installer.cpp
++++ b/test/test_nsis_installer.cpp
+@@ -112,17 +112,62 @@ TEST_CASE("NSIS script per-user install uses LOCALAPPDATA", "[ship][installer]")
+     REQUIRE_THAT(script, ContainsSubstring("RequestExecutionLevel user"));
+ }
+ 
+-TEST_CASE("NSIS script admin install uses PROGRAMFILES and HKLM", "[ship][installer]") {
++TEST_CASE("NSIS script admin install uses the 64-bit program folder and HKLM", "[ship][installer]") {
+     auto config = make_test_config();
+     config.per_user_install = false;
+     auto script = generate_nsis_script(config);
+ 
+-    REQUIRE_THAT(script, ContainsSubstring("$PROGRAMFILES"));
++    REQUIRE_THAT(script, ContainsSubstring("InstallDir \"$PROGRAMFILES64\\"));
+     REQUIRE_THAT(script, ContainsSubstring("RequestExecutionLevel admin"));
+     REQUIRE_THAT(script, ContainsSubstring("InstallDirRegKey HKLM"));
+     REQUIRE_THAT(script, ContainsSubstring("WriteRegStr HKLM"));
+ }
+ 
++TEST_CASE("NSIS script never names the 32-bit folders or registry view as a destination",
++          "[ship][installer]") {
++    auto config = make_test_config();
++    config.plugins.push_back({"/path/to/TestPlugin.exe", "", "standalone"});
++    const auto script = generate_nsis_script(config);
++
++    // In a 32-bit NSIS installer the names without a suffix are the x86 folders.
++    for (const std::string folder : {"$PROGRAMFILES", "$COMMONFILES"}) {
++        REQUIRE_THAT(script, ContainsSubstring(folder + "64\\"));
++        REQUIRE_THAT(script, !ContainsSubstring(folder + "\\"));
++        REQUIRE_THAT(script, !ContainsSubstring("SetOutPath \"" + folder + "32"));
++    }
++    REQUIRE_THAT(script, ContainsSubstring("Function .onInit\n  SetRegView 64"));
++    REQUIRE_THAT(script, ContainsSubstring("Function un.onInit\n  SetRegView 64"));
++}
++
++TEST_CASE("NSIS script creates the install folder before it writes the uninstaller",
++          "[ship][installer]") {
++    // A VST3- or CLAP-only installer has no section that installs to $INSTDIR.
++    const auto script = generate_nsis_script(make_test_config());
++    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$INSTDIR\"\n"
++                                           "  WriteUninstaller \"$INSTDIR\\uninstall.exe\""));
++}
++
++TEST_CASE("NSIS admin script removes an earlier 32-bit install before it writes files",
++          "[ship][installer]") {
++    auto config = make_test_config();
++    const auto script = generate_nsis_script(config);
++
++    const auto removal = script.find("Section \"-Remove32BitInstall\"");
++    REQUIRE(removal != std::string::npos);
++    REQUIRE(removal < script.find("Section \"TestPlugin (VST3)\""));
++    REQUIRE_THAT(script, ContainsSubstring("ExecWait '\"$R0\" /S _?=$R2'"));
++    REQUIRE_THAT(script, ContainsSubstring("Delete \"$COMMONFILES32\\VST3\\TestPlugin.vst3\""));
++    REQUIRE_THAT(script, ContainsSubstring("Delete \"$COMMONFILES32\\CLAP\\TestPlugin.clap\""));
++    // Only this publisher's install, or one from the versions that wrote "Pulp".
++    REQUIRE_THAT(script, ContainsSubstring("StrCmp $R1 \"TestCorp\" old_remove"));
++    REQUIRE_THAT(script, ContainsSubstring("StrCmp $R1 \"Pulp\" old_remove old_done"));
++
++    config.per_user_install = true;
++    const auto user_script = generate_nsis_script(config);
++    REQUIRE(user_script.find("Remove32BitInstall") == std::string::npos);
++    REQUIRE(user_script.find("SetRegView") == std::string::npos);
++}
++
+ TEST_CASE("NSIS script per-user install uses HKCU registry", "[ship][installer]") {
+     auto config = make_test_config();
+     config.per_user_install = true;
+@@ -198,7 +243,7 @@ TEST_CASE("NSIS script recurses into directory bundles", "[ship][installer]") {
+     auto script = generate_nsis_script(config);
+ 
+     REQUIRE_THAT(script, ContainsSubstring("File /r \"" + bundle.string() + "\""));
+-    REQUIRE_THAT(script, ContainsSubstring("RMDir /r \"$COMMONFILES\\VST3\\TestPlugin.vst3\""));
++    REQUIRE_THAT(script, ContainsSubstring("RMDir /r \"$COMMONFILES64\\VST3\\TestPlugin.vst3\""));
+ }
+ 
+ TEST_CASE("NSIS script maps standalone and unknown formats to INSTDIR", "[ship][installer]") {
+@@ -237,7 +282,7 @@ TEST_CASE("NSIS script honors configured output path and install root",
+     auto script = generate_nsis_script(config);
+ 
+     REQUIRE_THAT(script, ContainsSubstring("OutFile \"dist/TestPlugin Setup.exe\""));
+-    REQUIRE_THAT(script, ContainsSubstring("InstallDir \"$PROGRAMFILES\\Acme Audio\\TestPlugin\""));
++    REQUIRE_THAT(script, ContainsSubstring("InstallDir \"$PROGRAMFILES64\\Acme Audio\\TestPlugin\""));
+     REQUIRE_THAT(script, ContainsSubstring("InstallDirRegKey HKLM \"Software\\Acme Audio\\TestPlugin\""));
+ }
+ 
+@@ -253,7 +298,7 @@ TEST_CASE("NSIS script installs file plugins without recursive flag",
+ 
+     REQUIRE_THAT(script, ContainsSubstring("File \"" + plugin.string() + "\""));
+     REQUIRE(script.find("File /r \"" + plugin.string() + "\"") == std::string::npos);
+-    REQUIRE_THAT(script, ContainsSubstring("Delete \"$COMMONFILES\\CLAP\\TestPlugin.clap\""));
++    REQUIRE_THAT(script, ContainsSubstring("Delete \"$COMMONFILES64\\CLAP\\TestPlugin.clap\""));
+ }
+ 
+ TEST_CASE("NSIS script uses per-user plugin common directories",
+@@ -279,7 +324,7 @@ TEST_CASE("NSIS script keeps install_dir field non-authoritative for format dest
+     };
+     auto script = generate_nsis_script(config);
+ 
+-    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES\\VST3\""));
+-    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES\\CLAP\""));
++    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES64\\VST3\""));
++    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES64\\CLAP\""));
+     REQUIRE(script.find("C:/Ignored") == std::string::npos);
+ }
+diff --git a/test/test_windows_native_dialogs.cpp b/test/test_windows_native_dialogs.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..f1fee1cdbbfa64668a98f861e64846ef4d186b2c
+--- /dev/null
++++ b/test/test_windows_native_dialogs.cpp
+@@ -0,0 +1,131 @@
++// The Windows asynchronous file dialog, shown for real. It opens a window, so
++// it runs only with PULP_TEST_NATIVE_DIALOGS=1 (a hosted runner, not a desk).
++
++#include <pulp/platform/dialog_session.hpp>
++#include <pulp/platform/file_dialog.hpp>
++#include <pulp/platform/main_thread.hpp>
++
++#include <catch2/catch_test_macros.hpp>
++
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++
++#include <chrono>
++#include <cstdlib>
++#include <optional>
++#include <string>
++#include <vector>
++
++using namespace pulp::platform;
++using namespace std::chrono_literals;
++
++namespace {
++
++bool enabled() {
++    char value[8] = {};
++    return GetEnvironmentVariableA("PULP_TEST_NATIVE_DIALOGS", value, sizeof value) != 0;
++}
++
++// Runs this thread's messages the way a host does.
++template <typename Pred> bool pump_until(Pred done, std::chrono::milliseconds limit = 30s) {
++    const auto deadline = std::chrono::steady_clock::now() + limit;
++    while (!done()) {
++        if (std::chrono::steady_clock::now() > deadline)
++            return false;
++        MSG message;
++        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
++            TranslateMessage(&message);
++            DispatchMessageW(&message);
++        }
++        Sleep(5);
++    }
++    return true;
++}
++
++HWND dialog_window(const wchar_t* title) {
++    const HWND window = FindWindowW(L"#32770", title);
++    return window && IsWindowVisible(window) ? window : nullptr;
++}
++
++struct Owner {
++    HWND window = CreateWindowExW(0, L"STATIC", L"owner", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0,
++                                  400, 300, nullptr, nullptr, nullptr, nullptr);
++    HWND view = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 100, window,
++                                nullptr, nullptr, nullptr);
++    ~Owner() { DestroyWindow(window); }
++};
++
++} // namespace
++
++TEST_CASE("open_async shows a dialog owned by the editor's window and closes on request",
++          "[platform][file-dialog][windows]") {
++    if (!enabled())
++        SKIP("opens a window; set PULP_TEST_NATIVE_DIALOGS=1");
++    Owner owner;
++    MainThreadScope scope;
++    int calls = 0;
++    DWORD answered_on = 0;
++    std::vector<std::string> got{"sentinel"};
++    FileDialog::OpenRequest request;
++    request.title = "Pulp open test";
++    auto session =
++        FileDialog::open_async(scope, owner.view, request, [&](std::vector<std::string> paths) {
++            ++calls;
++            answered_on = GetCurrentThreadId();
++            got = std::move(paths);
++        });
++    REQUIRE(calls == 0);
++    REQUIRE(pump_until([] { return dialog_window(L"Pulp open test") != nullptr; }));
++    REQUIRE(GetWindow(dialog_window(L"Pulp open test"), GW_OWNER) == owner.window);
++    REQUIRE_FALSE(IsWindowEnabled(owner.window));
++
++    session.cancel();
++    REQUIRE(pump_until([&] { return calls > 0; }));
++    REQUIRE(calls == 1);
++    REQUIRE(answered_on == GetCurrentThreadId());
++    REQUIRE(got.empty());
++    REQUIRE(dialog_window(L"Pulp open test") == nullptr);
++    REQUIRE(IsWindowEnabled(owner.window));
++}
++
++TEST_CASE("destroying the scope closes the save dialog and drops the answer",
++          "[platform][file-dialog][windows]") {
++    if (!enabled())
++        SKIP("opens a window; set PULP_TEST_NATIVE_DIALOGS=1");
++    Owner owner;
++    int calls = 0;
++    {
++        MainThreadScope scope;
++        FileDialog::SaveRequest request;
++        request.title = "Pulp save test";
++        auto session = FileDialog::save_async(scope, owner.view, request,
++                                              [&](std::optional<std::string>) { ++calls; });
++        REQUIRE(pump_until([] { return dialog_window(L"Pulp save test") != nullptr; }));
++        // Nothing pumps from here: the scope waits for the dialog by itself.
++    }
++    REQUIRE(dialog_window(L"Pulp save test") == nullptr);
++    REQUIRE(IsWindowEnabled(owner.window));
++    REQUIRE(calls == 0);
++}
++
++TEST_CASE("a chosen file name comes back from the save dialog",
++          "[platform][file-dialog][windows]") {
++    if (!enabled())
++        SKIP("opens a window; set PULP_TEST_NATIVE_DIALOGS=1");
++    Owner owner;
++    MainThreadScope scope;
++    std::optional<std::optional<std::string>> got;
++    FileDialog::SaveRequest request;
++    request.title = "Pulp name test";
++    request.default_name = "pulp-dialog-test.wav";
++    auto session = FileDialog::save_async(scope, owner.view, request,
++                                          [&](std::optional<std::string> p) { got = std::move(p); });
++    REQUIRE(pump_until([] { return dialog_window(L"Pulp name test") != nullptr; }));
++    pump_until([] { return false; }, 1s); // let it finish opening
++    PostMessageW(dialog_window(L"Pulp name test"), WM_COMMAND, IDOK, 0);
++    REQUIRE(pump_until([&] { return got.has_value(); }));
++    REQUIRE(got->has_value());
++    REQUIRE((*got)->ends_with("pulp-dialog-test.wav"));
++}
+diff --git a/tools/cli/cmd_ship.cpp b/tools/cli/cmd_ship.cpp
+index 154eca823b675a465bb80a1746543cf010df6917..b43143fd91d7c366d70e4bd222356b9cca927969 100644
+--- a/tools/cli/cmd_ship.cpp
++++ b/tools/cli/cmd_ship.cpp
+@@ -1736,7 +1736,7 @@ static int ship_package_impl(const std::vector<std::string>& args,
+         // first-party helper in ship/platform/linux/package_linux.cpp. The
+         // macOS pkgbuild/dmg path below is Apple-only (`pkgbuild`/`hdiutil`
+         // don't exist on Linux), so falling through to it previously yielded
+-        // nothing usable. `.tar.gz` is the fallback when `dpkg-deb` is absent.
++        // nothing usable. `.tar.gz` is the fallback when that fails.
+         {
+             // AppImage path (`--format appimage`): wraps a standalone
+             // executable, not the plugin bundles. The caller points at the
+@@ -1782,14 +1782,17 @@ static int ship_package_impl(const std::vector<std::string>& args,
+ 
+             auto deb_path = artifacts / (product_name + "-" + version + ".deb");
+             std::cout << "Packaging " << product_name << " (Linux → .deb)...\n";
++            std::string deb_message;
+             if (pulp::ship::create_deb(product_name, version, build_dir.string(), deb_path.string(),
+-                                       "Pulp", linux_bundle_args)) {
++                                       "Pulp", linux_bundle_args, &deb_message)) {
++                if (!deb_message.empty())
++                    std::cerr << "  Warning: " << deb_message << "\n";
+                 std::cout << "  Created " << deb_path.string() << "\n";
+                 return 0;
+             }
+ 
+-            std::cerr << "  .deb creation failed (is dpkg-deb installed?) — "
+-                         "writing .tar.gz fallback\n";
++            std::cerr << "  .deb creation failed: " << deb_message
++                      << "\n  Writing a .tar.gz instead\n";
+             auto tar_path = artifacts / (product_name + "-" + version + ".tar.gz");
+             if (pulp::ship::create_tar_gz(product_name, build_dir.string(), tar_path.string(),
+                                           linux_bundle_args)) {
+diff --git a/tools/cmake/PulpPlugin.cmake b/tools/cmake/PulpPlugin.cmake
+index 9a7abbb197b3096def82ce840609e4e6f3ed8d48..23737316a8edb2cf4e75c6278e5922aea9b6b6ca 100644
+--- a/tools/cmake/PulpPlugin.cmake
++++ b/tools/cmake/PulpPlugin.cmake
+@@ -641,6 +641,7 @@ function(pulp_add_plugin target)
+         target_link_libraries(${target}_Core INTERFACE ${_pulp_core_format_target})
+         target_include_directories(${target}_Core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+         target_compile_definitions(${target}_Core INTERFACE
++            $<$<PLATFORM_ID:Windows>:NOMINMAX>
+             PULP_PLUGIN_NAME="${PLUGIN_PLUGIN_NAME}"
+             PULP_PLUGIN_VENDOR="${PLUGIN_MANUFACTURER}"
+             PULP_PLUGIN_MANUFACTURER="${PLUGIN_MANUFACTURER}"
+@@ -657,6 +658,7 @@ function(pulp_add_plugin target)
+     set(PULP_${target}_CORE_OBJECTS "${_PULP_CORE_OBJECTS}" CACHE INTERNAL "")
+     if(PLUGIN_SOURCES)
+         target_compile_definitions(${target}_Core PUBLIC
++            $<$<PLATFORM_ID:Windows>:NOMINMAX>
+             PULP_PLUGIN_NAME="${PLUGIN_PLUGIN_NAME}"
+             PULP_PLUGIN_VENDOR="${PLUGIN_MANUFACTURER}"
+             PULP_PLUGIN_MANUFACTURER="${PLUGIN_MANUFACTURER}"
+@@ -996,6 +998,7 @@ function(pulp_add_plugin_bundle target)
+         set_target_properties(${target}_Core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+         target_link_libraries(${target}_Core PUBLIC ${_pulp_bundle_format_target})
+         target_include_directories(${target}_Core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
++        target_compile_definitions(${target}_Core PUBLIC $<$<PLATFORM_ID:Windows>:NOMINMAX>)
+         target_compile_definitions(${target}_Core PRIVATE
+             PULP_PLUGIN_NAME="${BUNDLE_BUNDLE_NAME}"
+             PULP_BUNDLE_ID="${BUNDLE_BUNDLE_ID}"
+@@ -1004,6 +1007,7 @@ function(pulp_add_plugin_bundle target)
+         add_library(${target}_Core INTERFACE)
+         target_link_libraries(${target}_Core INTERFACE ${_pulp_bundle_format_target})
+         target_include_directories(${target}_Core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
++        target_compile_definitions(${target}_Core INTERFACE $<$<PLATFORM_ID:Windows>:NOMINMAX>)
+     endif()
+     set(PULP_${target}_CORE_OBJECTS "" CACHE INTERNAL "")
+     # Bundle formats use the same editor host as ordinary non-native plugins.

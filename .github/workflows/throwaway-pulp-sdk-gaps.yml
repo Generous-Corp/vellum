@@ -1,21 +1,56 @@
 name: Throwaway Pulp SDK gaps
 
-# Throwaway branch only, never merged: shows what the released Pulp SDK does on
-# clean Linux and Windows machines. Publishes nothing.
+# Throwaway branch only, never merged: builds public Pulp plus a patch and tries
+# it on clean Linux and Windows machines. Publishes nothing.
 on:
   push:
     branches: [throwaway/pulp-sdk-gaps]
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: throwaway-pulp-sdk-gaps
   cancel-in-progress: true
 
 jobs:
-  linux:
-    name: fault (${{ matrix.distro }})
+  linux-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ninja-build libasound2-dev libjack-jackd2-dev jackd2 dbus dpkg-dev \
+            libdbus-1-dev libfontconfig1-dev libfreetype-dev libx11-dev libxext-dev libxcursor-dev libxrandr-dev libxi-dev libxss-dev \
+            libxtst-dev libxkbcommon-dev libxfixes-dev libwayland-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dev nsis > /dev/null
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh"
+        working-directory: ${{ runner.temp }}
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/linux-tests.sh"
+        working-directory: ${{ runner.temp }}
+  linux-sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ninja-build libasound2-dev libjack-jackd2-dev libdbus-1-dev \
+            libegl1-mesa-dev libfontconfig1-dev libfreetype-dev libgl1-mesa-dev libglib2.0-dev libvulkan-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev libxkbcommon-dev libxrandr-dev \
+            libxrender-dev libxss-dev libxtst-dev wayland-protocols > /dev/null
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh"
+        working-directory: ${{ runner.temp }}
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/linux-sdk.sh"
+        working-directory: ${{ runner.temp }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with: { name: sdk-linux, path: "${{ runner.temp }}/pulp-sdk-fixed.tar.gz", retention-days: 3 }
+  linux-consumer:
+    name: consumer (${{ matrix.distro }})
+    needs: linux-sdk
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
@@ -27,16 +62,24 @@ jobs:
           - { distro: arch, image: "archlinux:latest" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: docker run --rm -v "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps:/gaps:ro" ${{ matrix.image }} bash /gaps/linux-fault.sh ${{ matrix.distro }}
+        with: { persist-credentials: false }
+      - run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name sdk-linux --dir sdk
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - run: docker run --rm -v "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps:/gaps:ro" -v "$GITHUB_WORKSPACE/sdk:/sdk:ro" ${{ matrix.image }} bash /gaps/linux-consumer.sh ${{ matrix.distro }}
   windows:
-    name: fault (windows)
     runs-on: windows-2022
-    timeout-minutes: 40
+    timeout-minutes: 180
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
       - shell: bash
-        run: bash .github/pulp-sdk-gaps/windows-fault.sh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh"
+      - shell: powershell
+        working-directory: ${{ runner.temp }}/pulp
+        run: tools/ci/windows_build_env.ps1
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-fix.sh"
