@@ -86,10 +86,10 @@ def job_text(workflow: str, job: str) -> str:
 
 # A stateful stand-in for `gh`: releases, assets and tags live in a JSON file,
 # and every call is logged. It answers exactly the calls the workflow scripts
-# make and fails on anything else.
-FAKE_GH = r'''#!/usr/bin/env python3
-import hashlib, json, os, sys
-from urllib.parse import quote
+# make and fails on anything else. One publication starts it and mktemp more
+# than a hundred times, so both skip `env` and `site`, and import less.
+PYTHON = f"#!{sys.executable} -IS\n"
+FAKE_GH = PYTHON + r'''import json, os, sys
 from pathlib import Path
 state_path = Path(os.environ["FAKE_GH_STATE"])
 state = json.loads(state_path.read_text())
@@ -115,6 +115,7 @@ if args[:2] == ["release", "create"]:
                               "assets": []})
     save(); sys.exit(0)
 if args[:2] == ["release", "upload"]:
+    import hashlib
     tag, path = args[2], Path(args[3])
     release = next(r for r in state["releases"] if r["tag_name"] == tag)
     data = path.read_bytes()
@@ -126,6 +127,7 @@ if args[:2] == ["release", "verify"]:
     tag = args[2]
     release = next(r for r in state["releases"] if r["tag_name"] == tag)
     if "--format" in args:
+        from urllib.parse import quote
         print(json.dumps({"verificationResult": {"statement": {
             "predicate": {"repository": repo, "tag": tag},
             "subject": [{"uri": f"pkg:github/{repo}@{quote(tag, safe='')}",
@@ -181,7 +183,18 @@ if path.startswith(f"repos/{repo}/releases?"):
         state["retire_on_read"] = state["retirement_reads"] + 1
         state["retire_triggered"] = True
         save()
-    print(json.dumps([state["releases"]])); sys.exit(0)
+    # Pages are cut by position, so a draft another job deletes after page one shifts the rest.
+    if state.get("never_settles_after", 99) <= state.get("promotion_count", 0):
+        state["next"] += 1
+        state["releases"].append({"id": state["next"], "tag_name": "other", "draft": True, "assets": []})
+    size = state.get("page_size") or len(state["releases"]) or 1
+    pages = [state["releases"][:size]]
+    gone = state.pop("deleted_after_page_one", None)
+    state["releases"] = [r for r in state["releases"] if r["id"] != gone]
+    while state["releases"][size * len(pages):]:
+        pages.append(state["releases"][size * len(pages):][:size])
+    save()
+    print(json.dumps(pages)); sys.exit(0)
 if path.startswith(f"repos/{repo}/releases/tags/"):
     tag = path[len(f"repos/{repo}/releases/tags/"):]
     print(json.dumps(next(r for r in state["releases"] if r["tag_name"] == tag)))
@@ -228,21 +241,24 @@ sys.exit("fake gh: unexpected api " + " ".join(args))
 '''
 
 
-MKTEMP = r'''#!/usr/bin/env python3
-import os, re, sys, tempfile
+MKTEMP = PYTHON + r'''import os, sys
 args = sys.argv[1:]
 directory = "-d" in args
 template = next((a for a in args if a != "-d"), None)
 if template is None:
-    path = tempfile.mkdtemp() if directory else tempfile.mkstemp()[1]
-else:
-    match = re.fullmatch(r"(.*?)(X{3,})(.*)", template)
-    folder, name = os.path.split(match[1])
-    if directory:
-        path = tempfile.mkdtemp(prefix=name, suffix=match[3], dir=folder or None)
-    else:
-        handle, path = tempfile.mkstemp(prefix=name, suffix=match[3], dir=folder or None)
-        os.close(handle)
+    template = os.path.join(os.environ.get("TMPDIR", "/tmp"), "tmp.XXXXXX")
+start = template.index("XXX")
+prefix, suffix = template[:start], template[start:].lstrip("X")
+while True:
+    path = prefix + os.urandom(6).hex() + suffix
+    try:
+        if directory:
+            os.mkdir(path, 0o700)
+        else:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+        break
+    except FileExistsError:
+        pass
 print(path)
 '''
 
@@ -297,6 +313,9 @@ class FakeGitHub:
         return {**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", "FAKE_GH_STATE": str(self.state),
                 "FAKE_GH_LOG": str(self.log), "GITHUB_REPOSITORY": REPOSITORY, "GH_TOKEN": "fake",
                 "GITHUB_STEP_SUMMARY": str(self.root / "summary.md"), **extra}
+
+    def change(self, **state: object) -> None:
+        self.state.write_text(json.dumps({**self.current(), **state}))
 
     def calls(self) -> list[list[str]]:
         return [json.loads(line) for line in self.log.read_text().splitlines()]
@@ -554,8 +573,8 @@ class PublishStep(unittest.TestCase):
 
     def test_latest_promotion_serializes_all_release_tags(self) -> None:
         job = job_text("sdk-release.yml", "finalize-sdk-release")
-        self.assertIn("group: sdk-release-finalize", job)
-        self.assertNotIn("group: sdk-release-${{ github.event.workflow_run.head_branch }}", job)
+        self.assertEqual({self.exclusion_group("finalize-sdk-release", tag) for tag in ("v0.2.12", "v0.2.13")},
+                         {"sdk-release-finalize"})
         self.assertIn("cancel-in-progress: false", job)
         text = (WORKFLOWS / "sdk-release.yml").read_text()
         self.assertIn("releases-after-latest.json", text)
@@ -566,23 +585,36 @@ class PublishStep(unittest.TestCase):
         self.assertIn("latest promotion latest read failed", text)
         self.assertIn("latest promotion readback failed", text)
 
-    def test_overlapping_rerun_cleanup_and_finalization_share_exclusion(self) -> None:
-        groups = {}
-        for job in ("finalize-sdk-release", "clean-dry-run"):
-            text = job_text("sdk-release.yml", job)
-            concurrency = re.search(
-                r"^    concurrency:\n      group: (.+)\n      cancel-in-progress: (.+)$",
-                text, re.MULTILINE)
-            self.assertIsNotNone(concurrency, job)
-            groups[job] = concurrency.group(1)
-            self.assertEqual(concurrency.group(2), "false", job)
-            # A literal group excludes run IDs, attempts, and tag-dependent locks.
-            self.assertNotIn("${{", groups[job], job)
-        # GitHub excludes equal groups across runs in either arrival order.
-        for running, arriving in (("finalize-sdk-release", "clean-dry-run"),
-                                  ("clean-dry-run", "finalize-sdk-release")):
-            with self.subTest(running=running, arriving=arriving):
-                self.assertEqual(groups[running].casefold(), groups[arriving].casefold())
+    def exclusion_group(self, job: str, tag: str) -> str:
+        """The group Actions would put this job in for a source run of this tag."""
+        concurrency = re.search(r"^    concurrency:\n      group: (.+)\n      cancel-in-progress: (.+)$",
+                                job_text("sdk-release.yml", job), re.MULTILINE)
+        self.assertIsNotNone(concurrency, job)
+        self.assertEqual(concurrency.group(2), "false", job)
+        branch = r"github\.event\.workflow_run\.head_branch"
+        # Only this form is understood, so a run ID, an attempt or another
+        # tag-dependent part in the group fails here.
+        group = re.fullmatch(rf"\$\{{\{{ startsWith\({branch}, '([^']+)'\) && "
+                             rf"format\('([^'{{}}]+)\{{0\}}', {branch}\) \|\| '([^']+)' \}}\}}", concurrency.group(1))
+        self.assertIsNotNone(group, concurrency.group(1))
+        prefix, dry_run, release = group.groups()
+        # Actions compares both the prefix and the group name without case.
+        return (dry_run + tag if tag.casefold().startswith(prefix.casefold()) else release).casefold()
+
+    def test_a_dry_run_never_shares_a_release_group(self) -> None:
+        jobs = ("finalize-sdk-release", "clean-dry-run")
+        releases = {self.exclusion_group(job, tag) for job in jobs for tag in ("v0.2.12", "v0.2.13", "v10.0.0")}
+        self.assertEqual(releases, {"sdk-release-finalize"})
+        dry_runs = ("dry-run/v0.2.12/51499837468-1", "dry-run/v0.2.12/51499837468-2", "dry-run/v0.2.13/7-1")
+        # One dry run's finalizer and cleanup exclude each other in either order.
+        groups = [{self.exclusion_group(job, tag) for job in jobs} for tag in dry_runs]
+        for tag, shared in zip(dry_runs, groups):
+            with self.subTest(tag):
+                self.assertEqual(len(shared), 1)
+                self.assertTrue(shared.isdisjoint(releases))
+        self.assertEqual(len(set.union(*groups)), len(dry_runs))
+        # No other job takes a concurrency group.
+        self.assertEqual((WORKFLOWS / "sdk-release.yml").read_text().count("concurrency:"), len(jobs))
 
     def test_promotion_must_change_latest_state(self) -> None:
         tag = "v0.1.10"
@@ -738,6 +770,28 @@ class PublishStep(unittest.TestCase):
                 done, _ = self.run_publish("false", tag=tag, github=github)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertEqual(github.current()["latest_id"], 7)
+
+    def test_an_unsettled_release_list_publishes_nothing_or_restores_latest(self) -> None:
+        tag = "v0.1.10"
+        ruleset = json.loads((ROOT / "scripts/fixtures/freeze-v0.1.9-ruleset-readback.json").read_text())
+        ruleset["name"] = f"freeze-{tag}"
+        ruleset["conditions"]["ref_name"]["include"] = [f"refs/tags/{tag}"]
+        old = {"id": 7, "tag_name": "v0.1.9", "name": "old", "body": "", "draft": False,
+               "immutable": True, "prerelease": False, "published_at": "2026-11-04T00:00:00Z", "assets": []}
+        # Before the promotion the job stops; after it, the previous latest is restored.
+        for promotions in (0, 1):
+            with self.subTest(promotions=promotions):
+                github = FakeGitHub(self, {tag: TAG_OBJECT, "v0.1.9": TAG_OBJECT}, [old],
+                                    rulesets=[ruleset], initial_latest_id=7)
+                github.change(never_settles_after=promotions)
+                done, _ = self.run_publish("false", tag=tag, github=github)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("did not settle", done.stderr)
+                self.assertEqual(github.current()["latest_id"], 7)
+                # Restoring the previous latest is a second promotion.
+                self.assertEqual(github.current()["promotion_count"], 2 * promotions)
+                self.assertEqual("latest promotion re-check could not read releases" in done.stdout + done.stderr,
+                                 promotions == 1)
 
     def test_recovery_preserves_preexisting_latest_on_malformed_latest_read(self) -> None:
         tag = "v0.1.10"
@@ -1077,15 +1131,16 @@ class Cleanup(unittest.TestCase):
     SOURCE = "e" * 40
 
     def run_cleanup(self, tag: str, tags: dict[str, str], releases: list, run: dict | None = None,
-                    tagged_commit: str | None = None):
+                    tagged_commit: str | None = None, script: str | None = None, **state: object):
         source = {"path": ".github/workflows/gpu-macos.yml", "event": "push", "head_branch": tag,
                   "head_sha": self.SOURCE, **(run or {})}
         github = FakeGitHub(self, tags, releases, runs={"55": source},
                             tag_objects={sha: tagged_commit or self.SOURCE for sha in tags.values()})
+        github.change(**state)
         temp = github.root / "runner-temp"
         temp.mkdir()
         done = subprocess.run(["bash", "-eo", "pipefail", "-c",
-                               step_script("sdk-release.yml", "Delete the dry run's draft and tag")],
+                               script or step_script("sdk-release.yml", "Delete the dry run's draft and tag")],
                               cwd=ROOT, env=github.env(RUNNER_TEMP=str(temp), DRY_RUN_TAG=tag, SOURCE_RUN_ID="55",
                                                        SOURCE_SHA=self.SOURCE),
                               capture_output=True, text=True, check=False)
@@ -1117,6 +1172,30 @@ class Cleanup(unittest.TestCase):
         state = github.current()
         self.assertEqual([r["id"] for r in state["releases"]], [8])
         self.assertEqual(set(state["tags"]), {"v0.1.10"})
+
+    # The one-pass read that read_releases.sh replaced.
+    READER = 'bash scripts/read_releases.sh "$GITHUB_REPOSITORY" "$RUNNER_TEMP/releases.json"'
+    ONE_PASS = 'gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"'
+
+    def test_a_draft_deleted_between_two_pages_hides_no_release(self) -> None:
+        # Another dry run's draft 5 goes after page one is read, so draft 7 moves onto that page.
+        releases = [self.release(5, "dry-run/v0.1.10/9-1", True), self.release(8, "v0.1.9", False),
+                    self.release(7, DRY_TAG, True), self.release(9, "v0.1.8", False)]
+        script = step_script("sdk-release.yml", "Delete the dry run's draft and tag")
+        self.assertEqual(script.count(self.READER), 1)
+        for text, left in ((script, [8, 9]), (script.replace(self.READER, self.ONE_PASS), [8, 7, 9])):
+            done, github = self.run_cleanup(DRY_TAG, {DRY_TAG: TAG_OBJECT}, releases, script=text,
+                                            page_size=2, deleted_after_page_one=5)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual([row["id"] for row in github.current()["releases"]], left)
+
+    def test_a_list_that_never_settles_deletes_nothing(self) -> None:
+        done, github = self.run_cleanup(DRY_TAG, {DRY_TAG: TAG_OBJECT}, [self.release(7, DRY_TAG, True)],
+                                        never_settles_after=0)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("the release list did not settle in 6 reads", done.stderr)
+        self.assertFalse(any("DELETE" in call for call in github.calls()))
+        self.assertIn(DRY_TAG, github.current()["tags"])
 
     def test_a_dry_run_that_made_nothing_is_cleaned_without_error(self) -> None:
         done, github = self.run_cleanup(DRY_TAG, {"v0.1.10": "d" * 40}, [self.release(8, "v0.1.10", False)])
@@ -1150,6 +1229,55 @@ class Cleanup(unittest.TestCase):
         # A dry run whose GPU proof or provenance fails is reported too.
         self.assertIn("&& (startsWith(github.event.workflow_run.head_branch, 'v')\n"
                       "          || startsWith(github.event.workflow_run.head_branch, 'dry-run/v')))", watchdog)
+
+
+class ReleaseList(unittest.TestCase):
+    """read_releases.sh: a read counts only when the next one agrees with it."""
+
+    def read(self, *answers: str) -> tuple[int, str, int]:
+        """The reader's exit status, output and number of reads when `gh` gives these answers in turn."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for number, answer in enumerate(answers, 1):
+                (root / f"answer-{number}").write_text(answer)
+            for name, body in (("gh", 'echo x >> "$ROOT/reads"; cat "$ROOT/answer-$(grep -c x "$ROOT/reads")"'),
+                               ("sleep", "exit 0")):
+                (root / name).write_text(f"#!/bin/sh\n{body}\n")
+                (root / name).chmod(0o755)
+            done = subprocess.run(["bash", "scripts/read_releases.sh", REPOSITORY, str(root / "out")], cwd=ROOT,
+                                  env={**os.environ, "ROOT": directory, "PATH": f"{root}:{os.environ['PATH']}"},
+                                  capture_output=True, text=True, check=False)
+            output = (root / "out").read_text() if (root / "out").exists() else ""
+            return done.returncode, output, len((root / "reads").read_text().splitlines())
+
+    def test_two_agreeing_reads_are_needed(self) -> None:
+        def row(number: int, **changed: object) -> dict:
+            return {"id": number, "tag_name": f"v0.0.{number}", "draft": False, "prerelease": False,
+                    "published_at": "2026-11-04T00:00:00Z", **changed}
+        good = json.dumps([[row(3), row(2)], [row(1)]])
+        self.assertEqual(self.read(good, good), (0, good, 2))
+        self.assertEqual(self.read("[[]]", "[[]]"), (0, "[[]]", 2))
+        # Where the pages are cut does not matter.
+        self.assertEqual(self.read(json.dumps([[row(3), row(2), row(1)]]), good), (0, good, 2))
+        repeated = json.dumps([[row(3), row(2)], [row(2)]])
+        for other in ([[row(3), row(2)]], [[row(2), row(3)], [row(1)]],
+                      *([[row(3), row(2)], [row(1, **{name: value})]] for name, value in (
+                          ("id", 9), ("tag_name", "x"), ("draft", True), ("prerelease", True), ("published_at", None)))):
+            with self.subTest(other=other):
+                self.assertEqual(self.read(json.dumps(other), good, good), (0, good, 3))
+        self.assertEqual(self.read(repeated, good, good), (0, good, 3))
+        for never in ([repeated] * 6, [good, repeated] * 3, [good, json.dumps([[row(3)]])] * 3, [""] * 6):
+            self.assertEqual(self.read(*never), (1, "", 6))
+        # An answer that is not a list of pages, or a failed read, stops at once.
+        self.assertNotEqual(self.read("not json", good, good)[0], 0)
+        self.assertEqual(self.read()[1:], ("", 1))
+
+    def test_every_workflow_reads_the_list_this_way(self) -> None:
+        for path in WORKFLOWS.glob("*.yml"):
+            self.assertNotRegex(path.read_text(), r"--paginate[^|]*?/releases\?", path.name)
+        for path, job in (("sdk-release.yml", "clean-dry-run"), ("release-publish-rehearsal.yml", "clean-rehearsal")):
+            job = (WORKFLOWS / path).read_text().split(f"\n  {job}:\n")[1]
+            self.assertLess(job.index("uses: actions/checkout@"), job.index("scripts/read_releases.sh"))
 
 
 class Attestation(unittest.TestCase):
@@ -2494,4 +2622,6 @@ class IOSSdkReleaseContract(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    sys.path.append(str(ROOT / "tools/provenance"))
+    from git_test_environment import parallel_unittest_main
+    parallel_unittest_main()

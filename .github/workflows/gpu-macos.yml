@@ -2315,7 +2315,7 @@ jobs:
             refs/tags/dry-run/v*) ;;
             *) exit 0 ;;
           esac
-          version=20.19.0
+          version=20.20.2
           case "$(uname -m)" in
             arm64) arch=arm64 ;;
             x86_64) arch=x64 ;;
@@ -2332,7 +2332,7 @@ jobs:
           import hashlib, json, os
           from pathlib import Path
           root = Path(os.environ['NODE_ROOT'])
-          record = {'schema': 'vellum.node-runtime-provenance.v1', 'name': 'Node.js', 'version': '20.19.0',
+          record = {'schema': 'vellum.node-runtime-provenance.v1', 'name': 'Node.js', 'version': '20.20.2',
                     'target': os.environ['NODE_TARGET'], 'source_url': os.environ['NODE_URL'],
                     'distribution_sha256': os.environ['NODE_SHA'],
                     'binary_sha256': hashlib.sha256((root / 'bin/node').read_bytes()).hexdigest(),
@@ -2610,11 +2610,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "::notice::In-VM sterile-consumer journey: $result (mode $MODE; seal $SEAL, journey $JOURNEY, evidence $EVIDENCE, restore $RESTORE)"
   sdk-intel-release:
+    name: sdk-intel-release
     if: >-
       github.event_name == 'push' &&
       (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    # Two GPU SDK builds take about 44 minutes here, and the universal payload
+    # is two larger builds.
+    timeout-minutes: 180
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
       CMAKE_OSX_ARCHITECTURES: x86_64
