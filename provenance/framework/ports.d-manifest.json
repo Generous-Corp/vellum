@@ -10,6 +10,10 @@
       "sha256": "b9ffe3b2c0de003cd7330d6c88a3dd9ebdc04ec370548e29f4f969e3e3a036cb"
     },
     {
+      "file": "provenance/framework/ports.d/accessibility_ios.mm~ae206e93~2.json",
+      "sha256": "1bf2e06b4bf202b51ae2cb7e8700fbf32f68512c4261e9d22a5669b75fcd9a1e"
+    },
+    {
       "file": "provenance/framework/ports.d/accessibility_linux.cpp~5cec21dc~1.json",
       "sha256": "311101db682ce94c797898e14479038700e82295767554800063fb9dd8f6cc38"
     },
@@ -136,6 +140,10 @@
     {
       "file": "provenance/framework/ports.d/gpu_diagnostics.cpp~fecbc5b8~1.json",
       "sha256": "63b974bdbff97ecabfe375784615f2aec1c838245f307436b936ccd46fcaa60e"
+    },
+    {
+      "file": "provenance/framework/ports.d/gpu_error_scopes.cpp~3a8d82e3~1.json",
+      "sha256": "3157cb7023c19d614b9f5f6b4144a713b27c90c67510b6826fec9ccdf7194066"
     },
     {
       "file": "provenance/framework/ports.d/gpu_pass.cpp~3da74d43~1.json",
