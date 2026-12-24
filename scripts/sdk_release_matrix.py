@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from typing import Iterable
 import unicodedata
 from zipfile import BadZipFile, ZipFile
 
@@ -437,8 +438,22 @@ def read_json(path: Path) -> dict:
     return value
 
 
-def materialize_release_pin(source: str, pin_root: Path) -> None:
-    from fetch_view_audio_archive import DESCRIPTOR_PATH, INDEX_PATH, newest_receipt_path
+def view_audio_platform(platform: str) -> str:
+    """The platform whose view-audio archive an SDK is checked against."""
+    return platform if platform in DESKTOP_RELEASE_LEGS else LEGACY_PLATFORM
+
+
+def view_audio_archive(root: Path) -> str:
+    """The archive this job's own fetch verified, from its receipt: the name differs on Windows."""
+    archive = Path(read_json(root / "pulp-view-audio-archive.json")["archive"])
+    if archive.parent.resolve() != (root / "pulp-view-audio").resolve() or not archive.is_file():
+        raise ValueError("the view-audio fetch receipt names no archive in this job's fetch directory")
+    return archive.as_posix()
+
+
+def materialize_release_pin(source: str, pin_root: Path, platforms: Iterable[str] = ()) -> None:
+    """Copy the files that pin each platform's view-audio archive out of the release source."""
+    from fetch_view_audio_archive import DESCRIPTOR_PATH, INDEX_PATH, descriptor_path, newest_receipt_path
 
     if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("SOURCE_COMMIT is not a full commit")
@@ -452,6 +467,18 @@ def materialize_release_pin(source: str, pin_root: Path) -> None:
     copy(INDEX_PATH)
     copy(newest_receipt_path(read_json(pin_root / INDEX_PATH)))
     copy(DESCRIPTOR_PATH)
+    desktop = [platform for platform in dict.fromkeys(platforms) if platform in DESKTOP_RELEASE_LEGS]
+    if not desktop:
+        return
+    from platform_closures import INDEX as RECORDS_INDEX, ROOT as RECORDS_ROOT
+
+    copy(RECORDS_INDEX)
+    for platform in desktop:
+        record = f"{RECORDS_ROOT}/{platform}/record.json"
+        if read_json(pin_root / RECORDS_INDEX).get("platforms", {}).get(platform) != record:
+            raise ValueError(f"the release source has no {platform} closure record")
+        copy(record)
+        copy(descriptor_path(platform))
 
 
 # The receipts the trusted validation job writes, by file name: the schema each
@@ -810,7 +837,7 @@ def check_view_audio_receipt(record: dict, descriptor: dict, descriptor_sha256: 
 def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str, digest: str,
                         archive: tarfile.TarFile, pin_root: Path, *, source_fetch_receipt: Path,
                         view_audio_dir: Path | None = None) -> None:
-    from fetch_view_audio_archive import Mismatch, Unusable, check_descriptor
+    from fetch_view_audio_archive import INDEX_PATH, Mismatch, Unusable, check_descriptor, newest_receipt_path
 
     artifact_name, artifact_schema, _ = RECEIPTS[0]
     installed_name, installed_schema = RECEIPTS[1][0], installed_receipt_schema(platform)
@@ -819,13 +846,17 @@ def verify_sdk_receipts(trusted: Path, version: str, platform: str, commit: str,
     installed = read_json(trusted / installed_name)
     assess_sdk(installed, installed_schema, digest, version, platform, commit, artifact)
     try:
-        descriptor, descriptor_sha256 = check_descriptor(pin_root, PULP_REPOSITORY)
+        descriptor, descriptor_sha256 = check_descriptor(pin_root, PULP_REPOSITORY, view_audio_platform(platform))
         check_view_audio_receipt(read_json(trusted / "pulp-view-audio-archive.json"),
                                  descriptor, descriptor_sha256, view_audio_dir, platform)
         if platform != "darwin-x64":
             check_view_audio_receipt(read_json(source_fetch_receipt), descriptor, descriptor_sha256,
                                      None, platform)
-        check_mirror_install(installed["mirror"], archive, pin_root / descriptor["export_receipt"], platform)
+        # A desktop archive is pinned to its closure record; the mirror's identity is
+        # the export receipt's on every platform.
+        export = (newest_receipt_path(read_json(pin_root / INDEX_PATH)) if platform in DESKTOP_RELEASE_LEGS
+                  else descriptor["export_receipt"])
+        check_mirror_install(installed["mirror"], archive, pin_root / export, platform)
     except (InstallError, Mismatch, Unusable) as error:
         raise ValueError(str(error)) from error
 
@@ -1073,7 +1104,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("legs", "require-android", "publication-companions", "assets", "checksums", "verify-sdk", "bind-trust",
                                             "materialize-pin", "download-validation", "select-validation",
-                                            "verify-renderer-binding", "download-source"))
+                                            "verify-renderer-binding", "download-source",
+                                            "view-audio-archive", "view-audio-platform"))
     parser.add_argument("--validated", action="store_true")
     parser.add_argument("--platform")
     parser.add_argument("--matrix")
@@ -1107,9 +1139,18 @@ def main() -> int:
             from fetch_view_audio_archive import Unusable
 
             try:
-                materialize_release_pin(os.environ["SOURCE_COMMIT"], Path(os.environ["RUNNER_TEMP"]) / "release-source-pin")
+                pinned = [name for name, _ in legs(os.environ["RELEASE_MATRIX"])] if "RELEASE_MATRIX" in os.environ else []
+                pinned += [os.environ["RELEASE_PLATFORM"]] if "RELEASE_PLATFORM" in os.environ else []
+                materialize_release_pin(os.environ["SOURCE_COMMIT"],
+                                        Path(os.environ["RUNNER_TEMP"]) / "release-source-pin", pinned)
             except Unusable as error:
                 raise ValueError(str(error)) from error
+            return 0
+        if args.command == "view-audio-platform":
+            sys.stdout.buffer.write(f"{view_audio_platform(os.environ['RELEASE_PLATFORM'])}\n".encode())
+            return 0
+        if args.command == "view-audio-archive":
+            sys.stdout.buffer.write(f"{view_audio_archive(Path(os.environ['RUNNER_TEMP']))}\n".encode())
             return 0
         matrix = legs(os.environ["RELEASE_MATRIX"])
         platforms = [platform for platform, _ in matrix]
