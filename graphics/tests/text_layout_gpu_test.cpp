@@ -262,11 +262,15 @@ void wrapping() {
 
 void alignment() {
     const float x = 40.0F;
-    const float width = 200.0F;
+    const auto node = [&](float width, TextAlign align) {
+        return text_node("word", {x, 40.0F, width, 20.0F}, "Hi", TextLayout{.align = align});
+    };
+    // The word plus an even number of pixels, so every alignment puts it on a
+    // whole pixel. A fraction of a pixel spreads the same glyph over more.
+    const float glyphs = measure(node(200.0F, TextAlign::start)).metrics.width;
+    const float width = glyphs + 2.0F * std::floor((200.0F - glyphs) * 0.5F);
     const auto word = [&](TextAlign align) {
-        const auto shot =
-            draw(one_text(text_node("word", {x, 40.0F, width, 20.0F}, "Hi", TextLayout{.align = align})));
-        return ink(shot, kEverywhere);
+        return ink(draw(one_text(node(width, align))), kEverywhere);
     };
     const auto start = word(TextAlign::start);
     const auto center = word(TextAlign::center);
@@ -276,10 +280,12 @@ void alignment() {
     const float middle = 0.5F * static_cast<float>(center.left + center.right);
     expect(std::abs(middle - (x + width * 0.5F)) <= 2.0F, "center alignment centres the line",
            center.text());
-    expect(end.right <= 241 && end.right >= 237, "end alignment sits at the right edge",
+    const float edge = x + width;
+    expect(static_cast<float>(end.right) <= edge + 1.0F && static_cast<float>(end.right) >= edge - 3.0F, "end alignment sits at the right edge",
            end.text());
     expect(start.count == center.count && center.count == end.count,
-           "alignment moves the glyphs without changing them");
+           "alignment moves the glyphs without changing them",
+           start.text() + "; " + center.text() + "; " + end.text());
 
     const Rect box{40.0F, 40.0F, 150.0F, 20.0F};
     const std::string text = "aa bb cc dd ee ff gg hh ii jj kk";

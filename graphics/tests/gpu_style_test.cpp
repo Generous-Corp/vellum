@@ -332,10 +332,12 @@ bool attributed_text_runs_materialization() {
         if (rgba[index] < 80U && rgba[index + 1U] < 100U && rgba[index + 2U] < 120U) ++dark;
         if (rgba[index] < 80U && rgba[index + 1U] > 120U && rgba[index + 2U] > 100U) ++accent;
         const int y = static_cast<int>((index / 4U) / width);
-        if (rgba[index] > 150U && rgba[index + 1U] < 100U && rgba[index + 2U] < 100U) {
+        // By hue, not strength: a thin stem between two pixels colours both weakly.
+        const int red = rgba[index], green = rgba[index + 1U], blue = rgba[index + 2U];
+        if (red > green + 60 && red > blue + 60) {
             red_bottom = std::max(red_bottom, y);
         }
-        if (rgba[index] < 100U && rgba[index + 1U] < 100U && rgba[index + 2U] > 150U) {
+        if (blue > red + 60 && blue > green + 60) {
             blue_bottom = std::max(blue_bottom, y);
         }
     }
