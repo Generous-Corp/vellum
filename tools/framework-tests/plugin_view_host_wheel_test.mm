@@ -38,16 +38,17 @@ struct WheelProbe {
     float event_dy = 0.0f;
 };
 
-NSEvent* scroll_event(NSWindow* window, NSView* view, bool lines, int up = 1, int left = 2) {
+// The event names no window, so AppKit takes its position in screen coordinates
+// for one in the window.
+NSEvent* scroll_event(NSView* view, bool lines, int up = 1, int left = 2) {
     const NSRect in_window = [view convertRect:view.bounds toView:nil];
     const NSPoint centre = NSMakePoint(NSMidX(in_window), NSMidY(in_window));
-    const NSRect on_screen = [window convertRectToScreen:NSMakeRect(centre.x, centre.y, 0, 0)];
     const CGFloat primary_height = NSScreen.screens.firstObject.frame.size.height;
     CGEventRef cg = CGEventCreateScrollWheelEvent2(
         nullptr, lines ? kCGScrollEventUnitLine : kCGScrollEventUnitPixel, 2, up, left, 0);
     if (!cg)
         return nil;
-    CGEventSetLocation(cg, CGPointMake(on_screen.origin.x, primary_height - on_screen.origin.y));
+    CGEventSetLocation(cg, CGPointMake(centre.x, primary_height - centre.y));
     NSEvent* event = [NSEvent eventWithCGEvent:cg];
     CFRelease(cg);
     return event;
@@ -73,7 +74,7 @@ void scroll(View& root, View& child, bool lines, WheelProbe& probe) {
     window.contentView = host_view;
     CHECK(!window.visible);
 
-    NSEvent* event = scroll_event(window, host_view, lines);
+    NSEvent* event = scroll_event(host_view, lines);
     if (event != nil) {
         probe.event_built = true;
         probe.event_precise = event.hasPreciseScrollingDeltas;
@@ -175,9 +176,9 @@ void check_list_direction(NSWindow* window, NSView* view, const ScrollView& list
     if (window == nil || view == nil) return;
     CHECK(!window.visible);
     CHECK(list.scroll_x() == 0.0f);
-    [view scrollWheel:scroll_event(window, view, /*lines=*/false, 0, -30)];
+    [view scrollWheel:scroll_event(view, /*lines=*/false, 0, -30)];
     CHECK(list.scroll_x() == 30.0f);
-    [view scrollWheel:scroll_event(window, view, /*lines=*/false, 0, 10)];
+    [view scrollWheel:scroll_event(view, /*lines=*/false, 0, 10)];
     CHECK(list.scroll_x() == 20.0f);
 }
 
