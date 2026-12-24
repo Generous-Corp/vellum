@@ -96,6 +96,28 @@ class ParsingTest(unittest.TestCase):
         self.assertEqual(aic.fields("gpu native=1 backend=vulkan adapter=Apple M3 (sim)"),
                          {"native": "1", "backend": "vulkan", "adapter": "Apple M3 (sim)"})
 
+    def test_the_configuration_number_is_read(self) -> None:
+        dump = "  mGlobalConfiguration={1.0 310mcc260mnc [en_US] ldltr mRotation=ROTATION_0} as.2 s.17 fontWeightAdjustment=0}"
+        self.assertEqual(aic.configuration_number(dump), "17")
+        with self.assertRaisesRegex(aic.CheckFailed, "no global configuration"):
+            aic.configuration_number("DISPLAY MANAGER")
+
+    def test_a_device_uses_only_an_installed_system_image(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            sdk, home = Path(directory, "sdk"), Path(directory, "avd")
+            with self.assertRaisesRegex(aic.CheckFailed, "no system image"):
+                aic.create_device(home, sdk, aic.IMAGE)
+            (sdk / aic.IMAGE.replace(";", "/")).mkdir(parents=True)
+            aic.create_device(home, sdk, aic.IMAGE)
+            config = (home / "vellum.avd/config.ini").read_text()
+            self.assertIn("image.sysdir.1=system-images/android-34/google_apis/arm64-v8a/\n", config)
+
+    def test_a_restarted_activity_is_named_as_such(self) -> None:
+        session = aic.Session(None, Path("."))
+        session.lines = lambda: ["libraries loaded=true", "libraries loaded=true", "burst frames=30"]
+        with self.assertRaisesRegex(aic.CheckFailed, "restarted the activity"):
+            session.wait("burst")
+
     def test_a_wrong_or_absent_field_is_refused(self) -> None:
         aic.expect_fields("hooks after data-dir=set", data_dir="set")
         for line in ("hooks after data-dir=empty", "hooks after"):

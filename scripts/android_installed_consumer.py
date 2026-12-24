@@ -263,24 +263,44 @@ def build_apk(args: argparse.Namespace, prefix: Path, work: Path) -> Path:
 
 # The emulator ------------------------------------------------------------------
 
+def configuration_number(dump: str) -> str:
+    """The number Android raises with every change of its global configuration."""
+    match = re.search(r"mGlobalConfiguration=\{.*? s\.(\d+)[ }]", dump)
+    if match is None:
+        raise CheckFailed("dumpsys reported no global configuration")
+    return match.group(1)
+
+
+def create_device(home: Path, sdk: Path, image: str) -> None:
+    """Describe a new virtual device named vellum, using a system image that is already installed."""
+    parts = image.split(";")
+    directory = "/".join(parts)
+    if len(parts) != 4 or parts[0] != "system-images" or not (sdk / directory).is_dir():
+        raise CheckFailed(f"the Android SDK has no system image {image}")
+    device = home / "vellum.avd"
+    device.mkdir(parents=True)
+    (home / "vellum.ini").write_text(f"avd.ini.encoding=UTF-8\npath={device}\ntarget={parts[1]}\n")
+    (device / "config.ini").write_text(
+        f"avd.ini.encoding=UTF-8\nPlayStore.enabled=no\nabi.type={ABI}\nhw.cpu.arch=arm64\n"
+        f"image.sysdir.1={directory}/\ntag.id={parts[2]}\nhw.lcd.density={int(160 * DENSITY)}\n"
+        "hw.lcd.width=1080\nhw.lcd.height=1920\nhw.ramSize=3072\nhw.cpu.ncore=4\nhw.keyboard=no\n"
+        "hw.mainKeys=no\nhw.accelerometer=yes\nhw.initialOrientation=portrait\n"
+        "disk.dataPartition.size=6G\n")
+
+
 class Emulator:
     """One headless emulator with its own device, keys and adb server."""
 
-    def __init__(self, sdk: Path, java_home: Path, work: Path, gpu: str) -> None:
+    def __init__(self, sdk: Path, work: Path, gpu: str, image: str) -> None:
         home = work / "android-home"
-        (home / "avd").mkdir(parents=True)
+        create_device(home / "avd", sdk, image)
         self.environment = {**os.environ, "ANDROID_HOME": str(sdk), "ANDROID_SDK_ROOT": str(sdk),
                             "ANDROID_USER_HOME": str(home), "ANDROID_EMULATOR_HOME": str(home),
-                            "ANDROID_AVD_HOME": str(home / "avd"), "JAVA_HOME": str(java_home),
+                            "ANDROID_AVD_HOME": str(home / "avd"),
                             "ANDROID_ADB_SERVER_PORT": str(ADB_SERVER_PORT)}
         self.environment.pop("ADB_SERVER_SOCKET", None)
         self.adb_path = sdk / "platform-tools/adb"
         self.log = work / "emulator.log"
-        run([sdk / "cmdline-tools/latest/bin/avdmanager", "create", "avd", "--name", "vellum",
-             "--package", IMAGE, "--device", "pixel"], env=self.environment, input="no\n")
-        with (home / "avd/vellum.avd/config.ini").open("a") as config:
-            config.write(f"hw.lcd.density={int(160 * DENSITY)}\nhw.lcd.width=1080\n"
-                         "hw.lcd.height=1920\nhw.ramSize=3072\nhw.cpu.ncore=4\n")
         with self.log.open("wb") as output:
             self.process = subprocess.Popen(
                 [str(sdk / "emulator/emulator"), "-avd", "vellum", "-port", str(CONSOLE_PORT),
@@ -304,6 +324,19 @@ class Emulator:
                 pass
             time.sleep(3)
         raise CheckFailed(f"the emulator did not boot in {seconds} seconds")
+
+    def wait_until_settled(self, quiet: int = 40, seconds: int = 420) -> None:
+        """Wait out the configuration changes of a first boot, each of which can restart an app."""
+        deadline = time.monotonic() + seconds
+        last, since = None, time.monotonic()
+        while time.monotonic() < deadline:
+            number = configuration_number(self.adb("shell", "dumpsys", "window"))
+            if number != last:
+                last, since = number, time.monotonic()
+            elif time.monotonic() - since >= quiet:
+                return
+            time.sleep(3)
+        raise CheckFailed(f"the system configuration kept changing for {seconds} seconds")
 
     def screen(self) -> Screen:
         result = subprocess.run([str(self.adb_path), "-s", SERIAL, "exec-out", "screencap"],
@@ -343,6 +376,8 @@ class Session:
             errors = [line for line in lines if line.startswith("error ")]
             if errors:
                 raise CheckFailed(f"the app reported: {errors[0]}")
+            if sum(line.startswith("libraries ") for line in lines) > 1:
+                raise CheckFailed("Android restarted the activity during the run")
             matches = [line for line in lines if line.startswith(prefix + " ")]
             if len(matches) >= count:
                 return matches[count - 1]
@@ -473,6 +508,7 @@ def main() -> int:
     parser.add_argument("--java-home", type=Path, required=True)
     parser.add_argument("--build-tools", default="36.1.0")
     parser.add_argument("--platform", default="android-35")
+    parser.add_argument("--system-image", default=IMAGE, help="an installed arm64 image")
     parser.add_argument("--gpu", choices=("host", "swiftshader_indirect"), default="host")
     parser.add_argument("--build-only", action="store_true")
     args = parser.parse_args()
@@ -493,11 +529,12 @@ def main() -> int:
         if args.build_only:
             receipt["result"] = "built"
             return 0
-        emulator = Emulator(args.android_sdk, args.java_home, work, args.gpu)
+        emulator = Emulator(args.android_sdk, work, args.gpu, args.system_image)
         emulator.wait_for_boot(420)
         receipt["system_image"] = emulator.adb("shell", "getprop", "ro.build.fingerprint").strip()
         (work / "vulkan.json").write_text(emulator.adb("shell", "cmd", "gpu", "vkjson"))
         emulator.adb("install", "--no-streaming", str(apk), timeout=300)
+        emulator.wait_until_settled()
         session = Session(emulator, work)
         receipt["checks"] = check_app(session)
         (work / "app.log").write_text(emulator.adb("logcat", "-d"))
