@@ -11,6 +11,7 @@
 #include <vellum/graphics/token_receipts.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -28,10 +29,12 @@ namespace harness = vellum::graphics::capture_harness;
 namespace hooks = vellum::graphics::testing;
 
 int failures = 0;
+std::string raw_text();
 
 void expect(bool condition, const std::string& what, const std::string& detail = {}) {
     std::cout << (condition ? "PASS " : "FAIL ") << what;
     if (!detail.empty()) std::cout << ": " << detail;
+    std::cout << raw_text();
     std::cout << '\n';
     if (!condition) ++failures;
 }
@@ -937,11 +940,34 @@ Scene plain_scene(float width, float height) {
     return scene;
 }
 
+struct RawRun final {
+    int frames = 0, one_level = 0, more = 0, over = 0;
+    std::size_t most_pixels = 0;
+    int most_levels = 0;
+} raw;
+std::string raw_text() {
+    std::ostringstream out;
+    out << " RAW frames=" << raw.frames << " one_level=" << raw.one_level << " more_levels=" << raw.more
+        << " over=" << raw.over << " most_pixels=" << raw.most_pixels << " most_levels=" << raw.most_levels;
+    raw = {};
+    return out.str();
+}
+
 bool identical(const Capture& expected, SkiaDawnSurface& partial, std::string& message) {
     const auto actual = capture(partial);
     if (!expected.ok || !actual.ok) {
         message = expected.error + actual.error;
         return false;
+    }
+    const auto c = harness::compare_pixels(expected.result.rgba, expected.result.pixel_width,
+        expected.result.pixel_height, actual.result.rgba, actual.result.pixel_width,
+        actual.result.pixel_height);
+    ++raw.frames;
+    if (c.differing_pixels != 0) {
+        ++(c.max_channel_delta > 1 ? raw.more : raw.one_level);
+        if (c.max_channel_delta > 1 || c.differing_pixels > c.pixel_count / 10000U) ++raw.over;
+        raw.most_pixels = std::max(raw.most_pixels, c.differing_pixels);
+        raw.most_levels = std::max(raw.most_levels, c.max_channel_delta);
     }
     const auto verdict = harness::assert_redraw_identical(expected.result, actual.result);
     message = verdict.message;
@@ -2632,6 +2658,13 @@ void faded_group_shadow_tails() {
 
 int rectangle_batch_checks(bool run_benchmark);
 
+void section(const char* name) {
+    static auto last = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    std::cout << "SECTION " << std::chrono::duration<double>(now - last).count() << " s " << name << std::endl;
+    last = now;
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && (std::string(argv[1]) == "--rectangle-batches" ||
                      std::string(argv[1]) == "--rectangle-batches-bench")) {
@@ -2653,48 +2686,48 @@ int main(int argc, char** argv) {
                               : std::string("every edge"))
                       << '\n';
         }
-        scripted_sequence(400, 300, 1.0F);
-        scripted_sequence(400, 300, 2.0F);
-        host_invalidation();
-        recreation_and_failure();
-        explicit_damage();
-        capture_after_failure();
-        mismatched_damage_frame();
-        device_loss();
-        command_extents();
-        damage_model_version_gate();
-        compositing_sequence(400, 300, 1.0F);
-        compositing_sequence(400, 300, 2.0F);
-        cached_compositing_sequence(400, 300, 1.0F);
-        cached_compositing_sequence(400, 300, 2.0F);
-        path_scenes();
-        whole_path_enclosure();
-        stroke_outset_negative_control();
-        oscillating_stroke_damage();
-        path_corner_enclosure();
-        empty_path_extent();
-        self_layer_enclosure();
-        interpolated_fill_sweep();
-        gradient_kind_sweeps();
-        multisampling_cross_pass();
-        large_path();
-        transformed_blur_reach_sweep();
-        grouping_sweeps();
-        faded_group_shadow_tails();
+        scripted_sequence(400, 300, 1.0F); section("scripted_sequence(400, 300, 1.0F)");
+        scripted_sequence(400, 300, 2.0F); section("scripted_sequence(400, 300, 2.0F)");
+        host_invalidation(); section("host_invalidation()");
+        recreation_and_failure(); section("recreation_and_failure()");
+        explicit_damage(); section("explicit_damage()");
+        capture_after_failure(); section("capture_after_failure()");
+        mismatched_damage_frame(); section("mismatched_damage_frame()");
+        device_loss(); section("device_loss()");
+        command_extents(); section("command_extents()");
+        damage_model_version_gate(); section("damage_model_version_gate()");
+        compositing_sequence(400, 300, 1.0F); section("compositing_sequence(400, 300, 1.0F)");
+        compositing_sequence(400, 300, 2.0F); section("compositing_sequence(400, 300, 2.0F)");
+        cached_compositing_sequence(400, 300, 1.0F); section("cached_compositing_sequence(400, 300, 1.0F)");
+        cached_compositing_sequence(400, 300, 2.0F); section("cached_compositing_sequence(400, 300, 2.0F)");
+        path_scenes(); section("path_scenes()");
+        whole_path_enclosure(); section("whole_path_enclosure()");
+        stroke_outset_negative_control(); section("stroke_outset_negative_control()");
+        oscillating_stroke_damage(); section("oscillating_stroke_damage()");
+        path_corner_enclosure(); section("path_corner_enclosure()");
+        empty_path_extent(); section("empty_path_extent()");
+        self_layer_enclosure(); section("self_layer_enclosure()");
+        interpolated_fill_sweep(); section("interpolated_fill_sweep()");
+        gradient_kind_sweeps(); section("gradient_kind_sweeps()");
+        multisampling_cross_pass(); section("multisampling_cross_pass()");
+        large_path(); section("large_path()");
+        transformed_blur_reach_sweep(); section("transformed_blur_reach_sweep()");
+        grouping_sweeps(); section("grouping_sweeps()");
+        faded_group_shadow_tails(); section("faded_group_shadow_tails()");
         for (const bool cached : {false, true}) {
-            grouping_sequence(1.0F, cached);
-            grouping_sequence(2.0F, cached);
+            grouping_sequence(1.0F, cached); section("grouping_sequence(1.0F, cached)");
+            grouping_sequence(2.0F, cached); section("grouping_sequence(2.0F, cached)");
         }
-        grouping_damage_controls();
-        blend_sweeps();
+        grouping_damage_controls(); section("grouping_damage_controls()");
+        blend_sweeps(); section("blend_sweeps()");
         for (const bool cached : {false, true}) {
-            blend_sequence(1.0F, cached);
-            blend_sequence(2.0F, cached);
+            blend_sequence(1.0F, cached); section("blend_sequence(1.0F, cached)");
+            blend_sequence(2.0F, cached); section("blend_sequence(2.0F, cached)");
         }
-        blend_damage_controls();
+        blend_damage_controls(); section("blend_damage_controls()");
         for (const bool cached : {false, true}) {
-            theme_switch_sequence(1.0F, cached);
-            theme_switch_sequence(2.0F, cached);
+            theme_switch_sequence(1.0F, cached); section("theme_switch_sequence(1.0F, cached)");
+            theme_switch_sequence(2.0F, cached); section("theme_switch_sequence(2.0F, cached)");
         }
     } catch (const std::exception& exception) {
         std::cerr << "FAIL " << exception.what() << '\n';

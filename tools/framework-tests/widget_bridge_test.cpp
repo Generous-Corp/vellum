@@ -2053,4 +2053,4 @@ FRAMEWORK_TEST(set_flex_and_set_grid_report_an_unknown_key_once) {
 
 } // namespace
 
-int main() { return framework_test::run_all(); }
+int main(int argc, char** argv) { return framework_test::run_all(argc, argv); }

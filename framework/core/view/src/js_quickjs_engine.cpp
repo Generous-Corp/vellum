@@ -30,6 +30,8 @@
 #include <string_view>
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <string_view>
 #if defined(__APPLE__) || defined(__linux__)
 #include <pthread.h>
 #elif defined(_WIN32)
@@ -111,6 +113,11 @@ static size_t current_thread_stack_remaining() noexcept {
 static size_t quickjs_stack_limit_for(size_t requested, size_t remaining) noexcept {
     if (remaining == 0)
         return requested;
+    // Probe: the reserve to leave, or "off" for the requested size as it is.
+    if (const char* reserve = std::getenv("VELLUM_QJS_PROBE")) {
+        if (std::string_view(reserve) == "off") return requested;
+        return std::min(requested, remaining - static_cast<size_t>(std::atoi(reserve)) * 1024);
+    }
     return std::min(requested, remaining / 4 * 3);
 }
 
