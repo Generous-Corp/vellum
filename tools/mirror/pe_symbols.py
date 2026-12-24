@@ -1,4 +1,4 @@
-"""Read the symbol evidence used by the Windows x64 mirror proof."""
+"""Read the symbol evidence used by the Windows mirror proof."""
 
 from __future__ import annotations
 
@@ -14,10 +14,20 @@ class WindowsSymbolError(ValueError):
     pass
 
 
+# The COFF machine of each Windows SDK target.
+MACHINES = {"windows-x64": 0x8664, "windows-arm64": 0xAA64}
+
+
+# Windows DLLs whose import libraries bind functions by number. They hold no
+# Vellum or Pulp code, so a number from them needs no name. From any other DLL
+# an unknown number could hide a symbol the proof looks for, and is refused.
+SYSTEM_ORDINAL_DLLS = frozenset({b"comctl32.dll", b"oleaut32.dll", b"shell32.dll", b"ws2_32.dll"})
+
+
 class PEImage:
     """The named exports, forwarders, and ordinary and delay imports of a PE32+ image."""
 
-    def __init__(self, data: bytes):
+    def __init__(self, data: bytes, target: str = "windows-x64"):
         self.data = data
         if len(data) < 64 or data[:2] != b"MZ":
             raise WindowsSymbolError("missing DOS header")
@@ -27,8 +37,8 @@ class PEImage:
         machine, count, _, _, _, size, flags = self.unpack("<HHIIIHH", pe + 4)
         optional = pe + 24
         magic, = self.unpack("<H", optional)
-        if machine != 0x8664 or magic != 0x20B or size < 112:
-            raise WindowsSymbolError("expected a Windows x64 PE32+ image")
+        if machine != MACHINES[target] or magic != 0x20B or size < 112:
+            raise WindowsSymbolError(f"expected a {target} PE32+ image")
         self.dll = bool(flags & 0x2000)
         directories, = self.unpack("<I", optional + 108)
         if directories > (size - 112) // 8:
@@ -158,12 +168,15 @@ class PEImage:
                 for name in names}
 
     def references(self, images: dict[bytes, PEImage]) -> set[bytes]:
+        """Every name this image refers to; a system DLL's number stays a number."""
         names = set()
         for library, target in self.imports | set(self.forwarders.values()):
             if isinstance(target, bytes):
                 names.add(target)
             else:
                 resolved = images[library].exports.get(target) if library in images else None
+                if library not in images and library in SYSTEM_ORDINAL_DLLS:
+                    resolved = {library + b"#%d" % target}
                 if not resolved:
                     raise WindowsSymbolError(f"unresolved ordinal {target} in {library.decode('ascii')}")
                 names.update(resolved)

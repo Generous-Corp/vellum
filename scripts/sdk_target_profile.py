@@ -9,6 +9,10 @@ authoring runtime or the native application, so it needs no packaged Node or
 @vellum/ui. Linux and Windows archives follow their platform profiles. A target outside
 PROFILES has no pinned-Skia archive.
 
+WebAssembly has none. Its locked renderer rows are Ganesh archives without Dawn,
+so neither profile can build on them; the browser runtime ships inside a host SDK
+as the payload scripts/build_web_payload.py makes.
+
 A signed binary from another vendor cannot be normalized without breaking its
 signature, so it is installed verbatim; SIGNED_VENDOR_BINARIES names each one a
 target may carry, by install path and SHA-256. Without that file no target
@@ -73,6 +77,7 @@ PROFILES = {
     "linux-x64": GPU_MIRROR,
     "linux-arm64": GPU_MIRROR,
     "windows-x64": GPU_MIRROR,
+    "windows-arm64": GPU_MIRROR,
     "ios-device-arm64": GPU_MIRROR,
     "ios-simulator-arm64": GPU_MIRROR,
     "android-arm64-v8a": GPU_MIRROR,
@@ -80,7 +85,27 @@ PROFILES = {
 }
 
 
+# The renderer lock's WebAssembly rows. wasm32-simd is a renderer variant of
+# wasm32 (VELLUM_SKIA_WASM_SIMD), not another platform.
+WEBASSEMBLY_RENDERERS = ("wasm32", "wasm32-simd")
+
+
+def require_sdk_archive_target(target: str) -> None:
+    """Refuse a WebAssembly renderer row named as an SDK archive target.
+
+    Without this a build that names one and no renderer archive would label the
+    host's own binaries wasm32.
+    """
+
+    if target in WEBASSEMBLY_RENDERERS:
+        raise ArtifactError(
+            f"{target} has no SDK archive: build the browser runtime with "
+            "scripts/build_web_payload.py and add it to a host SDK with --web-payload"
+        )
+
+
 def sdk_profile(target: str) -> SdkProfile:
+    require_sdk_archive_target(target)
     profile = PROFILES.get(target)
     if profile is None:
         raise ArtifactError(f"no pinned-Skia SDK profile for target {target!r}")

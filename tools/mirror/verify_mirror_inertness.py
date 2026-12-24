@@ -96,21 +96,37 @@ DEBT_SPELLINGS = {
     for debt, header in DEBT_HEADERS.items()
 }
 DEBTS = {debt: spellings[0] for debt, spellings in DEBT_SPELLINGS.items()}
+# Two type descriptors MSVC leaves in the provider for names the debts below
+# declare: `const LevelDisplay`, and the std::function wrapper of the closure in
+# WaveformRecorder::set_state. The number is the closure's scope in the function.
+_MSVC_LEVEL_DISPLAY = rf"^typeinfo for const {_NS}::view::LevelDisplay$"
+_MSVC_RECORDER_CLOSURE = (
+    rf"^typeinfo for std::_Func_impl_no_alloc<`{_NS}::view::WaveformRecorder::set_state"
+    rf"\({_NS}::view::WaveformRecorder::State, {_NS}::view::Notify\)'::`\d+'::<lambda_1>, void>$")
 # Declared Phase-6 name debts (owner ruling 2026-10-25). Each matches the
 # demangled symbols of one Pulp view-core definition whose name reads as audio
 # but which no view-audio floor rule attributes to view-audio. `rules` names the
 # checks it may answer; `file` is the Pulp source that defines it.
 _RTTI_PREFIX = r"(?:(?:typeinfo name for|typeinfo for|vtable for) )?"
+# WaveformRecorder::set_state stores one closure in a std::function. libc++ names
+# that wrapper __func<closure...>, matched in the debt itself; libstdc++ emits
+# these two members of _Function_handler instead, and only they are declared.
+_RECORDER_FUNCTION_HANDLER = (
+    rf"^std::_Function_handler<void \(\), {_NS}::view::WaveformRecorder::set_state"
+    rf"\({_NS}::view::WaveformRecorder::State, {_NS}::view::Notify\)::\{{lambda\(\)#1\}}>::"
+    r"(?:_M_invoke\(std::_Any_data const&\)"
+    r"|_M_manager\(std::_Any_data&, std::_Any_data const&, std::_Manager_operation\))$")
 NAME_DEBTS = {
     "view-core-level-display": {
         "rules": ["no-audio-symbols"],
-        "pattern": rf"^{_RTTI_PREFIX}{_NS}::view::LevelDisplay(?:::|$)",
+        "pattern": rf"^{_RTTI_PREFIX}{_NS}::view::LevelDisplay(?:::|$)|{_MSVC_LEVEL_DISPLAY}",
         "file": "core/view/src/data_display.cpp",
         "owner": "Phase 6",
     },
     "view-core-waveform-recorder": {
         "rules": ["no-audio-symbols"],
-        "pattern": rf"^{_RTTI_PREFIX}(?:std::__1::__function::__func<)?{_NS}::view::WaveformRecorder(?:::|$)",
+        "pattern": rf"^{_RTTI_PREFIX}(?:std::__1::__function::__func<)?{_NS}::view::WaveformRecorder(?:::|$)"
+                   rf"|{_RECORDER_FUNCTION_HANDLER}|{_MSVC_RECORDER_CLOSURE}",
         "file": "core/view/src/widgets.cpp",
         "owner": "Phase 6",
     },
@@ -343,6 +359,18 @@ class ViewAudioFloor(frozenset):
     owned_classes: frozenset[str] = frozenset()
 
 
+def owning_symbols(listing: str, strong: set[str]) -> set[str]:
+    """The strong definitions that make an archive the owner of a class.
+
+    GNU unique (`u`) is how GCC emits a static inside an inline function on
+    ELF. It is vague linkage, like W/V, and Mach-O marks the same symbol weak:
+    every archive that compiles the header has a copy, so it owns nothing. It
+    is still a definition, so it stays in the floor.
+    """
+    unique = {name for _, name, kind in nm_symbols.entries(listing) if kind == "u"}
+    return strong - (unique - nm_symbols.defined_strong(listing))
+
+
 def build_floor(listing: str, darwin_listing: str | None = None) -> ViewAudioFloor:
     strong, _ = floor_strength(listing, darwin_listing)
     try:
@@ -351,7 +379,11 @@ def build_floor(listing: str, darwin_listing: str | None = None) -> ViewAudioFlo
         raise EvidenceError(str(error)) from error
     floor = ViewAudioFloor(canonical(name) for name in names.values()
                            if ARCHIVE_VIEW_AUDIO_OWNED.search(canonical(name)))
-    floor.owned_classes = frozenset(canonical(cls) for cls in rtti_ownership.owned_classes(strong, names))
+    owning = owning_symbols(listing, strong)
+    owned = rtti_ownership.owned_classes(owning, names)
+    # A strong vtable or typeinfo is emitted only where the class is defined.
+    owned |= {cls for cls in (rtti_ownership.rtti_class(names[symbol]) for symbol in owning) if cls}
+    floor.owned_classes = frozenset(canonical(cls) for cls in owned)
     return floor
 
 
@@ -556,7 +588,7 @@ def resolved(path: str, base: Path) -> Path:
 
 
 def windows_images(images: list[Path], consumer_build: Path, depfiles: dict[str, list[str]],
-                   archive: Path | None) -> tuple[dict[str, list[str]], dict[str, list[str]], ViewAudioFloor | None]:
+                   archive: Path | None, target: str) -> tuple[dict[str, list[str]], dict[str, list[str]], ViewAudioFloor | None]:
     dumpbin = shutil.which("dumpbin")
     if not dumpbin:
         raise EvidenceError("dumpbin from the MSVC toolchain is required")
@@ -564,7 +596,7 @@ def windows_images(images: list[Path], consumer_build: Path, depfiles: dict[str,
         parsed = {}
         for path in images:
             try:
-                parsed[path] = pe_symbols.PEImage(path.read_bytes())
+                parsed[path] = pe_symbols.PEImage(path.read_bytes(), target)
             except pe_symbols.WindowsSymbolError as error:
                 raise EvidenceError(f"{path}: {error}") from error
         consumer, *libraries = images
@@ -636,11 +668,11 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise EvidenceError(f"invalid SDK runtime image manifest: {error}") from error
     windows_manifest = provider_path is not None and Path(provider_path).suffix.lower() == ".dll"
-    windows = target == "windows-x64" if target is not None else windows_manifest
+    windows = target in pe_symbols.MACHINES if target is not None else windows_manifest
     if target is not None and not (windows or target.partition("-")[0] in {"darwin", "linux"}):
         raise EvidenceError(f"unknown SDK target {target!r}")
     if windows != windows_manifest:
-        raise EvidenceError("SDK target and runtime image manifest disagree on the Windows x64 layout")
+        raise EvidenceError("SDK target and runtime image manifest disagree on the Windows layout")
 
     commands_path = consumer_build / "compile_commands.json"
     try:
@@ -694,7 +726,8 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     if len(set(basenames)) != len(images):
         raise EvidenceError("SDK mirror inspection has duplicate image basenames")
     if windows:
-        symbols, defined_symbols, floor = windows_images(images, consumer_build, depfiles, view_audio_archive)
+        symbols, defined_symbols, floor = windows_images(
+            images, consumer_build, depfiles, view_audio_archive, target or "windows-x64")
     else:
         symbols = {path.name: image_symbols(path) for path in images}
         defined_symbols = {path.name: image_defined_symbols(path) for path in libraries}
@@ -799,7 +832,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--consumer-build", type=Path)
     parser.add_argument("--image", type=Path, help="the linked consumer executable")
     parser.add_argument("--view-audio-archive", type=Path,
-                        help="Pulp's view-audio archive (MSVC x64 .lib on Windows); required with view source")
+                        help="Pulp's view-audio archive (the target's MSVC .lib on Windows); required with view source")
     parser.add_argument("--install-libdir", default="lib",
                         help="library directory relative to the installed prefix (default: lib)")
     parser.add_argument("--output", type=Path)
