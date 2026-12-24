@@ -1,0 +1,16 @@
+{
+  "framework_path": "framework/core/view/src/threejs_resources_apple.mm",
+  "change": "added",
+  "target": "pulp-view-core",
+  "origin": "pulp",
+  "pulp_path": "core/view/src/threejs_resources_apple.mm",
+  "pulp_commits": [
+    "b104a6d518524813fc22565af31a4cbf8484cd9e"
+  ],
+  "framework_blob": "dc1f64305210cce5e8527a6b34baf7643e2eaaae",
+  "reason": "The Skia M161 mobile closures compile this source.",
+  "platforms": [
+    "ios-device-arm64",
+    "ios-simulator-arm64"
+  ]
+}
