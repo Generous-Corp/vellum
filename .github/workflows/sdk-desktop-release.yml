@@ -197,7 +197,8 @@ jobs:
       - name: Retain the SDK and its release evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: vellum-gpu-${{ matrix.platform }}-evidence
+          # sdk-release.yml takes the artifact of the newest attempt that ran this job.
+          name: vellum-gpu-${{ matrix.platform }}-evidence-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/sdk/*
           if-no-files-found: error
           retention-days: 90
