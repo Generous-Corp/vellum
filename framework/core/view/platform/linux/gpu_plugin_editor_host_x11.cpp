@@ -9,6 +9,7 @@
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <vellum/view/window_host.hpp>
 #include <vellum/render/gpu_loss.hpp>
 #include <vellum/render/gpu_pass.hpp>
@@ -320,6 +321,7 @@ public:
     // clock and its animations, then at most one frame. Each step may destroy
     // or detach this host.
     void advance_frame(double timestamp_seconds) override {
+        const EditorCallScope call;
         release_hidden_caches();
         // A timer may still be queued when the editor is removed.
         if (!display_ || !attached_) return;
@@ -349,6 +351,7 @@ public:
     }
 
     void pump_x_events() override {
+        const EditorCallScope call;
         if (!display_ || !drain_x_events()) return;
         const auto alive = pointer_.alive_token();
         if (attached_ && needs_repaint_ && !hidden_) paint();

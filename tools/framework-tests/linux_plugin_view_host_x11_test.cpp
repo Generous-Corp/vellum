@@ -6,6 +6,7 @@
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 
 #include <X11/Xlib.h>
 #include <X11/cursorfont.h>
@@ -931,6 +932,45 @@ FRAMEWORK_TEST(x11_a_press_a_drag_a_release_or_a_key_may_destroy_the_editor) {
     editor.tap(XK_Down);
     editor.tap(XK_Return);
     CHECK(editor.host == nullptr);
+}
+
+// An owner that closes the editor in a callback hands the script and the views
+// to EditorCallScope::release(). They live until the host's call returns.
+FRAMEWORK_TEST(x11_what_a_callback_closes_lives_until_the_call_returns) {
+    enum class From { event, event_in_a_tick, idle };
+    for (const From from : {From::event, From::event_in_a_tick, From::idle}) {
+        Display* display = open_input_display();
+        if (!display) return;
+        Editor editor(display);
+        auto* pad = editor.add<vellum::view::View>({0, 0, 400, 300});
+        auto kept = std::make_shared<int>(0);
+        const std::weak_ptr<int> watch = kept;
+        bool lived = false;
+        const auto close = [&] {
+            if (!kept) return;
+            vellum::view::EditorCallScope::release(std::move(kept));
+            editor.host.reset();
+            lived = !watch.expired();
+        };
+        if (from == From::idle)
+            editor.host->set_idle_callback(close);
+        else
+            pad->on_pointer_event = [&](const vellum::view::MouseEvent&) { close(); };
+        XTestFakeMotionEvent(display, DefaultScreen(display), 190, 160, CurrentTime);
+        XTestFakeButtonEvent(display, 1, True, CurrentTime);
+        XTestFakeButtonEvent(display, 1, False, CurrentTime);
+        XSync(display, False);
+        for (int i = 0; i < 20 && editor.host; ++i) {
+            if (from == From::event)
+                editor.host->pump_x_events();
+            else
+                editor.host->advance_frame(1.0 + i / 60.0);
+            usleep(4000);
+        }
+        CHECK(editor.host == nullptr);
+        CHECK(lived);
+        CHECK(watch.expired());
+    }
 }
 
 FRAMEWORK_TEST(x11_a_resize_callback_may_destroy_the_editor) {

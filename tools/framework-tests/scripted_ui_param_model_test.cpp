@@ -240,7 +240,7 @@ struct ClosableEditor {
     }
     void frame() {
         const view::EditorCallScope call;
-        session->poll();
+        if (session) session->poll();
         if (!clock) return;
         now += 1.0 / 60.0;
         const auto tick = view::begin_host_frame(root.get(), *clock, pump, now, true);
@@ -307,7 +307,7 @@ FRAMEWORK_TEST(a_script_handler_can_close_its_own_editor) {
             model.writes = 0;
             e.frame();
         });
-        // From a timer, which a later frame runs.
+        // From a timer. A later frame runs it, or this one if it is slow.
         close_inside(then, on_write, [](ClosableEditor& e, ReentrantModel& model) {
             model.CountingModel::set_normalized(model.resolve("wave"), 2.0 / 3.0);
             model.writes = 0;

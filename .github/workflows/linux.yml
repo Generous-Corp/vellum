@@ -45,7 +45,7 @@ jobs:
       matrix:
         arch: [arm64, x64]
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
-    timeout-minutes: 60
+    timeout-minutes: 100
     env:
       ARCH: ${{ matrix.arch }}
     steps:
@@ -128,7 +128,7 @@ jobs:
             -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_ENABLE_MIRROR=ON -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE" \
             > "$RUNNER_TEMP/configure.log" 2>&1 || { tail -60 "$RUNNER_TEMP/configure.log"; exit 1; }
-          cmake --build build-asan --parallel 4 --target "$t" > "$RUNNER_TEMP/build.log" 2>&1 || {
+          cmake --build build-asan --parallel 4 --target "$t" vellum-framework-linux-plugin-view-host-x11-test > "$RUNNER_TEMP/build.log" 2>&1 || {
             grep -nE "error:|FAILED|undefined" "$RUNNER_TEMP/build.log" | cut -c1-400 | head -30; tail -30 "$RUNNER_TEMP/build.log" | cut -c1-400; exit 1; }
           exe=$(find build-asan -type f -name "$t"); nm "$exe" | grep -c __asan_report
           for f in $(find build-asan -name "libvellum*.so*" -type f); do echo "$f $(nm -D "$f" | grep -c __asan_report || true)"; done
@@ -137,10 +137,19 @@ jobs:
           # A terminal keeps the output line by line; stdbuf would preload a library before ASan.
           bad=0
           for round in 1 2 3; do
-            rc=0; ASAN_OPTIONS=detect_leaks=0 script -qec "$exe" /dev/null > "$RUNNER_TEMP/test.txt" 2>&1 < /dev/null || rc=$?
+            rc=0; ASAN_OPTIONS=detect_leaks=0:new_delete_type_mismatch=0 script -qec "$exe" /dev/null > "$RUNNER_TEMP/test.txt" 2>&1 < /dev/null || rc=$?
             echo "== round $round: exit $rc"; cut -c1-400 "$RUNNER_TEMP/test.txt" | head -150
             grep -Eq '^[0-9]+ cases, 0 failed, 0 skipped' "$RUNNER_TEMP/test.txt" && [ "$rc" = 0 ] || bad=1
           done
-          echo "leak check, for information only"
-          { ASAN_OPTIONS=detect_leaks=1 "$exe" 2>&1 || true; } | grep -E "SUMMARY|cases," | cut -c1-300 || true
+          # new_delete_type_mismatch is off: the pinned release archive deletes Skia's
+          # TypefaceFontProvider with its size without ASan (88), and code built with ASan allocates 96.
+          x=$(find build-asan -type f -name vellum-framework-linux-plugin-view-host-x11-test); test -n "$x"
+          run_x() { rc=0; ASAN_OPTIONS=detect_leaks=0:new_delete_type_mismatch=0 xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- script -qec "$x" /dev/null > "$RUNNER_TEMP/x.txt" 2>&1 < /dev/null || rc=$?; echo "== $1: exit $rc"; cut -c1-300 "$RUNNER_TEMP/x.txt" | head -160; }
+          run_x "X11 host test"
+          [ "$rc" = 0 ] && grep -q "x11_what_a_callback_closes" "$RUNNER_TEMP/x.txt" && grep -Eq '^[0-9]+ cases, 0 failed, 0 skipped' "$RUNNER_TEMP/x.txt" || bad=1
+          h=framework/core/view/platform/linux/gpu_plugin_editor_host_x11.cpp
+          sed -i '/^        const EditorCallScope call;$/d' "$h"; git diff --stat "$h"
+          cmake --build build-asan --parallel 4 --target vellum-framework-linux-plugin-view-host-x11-test > "$RUNNER_TEMP/build.log" 2>&1 || { tail -30 "$RUNNER_TEMP/build.log"; exit 1; }
+          run_x "control without the scopes (must fail)"
+          [ "$rc" != 0 ] || { echo "CONTROL PASSED: wrong"; bad=1; }
           exit "$bad"
