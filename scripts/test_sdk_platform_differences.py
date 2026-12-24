@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 
+import render_release_notes as release_notes  # noqa: E402
 import sdk_platform_differences as differences  # noqa: E402
 from test_desktop_sdk_release import FINALIZER, matrix_of, step_script  # noqa: E402
 
@@ -112,6 +113,15 @@ class Comparison(unittest.TestCase):
         for family in differences.FAMILIES:
             patterns = differences.allowed_patterns(document, family)
             self.assertEqual(len(patterns), len(set(patterns)))
+
+    def test_the_release_notes_name_the_platforms_without_design_tools(self) -> None:
+        listed = {platform for entry in json.loads(LIST.read_text())["missing"]
+                  if "sdk/bin/vellum-design-tool" in entry["files"] for platform in entry["platforms"]}
+        self.assertEqual(listed, {family.lower() for family in release_notes.WITHOUT_DESIGN_TOOLS})
+        for platform in differences.FAMILIES:
+            notes = release_notes.render("Generous-Corp/vellum", "v1.2.3", {f"vellum-sdk-1.2.3-{platform}-x64.tar.gz"})
+            with self.subTest(platform=platform):
+                self.assertEqual("has no design import tools" in notes, platform in listed)
 
 
 class FinalizerStep(unittest.TestCase):
