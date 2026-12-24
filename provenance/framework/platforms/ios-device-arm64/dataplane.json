@@ -26,6 +26,7 @@
       "CMAKE_SYSTEM_NAME": "iOS",
       "CMAKE_SYSTEM_PROCESSOR": "arm64",
       "MSVC": "0",
+      "PULP_ANDROID_UI": "ON",
       "PULP_AUV3_DISABLE_LIBRARY_VALIDATION": "OFF",
       "PULP_BENCHMARK": "OFF",
       "PULP_BUILD_EXAMPLES": "OFF",
@@ -104,7 +105,7 @@
       "PULP_RT_WORK_COUNTERS": "OFF",
       "PULP_SANITIZER": "",
       "PULP_SIMD_BACKEND": "auto",
-      "PULP_SKIA_AUTOFETCH": "ON",
+      "PULP_SKIA_AUTOFETCH": "OFF",
       "PULP_SYSTEM_ICU": "OFF",
       "PULP_TEXT_SHAPING": "ON",
       "PULP_TRACING": "OFF",
@@ -118,7 +119,7 @@
       "PULP_VELLUM_REFRESH": "OFF",
       "PULP_VIEW_JS_DIR": "core/view/js"
     },
-    "options_sha256": "447cef8f0790ddc8607e05c0d7f0db9b10d4e2174e2d3792b2b8ad3109adb399"
+    "options_sha256": "b74e67d922dfe095ba4711399b76aa334e30a896aaf0c24137a4001cb5f3adee"
   },
   "external_inputs": [
     {

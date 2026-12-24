@@ -16,8 +16,6 @@ sys.modules.setdefault("mirror_package", mirror_package)
 spec.loader.exec_module(mirror_package)
 
 WINDOWS_EXPORT_SHA = "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6"  # Pulp closure run 49550815072
-ANDROID_EXPORT_SHA = "5f4faf4d03d91e7c6f99989c49330a5f411eb877"
-ANDROID_X86_EXPORT_SHA = "b6e63c404d49778cae843cee5ad4ab2adc3091a4"
 LINUX_EXPORT_SHA = "c7de27c5224eaa47fce71ec8cdb49b636b593318"
 MOBILE_EXPORT_SHA = "b104a6d518524813fc22565af31a4cbf8484cd9e"
 MACOS_EXPORT_SHA = "1a5a21161cc746a9b67f67b3ff438ead0602dbc6"  # Pulp closure run 51228238004
@@ -66,28 +64,29 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
     def test_android_build_info_uses_the_export_commit_and_sdk_version(self) -> None:
         record, units = mirror_package.platform_closures.load_record(HERE.parent.parent, "android-arm64-v8a")
         self.assertEqual(len(units), 9)
-        self.assertEqual(record["pulp_sha"], ANDROID_EXPORT_SHA)
+        self.assertEqual(record["pulp_sha"], MOBILE_EXPORT_SHA)
         receipt = mirror_package.platform_build_receipt({"build_info_version": "0.0.0"}, record)
-        self.assertEqual(receipt, {"pulp_sha": ANDROID_EXPORT_SHA, "build_info_version": "1.299.0"})
+        self.assertEqual(receipt, {"pulp_sha": MOBILE_EXPORT_SHA, "build_info_version": "1.306.0"})
 
     def test_android_x86_64_build_info_uses_the_export_commit_and_sdk_version(self) -> None:
         record, units = mirror_package.platform_closures.load_record(HERE.parent.parent, "android-x86_64")
         self.assertEqual(len(units), 9)
-        self.assertEqual(record["pulp_sha"], ANDROID_X86_EXPORT_SHA)
+        self.assertEqual(record["pulp_sha"], MOBILE_EXPORT_SHA)
         receipt = mirror_package.platform_build_receipt({"build_info_version": "0.0.0"}, record)
-        self.assertEqual(receipt, {"pulp_sha": ANDROID_X86_EXPORT_SHA, "build_info_version": "1.300.0"})
+        self.assertEqual(receipt, {"pulp_sha": MOBILE_EXPORT_SHA, "build_info_version": "1.306.0"})
 
     def test_an_unlisted_commit_has_no_version(self) -> None:
         # Control: a commit with no row yields None, which Configure reports as a missing version.
         self.assertIsNone(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get("0" * 40))
 
-    def test_ios_records_reproduce_the_exported_build_info(self) -> None:
+    def test_mobile_records_reproduce_the_exported_build_info(self) -> None:
         repo = HERE.parent.parent
         _, receipt = mirror_package.newest_receipt(repo)
-        for platform in ("ios-device-arm64", "ios-simulator-arm64"):
+        for platform in ("ios-device-arm64", "ios-simulator-arm64", "android-arm64-v8a", "android-x86_64"):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as generated:
                 record, units = mirror_package.platform_closures.load_record(repo, platform)
                 build_receipt = mirror_package.platform_build_receipt(receipt, record)
+                self.assertEqual(build_receipt["build_info_version"], "1.306.0")
                 headers = [
                     (name, {**closure, "generated_inputs": [
                         row for row in closure.get("generated_inputs", []) if "build_info.hpp" in row["path"]
