@@ -661,10 +661,14 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
         dwarf = temporary / "Contents" / "Resources" / "DWARF" / providers[0].name
         if not dwarf.is_file() or dwarf.stat().st_size == 0:
             raise ArtifactError("dsymutil produced no usable DWARF for the provider")
+        # dsymutil also leaves its relocation map, which only dsymutil reads
+        # back. The release checks admit the DWARF and Info.plist alone.
+        relocations = temporary / "Contents" / "Resources" / "Relocations"
+        if relocations.is_dir():
+            shutil.rmtree(relocations)
         # dsymutil needs the original debug-map paths while it resolves object
         # files, but the resulting DWARF is part of the reproducible sidecar.
-        # The bundle's relocation map records the same root. Normalize it in
-        # every file before validation and archiving.
+        # Normalize them in every file before validation and archiving.
         for path in sorted(temporary.rglob("*")):
             if path.is_file() and not path.is_symlink():
                 canonicalize_macho_temp_root(path)

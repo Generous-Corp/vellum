@@ -298,11 +298,11 @@ class ProviderDsym(unittest.TestCase):
             with zipfile.ZipFile(sidecar) as archive:
                 dwarf_name = "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM/Contents/Resources/DWARF/" + provider.name
                 dwarf = archive.read(dwarf_name)
-                relocations = archive.read(
-                    "vellum-sdk-0.2.9-darwin-arm64-provider.dSYM/Contents/Resources/Relocations/aarch64/provider.yml")
+                names = archive.namelist()
             self.assertNotIn(random_root, dwarf)
             self.assertIn(builder.MACHO_TEMP_ROOT + b"/src/provider.cpp\0", dwarf)
-            self.assertEqual(relocations, b"binary-path: '/tmp/" + builder.MACHO_TEMP_ROOT + b"/install/p.dylib'\n")
+            # The release's sidecar check refuses any file but the DWARF and Info.plist.
+            self.assertFalse([name for name in names if "Relocations" in name])
 
     def test_archive_ignores_dsym_file_mtimes_and_modes(self):
         with tempfile.TemporaryDirectory() as temporary:
