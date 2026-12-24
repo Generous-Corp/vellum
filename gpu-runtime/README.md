@@ -47,7 +47,9 @@ passes it to the module as `preinitializedWebGPUDevice`; only the async operatio
 return data. A project that adds this one sets `GPU_RUNTIME_REQUIRE_DEVICE=ON` to get
 the library. `VellumGpuRuntime::Dawn` is Emscripten's `emdawnwebgpu` port.
 `cmake/GpuRuntimeDawnWeb.cmake` pins the port release and lists the proven Emscripten
-versions, and configure stops on any other. An installed package serves only the
+versions, and configure stops on any other. Emscripten hashes the port's archive when
+it downloads it. A port already in the Emscripten cache is not hashed again: only its
+recorded URL is compared. An installed package serves only the
 Emscripten version that built it. No release publishes one.
 
 ## Who reads the lock
