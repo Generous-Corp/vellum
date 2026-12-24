@@ -1,0 +1,46 @@
+{
+  "class": "schema",
+  "contract_keys": [
+    "design-schema-compiler"
+  ],
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "direction": "framework-to-Pulp",
+  "discovered_at": "2026-12-24T15:05:11Z",
+  "disposition": "pending",
+  "effort_minutes": 0,
+  "event_id": "vellum-afa6637ba2abb8f9aa63ab0627cdef0689a2b234",
+  "include_dependency_deltas": [],
+  "kind": "observation",
+  "linked_commits": [],
+  "linked_pull_requests": [],
+  "mapped_contracts": [
+    "design-schema-compiler"
+  ],
+  "mapped_paths": [
+    "packages/vellum-design-ir/test/support/pathological-svg.js",
+    "packages/vellum-design-ir/test/svg-asset-sanitize.test.js",
+    "packages/vellum-design-ir/test/svg-asset-work.test.js"
+  ],
+  "owner": "@danielraffel",
+  "patch_id": "63aa869f78a0584e0018fa8c5665482b79330c1e",
+  "rationale": "Human classification required; discovery is not a port decision.",
+  "rename_candidates": [],
+  "scan_cursor": {
+    "from_commit": "dd59ef75b9174afe2412943fa36cb5404dadc551",
+    "to_commit": "32e6a6f48563a99e814487bddaade92004621200"
+  },
+  "schema_api_deltas": [
+    "packages/vellum-design-ir/test/support/pathological-svg.js",
+    "packages/vellum-design-ir/test/svg-asset-sanitize.test.js",
+    "packages/vellum-design-ir/test/svg-asset-work.test.js"
+  ],
+  "schema_version": 1,
+  "severity": null,
+  "shared_contract_release_blocker": false,
+  "source_commit": "afa6637ba2abb8f9aa63ab0627cdef0689a2b234",
+  "source_repository": "Generous-Corp/vellum",
+  "transitive_paths": []
+}
