@@ -31,6 +31,9 @@ is the one the next release of that version would carry. The release identity
             queued or in progress. A push whose commit release-tag.yml would
             tag always starts one, because require_green holds that tag for it.
 
+  failures  a Markdown list of a run's failed jobs: the step, the first error
+            lines and the job's URL. release-watchdog.yml puts it in its issue.
+
 pretag_checks.py calls require_green before release-tag.yml may sign a release
 tag: a dry run of equivalent source must have passed every job in REQUIRED_JOBS.
 """
@@ -81,6 +84,22 @@ RELEASE_PATHS = (
     "scripts/verify_release_tag.py",
     "scripts/verify_release_tag_ruleset.py",
     "scripts/version_at_land.py",
+    # What the release legs build with: the renderer pins and the SDK packaging.
+    "gpu-runtime/renderer-lock.json",
+    "provenance/third-party-lock.json",
+    "scripts/assemble_universal_sdk.py",
+    "scripts/build-sdk-artifact.sh",
+    "scripts/build_sdk_artifact.py",
+    "scripts/build_sterile_acceptance_bundle.py",
+    "scripts/compare_sdk_archives.py",
+    "scripts/extract_workflow_step.py",
+    "scripts/ios_simulator_checks.py",
+    "scripts/scan_sdk_builder_paths.py",
+    "scripts/sdk_native_binaries.py",
+    "scripts/sdk_target_profile.py",
+    "scripts/test_skia_dawn_platform_selection.cmake",
+    "scripts/verify_sdk_artifact.py",
+    "tools/mirror/fetch_view_audio_archive.py",
 )
 # The jobs a dry-run tag's own runs must pass before the release tag is made: a
 # pushed release tag is frozen, so one of these failing on it retires the
@@ -93,6 +112,10 @@ REQUIRED_JOBS = {
     ".github/workflows/provenance.yml": ("forbidden-deps", "observatory-verify", "provenance-verify"),
 }
 SIGN_JOB = "sign-dry-run-tag"
+REPRODUCIBLE_STEP = "Prove the installed SDK artifact is reproducible"
+# A line that says what went wrong, not the exit code that ended the step.
+ERROR_LINE = re.compile(r"SDK archives differ|\b(?:fatal )?error:|CMake Error|\bfatal:|^FAIL\b|\brefused\b"
+                        r"|^Traceback|^##\[error\](?!Process completed)")
 # GitHub ends a hosted job at six hours; the content checks before the wait take minutes.
 WAIT_SECONDS = 5 * 3600
 POLL_SECONDS = 300
@@ -355,6 +378,46 @@ def require_green(root: Path, commit: str, version: str, run_id: str,
         sleep(POLL_SECONDS)
 
 
+def error_lines(log: str) -> list[str]:
+    """Up to three lines from the failed step's first error in a job log, else its last line."""
+    lines = [line.partition(" ")[2] for line in log.splitlines()]
+    end = next((number for number, line in enumerate(lines) if line.startswith("##[error]")), len(lines))
+    start = max((number for number in range(end) if lines[number].startswith("##[endgroup]")), default=-1) + 1
+    step = [line for line in lines[start:end + 1]
+            if line.strip() and not line.startswith("##[error]Process completed")]
+    first = next((number for number, line in enumerate(step) if ERROR_LINE.search(line)), max(len(step) - 1, 0))
+    # A log is untrusted text: printable, short, and indented so Markdown reads it as code.
+    return [rr.one_line(line)[:300] for line in step[first:first + 3]]
+
+
+def failures(run_id: str, nightly: bool, read: Callable[[str, str], list[dict]],
+             log: Callable[[int], str]) -> str:
+    """The run's failed jobs as Markdown. `nightly` keeps the release legs and the reproducibility step."""
+    found = []
+    for job in read(f"runs/{run_id}/jobs?per_page=100", "jobs"):
+        if job["conclusion"] in ("success", "skipped", None):
+            continue
+        step = next((row["name"] for row in job.get("steps") or []
+                     if row.get("conclusion") not in ("success", "skipped", None)), "no step")
+        if nightly and not job["name"].startswith("sdk-") and step != REPRODUCIBLE_STEP:
+            continue
+        try:
+            lines = error_lines(log(job["id"]))
+        except subprocess.SubprocessError as error:
+            lines = [f"the job's log could not be read ({type(error).__name__})"]
+        found.append(f"- **{job['name']}** concluded `{job['conclusion']}` at step \"{step}\": {job['html_url']}\n\n"
+                     + "".join(f"      {line}\n" for line in lines))
+    return "\n".join(found)
+
+
+def job_log(job_id: int) -> str:
+    """A job's log. Newer gh refuses its color codes without this flag, which older gh does not know."""
+    command = ["gh", "api", f"repos/{rr.REPOSITORY}/actions/jobs/{job_id}/logs"]
+    options = {"capture_output": True, "text": True, "errors": "replace", "timeout": 120}
+    done = subprocess.run([*command, "--allow-escape-sequences"], check=False, **options)
+    return done.stdout if done.returncode == 0 else subprocess.run(command, check=True, **options).stdout
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -369,6 +432,9 @@ def main(argv: list[str]) -> int:
     three.add_argument("--before", default="")
     three.add_argument("--after", required=True)
     three.add_argument("--runs", type=Path, required=True, help="queued and in-progress runs, gh api --slurp pages")
+    four = sub.add_parser("failures")
+    four.add_argument("--run-id", required=True)
+    four.add_argument("--nightly", action="store_true", help="only the release legs and the reproducibility step")
     args = parser.parse_args(argv)
     try:
         if args.command == "gate":
@@ -377,6 +443,9 @@ def main(argv: list[str]) -> int:
                                waiting_release(ROOT, args.after) if args.event == "push" else None)
             print(f"run={'true' if run else 'false'}")
             print(reason, file=sys.stderr)
+            return 0
+        if args.command == "failures":
+            print(failures(args.run_id, args.nightly, gh_rows, job_log), end="")
             return 0
         if args.command == "identity":
             mode, version = identity(args.tag)

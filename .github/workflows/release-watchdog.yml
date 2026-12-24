@@ -5,7 +5,12 @@ name: Release watchdog
 # has one tracking issue, opened (or updated) on a failed run and closed on the
 # next successful one. Only runs that belong to a release count: the version
 # and tag jobs on main, and the GPU proof, provenance and SDK finalizer on a
-# release tag or a release dry-run tag. release-cadence-check.yml watches the outcome independently.
+# release tag or a release dry-run tag. A dry run has its own issues, so it
+# never opens or closes a real release's. The nightly GPU proof has one too, for
+# its release legs and its reproducibility check. The body names each failed
+# job, its step and its first error, and an owner; every failure also adds a
+# comment, because an edited body notifies nobody.
+# release-cadence-check.yml watches the outcome independently.
 on:
   workflow_run:
     workflows:
@@ -17,6 +22,7 @@ on:
     types: [completed]
 
 permissions:
+  actions: read
   contents: read
   issues: write
 
@@ -41,8 +47,17 @@ jobs:
         && github.event.workflow_run.event == 'push'
         && (startsWith(github.event.workflow_run.head_branch, 'v')
           || startsWith(github.event.workflow_run.head_branch, 'dry-run/v')))
+      || (github.event.workflow_run.name == 'Locked macOS GPU proof'
+        && github.event.workflow_run.event == 'schedule'
+        && github.event.workflow_run.head_branch == 'main')
       || github.event.workflow_run.name == 'Finalize immutable SDK release'
     steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+
       - name: Maintain the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,14 +66,38 @@ jobs:
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          OWNER: ${{ vars.VELLUM_PIPELINE_OWNER || 'the fleet drain lead' }}
         run: |
           set -euo pipefail
           title="Release pipeline failed: $WORKFLOW"
+          advice="A release cannot complete while this fails. A pushed release tag is frozen: when its own pipeline cannot pass, retire the tag in \`provenance/retired-release-tags.json\` and release the next version."
+          nightly=()
+          case "$EVENT:$HEAD_BRANCH" in
+            push:dry-run/v*)
+              title="Release rehearsal failed: $WORKFLOW"
+              advice="No release tag was made. Land the fix, and the reconcile that covers it starts the next dry run. For an infrastructure failure, use Re-run all jobs on the \`Sign the release tag\` run that made this dry run."
+              ;;
+            schedule:*)
+              if [ "$WORKFLOW" = "Locked macOS GPU proof" ]; then
+                title="Nightly release legs failed"
+                advice="The next release will be refused until this is fixed."
+                nightly=(--nightly)
+              fi
+              ;;
+          esac
           existing="$(TITLE="$title" gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open \
             -f per_page=100 --paginate \
             --jq '.[] | select(.pull_request == null and .title == env.TITLE) | .number' | head -n 1)"
           case "$CONCLUSION" in
             success)
+              # Most successful runs of the tag workflow sign nothing, which proves nothing.
+              if [ -n "$existing" ] && [ "$WORKFLOW" = "Sign the release tag" ]; then
+                signed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
+                  --jq '.jobs[] | select((.name | test("^sign-")) and .conclusion == "success") | .name')"
+                [ -n "$signed" ] || existing=""
+              fi
               if [ -n "$existing" ]; then
                 gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$existing/comments" \
                   -f body="$WORKFLOW succeeded again: $RUN_URL (\`$HEAD_SHA\`). Closing." > /dev/null
@@ -67,6 +106,16 @@ jobs:
               fi
               ;;
             failure|timed_out|startup_failure)
+              # An unreadable run is still reported, without its jobs.
+              if ! python3 -I scripts/release_dry_run.py failures --run-id "$RUN_ID" \
+                ${nightly[@]+"${nightly[@]}"} > "$RUNNER_TEMP/failures.md"; then
+                echo "The failed jobs could not be read; open the run." > "$RUNNER_TEMP/failures.md"
+              fi
+              # The main-proof watch reports a nightly that failed anywhere else.
+              if [ "${#nightly[@]}" -gt 0 ] && [ ! -s "$RUNNER_TEMP/failures.md" ]; then
+                echo "no release leg failed in this nightly run"
+                exit 0
+              fi
               {
                 echo "_Written by \`.github/workflows/release-watchdog.yml\` at $(date -u '+%Y-%m-%d %H:%M') UTC._"
                 echo
@@ -74,14 +123,18 @@ jobs:
                 echo
                 echo "Run: $RUN_URL"
                 echo
-                echo "A release cannot complete while this fails. A pushed release tag is frozen:"
-                echo "when its own pipeline cannot pass, retire the tag in"
-                echo "\`provenance/retired-release-tags.json\` and release the next version."
+                echo "Owner: $OWNER. Fix it, or hand it to a named owner in a comment."
+                echo
+                cat "$RUNNER_TEMP/failures.md"
+                echo
+                echo "$advice"
                 echo
                 echo "_This issue closes on the next successful run._"
               } > "$RUNNER_TEMP/body.md"
               if [ -n "$existing" ]; then
                 gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$existing" \
+                  -F body=@"$RUNNER_TEMP/body.md" > /dev/null
+                gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$existing/comments" \
                   -F body=@"$RUNNER_TEMP/body.md" > /dev/null
               else
                 gh api --method POST "repos/$GITHUB_REPOSITORY/issues" -f title="$title" \
