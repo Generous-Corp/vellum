@@ -2415,10 +2415,10 @@ index 0000000000..90ab4e90f5
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_window.cpp b/test/test_standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..351460f744
+index 0000000000..9d7e292ad1
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,500 @@
+@@ -0,0 +1,501 @@
 +// test_standalone_contract_editor_sdl_window.cpp: the contract-editor standalone's SDL window,
 +// on SDL's dummy video driver with a recording editor. No display is needed, so
 +// it runs on every desktop platform, macOS included, where the app itself uses
@@ -2497,7 +2497,8 @@ index 0000000000..351460f744
 +    }
 +    void key(SDL_Scancode scancode, SDL_Keymod mod = SDL_KMOD_NONE, bool down = true,
 +             bool repeat = false) {
-+        SDL_Event event{.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP};
++        SDL_Event event{};
++        event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
 +        event.key.windowID = id;
 +        event.key.scancode = scancode;
 +        event.key.key = SDL_GetKeyFromScancode(scancode, SDL_KMOD_NONE, false);
@@ -2833,7 +2834,7 @@ index 0000000000..351460f744
 +    };
 +    REQUIRE(run());
 +    CHECK(run.frames == 7);
-+    CHECK(menu == std::vector<std::string>{"Audio/MIDI Settings\u2026", "Typing", "Quit Plain"});
++    CHECK(menu == std::vector<std::string>{"Audio/MIDI Settings\xE2\x80\xA6", "Typing", "Quit Plain"});
 +    CHECK(panel.had_window == std::vector<bool>{true, false});
 +}
 +

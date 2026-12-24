@@ -20,7 +20,7 @@ fi
 cd pulp
 build() { # log name
   cmake --build build --parallel 4 --target pulp-test-standalone-contract-editor-sdl \
-    pulp-test-standalone-contract-editor-sdl-native > "$1.log" 2>&1 || {
+    pulp-test-standalone-contract-editor-sdl-native -- -k 0 > "$1.log" 2>&1 || {
     grep -nE "error|FAILED|undefined|unresolved|ninja:" "$1.log" | cut -c1-400 | head -40; tail -30 "$1.log" | cut -c1-400; return 1; }
 }
 configure() { # build dir, extra arguments
