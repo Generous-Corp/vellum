@@ -2309,7 +2309,7 @@ jobs:
             refs/tags/dry-run/v*) ;;
             *) exit 0 ;;
           esac
-          version=20.19.0
+          version=20.20.2
           case "$(uname -m)" in
             arm64) arch=arm64 ;;
             x86_64) arch=x64 ;;
@@ -2326,7 +2326,7 @@ jobs:
           import hashlib, json, os
           from pathlib import Path
           root = Path(os.environ['NODE_ROOT'])
-          record = {'schema': 'vellum.node-runtime-provenance.v1', 'name': 'Node.js', 'version': '20.19.0',
+          record = {'schema': 'vellum.node-runtime-provenance.v1', 'name': 'Node.js', 'version': '20.20.2',
                     'target': os.environ['NODE_TARGET'], 'source_url': os.environ['NODE_URL'],
                     'distribution_sha256': os.environ['NODE_SHA'],
                     'binary_sha256': hashlib.sha256((root / 'bin/node').read_bytes()).hexdigest(),

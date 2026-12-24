@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -270,6 +271,15 @@ class UniversalAssemblyTest(unittest.TestCase):
         finalize = "\n".join(step.get("run", "") for step in release["finalize-sdk-release"]["steps"])
         self.assertIn('verify_sdk(root, os.environ["RELEASE_VERSION"], "darwin-universal"', finalize)
         self.assertNotIn("assemble_universal_sdk.py", finalize)
+
+    def test_the_universal_payload_bundles_the_node_version_the_notice_names(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/gpu-macos.yml").read_text(encoding="utf-8")
+        bundled = re.findall(r"^          version=(20\.\d+\.\d+)$", workflow, re.MULTILINE)
+        recorded = re.findall(r"'name': 'Node\.js', 'version': '([^']+)'", workflow)
+        notice = (Path(__file__).resolve().parents[1] / "NOTICE.md").read_text(encoding="utf-8")
+        section = notice.partition("## Node.js runtime\n")[2].partition("\n## ")[0]
+        self.assertEqual(len(bundled), 1)
+        self.assertEqual({*bundled, *recorded}, set(re.findall(r"\b20\.\d+\.\d+\b", section)))
 
     def test_release_validation_produces_independent_receipts_and_checks_them(self):
         import verify_sdk_artifact
