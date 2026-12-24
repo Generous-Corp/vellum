@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -347,6 +348,8 @@ PixelComparison compare_pixels(
                            expected.size() == *bytes && actual.size() == *bytes;
     if (!comparison.same_size) return comparison;
     comparison.pixel_count = *bytes / 4U;
+    // Nearly every comparison in a sweep ends here.
+    if (std::memcmp(expected.data(), actual.data(), *bytes) == 0) return comparison;
     for (std::size_t index = 0; index < comparison.pixel_count; ++index) {
         const auto offset = index * 4U;
         int delta = 0;
