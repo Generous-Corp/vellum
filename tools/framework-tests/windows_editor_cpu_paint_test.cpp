@@ -14,12 +14,18 @@
 
 #include "webgpu/webgpu_cpp.h"
 
+#include <psapi.h>
+
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -97,7 +103,7 @@ struct Editor {
         options.size = {400, 300};
         options.use_gpu = use_gpu;
         host = PluginViewHost::create(root, options);
-        host->set_scale_factor(scale);
+        if (scale > 0) host->set_scale_factor(scale);  // else it follows Windows
     }
     ~Editor() {
         host.reset();
@@ -256,17 +262,79 @@ struct MarkedEditor : Editor {
         }
     }
 
-    void check_at_every_size() {
+    void check_at_every_size(const std::function<void(float)>& change_scale) const {
         check_mark(400, 300);
         host->set_size(420, 310);
         check_mark(420, 310);
-        // The display's scale changes under an open editor, and back.
+        // The scale changes under an open editor, and back.
         const float opened_at = host->scale_factor();
-        host->set_scale_factor(opened_at == 2.0f ? 1.0f : 2.0f);
-        check_mark(420, 310);
-        host->set_scale_factor(opened_at);
-        check_mark(420, 310);
+        const float other = opened_at == 2.0f ? 1.0f : 2.0f;
+        for (const float next : {other, opened_at}) {
+            change_scale(next);
+            CHECK(host->scale_factor() == next);
+            check_mark(420, 310);
+        }
     }
+    void check_at_every_size() const {
+        check_at_every_size([this](float next) { host->set_scale_factor(next); });
+    }
+};
+
+// Answers GetDpiForWindow for every module of this process, since a test cannot
+// change the scale of the display it runs on.
+class DisplayDpi {
+public:
+    explicit DisplayDpi(UINT dpi) {
+        answer = dpi;
+        HMODULE modules[512];
+        DWORD bytes = 0;
+        K32EnumProcessModules(GetCurrentProcess(), modules, sizeof modules, &bytes);
+        const size_t count = std::min<size_t>(bytes / sizeof(HMODULE), std::size(modules));
+        for (size_t i = 0; i < count; ++i) replace_in(modules[i]);
+    }
+    ~DisplayDpi() {
+        for (const auto& [slot, original] : replaced_) write(slot, original);
+    }
+    DisplayDpi(const DisplayDpi&) = delete;
+    DisplayDpi& operator=(const DisplayDpi&) = delete;
+    bool in_use() const { return !replaced_.empty(); }
+    static inline UINT answer = 96;
+
+private:
+    static UINT WINAPI answer_dpi(HWND) { return answer; }
+    static void write(ULONG_PTR* slot, ULONG_PTR value) {
+        DWORD before = 0;
+        if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &before)) return;
+        *slot = value;
+        VirtualProtect(slot, sizeof *slot, before, &before);
+    }
+    void replace_in(HMODULE module) {
+        auto* base = reinterpret_cast<std::byte*>(module);
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+        const auto& table = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        if (!table.VirtualAddress) return;
+        const auto* import =
+            reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + table.VirtualAddress);
+        for (; import->Name; ++import) {
+            if (!import->OriginalFirstThunk) continue;
+            const auto* name =
+                reinterpret_cast<const IMAGE_THUNK_DATA*>(base + import->OriginalFirstThunk);
+            auto* slot = reinterpret_cast<IMAGE_THUNK_DATA*>(base + import->FirstThunk);
+            for (; name->u1.AddressOfData; ++name, ++slot) {
+                if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal)) continue;
+                const auto* entry =
+                    reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + name->u1.AddressOfData);
+                if (std::string_view(reinterpret_cast<const char*>(entry->Name)) !=
+                    "GetDpiForWindow")
+                    continue;
+                auto* address = reinterpret_cast<ULONG_PTR*>(&slot->u1.Function);
+                replaced_.emplace_back(address, *address);
+                write(address, reinterpret_cast<ULONG_PTR>(&answer_dpi));
+            }
+        }
+    }
+    std::vector<std::pair<ULONG_PTR*, ULONG_PTR>> replaced_;
 };
 
 FRAMEWORK_TEST(what_is_seen_at_a_pixel_is_what_a_click_there_hits) {
@@ -279,6 +347,33 @@ FRAMEWORK_TEST(what_the_gpu_shows_at_a_pixel_is_what_a_click_there_hits) {
         MarkedEditor e(true, scale);
         if (!has_gpu(e)) return;
         e.check_at_every_size();
+    }
+}
+
+FRAMEWORK_TEST(a_click_hits_what_is_seen_when_the_editor_follows_windows) {
+    for (const float scale : {1.0f, 1.5f, 2.0f}) {
+        const DisplayDpi display(static_cast<UINT>(scale * 96));
+        CHECK(display.in_use());
+        MarkedEditor e(false, 0);
+        CHECK(e.host->scale_factor() == scale);
+        // Windows tells a top-level window and its children in different ways.
+        for (const UINT message : {UINT{WM_DPICHANGED_AFTERPARENT}, UINT{WM_DPICHANGED}}) {
+            e.host->set_size(400, 300);
+            e.check_at_every_size([&](float next) {
+                DisplayDpi::answer = static_cast<UINT>(next * 96);
+                RECT suggested{0, 0, 10, 10};
+                const bool child = message == WM_DPICHANGED_AFTERPARENT;
+                SendMessageW(e.window(), message,
+                             child ? 0 : MAKEWPARAM(DisplayDpi::answer, DisplayDpi::answer),
+                             child ? 0 : reinterpret_cast<LPARAM>(&suggested));
+            });
+        }
+        // Opened again in a window on another display.
+        e.host->detach();
+        DisplayDpi::answer = scale == 2.0f ? 96 : 192;
+        e.host->attach_to_parent(e.parent);
+        CHECK(e.host->scale_factor() == (scale == 2.0f ? 1.0f : 2.0f));
+        e.check_mark(420, 310);
     }
 }
 
