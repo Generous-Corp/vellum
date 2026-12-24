@@ -54,7 +54,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from extract_workflow_step import StepError, step_script  # noqa: E402
+from pretag_checks import PretagError, read_step  # noqa: E402
 import release_request as rr  # noqa: E402
 import version_at_land as val  # noqa: E402
 
@@ -375,10 +375,10 @@ def judge(tag: str, runs: list[dict], read: Callable[[str, str], list[dict]]) ->
 
 def finalizer_selection(root: Path, commit: str) -> dict[str, str]:
     """What sdk-release.yml's own selection step, run as written, answers for `commit`."""
-    body = step_script((ROOT / FINALIZER_PATH).read_text(encoding="utf-8"), SOURCE_JOB, "Select release platforms")
+    step = read_step((ROOT / FINALIZER_PATH).read_text(encoding="utf-8"), SOURCE_JOB, "Select release platforms")
     with tempfile.TemporaryDirectory() as temporary:
         output = Path(temporary) / "output"
-        subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body], cwd=root, check=True,
+        subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], cwd=root, check=True,
                        capture_output=True, text=True, timeout=READ_SECONDS,
                        env={**os.environ, "SOURCE_COMMIT": rr.git(root, "rev-parse", f"{commit}^{{commit}}"),
                             "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(ROOT)})
@@ -395,7 +395,7 @@ def refuse_legacy_source(root: Path, commit: str) -> None:
             missing = [job for job in FINALIZER_JOBS if job.startswith(VALIDATE_JOB) and job not in platforms]
             if found["legacy-only"] != "false" or missing:
                 reason = "selects no Intel SDK in the finalizer"
-    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError, StepError,
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError, PretagError,
             rr.ReleaseRequestError) as error:
         said = str(getattr(error, "stderr", None) or error).strip().splitlines()[-1:]
         reason = f"cannot be shown to build the Intel SDK ({rr.one_line(''.join(said))})"
