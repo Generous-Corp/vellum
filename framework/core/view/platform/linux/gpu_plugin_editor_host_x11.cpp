@@ -1,19 +1,88 @@
+#include <vellum/view/overlay_dismissal.hpp>
+#include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/pointer_dispatch.hpp>
+#include <vellum/view/ui_components.hpp>
 #include <vellum/view/window_host.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include "include/core/SkMilestone.h"
 
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/keysym.h>
 
 #include "x11_resize_echo.hpp"
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
+#include <utility>
 
 namespace vellum::view::detail {
 namespace {
+
+// Ignores X errors while a request names a window another client owns. That
+// window may be gone, and Xlib's default handler ends the whole host process.
+class IgnoreXErrors {
+public:
+    explicit IgnoreXErrors(Display* display) : display_(display) {
+        XSync(display_, False);
+        previous_ = XSetErrorHandler([](Display*, XErrorEvent*) { return 0; });
+    }
+    ~IgnoreXErrors() {
+        XSync(display_, False);
+        XSetErrorHandler(previous_);
+    }
+    IgnoreXErrors(const IgnoreXErrors&) = delete;
+    IgnoreXErrors& operator=(const IgnoreXErrors&) = delete;
+
+private:
+    Display* display_;
+    XErrorHandler previous_;
+};
+
+uint16_t modifiers_from(unsigned state) {
+    uint16_t result = kModNone;
+    if (state & ShiftMask) result |= kModShift;
+    if (state & ControlMask) result |= kModCtrl;
+    if (state & Mod1Mask) result |= kModAlt;
+    if (state & Mod4Mask) result |= kModMeta;
+    return result;
+}
+
+std::uint8_t held_buttons_from(unsigned state) {
+    std::uint8_t mask = 0;
+    if (state & Button1Mask) mask |= HostPointerSession::button_bit(MouseButton::left);
+    if (state & Button2Mask) mask |= HostPointerSession::button_bit(MouseButton::middle);
+    if (state & Button3Mask) mask |= HostPointerSession::button_bit(MouseButton::right);
+    return mask;
+}
+
+MouseButton button_from(unsigned button) {
+    switch (button) {
+        case Button1: return MouseButton::left;
+        case Button2: return MouseButton::middle;
+        case Button3: return MouseButton::right;
+        default: return MouseButton::none;
+    }
+}
+
+// The keys an open dropdown takes; every other key goes back to the host.
+KeyCode navigation_key_from(KeySym key) {
+    switch (key) {
+        case XK_Up: return KeyCode::up;
+        case XK_Down: return KeyCode::down;
+        case XK_Left: return KeyCode::left;
+        case XK_Right: return KeyCode::right;
+        case XK_Home: return KeyCode::home;
+        case XK_End: return KeyCode::end_;
+        case XK_Return: case XK_KP_Enter: return KeyCode::enter;
+        case XK_Escape: return KeyCode::escape;
+        default: return KeyCode::unknown;
+    }
+}
 
 class X11PluginViewHost final : public PluginViewHost {
 public:
@@ -34,7 +103,10 @@ public:
             publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
             return;
         }
-        XSelectInput(display_, window_, ExposureMask | StructureNotifyMask);
+        XSelectInput(display_, window_,
+                     ExposureMask | StructureNotifyMask | ButtonPressMask | ButtonReleaseMask |
+                         PointerMotionMask | EnterWindowMask | LeaveWindowMask | KeyPressMask |
+                         KeyReleaseMask | FocusChangeMask);
         XSetWindowBackground(display_, window_, background_rgb_);
 
         gpu_ = render::GpuSurface::create_dawn();
@@ -68,6 +140,7 @@ public:
         retry_.cancel();
 #endif
         if (display_ && window_) {
+            return_keyboard();
             XUnmapWindow(display_, window_);
             XDestroyWindow(display_, window_);
             XSync(display_, False);
@@ -99,6 +172,8 @@ public:
         retry_.cancel();
 #endif
         if (!display_ || !window_ || !attached_) return;
+        if (!abandon_input()) return;
+        return_keyboard();
         XUnmapWindow(display_, window_);
         XReparentWindow(display_, window_, DefaultRootWindow(display_), 0, 0);
         XFlush(display_);
@@ -167,11 +242,15 @@ public:
 
     void pump_x_events() override {
         if (!display_) return;
+        // Widget, script and resize callbacks may destroy this host. The
+        // pointer session goes with it, so its token says when to stop.
+        const auto alive = pointer_.alive_token();
+        bool exposed = false;
         while (XPending(display_)) {
             XEvent event{};
             XNextEvent(display_, &event);
-            if (event.type == Expose && event.xexpose.count == 0) {
-                paint();
+            if (event.type == Expose) {
+                exposed = true;  // one frame per pump, after all its input
             } else if (event.type == ConfigureNotify) {
                 // An echo of an earlier set_size() must not undo a later one.
                 if (resize_echo_.is_stale(event.xconfigure.serial)) continue;
@@ -182,8 +261,16 @@ public:
                     resize_surfaces();
                     if (resize_callback_) resize_callback_(width, height);
                 }
+            } else {
+                handle_input(event);
             }
+            if (!*alive) return;
         }
+        // Content may have moved under a still pointer.
+        const bool hover_changed = attached_ && reevaluate_stationary_hover(root_);
+        if (!*alive) return;
+        if (hover_changed) repaint();
+        if (exposed) paint();
 #if SK_MILESTONE >= 160
         if (!attached_) retry_.cancel();
         else if (retry_.take_due(render::FrameRetry::Clock::now())) paint();
@@ -195,6 +282,159 @@ public:
     }
 
 private:
+    Point root_point(int x, int y) const {
+        return window_to_root_point({static_cast<float>(x), static_cast<float>(y)});
+    }
+
+    // Any delivery below may destroy this host, so what follows one checks.
+    void handle_input(XEvent& event) {
+        const auto alive = pointer_.alive_token();
+        switch (event.type) {
+            case ButtonPress:
+                button_down(event.xbutton);
+                if (*alive) sync_keyboard(event.xbutton.time);
+                break;
+            case ButtonRelease:
+                pointer_.release(root_point(event.xbutton.x, event.xbutton.y),
+                                 button_from(event.xbutton.button),
+                                 modifiers_from(event.xbutton.state));
+                // A drag that ends outside the window gets no leave event.
+                if (*alive && !pointer_.any_held() && !inside(event.xbutton.x, event.xbutton.y))
+                    pointer_left();
+                if (*alive) sync_keyboard(event.xbutton.time);
+                break;
+            case MotionNotify:
+                pointer_.motion(root_point(event.xmotion.x, event.xmotion.y),
+                                modifiers_from(event.xmotion.state),
+                                held_buttons_from(event.xmotion.state));
+                break;
+            case EnterNotify:
+                pointer_.motion(root_point(event.xcrossing.x, event.xcrossing.y),
+                                modifiers_from(event.xcrossing.state),
+                                held_buttons_from(event.xcrossing.state));
+                break;
+            case LeaveNotify:
+                // While a button is held the X server keeps sending its motion
+                // and release here, wherever the pointer is.
+                if (!pointer_.any_held()) pointer_left();
+                break;
+            case KeyPress:
+            case KeyRelease:
+                key_event(event.xkey);
+                break;
+            case FocusOut:
+                // A grab is not a loss, and neither is giving the keyboard back.
+                if (event.xfocus.mode != NotifyNormal ||
+                    event.xfocus.serial == returned_focus_serial_ || has_keyboard())
+                    break;
+                keyboard_borrowed_ = false;
+                abandon_input();
+                break;
+            default:
+                break;
+        }
+    }
+
+    bool inside(int x, int y) const {
+        return x >= 0 && y >= 0 && x < static_cast<int>(size_.width) &&
+               y < static_cast<int>(size_.height);
+    }
+
+    void pointer_left() { deliver_hover_move(root_, {-1.0f, -1.0f}, kModNone); }
+
+    // Closes an open dropdown and ends any press, when no release may arrive.
+    // Returns false when a callback destroyed this host.
+    bool abandon_input() {
+        const auto alive = pointer_.alive_token();
+        ComboBox::close_active_popup(root_);
+        if (*alive) pointer_.cancel(kModNone, /*buttons_lost=*/true);
+        return *alive;
+    }
+
+    void button_down(const XButtonEvent& event) {
+        const Point point = root_point(event.x, event.y);
+        const uint16_t modifiers = modifiers_from(event.state);
+        // Buttons 4 to 7 are one wheel line up, down, left and right.
+        if (event.button >= 4 && event.button <= 7) {
+            const float step = event.button % 2 == 0 ? -1.0f : 1.0f;
+            const bool vertical = event.button <= 5;
+            deliver_mouse_wheel(root_, point, vertical ? 0.0f : step, vertical ? step : 0.0f,
+                                WheelAttributes{modifiers, /*precise=*/false}, WheelHost{});
+            return;
+        }
+        const MouseButton button = button_from(event.button);
+        if (button == MouseButton::none) return;
+        const bool repeat = event.button == last_press_.button &&
+                            event.time - last_press_.time <= 500 &&
+                            std::abs(event.x - last_press_.x) <= 4 &&
+                            std::abs(event.y - last_press_.y) <= 4;
+        click_count_ = repeat ? click_count_ + 1 : 1;
+        last_press_ = event;
+        pointer_.press(point, button, modifiers, click_count_);
+    }
+
+    // The keyboard belongs to the plug-in's host. The editor borrows it only
+    // while a dropdown or an overlay needs it, and hands on every key they
+    // decline.
+    void sync_keyboard(Time time) {
+        if (!root_overlay_owns_keyboard(root_)) {
+            return_keyboard();
+            return;
+        }
+        if (keyboard_borrowed_) return;
+        XGetInputFocus(display_, &previous_focus_, &previous_revert_);
+        if (previous_focus_ == window_) return;
+        const IgnoreXErrors ignore(display_);
+        XSetInputFocus(display_, window_, RevertToParent, time);
+        keyboard_borrowed_ = true;
+    }
+
+    void return_keyboard() {
+        if (!std::exchange(keyboard_borrowed_, false) || !has_keyboard()) return;
+        const IgnoreXErrors ignore(display_);
+        returned_focus_serial_ = NextRequest(display_);
+        XSetInputFocus(display_, previous_focus_, previous_revert_, CurrentTime);
+    }
+
+    bool has_keyboard() const {
+        Window focused = None;
+        int revert = 0;
+        XGetInputFocus(display_, &focused, &revert);
+        return focused == window_;
+    }
+
+    void key_event(XKeyEvent& event) {
+        const auto alive = pointer_.alive_token();
+        if (root_overlay_owns_keyboard(root_)) {
+            const KeyEvent key{navigation_key_from(XLookupKeysym(&event, 0)),
+                               modifiers_from(event.state), event.type == KeyPress, false};
+            const auto disposition = route_plugin_key(root_, {key, /*is_function_key=*/true});
+            if (!*alive) return;
+            if (disposition != PluginKeyDisposition::forward_to_host) {
+                sync_keyboard(event.time);
+                return;
+            }
+        }
+        // A key the host itself sent here must not bounce back to it.
+        if (!event.send_event) forward_key(event);
+    }
+
+    void forward_key(const XKeyEvent& event) {
+        Window target = keyboard_borrowed_ ? previous_focus_ : None;
+        if (target == None || target == PointerRoot) {
+            Window root = None, *children = nullptr;
+            unsigned count = 0;
+            if (XQueryTree(display_, window_, &root, &target, &children, &count) == 0) return;
+            if (children) XFree(children);
+        }
+        const IgnoreXErrors ignore(display_);
+        XEvent forwarded{};
+        forwarded.xkey = event;
+        forwarded.xkey.window = target;
+        XSendEvent(display_, target, True,
+                   event.type == KeyPress ? KeyPressMask : KeyReleaseMask, &forwarded);
+    }
+
     bool has_design_viewport() const {
         return design_width_ > 0.0f && design_height_ > 0.0f;
     }
@@ -267,6 +507,13 @@ private:
     Display* display_ = nullptr;
     X11ResizeEcho resize_echo_;
     Window window_ = 0;
+    HostPointerSession pointer_{root_};
+    XButtonEvent last_press_{};
+    int click_count_ = 0;
+    bool keyboard_borrowed_ = false;
+    Window previous_focus_ = None;
+    int previous_revert_ = RevertToNone;
+    unsigned long returned_focus_serial_ = 0;
     Size size_{};
     uint32_t background_rgb_ = kEditorHostClearRgb;
     bool attached_ = false;

@@ -1,11 +1,15 @@
 #include "framework_test.hpp"
 
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
 
 #include <X11/Xlib.h>
+#include <X11/extensions/XTest.h>
+#include <X11/keysym.h>
 #include <unistd.h>
 
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -122,6 +126,277 @@ FRAMEWORK_TEST(x11_stale_resize_echo_is_not_reported) {
     host.reset();
     XDestroyWindow(display, parent);
     XCloseDisplay(display);
+}
+
+// Input tests. The X server generates every event through XTest, and reaches
+// the editor inside a window the "DAW" (this test's own connection) owns.
+
+struct Probe : vellum::view::View {
+    std::vector<vellum::view::MouseEvent> events;
+    void on_mouse_event(const vellum::view::MouseEvent& event) override { events.push_back(event); }
+
+    std::vector<vellum::view::MouseEvent> of(vellum::view::MousePhase phase) const {
+        std::vector<vellum::view::MouseEvent> found;
+        for (const auto& event : events)
+            if (!event.is_wheel && event.phase == phase) found.push_back(event);
+        return found;
+    }
+};
+
+using vellum::view::MouseButton;
+using vellum::view::MousePhase;
+
+// A 640x480 DAW window holding a 400x300 editor at (60, 40).
+class Editor {
+public:
+    explicit Editor(Display* display, float design_width = 0, float design_height = 0)
+        : display_(display) {
+        daw = XCreateSimpleWindow(display, DefaultRootWindow(display), 30, 20, 640, 480, 0, 0, 0);
+        XSelectInput(display, daw, KeyPressMask);
+        XMapWindow(display, daw);
+        const Window frame = XCreateSimpleWindow(display, daw, 60, 40, 400, 300, 0, 0, 0);
+        XMapWindow(display, frame);
+        XSync(display, False);
+        XTestFakeMotionEvent(display, DefaultScreen(display), 0, 0, CurrentTime);
+        root.set_bounds({0, 0, 400, 300});
+        PluginViewHost::Options options;
+        options.size = {400, 300};
+        host = PluginViewHost::create(root, options);
+        host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(frame)));
+        if (design_width > 0) host->set_design_viewport(design_width, design_height);
+        settle();
+    }
+    ~Editor() {
+        host.reset();
+        XDestroyWindow(display_, daw);
+        XCloseDisplay(display_);
+    }
+
+    template <typename V>
+    V* add(vellum::view::Rect bounds) {
+        auto view = std::make_unique<V>();
+        view->set_bounds(bounds);
+        auto* raw = view.get();
+        root.add_child(std::move(view));
+        return raw;
+    }
+
+    // Coordinates are editor window pixels; they may lie outside it.
+    void move(int x, int y) {
+        XTestFakeMotionEvent(display_, DefaultScreen(display_), 30 + 60 + x, 20 + 40 + y,
+                             CurrentTime);
+        settle();
+    }
+    void button(unsigned number, bool down) {
+        XTestFakeButtonEvent(display_, number, down, CurrentTime);
+        settle();
+    }
+    void click(int x, int y, unsigned number = 1) {
+        move(x, y);
+        button(number, true);
+        button(number, false);
+    }
+    void key(KeySym symbol, bool down) {
+        XTestFakeKeyEvent(display_, XKeysymToKeycode(display_, symbol), down, CurrentTime);
+        settle();
+    }
+    void tap(KeySym symbol) {
+        key(symbol, true);
+        key(symbol, false);
+    }
+    Window focus() {
+        Window window = None;
+        int revert = 0;
+        XGetInputFocus(display_, &window, &revert);
+        return window;
+    }
+    // Keys that reached the DAW since the last call.
+    std::vector<KeySym> daw_keys() {
+        std::vector<KeySym> keys;
+        XSync(display_, False);
+        for (XEvent event; XCheckWindowEvent(display_, daw, KeyPressMask, &event);)
+            keys.push_back(XLookupKeysym(&event.xkey, 0));
+        return keys;
+    }
+
+    Window daw = 0;
+    vellum::view::View root;
+    std::unique_ptr<PluginViewHost> host;
+
+private:
+    void settle() {
+        XSync(display_, False);
+        for (int i = 0; i < 6; ++i) {
+            host->pump_x_events();
+            usleep(4000);
+        }
+    }
+    Display* display_;
+};
+
+// The connection an input case uses, or null after marking the case skipped.
+Display* open_input_display() {
+    Display* display = XOpenDisplay(nullptr);
+    if (!display) {
+        framework_test::skip_case("no X display (run under xvfb-run)");
+        return nullptr;
+    }
+    int event = 0, error = 0, major = 0, minor = 0;
+    if (!XTestQueryExtension(display, &event, &error, &major, &minor)) {
+        framework_test::skip_case("the X server has no XTest extension");
+        XCloseDisplay(display);
+        return nullptr;
+    }
+    return display;
+}
+
+FRAMEWORK_TEST(x11_clicks_carry_button_count_modifiers_and_position) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* left = editor.add<Probe>({0, 0, 200, 300});
+    auto* right = editor.add<Probe>({200, 0, 200, 300});
+    int clicks = 0;
+    right->on_click = [&] { ++clicks; };
+
+    editor.click(250, 100);
+    CHECK(clicks == 1);
+    editor.click(250, 100);
+    editor.key(XK_Shift_L, true);
+    editor.click(300, 200, 3);
+    editor.key(XK_Shift_L, false);
+
+    CHECK(left->of(MousePhase::press).empty());
+    const auto presses = right->of(MousePhase::press);
+    CHECK(presses.size() == 3);
+    CHECK(right->of(MousePhase::release).size() == 3);
+    if (presses.size() != 3) return;
+    CHECK(presses[0].position.x == 50 && presses[0].position.y == 100);
+    CHECK(presses[0].button == MouseButton::left && presses[0].click_count == 1);
+    CHECK(presses[0].modifiers == 0);
+    CHECK(presses[1].click_count == 2);
+    CHECK(presses[2].button == MouseButton::right && presses[2].click_count == 1);
+    CHECK(presses[2].modifiers == vellum::view::kModShift);
+}
+
+FRAMEWORK_TEST(x11_a_drag_goes_on_and_ends_outside_the_window) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* probe = editor.add<Probe>({0, 0, 400, 300});
+
+    editor.move(380, 150);
+    CHECK(probe->is_hovered());
+    editor.button(1, true);
+    editor.move(450, 150);  // over the DAW
+    editor.move(-20, 150);
+    editor.button(1, false);
+    const auto drags = probe->of(MousePhase::drag);
+    CHECK(drags.size() >= 2);
+    if (drags.size() >= 2) {
+        CHECK(drags.front().position.x == 450);
+        CHECK(drags.back().position.x == -20);
+    }
+    CHECK(probe->of(MousePhase::release).size() == 1);
+    CHECK(!probe->is_hovered());
+
+    // The drag left nothing held: the next move only hovers.
+    editor.move(100, 100);
+    CHECK(probe->is_hovered());
+    CHECK(probe->of(MousePhase::drag).size() == drags.size());
+    editor.move(450, 150);
+    CHECK(!probe->is_hovered());
+}
+
+FRAMEWORK_TEST(x11_wheel_buttons_scroll_both_axes) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* probe = editor.add<Probe>({0, 0, 400, 300});
+    for (unsigned number : {4u, 5u, 6u, 7u}) editor.click(200, 150, number);
+
+    std::vector<std::pair<float, float>> steps;
+    for (const auto& event : probe->events)
+        if (event.is_wheel) {
+            CHECK(!event.scroll_precise);
+            steps.emplace_back(event.scroll_delta_x, event.scroll_delta_y);
+        }
+    CHECK((steps == std::vector<std::pair<float, float>>{{0, -1}, {0, 1}, {-1, 0}, {1, 0}}));
+    CHECK(probe->of(MousePhase::press).empty());
+}
+
+FRAMEWORK_TEST(x11_an_open_dropdown_takes_clicks_and_keys_over_another_control) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* combo = editor.add<vellum::view::ComboBox>({20, 20, 200, 30});
+    combo->set_items({"Sine", "Saw", "Square"});
+    auto* covered = editor.add<Probe>({0, 60, 400, 240});
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+
+    editor.click(100, 35);
+    CHECK(combo->is_open());
+    float x = 0, y = 0, w = 0, h = 0;
+    CHECK(combo->dropdown_window_rect(x, y, w, h));
+    editor.click(static_cast<int>(x + 20), static_cast<int>(y + h - 6));  // the last row
+    CHECK(combo->selected() == 2);
+    CHECK(!combo->is_open());
+    CHECK(covered->of(MousePhase::press).empty());
+    CHECK(editor.focus() == editor.daw);
+
+    // Open, the dropdown takes its own keys and the DAW keeps the others.
+    editor.click(100, 35);
+    CHECK(combo->is_open());
+    CHECK(editor.focus() != editor.daw);
+    editor.tap(XK_Up);
+    editor.tap(XK_space);
+    editor.tap(XK_Return);
+    CHECK(combo->selected() == 1);
+    CHECK(!combo->is_open());
+    CHECK(editor.focus() == editor.daw);
+    CHECK(editor.daw_keys() == std::vector<KeySym>{XK_space});
+
+    // Losing the keyboard closes it.
+    editor.click(100, 35);
+    CHECK(combo->is_open());
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.move(300, 200);
+    CHECK(!combo->is_open());
+}
+
+FRAMEWORK_TEST(x11_clicks_land_under_a_design_viewport_and_a_scale_factor) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display, 200, 150);  // drawn at twice its size
+    auto* probe = editor.add<Probe>({100, 75, 100, 75});
+    editor.click(150, 100);
+    CHECK(probe->of(MousePhase::press).empty());
+    editor.click(300, 200);
+    editor.host->set_scale_factor(2.0f);  // finer pixels, same places
+    editor.click(300, 200);
+    const auto presses = probe->of(MousePhase::press);
+    CHECK(presses.size() == 2);
+    for (const auto& press : presses) CHECK(press.position.x == 50 && press.position.y == 25);
+}
+
+FRAMEWORK_TEST(x11_a_handler_may_destroy_the_editor) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* probe = editor.add<Probe>({0, 0, 400, 300});
+    std::vector<std::unique_ptr<PluginViewHost>> closed;
+    probe->on_click = [&] { closed.push_back(std::move(editor.host)); closed.clear(); };
+    editor.move(100, 100);
+    XTestFakeButtonEvent(display, 1, True, CurrentTime);
+    XTestFakeButtonEvent(display, 1, False, CurrentTime);
+    XTestFakeMotionEvent(display, DefaultScreen(display), 200, 200, CurrentTime);
+    XSync(display, False);
+    for (int i = 0; i < 20 && editor.host; ++i) {
+        editor.host->pump_x_events();
+        usleep(4000);
+    }
+    CHECK(editor.host == nullptr);
+    CHECK(probe->of(MousePhase::release).size() == 1);
 }
 
 }  // namespace
