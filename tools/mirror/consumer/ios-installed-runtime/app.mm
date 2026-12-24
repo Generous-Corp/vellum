@@ -6,11 +6,13 @@
 //   cancel        the same, with a UIKit recognizer that takes over touches held for a second
 //   dropdown      the same, with a dropdown whose open list covers the button
 //   popover       the same, with an open popover that covers the button
+//   close         the same, closed and destroyed by a drag, which leaves plain UIViews
 //   editor        the same page in the plug-in editor host, as an AUv3 shows it
 //   scene         a graphics scene on SkiaDawnSurface, without the window host
 //   uikit         plain UIViews, to show that the test reads a screenshot correctly
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#include <sys/mman.h>
 
 #include <vellum/graphics/dawn_native_bootstrap.hpp>
 #include <vellum/graphics/skia_dawn_surface.hpp>
@@ -22,8 +24,10 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <memory>
+#include <new>
 #include <string>
 
 namespace {
@@ -75,7 +79,9 @@ struct Page {
     vv::View* card = nullptr;
     vv::View* strip = nullptr;
     Slider* slider = nullptr;
+    vv::View* button = nullptr;
     bool pressed = false;
+    bool ended = false;
     int ticks = 0;
 
     explicit Page(const std::string& mode) {
@@ -105,9 +111,9 @@ struct Page {
                 root.request_repaint();
             };
         }
-        auto* button = add(*card, std::make_unique<vv::View>(), 0x808080);
+        button = add(*card, std::make_unique<vv::View>(), 0x808080);
         button->set_bounds({20, 110, 200, 40});
-        button->on_click = [this, button] {
+        button->on_click = [this] {
             pressed = !pressed;
             std::fprintf(stderr, "%.2f click\n", CACurrentMediaTime());
             recolour(*button, pressed ? 0xFF00FF : 0x808080);
@@ -153,6 +159,27 @@ struct Page {
         if (++ticks % 30 == 0) std::fprintf(stderr, "%.2f tick %d\n", CACurrentMediaTime(), ticks);
         if (ticks % 30 == 0)
             recolour(*strip, ticks % 60 == 0 ? 0x000000 : 0xFF8000);
+        // Once the finger is up, no press may remain, even one a recognizer took.
+        if (slider->held && !ended && root.tree_interaction().pressed_targets.empty()) {
+            ended = true;
+            recolour(*button, 0x00FFFF);
+        }
+    }
+};
+
+// Keeps a page in memory of its own that becomes unreadable once the page is destroyed,
+// so any later use of its tree is a crash and not a silent read of old memory.
+struct GuardedPage {
+    static constexpr std::size_t kSize = 1 << 16;
+    static_assert(sizeof(Page) <= kSize);
+    void operator()(Page* page) const {
+        page->~Page();
+        mprotect(page, kSize, PROT_NONE);
+    }
+    static std::unique_ptr<Page, GuardedPage> create(const std::string& mode) {
+        void* memory = mmap(nullptr, kSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (memory == MAP_FAILED) std::abort();
+        return std::unique_ptr<Page, GuardedPage>(new (memory) Page(mode));
     }
 };
 
@@ -250,13 +277,20 @@ struct Page {
 @end
 
 @interface RuntimeSceneDelegate : UIResponder <UIWindowSceneDelegate> {
-    std::unique_ptr<Page> _page;
+    std::unique_ptr<Page, GuardedPage> _page;
     std::unique_ptr<vv::WindowHost> _host;
 }
 @property (nonatomic, retain) UIWindow* window;
 @end
 
 @implementation RuntimeSceneDelegate
+- (void)show:(Class)view in:(UIWindowScene*)scene {
+    self.window = [[[UIWindow alloc] initWithWindowScene:scene] autorelease];
+    UIViewController* controller = [[[UIViewController alloc] init] autorelease];
+    controller.view = [[[view alloc] init] autorelease];
+    self.window.rootViewController = controller;
+    [self.window makeKeyAndVisible];
+}
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)options {
     NSString* mode = NSProcessInfo.processInfo.arguments.count > 1 ? NSProcessInfo.processInfo.arguments[1] : @"window";
     std::string error;
@@ -265,14 +299,10 @@ struct Page {
     NSDictionary<NSString*, Class>* views =
         @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class], @"editor" : [EditorView class]};
     if (Class view = views[mode]) {
-        self.window = [[[UIWindow alloc] initWithWindowScene:(UIWindowScene*)scene] autorelease];
-        UIViewController* controller = [[[UIViewController alloc] init] autorelease];
-        controller.view = [[[view alloc] init] autorelease];
-        self.window.rootViewController = controller;
-        [self.window makeKeyAndVisible];
+        [self show:view in:(UIWindowScene*)scene];
         return;
     }
-    _page = std::make_unique<Page>(mode.UTF8String);
+    _page = GuardedPage::create(mode.UTF8String);
     vv::WindowOptions window;
     window.use_gpu = true;
     _host = vv::WindowHost::create(_page->root, window);
@@ -280,6 +310,14 @@ struct Page {
     auto* page = _page.get();
     _host->set_idle_callback([page] { page->tick(); });
     _host->run_event_loop();
+    if ([mode isEqualToString:@"close"]) {
+        // The root hears a drag last, after the slider and the card.
+        page->root.on_drag = [self, scene](vv::Point) {
+            _host.reset();
+            _page.reset();
+            [self show:[UIKitCornersView class] in:(UIWindowScene*)scene];
+        };
+    }
     if ([mode isEqualToString:@"cancel"]) {
         auto* hold = [[[UILongPressGestureRecognizer alloc] init] autorelease];
         hold.minimumPressDuration = 1;

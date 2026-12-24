@@ -196,6 +196,7 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [self waitFor:kGrey at:kSlider zoom:1 name:@"held-before"];
     [[self coordinate:kSlider zoom:1] pressForDuration:1.5];
     [self waitFor:kOrange at:kSlider zoom:1 name:@"held-after"];
+    [self waitFor:kCyan at:kButton zoom:1 name:@"held-press-ended"];
 }
 
 // UIKit cancels the touch while the finger is still down. That is not a click.
@@ -286,6 +287,16 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [self waitFor:kGrey at:kButton zoom:1 name:@"popover-dismissed"];
     [[self coordinate:kButton zoom:1] pressForDuration:1.5];
     [self waitFor:kOrange at:kSlider zoom:1 name:@"popover-closed-held"];
+}
+
+// A drag handler closes the window and destroys its views while the finger is still down.
+- (void)testDragHandlerClosesTheWindow {
+    const CGPoint item = {-55, kSlider.y};
+    [self launch:@"close"];
+    [self waitFor:kGrey at:item zoom:1 name:@"close-before"];
+    [self dragSlider];
+    [self waitFor:kBlue at:item zoom:1 name:@"close-after"];
+    XCTAssertEqual(self.app.state, XCUIApplicationStateRunningForeground);
 }
 
 - (void)testDesignViewportMapsTouches {
