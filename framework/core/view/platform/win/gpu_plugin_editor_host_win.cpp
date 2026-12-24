@@ -969,7 +969,6 @@ private:
             win_render::prefer_raster(gpu_->adapter_info(),
                                       environment_is("VELLUM_WINDOWS_ALLOW_SOFTWARE_GPU", "1"))) {
             runtime::log_info("[plugin-gpu-host] software adapter painting=cpu");
-            use_gpu_ = false;
             return false;
         }
         render::SkiaSurface::Config skia_config;
