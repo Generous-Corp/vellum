@@ -78,8 +78,9 @@ private:
 
 } // namespace
 
-std::unique_ptr<RenderLoop> make_emscripten_render_loop() {
-    return std::make_unique<WebRenderLoop>();
-}
+std::unique_ptr<RenderLoop> RenderLoop::create(void*) { return std::make_unique<WebRenderLoop>(); }
+
+// A page has no thread for a timer loop to run on.
+std::unique_ptr<RenderLoop> RenderLoop::create_timer_loop() { return create(); }
 
 } // namespace vellum::render

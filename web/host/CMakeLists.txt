@@ -126,7 +126,6 @@ set(_vellum_web_view_sources
     dataplane/src/value_source.cpp
     events/src/main_thread_dispatcher.cpp
     platform/src/clipboard_common.cpp
-    render/src/render_loop.cpp
     runtime/src/runtime.cpp
     runtime/src/scoped_no_alloc.cpp
     runtime/src/sha256.cpp
