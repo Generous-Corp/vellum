@@ -377,7 +377,8 @@ FRAMEWORK_TEST(a_click_hits_what_is_seen_when_the_editor_follows_windows) {
     }
 }
 
-// The largest mode and a chosen scale for the main display, until the end.
+// The largest mode and a chosen scale for the main display; at the end
+// its usual mode and 100%.
 class RealDisplay {
 public:
     RealDisplay() {
