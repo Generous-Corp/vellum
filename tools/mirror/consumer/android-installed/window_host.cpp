@@ -3,8 +3,6 @@
 
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/events/main_thread_dispatcher.hpp>
-#include <vellum/render/gpu_pass.hpp>
-#include <vellum/render/gpu_surface.hpp>
 #include <vellum/view/android_window_host.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
@@ -12,11 +10,13 @@
 
 #include <android/log.h>
 #include <android/native_window_jni.h>
-#include <webgpu/webgpu_cpp.h>
+#include <dawn/dawn_proc.h>
+#include <dawn/native/DawnNative.h>
 
 #include <chrono>
 #include <memory>
 #include <thread>
+#include <utility>
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "VellumTest", __VA_ARGS__)
 
@@ -43,12 +43,33 @@ State& state() {
     return instance;
 }
 
+// The newest GPU, null once it is lost. The SDK does not offer the host's device, so this
+// stands between it and Dawn.
+WGPUDevice newest_gpu = nullptr;
+WGPURequestDeviceCallbackInfo gpu_request;
+
+WGPUFuture request_gpu(WGPUAdapter adapter, const WGPUDeviceDescriptor* descriptor,
+                       WGPURequestDeviceCallbackInfo request) {
+    gpu_request = request;
+    request.callback = [](WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView message,
+                          void* first, void* second) {
+        newest_gpu = device;
+        gpu_request.callback(status, device, message, first, second);
+    };
+    return dawn::native::GetProcs().adapterRequestDevice(adapter, descriptor, request);
+}
+
+void watch_for_gpus() {
+    DawnProcTable procs = dawn::native::GetProcs();
+    procs.adapterRequestDevice = request_gpu;
+    dawnProcSetProcs(&procs);
+}
+
 // The GPU stops working, as after a driver reset. One that already did is not counted again.
 void break_gpu() {
-    auto* gpu = state().host->gpu_surface();
-    if (!gpu || !vellum::render::GpuDevice::from_surface(*gpu)) return;
-    auto* device = static_cast<wgpu::Device*>(gpu->dawn_device_handle());
-    device->ForceLoss(wgpu::DeviceLostReason::Unknown, "test");
+    auto* gpu = std::exchange(newest_gpu, nullptr);
+    if (!gpu) return;
+    dawn::native::GetProcs().deviceForceLoss(gpu, WGPUDeviceLostReason_Unknown, {"test", 4});
     ++state().lost_gpus;
 }
 
@@ -95,6 +116,7 @@ void start(JNIEnv*, jclass) {
     const bool editor = vv::PluginViewHost::create(root, vv::PluginViewHost::Options{}) != nullptr;
     const bool first = vv::install_android_window_host();
     const bool second = vv::install_android_window_host();
+    watch_for_gpus();
     LOG("host-install early=%d editor=%d first=%d second=%d", early, editor, first, second);
 }
 
