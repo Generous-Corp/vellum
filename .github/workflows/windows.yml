@@ -72,6 +72,6 @@ jobs:
             tail -4 c.txt
             cmake --build "$b" --config Release > b.txt 2>&1; echo "$g build $?"; grep -E 'error|LNK' b.txt | head -20
             for m in "$b"/*.map; do n=$(basename "$m" .map); r=$("$b/Release/$n.exe"); rc=$?
-              cmake "-DMAP=$PWD/$m" -P probe/check.cmake > k.txt 2>&1; echo "RESULT $g $n exit=$rc [$r] map=$?"; grep -E 'runtime_error@std@@QEAA' "$m" | grep -oE '\?\?0runtime_error@std@@QEAA@(AEBV\?\$|PEBD).*' | sed -E 's/@DU.*1@@Z//' ; done
+              cmake "-DMAP=$(cygpath -m "$PWD")/$m" -P probe/check.cmake > k.txt 2>&1; echo "RESULT $g $n exit=$rc [$r] map=$?"; grep -E 'runtime_error@std@@QEAA' "$m" | grep -oE '\?\?0runtime_error@std@@QEAA@(AEBV\?\$|PEBD).*' | sed -E 's/@DU.*1@@Z//' ; done
           done
           exit 0
