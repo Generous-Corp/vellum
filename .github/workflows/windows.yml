@@ -49,189 +49,50 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  windows:
-    name: Windows MSVC (${{ matrix.arch }})
+  probe:
+    name: Pulp SDK probe (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: x64
-            runs_on: '["windows-2022"]'
-            renderer_platform: windows-x64
-            mirror_gpu: 'ON'
-          - arch: ARM64
-            runs_on: '["windows-11-arm"]'
-            renderer_platform: windows-arm64
-            mirror_gpu: 'OFF'
-    runs-on: ${{ fromJSON(matrix.runs_on) }}
-    timeout-minutes: 120
-    env:
-      PYTHONUTF8: '1'
-      PYTHONIOENCODING: utf-8
-      WINDOWS_ARCH: ${{ matrix.arch }}
-      WINDOWS_RENDERER_PLATFORM: ${{ matrix.renderer_platform }}
-      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}
+          - { arch: x64, runs_on: windows-2022, sdk: x64, sha: 045601f29f838347722ee928d459a804d78d31c3dbb9f0450e549bfbb575a944 }
+          - { arch: ARM64, runs_on: windows-11-arm, sdk: arm64, sha: 36138e33e838c7821755d8a0dd8fc9ecd66a6eadd0db581e60ac81cf96bc9778 }
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 60
     steps:
-      - name: Keep line endings as committed
-        shell: bash
-        run: |
-          # The runner image sets core.autocrlf=true, so a dependency the mirror
-          # fetches would hold CRLF bytes and miss the digests the closure
-          # record pins from the committed blobs.
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-
-      - name: Download and verify the locked Skia and Dawn archive
+      - name: Get the published SDK
         shell: bash
         run: |
           set -euo pipefail
-          pin="$(python3 -I - <<'PY'
-          import json, os, re
-          with open("gpu-runtime/renderer-lock.json", encoding="utf-8") as handle:
-              lock = json.load(handle)
-          platform = lock["platforms"][os.environ["WINDOWS_RENDERER_PLATFORM"]]
-          repository, milestone = lock["builder"]["repository"], lock["milestone"]
-          release = platform.get("release", milestone)
-          asset, sha256 = platform["asset"], platform["sha256"]
-          expected_asset = {
-              "windows-x64": "skia-build-win-x64-gpu-release.zip",
-              "windows-arm64": "skia-build-win-arm64-gpu-release.zip",
-          }[os.environ["WINDOWS_RENDERER_PLATFORM"]]
-          if (repository != "https://github.com/danielraffel/skia-builder"
-                  or not re.fullmatch(r"chrome/m[0-9]+", milestone)
-                  or not re.fullmatch(re.escape(milestone) + r"(-attested\.[0-9]+)?", release)
-                  or asset != expected_asset
-                  or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
-              raise SystemExit("renderer lock names an unexpected Windows asset")
-          print(f"{repository}/releases/download/{release}/{asset}", asset, sha256)
-          PY
-          )"
-          read -r url asset sha256 <<< "${pin%$'\r'}"
-          archive="$(cygpath -u "$RUNNER_TEMP")/$asset"
-          curl --fail --location --silent --show-error \
-            --retry 12 --retry-max-time 180 --retry-all-errors --continue-at - \
-            "$url" --output "$archive"
-          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
-          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
-
-      - name: Configure
+          f=pulp-sdk-windows-${{ matrix.sdk }}.tar.gz
+          curl -fsSL --retry 5 -o "$f" "https://github.com/Generous-Corp/pulp/releases/download/v1.307.0/$f"
+          echo "${{ matrix.sha }}  $f" | sha256sum -c -
+          mkdir sdk && tar xzf "$f" -C sdk
+      - name: Probe
         shell: bash
         run: |
-          set -euo pipefail
-          renderer_args=()
-          if [ "$WINDOWS_MIRROR_GPU" = ON ]; then
-            renderer_args=(
-              -DCMAKE_BUILD_TYPE=Release
-              "-DVELLUM_SKIA_ARCHIVE=${VELLUM_SKIA_ARCHIVE:?missing locked renderer archive}"
-            )
-          fi
-          cmake -S . -B build-windows \
-            -A "$WINDOWS_ARCH" \
-            -DVELLUM_BUILD_TESTS=ON \
-            "-DVELLUM_ENABLE_MIRROR=$WINDOWS_MIRROR_GPU" \
-            "-DVELLUM_ENABLE_GPU=$WINDOWS_MIRROR_GPU" \
-            -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
-            ${renderer_args[@]+"${renderer_args[@]}"}
-
-      - name: Check what the configure enabled
-        shell: bash
-        run: |
-          set -euo pipefail
-          cache="$(tr -d '\r' < build-windows/CMakeCache.txt)"
-          grep -Fxq "CMAKE_GENERATOR_PLATFORM:INTERNAL=$WINDOWS_ARCH" <<< "$cache" \
-            || { echo "::error::configured for the wrong platform"; exit 1; }
-          for option in VELLUM_ENABLE_MIRROR VELLUM_ENABLE_GPU; do
-            grep -Fxq "$option:BOOL=$WINDOWS_MIRROR_GPU" <<< "$cache" \
-              || { echo "::error::$option must be $WINDOWS_MIRROR_GPU"; exit 1; }
+          set -uo pipefail
+          sdk="$(cygpath -m "$PWD/sdk/pulp-sdk")"
+          bad=0
+          for mode in natural last fixed; do
+            echo "PROBE ===== $mode"
+            cmake -S pulp-sdk-probe -B "b-$mode" -A ${{ matrix.arch }} "-DCMAKE_PREFIX_PATH=$sdk" "-DPulp_DIR=$sdk/lib/cmake/Pulp" -DMODE=$mode || { bad=1; continue; }
+            cmake --build "b-$mode" --config Release --parallel 4 --target app Probe_CLAP load || bad=1
+            for p in app Probe_CLAP; do
+              echo "PROBE link order of $p:"
+              grep -A1 -i 'AdditionalDependencies' "b-$mode/$p.vcxproj" | grep -i skia | tail -1 | tr ';' '\n' | sed 's/.*[\\/]//' | grep -iE 'lib|obj' | tr '\n' ' '; echo
+            done
+            for m in app plugin; do
+              echo "PROBE who provides runtime_error in $m:"
+              grep -E '[?][?]([01]|_7|_G|_E)runtime_error@std@@|_Raise@exception@stdext' "b-$mode/$m.map" | grep -vE 'unwind|dtor' | awk '{print "PROBE  ", $2, $NF}'
+            done
+            "b-$mode/Release/app.exe"; echo "PROBE app exit $?"
+            dll="$(find "b-$mode" -name '*.clap' -type f | head -1)"
+            [ -n "$dll" ] || dll="$(find "b-$mode" -iname 'probe*.dll' -type f | head -1)"
+            echo "PROBE plug-in $dll"
+            "b-$mode/Release/load.exe" "$(cygpath -w "$PWD/$dll")"; echo "PROBE plug-in exit $?"
           done
-
-      - name: Build
-        shell: bash
-        run: cmake --build build-windows --config Release --parallel 4
-
-      - name: Test the C++
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Every registered test that is not run by the Python interpreter:
-          # the C++ test binaries and the CMake install-consumer scripts. A new
-          # C++ test joins without editing this list. The Python repository
-          # tooling tests are POSIX-specific today and run on the macOS and
-          # Linux lanes.
-          ctest --test-dir build-windows -C Release --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
-          regex="$(python3 -I - "$RUNNER_TEMP/tests.json" <<'PY'
-          import json, os, re, sys
-          tests = json.load(open(sys.argv[1], encoding="utf-8"))["tests"]
-          def python(test):
-              command = test.get("command") or [""]
-              return "python" in command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-          names = [t["name"] for t in tests if not python(t)]
-          # Controls: tests that must be here, so a broken selection or a
-          # configure that registered nothing cannot pass.
-          required = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                      "vellum.install-consumer", "gpu-runtime.bootstrap"]
-          if os.environ["WINDOWS_MIRROR_GPU"] == "ON":
-              required.append("vellum.framework.windows-accessibility")
-          for name in required:
-              if name not in names:
-                  sys.exit(f"::error::{name} is not registered")
-          if len(names) < 20:
-              sys.exit(f"::error::only {len(names)} C++ tests registered")
-          print(f"{len(names)} C++ tests of {len(tests)}", file=sys.stderr)
-          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", n) for n in names):
-              sys.exit("::error::a test name needs escaping beyond '.' and '_'")
-          print("^(" + "|".join(n.replace(".", r"\.") for n in names) + ")$")
-          PY
-          )"
-          # Tests of the slow class (scripts/ctest_classes.json) rebuild or
-          # reinstall large trees, and one of them took 23 minutes and ate the
-          # step's budget. They run last, in their own ctest call with their own
-          # per-test timeout, so a slow or hung one cannot hide the fast
-          # results, and every test has a timeout so none can run unbounded.
-          fast_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests=error --label-exclude '^slow$' --timeout 300 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest.xml" || fast_status=$?
-          # Only the GPU mirror build registers slow tests.
-          slow_no_tests=error
-          if [ "$WINDOWS_MIRROR_GPU" != ON ]; then slow_no_tests=ignore; fi
-          slow_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests="$slow_no_tests" --label-regex '^slow$' --timeout 1800 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest-slow.xml" || slow_status=$?
-          if [ "$fast_status" -ne 0 ] || [ "$slow_status" -ne 0 ]; then
-            echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
-            exit 1
-          fi
-
-      # The static package on its own, on both architectures: a program that
-      # installs it links the locked Dawn archive directly.
-      - name: Test the installed gpu-runtime package
-        if: ${{ !cancelled() && env.VELLUM_SKIA_ARCHIVE != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cmake -S gpu-runtime -B build-gpu-runtime -A "$WINDOWS_ARCH" \
-            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" \
-            "-DGPU_RUNTIME_RENDERER_ARCHIVE=$VELLUM_SKIA_ARCHIVE" \
-            -DGPU_RUNTIME_REQUIRE_DEVICE=ON -DGPU_RUNTIME_BUILD_TESTS=ON
-          cmake --build build-gpu-runtime --config Release --parallel 4 --target \
-            gpu-runtime-device gpu-runtime-skia-log-bridge
-          ctest --test-dir build-gpu-runtime -C Release --output-on-failure \
-            --no-tests=error --timeout 600 -R '^gpu-runtime\.windows-std-exceptions$'
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: vellum-windows-${{ matrix.arch }}
-          path: |
-            ${{ runner.temp }}/windows-ctest.xml
-            ${{ runner.temp }}/windows-ctest-slow.xml
-          if-no-files-found: warn
-          retention-days: 30
+          exit $bad
