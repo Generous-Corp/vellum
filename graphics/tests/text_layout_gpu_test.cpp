@@ -263,14 +263,15 @@ void wrapping() {
 void alignment() {
     const float x = 40.0F;
     const float width = 200.0F;
-    const auto word = [&](TextAlign align) {
-        const auto shot =
-            draw(one_text(text_node("word", {x, 40.0F, width, 20.0F}, "Hi", TextLayout{.align = align})));
-        return ink(shot, kEverywhere);
+    const auto word = [&](float left, TextAlign align) {
+        return text_node("word", {left, 40.0F, width, 20.0F}, "Hi", TextLayout{.align = align});
     };
-    const auto start = word(TextAlign::start);
-    const auto center = word(TextAlign::center);
-    const auto end = word(TextAlign::end);
+    const auto start_shot = draw(one_text(word(x, TextAlign::start)));
+    const auto center_shot = draw(one_text(word(x, TextAlign::center)));
+    const auto end_shot = draw(one_text(word(x, TextAlign::end)));
+    const auto start = ink(start_shot, kEverywhere);
+    const auto center = ink(center_shot, kEverywhere);
+    const auto end = ink(end_shot, kEverywhere);
     expect(start.left >= 40 && start.left <= 43, "start alignment sits at the left edge",
            start.text());
     const float middle = 0.5F * static_cast<float>(center.left + center.right);
@@ -278,8 +279,20 @@ void alignment() {
            center.text());
     expect(end.right <= 241 && end.right >= 237, "end alignment sits at the right edge",
            end.text());
-    expect(start.count == center.count && center.count == end.count,
-           "alignment moves the glyphs without changing them");
+    // Compared at the same place: a glyph moved by part of a pixel covers other
+    // pixels, and how many depends on the system's font rasterizer.
+    const float slack = width - measure(word(x, TextAlign::start)).metrics.width;
+    const auto centered = draw(one_text(word(x + slack * 0.5F, TextAlign::start)));
+    const auto ended = draw(one_text(word(x + slack, TextAlign::start)));
+    expect(same_pixels(center_shot, centered) && same_pixels(end_shot, ended),
+           "alignment moves the glyphs without changing them",
+           center.text() + " against " + ink(centered, kEverywhere).text() + "; " + end.text() +
+               " against " + ink(ended, kEverywhere).text());
+    const auto beside = draw(one_text(word(x + slack * 0.5F + 0.5F, TextAlign::start)));
+    expect(ink(beside, kEverywhere).count > 0 && !same_pixels(center_shot, beside),
+           "control: a word half a pixel off its aligned place is seen");
+    expect(!same_pixels(start_shot, center_shot) && !same_pixels(center_shot, end_shot),
+           "control: the three alignments draw in different places");
 
     const Rect box{40.0F, 40.0F, 150.0F, 20.0F};
     const std::string text = "aa bb cc dd ee ff gg hh ii jj kk";
