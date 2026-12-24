@@ -29,7 +29,8 @@ is the one the next release of that version would carry. The release identity
             that contains the change; and never while a release tag's GPU
             proof or provenance run, or any SDK finalizer run, is waiting,
             queued or in progress. A push whose commit release-tag.yml would
-            tag always starts one, because require_green holds that tag for it.
+            tag starts one, because require_green holds that tag for it, unless
+            a dry run of equivalent source is already green.
 
   failures  a Markdown list of a run's failed jobs: the step, the first error
             lines and the job's URL. release-watchdog.yml puts it in its issue.
@@ -239,12 +240,15 @@ def waiting_release(root: Path, commit: str) -> str | None:
 
 
 def gate(root: Path, event: str, before: str, after: str, runs: object,
-         release_tag: str | None = None) -> tuple[bool, str]:
+         release_tag: str | None = None, green: str | None = None) -> tuple[bool, str]:
     """Whether this release-tag.yml run starts a dry run, and why.
 
     `release_tag` is the tag this push's commit would get. require_green waits
-    for this run's dry run before that tag is made, so it always starts.
+    for this run's dry run before that tag is made, so one starts unless
+    `green` names a dry run that lets the tag be made at once.
     """
+    if release_tag and green:
+        return False, f"{green} already passed on source equivalent to {after}, so {release_tag} needs no other"
     if release_tag:
         return True, f"{release_tag} is waiting for a green dry run of {after}"
     in_flight = busy(runs)
@@ -386,6 +390,17 @@ def judge(tag: str, runs: list[dict], read: Callable[[str, str], list[dict]]) ->
     return ("pending", f"{tag} has not finished " + ", ".join(waiting)) if waiting else ("passed", tag)
 
 
+def already_green(root: Path, commit: str, version: str,
+                  read: Callable[[str, str], list[dict]] = gh_rows) -> str | None:
+    """The dry run that already lets `version` be tagged on `commit`, or None when there is none or it is unknown."""
+    try:
+        tag, runs = newest_dry_run(equivalent_commits(root, commit), version, read)
+        return tag if runs and judge(tag, runs, read)[0] == "passed" else None
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as error:
+        print(f"the newest dry run could not be read ({type(error).__name__}), so another starts", file=sys.stderr)
+        return None
+
+
 def require_green(root: Path, commit: str, version: str, run_id: str,
                   read: Callable[[str, str], list[dict]] = gh_rows, clock: Callable[[], float] = time.monotonic,
                   sleep: Callable[[float], None] = time.sleep) -> str:
@@ -481,9 +496,10 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "gate":
+            waiting = waiting_release(ROOT, args.after) if args.event == "push" else None
             run, reason = gate(ROOT, args.event, args.before, args.after,
-                               json.loads(args.runs.read_text(encoding="utf-8")),
-                               waiting_release(ROOT, args.after) if args.event == "push" else None)
+                               json.loads(args.runs.read_text(encoding="utf-8")), waiting,
+                               already_green(ROOT, args.after, waiting[1:]) if waiting else None)
             print(f"run={'true' if run else 'false'}")
             print(reason, file=sys.stderr)
             return 0
