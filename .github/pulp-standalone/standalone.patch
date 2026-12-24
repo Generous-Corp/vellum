@@ -90,10 +90,10 @@ index dd3b0bb11d..c1c3ff84d4 100644
      src/standalone_panel_installer.cpp
 diff --git a/core/format/include/pulp/format/audio_midi_settings.hpp b/core/format/include/pulp/format/audio_midi_settings.hpp
 new file mode 100644
-index 0000000000..f4936b4faa
+index 0000000000..3ea03b5f08
 --- /dev/null
 +++ b/core/format/include/pulp/format/audio_midi_settings.hpp
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,93 @@
 +#pragma once
 +
 +/// @file audio_midi_settings.hpp
@@ -156,10 +156,12 @@ index 0000000000..f4936b4faa
 +    virtual void refresh() = 0;
 +    /// Restart audio with the selection and save it. False when it could not
 +    /// start that way; the app then went back to its last working settings.
-+    /// That can fail too, and audio is then off until an `apply()` works, so a
-+    /// form should say when audio is off. Either way the rows now show the
-+    /// settings the app has.
++    /// That can fail too: `audio_running()` then answers false until an
++    /// `apply()` works. Either way the rows now show the settings the app has.
 +    virtual bool apply() = 0;
++    /// Whether the app's audio runs now. A form should tell the user when it
++    /// does not.
++    virtual bool audio_running() const = 0;
 +
 +  protected:
 +    ~AudioMidiSettings() = default;
@@ -209,10 +211,10 @@ index 6a0abb3064..d7d48170c5 100644
      /// Who calls `tick()` while attached.
 diff --git a/core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp b/core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp
 new file mode 100644
-index 0000000000..ffe8586694
+index 0000000000..9cb1569cb4
 --- /dev/null
 +++ b/core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,35 @@
 +#pragma once
 +
 +// The settings a StandaloneApp hands to an Audio/MIDI settings form
@@ -240,6 +242,7 @@ index 0000000000..ffe8586694
 +    }
 +    void refresh() override;
 +    bool apply() override;
++    bool audio_running() const override;
 +
 +  private:
 +    StandaloneApp& app_;
@@ -462,10 +465,10 @@ index f890d7d65a..0188b618e1 100644
      // opens, so an editor's update bridge reads a live service at once.
 diff --git a/core/format/src/standalone_audio_midi_settings.cpp b/core/format/src/standalone_audio_midi_settings.cpp
 new file mode 100644
-index 0000000000..a43a6fb545
+index 0000000000..1818dc184c
 --- /dev/null
 +++ b/core/format/src/standalone_audio_midi_settings.cpp
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,55 @@
 +#include <pulp/format/detail/standalone_audio_midi_settings.hpp>
 +
 +#include <pulp/format/standalone.hpp>
@@ -514,6 +517,10 @@ index 0000000000..a43a6fb545
 +    const bool applied = app_.apply_config(model_.config());
 +    refresh();
 +    return applied;
++}
++
++bool StandaloneAudioMidiSettings::audio_running() const {
++    return app_.is_running();
 +}
 +
 +} // namespace pulp::format::detail
@@ -2108,7 +2115,7 @@ index 0000000000..fe503849e6
 +
 +} // namespace pulp::format::detail
 diff --git a/docs/guides/editor-host-contract.md b/docs/guides/editor-host-contract.md
-index d603bdc744..8a32a9b36d 100644
+index d603bdc744..7d1c51ca65 100644
 --- a/docs/guides/editor-host-contract.md
 +++ b/docs/guides/editor-host-contract.md
 @@ -27,6 +27,8 @@ choose at run time.
@@ -2116,7 +2123,7 @@ index d603bdc744..8a32a9b36d 100644
  | `EditorAutomation` | Optional `capture_png` / `inject_input` / `observe` provider, so tooling can see and drive any editor. |
  | `EditorAutomationRequests` | Optional status-reporting form of `observe` and `inject_input` on the same object (`editor_automation_requests.hpp`): each returns an `AutomationResult` with a status, a JSON reply, and a reason. Found with `automation_requests_of()`. |
 +| `EditorDropTarget` | Optional interface on the same object as `Editor` (`editor_drop_target.hpp`) for files and text that a host's own window receives: `drag_moved`, then one `dropped` or `drag_left`. Found with `editor_drop_target_of()`. The standalone's SDL window uses it. |
-+| `AudioMidiSettings` | Host extension (`audio_midi_settings.hpp`) that only a standalone's Audio/MIDI settings form gets: the rows to show, the selection, and `apply`. Found with `audio_midi_settings_of()`. |
++| `AudioMidiSettings` | Host extension (`audio_midi_settings.hpp`) that only a standalone's Audio/MIDI settings form gets: the rows to show, the selection, `apply`, and whether audio runs. Found with `audio_midi_settings_of()`. |
  
  Roles are `editor`, `inspector` and `settings`; several editors, of one role or
  several, can be alive at once over one processor.
@@ -3327,10 +3334,10 @@ index 0000000000..25ff773561
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_window.cpp b/test/test_standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..5e78f52635
+index 0000000000..5c3820c678
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,953 @@
+@@ -0,0 +1,956 @@
 +// test_standalone_contract_editor_sdl_window.cpp: the contract-editor standalone's SDL window,
 +// on SDL's dummy video driver with a recording editor. No display is needed, so
 +// it runs on every desktop platform, macOS included, where the app itself uses
@@ -3523,6 +3530,9 @@ index 0000000000..5e78f52635
 +            applied = selected;
 +        selected = applied;
 +        return works;
++    }
++    bool audio_running() const override {
++        return true;
 +    }
 +    bool works = true;
 +    int selected = -1, applied = 0, refreshes = 0;
@@ -4285,7 +4295,7 @@ index 0000000000..5e78f52635
 +    CHECK(contract_log().live == 0);
 +}
 diff --git a/test/test_standalone_settings_model.cpp b/test/test_standalone_settings_model.cpp
-index 84c4e66ab5..579406570a 100644
+index 84c4e66ab5..16fe16dcfb 100644
 --- a/test/test_standalone_settings_model.cpp
 +++ b/test/test_standalone_settings_model.cpp
 @@ -4,12 +4,14 @@
@@ -4320,7 +4330,7 @@ index 84c4e66ab5..579406570a 100644
      }
      void close() override {
          inner_->close();
-@@ -659,6 +662,106 @@ TEST_CASE("after a failed Apply that could not restore, the next valid Apply res
+@@ -659,6 +662,118 @@ TEST_CASE("after a failed Apply that could not restore, the next valid Apply res
      app.stop();
  }
  
@@ -4375,8 +4385,20 @@ index 84c4e66ab5..579406570a 100644
 +    choose_buffer("1024");
 +    REQUIRE(buffer().starts_with("1024"));
 +    REQUIRE_FALSE(settings.apply());
++    CHECK(settings.audio_running());
 +    CHECK(app.is_running());
 +    CHECK(app.config().buffer_size == 512);
++    CHECK(buffer().starts_with("512"));
++
++    // Going back fails too: the same answer from apply(), but audio is off.
++    gate.fail = true;
++    choose_buffer("256");
++    REQUIRE_FALSE(settings.apply());
++    CHECK_FALSE(settings.audio_running());
++    CHECK(buffer().starts_with("512"));
++    gate.fail = false;
++    REQUIRE(settings.apply());
++    CHECK(settings.audio_running());
 +    CHECK(buffer().starts_with("512"));
 +    app.stop();
 +}

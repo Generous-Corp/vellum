@@ -116,7 +116,7 @@ consumer)
   grep -q "native window: yes, saved value 0.75" run-2.log
   grep -q "detached after" run-2.log
   # The app's own settings form: opened, applied and seen by the app.
-  grep -q "form: 256 to 512 applied: yes" run-1.log
+  grep -q "form: 256 to 512 applied: yes, audio running: yes" run-1.log
   grep -q "app: buffer 512" run-1.log
   if [ "$2" = vellum ] && [ "${RUNNER_OS:-}" = Windows ]; then
     app=$(find "$work/build" -type f -name '*Vellum*App*.exe' | head -1); echo "vellum app: $app"

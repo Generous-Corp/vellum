@@ -83,8 +83,9 @@ class Form final : public format::Editor {
                     row.items[i].substr(0, 3) == "512")
                     settings_->select(row.setting, static_cast<int>(i));
         const bool applied = settings_->apply();
-        std::printf("form: %s to %s applied: %s\n", before.c_str(), buffer().c_str(),
-                    applied ? "yes" : "no");
+        std::printf("form: %s to %s applied: %s, audio running: %s\n", before.c_str(),
+                    buffer().c_str(), applied ? "yes" : "no",
+                    settings_->audio_running() ? "yes" : "no");
     }
 
   private:
