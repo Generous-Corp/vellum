@@ -10,6 +10,8 @@ compile no Vellum implementation source and set no mirror build macro.
 - `vellum-installed-ios-extension` is an AUv3 `.appex` built with
   `APPLICATION_EXTENSION_API_ONLY`. Only its Info.plist names the SDK's controller
   class, so the runner checks that the class is in the binary.
+- `vellum-installed-ios-second-skia-first` and `-last` also link another
+  `SkCanvas`. The link must fail with a duplicate symbol.
 
 The runner links all of them for the device and the simulator, and checks that no
 binary loads a library that iOS does not provide. The package rejects an iPhoneOS
