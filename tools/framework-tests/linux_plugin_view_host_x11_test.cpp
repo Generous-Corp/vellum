@@ -19,6 +19,10 @@ namespace {
 
 using vellum::view::PluginViewHost;
 
+// Xvfb resets when its last client leaves and refuses connections meanwhile, so
+// the next case would skip. One connection stays open across the cases.
+[[maybe_unused]] Display* const keep_server_alive = XOpenDisplay(nullptr);
+
 FRAMEWORK_TEST(x11_child_attaches_resizes_and_maps) {
     Display* display = XOpenDisplay(nullptr);
     if (!display) {
