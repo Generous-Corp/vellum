@@ -1,8 +1,8 @@
-// A Windows editor window without a GPU: one that asked for none, one whose GPU
-// fails to start, and one that loses it later. The colours are read back from
-// the picture that Windows makes of the window, and from the screen too unless
-// another window covers it, because drawing that the window accepts can still
-// stay invisible.
+// What a Windows editor window shows without a GPU: one that asked for none, one
+// whose GPU fails to start, and one that loses it later. Also what it shows
+// before it may present. The colours are read back from the picture that Windows
+// makes of the window, and from the screen too unless another window covers it,
+// because drawing that the window accepts can still stay invisible.
 
 #include "framework_test.hpp"
 #include "windows_test_window.hpp"
@@ -63,10 +63,12 @@ struct Scene : View {
     uint32_t right = 0x20A060;
     std::function<void()> next_paint;  // runs once, before anything is drawn
     std::function<void()> next_resize;
+    int paints = 0;
     void on_resized() override {
         if (const auto call = std::exchange(next_resize, nullptr)) call();
     }
     void paint(vellum::canvas::Canvas& canvas) override {
+        ++paints;
         if (const auto call = std::exchange(next_paint, nullptr)) call();
         canvas.set_fill_color(vellum::canvas::Color::hex(left));
         canvas.fill_rect(0, 0, 200, 300);
@@ -90,11 +92,11 @@ struct Editor {
     std::unique_ptr<PluginViewHost> host;
     float scale;
 
-    explicit Editor(bool use_gpu, float with_scale = 1.0f, bool needs_gpu = false)
+    explicit Editor(bool use_gpu, float with_scale = 1.0f, bool needs_gpu = false,
+                    PluginViewHost::Options options = {})
         : scale(with_scale) {
         root.set_bounds({0, 0, 400, 300});
         root.set_requires_gpu_host(needs_gpu);
-        PluginViewHost::Options options;
         options.size = {400, 300};
         options.use_gpu = use_gpu;
         host = PluginViewHost::create(root, options);
@@ -112,20 +114,21 @@ struct Editor {
         ClientToScreen(window(), &point);
         return point;
     }
-    bool shows_scene() const {
+    bool shows_scene() const { return shows(root.left, root.right); }
+    bool shows(uint32_t left, uint32_t right) const {
         const bool shown = run_until([&] {
             const WindowPicture picture(window());
-            return picture.at(on_screen(10, 200)).is(root.left) &&
-                   picture.at(on_screen(390, 290)).is(root.right) &&
-                   picture.at(on_screen(190, 200)).is(root.left) &&
-                   picture.at(on_screen(210, 200)).is(root.right);
+            return picture.at(on_screen(10, 200)).is(left) &&
+                   picture.at(on_screen(390, 290)).is(right) &&
+                   picture.at(on_screen(190, 200)).is(left) &&
+                   picture.at(on_screen(210, 200)).is(right);
         }, 5);
         if (!shown) {
             const WindowPicture picture(window());
             framework_test::print("left", picture.at(on_screen(10, 200)));
             framework_test::print("right", picture.at(on_screen(390, 290)));
-            std::printf("  expected %06x %06x\n", static_cast<unsigned>(root.left),
-                        static_cast<unsigned>(root.right));
+            std::printf("  expected %06x %06x\n", static_cast<unsigned>(left),
+                        static_cast<unsigned>(right));
         }
         return shown;
     }
@@ -273,6 +276,34 @@ FRAMEWORK_TEST(an_editor_that_loses_its_gpu_is_painted_and_gets_it_back) {
     CHECK(e.shows_scene());
     CHECK((states == std::vector<State>{State::pending, State::ready, State::unavailable,
                                         State::pending, State::ready}));
+}
+
+// A caller that defers the first frame gets the background and no view, while
+// scripts already run.
+FRAMEWORK_TEST(a_deferred_editor_shows_its_background_until_it_may_present) {
+    const Environment allow(allow_software, "1");
+    constexpr uint32_t background = 0x405060;
+    for (const bool use_gpu : {false, true}) {
+        PluginViewHost::Options options;
+        options.defer_presentation = true;
+        options.background_rgb = background;
+        Editor e(use_gpu, 1.0f, false, options);
+        int polls = 0;
+        e.host->set_idle_callback([&] { ++polls; });
+        e.host->attach_to_parent(e.parent);
+        if (use_gpu && !has_gpu(e)) return;
+        CHECK(e.host->present_first_frame());
+        CHECK(e.shows(background, background));
+        // A view that changes does not end the wait either.
+        e.recolour(0x3050F0, 0xF0E020);
+        const int before = polls;
+        CHECK(run_until([&] { return polls > before + 5; }, 5));
+        CHECK(e.shows(background, background));
+        CHECK(e.root.paints == 0);
+        e.host->resume_presentation();
+        CHECK(e.shows_scene());
+        CHECK(e.root.paints > 0);
+    }
 }
 
 // As after a driver reset or update.
