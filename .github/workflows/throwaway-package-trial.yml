@@ -26,11 +26,11 @@ env:
 
 jobs:
   sample:
-    name: throwaway-sample (windows-x64)
-    runs-on: windows-2022
+    name: throwaway-sample (windows-arm64)
+    runs-on: windows-11-arm
     timeout-minutes: 40
     env:
-      SDK_PLATFORM: windows-x64
+      SDK_PLATFORM: windows-arm64
       PYTHONUTF8: "1"
       CCACHE_DISABLE: "1"
     steps:
@@ -58,8 +58,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/package"
-          gh api repos/Generous-Corp/vellum/actions/artifacts/17797588164/zip > "$RUNNER_TEMP/package.zip"
-          echo "bd4ff01a9f87f5cd8735cf1a8a8acd8ce82bea696706933b72a95be440d782dd *$RUNNER_TEMP/package.zip" | tr '\\' / | sha256sum -c -
+          gh api repos/Generous-Corp/vellum/actions/artifacts/17798876532/zip > "$RUNNER_TEMP/package.zip"
+          echo "6cff3294c976872cb71d9d68db43eb5fa273ebe3e4b7e64642b4fd73d310a173 *$RUNNER_TEMP/package.zip" | tr '\\' / | sha256sum -c -
           python3 -I -m zipfile -e "$RUNNER_TEMP/package.zip" "$RUNNER_TEMP/package"
 
       - name: Fetch and verify the pinned Pulp view-audio archive
@@ -83,5 +83,5 @@ jobs:
         shell: bash
         run: |
           python3 -I scripts/throwaway_sample_probe.py "$SDK_PLATFORM" \
-            "$RUNNER_TEMP/package/sdk/vellum-sdk-0.2.12-windows-x64.tar.gz" \
+            "$RUNNER_TEMP/package/sdk/vellum-sdk-0.2.12-windows-arm64.tar.gz" \
             "$RUNNER_TEMP/pulp-view-audio-archive.json" "$RUNNER_TEMP/probe"
