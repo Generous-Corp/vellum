@@ -590,11 +590,14 @@ jobs:
         startsWith(github.event.workflow_run.head_branch, 'dry-run/v')) &&
       github.event.workflow_run.conclusion == 'success'
     # The finalizer mutates repository-wide release state (including `latest`),
-    # so every tag must share one exclusion window from draft selection through
-    # publication and recovery. Dry-run cleanup shares this lock so a rerun
-    # cannot finalize a draft while another run deletes it.
+    # so every release tag must share one exclusion window from draft selection
+    # through publication and recovery. A dry run touches only its own tag's draft
+    # and never `latest`, so its finalizer and cleanup share a lock of their own:
+    # a rerun cannot finalize a draft while another run deletes it. GitHub cancels
+    # a job waiting in a group when another arrives, so a dry run in the release
+    # group could cancel a waiting release.
     concurrency:
-      group: sdk-release-finalize
+      group: ${{ startsWith(github.event.workflow_run.head_branch, 'dry-run/v') && format('sdk-release-finalize-{0}', github.event.workflow_run.head_branch) || 'sdk-release-finalize' }}
       cancel-in-progress: false
     environment: app-key
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
@@ -1522,7 +1525,7 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       startsWith(github.event.workflow_run.head_branch, 'dry-run/v')
     concurrency:
-      group: sdk-release-finalize
+      group: ${{ startsWith(github.event.workflow_run.head_branch, 'dry-run/v') && format('sdk-release-finalize-{0}', github.event.workflow_run.head_branch) || 'sdk-release-finalize' }}
       cancel-in-progress: false
     environment: app-key
     runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || '["ubuntu-latest"]') }}
