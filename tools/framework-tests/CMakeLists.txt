@@ -1369,7 +1369,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     # test at a time.
     foreach(_linux_display_test IN ITEMS linux-sdl-window-x11 linux-sdl-window-x11-control
             linux-plugin-view-host-x11 linux-plugin-view-host-x11-pixels)
-        set_property(TEST vellum.framework.${_linux_display_test} APPEND PROPERTY
+        set_tests_properties(vellum.framework.${_linux_display_test} PROPERTIES
             RESOURCE_LOCK vellum-x11-display)
     endforeach()
 else()
