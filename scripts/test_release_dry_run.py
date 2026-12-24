@@ -1542,7 +1542,7 @@ class Wiring(unittest.TestCase):
 
 class IOSSdkReleaseContract(unittest.TestCase):
     def test_publication_companion_gate_matches_each_platform_contract(self) -> None:
-        for platform in ("darwin-x64", *matrix.IOS_PLATFORMS, "darwin-arm64"):
+        for platform in ("darwin-x64", *matrix.IOS_PLATFORMS, "windows-arm64", "darwin-arm64"):
             with self.subTest(platform=platform):
                 done = subprocess.run(
                     [sys.executable, "-I", "scripts/sdk_release_matrix.py", "publication-companions",
@@ -1697,8 +1697,9 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 ))
         self.assertTrue(matrix.application_profile("darwin-universal"))
 
-    def test_ios_publication_has_only_sdk_assets_and_receipts(self) -> None:
-        for platform in matrix.IOS_PLATFORMS:
+    def test_sdk_only_publication_has_only_sdk_assets_and_receipts(self) -> None:
+        # The gpu-runtime and RmlUi companions are built for darwin-arm64 only.
+        for platform in (*matrix.IOS_PLATFORMS, "windows-arm64"):
             with self.subTest(platform=platform):
                 self.assertEqual(matrix.publication_contract(platform),
                                  {"companions": False, "web_payload": False})
