@@ -15,8 +15,9 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 MINIMUM_IOS = "16.3"
-CONSUMER_FILES = ("CMakeLists.txt", "ExtensionInfo.plist.in", "app_main.mm", "extension_main.mm",
+CONSUMER_FILES = ("CMakeLists.txt", "ExtensionInfo.plist.in", "extension_main.mm",
                   "other_skia.cpp", "other_skia.hpp", "second_skia_main.mm")
+FRAMEWORK_SOURCES = ("ios_au_editor_controller_test.mm", "ios_installed_app_test.mm")
 APPS = ("vellum-installed-ios-auv3", "vellum-installed-ios-app")
 EXTENSION = "vellum-installed-ios-app.app/PlugIns/vellum-installed-ios-extension.appex/vellum-installed-ios-extension"
 CONTROLLER_CLASS = "_OBJC_CLASS_$_VellumAUv3EditorController"
@@ -28,7 +29,7 @@ def stage_consumer(destination: Path) -> None:
     destination.mkdir(parents=True)
     inputs = (
         *(ROOT / "tools/mirror/consumer/ios-installed" / name for name in CONSUMER_FILES),
-        ROOT / "tools/framework-tests/ios_au_editor_controller_test.mm",
+        *(ROOT / "tools/framework-tests" / name for name in FRAMEWORK_SOURCES),
         ROOT / "tools/mirror/consumer/ios-auv3/run_ios_sim.sh",
     )
     staged_support = Path(__file__).resolve().parent / "consumer"
