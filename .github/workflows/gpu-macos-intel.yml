@@ -74,7 +74,7 @@ jobs:
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
             -DVELLUM_ENABLE_ADDRESS_SANITIZER=ON \
             -DVELLUM_ENABLE_MIRROR=ON
-          names="plugin-view-host-teardown plugin-view-host-reentrant-paint plugin-view-host-pointer-move host-pointer-session"
+          names="plugin-view-host-teardown plugin-view-host-reentrant-paint plugin-view-host-pointer-move host-pointer-session design-frame-host-param"
           targets=""
           for name in $names; do targets="$targets vellum-framework-$name-test"; done
           cmake --build build --parallel 3 --target $targets
@@ -126,4 +126,6 @@ jobs:
           cp .proof/reorder_list.cpp $view/src/reorder_list.cpp
           cp .proof/reorder_list.hpp $view/include/vellum/view/reorder_list.hpp
           check reorder-on-cancel host-pointer-session "FAIL a_cancelled_drag_does_not_reorder_a_list"
+          sed -i '' '/emit_element_changed(drag_, 0.0f);/d' $view/src/design_frame_view.cpp
+          check no-write-on-cancel design-frame-host-param "FAIL A cancel puts a press-flash"
           exit "$bad"
