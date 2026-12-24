@@ -30,6 +30,8 @@ set(VELLUM_RMLUI_STB_IMAGE_WRITE_SHA256
 set(VELLUM_RMLUI_STB_IMAGE_WRITE "" CACHE FILEPATH
     "Local stb_image_write.h to use instead of downloading it (still hash-checked)")
 
+include("${CMAKE_CURRENT_LIST_DIR}/VellumDownloadPinned.cmake")
+
 function(vellum_rmlui_fetch_dependencies)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     set(CMAKE_C_VISIBILITY_PRESET hidden)
@@ -148,12 +150,10 @@ function(vellum_rmlui_fetch_dependencies)
     if(VELLUM_RMLUI_STB_IMAGE_WRITE)
         file(MAKE_DIRECTORY "${_stb_dir}")
         configure_file("${VELLUM_RMLUI_STB_IMAGE_WRITE}" "${_stb_header}" COPYONLY)
-    elseif(NOT EXISTS "${_stb_header}")
-        file(DOWNLOAD
+    else()
+        vellum_download_pinned(
             "https://raw.githubusercontent.com/nothings/stb/${VELLUM_RMLUI_STB_COMMIT}/stb_image_write.h"
-            "${_stb_header}"
-            EXPECTED_HASH "SHA256=${VELLUM_RMLUI_STB_IMAGE_WRITE_SHA256}"
-            TLS_VERIFY ON)
+            "${_stb_header}" "${VELLUM_RMLUI_STB_IMAGE_WRITE_SHA256}")
     endif()
     file(SHA256 "${_stb_header}" _stb_actual)
     if(NOT _stb_actual STREQUAL VELLUM_RMLUI_STB_IMAGE_WRITE_SHA256)

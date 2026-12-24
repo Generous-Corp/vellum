@@ -311,13 +311,152 @@ class GatesTest(unittest.TestCase):
         match = re.search(r"^upstream_at\(\) \{\n.*?^\}\n", text, re.S | re.M)
         self.assertIsNotNone(match)
         src = Path(self.tmp.name) / "src"
-        script = f'CACHE={self.tmp.name}/c; UPSTREAM_SRC={src}; UPSTREAM_URL={secret_url}\n' + match.group(0) + "\nupstream_at x 0000\n"
+        script = f'CHECKOUTS={self.tmp.name}/c; UPSTREAM_SRC={src}; UPSTREAM_URL={secret_url}\n' + match.group(0) + "\nupstream_at x 0000\n"
         result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("fake-secret", result.stdout + result.stderr)
         self.assertNotIn(secret_url, result.stdout + result.stderr)
         self.assertIn("cannot clone", result.stderr)
 
+
+
+class UpstreamCheckoutTest(unittest.TestCase):
+    """Two runs that share a host's cache each read the upstream commit they asked for."""
+
+    # Stands in for the observatory: once both runs hold their checkout, each
+    # must still be at the commit its cursor names.
+    STUB = ("import os, pathlib, subprocess, sys, time\n"
+            "if sys.argv[1] == 'needs-verify':\n"
+            "    print('yes: checkout fixture'); raise SystemExit(0)\n"
+            "pulp, want = (sys.argv[sys.argv.index(flag) + 1] for flag in ('--pulp-repo', '--pulp-target'))\n"
+            "probe = pathlib.Path(os.environ['PROBE'])\n"
+            "(probe / f'ready.{want}').write_text(pulp)\n"
+            "deadline = time.monotonic() + 60\n"
+            "while len(list(probe.glob('ready.*'))) < 2:\n"
+            "    if time.monotonic() > deadline: sys.exit('the other run never got its checkout')\n"
+            "    time.sleep(0.05)\n"
+            "time.sleep(0.5)\n"
+            "head = subprocess.check_output(['git', '-C', pulp, 'rev-parse', 'HEAD'], text=True).strip()\n"
+            "if (head, pathlib.Path(pulp, 'x').read_text()) != (want, os.environ['EXPECT']):\n"
+            "    sys.exit(f'asked for {want}, reading {head}')\n")
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.cache = self.root / "worktrees/cache"
+        self.upstream = self.root / "upstream"
+        self.commits = [self.commit(self.upstream, "x", text) for text in ("one", "two")]
+
+    def commit(self, repo: Path, name: str, text: str) -> str:
+        if not repo.exists():
+            repo.mkdir()
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "config", "user.email", "test@example.com")
+            git(repo, "config", "user.name", "Test")
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", text[:20])
+        return subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+    def start(self, name: str, sha: str, expect: str, source: str) -> subprocess.Popen[str]:
+        repo = self.root / name
+        self.commit(repo, "tools/provenance/observatory.py", self.STUB)
+        self.commit(repo, "provenance/pulp-observatory/cursor.json", json.dumps({"pulp": {"last_scanned_commit": sha}}))
+        self.commit(repo, "scripts/gates.sh", (SCRIPTS / "gates.sh").read_text(encoding="utf-8"))
+        env = {**os.environ, "GATES_ONLY": "observatory-events", "PULP_WORKTREES_ROOT": str(self.root / "worktrees"),
+               "VELLUM_GATES_CACHE": str(self.cache), "VELLUM_GATES_UPSTREAM_URL": str(self.upstream),
+               "VELLUM_GATES_UPSTREAM_CLONE": source, "PROBE": str(self.root), "EXPECT": expect}
+        return subprocess.Popen(["bash", "scripts/gates.sh", "main"], cwd=repo, env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def test_two_runs_at_once_each_keep_their_own_commit(self) -> None:
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        left = self.cache / f"checkouts/{dead.pid}.killed"
+        live = self.cache / f"checkouts/{os.getpid()}.running"
+        for directory in (left, live):
+            directory.mkdir(parents=True)
+        alias = self.cache.parent / "alias"
+        alias.symlink_to(self.cache, target_is_directory=True)
+        runs = [self.start("a", self.commits[0], "one", str(self.cache / "pulp-src") + "/"),
+                self.start("b", self.commits[1], "two", str(alias / "pulp-src") + "/")]
+        for run in runs:
+            out, _ = run.communicate(timeout=120)
+            self.assertEqual(run.returncode, 0, out)
+            self.assertIn("gates: observatory-events runs: checkout fixture", out)
+        self.assertTrue((self.cache / "pulp-src.lock").is_file())
+        self.assertFalse((self.cache / "pulp-src/.lock").exists())
+        # Nothing is left behind but what a live run still uses.
+        self.assertEqual(list((self.cache / "checkouts").iterdir()), [live])
+
+    def test_two_bare_repositories_each_keep_their_own_commit(self) -> None:
+        text = (SCRIPTS / "gates.sh").read_text(encoding="utf-8")
+        function = re.search(r"^upstream_bare_at\(\) \{\n.*?^\}\n", text, re.S | re.M)
+        self.assertIsNotNone(function)
+        paths = []
+        for n, sha in enumerate(self.commits):
+            (self.root / f"run{n}").mkdir()
+            paths.append(subprocess.run(
+                ["bash", "-c", f"CACHE={self.root}; CHECKOUTS={self.root}/run{n}; UPSTREAM_SRC={self.upstream}\n"
+                               f"{function[0]}upstream_bare_at {sha}"],
+                capture_output=True, text=True, check=True).stdout.strip())
+        for path, sha in zip(paths, self.commits):
+            self.assertEqual(subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip(), sha)
+
+    def assert_setup_failure(self, helper: str, fail: str, diagnostic: str) -> None:
+        source = (SCRIPTS / "gates.sh").read_text(encoding="utf-8")
+        function = re.search(rf"^{helper}\(\) \{{\n.*?^\}}\n", source, re.S | re.M)
+        self.assertIsNotNone(function)
+        checkouts = self.root / fail
+        checkouts.mkdir()
+        shim = r"""git() {
+  case "$FAIL_STEP:$*" in
+    gc-auto-detach:*" config gc.autoDetach false"|\
+    maintenance-auto-detach:*" config maintenance.autoDetach false"|\
+    checkout:*" checkout -q --force --detach "*|\
+    bare-fetch:*" fetch -q --no-tags "*)
+      echo "injected failure: $FAIL_STEP" >&2
+      return 71
+      ;;
+    alternates:"init -q --bare "*)
+      command git "$@" || return
+      mkdir "$4/objects/info/alternates"
+      return
+      ;;
+    update-ref:*" update-ref --no-deref HEAD "*)
+      command git "$@" || return
+      echo "injected failure: $FAIL_STEP" >&2
+      return 71
+      ;;
+  esac
+  command git "$@"
+}
+"""
+        sha = self.commits[-1]
+        args = ["fixture", sha] if helper == "upstream_at" else [sha]
+        result = subprocess.run(
+            ["bash", "-e", "-c",
+             shim + function[0] + '\ndir="$(' + helper + ' "$@")"\nprintf "%s\\n" "$dir"\n',
+             "test", *args],
+            env={**os.environ, "LC_ALL": "C", "FAIL_STEP": fail, "CHECKOUTS": str(checkouts),
+                 "UPSTREAM_SRC": str(self.upstream if helper == "upstream_bare_at" else self.root / "src"),
+                 "UPSTREAM_URL": str(self.upstream)},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertIn(diagnostic, result.stderr)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_worktree_setup_failures_stop_the_checkout(self) -> None:
+        for step in ("gc-auto-detach", "maintenance-auto-detach", "checkout"):
+            with self.subTest(step=step):
+                self.assert_setup_failure("upstream_at", step, f"injected failure: {step}")
+
+    def test_bare_setup_failures_stop_the_checkout(self) -> None:
+        for step in ("alternates", "bare-fetch", "update-ref"):
+            with self.subTest(step=step):
+                diagnostic = "alternates: Is a directory" if step == "alternates" else f"injected failure: {step}"
+                self.assert_setup_failure("upstream_bare_at", step, diagnostic)
 
 
 class ProductUiNodeTest(unittest.TestCase):

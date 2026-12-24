@@ -365,9 +365,10 @@ python3 scripts/validate_installed_sdk.py \
 Android SDK builds require `--android-ndk` and a target of
 `android-arm64-v8a` or `android-x86_64`. The builder selects that NDK's CMake
 toolchain, the matching ABI and API 26. It refuses a missing toolchain or an
-unsupported ABI before configuring. The `sdk-android-release` job builds
-both targets twice on Ubuntu for release and dry-run tags, compares the
-archives and retains separate per-ABI evidence. These archives do not prove
+unsupported ABI before configuring. The `sdk-android-release` job
+of `sdk-mobile-qualification.yml` builds both targets twice on Ubuntu each night
+and on dispatch, compares the archives and retains separate per-ABI evidence.
+Releases carry no Android or iOS SDK yet. These archives do not prove
 installed consumption, lifecycle, input or Vulkan readback on a device.
 
 The normal builder refuses a dirty source tree so `source_commit` identifies

@@ -93,6 +93,10 @@ sys.exit(2)
 '''
 
 
+# One lookup reads an unchanging list twice: read_releases.sh wants two reads that agree.
+READS = 2
+
+
 class AndroidReleaseMatrixContractTest(unittest.TestCase):
     MATRIX = json.dumps({
         "include": [
@@ -202,18 +206,18 @@ class DraftLookupTest(unittest.TestCase):
 
     def test_waits_for_a_new_draft_the_list_shows_late(self) -> None:
         # Run 42121922317: the list read 0.7 s after creation did not show the draft.
-        result, state, log = self.run_selection([], list_lag=3)
+        result, state, log = self.run_selection([], list_lag=3 * READS)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(log.count("release create"), 1)
         self.assertEqual(len(state["releases"]), 1)
         self.assertEqual(json.loads(result.stdout)["id"], state["created"])
-        self.assertEqual(log.count("/releases?"), 1 + 4)  # the probe, three misses, then the hit
+        self.assertEqual(log.count("/releases?"), (1 + 4) * READS)  # the probe, three misses, then the hit
 
     def test_a_draft_that_never_appears_still_fails_without_a_second_create(self) -> None:
         result, state, log = self.run_selection([], list_lag=100)
         self.assertEqual(result.returncode, 4)
         self.assertEqual(log.count("release create"), 1)
-        self.assertEqual(log.count("/releases?"), 1 + 12)
+        self.assertEqual(log.count("/releases?"), (1 + 12) * READS)
 
     def test_resumes_existing_draft_without_creating_another(self) -> None:
         result, state, log = self.run_selection([self.draft_row()])
@@ -241,7 +245,7 @@ class DraftLookupTest(unittest.TestCase):
                 result, state, log = self.run_selection([existing])
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("GitHub release body does not match the expected value", result.stderr)
-                self.assertEqual(log.count("/releases?"), 1)
+                self.assertEqual(log.count("/releases?"), READS)
                 self.assertNotIn("release create", log)
                 self.assertEqual(state["releases"], [existing])
 

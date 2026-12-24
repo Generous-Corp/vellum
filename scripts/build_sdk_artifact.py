@@ -50,7 +50,7 @@ from sdk_target_profile import (  # noqa: E402
     ArtifactError, SdkProfile, sdk_profile, signed_vendor_binaries, universal_leg_profile,
 )
 from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests)
-    MACHO_TEMP_ROOT, canonicalize_macho_temp_root, native_identity, normalize_elf_binary,
+    MACHO_TEMP_ROOT, canonicalize_macho_temp_root, clear_macho_signature_padding, native_identity, normalize_elf_binary,
     normalize_native_binaries, normalize_pe_binary, pe_checksum, target_architecture,
 )
 
@@ -600,6 +600,7 @@ def normalize_macho_executable(path: Path, commit: str, target: str) -> None:
         codesign, "--force", "--sign", "-", "--identifier",
         f"org.generous.vellum.{path.name.removeprefix('vellum-')}", str(path),
     ])
+    clear_macho_signature_padding(path)
     run([codesign, "--verify", "--strict", str(path)])
 
 
@@ -630,6 +631,7 @@ def normalize_macho_dylibs(
             relative.encode("utf-8")
         ).hexdigest()[:16]
         run([codesign, "--force", "--sign", "-", "--identifier", identifier, str(path)])
+        clear_macho_signature_padding(path)
         run([codesign, "--verify", "--strict", str(path)])
 
 
@@ -660,10 +662,17 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
         dwarf = temporary / "Contents" / "Resources" / "DWARF" / providers[0].name
         if not dwarf.is_file() or dwarf.stat().st_size == 0:
             raise ArtifactError("dsymutil produced no usable DWARF for the provider")
+        # dsymutil also leaves its relocation map, which only dsymutil reads
+        # back. The release checks admit the DWARF and Info.plist alone.
+        relocations = temporary / "Contents" / "Resources" / "Relocations"
+        if relocations.is_dir():
+            shutil.rmtree(relocations)
         # dsymutil needs the original debug-map paths while it resolves object
         # files, but the resulting DWARF is part of the reproducible sidecar.
-        # Normalize its temporary build root before validation and archiving.
-        canonicalize_macho_temp_root(dwarf)
+        # Normalize them in every file before validation and archiving.
+        for path in sorted(temporary.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                canonicalize_macho_temp_root(path)
 
         from sdk_release_matrix import validate_provider_dwarf
         try:
@@ -847,12 +856,20 @@ def publish_artifacts(artifacts: list[tuple[Path | None, Path]], output_dir: Pat
 
 
 def normalize_darwin_binaries(install_tree: Path, commit: str, target: str, profile: SdkProfile) -> None:
-    """Normalize dylibs and any executables installed by the application SDK."""
+    """Normalize every installed dylib and native executable.
+
+    The application SDK must install each required executable. A smaller SDK
+    (the Intel one installs only the adapter probe) normalizes those present.
+    """
 
     normalize_macho_dylibs(install_tree, commit, target)
-    if profile.application:
-        for path in executables_to_normalize(install_tree / "bin"):
-            normalize_macho_executable(path, commit, target)
+    bin_dir = install_tree / "bin"
+    paths = executables_to_normalize(bin_dir) if profile.application else [
+        bin_dir / name for name in (*REQUIRED_NATIVE_EXECUTABLES, *OPTIONAL_NATIVE_EXECUTABLES)
+        if (bin_dir / name).is_file()
+    ]
+    for path in paths:
+        normalize_macho_executable(path, commit, target)
 
 
 def static_archives(install_tree: Path, target: str) -> list[Path]:
@@ -881,11 +898,13 @@ def deterministic_build_flags(target: str, temporary: Path,
         return {f"CMAKE_{name}_FLAGS_INIT": "/Brepro" for name in (
             "C", "CXX", "EXE_LINKER", "SHARED_LINKER", "STATIC_LINKER",
         )}
-    path_map_flags = " ".join((
-        f"-ffile-prefix-map={temporary}={canonical_root}",
-        f"-fmacro-prefix-map={temporary}={canonical_root}",
-        f"-fdebug-prefix-map={temporary}={canonical_root}",
-    ))
+    # macOS temporary directories sit under /var, a link to /private/var, and
+    # CMake gives fetched sources the resolved spelling. Map both.
+    path_map_flags = " ".join(
+        f"-f{kind}-prefix-map={root}={canonical_root}"
+        for root in dict.fromkeys((temporary, temporary.resolve()))
+        for kind in ("file", "macro", "debug")
+    )
     flags = {f"CMAKE_{language}_FLAGS": path_map_flags
              for language in ("C", "CXX", "OBJC", "OBJCXX")}
     if target.startswith("linux-"):
