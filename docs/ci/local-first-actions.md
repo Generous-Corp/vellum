@@ -390,10 +390,12 @@ merges between the last green full proof of main and the failing sha. It marks
 each merge whose exact commit already passed the full proof in the queue, ranks
 the rest by the base's GPU classifier, and gives the order in which to prove
 them. The report goes to the job summary and, once, to the "Main GPU proof:
-failed or missing" issue when it is open. It starts no proof and reverts
-nothing. `python3 scripts/gpu_proof_periodic.py report --repository
-Generous-Corp/vellum` prints the periodic runs of the last week with their red
-rate.
+failed or missing" issue when it is open. Neither job counts a nightly in which
+only a release leg or the SDK reproducibility step failed:
+`release-watchdog.yml` reports those as "Nightly release legs failed". It
+starts no proof and reverts nothing. `python3 scripts/gpu_proof_periodic.py
+report --repository Generous-Corp/vellum` prints the periodic runs of the last
+week with their red rate.
 
 It gates nothing and is no required check. Set the repository variable
 `VELLUM_GPU_PERIODIC_PROOF` to `off` to stop it.

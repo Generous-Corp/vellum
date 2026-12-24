@@ -382,6 +382,70 @@ class MainProofTests(unittest.TestCase):
         self.assertTrue(all("branch=main" in path and guard.WORKFLOW_FILE in path for path in seen), seen)
 
 
+def nightly_jobs(*failed, step=None, **conclusions):
+    """A nightly's jobs: the proof and the Intel leg, green but for `failed`."""
+    names = {"gpu-macos-arm64": "success", "sterile-consumer": "success", "sdk-intel-release": "success",
+             **dict.fromkeys(failed, "failure"), **{key.replace("_", "-"): value for key, value in conclusions.items()}}
+    return [{"name": name, "conclusion": conclusion, "steps": [
+        {"name": "Check out", "conclusion": "success"}, {"name": step or "Run it", "conclusion": conclusion}]}
+        for name, conclusion in names.items()]
+
+
+class NightlyVerdictTests(unittest.TestCase):
+    """One failure, one issue: release-watchdog.yml reports the release legs and the reproducibility step."""
+
+    CASES = (
+        (nightly_jobs("sdk-intel-release"), "success"),
+        (nightly_jobs("gpu-macos-arm64", step=guard.REPRODUCIBLE_STEP, sterile_consumer="skipped"), "neutral"),
+        (nightly_jobs("gpu-macos-arm64", "sdk-intel-release", step=guard.REPRODUCIBLE_STEP,
+                      sterile_consumer="skipped"), "neutral"),
+        (nightly_jobs("gpu-macos-arm64", sterile_consumer="skipped"), None),
+        (nightly_jobs("gpu-macos-arm64", "sdk-intel-release", sterile_consumer="skipped"), None),
+        (nightly_jobs("sterile-consumer", "sdk-intel-release"), None),
+        (nightly_jobs("sdk-intel-release", sterile_consumer="skipped"), None),
+        (nightly_jobs(), None), ([], None))
+
+    def test_the_verdict_is_the_proofs_own(self) -> None:
+        spec = importlib.util.spec_from_file_location("gpu_proof_periodic", ROOT / "scripts/gpu_proof_periodic.py")
+        periodic = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(periodic)
+        for number, (jobs, verdict) in enumerate(self.CASES):
+            with self.subTest(case=number):
+                self.assertEqual(guard.nightly_verdict(jobs), verdict)
+                self.assertEqual(periodic.nightly_verdict(jobs), verdict)
+        for name in ("PROOF_JOBS", "RELEASE_LEG", "REPRODUCIBLE_STEP"):
+            self.assertEqual(getattr(guard, name), getattr(periodic, name))
+        self.assertIn(f"- name: {guard.REPRODUCIBLE_STEP}\n", (ROOT / ".github/workflows/gpu-macos.yml").read_text())
+
+    def alarms(self, runs, jobs):
+        def api(path):
+            if "/jobs" in path:
+                if isinstance(jobs, Exception):
+                    raise jobs
+                self.read.append(path)
+                return {"jobs": jobs}
+            return {"workflow_runs": [dict(row) for row in runs if f"event={row['event']}&" in path]}
+
+        self.read = []
+        return guard.main_proof(repository=REPO, max_gap_hours=30, api=api, now=NOW)
+
+    def test_a_failure_the_watchdog_reports_opens_no_second_issue(self) -> None:
+        runs = [main_run(3, "failure", hours_ago=2), main_run(2, "failure", hours_ago=26),
+                main_run(1, "success", hours_ago=50)]
+        for jobs in (nightly_jobs("sdk-intel-release"), self.CASES[1][0]):
+            self.assertEqual(self.alarms(runs, jobs)["alarms"], [])
+        self.assertEqual(self.alarms(runs, nightly_jobs("sdk-intel-release"))["last_green"]["id"], 3)
+        self.assertEqual(self.alarms(runs, self.CASES[1][0])["last_green"]["id"], 1)
+        self.assertEqual(len(self.read), 2)
+
+    def test_a_failed_proof_an_unreadable_one_and_a_dispatch_still_alarm(self) -> None:
+        failed = [main_run(3, "failure", hours_ago=2)]
+        self.assertEqual(len(self.alarms(failed, nightly_jobs("gpu-macos-arm64"))["alarms"]), 1)
+        self.assertEqual(len(self.alarms(failed, OSError("gh"))["alarms"]), 1)
+        self.assertEqual(len(self.alarms([main_run(3, "cancelled", hours_ago=2)],
+                                         nightly_jobs(sdk_intel_release="cancelled"))["alarms"]), 1)
+
+
 class MainProofWorkflowTests(unittest.TestCase):
     """Text checks, so they run (and fail) without PyYAML too."""
 

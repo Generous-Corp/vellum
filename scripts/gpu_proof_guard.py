@@ -263,6 +263,9 @@ def sync_issue(repository: str, report: dict[str, Any], api: Api, post: Post) ->
     return "no alarms" + (f"; closed issue {issues[0]['number']}" if issues else "")
 
 
+# What release-watchdog.yml reports of a nightly, in an issue of its own.
+RELEASE_LEG = "sdk-"
+REPRODUCIBLE_STEP = "Prove the installed SDK artifact is reproducible"
 MAIN_PROOF_ISSUE_TITLE = "Main GPU proof: failed or missing"
 # A scheduled run of the workflow, or a dispatch this repository's own
 # workflows made (a person's dispatch may carry measurement inputs, so it is
@@ -287,6 +290,38 @@ def is_main_proof(run: dict[str, Any], repository: str) -> bool:
 
 def _parse_time(value: str) -> datetime:
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def nightly_verdict(jobs: list[dict[str, Any]]) -> str | None:
+    """What a failed nightly says about the proof when release-watchdog.yml's own issue reports the failure.
+
+    The nightly also builds the release legs and builds the SDK twice. When
+    only a release leg failed, the proof passed: `success`. When the SDK was
+    not reproducible, the tests after it never ran, so there is no verdict:
+    `neutral`. Anything else is a failed proof: None.
+    """
+    bad = [job for job in jobs if job.get("conclusion") not in ("success", "skipped", "neutral", None)]
+    legs = [job for job in bad if str(job.get("name")).startswith(RELEASE_LEG)]
+    proof = [job for job in bad if job.get("name") in PROOF_JOBS]
+    passed = {job.get("name") for job in jobs if job.get("conclusion") == "success"}
+    if legs and PROOF_JOBS <= passed:
+        return "success"
+    steps = [next((step.get("name") for step in job.get("steps") or []
+                   if step.get("conclusion") not in ("success", "skipped", None)), None) for job in proof]
+    return "neutral" if steps == [REPRODUCIBLE_STEP] else None
+
+
+def settle_nightlies(runs: list[dict[str, Any]], api: Api, repository: str) -> None:
+    """Give each failed nightly since the last green proof the verdict of its proof."""
+    for run in sorted(runs, key=lambda run: (run.get("created_at") or "", run.get("id") or 0), reverse=True):
+        if run.get("event") == "schedule" and run.get("conclusion") in ("failure", "timed_out"):
+            try:
+                jobs = api(f"repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+            except Exception:  # unreadable: it stays a failure
+                continue
+            run["conclusion"] = nightly_verdict(jobs) or run["conclusion"]
+        if run.get("conclusion") == "success":
+            return
 
 
 def evaluate_main_proof(runs: list[dict[str, Any]], *, repository: str, now: datetime,
@@ -342,6 +377,8 @@ def main_proof(*, repository: str, max_gap_hours: float, api: Api,
     for event in ("schedule", "workflow_dispatch"):
         runs += api(f"repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
                     f"?event={event}&branch=main&per_page=50").get("workflow_runs", [])
+    runs = [run for run in runs if is_main_proof(run, repository)]
+    settle_nightlies(runs, api, repository)
     return evaluate_main_proof(runs, repository=repository, now=now or datetime.now(timezone.utc),
                                max_gap_hours=max_gap_hours)
 
