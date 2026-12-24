@@ -43,3 +43,7 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" controls
+      - name: commits
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" commits

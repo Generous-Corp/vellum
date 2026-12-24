@@ -75,4 +75,21 @@ controls)
     cat noxtst.log
     grep -q "tests failed out of" noxtst.log
   fi ;;
+commits)
+  # Each commit below the last one, by itself: it must build and pass.
+  for i in 1 2 3; do
+    git reset -q --hard "$base"
+    git apply --index "$here/commit-$i.patch"
+    test "$(git write-tree)" = "$(tr -d '\r\n' < "$here/commit-$i.tree")"
+    targets=(pulp-test-standalone-contract-editor-sdl)
+    [ $i = 3 ] && targets+=(pulp-test-group-core-standalone)
+    cmake --build build --parallel 4 --target "${targets[@]}" -- -k 0 > "commit-$i.log" 2>&1 || {
+      grep -nE "error|FAILED|undefined|unresolved" "commit-$i.log" | cut -c1-400 | head -40; exit 1; }
+    for t in "${targets[@]}"; do
+      exe=$(find build/test \( -name "$t" -o -name "$t.exe" \) -type f | head -1)
+      filter=(); [ "$t" = pulp-test-group-core-standalone ] && filter=('[standalone-editor-rules]')
+      PULP_TEST_OFFSCREEN=1 "$exe" ${filter[@]+"${filter[@]}"} > "commit-$i-run.log" 2>&1 || { tail -40 "commit-$i-run.log"; exit 1; }
+      echo "=== commit $i, $t: $(grep -E '^All tests' "commit-$i-run.log")"
+    done
+  done ;;
 esac
