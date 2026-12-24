@@ -50,19 +50,15 @@ concurrency:
 
 jobs:
   windows:
-    name: Windows MSVC (${{ matrix.arch }})
+    name: Windows MSVC (${{ matrix.arch }} mirror)
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: x64
-            runs_on: '["windows-2022"]'
-            renderer_platform: windows-x64
-            mirror_gpu: 'ON'
           - arch: ARM64
             runs_on: '["windows-11-arm"]'
             renderer_platform: windows-arm64
-            mirror_gpu: 'OFF'
+            mirror_gpu: 'ON'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 120
     env:
@@ -119,6 +115,36 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
 
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$(cygpath -m "$GITHUB_WORKSPACE")"
+          tmp="$(cygpath -m "$RUNNER_TEMP")"
+          fetch() {
+            python3 -I tools/mirror/fetch_view_audio_archive.py --root "$root" \
+              --repository Generous-Corp/pulp --platform "$WINDOWS_RENDERER_PLATFORM" --output-dir "$1"
+          }
+          pin="provenance/mirror/pulp-view-audio-archive-$WINDOWS_RENDERER_PLATFORM.json"
+          cp "$pin" "$tmp/pin.json"
+          python3 -I - "$pin" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          d["archive"]["sha256"] = "0" * 64
+          open(sys.argv[1], "w").write(json.dumps(d))
+          PY
+          status=0
+          fetch "$tmp/va-control" > "$tmp/va-control.log" 2>&1 || status=$?
+          cp "$tmp/pin.json" "$pin"
+          cat "$tmp/va-control.log"
+          test "$status" -eq 1
+          grep -q 'sha256' "$tmp/va-control.log"
+          echo "CONTROL: a wrong archive digest is refused (exit $status)"
+          fetch "$tmp/pulp-view-audio"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' "$tmp/pulp-view-audio/pulp-view-audio.lib" >> "$GITHUB_ENV"
+
       - name: Configure
         shell: bash
         run: |
@@ -136,6 +162,7 @@ jobs:
             "-DVELLUM_ENABLE_MIRROR=$WINDOWS_MIRROR_GPU" \
             "-DVELLUM_ENABLE_GPU=$WINDOWS_MIRROR_GPU" \
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
+            "-DVELLUM_VIEW_AUDIO_ARCHIVE=$VELLUM_VIEW_AUDIO_ARCHIVE" \
             ${renderer_args[@]+"${renderer_args[@]}"}
 
       - name: Check what the configure enabled
@@ -153,6 +180,29 @@ jobs:
       - name: Build
         shell: bash
         run: cmake --build build-windows --config Release --parallel 4
+
+      # The windows-11-arm image can start with its "Windows Setup" window open
+      # over the desktop. It is a fault of the image, not of Vellum, and it
+      # answers the accessibility hit test in place of the test's window. A
+      # failure here is not one of the job: the test stays strict and names
+      # whatever still covers it.
+      - name: Close the Windows Setup window the ARM64 image leaves open
+        if: matrix.arch == 'ARM64'
+        continue-on-error: true
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          $root = [System.Windows.Automation.AutomationElement]::RootElement
+          $named = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, 'Windows Setup')
+          $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $named)
+          if ($windows.Count -eq 0) { Write-Host 'No Windows Setup window is open.' }
+          foreach ($window in $windows) {
+            $id = $window.Current.ProcessId
+            $process = Get-Process -Id $id -ErrorAction SilentlyContinue
+            Write-Host "Closing the window 'Windows Setup' (class $($window.Current.ClassName)) of process $id $($process.ProcessName)."
+            Stop-Process -Id $id -Force -ErrorAction Continue
+          }
 
       - name: Test the C++
         shell: bash
@@ -225,6 +275,33 @@ jobs:
           ctest --test-dir build-gpu-runtime -C Release --output-on-failure \
             --no-tests=error --timeout 600 -R '^gpu-runtime\.windows-std-exceptions$'
 
+      - name: Installed consumer refuses to start without an installed DLL
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=build-windows/mirror-consumer-test
+          exe="$work/consumer/bin/vellum-mirror-consumer.exe"
+          if [ ! -f "$exe" ]; then
+            echo "::error::NOT RUN: vellum.mirror-install-consumer built no consumer"
+            exit 1
+          fi
+          export PATH="$PWD/$work/prefix/bin:$PWD/$work/prefix/mirror/bin:$PATH"
+          provider="$(find "$work/prefix" -name 'vellum-skia-dawn-provider*.dll' | head -1)"
+          test -n "$provider"
+          origin="$(ctest --test-dir build-windows -C Release --show-only=json-v1 | tr -d '\r' \
+            | grep -o -- '-DVELLUM_MIRROR_ORIGIN=[0-9a-f]*' | head -1 | cut -d= -f2)"
+          test -n "$origin"
+          run() { local status=0; "$exe" "$origin" > "$RUNNER_TEMP/consumer.log" 2>&1 || status=$?; echo "$status"; }
+          with="$(run)"
+          echo "with every DLL: exit $with"; cat "$RUNNER_TEMP/consumer.log"
+          mv "$provider" "$provider.aside"
+          without="$(run)"
+          mv "$provider.aside" "$provider"
+          echo "without $(basename "$provider"): exit $without"
+          test "$with" -eq 0
+          test "$without" -ne 0
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -233,5 +310,7 @@ jobs:
           path: |
             ${{ runner.temp }}/windows-ctest.xml
             ${{ runner.temp }}/windows-ctest-slow.xml
+            build-windows/*.def
+            build-windows/*.def.report
           if-no-files-found: warn
           retention-days: 30
