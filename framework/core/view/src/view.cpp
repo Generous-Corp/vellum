@@ -761,6 +761,31 @@ std::atomic<std::uint64_t> View::unmarked_paint_mutation_count_{0};
 std::atomic<std::uint64_t> View::constructed_count_{0};
 std::atomic<std::uint64_t> View::destroyed_count_{0};
 
+std::uint64_t View::layout_generation() noexcept {
+    return layout_generation_.load(std::memory_order_relaxed);
+}
+void View::bump_layout_generation() noexcept {
+    layout_generation_.fetch_add(1, std::memory_order_relaxed);
+}
+std::uint64_t View::damage_request_count() noexcept {
+    return damage_request_count_.load(std::memory_order_relaxed);
+}
+std::uint64_t View::unmarked_paint_mutation_count() noexcept {
+    return unmarked_paint_mutation_count_.load(std::memory_order_relaxed);
+}
+void View::note_unmarked_paint_mutation() noexcept {
+    unmarked_paint_mutation_count_.fetch_add(1, std::memory_order_relaxed);
+}
+std::uint64_t View::layout_pass_count() noexcept {
+    return layout_pass_count_.load(std::memory_order_relaxed);
+}
+std::uint64_t View::constructed_count() noexcept {
+    return constructed_count_.load(std::memory_order_relaxed);
+}
+std::uint64_t View::destroyed_count() noexcept {
+    return destroyed_count_.load(std::memory_order_relaxed);
+}
+
 std::uint64_t View::tree_layout_generation() const noexcept {
     auto* root = this;
     while (root->parent_) root = root->parent_;

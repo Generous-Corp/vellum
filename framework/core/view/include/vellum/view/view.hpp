@@ -927,12 +927,11 @@ public:
     // invalidating is a correctness bug, so the counter is deliberately eager.
     //
     // Starts at 1 so a reader initialised to 0 always lays out once.
-    static std::uint64_t layout_generation() noexcept {
-        return layout_generation_.load(std::memory_order_relaxed);
-    }
-    static void bump_layout_generation() noexcept {
-        layout_generation_.fetch_add(1, std::memory_order_relaxed);
-    }
+    //
+    // This counter and the ones below are read through the library: inline code
+    // in a consumer of a Windows DLL cannot name them without dllimport.
+    static std::uint64_t layout_generation() noexcept;
+    static void bump_layout_generation() noexcept;
 
     /// Number of `layout_children()` calls since process start. A test seam:
     /// the property under test is "how many tree walks did that read loop
@@ -944,16 +943,10 @@ public:
     /// when the work marked its own damage and left nothing unmarked, the
     /// marks already scheduled the repaint and a blanket whole-surface request
     /// would only widen it.
-    static std::uint64_t damage_request_count() noexcept {
-        return damage_request_count_.load(std::memory_order_relaxed);
-    }
-    static std::uint64_t unmarked_paint_mutation_count() noexcept {
-        return unmarked_paint_mutation_count_.load(std::memory_order_relaxed);
-    }
+    static std::uint64_t damage_request_count() noexcept;
+    static std::uint64_t unmarked_paint_mutation_count() noexcept;
     /// Record a paint change that requested no repaint of its own.
-    static void note_unmarked_paint_mutation() noexcept {
-        unmarked_paint_mutation_count_.fetch_add(1, std::memory_order_relaxed);
-    }
+    static void note_unmarked_paint_mutation() noexcept;
 
     /// Map a rect in this view's local (painted) coordinates through the
     /// paint transforms this view applies -- the scalar translate/rotate/
@@ -963,19 +956,13 @@ public:
     /// not painted on the scalar path and is ignored here for the same reason.
     Rect map_rect_through_own_transform(const Rect& local) const;
 
-    static std::uint64_t layout_pass_count() noexcept {
-        return layout_pass_count_.load(std::memory_order_relaxed);
-    }
+    static std::uint64_t layout_pass_count() noexcept;
 
     /// Views constructed and destroyed since process start. A lifetime seam:
     /// a measurement that builds a tree and tears it down must leave the two
     /// advanced by the same amount, which no memory reading can prove.
-    static std::uint64_t constructed_count() noexcept {
-        return constructed_count_.load(std::memory_order_relaxed);
-    }
-    static std::uint64_t destroyed_count() noexcept {
-        return destroyed_count_.load(std::memory_order_relaxed);
-    }
+    static std::uint64_t constructed_count() noexcept;
+    static std::uint64_t destroyed_count() noexcept;
 
     /// Mark layout as needing recalculation (auto-invalidation)
     void invalidate_layout() {

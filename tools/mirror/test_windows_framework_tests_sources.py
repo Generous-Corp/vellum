@@ -9,6 +9,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent.parent
 HOVER = REPO / "tools" / "framework-tests" / "stationary_hover_test.cpp"
 HEADER = REPO / "framework" / "core" / "view" / "include" / "vellum" / "view" / "ui_components.hpp"
+VIEW_HEADER = HEADER.with_name("view.hpp")
 SOURCE = REPO / "framework" / "core" / "view" / "src" / "ui_components.cpp"
 BRIDGE = REPO / "tools" / "framework-tests" / "widget_bridge_test.cpp"
 STATIC_MIRRORS = ("View::focused_input_", "View::active_overlay_", "ComboBox::active_popup_")
@@ -36,6 +37,11 @@ def inline_bodies_naming(text: str, member: str) -> list[str]:
             if member in line and not line.strip().startswith(("//", "///", "static ", "*"))]
 
 
+def static_atomics(text: str) -> list[str]:
+    """Names of the static atomic data members a header declares."""
+    return re.findall(r"^\s*static std::atomic<[^;]*>\s+(\w+);", text, re.MULTILINE)
+
+
 class WindowsFrameworkTestSourcesTest(unittest.TestCase):
     def test_the_hover_test_has_no_inline_assembly_msvc_would_see(self) -> None:
         self.assertEqual(unguarded_inline_asm(HOVER.read_text(encoding="utf-8")), [])
@@ -59,6 +65,21 @@ class WindowsFrameworkTestSourcesTest(unittest.TestCase):
         for member in STATIC_MIRRORS:
             self.assertNotRegex(text, re.escape(member) + r"(?!\w)")
         self.assertIn("View::global_input_focus()", text)
+
+    def test_no_view_header_body_touches_a_view_counter(self) -> None:
+        # An application's own View code runs these bodies, so on Windows it would not link.
+        text = VIEW_HEADER.read_text(encoding="utf-8")
+        counters = static_atomics(text)
+        self.assertIn("unmarked_paint_mutation_count_", counters)
+        for counter in counters:
+            self.assertEqual(inline_bodies_naming(text, f"{counter}."), [])
+
+    def test_the_counter_check_flags_an_inline_body(self) -> None:
+        # Control: the body that did not link.
+        text = ("    static std::atomic<std::uint64_t> count_;\n"
+                "        count_.fetch_add(1, std::memory_order_relaxed);\n")
+        self.assertEqual(static_atomics(text), ["count_"])
+        self.assertEqual(len(inline_bodies_naming(text, "count_.")), 1)
 
 
 if __name__ == "__main__":
