@@ -72,7 +72,8 @@ FetchContent_Declare(yoga
     SOURCE_SUBDIR yoga
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(choc yoga)
-target_compile_options(yogacore PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+target_compile_options(yogacore PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>
+    $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
 # Yoga installs its headers at an absolute path, and no public header needs them.
 set_target_properties(yogacore PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "$<BUILD_INTERFACE:${yoga_SOURCE_DIR}>")
 
@@ -252,6 +253,11 @@ target_link_libraries(vellum-web-view PUBLIC
 # which Emscripten otherwise uses when memory may grow.
 target_link_options(vellum-web-view INTERFACE
     "-sMIN_WEBGL_VERSION=2" "-sMAX_WEBGL_VERSION=2" "-sGROWABLE_ARRAYBUFFERS=0")
+# Emscripten aborts at a throw unless every file that catches is compiled with
+# this, and the link has it too. -fwasm-exceptions cannot link the Skia archive:
+# its image and font readers call longjmp the way Emscripten does without it.
+target_compile_options(vellum-web-view PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
+target_link_options(vellum-web-view INTERFACE "-fexceptions")
 set_target_properties(vellum-web-view PROPERTIES OUTPUT_NAME vellum_web_view)
 
 include(cmake/InstallWebView.cmake)

@@ -26,6 +26,8 @@ def verify(page: Page) -> None:
     page.expect("pixel(200, 100)", RED, "on its own background")
     page.expect("framesIn(500)", 0, "an idle editor asks for no frames")
 
+    page.expect("call('host_read_theme', 'string', '{}')", "read", "it reads a theme")
+    page.expect("call('host_read_theme', 'string', '{')", "error", "and catches the error in a broken one")
     page.click(10, 10)
     page.expect("pixel(10, 10)", GREEN, "a press reaches the view and shows")
     page.click(100, 10)

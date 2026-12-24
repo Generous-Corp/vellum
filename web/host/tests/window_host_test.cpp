@@ -5,12 +5,14 @@
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/events/main_thread_dispatcher.hpp>
 #include <vellum/view/text_editor.hpp>
+#include <vellum/view/theme.hpp>
 #include <vellum/view/window_host.hpp>
 
 #include <emscripten/emscripten.h>
 #include <emscripten/stack.h>
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <string>
 
@@ -79,6 +81,16 @@ int host_asset_bytes(const char* path) {
 
 EMSCRIPTEN_KEEPALIVE int host_stack_bytes() {
     return static_cast<int>(emscripten_stack_get_base() - emscripten_stack_get_end());
+}
+
+/// Whether a theme could be read, or the error reading it threw.
+EMSCRIPTEN_KEEPALIVE const char* host_read_theme(const char* json) {
+    try {
+        Theme::from_json(json);
+        return hold("read");
+    } catch (const std::exception&) {
+        return hold("error");
+    }
 }
 
 EMSCRIPTEN_KEEPALIVE int host_open(const char* selector) {

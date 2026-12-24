@@ -4,6 +4,7 @@
 #include <vellum/runtime/log.hpp>
 #include <vellum/state/store.hpp>
 #include <vellum/view/screenshot.hpp>
+#include <vellum/view/theme.hpp>
 #include <vellum/view/theme_presets.hpp>
 #include <vellum/web/browser_window_host.hpp>
 #include <vellum/view/widgets.hpp>
@@ -14,6 +15,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <vector>
 
@@ -92,6 +94,14 @@ int main() {
     SkPaint skia_paint;
     skia_paint.setShader(SkShaders::Color(SK_ColorRED));
     check(skia_paint.getShader() != nullptr, "Skia keeps a shader passed to it");
+
+    bool caught = false;
+    try {
+        view::Theme::from_json("{");
+    } catch (const std::exception&) {
+        caught = true;
+    }
+    check(caught, "an error the library throws can be caught");
 
     runtime::log_info("editor finished");
     if (failures == 0)
