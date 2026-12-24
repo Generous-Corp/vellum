@@ -164,6 +164,9 @@ class GpuMirrorValidation(unittest.TestCase):
                 arguments = (REPO / "cli/vellum", probe, {"PATH": os.environ["PATH"], "VELLUM_SDK_ROOT": temporary})
                 if refusal is None:
                     self.assertTrue(validate(*arguments))
+                    if name == "no adapter":
+                        with self.assertRaisesRegex(RuntimeError, "found no GPU adapter"):
+                            validate(*arguments, require_adapter=True)
                     continue
                 with self.assertRaisesRegex(RuntimeError, refusal):
                     validate(*arguments)
