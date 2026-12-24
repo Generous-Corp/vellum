@@ -360,6 +360,19 @@ class ChromeDiscoveryTests(unittest.TestCase):
 
 
 class BrowserCaptureLoweringTests(unittest.TestCase):
+    def test_document_canvas_fills_only_a_transparent_page(self) -> None:
+        promote = BACKEND_MODULE["_promote_page_background"]
+        body = {"name": "body", "properties": {"computedStyles": {
+            "background-color": "rgba(0, 0, 0, 0)", "background-image": "none"}}}
+        html = {"name": "html", "properties": {"computedStyles": {
+            "background-color": "rgba(0, 0, 0, 0)", "background-image": "none"}}, "children": [body]}
+        root = {"properties": {}, "children": [html]}
+        promote(root, "rgb(18, 18, 18)")
+        self.assertEqual(root["properties"]["paint"], {"backgroundColor": "#121212"})
+        body["properties"]["paint"] = {"backgroundColor": "#443322"}
+        promote(root, "rgb(18, 18, 18)")
+        self.assertEqual(root["properties"]["paint"], {"backgroundColor": "#443322"})
+
     CANVAS_PNG = base64.b64encode(
         b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
         b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
