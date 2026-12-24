@@ -481,8 +481,11 @@ class RendererBindingTest(unittest.TestCase):
             for platform, job in (("darwin-arm64", "gpu-macos-arm64"),
                                   ("darwin-x64", "sdk-intel-release"),
                                   ("android-arm64-v8a", "sdk-android-release")):
-                (root / "source-run-jobs.json").write_text(json.dumps([{"jobs": [{"name": job, "id": 99,
-                    "conclusion": "success", "head_sha": "a" * 40, "run_attempt": 1}]}]))
+                (root / "source-run-jobs.json").write_text(json.dumps([{"jobs": [{
+                    **fixture.RAN, "name": job, "id": 99, "run_id": 42, "conclusion": "success",
+                    "head_sha": "a" * 40, "run_attempt": 1}]}]))
+                (root / "source-run-attempts.json").write_text(
+                    json.dumps([json.loads((root / "source-run-jobs.json").read_text())]))
                 binding = {"schema": "vellum.renderer-leg-binding.v1", "platform": platform,
                            "source_job": job, "source_run_id": 42, "source_commit": "a" * 40,
                            "source_job_id": 99, "source_run_attempt": 1,
@@ -574,21 +577,31 @@ class RendererBindingTest(unittest.TestCase):
             with self.subTest(changes):
                 self.assertIn("renderer binding", self.verify_rerun(self.rerun_listings(), **changes))
 
-    def test_a_leg_a_later_attempt_ran_refuses_its_earlier_binding(self) -> None:
-        ran_again = {"created_at": "2026-11-03T18:54:41Z", "started_at": "2026-11-03T18:54:43Z",
-                     "completed_at": "2026-11-03T18:56:26Z", "runner_id": 1000458875,
-                     "runner_name": "GitHub Actions 1000458875"}
-        for later in (1, 2):
-            for conclusion in ("success", "failure"):
-                with self.subTest(attempt=later + 1, conclusion=conclusion):
-                    attempts = self.rerun_listings()
-                    row = attempts[later][0]["jobs"][1]
-                    row.update(ran_again, conclusion=conclusion)
-                    latest = row if later == 2 else None
-                    self.assertIn("ran again in attempt" if conclusion == "success" else "has no successful",
-                                  self.verify_rerun(attempts, latest))
+    def test_the_newest_attempt_that_ran_the_leg_decides(self) -> None:
+        ran_again = {"id": 126134481088, "run_attempt": 2, "created_at": "2026-11-03T18:54:41Z",
+                     "started_at": "2026-11-03T18:54:43Z", "completed_at": "2026-11-03T18:56:26Z",
+                     "runner_id": 1000458875, "runner_name": "GitHub Actions 1000458875"}
+        copied = {**ran_again, "id": 126311268944, "run_attempt": 3, "created_at": "2026-11-04T00:49:09Z"}
+        for first in ("success", "failure"):
+            attempts = self.rerun_listings()
+            attempts[0][1]["jobs"][0]["conclusion"] = first
+            attempts[1][0]["jobs"][1].update(ran_again)
+            attempts[2][0]["jobs"][1].update(copied)
+            latest = attempts[2][0]["jobs"][1]
+            with self.subTest(first=first):
+                self.assertEqual(self.verify_rerun(attempts, latest, source_run_attempt=2,
+                                                   source_job_id=ran_again["id"]), "")
+                # The binding of the attempt before it, and one that names the copy.
+                for changes in ({}, {"source_run_attempt": 3, "source_job_id": copied["id"]}):
+                    self.assertIn("does not match", self.verify_rerun(attempts, latest, **changes))
+        for conclusion in ("failure", "cancelled", "timed_out", "skipped"):
+            with self.subTest(newest=conclusion):
+                attempts = self.rerun_listings()
+                latest = attempts[2][0]["jobs"][1]
+                latest.update(ran_again, id=126311268944, run_attempt=3, conclusion=conclusion)
+                self.assertIn("attempt 3 has no successful", self.verify_rerun(attempts, latest))
 
-    def test_listings_that_cannot_show_a_leg_was_left_out_refuse(self) -> None:
+    def test_listings_that_cannot_show_which_attempt_ran_the_leg_refuse(self) -> None:
         for index in range(3):
             for key, wrong in (("run_id", 42), ("head_sha", "b" * 40), ("workflow_name", "Other"),
                                ("run_attempt", 9), ("id", 7), ("status", "in_progress"),
@@ -602,14 +615,16 @@ class RendererBindingTest(unittest.TestCase):
                 with self.subTest(attempt=index + 1, key=key, wrong=wrong):
                     attempts = self.rerun_listings()
                     attempts[index][-1]["jobs"][-1][key] = wrong
-                    self.assertIn("renderer binding", self.verify_rerun(attempts))
+                    self.assertIn("darwin-arm64: ", self.verify_rerun(attempts))
             for label, rows in (("missing", 0), ("duplicated", 2)):
                 with self.subTest(attempt=index + 1, row=label):
                     attempts = self.rerun_listings()
                     attempts[index][-1]["jobs"][-1:] = attempts[index][-1]["jobs"][-1:] * rows
                     self.assertIn("exactly one gpu-macos-arm64 job", self.verify_rerun(attempts))
         whole = self.rerun_listings()
-        for label, attempts in (("short", whole[:2]), ("long", whole + whole[2:]), ("empty", []),
+        never = self.rerun_listings()
+        never[0][1]["jobs"][0]["created_at"] = "2026-11-03T18:00:00Z"
+        for label, attempts in (("short", whole[:2]), ("long", whole + whole[2:]), ("empty", []), ("never ran", never),
                                 ("object", {}), ("page", [whole[0], [{}], whole[2]]), ("absent", None)):
             with self.subTest(listing=label):
                 self.assertNotEqual(self.verify_rerun(attempts), "")
