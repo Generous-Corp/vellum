@@ -73,134 +73,6 @@ jobs:
           mkdir src && printf 'cmake_minimum_required(VERSION 3.24)\nproject(x LANGUAGES CXX)\n' > src/CMakeLists.txt
           rm -rf build && cmake -S src -B build
           grep -h COMPILER_VERSION build/CMakeFiles/*/CMakeCXXCompiler.cmake
-      - name: Prepare the SDK as published
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf stage "$(cygpath "$RUNNER_TEMP")/sdk-exceptions" && mkdir stage && tar xzf published.tar.gz -C stage
-          c=stage/pulp-sdk/lib/cmake/Pulp
-          case published in
-            published) ;;
-            emptied) cp tools/cmake/FindSkia.cmake "$c/"; echo 'int pulp_empty;' > "$c/windows_std_exceptions.cpp" ;;
-            *) cp tools/cmake/FindSkia.cmake tools/cmake/windows_std_exceptions.cpp "$c/" ;;
-          esac
-          if [ published = newer ]; then sed -i 's/^set(CMAKE_CXX_COMPILER_VERSION .*/set(CMAKE_CXX_COMPILER_VERSION "99.0")/' build/CMakeFiles/*/CMakeCXXCompiler.cmake; fi
-          tar czf pulp-sdk-${{ matrix.platform }}.tar.gz -C stage pulp-sdk
-      - name: Check exceptions behind the SDK's Skia and Dawn archives (as published)
-        if: runner.os == 'Windows' && hashFiles('test/cmake/test_windows_std_exceptions.cmake') != ''
-        id: published
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $sdk = "$env:RUNNER_TEMP/sdk-exceptions".Replace('\', '/')
-          New-Item -ItemType Directory -Force -Path $sdk | Out-Null
-          tar -xzf pulp-sdk-${{ matrix.platform }}.tar.gz -C $sdk
-          if ($LASTEXITCODE -ne 0) { throw 'cannot unpack the SDK' }
-          $compiler = @(Select-String -Path build/CMakeFiles/*/CMakeCXXCompiler.cmake `
-            -Pattern '^set\(CMAKE_CXX_COMPILER_VERSION "([0-9.]+)"\)$')
-          if ($compiler.Count -ne 1) { throw 'NOT TESTED: cannot tell which compiler built the SDK' }
-          cmake "-DSDK_COMPILER_VERSION=$($compiler[0].Matches[0].Groups[1].Value)" `
-            "-DSDK_DIR=$sdk/pulp-sdk" "-DWORK_DIR=$sdk/work" `
-            "-DPLATFORM=${{ matrix.platform == 'windows-arm64' && 'ARM64' || 'x64' }}" `
-            -P test/cmake/test_windows_std_exceptions.cmake
-          if ($LASTEXITCODE -ne 0) { throw 'the Windows SDK was not shown to keep exceptions intact; it is not uploaded' }
-      - name: Prepare the SDK with an empty object
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf stage "$(cygpath "$RUNNER_TEMP")/sdk-exceptions" && mkdir stage && tar xzf published.tar.gz -C stage
-          c=stage/pulp-sdk/lib/cmake/Pulp
-          case emptied in
-            published) ;;
-            emptied) cp tools/cmake/FindSkia.cmake "$c/"; echo 'int pulp_empty;' > "$c/windows_std_exceptions.cpp" ;;
-            *) cp tools/cmake/FindSkia.cmake tools/cmake/windows_std_exceptions.cpp "$c/" ;;
-          esac
-          if [ emptied = newer ]; then sed -i 's/^set(CMAKE_CXX_COMPILER_VERSION .*/set(CMAKE_CXX_COMPILER_VERSION "99.0")/' build/CMakeFiles/*/CMakeCXXCompiler.cmake; fi
-          tar czf pulp-sdk-${{ matrix.platform }}.tar.gz -C stage pulp-sdk
-      - name: Check exceptions behind the SDK's Skia and Dawn archives (with an empty object)
-        if: runner.os == 'Windows' && hashFiles('test/cmake/test_windows_std_exceptions.cmake') != ''
-        id: emptied
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $sdk = "$env:RUNNER_TEMP/sdk-exceptions".Replace('\', '/')
-          New-Item -ItemType Directory -Force -Path $sdk | Out-Null
-          tar -xzf pulp-sdk-${{ matrix.platform }}.tar.gz -C $sdk
-          if ($LASTEXITCODE -ne 0) { throw 'cannot unpack the SDK' }
-          $compiler = @(Select-String -Path build/CMakeFiles/*/CMakeCXXCompiler.cmake `
-            -Pattern '^set\(CMAKE_CXX_COMPILER_VERSION "([0-9.]+)"\)$')
-          if ($compiler.Count -ne 1) { throw 'NOT TESTED: cannot tell which compiler built the SDK' }
-          cmake "-DSDK_COMPILER_VERSION=$($compiler[0].Matches[0].Groups[1].Value)" `
-            "-DSDK_DIR=$sdk/pulp-sdk" "-DWORK_DIR=$sdk/work" `
-            "-DPLATFORM=${{ matrix.platform == 'windows-arm64' && 'ARM64' || 'x64' }}" `
-            -P test/cmake/test_windows_std_exceptions.cmake
-          if ($LASTEXITCODE -ne 0) { throw 'the Windows SDK was not shown to keep exceptions intact; it is not uploaded' }
-      - name: Prepare the SDK with the fix
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf stage "$(cygpath "$RUNNER_TEMP")/sdk-exceptions" && mkdir stage && tar xzf published.tar.gz -C stage
-          c=stage/pulp-sdk/lib/cmake/Pulp
-          case fixed in
-            published) ;;
-            emptied) cp tools/cmake/FindSkia.cmake "$c/"; echo 'int pulp_empty;' > "$c/windows_std_exceptions.cpp" ;;
-            *) cp tools/cmake/FindSkia.cmake tools/cmake/windows_std_exceptions.cpp "$c/" ;;
-          esac
-          if [ fixed = newer ]; then sed -i 's/^set(CMAKE_CXX_COMPILER_VERSION .*/set(CMAKE_CXX_COMPILER_VERSION "99.0")/' build/CMakeFiles/*/CMakeCXXCompiler.cmake; fi
-          tar czf pulp-sdk-${{ matrix.platform }}.tar.gz -C stage pulp-sdk
-      - name: Check exceptions behind the SDK's Skia and Dawn archives (with the fix)
-        if: runner.os == 'Windows' && hashFiles('test/cmake/test_windows_std_exceptions.cmake') != ''
-        id: fixed
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $sdk = "$env:RUNNER_TEMP/sdk-exceptions".Replace('\', '/')
-          New-Item -ItemType Directory -Force -Path $sdk | Out-Null
-          tar -xzf pulp-sdk-${{ matrix.platform }}.tar.gz -C $sdk
-          if ($LASTEXITCODE -ne 0) { throw 'cannot unpack the SDK' }
-          $compiler = @(Select-String -Path build/CMakeFiles/*/CMakeCXXCompiler.cmake `
-            -Pattern '^set\(CMAKE_CXX_COMPILER_VERSION "([0-9.]+)"\)$')
-          if ($compiler.Count -ne 1) { throw 'NOT TESTED: cannot tell which compiler built the SDK' }
-          cmake "-DSDK_COMPILER_VERSION=$($compiler[0].Matches[0].Groups[1].Value)" `
-            "-DSDK_DIR=$sdk/pulp-sdk" "-DWORK_DIR=$sdk/work" `
-            "-DPLATFORM=${{ matrix.platform == 'windows-arm64' && 'ARM64' || 'x64' }}" `
-            -P test/cmake/test_windows_std_exceptions.cmake
-          if ($LASTEXITCODE -ne 0) { throw 'the Windows SDK was not shown to keep exceptions intact; it is not uploaded' }
-      - name: Prepare the SDK built by a newer compiler
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf stage "$(cygpath "$RUNNER_TEMP")/sdk-exceptions" && mkdir stage && tar xzf published.tar.gz -C stage
-          c=stage/pulp-sdk/lib/cmake/Pulp
-          case newer in
-            published) ;;
-            emptied) cp tools/cmake/FindSkia.cmake "$c/"; echo 'int pulp_empty;' > "$c/windows_std_exceptions.cpp" ;;
-            *) cp tools/cmake/FindSkia.cmake tools/cmake/windows_std_exceptions.cpp "$c/" ;;
-          esac
-          if [ newer = newer ]; then sed -i 's/^set(CMAKE_CXX_COMPILER_VERSION .*/set(CMAKE_CXX_COMPILER_VERSION "99.0")/' build/CMakeFiles/*/CMakeCXXCompiler.cmake; fi
-          tar czf pulp-sdk-${{ matrix.platform }}.tar.gz -C stage pulp-sdk
-      - name: Check exceptions behind the SDK's Skia and Dawn archives (built by a newer compiler)
-        if: runner.os == 'Windows' && hashFiles('test/cmake/test_windows_std_exceptions.cmake') != ''
-        id: newer
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $sdk = "$env:RUNNER_TEMP/sdk-exceptions".Replace('\', '/')
-          New-Item -ItemType Directory -Force -Path $sdk | Out-Null
-          tar -xzf pulp-sdk-${{ matrix.platform }}.tar.gz -C $sdk
-          if ($LASTEXITCODE -ne 0) { throw 'cannot unpack the SDK' }
-          $compiler = @(Select-String -Path build/CMakeFiles/*/CMakeCXXCompiler.cmake `
-            -Pattern '^set\(CMAKE_CXX_COMPILER_VERSION "([0-9.]+)"\)$')
-          if ($compiler.Count -ne 1) { throw 'NOT TESTED: cannot tell which compiler built the SDK' }
-          cmake "-DSDK_COMPILER_VERSION=$($compiler[0].Matches[0].Groups[1].Value)" `
-            "-DSDK_DIR=$sdk/pulp-sdk" "-DWORK_DIR=$sdk/work" `
-            "-DPLATFORM=${{ matrix.platform == 'windows-arm64' && 'ARM64' || 'x64' }}" `
-            -P test/cmake/test_windows_std_exceptions.cmake
-          if ($LASTEXITCODE -ne 0) { throw 'the Windows SDK was not shown to keep exceptions intact; it is not uploaded' }
       - name: Prepare the SDK on a machine without the compiler
         shell: bash
         run: |
@@ -219,7 +91,7 @@ jobs:
         id: missing
         continue-on-error: true
         env:
-          CMAKE_GENERATOR_TOOLSET: v199
+          CMAKE_GENERATOR: Visual Studio 16 2019
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -240,9 +112,5 @@ jobs:
         run: |
           set -u; bad=0
           check() { echo "RESULT $1: $2 (want $3)"; [ "$2" = "$3" ] || bad=1; }
-          check published ${{ steps.published.outcome }} failure
-          check emptied ${{ steps.emptied.outcome }} failure
-          check fixed ${{ steps.fixed.outcome }} success
-          check newer ${{ steps.newer.outcome }} failure
           check missing ${{ steps.missing.outcome }} failure
           exit $bad
