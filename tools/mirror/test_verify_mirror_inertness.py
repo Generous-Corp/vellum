@@ -737,6 +737,80 @@ class VerifyTest(unittest.TestCase):
             self.run_verify()
 
 
+@unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(tool) for tool in ("clang", "lipo", "nm")),
+                     "requires Apple object tools")
+class UniversalVerifyTest(unittest.TestCase):
+    """The whole proof over real universal images, with no symbol injected."""
+
+    setUp = VerifyTest.setUp
+    tearDown = VerifyTest.tearDown
+    ARCHITECTURES = ("arm64", "x86_64")
+    CANVAS = "namespace pulp::canvas { void shape() {} }\n"
+    PROVIDER = """
+namespace pulp::view {
+struct View;
+struct PluginViewHost {
+    struct Size {};
+    struct Options {};
+    static void create(View&, Size);
+    static void create(View&, Options const&);
+    static void set_factory();
+    static void clear_factory();
+    static void has_factory();
+};
+void PluginViewHost::create(View&, Size) {}
+void PluginViewHost::create(View&, Options const&) {}
+void PluginViewHost::set_factory() {}
+void PluginViewHost::clear_factory() {}
+void PluginViewHost::has_factory() {}
+#ifndef DROP_EXPORT
+void register_platform_plugin_view_host() {}
+#endif
+#ifdef PLANT_AUDIO
+struct WaveformView { void paint(); };
+void WaveformView::paint() {}
+#endif
+}
+"""
+
+    def build_universal(self, output: Path, source: str, define: str = "", only: str = "") -> None:
+        """Compile `source` for both architectures, with `define` set for `only`."""
+        slices = []
+        for arch in self.ARCHITECTURES:
+            slices.append(self.build / f"{output.name}.{arch}")
+            subprocess.run(["clang", "-x", "c++", "-std=c++17", "-arch", arch, "-dynamiclib",
+                            *([f"-D{define}"] if arch == only else []), "-o", str(slices[-1]), "-"],
+                           input=source, text=True, check=True)
+        subprocess.run(["lipo", "-create", *map(str, slices), "-output", str(output)], check=True)
+
+    def proof(self, define: str = "", only: str = "") -> dict:
+        self.build_universal(self.image, self.CANVAS)
+        self.build_universal(self.prefix / "mirror/lib/libvellum-mirror-canvas.dylib", self.CANVAS)
+        self.build_universal(self.provider, self.PROVIDER, define, only)
+        return vi.verify(self.prefix, self.build, self.image, None)
+
+    def test_a_clean_universal_package_is_inert(self) -> None:
+        proof = self.proof()
+        self.assertTrue(proof["inert"], proof["findings"])
+
+    def test_a_forbidden_symbol_in_one_slice_is_not_inert(self) -> None:
+        for arch in self.ARCHITECTURES:
+            with self.subTest(arch=arch):
+                proof = self.proof("PLANT_AUDIO", arch)
+                self.assertFalse(proof["checks"]["no-audio-symbols"])
+                self.assertFalse(proof["inert"])
+                self.assertIn("pulp::view::WaveformView::paint()", str(proof["findings"]["no-audio-symbols"]))
+                self.assertTrue(proof["checks"]["plugin-view-host-exports"])
+
+    def test_a_host_export_missing_from_one_slice_is_not_inert(self) -> None:
+        for arch in self.ARCHITECTURES:
+            with self.subTest(arch=arch):
+                proof = self.proof("DROP_EXPORT", arch)
+                self.assertFalse(proof["checks"]["plugin-view-host-exports"])
+                self.assertFalse(proof["inert"])
+                self.assertTrue(proof["checks"]["no-audio-symbols"])
+
+
 def spelled(names: tuple[str, ...]):
     """The checker after the one-line rename edit: MIRROR_ROOTS set to `names`."""
     source = (HERE / "verify_mirror_inertness.py").read_text(encoding="utf-8")

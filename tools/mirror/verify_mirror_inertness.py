@@ -496,7 +496,11 @@ def image_symbols(path: Path) -> list[str]:
 
 
 def image_defined_symbols(path: Path) -> list[str]:
-    """Demangled symbols every slice of `path` defines: its symbols minus the undefined ones."""
+    """Demangled symbols every slice of `path` defines: its symbols minus the undefined ones.
+
+    This serves only checks that require a symbol; forbidden symbols are read
+    with `image_symbols`, which reports what any slice lists.
+    """
     slices = []
     for flags in slice_flags(path):
         undefined = set(nm_names(path, *flags, "-u"))
@@ -736,8 +740,8 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     pulp_kept_references = [hit for hits in referenced.values() for hit in hits]
     # An export counts only where a packaged library defines it: a library
     # that merely references the symbol does not provide it.
-    packaged_symbols = [symbol for names in defined_symbols.values() for symbol in names]
-    host_exports = [symbol for symbol in packaged_symbols
+    symbols_every_slice_defines = [symbol for names in defined_symbols.values() for symbol in names]
+    host_exports = [symbol for symbol in symbols_every_slice_defines
                     if any(re.search(pattern, symbol) for pattern in PLUGIN_VIEW_HOST_EXPORTS)]
     checks = {
         "no-widgets-gate-definition": not definition,
