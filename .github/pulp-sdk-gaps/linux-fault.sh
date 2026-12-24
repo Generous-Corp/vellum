@@ -66,7 +66,7 @@ case $distro in ubuntu) x="libx11-dev libxext-dev libsm-dev libice-dev"; j=libja
 add $j; try "plus JACK ($j)"
 add $x; try "plus X11 ($x)"
 say "what the built files need"
-for f in build/audio_app $(find build -name '*.clap' -type f); do echo "$f: $(readelf -d "$f" | grep NEEDED | sed 's/.*\[\(.*\)\]/\1/' | tr '\n' ' ')"; done
+find build -name audio_app -type f -o -name '*.clap' -type f | while read -r f; do echo "$f: $(readelf -d "$f" | grep NEEDED | sed 's/.*\[\(.*\)\]/\1/' | tr '\n' ' ')"; done
 [ -x build/audio_app ] && ./build/audio_app 2>&1 | tail -3
 if [ -x build/audio_app ]; then say "the app without libjack"; mkdir /hidden; for l in $(find / -xdev -name 'libjack.so.0*' 2>/dev/null); do mv "$l" /hidden/; done; ldconfig; ./build/audio_app; echo "exit $?"; fi
 say "links and dialogs"; mkdir -p fake; cat > fake/xdg-open <<'S'
@@ -77,7 +77,7 @@ chmod +x fake/xdg-open; : > opened.txt
 cmake -S "$here/probe" -B pb -DCMAKE_PREFIX_PATH="$prefix" > pb.log 2>&1 && cmake --build pb > pb2.log 2>&1 || { tail -20 pb.log pb2.log; }
 LD_LIBRARY_PATH=/ardour/lib PATH=/w/fake:$PATH ./pb/platform_probe /w; echo "exit $?"; echo "launched:"; cat opened.txt
 if [ $distro = ubuntu ]; then say "deb with a normal product name"
-  mkdir -p ship/build/CLAP; f=$(find build -name '*.clap' -type f | head -1); cp "$f" "ship/build/CLAP/Gain Demo.clap"; cp "$f" "ship/build/CLAP/$(basename "$f")" 2>/dev/null; rm -f "ship/build/CLAP/$(basename "$f")"
+  mkdir -p ship/build/CLAP; touch ship/build/CMakeCache.txt; f=$(find build -name '*.clap' -type f | head -1); cp "$f" "ship/build/CLAP/Gain Demo.clap"; cp "$f" "ship/build/CLAP/$(basename "$f")" 2>/dev/null; rm -f "ship/build/CLAP/$(basename "$f")"
   cp proj/CMakeLists.txt ship/; printf '[pulp]\nsdk_version = "%s"\n' $V > ship/pulp.toml
   (cd ship && "$pulp" ship package --version 1.0.0; echo "exit $?"; ls -l artifacts)
   mkdir -p d/DEBIAN; printf 'Package: Gain Demo\nVersion: 1.0.0\nArchitecture: amd64\nMaintainer: Pulp\nDescription: Gain Demo audio plugin\n' > d/DEBIAN/control; dpkg-deb --build d x.deb; echo "dpkg-deb exit $?"; fi
