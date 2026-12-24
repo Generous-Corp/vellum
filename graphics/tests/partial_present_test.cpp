@@ -174,10 +174,40 @@ std::unique_ptr<SkiaDawnSurface> make_surface(std::uint32_t width, std::uint32_t
 
 // Set by main. A software adapter takes a part of each sweep's edges.
 bool software_adapter = false;
+std::string adapter_name;
+int not_tested_count = 0;
+
+// Controls that find nothing on an adapter, because it draws exactly the same
+// picture without their rule. Any other control that finds nothing fails.
+struct BlindControl final {
+    std::string_view control;
+    std::string_view adapter;  // a part of its name; empty for every adapter
+    std::string_view reason;
+};
+constexpr BlindControl kBlindControls[] = {
+    {"negative control: a cut self-layered rectangle is not byte-identical", "llvmpipe",
+     "it draws a cut layer like a whole one"},
+    {"@1 negative control: without its enclosure rule a swept edge cuts images visibly",
+     "llvmpipe", "it draws a cut image like a whole one at 1x"},
+    // The rule also redraws meshes whole, but no adapter so far shows that they
+    // need it: not Apple's GPU, llvmpipe or Windows' software adapter.
+    {"negative control: without fill enclosure a swept edge cuts a mesh", "",
+     "no adapter so far draws a cut mesh differently"},
+};
+
+const BlindControl* blind_control(std::string_view control) {
+    for (const auto& entry : kBlindControls) {
+        if (entry.control == control && adapter_name.find(entry.adapter) != std::string::npos) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
 
 // A difference small enough for a software adapter's allowance counts neither as
 // passed nor as failed where the check could not have seen the fault it is for.
 void not_tested(const std::string& what, const std::string& detail) {
+    ++not_tested_count;
     std::cout << "NOT TESTED on this " << (software_adapter ? "software " : "")
               << "adapter: " << what << ": " << detail << '\n';
 }
@@ -849,19 +879,141 @@ void compositing_sequence(std::uint32_t width, std::uint32_t height, float scale
     }
 }
 
+harness::PixelComparison difference(const Capture& left, const Capture& right) {
+    if (!left.ok || !right.ok) return {};
+    return harness::compare_pixels(left.result.rgba, left.result.pixel_width,
+                                   left.result.pixel_height, right.result.rgba,
+                                   right.result.pixel_width, right.result.pixel_height);
+}
+
+std::string difference_detail(const harness::PixelComparison& pixels) {
+    if (!pixels.same_size) return "no usable frame";
+    return std::to_string(pixels.differing_pixels) + " pixels, at most " +
+           std::to_string(pixels.max_channel_delta) + " levels";
+}
+
+// A software adapter rounds a scaled group drawn from its cached image one
+// level away from the group drawn directly, along whole edges. So there a
+// partial frame has to equal the full redraw that also uses the cache, and that
+// one may be a level away from the redraw without it, in any number of pixels.
+bool same_picture(const harness::PixelComparison& pixels) {
+    return pixels.same_size && pixels.differing_pixels == 0U;
+}
+
+bool within_a_level(const harness::PixelComparison& pixels) {
+    return pixels.same_size && pixels.max_channel_delta <= 1;
+}
+
+void compare_with_cache(const std::string& what, SkiaDawnSurface& full, SkiaDawnSurface& cached,
+                        SkiaDawnSurface& partial) {
+    const auto from_cache = capture(cached);
+    const auto redrawn = difference(from_cache, capture(partial));
+    expect(from_cache.ok && harness::has_drawn_pixels(from_cache.result.rgba) &&
+               same_picture(redrawn),
+           what + " is byte-identical to a full redraw from the cache", difference_detail(redrawn));
+    const auto cache = difference(capture(full), from_cache);
+    expect(within_a_level(cache),
+           what + " from the cache is within a level of a full redraw without it",
+           difference_detail(cache));
+    if (cache.differing_pixels != 0U) {
+        std::cout << "NOTE " << what << ": the cache changes " << difference_detail(cache)
+                  << "; only the levels have a limit, not the pixels\n";
+    }
+}
+
+// Both rules of `compare_with_cache` have to notice a real fault.
+void cached_comparison_controls(const std::string& size, const Scene& scene, float scale) {
+    const auto width = static_cast<std::uint32_t>(scene.width);
+    const auto height = static_cast<std::uint32_t>(scene.height);
+    auto plain = make_surface(width, height, scale);
+    auto cached = make_surface(width, height, scale, true);
+    auto partial = make_surface(width, height, scale, true);
+    if (!plain || !cached || !partial) return;
+    std::string error;
+
+    const auto dotted = [&](Color fill) {
+        Scene with_dot = scene;
+        with_dot.root.children.push_back({.id = "dot", .kind = SceneNode::Kind::rectangle,
+                                          .bounds = {1.0F, 1.0F, 10.0F, 10.0F}, .fill = fill});
+        return with_dot;
+    };
+    const Scene before = dotted(Color::hex(0xFFFFFF));
+    const Scene after = dotted(Color::hex(0x000000));
+    const auto start = static_cast<std::int32_t>(scale);
+    const auto end = static_cast<std::int32_t>(11.0F * scale);
+    const auto redraw = [&](std::int32_t right, harness::PixelComparison& pixels) {
+        DamageRegion damage(frame_rect(scene, scale), {.full_repaint_fraction = 2.0});
+        damage.add({start, start, right, end});
+        if (!cached->render(after, &error) || !partial->render(before, &error) ||
+            !partial->render(after, damage, &error)) {
+            return false;
+        }
+        pixels = difference(capture(*cached), capture(*partial));
+        return !partial->frame_stats().full_repaint &&
+               partial->frame_stats().damage_area_pixels ==
+                   std::int64_t{right - start} * (end - start);
+    };
+    harness::PixelComparison exact;
+    harness::PixelComparison short_by_one;
+    expect(redraw(end, exact) && same_picture(exact),
+           size + "control: redrawing exactly the changed pixels matches the cached redraw",
+           difference_detail(exact) + " " + error);
+    expect(redraw(end - 1, short_by_one) && !same_picture(short_by_one),
+           size + "negative control: a redraw one pixel too narrow differs from the cached redraw",
+           difference_detail(short_by_one) + " " + error);
+
+    // The edited group is drawn from its image, as a wrong image would be.
+    const auto from_cache = [&](const Scene& drawn, harness::PixelComparison& pixels) {
+        if (!plain->render(scene, &error) || !cached->render(drawn, &error) ||
+            !cached->render(drawn, &error)) {
+            return false;
+        }
+        pixels = difference(capture(*plain), capture(*cached));
+        return cached->layer_cache_stats().hits > 0;
+    };
+    Scene shifted = scene;
+    node(shifted, "card").bounds.x += 1.0F / scale;
+    Scene faded = scene;
+    node(faded, "card").opacity += 0.05F;
+    harness::PixelComparison moved;
+    harness::PixelComparison lighter;
+    expect(from_cache(shifted, moved) && !within_a_level(moved),
+           size + "negative control: a cached group one pixel aside is more than a level off",
+           difference_detail(moved) + " " + error);
+    expect(from_cache(faded, lighter) && !within_a_level(lighter),
+           size + "negative control: a cached group of another opacity is more than a level off",
+           difference_detail(lighter) + " " + error);
+}
+
 void cached_compositing_sequence(std::uint32_t width, std::uint32_t height, float scale) {
     const std::string size = "cache on " + std::to_string(width) + "x" + std::to_string(height) +
         "@" + std::to_string(static_cast<int>(scale)) + " ";
     auto full = make_surface(width, height, scale);
     auto partial = make_surface(width, height, scale, true);
-    if (!full || !partial) return;
+    auto cached = software_adapter ? make_surface(width, height, scale, true) : nullptr;
+    if (!full || !partial || (software_adapter && !cached)) return;
+    // Compares the frame just drawn; `scene` is what it shows.
+    const auto check = [&](const std::string& what, const Scene& scene, bool gradient) {
+        if (!software_adapter) {
+            compare(what, *full, *partial, gradient);
+            return;
+        }
+        std::string error;
+        const bool drawn = cached->render(scene, &error);
+        expect(drawn, what + " renders from the cache", error);
+        if (drawn) compare_with_cache(what, *full, *cached, *partial);
+    };
     Scene scene = compositing_scene(static_cast<float>(width), static_cast<float>(height));
     if (!render_both(*full, *partial, scene)) return;
-    compare(size + "the first compositing frame", *full, *partial);
+    check(size + "the first compositing frame", scene, false);
     for (const auto& step : compositing_steps()) {
         step.edit(scene);
         if (!render_both(*full, *partial, scene)) return;
-        compare(size + step.name, *full, *partial, changes_gradient(step.name));
+        check(size + step.name, scene, changes_gradient(step.name));
+        if (software_adapter &&
+            step.name == "move a child over its siblings in the scaled faded group") {
+            cached_comparison_controls(size, scene, scale);
+        }
     }
 }
 
@@ -1014,8 +1166,23 @@ enum class SweepKind { check, control };
 // seen the fault its control plants, so it is reported as not tested. Where the
 // check held exactly, its control has to show any difference at all.
 void expect_with_control(bool holds, bool exact, const std::string& what,
-                         const std::string& detail, bool control_differs,
+                         const std::string& detail, bool control_differs, bool control_same,
                          const std::string& control, const std::string& control_detail) {
+    const auto* blind = blind_control(control);
+    if (blind != nullptr && control_differs) {
+        std::cout << "NOTE this control finds its fault here, so its entry in kBlindControls can "
+                     "be removed: "
+                  << control << '\n';
+    }
+    if (control_same) {
+        if (holds && blind != nullptr) {
+            not_tested(what, std::string(blind->reason) + " (" + control_detail + ")");
+            return;
+        }
+        expect(holds, what, detail);
+        expect(false, control, control_detail);
+        return;
+    }
     if (holds && !exact && !control_differs) {
         not_tested(what, "the check needed the rounding allowance (" + detail +
                              ") and the control stayed within it (" + control_detail + ")");
@@ -1124,6 +1291,7 @@ void self_layer_enclosure() {
                         outcome_detail(enclosed),
                         cut.rendered && !cut.stats.full_repaint &&
                             !(enclosed.exact ? cut.exact : cut.identical),
+                        cut.rendered && cut.exact,
                         "negative control: a cut self-layered rectangle is not byte-identical",
                         outcome_detail(cut));
 }
@@ -1287,9 +1455,6 @@ struct ControlledSweep final {
     bool needs_partial = true;
     // The allowance hides the fault, so a check that needs it tests nothing.
     bool needs_exact = false;
-    // An adapter may draw this content the same however it is cut. Then the
-    // check could not have failed either.
-    bool may_show_nothing = false;
 };
 
 // Runs `sweep` as a check, then as its control. The check also has to hold at
@@ -1317,14 +1482,10 @@ void expect_sweep(const ControlledSweep& test,
                    "the check needed the rounding allowance (" + sweep_detail(held) + ")");
         return;
     }
-    if (holds && test.may_show_nothing && cut.differing == 0) {
-        not_tested(test.what, "the control shows nothing (" + sweep_detail(cut) + ")");
-        return;
-    }
     // Rounding at the control's edge makes a control that only rounds useless.
     const bool shows = cut.differing > 0 && (held.exact() || !cut.first_rounded);
-    expect_with_control(holds, held.exact(), test.what, sweep_detail(held), shows, test.control,
-                        sweep_detail(cut));
+    expect_with_control(holds, held.exact(), test.what, sweep_detail(held), shows, cut.exact(),
+                        test.control, sweep_detail(cut));
 }
 
 // A sweep that has no control of its own.
@@ -1369,10 +1530,6 @@ void interpolated_fill_sweep() {
          .needs_partial = false,
          .needs_exact = true},
         sweep);
-    // The rule also redraws meshes whole, but nothing here shows that they need
-    // it: without the rule 0 of 1398 edges differ, on Apple's GPU and on Windows'
-    // software adapter. So this sweep has no proven control and says NOT TESTED.
-    // The rule's part for meshes can go if that stays so.
     Scene meshes = plain_scene(400.0F, 300.0F);
     for (const auto& child : harness::fixtures::combined(400.0F, 300.0F).root.children) {
         if (child.kind == SceneNode::Kind::mesh) meshes.root.children.push_back(child);
@@ -1381,8 +1538,7 @@ void interpolated_fill_sweep() {
     expect_sweep({.what = "a damage edge swept across mesh fills leaves every frame byte-identical",
                   .control = "negative control: without fill enclosure a swept edge cuts a mesh",
                   .off = {.enclose_interpolated_fills = false},
-                  .needs_exact = true,
-                  .may_show_nothing = true},
+                  .needs_exact = true},
                  [&](const SweepOptions& options) {
                      return sweep_damage_edges(meshes, 2.0F, options);
                  });
@@ -2997,6 +3153,7 @@ int main(int argc, char** argv) {
         if (const auto surface = make_surface(16, 16, 1.0F)) {
             const auto& adapter = surface->evidence().adapter;
             software_adapter = harness::is_software_adapter(adapter);
+            adapter_name = adapter;
             std::cout << "SWEEPS on " << adapter << ": "
                       << (software_adapter
                               ? "every " + std::to_string(harness::kSoftwareEdgeStep) +
@@ -3053,7 +3210,8 @@ int main(int argc, char** argv) {
         std::cerr << "FAIL " << exception.what() << '\n';
         return 1;
     }
-    std::cout << harness::describe_edge_totals() << '\n';
+    std::cout << harness::describe_edge_totals() << '\n'
+              << "NOT TESTED checks: " << not_tested_count << '\n';
     std::cout << "partial presentation " << (failures == 0 ? "passed" : "failed") << '\n';
     return failures == 0 ? 0 : 1;
 }
