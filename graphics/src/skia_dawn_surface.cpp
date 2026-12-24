@@ -144,6 +144,7 @@ std::atomic<std::uint32_t> losing_frames{0U};
 #if SK_MILESTONE >= 160
 std::atomic<std::uint32_t> ooming_submits{0U};
 std::atomic<std::uint32_t> rejected_submits{0U};
+std::atomic<std::uint32_t> invalid_command_buffers{0U};
 std::atomic<std::uint32_t> ooming_effect_layers{0U};
 #endif
 std::atomic<testing::RecoveryClock> recovery_clock{nullptr};
@@ -2288,6 +2289,12 @@ public:
                 signals->errors.report("SkiaDawnSurface", type,
                                        {message.data, message.length});
             }, signals.get());
+#else
+        device_descriptor.SetUncapturedErrorCallback(
+            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message) {
+                static gpu_runtime::detail::DawnErrors errors;
+                errors.report("SkiaDawnSurface", type, {message.data, message.length});
+            });
 #endif
         device_descriptor.SetDeviceLostCallback(
             wgpu::CallbackMode::AllowSpontaneous,
@@ -4125,25 +4132,29 @@ private:
 #if SK_MILESTONE >= 160
         const auto rejected = core_->rejected();
 #endif
-        context_->submit(sync);
+        const bool submitted = context_->submit(sync);
 #if SK_MILESTONE >= 160
         if (take_injection(ooming_submits))
             device_.InjectError(wgpu::ErrorType::OutOfMemory, "Vellum submit pressure test");
         if (take_injection(rejected_submits))
             device_.InjectError(wgpu::ErrorType::Validation, "Vellum rejected submit test");
-        return poll_graphite_pressure(error) && accepted_since(rejected, error);
-#else
-        (void)error;
-        return true;
+        if (take_injection(invalid_command_buffers)) submit_invalid_commands();
+        if (!poll_graphite_pressure(error) || !accepted_since(rejected, error)) return false;
 #endif
+        // A lost device is recovered by the next frame, not reported here.
+        if (submitted || stale()) return true;
+        gpu_runtime::detail::log_error("SkiaDawnSurface: Graphite could not submit its work");
+        gpu_runtime::emit_gpu_diagnostic(gpu_runtime::GpuDiagnosticSeverity::error,
+                                         "vellum.graphics.submit_failed",
+                                         "Graphite could not submit its work");
+        drop_frame();
+        set_error(error, "Graphite could not submit the frame's GPU work");
+        return false;
     }
 
-#if SK_MILESTONE >= 160
-    // Whether Dawn has refused nothing since its error count was `rejected`.
-    // It drops the work that raised an error, so the retained image may miss
-    // this frame and the next one repaints it all.
-    bool accepted_since(std::uint64_t rejected, std::string* error) {
-        if (core_->rejected() == rejected) return true;
+    // Forgets a frame whose work did not reach the GPU, so the next one repaints
+    // it all.
+    void drop_frame() {
         retained_valid_ = false;
         retained_reason_ = FullRepaintReason::previous_frame_failed;
         frame_surface_.reset();
@@ -4152,6 +4163,23 @@ private:
             surface_.Unconfigure();
             surface_needs_configure_ = true;
         }
+    }
+
+#if SK_MILESTONE >= 160
+    // For tests: one invalid command, which makes Dawn drop the whole buffer.
+    void submit_invalid_commands() {
+        const wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
+        encoder.InjectValidationError("Vellum invalid command buffer test");
+        const wgpu::CommandBuffer commands = encoder.Finish();
+        core_->queue().Submit(1, &commands);
+    }
+
+    // Whether Dawn has refused nothing since its error count was `rejected`.
+    // It drops the work that raised an error, so the retained image may miss
+    // this frame and the next one repaints it all.
+    bool accepted_since(std::uint64_t rejected, std::string* error) {
+        if (core_->rejected() == rejected) return true;
+        drop_frame();
         set_error(error, "Dawn rejected the submitted GPU work; the log has its message");
         return false;
     }
@@ -4591,6 +4619,14 @@ void lose_device_during_frames(std::uint32_t count) noexcept { losing_frames = c
 void oom_during_submits(std::uint32_t count) noexcept { ooming_submits = count; }
 
 void reject_submits(std::uint32_t count) noexcept { rejected_submits = count; }
+
+void submit_invalid_command_buffers(std::uint32_t count) noexcept {
+    invalid_command_buffers = count;
+}
+
+std::uint64_t gpu_diagnostics_emitted() noexcept {
+    return gpu_runtime::gpu_diagnostics_stats().emitted;
+}
 
 void oom_during_effect_allocations(std::uint32_t count) noexcept {
     ooming_effect_layers = count;
