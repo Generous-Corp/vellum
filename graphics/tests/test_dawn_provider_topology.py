@@ -8,26 +8,36 @@ import sys
 from pathlib import Path
 
 
-def provider_map_symbols(provider: Path, paths: list[Path]) -> set[str]:
+def provider_map_symbols(provider: Path, paths: list[Path]) -> dict[str, set[str]]:
     scripts = Path(__file__).resolve().parents[2] / "scripts"
     sys.path.insert(0, str(scripts))
     import provider_exports as proof  # noqa: E402
 
     architectures = proof.architectures(proof.run, provider)
     maps = proof.maps_by_arch(paths, architectures)
-    symbols: set[str] = set()
+    symbols: dict[str, set[str]] = {}
     for arch, link_map in maps.items():
         output, kept, _, _ = proof.read_link_map(link_map, arch)
         proof.match_map(link_map, output, provider, arch, len(architectures) > 1,
                         proof.export_offsets(provider, arch), kept)
-        symbols.update(kept)
+        symbols[arch] = set(kept)
     return symbols
 
 
-def defined_symbols(path: Path, *, exported: bool = False) -> set[str]:
+def architectures(path: Path) -> list[str]:
+    """Every slice of an image; each is a separate link and is judged alone."""
+
+    found = subprocess.run(
+        ["lipo", "-archs", str(path)], check=True, capture_output=True, text=True
+    ).stdout.split()
+    require(bool(found), f"{path.name} reports no architecture")
+    return found
+
+
+def defined_symbols(path: Path, arch: str, *, exported: bool = False) -> set[str]:
     # Include private definitions: an export list must not hide a second copy.
     output = subprocess.run(
-        ["nm", "-gU" if exported else "-U", str(path)], check=True, capture_output=True, text=True
+        ["nm", "-arch", arch, "-gU" if exported else "-U", str(path)], check=True, capture_output=True, text=True
     ).stdout
     return {line.split()[-1] for line in output.splitlines() if line.split()}
 
@@ -44,11 +54,11 @@ CORESERVICES_LIBM_REEXPORTS = frozenset({
 })
 
 
-def import_owners(path: Path) -> dict[str, str]:
+def import_owners(path: Path, arch: str) -> dict[str, str]:
     """Map each two-level-namespace import to the dylib it is bound to."""
 
     output = subprocess.run(
-        ["nm", "-m", "-u", str(path)], check=True, capture_output=True, text=True
+        ["nm", "-arch", arch, "-m", "-u", str(path)], check=True, capture_output=True, text=True
     ).stdout
     owners: dict[str, str] = {}
     for line in output.splitlines():
@@ -59,7 +69,7 @@ def import_owners(path: Path) -> dict[str, str]:
     return owners
 
 
-def duplicate_got_binds(path: Path) -> list[str]:
+def duplicate_got_binds(path: Path, arch: str) -> list[str]:
     """Imports bound by more than one GOT slot.
 
     The linker orders duplicate slots for one import differently from link to
@@ -67,7 +77,7 @@ def duplicate_got_binds(path: Path) -> list[str]:
     """
 
     output = subprocess.run(
-        ["dyld_info", "-fixups", str(path)], check=True, capture_output=True, text=True
+        ["dyld_info", "-arch", arch, "-fixups", str(path)], check=True, capture_output=True, text=True
     ).stdout
     seen: set[str] = set()
     duplicates: set[str] = set()
@@ -111,45 +121,47 @@ def main() -> int:
             index += 1
     arguments = positional
     host, gpu, provider, *mirror = map(Path, arguments)
-    symbols = {path: defined_symbols(path) for path in (host, gpu, *mirror)}
+    slices = {path: architectures(path) for path in (host, gpu, provider, *mirror)}
+    symbols = {(path, arch): defined_symbols(path, arch)
+               for path in (host, gpu, *mirror) for arch in slices[path]}
     # Distributed Darwin SDKs do not carry the private provider link maps. The
     # provider's export list intentionally hides these definitions, so use its
     # public image only for the installed check and keep duplicate-owner checks
     # on every consumer image. In-tree runs supply maps and retain full proof.
-    symbols[provider] = defined_symbols(provider, exported=not bool(map_paths))
-    if map_paths:
-        symbols[provider].update(provider_map_symbols(provider, map_paths))
+    mapped = provider_map_symbols(provider, map_paths) if map_paths else {}
+    for arch in slices[provider]:
+        symbols[provider, arch] = defined_symbols(provider, arch, exported=not map_paths)
+        if map_paths:
+            symbols[provider, arch].update(mapped[arch])
     # Concrete non-inline entry points from both declaration families. The
     # definitions may remain private to the provider dylib; they must not be
     # required to cross a frontend dylib boundary.
-    if map_paths:
-        for symbol in ("_dawnProcSetProcs", "_dawnProcGetVersion", "__ZN6SkFont7setSizeEf"):
-            require(symbol in symbols[provider], f"provider does not own {symbol}")
-            for path in (host, gpu, *mirror):
-                require(symbol not in symbols[path], f"{path.name} defines a second {symbol}")
-    else:
-        for path in (host, gpu, *mirror):
-            require(not any("GetProcs" in symbol for symbol in symbols[path]),
-                    f"{path.name} defines a second Dawn proc table")
-            require(not any("register_dawn_bootstrap" in symbol for symbol in symbols[path]),
-                    f"{path.name} defines a second Dawn bootstrap coordinator")
-    for path, definitions in symbols.items():
+    for (path, arch), definitions in symbols.items():
+        image = f"{path.name} ({arch})"
+        if map_paths:
+            for symbol in ("_dawnProcSetProcs", "_dawnProcGetVersion", "__ZN6SkFont7setSizeEf"):
+                if path == provider:
+                    require(symbol in definitions, f"provider ({arch}) does not own {symbol}")
+                else:
+                    require(symbol not in definitions, f"{image} defines a second {symbol}")
         owns_native = any("GetProcs" in symbol for symbol in definitions)
         owns_bootstrap = any("register_dawn_bootstrap" in symbol for symbol in definitions)
         if map_paths or path != provider:
             require(owns_native == (path == provider),
-                    f"{path.name} has incorrect dawn::native::GetProcs ownership")
+                    f"{image} has incorrect dawn::native::GetProcs ownership")
             require(owns_bootstrap == (path == provider),
-                    f"{path.name} has incorrect Dawn bootstrap coordinator ownership")
-    owners = import_owners(provider)
-    require(bool(owners), f"{provider.name} reports no bound imports")
-    for symbol, owner in sorted(owners.items()):
-        if symbol in CORESERVICES_LIBM_REEXPORTS:
-            require(owner == "libSystem",
-                    f"{provider.name} binds {symbol} to {owner}, not libSystem")
-    duplicates = duplicate_got_binds(provider)
-    require(not duplicates,
-            f"{provider.name} binds one import from several GOT slots: " + ", ".join(duplicates))
+                    f"{image} has incorrect Dawn bootstrap coordinator ownership")
+    for arch in slices[provider]:
+        image = f"{provider.name} ({arch})"
+        owners = import_owners(provider, arch)
+        require(bool(owners), f"{image} reports no bound imports")
+        for symbol, owner in sorted(owners.items()):
+            if symbol in CORESERVICES_LIBM_REEXPORTS:
+                require(owner == "libSystem",
+                        f"{image} binds {symbol} to {owner}, not libSystem")
+        duplicates = duplicate_got_binds(provider, arch)
+        require(not duplicates,
+                f"{image} binds one import from several GOT slots: " + ", ".join(duplicates))
     return 0
 
 

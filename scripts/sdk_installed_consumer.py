@@ -152,7 +152,9 @@ def mirror_build_origin(mirror: Path, target: str, receipt_origin: str) -> str:
     if not platform_dir.exists():
         return receipt_origin
     record = read_json(platform_dir / "record.json")
-    platform = target.replace("darwin-", "macos-", 1)
+    # Every macOS SDK builds the one macOS export, whatever its architecture
+    # (VellumMirrorPlatform.cmake).
+    platform = "macos-arm64" if target.startswith("darwin-") else target
     origin = record.get("pulp_sha")
     if (record.get("schema") != "vellum.framework-platform-closure.v1"
             or record.get("platform") != platform
@@ -303,7 +305,9 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     intel = verification["target"] == "darwin-x64"
     if intel:
         for image in sorted((*sdk_prefix.rglob("*.dylib"), *sdk_prefix.rglob("*.a"))):
-            run(["lipo", "-verify_arch", "x86_64", str(image)], cwd=root)
+            # The image goes first: Xcode 16.4 reads every word after
+            # -verify_arch as an architecture, the path included.
+            run(["lipo", str(image), "-verify_arch", "x86_64"], cwd=root)
         validate_sdk_launcher(sdk_prefix)
     consumer_source, consumer_build = root / "consumer-source", root / "consumer-build"
     shutil.copytree(SUPPORT_ROOT / "apps/minimal-scene", consumer_source)
