@@ -1,4 +1,6 @@
 #include <vellum/view/click_counter.hpp>
+#include <vellum/view/frame_clock.hpp>
+#include <vellum/view/host_frame_pump.hpp>
 #include <vellum/view/overlay_dismissal.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -88,6 +90,7 @@ class X11PluginViewHost final : public PluginViewHost {
 public:
     X11PluginViewHost(View& root, const Options& options)
         : root_(root), size_(options.size), background_rgb_(options.background_rgb) {
+        if (root_.frame_clock() == nullptr) root_.set_frame_clock(&frame_clock_);
         mark_gpu_surface_pending();
         display_ = XOpenDisplay(nullptr);
         if (!display_) {
@@ -136,6 +139,7 @@ public:
     }
 
     ~X11PluginViewHost() override {
+        if (root_.frame_clock() == &frame_clock_) root_.set_frame_clock(nullptr);
 #if SK_MILESTONE >= 160
         retry_.cancel();
 #endif
@@ -178,10 +182,16 @@ public:
         XReparentWindow(display_, window_, DefaultRootWindow(display_), 0, 0);
         XFlush(display_);
         attached_ = false;
+        // The time until the next attach is not animation time.
+        frame_pump_.suspend();
+        ticked_ = false;
     }
 
+    // The next tick paints. Until the plug-in's timer has started ticking, an
+    // Expose event carries the request to the next pump instead.
     void repaint() override {
-        if (display_ && window_) XClearArea(display_, window_, 0, 0, 0, 0, True);
+        needs_repaint_ = true;
+        if (!ticked_ && display_ && window_) XClearArea(display_, window_, 0, 0, 0, 0, True);
     }
 
     void set_size(uint32_t width, uint32_t height) override {
@@ -235,22 +245,57 @@ public:
 
     float scale_factor() const override { return scale_factor_; }
 
-    void advance_frame(double) override {
-        // Format-owned UI timers service recovery even when X has no events.
-        pump_x_events();
+    void set_idle_callback(std::function<void()> callback) override {
+        idle_callback_ = std::move(callback);
+    }
+
+    // One tick of the plug-in's UI timer: input, the scripted idle work, the
+    // clock and its animations, then at most one frame. Each step may destroy
+    // or detach this host.
+    void advance_frame(double timestamp_seconds) override {
+        // A timer may still be queued when the editor is removed.
+        if (!display_ || !attached_) return;
+        const auto alive = pointer_.alive_token();
+        const auto still_open = [&] { return *alive && attached_; };
+        ticked_ = true;
+        if (!drain_x_events() || !still_open()) return;
+        if (should_dispatch_host_frame(frame_pump_, needs_repaint_, wants_ticks(),
+                                       static_cast<bool>(idle_callback_))) {
+            if (const auto idle = idle_callback_) idle();
+            if (!still_open()) return;
+            const auto tick = begin_host_frame(&root_, frame_clock_, frame_pump_,
+                                               timestamp_seconds, needs_repaint_);
+            if (!still_open()) return;
+            if (tick.should_render) advance_host_frame(&root_, frame_clock_, tick.dt);
+            if (!still_open()) return;
+            // A subscriber that shows nothing new keeps the ticks, not the frames.
+            if (host_frame_composites(tick, needs_repaint_)) paint();
+            animating_ = tick.animating;
+        }
+        retry_failed_frame();
     }
 
     void pump_x_events() override {
-        if (!display_) return;
-        // Widget, script and resize callbacks may destroy this host. The
-        // pointer session goes with it, so its token says when to stop.
+        if (!display_ || !drain_x_events()) return;
+        if (attached_ && needs_repaint_) paint();
+        retry_failed_frame();
+    }
+
+    void set_resize_callback(std::function<void(uint32_t, uint32_t)> callback) override {
+        resize_callback_ = std::move(callback);
+    }
+
+private:
+    // Handles every queued X event without painting. Widget, script and resize
+    // callbacks may destroy this host, and then this returns false. The pointer
+    // session goes with the host, so its token says so.
+    bool drain_x_events() {
         const auto alive = pointer_.alive_token();
-        bool exposed = false;
         while (XPending(display_)) {
             XEvent event{};
             XNextEvent(display_, &event);
             if (event.type == Expose) {
-                exposed = true;  // one frame per pump, after all its input
+                needs_repaint_ = true;  // one frame per pump, after all its input
             } else if (event.type == ConfigureNotify) {
                 // An echo of an earlier set_size() must not undo a later one.
                 if (resize_echo_.is_stale(event.xconfigure.serial)) continue;
@@ -264,24 +309,15 @@ public:
             } else {
                 handle_input(event);
             }
-            if (!*alive) return;
+            if (!*alive) return false;
         }
         // Content may have moved under a still pointer.
         const bool hover_changed = attached_ && reevaluate_stationary_hover(root_);
-        if (!*alive) return;
-        if (hover_changed) repaint();
-        if (exposed) paint();
-#if SK_MILESTONE >= 160
-        if (!attached_) retry_.cancel();
-        else if (retry_.take_due(render::FrameRetry::Clock::now())) paint();
-#endif
+        if (!*alive) return false;
+        if (hover_changed) needs_repaint_ = true;
+        return true;
     }
 
-    void set_resize_callback(std::function<void(uint32_t, uint32_t)> callback) override {
-        resize_callback_ = std::move(callback);
-    }
-
-private:
     Point root_point(int x, int y) const {
         return window_to_root_point({static_cast<float>(x), static_cast<float>(y)});
     }
@@ -436,7 +472,22 @@ private:
         return design_width_ > 0.0f && design_height_ > 0.0f;
     }
 
+    bool wants_ticks() const {
+        return animating_ || frame_clock_.has_active_subscribers() ||
+               frame_clock_.has_activity_subscribers();
+    }
+
+    // A frame that did not reach the screen is painted again when it is due,
+    // even when nothing asks for one.
+    void retry_failed_frame() {
+#if SK_MILESTONE >= 160
+        if (!attached_) retry_.cancel();
+        else if (retry_.take_due(render::FrameRetry::Clock::now())) paint();
+#endif
+    }
+
     bool paint() {
+        needs_repaint_ = false;
 #if SK_MILESTONE >= 160
         if (retry_.pending()) return false;
         // Seed from this attempt, never from a previous Skia frame.
@@ -512,6 +563,12 @@ private:
     unsigned long returned_focus_serial_ = 0;
     Size size_{};
     uint32_t background_rgb_ = kEditorHostClearRgb;
+    FrameClock frame_clock_;
+    HostFramePump frame_pump_;
+    std::function<void()> idle_callback_;
+    bool needs_repaint_ = true;
+    bool animating_ = false;
+    bool ticked_ = false;  // advance_frame() runs since the attach
     bool attached_ = false;
     bool gpu_ready_ = false;
     float scale_factor_ = 1.0f;
