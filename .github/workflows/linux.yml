@@ -122,15 +122,17 @@ jobs:
         run: |
           set -euo pipefail
           t=vellum-framework-scripted-ui-param-model-test
-          CC=clang CXX=clang++ cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-g1 -DVELLUM_BUILD_TESTS=ON \
-            -DVELLUM_ENABLE_ADDRESS_SANITIZER=ON -DVELLUM_ENABLE_GPU=ON -DVELLUM_ENABLE_GRAPHICS=ON \
+          san='-g1 -fsanitize=address -fno-omit-frame-pointer'
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$san" -DCMAKE_C_FLAGS="$san" -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address -DVELLUM_BUILD_TESTS=ON \
+            -DVELLUM_ENABLE_GPU=ON -DVELLUM_ENABLE_GRAPHICS=ON \
             -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_ENABLE_MIRROR=ON -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE" \
             > "$RUNNER_TEMP/configure.log" 2>&1 || { tail -60 "$RUNNER_TEMP/configure.log"; exit 1; }
           cmake --build build-asan --parallel 4 --target "$t" > "$RUNNER_TEMP/build.log" 2>&1 || {
             grep -nE "error:|FAILED|undefined" "$RUNNER_TEMP/build.log" | cut -c1-400 | head -30; tail -30 "$RUNNER_TEMP/build.log" | cut -c1-400; exit 1; }
           exe=$(find build-asan -type f -name "$t"); nm "$exe" | grep -c __asan_report
+          for f in $(find build-asan -name "libvellum*.so*" -type f); do echo "$f $(nm -D "$f" | grep -c __asan_report || true)"; done
           echo 'int main(){int*p=new int[4];delete[] p;return p[1];}' > "$RUNNER_TEMP/c.cpp"
-          clang++ -fsanitize=address "$RUNNER_TEMP/c.cpp" -o "$RUNNER_TEMP/c" && { "$RUNNER_TEMP/c" 2>&1 || true; } | grep "SUMMARY.*heap-use-after-free"
+          g++ -fsanitize=address "$RUNNER_TEMP/c.cpp" -o "$RUNNER_TEMP/c" && { "$RUNNER_TEMP/c" 2>&1 || true; } | grep "SUMMARY.*heap-use-after-free"
           ASAN_OPTIONS=detect_leaks=0 "$exe" > "$RUNNER_TEMP/test.txt" 2>&1 && rc=0 || rc=$?
           cut -c1-500 "$RUNNER_TEMP/test.txt"; echo "test exit $rc"; exit "$rc"
