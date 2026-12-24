@@ -329,6 +329,9 @@ FRAMEWORK_TEST(a_hidden_editor_gives_back_its_gpu_memory) {
     CHECK(e.shows_scene());
     CHECK(e.host->capture_back_buffer_png() == picture);
     print("shown again", e.host->gpu_cache_usage());
+    // Without a parent there is no GPU surface, and so no memory.
+    e.host->detach();
+    CHECK(e.host->gpu_cache_usage().budgeted == 0);
 }
 
 // As after a driver reset or update.

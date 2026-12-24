@@ -491,8 +491,9 @@ public:
     // works on is freed by a later tick, which does not wait for it.
     void release_caches_while_hidden() {
         if (caches_released_ || painting_) return;
-        release_gpu_caches();
+        // Asked first: a frame that ends during the release may leave some.
         caches_released_ = !skia_ || skia_->gpu_frames_in_flight() <= 0;
+        release_gpu_caches();
     }
 
     void run_frame() {
