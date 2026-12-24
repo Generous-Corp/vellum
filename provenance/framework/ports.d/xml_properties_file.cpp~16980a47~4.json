@@ -1,0 +1,28 @@
+{
+  "framework_path": "framework/core/state/src/xml_properties_file.cpp",
+  "change": "scoped",
+  "target": "pulp-state",
+  "origin": "pulp",
+  "pulp_path": "core/state/src/xml_properties_file.cpp",
+  "pulp_commits": [
+    "43ffef0604e750d619189a011b6bd52d8c6d0bff",
+    "488c267125b4ec94f03fa291311123be94da217d",
+    "11de046e0168461576ac1383c91c80e2c2c1f593",
+    "651beee8e355ba0ad13d6ff788823efe7e74a2a0",
+    "2b1330cf8255112e0921e8a22e7d1cfcb13dd3e7",
+    "ba2e8fc0dbed54502671337df87f70656eb04a58"
+  ],
+  "framework_blob": null,
+  "reason": "The Skia M161 Android closures also compile this source.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64",
+    "ios-device-arm64",
+    "ios-simulator-arm64",
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64",
+    "windows-arm64",
+    "windows-x64"
+  ]
+}
