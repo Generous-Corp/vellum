@@ -5,6 +5,8 @@
 
 #include "stopped_input_scenes.hpp"
 
+#include <vellum/view/widgets.hpp>
+
 #import <AppKit/AppKit.h>
 
 // Stands in for the host application's view, which gets the editor's keys.
@@ -148,6 +150,93 @@ FRAMEWORK_TEST(a_click_that_still_waits_is_dropped) {
             CHECK(clicks == (stop ? 0 : 1));
         });
     }
+}
+
+// A view callback can run the event loop itself, as a menu does, and input can
+// be stopped meanwhile. The event it belongs to still finishes afterwards.
+FRAMEWORK_TEST(a_callback_that_waits_in_the_event_loop_survives_the_stop) {
+    enum class In { press, drag, release, gesture_begin, gesture_end, key };
+    for (const In in : {In::press, In::drag, In::release, In::gesture_begin, In::gesture_end,
+                        In::key}) {
+        struct Waiting final : View {
+            std::function<void(In)> hear;
+            void on_mouse_down(vellum::view::Point) override { hear(In::press); }
+            void on_mouse_drag(vellum::view::Point) override { hear(In::drag); }
+            void on_mouse_up(vellum::view::Point) override { hear(In::release); }
+            bool on_key_event(const KeyEvent&) override {
+                hear(In::key);
+                return false;
+            }
+            bool accepts_text_input() const override { return true; }
+        };
+        int calls = 0;
+        bool stopped = false;
+        Waiting root;
+        root.set_bounds({0, 0, 120, 80});
+        root.set_focusable(in == In::key);
+        if (in == In::gesture_begin || in == In::gesture_end) {
+            auto pan = std::make_unique<PanRecognizer>();
+            pan->set_min_distance(2);
+            pan->on_began = [&](GestureRecognizer&) { root.hear(In::gesture_begin); };
+            pan->on_ended = [&](GestureRecognizer&) { root.hear(In::gesture_end); };
+            root.add_gesture_recognizer(std::move(pan));
+        }
+        open_editor(root, [&](InputDriver& driver) {
+            root.hear = [&](In now) {
+                ++calls;
+                if (now != in || stopped) return;
+                stopped = true;
+                CHECK(driver.host->stop_input());
+                const int before = calls;
+                driver.frames();
+                driver.move(20, 20);
+                CHECK(calls == before);
+            };
+            driver.press(60, 40);
+            driver.drag(60, 30);
+            driver.frames();
+            driver.drag(60, 20);
+            driver.release(60, 20);
+            if (in == In::key) driver.key();
+            CHECK(stopped);
+            driver.frames();
+            const int before = calls;
+            driver.press(60, 40);
+            driver.release(60, 40);
+            driver.key();
+            CHECK(calls == before);
+        });
+    }
+}
+
+FRAMEWORK_TEST(a_screen_reader_still_reads_a_stopped_editor) {
+    View root;
+    root.set_bounds({0, 0, 120, 80});
+    auto label = std::make_unique<Label>("Cutoff");
+    label->set_bounds({0, 0, 60, 20});
+    root.add_child(std::move(label));
+    auto fader = std::make_unique<Fader>();
+    fader->set_access_label("Gain");
+    fader->set_bounds({60, 0, 20, 80});
+    root.add_child(std::move(fader));
+    open_editor(root, [&](InputDriver& driver) {
+        NSView* view = (__bridge NSView*)driver.host->native_handle();
+        const auto read = [&] {
+            NSMutableArray* read = [NSMutableArray array];
+            for (id child in view.accessibilityChildren)
+                [read addObject:[NSString stringWithFormat:@"%@ %@ %@", [child accessibilityRole],
+                                                           [child accessibilityLabel],
+                                                           [child accessibilityValue]]];
+            return read;
+        };
+        driver.frames();
+        NSArray* before = read();
+        CHECK(before.count >= 2);
+        CHECK(driver.host->stop_input());
+        driver.frames();
+        driver.move(20, 20);
+        CHECK([read() isEqualToArray:before]);
+    });
 }
 
 } // namespace
