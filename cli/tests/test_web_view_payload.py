@@ -264,8 +264,13 @@ class WebViewPayload(unittest.TestCase):
         skia = "web/view/include/skia/include/core/SkRefCnt.h"
         self.assertEqual(rules(skia, b"class SkRefCnt;\n"), set())
         targets = "web/view/lib/cmake/VellumWebView/VellumWebViewTargets.cmake"
-        self.assertEqual(rules(targets, b"PULP_HAS_SKIA=1"), set())
-        self.assertIn("mirror-product-symbol", rules(targets, b"pulp::audio::X"))
+        allowed = b'INTERFACE_COMPILE_DEFINITIONS "PULP_HAS_SKIA=1;VELLUM_HAS_SKIA=1"'
+        self.assertEqual(rules(targets, allowed), set())
+        self.assertEqual(rules(targets.replace("Targets", "Config"), allowed), {"pulp-package-or-target"})
+        for refused in (b"PULP_ENABLE_JS=0", b"pulp_has_skia=1", b"${PULP_HAS_SKIA}", b"XPULP_HAS_A=1;pulp-view"):
+            with self.subTest(refused=refused):
+                self.assertEqual(rules(targets, allowed + b" " + refused), {"pulp-package-or-target"})
+        self.assertIn("pulp-public-namespace", rules(targets, b"pulp::audio::X"))
         for name in (skia, "web/view/include/choc/containers/a.h",
                      targets.replace("Targets", "Config"), targets + "/a.hpp"):
             with self.subTest(name=name):

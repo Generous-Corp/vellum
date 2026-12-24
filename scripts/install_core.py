@@ -94,6 +94,10 @@ WEB_VIEW_REQUIRED = frozenset(
     | {f"view/lib/cmake/VellumWebView/VellumWebView{name}.cmake"
        for name in ("Config", "Targets", "Targets-release")}
 )
+# The one generated web/view/ file that passes compile definitions to a consumer.
+# It may set PULP_HAS_* switches; the native-name rules refuse any other Pulp name.
+WEB_VIEW_TARGETS = "web/view/lib/cmake/VellumWebView/VellumWebViewTargets.cmake"
+WEB_VIEW_DEFINITION = re.compile(rb"PULP_HAS_[A-Z0-9_]+=[01]\b")
 WEB_VIEW_HEADER = re.compile(
     r"view/include/(?:vellum|skia/include|skia/modules/skcms|choc/containers)"
     r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:h|hpp)"
@@ -160,10 +164,7 @@ FORBIDDEN_PAYLOAD_CONTENT_PATTERNS = {
 # (tools/provenance/mirror_edge_patterns.json, vendored from Pulp) carried here
 # as literals, because this installer ships as one checksummed file that
 # cannot read the table. cli/tests/test_installer.py holds them equal to it.
-# One generated file of web/view/ is judged the same way: it passes the
-# framework's compile definitions to a consumer.
-MIRROR_PAYLOAD_SCOPE = re.compile(
-    r"\A(?:(?:sdk/)?mirror/|(?=web/view/lib/cmake/VellumWebView/VellumWebViewTargets\.cmake\Z))")
+MIRROR_PAYLOAD_SCOPE = re.compile(r"\A(?:sdk/)?mirror/")
 # The include roots the mirrored headers install under: the table's `roots`.
 MIRROR_EDGE_INCLUDE_ROOTS = ('pulp', 'vellum')
 _MIRROR_INCLUDE_ROOT = "(?:" + "|".join(re.escape(root) for root in MIRROR_EDGE_INCLUDE_ROOTS) + ")"
@@ -250,6 +251,8 @@ def content_rule_findings(
     findings: list[dict[str, str]] = []
     for rule, pattern in rules.items():
         for match in pattern.finditer(window):
+            if name == WEB_VIEW_TARGETS and WEB_VIEW_DEFINITION.match(window, match.start()):
+                continue
             if mirror_exempt(name, rule, window, match.start(), window_at_start):
                 continue
             findings.append(
