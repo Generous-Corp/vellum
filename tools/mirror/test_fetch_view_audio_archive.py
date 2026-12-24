@@ -215,6 +215,35 @@ class FetchTest(unittest.TestCase):
         self.write_record(pulp_sha=None)
         self.assert_linux_refused(fva.Mismatch, "!= record pulp_sha None")
 
+    def test_platforms_may_be_pinned_at_different_commits(self) -> None:
+        windows, windows_sha = "windows-x64", "c" * 40
+        self.pin_linux()
+        linux = json.loads((self.root / fva.descriptor_path(self.LINUX)).read_text(encoding="utf-8"))
+        records = self.root / "provenance/framework/platforms"
+        pinned = {**linux, "platform": windows, "source_sha": windows_sha, "workflow_sha": windows_sha,
+                  "release_tag": f"artifact/pulp-view-audio-{windows}/{windows_sha}",
+                  "platform_record": f"provenance/framework/platforms/{windows}/record.json"}
+        self.write_descriptor(pinned, windows)
+
+        def write_records(linux_sha: str, other_sha: str) -> None:
+            self.write_record(pulp_sha=linux_sha)
+            self.write_record(windows, pulp_sha=other_sha)
+            (records / "index.json").write_text(json.dumps({
+                "schema": "vellum.framework-platform-index.v1",
+                "platforms": {key: f"provenance/framework/platforms/{key}/record.json"
+                              for key in (self.LINUX, windows)}}), encoding="utf-8")
+
+        write_records(self.LINUX_SHA, windows_sha)
+        self.assertEqual([fva.check_descriptor(self.root, REPO, platform)[0]["source_sha"]
+                          for platform in ("darwin-arm64", self.LINUX, windows)],
+                         [PULP_SHA, self.LINUX_SHA, windows_sha])
+        # Another platform's commit does not stand in for the platform's own.
+        write_records(windows_sha, self.LINUX_SHA)
+        for platform in (self.LINUX, windows):
+            with self.subTest(platform=platform), \
+                    self.assertRaisesRegex(fva.Mismatch, "source_sha .* != record pulp_sha"):
+                fva.check_descriptor(self.root, REPO, platform)
+
     def test_the_record_must_be_this_platforms(self) -> None:
         self.pin_linux()
         for change, error, message in (
@@ -316,6 +345,21 @@ class FetchTest(unittest.TestCase):
             fva.check_descriptor(real, REPO)
         except fva.Unusable as error:
             self.assertIn("not pinned yet", str(error))
+
+    def test_the_committed_platform_pins_hold_one_commit_per_family(self) -> None:
+        # Families may differ from each other; the two architectures of one may not.
+        families: dict[str, dict[str, str]] = {}
+        for platform in fva.TAG_PREFIXES:
+            with self.subTest(platform=platform):
+                try:
+                    pin = fva.check_descriptor(HERE.parents[1], REPO, platform)[0]
+                except fva.Unusable as error:
+                    self.assertIn("not pinned yet", str(error))
+                else:
+                    families.setdefault(platform.split("-")[0], {})[platform] = pin["source_sha"]
+        for family, pins in families.items():
+            with self.subTest(family=family):
+                self.assertEqual(len(set(pins.values())), 1, pins)
 
     def test_an_unpinned_descriptor_fails_closed(self) -> None:
         descriptor = self.descriptor()
