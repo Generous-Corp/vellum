@@ -76,6 +76,14 @@ int main() {
         return 1;
     }
 
+    const auto sparse_stats = analyze_capture_rgba(sparse, sparse_width, sparse_height);
+    const auto blank_stats = analyze_capture_rgba(blank, width, height);
+    if (!passes_content_floor(sparse_stats, 256U) ||
+        passes_content_floor(blank_stats, 256U) ||
+        passes_content_floor(sparse_stats, sparse_stats.pixel_count + 1U)) {
+        return 1;
+    }
+
     std::vector<std::uint8_t> content(width * height * 4U, 255U);
     for (std::uint32_t y = 0; y < height; ++y) {
         for (std::uint32_t x = 0; x < width; ++x) {

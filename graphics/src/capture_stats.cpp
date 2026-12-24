@@ -73,16 +73,20 @@ CaptureStats analyze_capture_rgba(
     return stats;
 }
 
-bool passes_content_floor(const CaptureStats& stats) noexcept {
+bool passes_content_floor(const CaptureStats& stats,
+                          std::optional<std::size_t> reference_content) noexcept {
     if (stats.pixel_count == 0) {
         return false;
     }
     const auto opaque_ratio =
         static_cast<double>(stats.opaque_pixels) / static_cast<double>(stats.pixel_count);
+    const auto default_minimum = static_cast<std::size_t>(
+        std::ceil(static_cast<double>(stats.pixel_count) * 0.005));
+    if (reference_content && *reference_content > stats.pixel_count) return false;
+    const auto reference_minimum = reference_content
+        ? *reference_content - *reference_content / 10U : default_minimum;
     const auto minimum_content = std::max<std::size_t>(
-        256U,
-        static_cast<std::size_t>(
-            std::ceil(static_cast<double>(stats.pixel_count) * 0.005)));
+        256U, std::min(default_minimum, reference_minimum));
     return stats.unique_colors >= 4 &&
            stats.luminance_standard_deviation >= 0.05 &&
            opaque_ratio >= 0.90 &&
