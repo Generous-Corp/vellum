@@ -43,7 +43,7 @@ window.__editorFixture = {
   style: (name, value) => { canvas.style[name] = value; },
   loseCapture: (id) => canvas.releasePointerCapture(id),
   // A key as Windows reports it with AltGr held, which DevTools cannot send.
-  key: (init) => field().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })),
+  key: (init, type = 'keydown') => field().dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init })),
   // The event the browser sends for a paste, without the real clipboard.
   paste: (text) => {
     const clipboardData = new DataTransfer();

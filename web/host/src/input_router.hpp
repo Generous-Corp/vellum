@@ -55,9 +55,9 @@ public:
     // then returns without touching the router again.
 
     void pointer_down(const PointerInput& input);
-    void pointer_move(const PointerInput& input);
-    void pointer_up(const PointerInput& input);
-    void pointer_cancel(const PointerInput& input);
+    void pointer_move(const PointerInput& page_input);
+    void pointer_up(const PointerInput& page_input);
+    void pointer_cancel(const PointerInput& page_input);
     /// The pointer left the canvas with nothing pressed.
     void pointer_leave();
     void wheel(Point position, float dx, float dy, uint16_t modifiers);
@@ -93,9 +93,13 @@ private:
         MouseButton button = MouseButton::left;
         int clicks = 1;
         PointerAttributes pointer;
+        int source = 0; ///< The id the page gave it.
     };
 
-    void contact_down(const PointerInput& input, int clicks);
+    /// `input` under the id its contact has or would get. The browser has a
+    /// primary touch and a primary pen, and both can be down at once.
+    PointerInput with_own_id(PointerInput input) const;
+    void contact_down(const PointerInput& page_input, int clicks);
     void cancel_contact(int id, uint16_t modifiers);
     int count_clicks(const PointerInput& input);
 

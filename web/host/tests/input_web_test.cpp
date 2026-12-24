@@ -42,6 +42,16 @@ public:
     }
 };
 
+// Notes the modifiers a paste comes with.
+class Field : public TextEditor {
+public:
+    bool on_key_event(const KeyEvent& event) override {
+        if (event.key == KeyCode::v && event.is_down)
+            note("paste", event.modifiers, 0);
+        return TextEditor::on_key_event(event);
+    }
+};
+
 struct Page {
     View root;
     TextEditor* fields[2];
@@ -52,7 +62,7 @@ struct Page {
     Page() {
         root.set_bounds({0, 0, 150, 100});
         for (int i = 0; i < 2; ++i) {
-            auto field = std::make_unique<TextEditor>();
+            auto field = std::make_unique<Field>();
             field->set_bounds({80.0f * i, 0, 70, 20});
             field->set_cursor(View::CursorStyle::text);
             fields[i] = field.get();

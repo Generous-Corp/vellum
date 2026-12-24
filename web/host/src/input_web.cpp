@@ -145,6 +145,8 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
             // composition after it, with only the old key code to tell.
             if (e.isComposing || e.keyCode === 229) return;
             var isDown = e.type === "keydown";
+            // A paste event would have come by now, and there may be none.
+            if (!isDown) pasting = 0;
             // The text arrives with the paste event, which comes after this one.
             if (isDown && e.target === field && e.key.toLowerCase() === "v" &&
                 held(e) & (apple ? 8 : 2)) {
@@ -161,6 +163,7 @@ EM_JS(void, vellum_input_install, (Listeners* self, const char* selector), {
         });
         on(target, "blur", (e) => {
             canvas.tabIndex = tab;
+            pasting = 0;
             if (!state.moving && e.relatedTarget !== canvas && e.relatedTarget !== field)
                 _vellum_input_blur(self);
         });

@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -119,7 +120,24 @@ void WebInputRouter::pointer_down(const PointerInput& input) {
     finish(life);
 }
 
-void WebInputRouter::contact_down(const PointerInput& input, int clicks) {
+PointerInput WebInputRouter::with_own_id(PointerInput input) const {
+    if (input.pointer.type == PointerType::mouse)
+        return input;
+    const int source = input.pointer.pointer_id;
+    for (const auto& [id, contact] : contacts_) {
+        if (contact.pointer.type == input.pointer.type && contact.source == source) {
+            input.pointer.pointer_id = id;
+            return input;
+        }
+    }
+    // Only the primary id is ever used twice, by one touch and one pen.
+    if (contacts_.contains(source))
+        input.pointer.pointer_id = std::numeric_limits<int>::max();
+    return input;
+}
+
+void WebInputRouter::contact_down(const PointerInput& page_input, int clicks) {
+    const PointerInput input = with_own_id(page_input);
     const auto life = life_;
     const int id = input.pointer.pointer_id;
     // A press whose release never came.
@@ -128,7 +146,8 @@ void WebInputRouter::contact_down(const PointerInput& input, int clicks) {
         if (gone(life))
             return;
     }
-    contacts_[id] = {{}, input.position, input.button, clicks, input.pointer};
+    contacts_[id] = {{}, input.position, input.button, clicks, input.pointer,
+                     page_input.pointer.pointer_id};
     note_pointer_press(root_, input.position, input.modifiers, input.button, input.pointer);
 
     // Callbacks may end this press or start another with the same id, and
@@ -176,7 +195,8 @@ void WebInputRouter::contact_down(const PointerInput& input, int clicks) {
                        MouseDownHost{}, input.pointer);
 }
 
-void WebInputRouter::pointer_move(const PointerInput& input) {
+void WebInputRouter::pointer_move(const PointerInput& page_input) {
+    const PointerInput input = with_own_id(page_input);
     const auto life = life_;
     if (input.pointer.type == PointerType::mouse) {
         // A second button is reported as a move: only the first press and the
@@ -222,7 +242,8 @@ void WebInputRouter::pointer_move(const PointerInput& input) {
     finish(life);
 }
 
-void WebInputRouter::pointer_up(const PointerInput& input) {
+void WebInputRouter::pointer_up(const PointerInput& page_input) {
+    const PointerInput input = with_own_id(page_input);
     const auto life = life_;
     if (input.pointer.type == PointerType::mouse) {
         mouse_.release(input.position, input.button, input.modifiers);
@@ -271,7 +292,8 @@ void WebInputRouter::cancel_contact(int id, uint16_t modifiers) {
                          contact.clicks, contact.button, contact.pointer);
 }
 
-void WebInputRouter::pointer_cancel(const PointerInput& input) {
+void WebInputRouter::pointer_cancel(const PointerInput& page_input) {
+    const PointerInput input = with_own_id(page_input);
     const auto life = life_;
     if (input.pointer.type == PointerType::mouse)
         mouse_.cancel(input.modifiers, /*buttons_lost=*/true);

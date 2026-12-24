@@ -207,6 +207,33 @@ void test_touch() {
     page.router->pointer_up(pen);
 }
 
+// The browser calls both of these primary, which the page passes on as id 0.
+void test_pen_with_touch() {
+    Page page;
+    Spy* knob = add<Spy>(page.root, {0, 0, 100, 100});
+    Spy* sheet = add<Spy>(page.root, {200, 0, 100, 100});
+    const auto pen = [](Point at, MouseButton button) {
+        PointerInput input = touch(0, at, button);
+        input.pointer.type = PointerType::pen;
+        return input;
+    };
+    page.router->pointer_down(touch(0, {10, 10}));
+    page.router->pointer_down(pen({210, 10}, MouseButton::left));
+    check(knob->cancels == 0 && sheet->downs == 1, "a pen does not end a touch");
+    check(knob->event_seen.isPrimary() &&
+              sheet->event_seen.pointer_id != knob->event_seen.pointer_id,
+          "and has an id of its own");
+    page.router->pointer_move(touch(0, {20, 10}, MouseButton::none));
+    page.router->pointer_move(pen({230, 10}, MouseButton::none));
+    check(knob->drags == 1 && knob->last.x == 20 && sheet->drags == 1 && sheet->last.x == 30,
+          "each drags its own view");
+    page.router->pointer_up(touch(0, {20, 10}));
+    page.router->pointer_move(pen({240, 10}, MouseButton::none));
+    check(knob->ups == 1 && sheet->drags == 2, "the pen goes on when the touch ends");
+    page.router->pointer_cancel(pen({240, 10}, MouseButton::none));
+    check(sheet->cancels == 1 && knob->cancels == 0, "and ends by itself");
+}
+
 void test_gesture() {
     for (const bool by_touch : {false, true}) {
         Page page;
@@ -367,6 +394,7 @@ int main() {
     test_clicks();
     test_second_button();
     test_touch();
+    test_pen_with_touch();
     test_gesture();
     test_teardown();
     test_overlay();

@@ -110,13 +110,22 @@ def text(page: Page) -> None:
     page.key("b", "b")
     page.expect("text(1)", "b", "the next editor then takes keys")
 
-    page.expect("key({key: 'v', ctrlKey: true, metaKey: true})", True, "a paste key is left to the browser")
+    held = "ctrlKey: true, metaKey: true, shiftKey: true"
+    page.expect(f"key({{key: 'V', {held}}})", True, "a paste key is left to the browser")
     page.expect("text(1)", "b", "nothing is pasted before the text is there")
     page.fixture("paste('one two')")
     page.expect("text(1)", "bone two", "the paste event pastes once")
-    heard(page, "", "and the key makes no shortcut")
+    plain = "paste 26,0;" if sys.platform == "darwin" else "paste 2,0;"
+    with_shift = page.fixture("events()")
+    page.check(with_shift.startswith("paste ") and with_shift.count(";") == 1 and with_shift != plain,
+               "with the keys held, and makes no shortcut", with_shift)
     page.fixture("paste('!')")
     page.expect("text(1)", "bone two!", "a paste from a menu needs no key")
+    heard(page, plain, "and has the plain shortcut's modifiers")
+    page.fixture(f"key({{key: 'V', {held}}})")
+    page.fixture("key({key: 'V'}, 'keyup')")
+    page.fixture("paste('?')")
+    heard(page, plain, "also after a paste key that pasted nothing")
 
 
 def focus(page: Page) -> None:
@@ -127,7 +136,7 @@ def focus(page: Page) -> None:
         page.key("Tab", modifiers=8)
         page.key("Tab", modifiers=8)
         page.expect("active()", "before", f"Shift-Tab goes back past {what}")
-    page.expect("text(1)", "bone two!", "Tab types nothing")
+    page.expect("text(1)", "bone two!?", "Tab types nothing")
     page.fixture("give('after')")
     page.fixture("focus(0)")
     page.expect("active()", "after", "the tree does not take the keyboard from the page")
