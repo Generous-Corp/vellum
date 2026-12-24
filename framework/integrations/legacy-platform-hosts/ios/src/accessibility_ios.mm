@@ -8,8 +8,8 @@
 #include <TargetConditionals.h>
 #if TARGET_OS_IOS
 
-#include <pulp/view/view.hpp>
-#include <pulp/view/accessibility.hpp>
+#include <vellum/view/view.hpp>
+#include <vellum/view/accessibility.hpp>
 #import <UIKit/UIKit.h>
 
 #include <vector>
@@ -19,7 +19,7 @@
 // `@interface` / `@implementation` declarations may only appear at file
 // scope (clang error: "Objective-C declarations may only appear in
 // global scope"). Keep the C++ helpers and the Obj-C bridge class at
-// the top level here and re-enter `namespace pulp::view` further down
+// the top level here and re-enter `namespace vellum::view` further down
 // for the C++ entry point that the rest of pulp-view calls.
 
 namespace {
@@ -35,8 +35,8 @@ namespace {
 //
 // No `default:` — adding an AccessRole must be a compile error here, not a
 // silent fall through to TraitNone.
-UIAccessibilityTraits access_role_to_traits(pulp::view::View::AccessRole role) {
-    using AccessRole = pulp::view::View::AccessRole;
+UIAccessibilityTraits access_role_to_traits(vellum::view::View::AccessRole role) {
+    using AccessRole = vellum::view::View::AccessRole;
     switch (role) {
         case AccessRole::slider:
         case AccessRole::scroll_bar:
@@ -87,24 +87,24 @@ UIAccessibilityTraits access_role_to_traits(pulp::view::View::AccessRole role) {
 /// Bridges a Pulp View to UIAccessibility.
 @interface PulpAccessibilityElement : UIAccessibilityElement {
 @private
-    pulp::view::ViewCapture _viewCapture;
-    pulp::view::View* _rootView;
+    vellum::view::ViewCapture _viewCapture;
+    vellum::view::View* _rootView;
     std::weak_ptr<const std::uint64_t> _rootLifetime;
 }
-- (void)captureView:(pulp::view::View*)view root:(pulp::view::View*)root;
-- (pulp::view::View*)liveView;
+- (void)captureView:(vellum::view::View*)view root:(vellum::view::View*)root;
+- (vellum::view::View*)liveView;
 @end
 
 @implementation PulpAccessibilityElement
 
-- (void)captureView:(pulp::view::View*)view root:(pulp::view::View*)root {
+- (void)captureView:(vellum::view::View*)view root:(vellum::view::View*)root {
     _viewCapture.set(view);
     _rootView = root;
     _rootLifetime = root ? root->import_binding_lifetime_token()
                          : std::weak_ptr<const std::uint64_t>{};
 }
 
-- (pulp::view::View*)liveView {
+- (vellum::view::View*)liveView {
     if (!_rootView || _rootLifetime.expired()) return nullptr;
     return _viewCapture.live_in(*_rootView);
 }
@@ -126,7 +126,7 @@ UIAccessibilityTraits access_role_to_traits(pulp::view::View::AccessRole role) {
     // toggle onto TraitButton, the state slot is the ONLY thing that makes a
     // checkbox announce more than "button" here (macOS has a native @YES/@NO
     // accessibilityValue for that; UIKit does not).
-    const std::string value = pulp::view::accessibility_value_string(*view);
+    const std::string value = vellum::view::accessibility_value_string(*view);
     return value.empty() ? nil : [NSString stringWithUTF8String:value.c_str()];
 }
 
@@ -159,7 +159,7 @@ UIAccessibilityTraits access_role_to_traits(pulp::view::View::AccessRole role) {
 
 - (BOOL)isAccessibilityElement {
     auto* view = [self liveView];
-    return view && pulp::view::is_accessibility_element(*view);
+    return view && vellum::view::is_accessibility_element(*view);
 }
 
 // ── Adjustable support (sliders, knobs) ─────────────────────────────────
@@ -178,7 +178,7 @@ UIAccessibilityTraits access_role_to_traits(pulp::view::View::AccessRole role) {
 
 @end
 
-namespace pulp::view {
+namespace vellum::view {
 
 // ── Helper: collect accessible views ────────────────────────────────────
 
@@ -213,6 +213,6 @@ NSArray<UIAccessibilityElement *>* create_accessibility_elements(
     return elements;
 }
 
-}  // namespace pulp::view
+}  // namespace vellum::view
 
 #endif  // TARGET_OS_IOS

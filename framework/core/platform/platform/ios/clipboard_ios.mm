@@ -1,8 +1,8 @@
 // iOS UIPasteboard-backed Clipboard
 #import <UIKit/UIKit.h>
-#include <pulp/platform/clipboard.hpp>
+#include <vellum/platform/clipboard.hpp>
 
-namespace pulp::platform {
+namespace vellum::platform {
 
 bool Clipboard::set_text(const std::string& text) {
     @autoreleasepool {
@@ -44,4 +44,4 @@ std::optional<std::vector<uint8_t>> Clipboard::get_data(const std::string& type)
     }
 }
 
-} // namespace pulp::platform
+} // namespace vellum::platform
