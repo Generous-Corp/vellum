@@ -40,6 +40,7 @@ the one a build happened to configure.
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import shutil
 import subprocess
@@ -424,7 +425,7 @@ def visible_defines(path: str, in_file: dict[str, set[str]],
         for delimiter, include in includes.get(current, set()):
             candidates = []
             if delimiter == '"':
-                relative = str(Path(current).parent / include)
+                relative = posixpath.normpath(posixpath.join(posixpath.dirname(current), include))
                 if relative in headers:
                     candidates = [relative]
             if not candidates and include in headers:
@@ -799,6 +800,18 @@ class PlantedTreeTest(unittest.TestCase):
         (repo / "framework/a.cpp").write_text(
             '#include "core/shared.hpp"\n#ifdef VELLUM_FEATURE\n#endif\n')
         self.assertEqual(undefined_tested(repo, {}), {})
+
+    def test_a_header_in_a_sibling_directory_is_found(self) -> None:
+        repo = self.plant({
+            "framework/mac/a.cpp": '#include "../src/shared.hpp"\n#ifdef VELLUM_FEATURE\n#endif\n',
+            "framework/src/shared.hpp": "#define VELLUM_FEATURE 1\n",
+            "framework/other/src/shared.hpp": "\n",
+        })
+        self.assertEqual(undefined_tested(repo, {}), {})
+        # Control: the path decides, not the name of the header.
+        (repo / "framework/mac/a.cpp").write_text(
+            '#include "../other/src/shared.hpp"\n#ifdef VELLUM_FEATURE\n#endif\n')
+        self.assertEqual(undefined_tested(repo, {}), {"VELLUM_FEATURE": {"framework/mac/a.cpp"}})
 
     def test_a_split_conditional_macro_is_scanned_after_splicing(self) -> None:
         repo = self.plant({
