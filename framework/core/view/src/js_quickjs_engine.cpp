@@ -56,10 +56,11 @@ namespace vellum::view {
 // far less than that (512KB by default on macOS), so a limit above what the
 // thread has left would turn a JS "stack overflow" error into a real crash.
 // set_quickjs_stack_size therefore keeps part of the stack left below the caller
-// for native code: a quarter, up to 128KB (512KB under ASan). QuickJS checks the
-// limit when it enters a function, so a native function called just above it
-// runs in that part. On platforms where the stack cannot be read the requested
-// size is used unchanged.
+// for native code: a quarter, but at least 64KB and at most 128KB (four times
+// that under ASan). QuickJS checks the limit when it enters a function, so a
+// native function called just above it runs in that part. A thread with less
+// than that left gets a script error from every call. On platforms where the
+// stack cannot be read the requested size is used unchanged.
 #if defined(__SANITIZE_ADDRESS__)
 #define PULP_QUICKJS_UNDER_ASAN 1
 #elif defined(__has_feature)
@@ -113,8 +114,10 @@ static size_t current_thread_stack_remaining() noexcept {
 static size_t quickjs_stack_limit_for(size_t requested, size_t remaining) noexcept {
     if (remaining == 0)
         return requested;
-    constexpr size_t kMostKeptForNativeCode = kQuickJsStackBytes / 8;
-    return std::min(requested, remaining - std::min(remaining / 4, kMostKeptForNativeCode));
+    constexpr size_t kMostKept = kQuickJsStackBytes / 8;
+    const size_t kept = std::clamp(remaining / 4, kMostKept / 2, kMostKept);
+    // QuickJS takes a limit of 0 as no limit.
+    return remaining > kept ? std::min(requested, remaining - kept) : 1;
 }
 
 static void set_quickjs_stack_size(
