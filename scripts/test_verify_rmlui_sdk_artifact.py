@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import http.server
 import io
 import json
 import os
@@ -19,6 +20,7 @@ from pathlib import Path
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -318,6 +320,77 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
             builder.check_payload(files | {"lib/cmake/RmlUi/RmlUiConfig.cmake"})
         with self.assertRaises(ArtifactError):
             builder.check_payload(files | {"include/RmlUi/Core/Other.txt"})
+
+
+class PinnedDownloadTest(unittest.TestCase):
+    """Runs rmlui/cmake/VellumDownloadPinned.cmake against a local server."""
+
+    MODULE = (Path(__file__).resolve().parent.parent / "rmlui" / "cmake"
+              / "VellumDownloadPinned.cmake")
+    BODY = b"pinned header\n"
+
+    def download(self, answers: list[tuple[int, bytes]]):
+        """Serve `answers` in order, repeating the last one."""
+        requests = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                status, body = answers[min(len(requests), len(answers) - 1)]
+                requests.append(self.path)
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                target = root / "out" / "header.h"
+                script = root / "run.cmake"
+                script.write_text(
+                    f'include("{self.MODULE.as_posix()}")\n'
+                    "vellum_download_pinned("
+                    f'"http://127.0.0.1:{server.server_port}/header.h" '
+                    f'"{target.as_posix()}" "{hashlib.sha256(self.BODY).hexdigest()}")\n',
+                    encoding="utf-8")
+                environment = os.environ | {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}
+                result = subprocess.run(
+                    ["cmake", "-DVELLUM_DOWNLOAD_RETRY_SECONDS=0", "-P", str(script)],
+                    env=environment, capture_output=True, text=True, timeout=120)
+                left = {path.name: path.read_bytes()
+                        for path in (root / "out").glob("*")}
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+        return result, left, len(requests)
+
+    def test_a_failed_attempt_is_tried_again(self) -> None:
+        result, left, requests = self.download(
+            [(503, b"busy"), (429, b"slow down"), (200, self.BODY)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(left, {"header.h": self.BODY})
+        self.assertEqual(requests, 3)
+
+    def test_giving_up_leaves_no_file(self) -> None:
+        result, left, requests = self.download([(503, b"busy")])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("in 5 attempts", " ".join(result.stderr.split()))
+        self.assertEqual(left, {})
+        self.assertEqual(requests, 5)
+
+    def test_wrong_bytes_are_refused_at_once(self) -> None:
+        result, left, requests = self.download([(200, b"something else\n")])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match its pinned SHA-256", " ".join(result.stderr.split()))
+        self.assertEqual(left, {})
+        self.assertEqual(requests, 1)
 
 
 if __name__ == "__main__":
