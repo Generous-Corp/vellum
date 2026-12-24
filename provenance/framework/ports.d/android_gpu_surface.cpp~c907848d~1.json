@@ -1,0 +1,14 @@
+{
+  "framework_path": "framework/core/render/platform/android/android_gpu_surface.cpp",
+  "change": "scoped",
+  "target": "pulp-render",
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "Both Android SDKs carry the Android GPU surface.",
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64"
+  ]
+}

@@ -26,6 +26,14 @@
       "sha256": "c68eba2f13bdbfada6d58ed93377fd42412d25f092edd4e256d69c6dc64dde30"
     },
     {
+      "file": "provenance/framework/ports.d/android_gpu_surface.cpp~c907848d~1.json",
+      "sha256": "9e407849ee4eb77c0493716cf6280065735b6c424183d0d59f685fe2ad9e8351"
+    },
+    {
+      "file": "provenance/framework/ports.d/android_gpu_surface_jni.cpp~6b9f408a~1.json",
+      "sha256": "aa345a2a7c9f3337db9e4a66688f3a28453a98a8a234a2cf83de4a2a6b57dff3"
+    },
+    {
       "file": "provenance/framework/ports.d/avahi_backend.cpp~4730b555~1.json",
       "sha256": "6f1fda9dc48eee814ebd9aee0f4be33b05955804302e1d1b0c05db19d101a9a4"
     },
