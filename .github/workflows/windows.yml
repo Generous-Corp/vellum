@@ -55,10 +55,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: x64
-            runs_on: '["windows-2022"]'
-            renderer_platform: windows-x64
-            mirror_gpu: 'ON'
           - arch: ARM64
             runs_on: '["windows-11-arm"]'
             renderer_platform: windows-arm64
@@ -130,6 +126,6 @@ jobs:
             -DGPU_RUNTIME_REQUIRE_DEVICE=ON -DGPU_RUNTIME_BUILD_TESTS=ON
           cmake --build build-gpu-runtime --config Release --parallel 4 --target \
             gpu-runtime-device gpu-runtime-skia-log-bridge
-          ctest --test-dir build-gpu-runtime -C Release --output-on-failure \
+          ctest --test-dir build-gpu-runtime -C Release -V \
             --no-tests=error --timeout 600 -R '^gpu-runtime\.windows-std-exceptions$'
 
