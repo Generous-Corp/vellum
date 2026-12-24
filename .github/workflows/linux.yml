@@ -134,7 +134,13 @@ jobs:
           for f in $(find build-asan -name "libvellum*.so*" -type f); do echo "$f $(nm -D "$f" | grep -c __asan_report || true)"; done
           echo 'int main(){int*p=new int[4];delete[] p;return p[1];}' > "$RUNNER_TEMP/c.cpp"
           g++ -fsanitize=address "$RUNNER_TEMP/c.cpp" -o "$RUNNER_TEMP/c" && { "$RUNNER_TEMP/c" 2>&1 || true; } | grep "SUMMARY.*heap-use-after-free"
-          ASAN_OPTIONS=detect_leaks=0 stdbuf -oL "$exe" > "$RUNNER_TEMP/test.txt" 2>&1 && rc=0 || rc=$?
+          # A terminal keeps the output line by line; stdbuf would preload a library before ASan.
+          bad=0
+          for round in 1 2 3; do
+            rc=0; ASAN_OPTIONS=detect_leaks=0 script -qec "$exe" /dev/null > "$RUNNER_TEMP/test.txt" 2>&1 < /dev/null || rc=$?
+            echo "== round $round: exit $rc"; cut -c1-400 "$RUNNER_TEMP/test.txt" | head -150
+            grep -Eq '^[0-9]+ cases, 0 failed, 0 skipped' "$RUNNER_TEMP/test.txt" && [ "$rc" = 0 ] || bad=1
+          done
           echo "leak check, for information only"
           { ASAN_OPTIONS=detect_leaks=1 "$exe" 2>&1 || true; } | grep -E "SUMMARY|cases," | cut -c1-300 || true
-          cut -c1-500 "$RUNNER_TEMP/test.txt"; echo "test exit $rc"; exit "$rc"
+          exit "$bad"
