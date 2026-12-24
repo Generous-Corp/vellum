@@ -163,7 +163,7 @@ jobs:
         run: |
           set -o pipefail
           ctest --test-dir build-windows -C Release --verbose --no-tests=error --timeout 300 \
-            -R '^vellum\.framework\.(windows-editor-pointer|windows-editor-keyboard|windows-editor-frames|windows-editor-cpu-paint|windows-editor-drop|windows-editor-stop-input|windows-sdl-window-wheel|windows-sdl-window-offscreen|stop-input|win-pointer-input|host-window-input|editor-keyboard|pointer-input|wheel-scroll|host-pointer-session)$' \
+            -R '^vellum\.framework\.(windows-editor-pointer|windows-editor-keyboard|windows-editor-frames|windows-editor-cpu-paint|windows-editor-drop|windows-editor-stop-input|windows-sdl-window-wheel|windows-sdl-window-offscreen|windows-sdl-window-on-screen|stop-input|win-pointer-input|host-window-input|editor-keyboard|pointer-input|wheel-scroll|host-pointer-session)$' \
             --output-junit "$RUNNER_TEMP/windows-ctest.xml" | tee new.log
           # Reported only: one widget-bridge case fails on the base as well.
           ctest --test-dir build-windows -C Release --verbose --timeout 300 \
@@ -197,15 +197,23 @@ jobs:
                       a_screen_reader_can_no_longer_change_anything; do
             grep -q "PASS $case" new.log || { echo "::error::$case did not pass"; exit 1; }
           done
+
+      - name: As on a machine where somebody works
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        shell: bash
+        run: |
           # As on a machine where somebody works: the tests that need the screen
           # stay away from it, and the others still pass.
           env -u RUNNER_ENVIRONMENT ctest --test-dir build-windows -C Release --verbose --timeout 300 \
-            -R '^vellum\.framework\.(windows-accessibility|windows-editor-cpu-paint|windows-editor-drop|windows-sdl-window-offscreen)$' \
+            -R '^vellum\.framework\.(windows-accessibility|windows-editor-cpu-paint|windows-editor-drop|windows-sdl-window-offscreen|windows-sdl-window-on-screen)$' \
             > private.log 2>&1 || true
           grep -E "PASS|FAIL|SKIP|CHECK|cases,|Skipped|Passed|Failed" private.log | cut -c1-200
-          for name in windows-editor-cpu-paint windows-editor-drop windows-sdl-window-offscreen; do
+          for name in windows-editor-cpu-paint windows-editor-drop windows-sdl-window-on-screen; do
             grep -qE "vellum\.framework\.$name \.*\*+Skipped" private.log || { echo "::error::$name used the screen"; exit 1; }
           done
+          grep -qE "vellum\.framework\.windows-sdl-window-offscreen \.* +Passed" private.log || { echo "::error::the off-screen test did not pass"; exit 1; }
+          grep -q "11 cases, 2 failed, 0 skipped" private.log || { echo "::error::windows-accessibility differs"; exit 1; }
+          grep -c "not checked: the element under a point" private.log
 
       # Each case must fail without its fix.
       - name: Without each fix
@@ -240,13 +248,18 @@ jobs:
           }
           h=$view/platform/win/gpu_plugin_editor_host_win.cpp
           sed -i "/^    void paint_scene(/,/^    }/s/^        if (!root_presentation_allowed()) return;\$//" $h; changed $h
-          sed -i "s/^            release_caches_while_hidden();\$//" $h
+          sed -i "s/^        if (!visible \&\& caches_in_use_) release_gpu_caches();\$/        if (false) {}/" $h
           sdl=$view/src/sdl_window_host.cpp
           sed -i "/^    void show() {/,/^    }/s/if (platform::test_windows_offscreen()) {/if (false) {/" $sdl; changed $sdl
           git diff -U0 -- framework | grep "^[-+] "
           build windows-editor-cpu-paint windows-sdl-window-offscreen
           fails without-both-in-the-editor windows-editor-cpu-paint a_deferred_editor_shows_its_background_until_it_may_present a_hidden_editor_gives_back_its_gpu_memory
           fails without-the-off-screen-place windows-sdl-window-offscreen a_window_of_a_test_stays_off_the_screen
+          git checkout "$good" -- framework || exit 1
+          sed -i "s/^        else continue_release();\$//" $h; changed $h
+          git diff -U0 -- framework | grep "^[-+] "
+          build windows-editor-cpu-paint
+          fails without-the-later-release windows-editor-cpu-paint a_hidden_editor_gives_back_its_gpu_memory
           exit "$bad"
 
       - name: Upload test results
