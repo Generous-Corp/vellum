@@ -1,0 +1,22 @@
+{
+  "contract_tests": [
+    "vellum-design-ir",
+    "vellum-design-ir-sterile-consumer"
+  ],
+  "created_at": "2026-12-24T13:00:22Z",
+  "disposition": "port-required",
+  "effort_minutes": 0,
+  "event_id": "resolution-vellum-a203dcce420003aed55370f7db08cfaf6ff5f08b",
+  "kind": "resolution",
+  "linked_commits": [
+    "a203dcce420003aed55370f7db08cfaf6ff5f08b"
+  ],
+  "linked_pull_requests": [
+    "https://github.com/Generous-Corp/vellum/pull/1464"
+  ],
+  "owner": "@drain-lead",
+  "rationale": "The commit sanitizes the document-supplied adapter name in the generated header comment of packages/vellum-design-ir/src/generate-js.js. Pulp's header at 6bfbf09c1409c3246f6b10b2842d25cd732c47ba prints design_source_name(ir.source), which returns only fixed strings (core/view/src/design_import.cpp:55-69), so that line is safe. The same defect is on the next header line: core/view/src/design_codegen.cpp:3087 writes ir.source_file unescaped into `// Source: `, and core/view/src/design_ir_json.cpp:2415 reads source_file from the input's sourceFile member. Search: `git grep -n -F '// Source: \" << ir.source_file' 6bfbf09c1409c3246f6b10b2842d25cd732c47ba -- core/view/src/design_codegen.cpp` returns 1 line. Debt: keep that text inside its comment.",
+  "resolves": "vellum-a203dcce420003aed55370f7db08cfaf6ff5f08b",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}
