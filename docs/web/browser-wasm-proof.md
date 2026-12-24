@@ -83,8 +83,9 @@ The last two take the browser from `VELLUM_CHROME_PATH` and skip without it.
 
 `gpu-runtime/renderer-lock.json` also pins a SIMD build of Skia, which SDKs do
 not carry. `raster_benchmark.py` checks that both paint the same pixels, and
-prints how long module startup and CPU painting take with each. It is not part
-of ctest. Configure one more build with `-DVELLUM_WEB_SKIA_SIMD=ON` and the
+prints how long module startup and CPU painting take with each. Startup times are
+rough: they include the browser's own loading and caching. It is not part of
+ctest. Configure one more build with `-DVELLUM_WEB_SKIA_SIMD=ON` and the
 archive that `scripts/fetch_pinned_renderer.py --platform wasm32-simd` fetches,
 then build `vellum-web-raster-benchmark` in both:
 

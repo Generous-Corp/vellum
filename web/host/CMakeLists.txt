@@ -1,8 +1,9 @@
 # The View tree and its browser host as one WebAssembly static library.
 #
 # VELLUM_SKIA_ARCHIVE names the wasm32 archive gpu-runtime/renderer-lock.json
-# pins, or its wasm32-simd one with VELLUM_WEB_SKIA_SIMD. SDKs carry the first. Emscripten must be the release that archive was built with: the static
-# library and its C++ runtime are linked together.
+# pins, or its wasm32-simd one with VELLUM_WEB_SKIA_SIMD. SDKs carry the first.
+# Emscripten must be the release that archive was built with: the static library
+# and its C++ runtime are linked together.
 
 set(VELLUM_WEB_EMSCRIPTEN_VERSION 7.0.0)
 if(NOT EMSCRIPTEN_VERSION VERSION_EQUAL VELLUM_WEB_EMSCRIPTEN_VERSION)
