@@ -534,6 +534,41 @@ FRAMEWORK_TEST(x11_a_handler_may_destroy_the_editor) {
     CHECK(probe->of(MousePhase::release).size() == 1);
 }
 
+FRAMEWORK_TEST(x11_a_press_a_drag_a_release_or_a_key_may_destroy_the_editor) {
+    for (const MousePhase phase : {MousePhase::press, MousePhase::drag, MousePhase::release}) {
+        Display* display = open_input_display();
+        if (!display) return;
+        Editor editor(display);
+        auto* pad = editor.add<vellum::view::View>({0, 0, 400, 300});
+        int calls = 0;
+        pad->on_pointer_event = [&](const vellum::view::MouseEvent& event) {
+            if (event.phase != phase) return;
+            ++calls;
+            editor.host.reset();
+        };
+        // Queued together, so the host still has events to read when it closes.
+        XTestFakeMotionEvent(display, DefaultScreen(display), 190, 160, CurrentTime);
+        XTestFakeButtonEvent(display, 1, True, CurrentTime);
+        XTestFakeMotionEvent(display, DefaultScreen(display), 200, 170, CurrentTime);
+        XTestFakeButtonEvent(display, 1, False, CurrentTime);
+        editor.settle();
+        CHECK(calls == 1);
+        CHECK(editor.host == nullptr);
+    }
+
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* combo = editor.add<vellum::view::ComboBox>({20, 20, 200, 30});
+    combo->set_items({"Sine", "Saw", "Square"});
+    combo->on_change = [&](int) { editor.host.reset(); };
+    editor.click(100, 35);
+    CHECK(combo->is_open());
+    editor.tap(XK_Down);
+    editor.tap(XK_Return);
+    CHECK(editor.host == nullptr);
+}
+
 FRAMEWORK_TEST(x11_a_resize_callback_may_destroy_the_editor) {
     Display* display = open_input_display();
     if (!display) return;
