@@ -198,8 +198,6 @@ View::~View() {
     // iteratively so a long chain cannot recurse the stack through member
     // destructors.
     drain_retired();
-    // A child that dies with its parent must not walk up into it.
-    if (!parent_) drop_stopped_input();
     if (gesture_arbiter_)
         gesture_arbiter_->reset();
     // Clear the overlay + focus slots if this dying View holds them. Without
