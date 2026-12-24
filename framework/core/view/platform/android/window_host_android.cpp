@@ -97,8 +97,7 @@ public:
 
     void detach() {
         retry_.cancel();
-        skia_.reset();
-        gpu_.reset();
+        release_gpu();
         if (surface_.window) ANativeWindow_release(surface_.window);
         surface_.window = nullptr;
         frame_pump_.suspend();
@@ -269,9 +268,7 @@ private:
     std::uint32_t content_height() const { return static_cast<std::uint32_t>(std::lround(height())); }
 
     bool gpu_lost() const {
-        if (!gpu_) return true;  // the last restart failed
-        const auto device = render::GpuDevice::from_surface(*gpu_);
-        return !device && device.error().kind == render::GpuError::Kind::device_lost;
+        return !gpu_ || gpu_device_.is_lost();  // without a GPU, the last restart failed
     }
 
     // Android allows one GPU surface for a window, so the old one goes first.
@@ -283,6 +280,7 @@ private:
     }
 
     void release_gpu() {
+        gpu_device_ = {};
         skia_.reset();
         gpu_.reset();
     }
@@ -297,6 +295,13 @@ private:
             runtime::log_error("Android window host: the GPU could not use the app's surface");
             return false;
         }
+        auto device = render::GpuDevice::from_surface(*gpu_);
+        if (!device) {
+            runtime::log_error("Android window host: the GPU failed as it started: {}",
+                               device.error().message);
+            return false;
+        }
+        gpu_device_ = std::move(device).value();
         render::SkiaSurface::Config skia;
         skia.width = content_width();
         skia.height = content_height();
@@ -405,6 +410,8 @@ private:
         const auto submitted = canvas ? skia->end_frame() : skia->last_frame_outcome();
         if (canvas) capture(*skia);
         last_outcome_ = skia->present_frame(*gpu, submitted);
+        // Dawn takes work for a lost GPU without an error, and shows nothing.
+        if (gpu_lost()) last_outcome_ = render::FrameOutcome::failed;
         if (render::settle_frame(last_outcome_).retire_damage) clear_pending_dirty();
         // A View that hides the host while it paints is too early for hide() to do this.
         if (!visible_) skia->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
@@ -442,6 +449,7 @@ private:
     std::unique_ptr<render::RenderLoop> loop_ = render::RenderLoop::create();
     std::shared_ptr<render::GpuSurface> gpu_;
     std::shared_ptr<render::SkiaSurface> skia_;
+    render::GpuDevice gpu_device_;  // goes before gpu_
     render::FrameRetry retry_;
     static constexpr unsigned kFramesToTrustGpu = 120;
     unsigned gpu_restarts_ = 0;
