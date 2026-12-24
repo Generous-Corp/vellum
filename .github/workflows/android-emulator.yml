@@ -16,24 +16,42 @@ on:
     paths:
       - 'CMakeLists.txt'
       - 'cmake/**'
+      - 'components/**'
       - 'foundation/**'
       - 'framework/**'
       - 'gpu-runtime/**'
+      - 'graphics/**'
+      - 'provenance/framework/platforms/android-x86_64/**'
+      - 'runtime/**'
       - 'tools/mirror/**'
       - 'scripts/android_installed_consumer.py'
       - 'scripts/build_sdk_artifact.py'
+      - 'scripts/extract_workflow_step.py'
+      - 'scripts/install_core.py'
+      - 'scripts/sdk_android_binaries.py'
+      - 'scripts/sdk_native_binaries.py'
+      - 'scripts/sdk_target_profile.py'
       - '.github/workflows/android-emulator.yml'
   push:
     branches: [main]
     paths:
       - 'CMakeLists.txt'
       - 'cmake/**'
+      - 'components/**'
       - 'foundation/**'
       - 'framework/**'
       - 'gpu-runtime/**'
+      - 'graphics/**'
+      - 'provenance/framework/platforms/android-x86_64/**'
+      - 'runtime/**'
       - 'tools/mirror/**'
       - 'scripts/android_installed_consumer.py'
       - 'scripts/build_sdk_artifact.py'
+      - 'scripts/extract_workflow_step.py'
+      - 'scripts/install_core.py'
+      - 'scripts/sdk_android_binaries.py'
+      - 'scripts/sdk_native_binaries.py'
+      - 'scripts/sdk_target_profile.py'
       - '.github/workflows/android-emulator.yml'
   workflow_dispatch:
 
@@ -115,6 +133,7 @@ jobs:
           bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/renderer.sh"
 
       - name: Pack the SDK
+        timeout-minutes: 20
         shell: bash
         env:
           CCACHE_DISABLE: "1"
@@ -125,6 +144,7 @@ jobs:
             --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk"
 
       - name: Run an app built from the packed SDK
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
