@@ -77,6 +77,10 @@ jobs:
           if [ "$WORKFLOW" = "Sign the release tag" ]; then
             advice="Unless the run says it pushed one, no release tag was made. A refusal names what refused it: land the fix, and the reconcile that covers it tries again."
           fi
+          # A finalizer run's event and branch are the same for a dry run and a release.
+          if [ "$WORKFLOW" = "Finalize immutable SDK release" ]; then
+            advice="If a dry run started this, no release tag was made: land the fix, and the reconcile that covers it starts the next dry run. $advice"
+          fi
           case "$EVENT:$HEAD_BRANCH" in
             push:dry-run/v*)
               title="Release rehearsal failed: $WORKFLOW"

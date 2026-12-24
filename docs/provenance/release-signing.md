@@ -155,7 +155,8 @@ is compared tree to tree, so a release file changed and changed back within it d
 ### A release tag needs a green dry run
 
 `release-tag.yml` makes a release tag only when a dry run of equivalent source passed every job a pushed tag's own GPU
-and provenance runs need (`release_dry_run.REQUIRED_JOBS`). Two commits are equivalent when their trees differ only by
+and provenance runs need (`release_dry_run.REQUIRED_JOBS`), and the SDK finalizer run it started passed every job in
+`FINALIZER_JOBS`: each platform's installed SDK, the universal SDK and the draft release. Two commits are equivalent when their trees differ only by
 what an observatory reconcile may change: the cursor, the two reports and new event files.
 
 A push whose commit would be tagged always starts a dry run of that commit, and `select-release-commit` waits for it
@@ -174,7 +175,9 @@ change before it lands, run `gpu-macos.yml` by hand on its branch with `release_
 tag, key or draft. It does not count as the green dry run; the push that would sign the release starts that itself.
 Every release leg also builds nightly on `main`.
 
-The SDK finalizer is not required. It runs `main`'s code, so it can be fixed and re-run after the tag exists.
+The finalizer run is matched by the GPU run id in the first step name of its `release-platforms` job. A finalizer that
+cannot be matched counts as unfinished, so the tag is refused at the deadline. `clean-dry-run` is not required: it
+only deletes the dry run's draft and tag.
 
 1. `sign-dry-run-tag`, in the `release` environment, picks the newest observatory-reconciled commit on `main`
    (`scripts/release_dry_run.py plan`) and signs `dry-run/v<version>/<run>-<attempt>` on it with the release key. The

@@ -35,7 +35,8 @@ is the one the next release of that version would carry. The release identity
             lines and the job's URL. release-watchdog.yml puts it in its issue.
 
 pretag_checks.py calls require_green before release-tag.yml may sign a release
-tag: a dry run of equivalent source must have passed every job in REQUIRED_JOBS.
+tag: a dry run of equivalent source must have passed every job in REQUIRED_JOBS
+and, in the SDK finalizer run it started, every job in FINALIZER_JOBS.
 """
 
 from __future__ import annotations
@@ -93,24 +94,32 @@ RELEASE_PATHS = (
     "scripts/build_sterile_acceptance_bundle.py",
     "scripts/compare_sdk_archives.py",
     "scripts/extract_workflow_step.py",
-    "scripts/ios_simulator_checks.py",
     "scripts/scan_sdk_builder_paths.py",
     "scripts/sdk_native_binaries.py",
     "scripts/sdk_target_profile.py",
-    "scripts/test_skia_dawn_platform_selection.cmake",
     "scripts/verify_sdk_artifact.py",
     "tools/mirror/fetch_view_audio_archive.py",
 )
 # The jobs a dry-run tag's own runs must pass before the release tag is made: a
 # pushed release tag is frozen, so one of these failing on it retires the
-# version. The SDK finalizer is not here: it runs main's code, so it can be
-# fixed and re-run after the tag exists.
+# version.
+GPU_PATH = ".github/workflows/gpu-macos.yml"
 REQUIRED_JOBS = {
-    ".github/workflows/gpu-macos.yml": (
-        "gpu-macos-arm64", "sterile-consumer", "sdk-intel-release", "sdk-ios-device-release",
-        "sdk-ios-simulator-release", "sdk-android-release"),
+    GPU_PATH: (
+        "gpu-macos-arm64", "sterile-consumer", "sdk-intel-release"),
     ".github/workflows/provenance.yml": ("forbidden-deps", "observatory-verify", "provenance-verify"),
 }
+# The jobs of the SDK finalizer run that the dry run's GPU run starts. They
+# install each built SDK, join the universal one and build the draft release.
+# clean-dry-run is not here: it only deletes the draft and the tag.
+FINALIZER_PATH = ".github/workflows/sdk-release.yml"
+VALIDATE_JOB = "validate-sdk-artifacts ("
+FINALIZER_JOBS = (f"{VALIDATE_JOB}darwin-arm64)", f"{VALIDATE_JOB}darwin-x64)", "validate-universal-sdk",
+                  "finalize-sdk-release")
+# The finalizer job and step whose name carries the id of the GPU run that
+# started it. A step reports no check run, so its name can hold an expression.
+SOURCE_JOB = "release-platforms"
+SOURCE_STEP = "Check out the release matrix controls for source run {}"
 SIGN_JOB = "sign-dry-run-tag"
 REPRODUCIBLE_STEP = "Prove the installed SDK artifact is reproducible"
 # A line that says what went wrong, not the exit code that ended the step.
@@ -313,10 +322,41 @@ def newest_dry_run(commits: list[str], version: str, read: Callable[[str, str], 
         for run in read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs"):
             tag = str(run["head_branch"])
             match = DRY_RUN_TAG.fullmatch(tag)
-            if match and match["version"] == version and run["path"] in REQUIRED_JOBS:
+            if (match and match["version"] == version and run["head_sha"] == commit
+                    and run["path"] in REQUIRED_JOBS):
                 number, attempt = tag.rsplit("/", 1)[1].split("-")
                 found.setdefault((int(number), int(attempt)), (tag, []))[1].append(run)
     return found[max(found)] if found else ("", [])
+
+
+def finalizer_run(gpu: dict, read: Callable[[str, str], list[dict]]) -> tuple[dict, list[dict]] | None:
+    """The newest SDK finalizer run that GPU run `gpu` started, and its jobs."""
+    name = SOURCE_STEP.format(gpu["id"])
+    rows = read(f"workflows/{Path(FINALIZER_PATH).name}/runs?event=workflow_run"
+                f"&created=%3E%3D{gpu['created_at']}&per_page=100", "workflow_runs")
+    for run in sorted(rows, key=lambda row: row["id"], reverse=True):
+        if run["conclusion"] != "skipped":
+            jobs = read(f"runs/{run['id']}/jobs?per_page=100", "jobs")
+            if any(step["name"] == name for job in jobs if job["name"] == SOURCE_JOB
+                   for step in job.get("steps") or []):
+                return run, jobs
+    return None
+
+
+def unfinished(run: dict, rows: list[dict], required: tuple[str, ...]) -> tuple[list[str], list[str]]:
+    """The `required` jobs of `run` that are still to finish, and those that did not succeed."""
+    waiting, failed, jobs = [], [], {row["name"]: row for row in rows}
+    for name in required:
+        job = jobs.get(name, {"status": "missing", "conclusion": "missing"})
+        if job["status"] == "completed" and job["conclusion"] == "success":
+            continue
+        if job["status"] == "completed" or run["status"] == "completed":
+            step = next((f" at step {row['name']!r}" for row in job.get("steps") or []
+                         if row.get("conclusion") not in ("success", "skipped", None)), "")
+            failed.append(f"{name} concluded {job['conclusion']}{step}: {run['html_url']}")
+        else:
+            waiting.append(name)
+    return waiting, failed
 
 
 def judge(tag: str, runs: list[dict], read: Callable[[str, str], list[dict]]) -> tuple[str, str]:
@@ -327,17 +367,20 @@ def judge(tag: str, runs: list[dict], read: Callable[[str, str], list[dict]]) ->
         if run is None:
             waiting.append(path)
             continue
-        jobs = {row["name"]: row for row in read(f"runs/{run['id']}/jobs?per_page=100", "jobs")}
-        for name in required:
-            job = jobs.get(name, {"status": "missing", "conclusion": "missing"})
-            if job["status"] == "completed" and job["conclusion"] == "success":
-                continue
-            if job["status"] == "completed" or run["status"] == "completed":
-                step = next((f" at step {row['name']!r}" for row in job.get("steps") or []
-                             if row.get("conclusion") not in ("success", "skipped", None)), "")
-                failed.append(f"{name} concluded {job['conclusion']}{step}: {run['html_url']}")
+        found = unfinished(run, read(f"runs/{run['id']}/jobs?per_page=100", "jobs"), required)
+        if path == GPU_PATH and not any(found):
+            # Its finalizer starts when the whole GPU run succeeds, and only then.
+            finalizer = finalizer_run(run, read) if run["conclusion"] == "success" else None
+            if finalizer:
+                legs = {row["name"] for row in finalizer[1] if row["name"].startswith(VALIDATE_JOB)}
+                found = unfinished(*finalizer, tuple(dict.fromkeys((*FINALIZER_JOBS, *sorted(legs)))))
+            elif run["status"] == "completed" and run["conclusion"] != "success":
+                found = [], [f"the GPU run concluded {run['conclusion']}, so no SDK finalizer starts: "
+                             f"{run['html_url']}"]
             else:
-                waiting.append(name)
+                found = [f"the SDK finalizer (no run of it names GPU run {run['id']})"], []
+        waiting += found[0]
+        failed += found[1]
     if failed:
         return "failed", f"{tag}: " + "; ".join(failed)
     return ("pending", f"{tag} has not finished " + ", ".join(waiting)) if waiting else ("passed", tag)
@@ -371,7 +414,7 @@ def require_green(root: Path, commit: str, version: str, run_id: str,
                     and max(row["created_at"] for row in runs) >= sign["started_at"]):
                 raise DryRunError(reason)
         except (subprocess.SubprocessError, KeyError, TypeError, ValueError) as error:
-            reason = f"GitHub's answer could not be read ({type(error).__name__})"
+            reason = f"the result is unknown: GitHub's answer could not be read ({type(error).__name__})"
         if clock() >= deadline:
             raise DryRunError(f"no green dry run in {WAIT_SECONDS // 3600} hours; last seen: {reason}")
         print(f"waiting for a green dry run of v{version}: {rr.one_line(reason)}", flush=True)
