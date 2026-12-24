@@ -145,7 +145,7 @@ jobs:
           # A host test that exits 77 (no display, XTest or session bus) is a
           # CTest skip, which would pass this step without exercising X11 or
           # AT-SPI. Every selected test must actually pass.
-          xvfb-run -a dbus-run-session -- ctest --test-dir build-linux \
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux \
             -L linux-host --no-tests=error --output-on-failure \
             | tee build-linux/linux-host-ctest.log
           if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' build-linux/linux-host-ctest.log; then
@@ -284,7 +284,7 @@ jobs:
       - name: Test Linux hosts
         run: |
           set -euo pipefail
-          xvfb-run -a dbus-run-session -- ctest --test-dir build-linux-arm64 \
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest --test-dir build-linux-arm64 \
             -L linux-host --no-tests=error --output-on-failure \
             | tee build-linux-arm64/linux-host-ctest.log
           if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' build-linux-arm64/linux-host-ctest.log; then
