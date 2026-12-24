@@ -140,6 +140,56 @@ def validate_diagnose_gpu(launcher: Path, probe: Path, env: dict[str, str], *,
     raise ValidationError(f"vellum diagnose-gpu failed on the installed probe: {payload}")
 
 
+DESIGN_PROGRAMS = ("vellum-design-tool", "vellum-source-adapter", "vellum-design-emit")
+SAMPLE_DESIGN_MD = """---
+name: Sample
+colors:
+  primary: "#123456"
+---
+# Sample
+"""
+SAMPLE_CLAUDE_EXPORT = '<script type="__bundler/template">{}</script>\n'
+SAMPLE_DESIGN_IR = "fixtures/emitter-conformance/keyed-list-18.ir.json"
+
+
+def validate_design_programs(launcher: Path, sdk_prefix: Path, root: Path,
+                             env: dict[str, str]) -> bool:
+    """Each installed design program runs one real command through `vellum`.
+
+    The CLI finds the programs in the SDK that VELLUM_SDK_ROOT names. `env`
+    leaves the library search path alone, so each must find its own libraries.
+    """
+    for relative in (*(f"bin/{name}" for name in DESIGN_PROGRAMS), "share/vellum/source-detection.json"):
+        if not (sdk_prefix / relative).is_file():
+            raise ValidationError(f"the installed SDK has no sdk/{relative}")
+    work = root / "design-programs"
+    work.mkdir()
+
+    def vellum(*arguments: str, status: str, exit_code: int) -> dict:
+        completed = subprocess.run([str(launcher), "--json", *arguments],
+                                   cwd=work, text=True, capture_output=True, check=False, env=env)
+        try:
+            payload = json.loads(completed.stdout)
+        except json.JSONDecodeError as error:
+            raise ValidationError(
+                f"vellum {arguments[0]} printed no JSON: {completed.stdout}{completed.stderr}") from error
+        if completed.returncode != exit_code or payload.get("status") != status:
+            raise ValidationError(f"vellum {' '.join(arguments)} expected {status}: {payload}")
+        return payload
+
+    (work / "DESIGN.md").write_text(SAMPLE_DESIGN_MD, encoding="utf-8")
+    vellum("design", "md-lint", "DESIGN.md", status="ok", exit_code=0)
+    (work / "export.html").write_text(SAMPLE_CLAUDE_EXPORT, encoding="utf-8")
+    detected = vellum("import", "export.html", "--detect-only", status="detected", exit_code=0)
+    if (detected.get("data") or {}).get("source") != "claude":
+        raise ValidationError(f"vellum import --detect-only named the wrong source: {detected}")
+    vellum("import", "--source-type", "design-ir", str(SUPPORT_ROOT / SAMPLE_DESIGN_IR),
+           "--mode", "baked", "--emit", "cpp", "--out", "ui.cpp", status="emitted", exit_code=0)
+    if not (work / "ui.cpp").is_file() or not (work / "ui.cpp").stat().st_size:
+        raise ValidationError("vellum import --emit cpp wrote no ui.cpp")
+    return True
+
+
 def cross_arguments(target: str) -> list[str]:
     """The CMake arguments that build a consumer for a target the host cannot run; none for a host target."""
 
@@ -399,8 +449,10 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     linux = verification["target"].startswith("linux-")
     if linux:
         env = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
-        validate_diagnose_gpu(sdk_prefix / "bin/vellum", sdk_prefix / "bin/vellum-gpu-adapter-probe",
-                              {**env, "VELLUM_SDK_ROOT": str(extracted)}, require_adapter=True)
+        env["VELLUM_SDK_ROOT"] = str(extracted)
+        validate_diagnose_gpu(sdk_prefix / "bin/vellum", sdk_prefix / "bin/vellum-gpu-adapter-probe", env,
+                              require_adapter=True)
+        validate_design_programs(sdk_prefix / "bin/vellum", sdk_prefix, root, env)
     consumer_source, consumer_build = root / "consumer-source", root / "consumer-build"
     shutil.copytree(SUPPORT_ROOT / "apps/minimal-scene", consumer_source)
     run(["cmake", "-S", str(consumer_source), "-B", str(consumer_build), f"-DCMAKE_PREFIX_PATH={sdk_prefix}",
@@ -436,7 +488,7 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     if intel:
         checks.update(installed_x64_binaries=True, installed_cli_identity=True)
     if linux:
-        checks["installed_diagnose_gpu"] = True
+        checks.update(installed_diagnose_gpu=True, installed_design_programs=True)
     if not all(passed is True for passed in checks.values()):
         failed = sorted(name for name, passed in checks.items() if passed is not True)
         raise ValidationError(f"installed GPU + mirror SDK validation checks failed: {failed}")

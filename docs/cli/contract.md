@@ -110,6 +110,14 @@ The CLI discovers an executable in this order:
 2. `$VELLUM_SDK_ROOT/bin/vellum-backend`;
 3. `vellum-backend` on `PATH`.
 
+An SDK archive that was unpacked but never installed has neither an install
+manifest nor `bin/`. Its own CLI then runs the dispatcher beside it instead of
+step 2, whether or not `VELLUM_SDK_ROOT` names that archive, and new projects
+record an unverified SDK identity. A project whose lock pins a verified artifact
+is refused there with `sdk_artifact_mismatch`, because an unpacked archive has no
+artifact identity to compare. An installed SDK that lost its manifest or its
+launchers, but not both, is refused.
+
 It invokes:
 
 ```text

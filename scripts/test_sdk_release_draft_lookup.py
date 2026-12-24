@@ -434,6 +434,35 @@ class ReleaseNotesTest(unittest.TestCase):
             self.REPOSITORY, "v0.2.13", {"vellum-sdk-0.2.13-darwin-arm64.tar.gz"}))
         self.assertNotIn(change, release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
 
+    def test_the_windows_limits_appear_only_with_an_archive_that_carries_skia_or_dawn(self) -> None:
+        limit = "Known limits on Windows"
+        self.assertNotIn(limit, release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
+        self.assertNotIn(limit, release_notes.render(
+            self.REPOSITORY, "v0.2.8", {"vellum-rmlui-sdk-0.2.8-windows-x64.zip"}))
+        for name in ("vellum-sdk-0.2.8-windows-x64.zip", "vellum-sdk-0.2.8-windows-arm64.zip",
+                     "vellum-gpu-runtime-0.2.8-windows-x64.tar.gz"):
+            with self.subTest(name=name):
+                notes = release_notes.render(self.REPOSITORY, "v0.2.8", {name})
+                self.assertIn(limit, notes)
+                self.assertIn("do not go on using Skia or Dawn", notes)
+
+    def test_a_release_without_a_parity_record_says_so(self) -> None:
+        sys.path.insert(0, str(ROOT / "tools/provenance"))
+        self.addCleanup(sys.path.remove, str(ROOT / "tools/provenance"))
+        from verify_authority_expansion import MIRROR_PROMOTION_RELEASE_TAGS
+
+        # The notes of v0.2.12 and older are published and stay as they are.
+        def version(tag: str) -> tuple[int, ...]:
+            return tuple(int(part) for part in tag[1:].split("."))
+
+        self.assertEqual(release_notes.NO_PARITY_CLAIM,
+                         {tag for tag in MIRROR_PROMOTION_RELEASE_TAGS if version(tag) > (0, 2, 12)})
+        disclaimer = "This release does not claim that Vellum matches Pulp's own UI"
+        for tag, stated in (("v0.2.13", True), ("v0.2.14", False)):
+            with self.subTest(tag=tag):
+                assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
+                self.assertEqual(disclaimer in release_notes.render(self.REPOSITORY, tag, assets), stated)
+
     def test_six_platform_matrix_links_only_the_final_allowlist(self) -> None:
         import sdk_release_matrix as matrix
 
@@ -482,6 +511,7 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn("SDK for their platform; on macOS it includes everything.", notes)
                 self.assertIn(f"The Vellum SDK for {named} contains the GPU renderer", notes)
                 self.assertIn("It has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi", notes)
+                self.assertIn("or import HTML or Claude Design files into a project.", notes)
         self.assertNotIn("It has no app host", release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
 
     def test_missing_platform_asset_does_not_create_a_dead_link(self) -> None:

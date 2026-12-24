@@ -209,6 +209,10 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GRAPHICS AND VELLUM_ENABLE_AUTHORING)
     add_subdirectory(authoring)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET vellum-gpu)
+    # The rest of authoring/ is the macOS application runtime. The design
+    # programs in this folder need only the mirror and the renderer.
+    add_subdirectory(authoring/design_pipeline)
 endif()
 
 if(VELLUM_BUILD_SMOKE_NATIVE)
