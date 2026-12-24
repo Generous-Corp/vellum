@@ -727,7 +727,7 @@ class PlatformScopeTest(unittest.TestCase):
         by_path = {row["framework_path"]: row for row in rows}
         source = by_path["framework/core/platform/src/main_thread_win32.cpp"]
         header = by_path["framework/core/platform/src/main_thread_win32.hpp"]
-        self.assertEqual(source["platforms"], ["windows-x64"])
+        self.assertEqual(source["platforms"], ["windows-arm64", "windows-x64"])
         self.assertEqual(source["origin"], "native")
         self.assertEqual(source["pulp_commits"], [])
         self.assertIsNone(source["pulp_path"])
@@ -808,7 +808,7 @@ class PlatformScopeTest(unittest.TestCase):
         scopes, errors = fp.scopes(HERE.parents[1], set())
         self.assertEqual(errors, [])
         self.assertEqual(scopes.get("framework/core/platform/src/main_thread.cpp"),
-                         frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"}))
+                         frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"}))
 
     def test_main_thread_dependent_sources_include_linux_arm64_and_windows_x64(self) -> None:
         # These sources are compiled by the platform records for all three
@@ -818,7 +818,7 @@ class PlatformScopeTest(unittest.TestCase):
         for name in ("file_drag.cpp", "file_drag_stub.cpp", "popup_window_stub.cpp"):
             with self.subTest(name=name):
                 self.assertEqual(scopes.get(f"framework/core/platform/src/{name}"),
-                                 frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-x64"}))
+                                 frozenset({"macos-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"}))
 
     def test_platform_extensions_preserve_prior_scope_rows(self) -> None:
         rows, errors = fp.load(HERE.parents[1])
@@ -833,10 +833,12 @@ class PlatformScopeTest(unittest.TestCase):
             with self.subTest(name=name):
                 path = f"framework/core/platform/src/{name}"
                 history = [row for row in rows if row["framework_path"] == path]
-                _, _, prior_scopes_by_path, errors = fp.replay_scoped(history[:-1], set())
-                self.assertEqual(errors, [])
-                self.assertEqual(prior_scopes_by_path.get(path), prior_scope)
-                self.assertEqual(history[-1]["change"], "scoped")
+                # Linux ARM64 and then Windows ARM64 each extended the scope by one platform.
+                for back, expected in ((2, prior_scope), (1, prior_scope | {"linux-arm64"})):
+                    _, _, scopes_by_path, errors = fp.replay_scoped(history[:-back], set())
+                    self.assertEqual(errors, [])
+                    self.assertEqual(scopes_by_path.get(path), expected)
+                    self.assertEqual(history[-back]["change"], "scoped")
 
     def test_plugin_instance_hooks_are_compiled_where_pulp_compiles_them(self) -> None:
         # Pulp's core/runtime/CMakeLists.txt adds plugin_instance_hooks.cpp to
