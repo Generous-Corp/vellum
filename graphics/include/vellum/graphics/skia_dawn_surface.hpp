@@ -93,8 +93,8 @@ struct FrameStats final {
     double cpu_milliseconds = 0.0;
     /// CPU time spent waiting for the native swapchain texture.
     double present_wait_milliseconds = 0.0;
-    /// GPU execution time of the frame's command buffer, once it has finished
-    /// and when the device supports timestamp queries.
+    /// GPU execution time of the frame's command buffer, once it has finished.
+    /// Measured on Metal hardware only; elsewhere this stays unavailable.
     bool gpu_time_available = false;
     double gpu_milliseconds = 0.0;
     /// Device losses this surface has seen since it was created, one per lost
@@ -275,6 +275,11 @@ public:
     /// or that contains a node kind outside `is_known_kind` is refused before
     /// any drawing; the surface stays usable and a capture still returns the
     /// last frame that rendered successfully.
+    ///
+    /// A frame fails when Dawn reports a validation or internal error while it
+    /// is submitted or presented, since Dawn then drops its work. Dawn reports
+    /// these during the call. One that arrives later is logged, and fails the
+    /// frame being submitted when it arrives, if any.
     [[nodiscard]] bool render(const Scene& scene, std::string* error = nullptr);
 
     /// Draws `scene`, repainting only what changed since the previous frame
