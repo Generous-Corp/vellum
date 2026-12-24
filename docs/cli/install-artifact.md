@@ -373,6 +373,18 @@ installed consumption, lifecycle, input or Vulkan readback on a device.
 An Android SDK carries no emoji font of its own and draws color emoji with the
 device's font. A device with no system emoji font shows no color emoji.
 
+SDL is not a supported Android host. The SDK's libraries export no
+`JNI_OnLoad`, so an app's own hook is the only one that runs, and SDL cannot
+start without the one it defines. Drive the view from an Android `Surface`
+instead. The SDL window host also registers no accessibility provider on
+Android or iOS, so TalkBack and VoiceOver find nothing in it.
+
+The Android libraries ship without debug information. The builder writes it to
+`vellum-sdk-<version>-<target>-symbols.zip` beside the SDK archive, with one
+debug file per shared library, under the library's install path and with its
+GNU build-id. Point `ndk-stack` or `llvm-symbolizer` at the unpacked files to
+read a crash. The static libraries are there too, unstripped.
+
 The normal builder refuses a dirty source tree so `source_commit` identifies
 the packaged bytes. Its explicit `--allow-dirty` mode exists for local testing
 and records `source_tree_clean=false` in metadata and evidence.

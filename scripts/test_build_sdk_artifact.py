@@ -1369,7 +1369,7 @@ class NormalizeNativeBinaries(unittest.TestCase):
 
     def test_the_build_normalizes_linux_and_windows_install_trees(self):
         source = inspect.getsource(builder.build)
-        self.assertIn('if target.startswith(("linux-", "windows-")):\n'
+        self.assertIn('if target.startswith(("linux-", "windows-", "android-")):\n'
                       "                normalize_native_binaries(install_tree, commit, target, "
                       "signed_vendor_binaries(target))", source)
         self.assertIn("static_archives(install_tree, target)", source)

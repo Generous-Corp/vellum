@@ -102,7 +102,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
 
     archive_suffixes = tuple(f".{extension}" for extension in ARCHIVE_EXTENSIONS)
     auxiliary_archives = re.compile(
-        rf"vellum-sdk-{VERSION}-(darwin-[A-Za-z0-9_-]+)-provider\.dSYM\.zip"
+        rf"vellum-sdk-{VERSION}-(darwin-[A-Za-z0-9_-]+-provider\.dSYM|android-[A-Za-z0-9_-]+-symbols)\.zip"
     )
     unknown_archives = sorted(
         name for name in assets - linked_archives

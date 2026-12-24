@@ -405,6 +405,17 @@
         }
       },
       {
+        "script": "scripts/test_sdk_android_binaries.py",
+        "isolated": true,
+        "linux_covered": {
+          "events": [
+            "pull_request",
+            "merge_group"
+          ],
+          "lane": "product-quality"
+        }
+      },
+      {
         "script": "scripts/test_sdk_target_profile.py",
         "isolated": true,
         "linux_covered": {
@@ -791,6 +802,10 @@
       },
       {
         "script": "scripts/test_sdk_native_binaries.py",
+        "isolated": true
+      },
+      {
+        "script": "scripts/test_sdk_android_binaries.py",
         "isolated": true
       },
       {

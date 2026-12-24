@@ -2667,11 +2667,14 @@ jobs:
             archives=("$input"/vellum-sdk-*-android-"$abi".tar.gz)
             test "${#archives[@]}" = 1
             archive="${archives[0]##*/}"
+            symbols="${archive%.tar.gz}-symbols.zip"
+            test -s "$input/$symbols"
+            test -s "$second/$symbols"
             python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive"
             cmp "$input/SHA256SUMS" "$second/SHA256SUMS"
             (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
             cp scripts/install.sh scripts/install_core.py "$input/"
-            (cd "$input" && shasum -a 256 "$archive" install.sh install_core.py | LC_ALL=C sort > SHA256SUMS)
+            (cd "$input" && shasum -a 256 "$archive" "$symbols" install.sh install_core.py | LC_ALL=C sort > SHA256SUMS)
             python3 -I scripts/scan_sdk_builder_paths.py --archive "$input/$archive" \
               --builder-roots-from-env --output "$input/sdk-builder-paths.json"
             python3 -I scripts/build_sterile_acceptance_bundle.py \
