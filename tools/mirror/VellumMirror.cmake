@@ -966,10 +966,26 @@ if(WIN32 AND TARGET vellum-skia-dawn-provider)
     # loop's DWM call; as a DLL it must name the import libraries they use
     # (unresolved at link time in hosted run 49604232236).
     target_link_libraries(vellum-skia-dawn-provider PRIVATE d3dcompiler opengl32 usp10 dwmapi)
-    # The provider also compiles its own objects (graphics/src: SkiaDawnSurface
-    # and the rest). The generated list covers only the whole-archived mirror
-    # libraries, so CMake's export-all supplies the provider's own symbols.
-    set_target_properties(vellum-skia-dawn-provider PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    # Export Vellum's names and no others, as the Linux libraries do. Every
+    # symbol of every archive and object is over the 65535 a DLL can hold (ARM64
+    # reached 66368 with export-all beside the list).
+    set(_vellum_provider_namespaces vellum gpu_runtime "${VELLUM_MIRROR_ROOT_NAMESPACE}")
+    foreach(_binary IN LISTS VELLUM_MIRROR_BINARY_DATA_TARGETS)
+        string(MAKE_C_IDENTIFIER "${_binary}" _key)
+        string(TOUPPER "${_key}" _key)
+        list(APPEND _vellum_provider_namespaces "${VELLUM_MIRROR_BINARY_${_key}_NAMESPACE}")
+    endforeach()
+    if(VELLUM_ENABLE_TRACING)
+        list(APPEND _vellum_provider_namespaces perfetto protozero)
+    endif()
+    list(REMOVE_DUPLICATES _vellum_provider_namespaces)
+    # Executables link the provider ahead of the static vellum-graphics it
+    # contains. Exporting that library's symbols too makes both use the
+    # provider's copy, and so one MaterialRegistry; otherwise a material an
+    # application registers is unknown to the renderer.
+    if(VELLUM_ENABLE_GRAPHICS)
+        vellum_mirror_windows_provider_collect(vellum-graphics)
+    endif()
     # Dawn's wgpu* C entry points live in its own archive, which the provider
     # links but does not whole-archive; export just those names so the harness
     # and GPU tests link against the provider (6 unresolved externals each in
@@ -979,7 +995,8 @@ if(WIN32 AND TARGET vellum-skia-dawn-provider)
         set(_vellum_dawn_c_api C_API_TARGETS VellumGpuRuntime::Dawn C_API_PREFIX wgpu)
     endif()
     vellum_mirror_windows_provider_export_def(vellum-skia-dawn-provider
-        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 0 ${_vellum_dawn_c_api})
+        "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}" 0 ${_vellum_dawn_c_api}
+        OWN_NAMESPACES ${_vellum_provider_namespaces})
 endif()
 
 # Service discovery (ServiceBrowser, ServicePublisher and the Bonjour backend
