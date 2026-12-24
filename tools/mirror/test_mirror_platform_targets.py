@@ -518,6 +518,20 @@ def display_missing_cases(source: str) -> list[str]:
     return bad
 
 
+def tests_without_skip_code(cmake: str, names: list[str]) -> list[str]:
+    """Tests whose exit 77 ctest would report as a failure, not as a skip."""
+    skips = set()
+    for loop in re.finditer(r"foreach\((\w+) IN ITEMS([^)]*)\)(.*?)endforeach\(\)", cmake, re.S):
+        if re.search(r"set_tests_properties\(vellum\.framework\.\$\{" + loop.group(1)
+                     + r"\} PROPERTIES[^)]*SKIP_RETURN_CODE 77\b", loop.group(3)):
+            skips.update(loop.group(2).split())
+    # A GPU probe test skips through the function that registers it.
+    probe = re.search(r"function\(vellum_framework_gpu_probe (.*?)endfunction\(\)", cmake, re.S)
+    if probe and re.search(r"SKIP_RETURN_CODE 77\b", probe.group(1)):
+        skips.update(re.findall(r"vellum_framework_gpu_probe\(([\w-]+)\)", cmake))
+    return [name for name in names if name not in skips]
+
+
 class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
     """Tests that use a gpu_runtime type need PULP_GPU_RUNTIME, which only macOS has."""
 
@@ -548,9 +562,14 @@ class GpuRuntimeTestsBuildWhereTheTypesAreOneTest(unittest.TestCase):
         self.assertIn("FRAMEWORK_TEST(x11_stale_resize_echo_is_not_reported)", source)
         # ctest reports exit 77 as a skip only for a test that says so.
         cmake = (tests / "CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertRegex(cmake, r"ITEMS linux-atspi-tree[\s\S]*?linux-plugin-view-host-x11\)\s*"
-                                r"set_tests_properties\(vellum\.framework\.\$\{_linux_host_test\} PROPERTIES\s*"
-                                r"SKIP_RETURN_CODE 77")
+        names = [path.name.removesuffix("_test.cpp").replace("_", "-")
+                 for path in sorted(tests.glob("linux_*_x11*_test.cpp"))
+                 if re.search(r"x11_display\.hpp|XOpenDisplay", path.read_text(encoding="utf-8"))]
+        self.assertIn("linux-plugin-view-host-x11", names)
+        self.assertEqual(tests_without_skip_code(cmake, names), [])
+        # Control: each of them is found once its skip code is gone.
+        self.assertEqual(tests_without_skip_code(cmake.replace("SKIP_RETURN_CODE 77", ""), names), names)
+        self.assertEqual(tests_without_skip_code(cmake, [*names, "linux-new-x11"]), ["linux-new-x11"])
 
     def test_the_skip_check_refuses_a_case_that_fails_without_a_display(self) -> None:
         # Control: the form the hold named, CHECK on a null display, is flagged.
