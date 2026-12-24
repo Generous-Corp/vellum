@@ -84,6 +84,33 @@ class LiveBrowserGateTests(unittest.TestCase):
         popen.assert_not_called()
         run.assert_not_called()
 
+    def test_computed_radial_gradient_preserves_oklab_interpolation(self) -> None:
+        gradient = computed_gradient(
+            "radial-gradient(52% 150% at 12% 130%, "
+            "oklab(0.60422 0.0968286 0.104479 / 0.4) 0%, rgba(0, 0, 0, 0) 68%)")
+        self.assertEqual(gradient["interpolation"], "oklab")
+        self.assertEqual(gradient["stops"][0]["color"], "#c4622a66")
+        self.assertEqual(gradient["stops"][1]["position"], 0.68)
+        self.assertIsNone(computed_gradient(
+            "linear-gradient(oklab(0.5 0.5 0) 0%, rgb(0, 0, 0) 100%)"))
+
+    def test_computed_conic_gradient_preserves_degrees(self) -> None:
+        gradient = computed_gradient(
+            "conic-gradient(from 206deg at 25% 75%, oklab(0.6 0 0) 0deg, "
+            "rgb(247, 240, 224) 180deg, oklab(0.6 0 0) 360deg)")
+        self.assertEqual((gradient["angle"], gradient["centerX"], gradient["centerY"]), (206, 0.25, 0.75))
+        self.assertEqual(gradient["interpolation"], "oklab")
+        self.assertEqual([stop["position"] for stop in gradient["stops"]], [0, 0.5, 1])
+
+    def test_computed_circle_uses_farthest_corner_in_css_pixels(self) -> None:
+        gradient = computed_gradient(
+            "radial-gradient(circle at 25% 50%, "
+            "oklab(0.999994 0.0000455678 0.0000200868 / 0.0811765) 0%, "
+            "rgba(0, 0, 0, 0) 58%)", (0, 0, 200, 100))
+        self.assertAlmostEqual(gradient["radiusX"], 0.790569415)
+        self.assertAlmostEqual(gradient["radiusY"], 1.581138830)
+        self.assertEqual(gradient["stops"][0]["color"], "#ffffff15")
+
     def test_computed_opacity_preserves_group_compositing(self) -> None:
         self.assertIn("opacity", CAPTURE_STYLE_NAMES)
         for computed, expected in (("0", {"opacity": 0}), ("0.5", {"opacity": 0.5}), ("1", None)):
@@ -184,6 +211,26 @@ class LiveBrowserGateTests(unittest.TestCase):
         skipped["properties"]["computedStyles"]["border-left-style"] = "solid"
         lower_uniform_dashed_border(skipped)
         self.assertEqual(skipped["children"], [])
+
+    def test_browser_capture_reports_visible_active_form_controls(self) -> None:
+        def field(index: int, attributes: dict, visibility: str = "visible") -> dict:
+            return {"kind": "view", "name": "input", "properties": {
+                "domNodeIndex": index, "attributes": attributes,
+                "layout": {"width": 100, "height": 16},
+                "computedStyles": {"visibility": visibility},
+            }}
+
+        root = {"kind": "view", "children": [
+            field(1, {"type": "range"}), field(2, {"type": "checkbox"}),
+            field(3, {"type": "radio", "disabled": ""}),
+            field(4, {"type": "range"}, "hidden"),
+        ]}
+        loss, = browser_capture_loss_diagnostics(root)
+        self.assertEqual(loss["code"], "browser-form-control-unmaterialized")
+        self.assertEqual(loss["detail"], [
+            {"type": "range", "domNodeIndex": 1},
+            {"type": "checkbox", "domNodeIndex": 2},
+        ])
 
     def test_browser_capture_loss_diagnostics_reports_shadow_svg_and_button_details(self) -> None:
         root = {"kind": "view", "children": [
@@ -394,6 +441,104 @@ class BrowserCaptureLoweringTests(unittest.TestCase):
                                       [10, 20, 40, 30], [10, 20, 40, 10]]},
             }],
         }
+
+    def test_transparent_light_page_keeps_browser_canvas_white(self) -> None:
+        promote = BACKEND_MODULE["_promote_page_background"]
+
+        def document(scheme: str, body_paint: dict) -> dict:
+            styles = {"background-color": "rgba(0, 0, 0, 0)", "background-image": "none"}
+            return {"properties": {}, "children": [{
+                "name": "html", "properties": {"computedStyles": {**styles, "color-scheme": scheme}},
+                "children": [{"name": "body", "properties": {
+                    "computedStyles": styles, "paint": body_paint,
+                }}],
+            }]}
+
+        for scheme, body_paint, expected in (
+            ("normal", {}, "#ffffff"),
+            ("light", {"backgroundColor": "#112233"}, "#112233"),
+            ("dark", {}, None),
+        ):
+            with self.subTest(scheme=scheme, expected=expected):
+                root = document(scheme, body_paint)
+                promote(root)
+                self.assertEqual(root["properties"].get("paint", {}).get("backgroundColor"), expected)
+
+    @staticmethod
+    def form_snapshot() -> dict:
+        return {
+            "strings": [
+                "#document", "HTML", "INPUT", "type", "range", "value", "15",
+                "65", "checkbox", "checked", "radio", "name", "voice",
+            ],
+            "documents": [{
+                "nodes": {
+                    "nodeType": [9, 1, 1, 1, 1],
+                    "nodeName": [0, 1, 2, 2, 2],
+                    "nodeValue": [-1] * 5,
+                    "parentIndex": [-1, 0, 1, 1, 1],
+                    "attributes": [[], [], [3, 4, 5, 6], [3, 8, 9, -1], [3, 10, 11, 12]],
+                    "inputValue": {"index": [2], "value": [7]},
+                    "inputChecked": {"index": [4]},
+                },
+                "layout": {
+                    "nodeIndex": [0, 1, 2, 3, 4],
+                    "styles": [[] for _ in range(5)],
+                    "bounds": [[0, 0, 100, 100], [0, 0, 100, 100], [10, 10, 60, 20],
+                               [10, 40, 14, 14], [10, 60, 14, 14]],
+                },
+            }],
+        }
+
+    def test_native_controls_keep_settled_values_when_authored_defaults_differ(self) -> None:
+        snapshot = self.form_snapshot()
+        root, _, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+        slider, checkbox, radio = [node["properties"]["attributes"] for node in root["children"][0]["children"]]
+        self.assertEqual((slider["value"], slider["ua_value"]), ("15", "65"))
+        self.assertIn("checked", checkbox)
+        self.assertEqual(checkbox["ua_checked"], "0")
+        self.assertEqual((radio["ua_checked"], radio["ua_radio_group"]), ("1", '[null,"voice"]'))
+
+    def test_radio_group_is_scoped_to_its_form(self) -> None:
+        snapshot = self.form_snapshot()
+        snapshot["strings"][1] = "FORM"
+        root, _, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+        radio = root["children"][0]["children"][2]["properties"]["attributes"]
+        self.assertEqual(radio["ua_radio_group"], '[1,"voice"]')
+
+    def test_authored_attributes_cannot_override_captured_native_control_metadata(self) -> None:
+        snapshot = self.form_snapshot()
+        strings = snapshot["strings"]
+        nodes = snapshot["documents"][0]["nodes"]
+        for index, name, value in (
+            (1, "native_theme", "native"),
+            (1, "ua_control", "range"),
+            (2, "ua_disabled", "1"),
+            (2, "ua_value", "99"),
+        ):
+            nodes["attributes"][index].extend((len(strings), len(strings) + 1))
+            strings.extend((name, value))
+        root, _, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+        html = root["children"][0]
+        self.assertNotIn("native_theme", html["properties"]["attributes"])
+        self.assertNotIn("ua_control", html["properties"]["attributes"])
+        slider = html["children"][0]["properties"]["attributes"]
+        self.assertNotIn("ua_disabled", slider)
+        self.assertEqual(slider["ua_value"], "65")
+
+    def test_malformed_sparse_form_state_fails_as_a_capture_error(self) -> None:
+        for field, state in (
+            ("inputChecked", None),
+            ("inputChecked", {"index": [True]}),
+            ("inputValue", {"index": [2], "value": []}),
+            ("inputValue", {"index": [2], "value": [100]}),
+        ):
+            with self.subTest(field=field, state=state):
+                snapshot = self.form_snapshot()
+                snapshot["documents"][0]["nodes"][field] = state
+                with self.assertRaises(BackendFailure) as raised:
+                    lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+                self.assertEqual(raised.exception.status, "test_failed")
 
     def test_canvas_capture_becomes_a_hash_named_image_without_fallback_children(self) -> None:
         snapshot = self.canvas_snapshot()
@@ -874,6 +1019,35 @@ class WebCaptureArtifactTests(unittest.TestCase):
         self.assertEqual(pixel(20, 20), (250, 20, 30, 255))
         self.assertEqual(pixel(viewport["width"] // 2, viewport["height"] // 2), (10, 100, 200, 255))
 
+
+    @live_browser.requires_pinned_chrome
+    def test_form_keyboard_replay_captures_live_state(self) -> None:
+        site = self.project / "site"
+        site.mkdir()
+        (site / "index.html").write_text(
+            '<!doctype html><input id="slider" type="range" value="65" step="5">'
+            '<input id="check" type="checkbox">', encoding="utf-8",
+        )
+        plan = validate_interaction_plan({
+            **self.PLAN,
+            "steps": [
+                {"action": "key", "target": "#slider", "key": "ArrowRight"},
+                {"action": "key", "target": "#slider", "key": "PageDown"},
+                {"action": "key", "target": "#check", "key": " "},
+            ],
+        })
+        envelope = run_chrome_interaction_capture(site, plan)
+        pending = [envelope["root"]]
+        controls = {}
+        while pending:
+            node = pending.pop()
+            attrs = node.get("properties", {}).get("attributes", {})
+            if "ua_control" in attrs:
+                controls[attrs["id"]] = attrs
+            pending.extend(node["children"])
+        self.assertEqual(controls["slider"]["value"], "65")
+        self.assertEqual(controls["slider"]["ua_value"], "60")
+        self.assertEqual(controls["check"]["ua_checked"], "1")
 
     @live_browser.requires_pinned_chrome
     def test_declared_viewport_applies_before_the_page_initializes(self) -> None:
