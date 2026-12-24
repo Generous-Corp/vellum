@@ -33,6 +33,12 @@ DRY_TAG = "dry-run/v0.1.10/41-1"
 TAG_OBJECT = "c" * 40
 
 
+# What GitHub lists, besides its names and numbers, for a job of the GPU proof that ran.
+RAN = {"workflow_name": "Locked macOS GPU proof", "status": "completed", "runner_id": 7, "runner_name": "fixture",
+       "created_at": "2026-11-03T08:55:33Z", "started_at": "2026-11-03T08:55:35Z",
+       "completed_at": "2026-11-03T09:34:41Z"}
+
+
 def signer_evidence() -> dict:
     """The signer record verify_release_tag.py writes for the pinned release signer."""
     return {"principal": matrix.TRUST_PRINCIPAL, "ssh_fingerprint": matrix.TRUST_FINGERPRINT,
@@ -2383,9 +2389,10 @@ class IOSSdkReleaseContract(unittest.TestCase):
                                "source_run_attempt": 1, "source_commit": source,
                                "renderer_archive_sha256": expected,
                                "renderer_lock_sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest()}
-                    jobs = [{"jobs": [{"name": job, "id": 52, "run_attempt": 1,
+                    jobs = [{"jobs": [{**RAN, "name": job, "id": 52, "run_id": 41, "run_attempt": 1,
                                        "head_sha": source, "conclusion": "success"}]}]
                     (root / "source-run-jobs.json").write_text(json.dumps(jobs))
+                    (root / "source-run-attempts.json").write_text(json.dumps([jobs]))
                     env = dict(os.environ, RUNNER_TEMP=temp, SOURCE_COMMIT=source,
                                SOURCE_RUN_ID="41", LEGACY_ONLY="false", platform=platform,
                                leg_root=str(leg), lock_root=str(lock_root),
