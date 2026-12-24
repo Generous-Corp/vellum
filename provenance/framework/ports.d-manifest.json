@@ -60,6 +60,8 @@
     "provenance/framework/ports.d/gpu_surface_dawn.cpp~b41bad83~1.json": "de48bd6411393a5a99006c67ad359c1f5c9d7e07c51c09519ad667d94e1f9fd8",
     "provenance/framework/ports.d/hit_test.hpp~f4bc609d~1.json": "a4066743018f27758ac7812ad054aa035f1999cb2984e39e99643bbc99b680f5",
     "provenance/framework/ports.d/host_window_scale.hpp~4fbb1eac~1.json": "cf4824655436dce3546b59d4162c2a5473e1300c881a210474e99dcc2ac000ec",
+    "provenance/framework/ports.d/ios_touch_view.hpp~ae390ef6~1.json": "2d35371b506455f68b9424fb0b613e20eb8a4176af3b4b3c018cf99b728f63aa",
+    "provenance/framework/ports.d/ios_touch_view.mm~21b23020~1.json": "ba8ad80894732c707aeb6da906544c582da8bd0af4ebf599ef38ddc547539a9e",
     "provenance/framework/ports.d/main_thread.cpp~b2b6c96e~1.json": "43e9d7fd7845493f3b3eb2f72d84bfc1d56156e534d85695cad2dfe34fbf9503",
     "provenance/framework/ports.d/main_thread.cpp~b2b6c96e~2.json": "c88fc4065912e0d428f567291507379b82c1bf85906f1ff65b7c99b1dd85879a",
     "provenance/framework/ports.d/main_thread.cpp~b2b6c96e~3.json": "cdc5fea9e9a8848e84b671ad0e5076cae4c2fc5e997bdce0ba8c2f4273a5d940",

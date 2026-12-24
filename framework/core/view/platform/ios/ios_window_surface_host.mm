@@ -462,6 +462,7 @@ private:
 }  // namespace vellum::view
 
 #ifdef VELLUM_HAS_SKIA
+#include "ios_touch_view.hpp"
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/render_loop.hpp>
 #include <vellum/render/skia_surface.hpp>
@@ -476,7 +477,7 @@ class IOSGpuWindowHost;
 
 // Metal-backed UIView — file-local class so we don't depend on the
 // private VellumMetalView in metal_surface_ios.mm.
-@interface VellumMetalWindowView : UIView
+@interface VellumMetalWindowView : VellumTouchView
 @property (nonatomic, copy) void (^onResize)(float, float);
 @end
 
@@ -518,8 +519,17 @@ public:
         if (host_liveness_)
             host_liveness_->store(false, std::memory_order_release);
         vellum::events::MainThreadDispatcher::unregister_backend(dispatcher_token_);
-        if (metal_view_)
+        if (metal_view_) {
+            // UIKit can keep the view and deliver a touch after this host is gone.
             metal_view_.onResize = nil;
+            metal_view_.rootView = nullptr;
+            metal_view_.pointTransform = nil;
+        }
+        if (window_) {
+            [window_ setHidden:YES];
+            window_.rootViewController = nil;
+            window_ = nil;
+        }
         if (display_link_target_)
             display_link_target_.host = nullptr;
         stop_display_link();
@@ -657,9 +667,15 @@ public:
             // Create Metal-backed view
             metal_view_ = [[VellumMetalWindowView alloc] initWithFrame:window_.bounds];
             metal_view_.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            metal_view_.multipleTouchEnabled = YES;
             auto alive_token = host_liveness_;
             auto* host = this;
+            metal_view_.rootView = &root_;
+            metal_view_.pointTransform = ^Point(Point point) {
+                const CGSize size = host->metal_view_.bounds.size;
+                return design_viewport_window_to_root(
+                    point, static_cast<float>(size.width), static_cast<float>(size.height),
+                    host->design_viewport_w_, host->design_viewport_h_);
+            };
             metal_view_.onResize = ^(float w, float h) {
                 if (!alive_token || !alive_token->load(std::memory_order_acquire))
                     return;
@@ -680,7 +696,7 @@ public:
             gpu_surface_ = render::GpuSurface::create_dawn();
             if (!gpu_surface_) {
                 runtime::log_error("iOS GPU: GpuSurface::create_dawn() returned null, "
-                                   "falling back to CPU");
+                                   "so the window draws nothing");
             } else {
                 render::GpuSurface::Config gpu_config{};
                 gpu_config.width = pw;
@@ -688,7 +704,7 @@ public:
                 gpu_config.native_surface_handle = (__bridge void*)[metal_view_ metalLayer];
 
                 if (!gpu_surface_->initialize(gpu_config)) {
-                    runtime::log_error("iOS GPU: GpuSurface init failed, falling back to CPU");
+                    runtime::log_error("iOS GPU: GpuSurface init failed, so the window draws nothing");
                     gpu_surface_.reset();
                 } else {
                     CGFloat layer_scale = metal_view_.metalLayer.contentsScale;

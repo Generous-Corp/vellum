@@ -1,0 +1,14 @@
+{
+  "framework_path": "framework/core/view/platform/ios/ios_touch_view.mm",
+  "change": "added",
+  "target": "pulp-view-core",
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "UIKit view that gives touches to a Vellum tree, shared by the GPU editor and window hosts.",
+  "platforms": [
+    "ios-device-arm64",
+    "ios-simulator-arm64"
+  ]
+}
