@@ -38,6 +38,34 @@ installed on the runner. To move to another CMake, change the version and
 digest in that lock; the next GPU run builds with it and the finalizer
 regenerates with it.
 
+The Linux and Windows SDKs come from a second workflow,
+`sdk-desktop-release.yml`, that the same tag push starts.
+`DESKTOP_RELEASE_LEGS` in `scripts/sdk_target_profile.py` lists the four legs
+(`linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`). All four are
+disabled today, so a release carries none of them. `sdk-release.yml` reads that
+table at the tagged commit. For each enabled leg it waits up to three hours for
+the producer run, holds that run and its job to the tag, the commit and the
+runner, then validates the SDK on the same kind of runner. A leg that is
+missing, failed or late fails the release; it is never left out. A tagged table
+that has no row for a leg `main` enables fails it too; a disabled leg needs a
+row that says so. These legs publish the SDK archive and its two verification
+records, without the gpu-runtime and RmlUi archives.
+
+The finalizer compares the files of each Linux and Windows SDK with those of the
+macOS SDK. A file that only the macOS SDK has must be listed in
+`scripts/sdk_platform_differences.json` with the reason, and an entry that no
+longer matches a missing file fails the release too. When you add a file to the
+macOS SDK, ship it on every platform or add it to that list.
+
+To check a leg before enabling it, start `sdk-desktop-release.yml` by hand and
+name the platform. It builds the commit you start it on, which must be on main.
+A manual run never supplies a release. Every producer run, by hand or for a tag,
+installs the SDK it built and runs a consumer against it. To enable a leg, set
+`enabled` in both copies of the table (`scripts/sdk_release_matrix.py` holds the
+other, and a test keeps them equal). That also makes the leg a required part of
+the green dry run a release tag needs. A dry run whose producer failed needs a
+new dry run, because its tag is deleted at the end.
+
 Only the bot's pull request can release: `release-tag.yml` re-derives the bump
 from main's history and tags nothing when the landed version differs from it in
 any way (a hand-set number, an extra hunk, a skipped version). To release a
@@ -62,11 +90,12 @@ pin keeps its original workflow and can still read moving `main`.
 
 A fresh SDK release run selects the default-branch commit at its own event.
 Rerunning the tagged GPU proof retains its source commit and can trigger a
-fresh SDK release run. When a partial rerun leaves a leg out, the finalizer
-accepts that leg's renderer binding from the attempt that ran it. GitHub's job
-listing for every later attempt must show the same successful job, with its
-original times and runner. A leg that ran again needs a binding from its newest
-attempt. An older payload whose sterile tar stream differs from
+fresh SDK release run. "Re-run failed jobs" is enough: for each leg the
+finalizer takes the newest attempt that ran the leg's job, and refuses the
+release if that attempt failed. GitHub's job listing shows which attempt that
+was, and the leg's artifact name ends in the same attempt number. A tag from
+before artifact names had that number cannot be released by this finalizer.
+An older payload whose sterile tar stream differs from
 the newly pinned controls stops before the installed journey. Retrying that
 incompatible SDK run keeps the same mismatch.
 

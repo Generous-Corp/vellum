@@ -20,6 +20,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_desktop_sdk_release.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_linux_arm64_release.py",
         "isolated": true
       },
@@ -286,6 +290,9 @@
       },
       {
         "script": "scripts/test_compare_sdk_archives.py"
+      },
+      {
+        "script": "scripts/test_sdk_platform_differences.py"
       },
       {
         "script": "scripts/test_assemble_universal_sdk.py"
