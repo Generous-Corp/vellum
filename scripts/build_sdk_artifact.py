@@ -45,12 +45,14 @@ from install_core import (  # noqa: E402
     InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST,
     declared_runtime_images, runtime_images,
 )
-from sdk_target_profile import (  # noqa: E402
-    ArtifactError, SdkProfile, sdk_profile, signed_vendor_binaries, universal_leg_profile,
+from sdk_target_profile import (  # noqa: E402,F401  (re-exported for the tests)
+    WEBASSEMBLY_RENDERERS, ArtifactError, SdkProfile, require_sdk_archive_target, sdk_profile, signed_vendor_binaries,
+    universal_leg_profile,
 )
 from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests)
     MACHO_TEMP_ROOT, canonicalize_macho_temp_root, clear_macho_signature_padding, native_identity, normalize_elf_binary,
     normalize_native_binaries, normalize_pe_binary, pe_checksum, target_architecture,
+    check_web_payload_file,
 )
 
 
@@ -447,7 +449,9 @@ def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
     ):
         raise ArtifactError("web payload does not match the SDK source commit")
     expected = manifest["files"]
-    actual_names = {path.name for path in source.iterdir() if path.is_file() and path.name != "manifest.json"}
+    if nested := sorted(path.name for path in source.iterdir() if path.is_symlink() or not path.is_file()):
+        raise ArtifactError("web payload carries more than regular files: " + ", ".join(nested))
+    actual_names = {path.name for path in source.iterdir() if path.name != "manifest.json"}
     if actual_names != set(expected):
         raise ArtifactError("web payload files do not match its manifest")
     for name, record in expected.items():
@@ -457,6 +461,7 @@ def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
             record.get("size") != path.stat().st_size
         ):
             raise ArtifactError(f"web payload hash or size mismatch: {name}")
+        check_web_payload_file(path)
     shutil.copytree(source, destination)
 
 
@@ -1156,6 +1161,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     verify_cli_identity(repo)
     commit, source_tree_clean = source_identity(repo, args.source_commit, args.allow_dirty)
     target = args.target or target_name()
+    require_sdk_archive_target(target)
     android_options = android_toolchain_options(target, getattr(args, "android_ndk", None))
     skia_archive = args.skia_archive.resolve() if args.skia_archive else None
     profile = sdk_profile(target) if skia_archive else None
@@ -1363,8 +1369,8 @@ def parser() -> argparse.ArgumentParser:
         "--skia-archive",
         type=Path,
         help="compose the target's pinned-Skia profile: on darwin-arm64 the native GPU host, Authoring, "
-             "@vellum/ui and CLI payload (needs --node-binary); on darwin-x64, linux-x64, linux-arm64 and windows-x64 the GPU "
-             "renderer and mirror units only, without Node, including ios-device-arm64 and ios-simulator-arm64",
+             "@vellum/ui and CLI payload (needs --node-binary); on darwin-x64, linux-x64, linux-arm64, windows-x64 "
+             "and windows-arm64 the GPU renderer and mirror units only, without Node, including ios-device-arm64 and ios-simulator-arm64",
     )
     value.add_argument(
         "--web-payload", type=Path,
