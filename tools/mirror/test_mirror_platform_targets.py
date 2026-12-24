@@ -276,6 +276,16 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                 rules = props[("cmake_install.cmake", "")]
                 self.assertNotIn("SHARED_LIBRARY", rules)
 
+    def test_the_ios_auv3_library_installs_outside_the_mirror(self) -> None:
+        # install_core.py refuses audio framework use anywhere under mirror/.
+        text = (REPO / "integrations/vellum-auv3-ios/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertNotIn("VELLUM_MIRROR_INSTALL_DIR", text)
+        self.assertIn("EXPORT VellumIOSAUv3Targets", text)
+        header = (REPO / "integrations/vellum-auv3-ios/ios_au_editor_controller.h").read_text(encoding="utf-8")
+        self.assertNotRegex(header, r"#\s*(?:include|import)\s*<vellum/")
+        config = (REPO / "cmake/VellumConfig.cmake.in").read_text(encoding="utf-8")
+        self.assertLess(config.index("VellumMirrorTargets.cmake"), config.index("VellumIOSAUv3Targets.cmake"))
+
     def test_ios_refuses_the_shared_v8(self) -> None:
         with self.assertRaisesRegex(AssertionError, r"installs only\s+archives"):
             self.run_platform("iOS", "arm64", v8=True, apple_sdk="iphoneos")

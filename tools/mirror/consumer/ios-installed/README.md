@@ -22,7 +22,8 @@ Dawn. CMake looks for iOS packages only inside Apple's SDK, so pass `Vellum_DIR`
 `NO_CMAKE_FIND_ROOT_PATH` to `find_package`. The CMake package names the system frameworks. An app that links the archives
 by path instead must list those frameworks itself and pass
 `-Wl,-duplicate_symbols,error`: without it a Release link accepts a second Skia and
-mixes the two copies. An extension must also pass `-Wl,-u,_vellum_ios_auv3_anchor`.
+mixes the two copies. An extension imports `<vellum/view/platform/ios_au_editor_controller.h>` before
+`<integrations/vellum-auv3-ios/ios_au_editor_controller.h>`, and must also pass `-Wl,-u,_vellum_ios_auv3_anchor`.
 
 ## `ld: N duplicate symbols`
 
