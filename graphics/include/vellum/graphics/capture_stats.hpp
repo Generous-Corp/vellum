@@ -25,6 +25,8 @@ struct CaptureStats final {
     std::uint32_t width,
     std::uint32_t height);
 
-[[nodiscard]] bool passes_content_floor(const CaptureStats& stats) noexcept;
+[[nodiscard]] bool passes_content_floor(
+    const CaptureStats& stats,
+    std::optional<std::size_t> reference_content = std::nullopt) noexcept;
 
 }  // namespace vellum::graphics

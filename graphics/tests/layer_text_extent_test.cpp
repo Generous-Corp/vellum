@@ -50,6 +50,14 @@ int main(int argc, char** argv) {
     expect(sans_wide > sans_narrow && mono_wide > 0.0F &&
                std::abs(mono_wide - mono_narrow) < 0.01F,
            "CSS font stacks resolve the packaged monospace face");
+#if defined(__APPLE__)
+    const float georgia = width("WWWWiiii", "Georgia");
+    const float sans = width("WWWWiiii", "Inter");
+    expect(std::abs(georgia - sans) > 0.5F &&
+               std::abs(width("WWWWiiii", "Unavailable, Georgia") - georgia) < 0.01F &&
+               std::abs(width("WWWWiiii", "Unavailable, Inter") - sans) < 0.01F,
+           "an explicit local family resolves in order without replacing a packaged family");
+#endif
     // A regular font file cannot be a directory, so this fails deterministically.
     error.clear();
     const auto failed = SkiaDawnSurfaceTestAccess::measure_layer_text_extent(

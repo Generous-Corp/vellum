@@ -352,7 +352,21 @@ function requireFaithfulBrowserImport(args, sourceType, loaded, applied) {
         if (!['html', 'claude-design'].includes(sourceType) || !loaded.captureBytes) {
             fail('invalid_arguments', 'Strict interaction checks require a browser capture import');
         }
-        if (args['fail-on-unbound-interactions']) requireBrowserInteractionBindings(applied);
+        if (args['fail-on-unbound-interactions']) {
+            const losses = loaded.document.lossReport.losses.filter(({ code }) =>
+                code === 'browser-form-control-unmaterialized');
+            if (losses.length) {
+                fail('unmaterialized_browser_form_controls',
+                    'Browser form controls need a native interaction implementation', {
+                        diagnostics: losses.flatMap(({ code, detail }) =>
+                            detail.map(({ domNodeIndex, type }) => ({
+                                code, level: 'error',
+                                message: `DOM node ${domNodeIndex}: input type '${type}' has no native control semantics`,
+                            }))),
+                    });
+            }
+            requireBrowserInteractionBindings(applied);
+        }
         if (args['fail-on-unbound-buttons']) requireBrowserButtonBindings(applied);
     }
     if (args['fail-on-unresolved-svg']) {
