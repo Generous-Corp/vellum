@@ -207,18 +207,15 @@ void install_view_accessibility() {
 // chain, so the host's own handling (transport, Musical Typing, accelerators)
 // sees every key. Merely having a focused knob or button never qualifies.
 
-View* focused_under(View* root) { return root ? focused_input_under_root(*root) : nullptr; }
+// The rules are shared with the other platforms: see plugin_key_routing.hpp.
 
 bool text_input_focused(View* root) {
-    View* focus = focused_under(root);
+    View* focus = root ? focused_input_under_root(*root) : nullptr;
     return focus != nullptr && focus->accepts_text_input();
 }
 
 bool editor_should_hold_keyboard(View* root) {
-    View* focus = focused_under(root);
-    if (focus != nullptr && (focus->accepts_text_input() || focus->accepts_navigation_input()))
-        return true;
-    return root != nullptr && root_overlay_owns_keyboard(*root);
+    return root != nullptr && editor_needs_keyboard(*root);
 }
 
 constexpr char kPriorResponderKey = 0;
@@ -275,11 +272,7 @@ void end_editor_key_input(NSView* host) {
     forget_forwarded_presses(host);
     View* root = ((VellumMirrorView*)host).rootView;
     if (root == nullptr) return;
-    View* focus = focused_under(root);
-    if (focus == nullptr || (!focus->accepts_text_input() && !focus->accepts_navigation_input()))
-        return;
-    focus->release_input_focus();
-    focus->on_focus_changed(false);
+    if (!end_editor_key_input(*root)) return;
     if (((VellumMirrorView*)host).rootView != root) return;  // the callback closed the editor
     [host setNeedsDisplay:YES];
 }
@@ -312,7 +305,7 @@ void sync_key_focus(NSView* host, bool from_frame = false) {
     NSWindow* win = host.window;
     View* root = ((VellumMirrorView*)host).rootView;
     if (win == nil) return;
-    View* focus = focused_under(root);
+    View* focus = root ? focused_input_under_root(*root) : nullptr;
     const bool focus_needs_keys =
         focus != nullptr && (focus->accepts_text_input() || focus->accepts_navigation_input());
     if (g_key_forwarding_view == host) return;
@@ -381,172 +374,30 @@ bool is_command_or_control(NSEvent* event) {
     return (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
 }
 
-// The topmost ModalOverlay on screen under `view`, or nullptr. Topmost = last
-// child wins, depth first, as it is painted; a hidden subtree is not on screen.
-ModalOverlay* topmost_modal_overlay(View* view) {
-    if (view == nullptr || !view->visible()) return nullptr;
-    for (std::size_t i = view->child_count(); i > 0; --i)
-        if (ModalOverlay* modal = topmost_modal_overlay(view->child_at(i - 1))) return modal;
-    return dynamic_cast<ModalOverlay*>(view);
-}
-
-// The modal dialog on screen under `root`, or nullptr. A dialog is what the
-// framework already treats as modal for pointer input: a ModalOverlay, or the
-// active claimed overlay whose accessible role is dialog (role="dialog" or
-// role="alertdialog" in a scripted UI). A claimed popover with any other role
-// is a menu for keyboard purposes.
-View* open_modal_dialog(View* root) {
-    if (root == nullptr) return nullptr;
-    if (ModalOverlay* modal = topmost_modal_overlay(root)) return modal;
-    auto* state = root->existing_interaction();
-    View* overlay = state != nullptr ? state->active_overlay : nullptr;
-    if (overlay == nullptr || overlay->access_role() != View::AccessRole::dialog) return nullptr;
-    View* top = overlay;
-    for (View* v = overlay; v != nullptr; v = v->parent()) {
-        if (!v->visible()) return nullptr;
-        top = v;
-    }
-    return top == root ? overlay : nullptr;
-}
-
-// The keys a modal dialog keeps: the user is working in it, so Tab and
-// Shift-Tab move between its controls, Space and Enter press the focused one,
-// Escape dismisses it and the arrows adjust or move. No chord is kept.
-bool is_modal_dialog_key(KeyCode key, std::uint16_t modifiers) {
-    constexpr std::uint16_t kChordModifiers = kModCtrl | kModAlt | kModMeta | kModCmd;
-    if ((modifiers & kChordModifiers) != 0) return false;
-    return key == KeyCode::tab || key == KeyCode::space || key == KeyCode::enter ||
-           key == KeyCode::escape || key == KeyCode::left || key == KeyCode::right ||
-           key == KeyCode::up || key == KeyCode::down;
-}
-
-// While the editor holds the keyboard, does it keep this key or hand it on?
-//
-// - A focused text field keeps every key except a Command or Control chord,
-//   because any printable character is its content.
-// - An open menu, list box or combo popup, or a scripted navigation claim,
-//   keeps only the arrows, Home, End, Enter and Escape. It is a transient
-//   choice, so Musical Typing, its octave and velocity keys, Tab and Space for
-//   transport all go to the DAW while it is open. A navigation-set key belongs
-//   to the open interaction even when it does not act on that key.
-// - A modal dialog keeps Tab, Shift-Tab, Space, Enter, Escape and the arrows,
-//   so keyboard users can move through and operate its controls. Every other
-//   key, Musical Typing included, goes to the DAW. A menu opened inside the
-//   dialog takes the menu rule while it is open.
-// The modal dialog whose key rule applies now, or nullptr when a text field,
-// an open menu or a navigation claim has the keyboard instead.
-// The open dialog that governs the keyboard, or nullptr when an open menu or a
-// focused navigation view has it instead. A text field inside the dialog still
-// takes its own keys; only Tab is shared with the dialog (see handle_modal_key).
-bool is_inside(View* view, View* ancestor) {
-    for (View* v = view; v != nullptr; v = v->parent())
-        if (v == ancestor) return true;
-    return false;
-}
-
-View* dialog_holding_keys(View* root) {
-    View* dialog = open_modal_dialog(root);
-    if (dialog == nullptr) return nullptr;
-    // A menu or navigation view inside the dialog takes the menu rule while
-    // it is open. One behind the dialog is inert and never takes the keys.
-    View* focus = focused_under(root);
-    // active_popup_in answers for the whole tree, so check containment here.
-    if (is_inside(ComboBox::active_popup_in(*root), dialog) ||
-        (focus != nullptr && !focus->accepts_text_input() &&
-         focus->accepts_navigation_input() && is_inside(focus, dialog)))
-        return nullptr;
-    return dialog;
-}
-
-// A focused text field owns the keys only when no dialog is open, or when the
-// field is inside the dialog. A field left focused behind a dialog is inert,
-// like the rest of the content behind it.
-bool text_field_owns_keys(View* root) {
-    if (!text_input_focused(root)) return false;
-    View* dialog = open_modal_dialog(root);
-    return dialog == nullptr || is_inside(focused_under(root), dialog);
-}
-
-View* modal_owning_keys(View* root) {
-    if (root == nullptr || text_field_owns_keys(root)) return nullptr;
-    return dialog_holding_keys(root);
-}
-
 bool editor_keeps_key(View* root, NSEvent* event) {
-    if (text_field_owns_keys(root)) return !is_command_or_control(event);
-    const KeyCode key = mac_geometry::key_code_from_ns(event.keyCode);
-    const std::uint16_t mods = mac_geometry::modifiers_from_ns_flags(event.modifierFlags);
-    if (modal_owning_keys(root) != nullptr) return is_modal_dialog_key(key, mods);
-    return is_plugin_navigation_key(key, mods);
+    return root != nullptr &&
+           editor_keeps_key(*root, mac_geometry::key_code_from_ns(event.keyCode),
+                            mac_geometry::modifiers_from_ns_flags(event.modifierFlags));
 }
 
-// A key the editor keeps while a dialog is open.
-//
-// - Tab and Shift-Tab: the focused control inside the dialog (a text field
-//   included) is offered the key first; if it declines, focus moves to the
-//   dialog's next or previous control and wraps inside the dialog. A control
-//   or text field focused behind the dialog is never offered the key: focus
-//   moves into the dialog instead.
-// - Any other dialog key while the focus is behind the dialog: the content
-//   behind a dialog is inert, so the key goes nowhere. Escape still reaches the
-//   dialog through the window view's own handling.
-//
-// Returns false when the window view's own key handling should run.
+// Offers a kept key to the open dialog (see route_modal_key). Returns false
+// when the window view's own key handling should run.
 bool handle_modal_key(VellumMirrorView* host, NSEvent* event) {
     View* root = host.rootView;
-    View* dialog = dialog_holding_keys(root);
-    if (dialog == nullptr) return false;
+    if (root == nullptr) return false;
     KeyEvent key;
     key.key = mac_geometry::key_code_from_ns(event.keyCode);
     key.modifiers = mac_geometry::modifiers_from_ns_flags(event.modifierFlags);
     key.is_down = true;
     key.is_repeat = event.isARepeat;
-    const bool is_tab = key.key == KeyCode::tab && !is_command_or_control(event) &&
-                        (key.modifiers & kModAlt) == 0;
-    View* current = focused_under(root);
-    const bool in_dialog = is_inside(current, dialog);
-    if (!is_tab) {
-        if (in_dialog || key.key == KeyCode::escape) return false;
-        [host setNeedsDisplay:YES];
-        return true;
-    }
-    View* from = nullptr;
-    if (in_dialog) {
-        ViewCapture offered;
-        offered.set(current);
-        // The control's handler can run script or host code that tears the
-        // editor down. Keep the native view alive across the call, and use
-        // neither it nor the root afterwards unless the editor still owns that
-        // same root.
-        CFTypeRef keep = CFRetain((__bridge CFTypeRef)host);
-        struct Release { CFTypeRef ref; ~Release() { CFRelease(ref); } } release{keep};
-        const bool handled = deliver_key_event(*current, key);
-        if (host.rootView != root || host.window == nil) return true;
-        if (handled) {
-            [host setNeedsDisplay:YES];
-            return true;
-        }
-        // The control's handler may have moved the focus itself, or removed
-        // the control (another view may now live at its address). Compare by
-        // identity, not address: an explicit move stands, and a removed
-        // control is never touched again.
-        View* still = offered.live_in(*root);
-        View* after = focused_under(root);
-        if (after != nullptr && after != still) {
-            [host setNeedsDisplay:YES];
-            return true;
-        }
-        dialog = dialog_holding_keys(root);
-        if (dialog == nullptr) {
-            [host setNeedsDisplay:YES];
-            return true;
-        }
-        from = after != nullptr && is_inside(after, dialog) ? after : nullptr;
-    }
-    View* next = (key.modifiers & kModShift) != 0 ? View::focus_prev(*dialog, from)
-                                                  : View::focus_next(*dialog, from);
-    if (next != nullptr) transfer_input_focus(*root, next, FocusCause::keyboard);
-    [host setNeedsDisplay:YES];
+    // A control's handler can run script or host code that tears the editor
+    // down. Keep the native view alive across the call, and use neither it nor
+    // the root afterwards unless the editor still owns that same root.
+    CFTypeRef keep = CFRetain((__bridge CFTypeRef)host);
+    struct Release { CFTypeRef ref; ~Release() { CFRelease(ref); } } release{keep};
+    const auto open = [host, root] { return host.rootView == root && host.window != nil; };
+    if (!route_modal_key(*root, key, open)) return false;
+    if (open()) [host setNeedsDisplay:YES];
     return true;
 }
 
@@ -638,13 +489,13 @@ void install_key_ownership(Class cls) {
         // must run before the text-field fast path, because a field inside a
         // dialog owns plain keys but the dialog still owns its key equivalents.
         if (!is_command_or_control(event) && host.window.firstResponder == host &&
-            root != nullptr && dialog_holding_keys(root) != nullptr &&
+            root != nullptr && dialog_holding_keys(*root) != nullptr &&
             is_modal_dialog_key(mac_geometry::key_code_from_ns(event.keyCode),
                                 mac_geometry::modifiers_from_ns_flags(event.modifierFlags))) {
             [host keyDown:event];
             return YES;
         }
-        if (root == nullptr || text_field_owns_keys(root))
+        if (root == nullptr || text_field_owns_keys(*root))
             return super_bool_event(host, @selector(performKeyEquivalent:), event);
         if ((event.modifierFlags & NSEventModifierFlagCommand) == 0) return NO;
         KeyEvent key;
