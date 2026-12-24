@@ -875,7 +875,9 @@ if(WIN32 AND TARGET vellum-skia-dawn-provider)
     # contains. Exporting that library's symbols too makes both use the
     # provider's copy, and so one MaterialRegistry; otherwise a material an
     # application registers is unknown to the renderer.
-    vellum_mirror_windows_provider_collect(vellum-graphics)
+    if(VELLUM_ENABLE_GRAPHICS)
+        vellum_mirror_windows_provider_collect(vellum-graphics)
+    endif()
     # Dawn's wgpu* C entry points live in its own archive, which the provider
     # links but does not whole-archive; export just those names so the harness
     # and GPU tests link against the provider (6 unresolved externals each in
