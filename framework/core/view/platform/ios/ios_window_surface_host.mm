@@ -20,7 +20,7 @@
 
 // ── VellumRootView: UIView subclass that paints the View tree ─────────────────
 
-// Forward declaration from accessibility_ios.mm
+// Forward declaration from ios_accessibility_bridge.mm
 namespace vellum::view {
 NSArray<UIAccessibilityElement *>* create_accessibility_elements(View& root, UIView* container);
 }
@@ -463,6 +463,7 @@ private:
 
 #ifdef VELLUM_HAS_SKIA
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/render/render_loop.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/runtime/log.hpp>
 
@@ -602,9 +603,11 @@ public:
             advance_host_frame(&root_, frame_clock_, tick_result.dt);
             needs_repaint_.store(true, std::memory_order_relaxed);
         }
-        if (needs_repaint_.exchange(false, std::memory_order_relaxed)) {
+        const bool draw = needs_repaint_.exchange(false, std::memory_order_relaxed);
+        render::apply_display_rate_change((__bridge void*)display_link_,
+                                          rate_boost_.on_vsync(draw));
+        if (draw)
             render_frame();
-        }
     }
 
     void set_close_callback(std::function<void()> cb) override {
@@ -731,6 +734,8 @@ private:
     // run loop in NSRunLoopCommonModes), so no atomic is needed.
     std::function<void()> idle_callback_;
     std::atomic<bool> needs_repaint_{false};
+    // Requests the panel maximum frame rate while frames are drawn.
+    render::DisplayRateBoost rate_boost_;
     std::shared_ptr<std::atomic<bool>> host_liveness_ =
         std::make_shared<std::atomic<bool>>(true);
     CADisplayLink* display_link_ = nil;
@@ -767,6 +772,7 @@ private:
 
     void stop_display_link() {
         frame_pump_.suspend();
+        render::apply_display_rate_change((__bridge void*)display_link_, rate_boost_.on_stop());
         @autoreleasepool {
             if (display_link_) {
                 [display_link_ invalidate];

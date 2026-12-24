@@ -10,6 +10,10 @@
       "sha256": "b9ffe3b2c0de003cd7330d6c88a3dd9ebdc04ec370548e29f4f969e3e3a036cb"
     },
     {
+      "file": "provenance/framework/ports.d/accessibility_ios.mm~ae206e93~2.json",
+      "sha256": "1bf2e06b4bf202b51ae2cb7e8700fbf32f68512c4261e9d22a5669b75fcd9a1e"
+    },
+    {
       "file": "provenance/framework/ports.d/accessibility_linux.cpp~5cec21dc~1.json",
       "sha256": "311101db682ce94c797898e14479038700e82295767554800063fb9dd8f6cc38"
     },
@@ -504,6 +508,10 @@
     {
       "file": "provenance/framework/ports.d/window_host_ios.mm~b80bc729~1.json",
       "sha256": "1237261bab3132e586e0d00461d6d2e250b6549f57d5b83a0e147e3a3fb546bb"
+    },
+    {
+      "file": "provenance/framework/ports.d/window_host_ios.mm~b80bc729~2.json",
+      "sha256": "f029bedb4296248b318314370b01e8999fc62b61720db74e1f13efcf248bec1d"
     },
     {
       "file": "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~1.json",
