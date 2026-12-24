@@ -185,6 +185,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
 }
 
 - (void)cancelHeldPress {
+    const ScopedKeepAlive keep_alive(self);
     vellum::view::View* root = self.rootView;
     if (!root) return;
     vellum::view::View* target = _dragTargetCapture.live_in(*root);

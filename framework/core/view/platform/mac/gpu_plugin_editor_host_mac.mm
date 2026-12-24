@@ -737,6 +737,11 @@ public:
         // Held drag motion is delivered by the stop; the editor may destroy
         // this host from it.
         if (!stop_frame_link()) return;
+        // A control still held gets no release once the view is out of the
+        // window. Hearing so, it may destroy this host too.
+        const std::shared_ptr<std::atomic<bool>> alive = alive_;
+        [view_ cancelHeldPress];
+        if (!alive->load(std::memory_order_acquire)) return;
         if (!remove_frame_clock()) return;
         [view_ removeFromSuperview];
     }
