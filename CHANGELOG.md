@@ -33,6 +33,8 @@
   automation gesture. The call can come from inside the `PluginViewHost`
   destructor, so the view tree, and whatever `on_mouse_cancel()` uses, must
   outlive the host: destroy the host first.
+- On macOS, a view may close its plug-in editor from a mouse release, a gesture
+  or a key. The editor's window code used the closed editor afterwards.
 - New: `PluginViewHost::stop_input()` ends all input to an editor's views, from
   any thread and without waiting. It is for a plug-in whose processor goes away
   while its editor is still open. No view hears of the input that this cuts off,
