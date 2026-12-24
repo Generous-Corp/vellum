@@ -15,6 +15,7 @@
       "gpu-runtime.graphite-host-checker-unit",
       "gpu-runtime.graphite-host-platform",
       "gpu-runtime.renderer-lock-reader",
+      "gpu-runtime.web-dawn-pin",
       "gpu-runtime.windows-std-exceptions",
       "vellum-notices-manifest",
       "vellum.animation",
@@ -338,6 +339,7 @@
       "gpu-runtime.device",
       "gpu-runtime.device-release",
       "gpu-runtime.graphite-old-sdk-host",
+      "gpu-runtime.web-consumer",
       "vellum.app-host",
       "vellum.app-host-agent-workflow",
       "vellum.app-host-canvas-asset",
@@ -566,6 +568,11 @@
     ],
     "gpu-runtime.install-consumer": [
       "gpu-runtime/tests/install_consumer_test.cmake"
+    ],
+    "gpu-runtime.web-consumer": [
+      "gpu-runtime/cmake/VellumGpuRuntimeWebConfig.cmake.in",
+      "gpu-runtime/tests/web-consumer/**",
+      "gpu-runtime/tests/web_consumer_test.py"
     ],
     "vellum.app-host": [
       "apps/app-host/component_registry.cpp",

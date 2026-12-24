@@ -1,0 +1,21 @@
+@PACKAGE_INIT@
+
+# gpu-runtime for WebAssembly. Emscripten's object files are not compatible
+# between versions, so the package serves only the version that built it.
+if(NOT EMSCRIPTEN_VERSION STREQUAL "@EMSCRIPTEN_VERSION@")
+    set(VellumGpuRuntime_FOUND FALSE)
+    set(VellumGpuRuntime_NOT_FOUND_MESSAGE
+        "its libraries need Emscripten @EMSCRIPTEN_VERSION@, not '${EMSCRIPTEN_VERSION}'")
+    return()
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/GpuRuntimeDawnWeb.cmake")
+gpu_runtime_find_web_dawn()
+
+set(VellumGpuRuntime_HAS_DEVICE ON)
+set(VellumGpuRuntime_DeviceApi_FOUND TRUE)
+set(VellumGpuRuntime_Bootstrap_FOUND TRUE)
+set(VellumGpuRuntime_Device_FOUND TRUE)
+set(VellumGpuRuntime_SkiaLogBridge_FOUND FALSE)
+include("${CMAKE_CURRENT_LIST_DIR}/VellumGpuRuntimeTargets.cmake")
+
+check_required_components(VellumGpuRuntime)
