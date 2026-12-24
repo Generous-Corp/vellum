@@ -198,6 +198,7 @@ class DesignToolCliTests(unittest.TestCase):
         self.assertEqual(ledger.read_text(encoding="utf-8"), body)
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads any file")
+    @unittest.skipIf(os.name == "nt", "chmod cannot make a file unreadable on Windows")
     def test_record_refuses_unreadable_ledger(self) -> None:
         self.write("ui.js", "export const el = 1;\n")
         ledger = self.write(".pulp-design-meta.json", '{"assets":[]}')
@@ -655,8 +656,9 @@ class DesignSceneTests(unittest.TestCase):
                 rows = self.draw({**document, "root": root})[0].rows
                 self.assertEqual((len(rows[0]), len(rows)), (128, 32))
                 reds = [pixel[0] for row in rows for pixel in row]
-                self.assertAlmostEqual(sum(red < 255 for red in reds), ink, delta=ink * 0.05)
-                self.assertAlmostEqual(sum(255 - red for red in reds), darkness, delta=darkness * 0.05)
+                drawn = (sum(red < 255 for red in reds), sum(255 - red for red in reds))
+                self.assertAlmostEqual(drawn[0], ink, delta=ink * 0.05, msg=f"drew {drawn}")
+                self.assertAlmostEqual(drawn[1], darkness, delta=darkness * 0.05, msg=f"drew {drawn}")
 
     def test_refusals_write_nothing(self) -> None:
         good = self.cases["shapes"]

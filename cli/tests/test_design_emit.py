@@ -356,17 +356,19 @@ class BakedEmitTests(unittest.TestCase):
                     self.assertEqual(payload["status"], "asset_localization_failed")
 
     def test_relative_emitter_override_executes_the_verified_file(self) -> None:
-        (self.out / "emitter").symlink_to(Path(TOOL).resolve())
+        # Run from the emitter's own directory: Windows loads its DLLs from there.
+        tool = Path(TOOL).resolve()
         trap_dir = self.out / "path-bin"
         trap_dir.mkdir()
-        trap = trap_dir / "emitter"
+        trap = trap_dir / tool.name
         trap.write_text("#!/bin/sh\nexit 87\n")
         trap.chmod(0o700)
-        for override in ["./emitter", "emitter"]:
+        for override in [f"./{tool.name}", tool.name]:
             completed = subprocess.run(
                 [sys.executable, str(CLI), "--json", "import", "--source-type", "design-ir",
-                 str(IR_FIXTURE), "--mode", "baked", "--emit", "cpp", "--out", "ui.cpp"],
-                cwd=self.out, env={**os.environ, "VELLUM_DESIGN_EMIT": override, "PATH": str(trap_dir)},
+                 str(IR_FIXTURE), "--mode", "baked", "--emit", "cpp",
+                 "--out", str(self.out / "ui.cpp")],
+                cwd=tool.parent, env={**os.environ, "VELLUM_DESIGN_EMIT": override, "PATH": str(trap_dir)},
                 text=True, capture_output=True, check=False,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
