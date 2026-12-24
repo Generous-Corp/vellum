@@ -172,10 +172,6 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/pulp"
-          # Throwaway only: the list of retired tests names macOS tests, so on Linux the mode refuses to configure.
-          list=integrations/pulp-vellum/cmake/PulpVellumUiInTreeTests.cmake
-          test "$(grep -c 'if(NOT _name IN_LIST _seen)' "$list")" = 1
-          sed -i 's/if(NOT _name IN_LIST _seen)/if(FALSE)/' "$list"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=OFF \
             -DPULP_ENABLE_GPU=ON -DPULP_ENABLE_PULP_VELLUM=ON -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON \
             -DPULP_ENABLE_PULP_VELLUM_SCRIPTED=ON -DPULP_ENABLE_PULP_VELLUM_GRAPH=ON \
@@ -201,10 +197,14 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/pulp"
-          git apply -R "$GITHUB_WORKSPACE/.github/pulp-x11/2-idle.patch"
+          f=integrations/pulp-vellum/include/pulp/vellum/editor.hpp
+          s='idle_drives_frames_ = parent.kind == format::NativeParentKind::x11_window;'
+          test "$(grep -cF "$s" $f)" = 1
+          sed -i "s/$s/idle_drives_frames_ = false;/" $f
           bash "$RUNNER_TEMP/b.sh" idle
           ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c1.log" && rc=0 || rc=$?
-          git apply "$GITHUB_WORKSPACE/.github/pulp-x11/2-idle.patch"
+          sed -i "s/idle_drives_frames_ = false;/$s/" $f
+          test "$(grep -cF "$s" $f)" = 1
           test $rc -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c1.log"
 
       - name: Control, no X11 parent

@@ -1,0 +1,86 @@
+diff --git a/.agents/skills/view-bridge/SKILL.md b/.agents/skills/view-bridge/SKILL.md
+index 1df76838cd..ba2f3ad8fc 100644
+--- a/.agents/skills/view-bridge/SKILL.md
++++ b/.agents/skills/view-bridge/SKILL.md
+@@ -193,6 +193,9 @@ it and its tests, and both look like bugs until you know them:
+   releases RmlUi's geometry and textures and calls `RendererHooks::trim`. A
+   test must prove the first frame after show is complete (geometry compiled
+   and drawn again) and that nothing recompiles while hidden.
++  `pulp::vellum::Editor` forwards the hide to its host's
++  `release_gpu_caches()`. That host also frees by itself when its view is hidden
++  or leaves its window, but CLAP's `gui_hide` changes no view.
+ 
+ `pulp::native::GlSurface` is the OpenGL counterpart for Windows and X11. On
+ macOS only its offscreen backend exists (CGL into a framebuffer object), for
+diff --git a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
+index 347b7efc31..9b8fef44cc 100644
+--- a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
++++ b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
+@@ -144,6 +144,9 @@ class RecordingHost final : public ::vellum::view::PluginViewHost {
+         attached = false;
+     }
+     void repaint() override {}
++    void release_gpu_caches() override {
++        ++cache_releases;
++    }
+     void set_size(uint32_t, uint32_t) override {}
+     Size get_size() const override {
+         return {};
+@@ -158,6 +161,7 @@ class RecordingHost final : public ::vellum::view::PluginViewHost {
+     float design_width = 0;
+     float design_height = 0;
+     float aspect_ratio = 0;
++    int cache_releases = 0;
+     bool attached = false;
+ };
+ 
+@@ -318,6 +322,31 @@ TEST_CASE("Format-core prewarm reaches the Vellum scheduler with both payload li
+     CHECK(prewarm_requests.size() == 1);
+ }
+ 
++TEST_CASE("Hiding an editor returns its unused GPU memory", "[pulp-vellum][scripted-wiring]") {
++    FactoryReset reset;
++    pulp::state::StateStore store;
++    pulp::format::StateStoreParamPort port(store);
++    Context context(port);
++    Processor processor;
++    RecordingHost* host = nullptr;
++    ::vellum::view::PluginViewHost::set_factory(
++        [&](::vellum::view::View&, const ::vellum::view::PluginViewHost::Options&) {
++            auto result = std::make_unique<RecordingHost>();
++            host = result.get();
++            return result;
++        });
++    using Root = pulp::vellum::detail::ScriptedEditorRoot<RecordingSession>;
++    pulp::vellum::Editor<Root> editor(context, processor);
++    REQUIRE(host);
++    pulp::format::Editor& contract = editor; // as CLAP's hide call reaches it
++    contract.visibility_changed(true);
++    CHECK(host->cache_releases == 0);
++    contract.visibility_changed(false);
++    CHECK(host->cache_releases == 1);
++    editor.invalidate(); // no host any more
++    contract.visibility_changed(false);
++}
++
+ TEST_CASE("Scripted root preserves processor resize bounds and design viewport",
+           "[pulp-vellum][scripted-wiring][sizing]") {
+     FactoryReset reset;
+diff --git a/integrations/pulp-vellum/include/pulp/vellum/editor.hpp b/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
+index c117cba874..34bb709c8d 100644
+--- a/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
++++ b/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
+@@ -435,6 +435,13 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+                     .count());
+     }
+ 
++    // CLAP hides an editor with a call and leaves its view shown, so the host
++    // cannot see it. The next frame allocates again what it needs.
++    void visibility_changed(bool visible) override {
++        if (!visible && host_ != nullptr)
++            host_->release_gpu_caches();
++    }
++
+     // Space reaches a focused text field instead of the host's transport;
+     // every other key, and Space with nothing to take it, goes back to the
+     // host. See editor_keys.hpp.
