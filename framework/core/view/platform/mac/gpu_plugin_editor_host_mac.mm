@@ -648,6 +648,11 @@ public:
     }
     ~MacPluginViewHost() override {
         alive_->store(false, std::memory_order_release);
+        // A control still held would otherwise never hear that its press ended,
+        // and its automation gesture would stay open. It may ask for a repaint,
+        // but nothing paints from here on.
+        paint_held_ = true;
+        [view_ cancelHeldPress];
         // Stopping waits for a callback in flight, so none runs past here.
         // alive_ is already false: nothing is delivered to the editor.
         stop_frame_link();
