@@ -144,6 +144,9 @@ def defined_symbols(library: Path) -> list[str]:
         parts = line.split(None, 2)
         if len(parts) == 3 and len(parts[0]) >= 8 and parts[1] not in ("U", "-"):
             symbols.append(parts[2])
+    if not symbols:
+        # A stripped library lists nothing, so an "off" build would pass unread.
+        raise InspectionError(f"nm {defined} lists no defined symbol in {library}")
     return symbols
 
 

@@ -401,6 +401,8 @@ vellum_add_framework_test(stationary-hover
 vellum_add_framework_test(design-import-locale
     SOURCES design_import_locale_test.cpp
     UNITS Vellum::MirrorView_core)
+# A host without the German locale skips the case that needs it.
+set_tests_properties(vellum.framework.design-import-locale PROPERTIES SKIP_RETURN_CODE 77)
 
 vellum_add_framework_test(text-shaper-break-anywhere
     SOURCES text_shaper_break_anywhere_test.cpp
@@ -763,7 +765,7 @@ vellum_add_framework_test(knob-fine-drag
 
 # The view-script unit runs the sealed V8 provider (VELLUM_ENABLE_V8). Without
 # V8 the same test is the control: it must still run to completion and fail
-# exactly its seven V8 cases while its QuickJS case passes, which proves the
+# exactly its eight V8 cases while its QuickJS case passes, which proves the
 # checks see a build that does not link V8.
 vellum_add_framework_test(v8-engine
     SOURCES v8_engine_test.cpp
@@ -773,7 +775,7 @@ if(VELLUM_ENABLE_V8)
         VELLUM_TEST_EXPECTED_V8_VERSION="${VELLUM_V8_VERSION}")
 else()
     set_tests_properties(vellum.framework.v8-engine PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS quickjs_is_not_reported_as_v8\n.*8 cases, 7 failed")
+        PASS_REGULAR_EXPRESSION "PASS quickjs_is_not_reported_as_v8\n.*9 cases, 8 failed")
 endif()
 
 # The Draco decoder is built in only with VELLUM_ENABLE_DRACO. The test expects

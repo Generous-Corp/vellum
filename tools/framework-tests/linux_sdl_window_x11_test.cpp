@@ -177,13 +177,16 @@ int main(int argc, char** argv) {
         return 77;
     }
     int event_base = 0, error_base = 0, major = 0, minor = 0;
-    const bool has_xtest = XTestQueryExtension(probe, &event_base, &error_base, &major, &minor);
-    XCloseDisplay(probe);
-    if (!has_xtest) {
+    if (!XTestQueryExtension(probe, &event_base, &error_base, &major, &minor)) {
+        XCloseDisplay(probe);
         std::printf("SKIP the X server has no XTest extension\n");
         return 77;
     }
-    return framework_test::run_all();
+    // Closed only after the case: Xvfb resets when its last client leaves, and
+    // refuses the connection that comes next.
+    const int result = framework_test::run_all();
+    XCloseDisplay(probe);
+    return result;
 }
 
 #else
