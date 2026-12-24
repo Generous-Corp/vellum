@@ -489,6 +489,15 @@ if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(pulp-view-core PRIVATE X11::X11)
 endif()
 
+# Android has no editor host. PluginViewHost::create refuses there.
+if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Android")
+    target_sources(pulp-view-core PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/src/plugin_view_host.cpp"
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/android/plugin_view_host_android.cpp")
+    target_include_directories(pulp-view-core PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+endif()
+
 # Windows owns the HWND child editor host. Its Dawn surface is created after
 # attachment, when the child has its final parent and DPI context.
 if(TARGET pulp-view-core AND WIN32)

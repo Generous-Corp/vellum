@@ -474,6 +474,10 @@
       "sha256": "adafbb02cc67a3f00e19325770e02dc5891991634dbaee51a7d84e9f1100e79b"
     },
     {
+      "file": "provenance/framework/ports.d/plugin_view_host_android.cpp~53c4b489~1.json",
+      "sha256": "79ee61e6df7e4c5cc5d5cce29306f9d188762a17d0a4826194e995c47dd042df"
+    },
+    {
       "file": "provenance/framework/ports.d/popup_menu_async.cpp~b3b07029~1.json",
       "sha256": "a45f0701f9e0ed44fd4a74c99434e5e403bc9703e7a870032cf1986a0c17f44a"
     },

@@ -33,6 +33,12 @@ JNI_ENTRY = re.compile(r"JNI_On(?:Load|Unload)(?:_.*)?")
 # linked in, or that the host calls one that does not exist.
 ACCESSIBILITY_ENTRY = re.compile(
     r"_ZN6vellum4view(?:18init_accessibility|22shutdown_accessibility)E")
+# Android has no plug-in editor host, so PluginViewHost::create logs an error and
+# returns null. A tree with View Core must still export both overloads, or a caller
+# gets a link error instead of the refusal.
+WINDOW_HOST_CREATE = "_ZN6vellum4view10WindowHost6createERNS0_4ViewERKNS0_13WindowOptionsE"
+EDITOR_HOST_CREATE = ("_ZN6vellum4view14PluginViewHost6createERNS0_4ViewENS1_4SizeE",
+                      "_ZN6vellum4view14PluginViewHost6createERNS0_4ViewERKNS1_7OptionsE")
 VELLUM_SYMBOL = re.compile(r"_Z.*(?:6vellum|11gpu_runtime)")
 
 
@@ -98,7 +104,8 @@ def check_android_libraries(install_tree: Path, target: str) -> None:
 
     Every Vellum symbol a library needs must be exported by an installed
     library. No library may export a JNI load hook, or define or need an
-    accessibility provider entry point.
+    accessibility provider entry point. View Core must export the editor host's
+    entry points.
     """
 
     exported: set[str] = set()
@@ -126,6 +133,9 @@ def check_android_libraries(install_tree: Path, target: str) -> None:
         if missing := sorted(names - exported):
             raise ArtifactError(f"{relative} needs symbols no installed library exports: "
                                 f"{', '.join(missing[:5])}")
+    if WINDOW_HOST_CREATE in exported and (absent := sorted(set(EDITOR_HOST_CREATE) - exported)):
+        raise ArtifactError(f"{target} libraries do not export PluginViewHost::create: "
+                            f"{', '.join(absent)}")
 
 
 def check_no_builder_paths(install_tree: Path, directories: Iterable[Path]) -> None:

@@ -108,6 +108,15 @@ class InstalledLibraries(AndroidTree):
                 self.write("lib/libprovider.so", make_library(needs=(name,), local=(name,)))
                 self.refuse(f"needs symbols no installed library exports: {name}")
 
+    def test_view_core_without_the_editor_host_entry_points_is_refused(self):
+        window, editor = android.WINDOW_HOST_CREATE, android.EDITOR_HOST_CREATE
+        for present in ((), editor[:1], editor[1:]):
+            with self.subTest(present=present):
+                self.write("lib/libprovider.so", make_library(defines=(window, *present)))
+                self.refuse("do not export PluginViewHost::create")
+        self.write("lib/libprovider.so", make_library(defines=(window, *editor)))
+        android.check_android_libraries(self.install, TARGET)
+
     def test_a_tree_without_checkable_libraries_is_refused(self):
         self.install.mkdir()
         self.refuse("carries no shared library")
