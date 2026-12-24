@@ -100,6 +100,13 @@ DEBT_SPELLINGS = {
     for debt, header in DEBT_HEADERS.items()
 }
 DEBTS = {debt: spellings[0] for debt, spellings in DEBT_SPELLINGS.items()}
+# Two type descriptors MSVC leaves in the provider for names the debts below
+# declare: `const LevelDisplay`, and the std::function wrapper of the closure in
+# WaveformRecorder::set_state. The number is the closure's scope in the function.
+_MSVC_LEVEL_DISPLAY = rf"^typeinfo for const {_NS}::view::LevelDisplay$"
+_MSVC_RECORDER_CLOSURE = (
+    rf"^typeinfo for std::_Func_impl_no_alloc<`{_NS}::view::WaveformRecorder::set_state"
+    rf"\({_NS}::view::WaveformRecorder::State, {_NS}::view::Notify\)'::`\d+'::<lambda_1>, void>$")
 # Declared Phase-6 name debts (owner ruling 2026-10-25). Each matches the
 # demangled symbols of one Pulp view-core definition whose name reads as audio
 # but which no view-audio floor rule attributes to view-audio. `rules` names the
@@ -120,14 +127,14 @@ _RECORDER_FUNCTION_HANDLER = (
 NAME_DEBTS = {
     "view-core-level-display": {
         "rules": ["no-audio-symbols"],
-        "pattern": rf"^{_RTTI_PREFIX}{_NS}::view::LevelDisplay(?:::|$)",
+        "pattern": rf"^{_RTTI_PREFIX}{_NS}::view::LevelDisplay(?:::|$)|{_MSVC_LEVEL_DISPLAY}",
         "file": "core/view/src/data_display.cpp",
         "owner": "Phase 6",
     },
     "view-core-waveform-recorder": {
         "rules": ["no-audio-symbols"],
         "pattern": rf"^{_RTTI_PREFIX}(?:std::(?:__1|__ndk1)::__function::__func<)?{_NS}::view::WaveformRecorder(?:::|$)"
-                   rf"|{_RECORDER_FUNCTION_HANDLER}",
+                   rf"|{_RECORDER_FUNCTION_HANDLER}|{_MSVC_RECORDER_CLOSURE}",
         "file": "core/view/src/widgets.cpp",
         "owner": "Phase 6",
     },
