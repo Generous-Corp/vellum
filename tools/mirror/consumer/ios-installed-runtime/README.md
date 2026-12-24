@@ -19,6 +19,9 @@ frame that never reached the screen.
 | `testDropdownCoversTheViewUnderIt` | a tap on an open dropdown's row does not press the button behind it; a tap outside closes it without choosing |
 | `testPopoverCoversTheViewUnderIt` | an open popover gets the press, not the button behind it or its gesture recognizer; a tap outside closes it |
 | `testDragHandlerClosesTheWindow` | a drag handler can close the window and destroy its views |
+| `testCpuWindowTouches`, `testCpuEditorTouches`, `testCpuDropdownCoversTheViewUnderIt` | the same touch and dropdown checks in the hosts that draw with the CPU |
+| `testStillWindowRedrawsWhenActive` | a window that asks for no frames is redrawn when the app returns |
+| `testStillEditorRedrawsWhenItsHostIsActive` | an editor does the same when the app that hosts its extension becomes active. The notification is posted by hand |
 | `testRotation` | correct corners and touches in landscape, and after turning back |
 | `testBackgroundAndForeground` | three trips to the home screen, each followed by a touch and new frames |
 | `testDesignViewportMapsTouches` | a letterboxed page, with touches mapped into it |

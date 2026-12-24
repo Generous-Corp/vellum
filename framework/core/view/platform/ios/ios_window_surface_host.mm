@@ -13,9 +13,9 @@
 #include <vellum/canvas/cg_canvas.hpp>
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#include "ios_touch_view.hpp"
 #include <atomic>
 #include <memory>
-#include <unordered_map>
 #include <utility>
 
 // ── VellumRootView: UIView subclass that paints the View tree ─────────────────
@@ -42,13 +42,9 @@ static vellum::events::MainThreadDispatcher::Backend make_uikit_main_thread_back
     };
 }
 
-@interface VellumRootView : UIView {
-    std::unordered_map<void*, int> _touchIdMap;
-    int _nextTouchId;
+@interface VellumRootView : VellumCpuTouchView {
     NSArray<UIAccessibilityElement *>* _cachedAccessibilityElements;
-    CADisplayLink* _gestureDisplayLink;
 }
-@property (nonatomic, assign) vellum::view::View* rootView;
 @property (nonatomic, copy) void (^onResize)(float, float);
 @end
 
@@ -58,34 +54,11 @@ static vellum::events::MainThreadDispatcher::Backend make_uikit_main_thread_back
     self = [super initWithFrame:frame];
     if (self) {
         self.backgroundColor = [UIColor blackColor];
-        self.multipleTouchEnabled = YES;
         self.contentMode = UIViewContentModeRedraw;
-        _nextTouchId = 0;
         _cachedAccessibilityElements = nil;
-        _gestureDisplayLink = nil;
         [self setupHoverIfAvailable];
     }
     return self;
-}
-
-- (void)dealloc {
-    [_gestureDisplayLink invalidate];
-    _gestureDisplayLink = nil;
-    [super dealloc];
-}
-
-- (int)stableIdForTouch:(UITouch*)touch {
-    void* key = (__bridge void*)touch;
-    auto it = _touchIdMap.find(key);
-    if (it != _touchIdMap.end()) return it->second;
-    int newId = _nextTouchId++;
-    _touchIdMap[key] = newId;
-    return newId;
-}
-
-- (void)removeTouchId:(UITouch*)touch {
-    _touchIdMap.erase((__bridge void*)touch);
-    if (_touchIdMap.empty()) _nextTouchId = 0;
 }
 
 - (void)drawRect:(CGRect)rect {
@@ -119,6 +92,7 @@ static vellum::events::MainThreadDispatcher::Backend make_uikit_main_thread_back
         self.rootView->set_bounds({sx, sy, sw, sh});
         self.rootView->layout_children();
         self.rootView->paint_all(canvas);
+        vellum::view::View::paint_overlays(canvas, self.rootView);
     }
 
     CGContextRestoreGState(ctx);
@@ -135,121 +109,6 @@ static vellum::events::MainThreadDispatcher::Backend make_uikit_main_thread_back
         CGRect bounds = self.bounds;
         self.onResize(static_cast<float>(bounds.size.width),
                       static_cast<float>(bounds.size.height));
-    }
-}
-
-- (void)syncGestureDisplayLink {
-    const bool wants_frames =
-        self.rootView && self.rootView->has_time_driven_gestures();
-    if (wants_frames) {
-        if (_gestureDisplayLink) return;
-        _gestureDisplayLink = [CADisplayLink displayLinkWithTarget:self
-                                                           selector:@selector(gestureDisplayLinkTick:)];
-        [_gestureDisplayLink addToRunLoop:[NSRunLoop mainRunLoop]
-                                   forMode:NSRunLoopCommonModes];
-        return;
-    }
-    if (_gestureDisplayLink) {
-        [_gestureDisplayLink invalidate];
-        _gestureDisplayLink = nil;
-    }
-}
-
-- (void)gestureDisplayLinkTick:(CADisplayLink*)link {
-    (void)link;
-    if (!self.rootView) {
-        [self syncGestureDisplayLink];
-        return;
-    }
-    self.rootView->advance_gesture_recognizers();
-    [self setNeedsDisplay];
-    [self syncGestureDisplayLink];
-}
-
-// ── Touch events ────────────────────────────────────────────────────────────
-
-- (vellum::view::MouseEvent)mouseEventFromTouch:(UITouch*)touch isDown:(BOOL)isDown {
-    CGPoint loc = [touch locationInView:self];
-    vellum::view::MouseEvent me;
-    me.position = {static_cast<float>(loc.x), static_cast<float>(loc.y)};
-    me.window_position = me.position;
-    me.button = vellum::view::MouseButton::left;
-    me.pointer_id = [self stableIdForTouch:touch];
-    me.is_down = isDown;
-    me.modifiers = 0x8000; // Touch flag
-
-    // Stylus / pressure data (Apple Pencil support)
-    if (touch.maximumPossibleForce > 0)
-        me.pressure = static_cast<float>(touch.force / touch.maximumPossibleForce);
-    if (touch.type == UITouchTypePencil) {
-        me.pointer_type = vellum::view::PointerType::pen;
-        me.altitude_angle = static_cast<float>(touch.altitudeAngle);
-        me.azimuth_angle = static_cast<float>([touch azimuthAngleInView:self]);
-    } else {
-        me.pointer_type = vellum::view::PointerType::touch;
-    }
-
-    return me;
-}
-
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!self.rootView) return;
-    for (UITouch *touch in touches) {
-        auto me = [self mouseEventFromTouch:touch isDown:YES];
-        me.phase = vellum::view::MousePhase::press;
-        if (self.rootView->dispatch_gesture_pointer_event(me)) {
-            [self syncGestureDisplayLink];
-            [self setNeedsDisplay];
-            continue;
-        }
-        self.rootView->on_mouse_down(me.position);
-    }
-}
-
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!self.rootView) return;
-    for (UITouch *touch in touches) {
-        auto me = [self mouseEventFromTouch:touch isDown:YES];
-        me.phase = vellum::view::MousePhase::drag;
-        if (self.rootView->dispatch_gesture_pointer_event(me)) {
-            [self syncGestureDisplayLink];
-            [self setNeedsDisplay];
-            continue;
-        }
-        self.rootView->on_mouse_drag(me.position);
-    }
-}
-
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!self.rootView) return;
-    for (UITouch *touch in touches) {
-        auto me = [self mouseEventFromTouch:touch isDown:NO];
-        me.phase = vellum::view::MousePhase::release;
-        if (self.rootView->dispatch_gesture_pointer_event(me)) {
-            [self removeTouchId:touch];
-            [self syncGestureDisplayLink];
-            [self setNeedsDisplay];
-            continue;
-        }
-        self.rootView->on_mouse_up(me.position);
-        [self removeTouchId:touch];
-    }
-}
-
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!self.rootView) return;
-    for (UITouch *touch in touches) {
-        auto me = [self mouseEventFromTouch:touch isDown:NO];
-        me.is_cancelled = true;
-        me.phase = vellum::view::MousePhase::release;
-        if (self.rootView->dispatch_gesture_pointer_event(me)) {
-            [self removeTouchId:touch];
-            [self syncGestureDisplayLink];
-            [self setNeedsDisplay];
-            continue;
-        }
-        self.rootView->on_mouse_cancel(me.position);
-        [self removeTouchId:touch];
     }
 }
 
@@ -285,9 +144,9 @@ static vellum::events::MainThreadDispatcher::Backend make_uikit_main_thread_back
 }
 
 - (NSArray *)accessibilityElements {
-    if (!_rootView) return @[];
+    if (!self.rootView) return @[];
     // Rebuild on each query — VoiceOver caches this per focus change
-    _cachedAccessibilityElements = vellum::view::create_accessibility_elements(*_rootView, self);
+    _cachedAccessibilityElements = vellum::view::create_accessibility_elements(*self.rootView, self);
     return _cachedAccessibilityElements;
 }
 
@@ -408,7 +267,7 @@ public:
 
             root_view_ = [[VellumRootView alloc] initWithFrame:window_.bounds];
             root_view_.rootView = &root_;
-            root_view_.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            root_view_.translatesAutoresizingMaskIntoConstraints = NO;
             auto alive_token = host_liveness_;
             auto* host = this;
             root_view_.onResize = ^(float w, float h) {
@@ -422,7 +281,17 @@ public:
             };
 
             UIViewController *vc = [[UIViewController alloc] init];
-            vc.view = root_view_;
+            // The tree fills the safe area. Its root stays at 0,0 there, which overlays
+            // and hit testing rely on.
+            vc.view.backgroundColor = [UIColor colorWithRed:30 / 255.0 green:30 / 255.0 blue:46 / 255.0 alpha:1];
+            [vc.view addSubview:root_view_];
+            UILayoutGuide *safe = vc.view.safeAreaLayoutGuide;
+            [NSLayoutConstraint activateConstraints:@[
+                [root_view_.topAnchor constraintEqualToAnchor:safe.topAnchor],
+                [root_view_.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+                [root_view_.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+                [root_view_.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+            ]];
             window_.rootViewController = vc;
             [window_ makeKeyAndVisible];
             dispatcher_token_ = vellum::events::MainThreadDispatcher::register_backend(
@@ -463,7 +332,6 @@ private:
 
 #ifdef VELLUM_HAS_SKIA
 #include "ios_frame_request.hpp"
-#include "ios_touch_view.hpp"
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/render_loop.hpp>
 #include <vellum/render/skia_surface.hpp>
@@ -677,6 +545,9 @@ public:
                 return design_viewport_window_to_root(
                     point, static_cast<float>(size.width), static_cast<float>(size.height),
                     host->design_viewport_w_, host->design_viewport_h_);
+            };
+            metal_view_.onActive = ^{
+                if (alive_token && alive_token->load(std::memory_order_acquire)) host->show();
             };
             metal_view_.onResize = ^(float w, float h) {
                 if (!alive_token || !alive_token->load(std::memory_order_acquire))

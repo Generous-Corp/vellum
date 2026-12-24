@@ -65,12 +65,25 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
-    if (self) self.multipleTouchEnabled = YES;
+    if (self) {
+        self.multipleTouchEnabled = YES;
+        // An app gets the first, an app extension the second. Both end with the view.
+        for (NSNotificationName name in @[ UISceneDidActivateNotification, NSExtensionHostDidBecomeActiveNotification ])
+            [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(becameActive:) name:name object:nil];
+    }
     return self;
+}
+
+- (void)becameActive:(NSNotification*)notification {
+    if ([notification.object isKindOfClass:[UIScene class]] &&
+        notification.object != self.window.windowScene)
+        return;
+    if (self.onActive) self.onActive();
 }
 
 - (void)dealloc {
     self.pointTransform = nil;
+    self.onActive = nil;
     [super dealloc];
 }
 
@@ -301,6 +314,60 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
     if (self.rootView) self.rootView->request_repaint();
 }
 
+@end
+
+@implementation VellumCpuTouchView {
+    CADisplayLink* _displayLink;
+}
+
+- (void)syncDisplayLink {
+    const bool wants_frames =
+        self.rootView && self.rootView->has_time_driven_gestures();
+    if (wants_frames) {
+        if (_displayLink) return;
+        _displayLink = [CADisplayLink displayLinkWithTarget:self
+                                               selector:@selector(gestureTick:)];
+        [_displayLink addToRunLoop:[NSRunLoop mainRunLoop]
+                          forMode:NSRunLoopCommonModes];
+        return;
+    }
+    if (_displayLink) {
+        [_displayLink invalidate];
+        _displayLink = nil;
+    }
+}
+
+- (void)gestureTick:(CADisplayLink*)link {
+    (void)link;
+    if (!self.rootView) {
+        [self syncDisplayLink];
+        return;
+    }
+    self.rootView->advance_gesture_recognizers();
+    [self setNeedsDisplay];
+    [self syncDisplayLink];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesBegan:touches withEvent:event];
+    [self syncDisplayLink];
+    [self setNeedsDisplay];
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesMoved:touches withEvent:event];
+    [self syncDisplayLink];
+    [self setNeedsDisplay];
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesEnded:touches withEvent:event];
+    [self syncDisplayLink];
+    [self setNeedsDisplay];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesCancelled:touches withEvent:event];
+    [self syncDisplayLink];
+    [self setNeedsDisplay];
+}
 @end
 
 #endif  // TARGET_OS_IOS
