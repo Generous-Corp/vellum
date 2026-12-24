@@ -525,6 +525,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
         }
 
         if (mac_should_yield_to_gesture(self.rootView, pt, event, vellum::view::MousePhase::press, true)) { _dragTargetCapture.reset(); [self startAnimationTimerIfNeeded]; [self setNeedsDisplay:YES]; return; }
+        if (!self.rootView) return;  // the recognizer closed the editor
         auto* dragTarget = prepareDragTarget(self.rootView->hit_test(pt));
         if (dragTarget && self.rootView) {
             // Delivery — modern press, legacy on_mouse_down, and the W3C
@@ -805,6 +806,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
             if (mac_should_yield_to_gesture(self.rootView, pt, event, vellum::view::MousePhase::release, false)) {
                 // A double-tap claims on its SECOND release, by which point
                 // the press was delivered; same bracket rule as the drag.
+                if (!self.rootView) return;
                 auto* handoffTarget = releasedTarget.live_in(*self.rootView);
                 vellum::view::deliver_gesture_handoff(
                     *self.rootView, handoffTarget, pt,
@@ -817,6 +819,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
                 [self setNeedsDisplay:YES];
                 return;
             }
+            if (!self.rootView) return;
             auto* dragTarget = releasedTarget.live_in(*self.rootView);
             if (!dragTarget) {
                 // The pressed view left the tree, or a gesture already took the
@@ -888,6 +891,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
                 };
                 vellum::view::deliver_mouse_up(*self.rootView, dragTarget, pt, modifiers,
                                              static_cast<int>(event.clickCount), up_host);
+                if (!self.rootView) return;  // the release closed the editor
                 if (auto* target = releasedTarget.live_in(*self.rootView)) {
                     set_ns_cursor_for_style(target->cursor());
                     _hoverCursor.note_published(target->cursor());
@@ -966,6 +970,7 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
         }
     }
 
+    if (!self.rootView) return NO;  // the key closed the editor
     // Honor consumption: a chord the root hook claims (e.g. the shell's
     // CommandRegistry dispatch) returns YES — no menu fallthrough, and no
     // script fan-out so the command can't double-fire a JS 'keydown'.
