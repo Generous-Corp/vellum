@@ -309,6 +309,7 @@ function(_dawn_project name platform lock library expect)
     file(MAKE_DIRECTORY "${_dir}")
     file(WRITE "${_dir}/CMakeLists.txt" "cmake_minimum_required(VERSION 3.25)
 project(dawn_case NONE)
+${ARGN}
 include(\"${CMAKE_CURRENT_LIST_DIR}/../gpu-runtime/cmake/GpuRuntimeDawn.cmake\")
 gpu_runtime_find_dawn(PLATFORM ${platform} LOCK \"${lock}\" LIBRARY \"${library}\")
 if(NOT GPU_RUNTIME_HAS_DAWN OR NOT GPU_RUNTIME_DAWN_LIBRARY STREQUAL \"${library}\")
@@ -335,8 +336,15 @@ endif()
         endif()
     endif()
 endfunction()
-_dawn_project(dawn-windows windows-x64 "${_work}/win-dawn.json" "${_work}/dawn_combined.lib" OK)
-_dawn_project(dawn-linux linux-x64 "${_work}/linux-dawn.json" "${_work}/libdawn_combined.a" OK)
+# A Windows Dawn also links gpu-runtime's exception object: the target in its own
+# build, the file beside the module in a package. The target has to exist only.
+set(_on_windows "set(APPLE FALSE)\nset(WIN32 TRUE)")
+_dawn_project(dawn-windows windows-x64 "${_work}/win-dawn.json" "${_work}/dawn_combined.lib" OK
+    "${_on_windows}\nadd_custom_target(gpu-runtime-windows-std-exceptions)")
+_dawn_project(dawn-windows-no-exception-object windows-x64 "${_work}/win-dawn.json"
+    "${_work}/dawn_combined.lib" "the package lacks .*windows_std_exceptions.obj" "${_on_windows}")
+_dawn_project(dawn-linux linux-x64 "${_work}/linux-dawn.json" "${_work}/libdawn_combined.a" OK
+    "set(APPLE FALSE)\nset(WIN32 FALSE)")
 # A row that locks only the other platform's name finds no digest: the windows
 # lock holds dawn_combined.lib, never libdawn_combined.a.
 _dawn_project(dawn-wrong-digest windows-x64 "${_work}/win.json" "${_work}/dawn_combined.lib"
