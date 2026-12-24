@@ -391,6 +391,72 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [self waitForCorners:@"editor-landscape"];
 }
 
+// The page of "clock-editor" changes only through the frame clock.
+- (void)testEditorAnimatesWithoutAnIdleCallback { [self checkClock:@""]; }
+- (void)testCpuEditorAnimatesWithoutAnIdleCallback { [self checkClock:@" cpu"]; }
+- (void)checkClock:(NSString *)drawing {
+    [self launch:[@"clock-editor" stringByAppendingString:drawing]];
+    [self waitForCorners:@"clock-corners"];
+    [self requireMovingStrip:@"clock-strip"];
+    // Control: without a subscriber the strip keeps its first colour.
+    [self launch:[@"still-editor" stringByAppendingString:drawing]];
+    [self waitForCorners:@"clock-control"];
+    for (int i = 0; i < 8; ++i, [NSThread sleepForTimeInterval:0.3])
+        XCTAssertTrue(matches([self pixel:kStrip in:[self shot:@"clock-control"] zoom:1], kBlack), @"the strip moved by itself");
+}
+
+// Until the app allows it, only the editor's own background shows. A tap allows it.
+- (void)testEditorDefersItsPresentation { [self checkDeferred:@"deferred-editor"]; }
+- (void)testCpuEditorDefersItsPresentation { [self checkDeferred:@"deferred-editor cpu"]; }
+- (void)checkDeferred:(NSString *)mode {
+    [self launch:mode];
+    [self waitFor:kCyan at:kButton zoom:1 name:@"deferred-before"];
+    for (int i = 0; i < 5; ++i, [NSThread sleepForTimeInterval:0.5]) {
+        Shot *shot = [self shot:@"deferred-before"];
+        XCTAssertTrue(matches([self pixel:kButton in:shot zoom:1], kCyan), @"the editor was presented too early");
+        XCTAssertTrue(matches([shot atX:shot.width * 0.1 y:shot.height * 0.9], kCyan), @"the background does not fill the editor");
+    }
+    [[self coordinate:kButton zoom:1] tap];
+    [self waitForCorners:@"deferred-after"];
+    [self requireMovingStrip:@"deferred-strip"];
+}
+
+// The app never tells the host about the new size; UIKit resizes the view.
+- (void)testEditorFollowsAResizeFromOutside { [self checkOutsideResize:@""]; }
+- (void)testCpuEditorFollowsAResizeFromOutside { [self checkOutsideResize:@" cpu"]; }
+- (void)checkOutsideResize:(NSString *)drawing {
+    [self launch:[@"fit-editor" stringByAppendingString:drawing]];
+    [self waitForCorners:@"fit-portrait"];
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
+    [self waitForCorners:@"fit-landscape"];
+    [self waitFor:kCyan at:kSlider zoom:1 name:@"fit-size"];
+    [[self coordinate:kButton zoom:1] tap];
+    [self waitFor:kMagenta at:kButton zoom:1 name:@"fit-tapped"];
+    // Control: a view that is not resized has its corners in the wrong places.
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationPortrait;
+    [self launch:[@"stuck-editor" stringByAppendingString:drawing]];
+    [self waitForCorners:@"stuck-portrait"];
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
+    [NSThread sleepForTimeInterval:3];
+    Shot *stuck = [self shot:@"stuck-landscape"];
+    XCTAssertGreaterThan(stuck.width, stuck.height);
+    XCTAssertNotNil(cornersFault(stuck, whole(stuck)), @"the control was resized");
+}
+
+// Control: a view the app keeps must be reported as kept.
+- (void)testClosingFreesTheWindow { [self checkFreed:@"freed" kept:@"kept"]; }
+- (void)testClosingFreesTheCpuWindow { [self checkFreed:@"freed cpu" kept:@"kept cpu"]; }
+- (void)testClosingFreesTheEditor { [self checkFreed:@"freed-editor" kept:@"kept-editor"]; }
+- (void)testClosingFreesTheCpuEditor { [self checkFreed:@"freed-editor cpu" kept:@"kept-editor cpu"]; }
+- (void)checkFreed:(NSString *)freed kept:(NSString *)kept {
+    for (NSString *mode in @[ kept, freed ]) {
+        [self launch:mode];
+        [self waitFor:kGrey at:kButton zoom:1 name:@"freed-before"];
+        [[self coordinate:kButton zoom:1] tap];
+        [self waitFor:mode == kept ? kOrange : kCyan at:kButton zoom:1 name:@"freed-after"];
+    }
+}
+
 - (void)testSceneSurface {
     [self launch:@"scene"];
     [self waitForCorners:@"scene-portrait"];

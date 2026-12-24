@@ -29,6 +29,10 @@ frame that never reached the screen.
 | `testBackgroundAndForeground` | three trips to the home screen, each followed by a touch and new frames |
 | `testDesignViewportMapsTouches` | a letterboxed page, with touches mapped into it |
 | `testEditorDrawsAndTakesTouches` | the plug-in editor host, inside a plain app rather than an AUv3 host. The app registers no Dawn bootstrap, so the editor must |
+| `testEditorAnimatesWithoutAnIdleCallback`, `testCpuEditorAnimatesWithoutAnIdleCallback` | an editor's frame clock runs although the app set no idle callback. Control: nothing moves without a subscriber |
+| `testEditorDefersItsPresentation`, `testCpuEditorDefersItsPresentation` | until the app resumes the presentation only the editor's background colour shows |
+| `testEditorFollowsAResizeFromOutside`, `testCpuEditorFollowsAResizeFromOutside` | the page and the host's size follow a view that UIKit resizes. Control: a view that is not resized fails the corner check |
+| `testClosingFreesTheWindow`, `testClosingFreesTheCpuWindow`, `testClosingFreesTheEditor`, `testClosingFreesTheCpuEditor` | the native window and view are freed after a close. Control: a view the app keeps is reported |
 | `testSceneSurface` | a scene drawn on `SkiaDawnSurface` without the window host |
 | `testScreenshotOfUIKitCorners` | control: the same check passes on plain UIKit views |
 | `testWrongColourIsRejected` | control: the check fails when one corner has the wrong colour |

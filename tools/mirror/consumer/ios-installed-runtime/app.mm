@@ -13,6 +13,11 @@
 //   still-editor  that editor without a frame loop, told that its extension became active
 //   lost, lost-editor  the window or editor, which loses its GPU at every tap on the button
 //   losing, losing-editor  the same, but every GPU is lost after a few frames
+//   clock-editor  the editor without an idle callback; the page moves with the frame clock
+//   deferred-editor  an editor that may not present until a tap, on a background of its own
+//   fit-editor, stuck-editor  only UIKit resizes the editor's view, or nothing does
+//   freed, freed-editor  a tap closes the window or editor; a mark tells whether UIKit freed it
+//   kept, kept-editor  the same, but the app itself keeps the view
 //   scene         a graphics scene on SkiaDawnSurface, without the window host
 //   uikit         plain UIViews, to show that the test reads a screenshot correctly
 // A second argument, "cpu", draws a window or editor without the GPU.
@@ -224,6 +229,38 @@ template <class Host> void lose_gpu(Host& host) {
             ->ForceLoss(wgpu::DeviceLostReason::Unknown, "a test lost it");
 }
 
+// A UIKit view `y` points under the centre of the window.
+void add_mark(UIWindow* window, CGFloat y, UIColor* fill) {
+    UIView* mark = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 60, 20)] autorelease];
+    mark.center = CGPointMake(window.bounds.size.width / 2, window.bounds.size.height / 2 + y);
+    mark.backgroundColor = fill;
+    [window addSubview:mark];
+}
+
+// What a closed host must free. Weak references, so they do not keep it.
+id watched_window = nil, watched_view = nil;
+
+void watch(UIWindow* window, UIView* view) {
+    objc_storeWeak(&watched_window, window);
+    objc_storeWeak(&watched_view, view);
+    if ([argument(1) hasPrefix:@"kept"]) [view retain];
+}
+
+// Marks the button's place cyan once both are gone, or orange when that takes too long.
+void report_freed(UIWindow* shown) {
+    __block int checks = 0;
+    [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer* timer) {
+        @autoreleasepool {
+            const bool window = objc_loadWeak(&watched_window), view = objc_loadWeak(&watched_view);
+            if ((window || view) && ++checks < 10) return;
+            std::fprintf(stderr, "%.2f closed: window %s, view %s\n", CACurrentMediaTime(),
+                         window ? "kept" : "freed", view ? "kept" : "freed");
+            add_mark(shown, 5, window || view ? UIColor.orangeColor : UIColor.cyanColor);
+            [timer invalidate];
+        }
+    }];
+}
+
 // Loses every GPU after five ticks, too soon for the host to trust it, until the host stops
 // replacing it. Then the button changes colour, which nothing can draw any more. A cyan UIKit
 // mark over the strip follows once the host has had time to draw. Ticks are counted instead of
@@ -237,11 +274,7 @@ template <class Host> void keep_losing_gpu(Page& page, Host& host) {
             recolour(*page.button, 0xFF00FF);
         } else if (without == 60) {
             UIWindowScene* scene = (UIWindowScene*)UIApplication.sharedApplication.connectedScenes.anyObject;
-            UIWindow* window = scene.windows.firstObject;
-            UIView* mark = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 60, 20)] autorelease];
-            mark.center = CGPointMake(window.bounds.size.width / 2, window.bounds.size.height / 2 + 95);
-            mark.backgroundColor = UIColor.cyanColor;
-            [window addSubview:mark];
+            add_mark(scene.windows.firstObject, 95, UIColor.cyanColor);
         }
     };
 }
@@ -323,6 +356,12 @@ struct GuardedPage {
         vv::PluginViewHost::Options options;
         options.size = {width, height};
         options.use_gpu = uses_gpu();
+        NSString* mode = argument(1);
+        if ([mode isEqualToString:@"deferred-editor"]) {
+            options.defer_presentation = true;
+            options.background_rgb = 0x00FFFF;
+            [self addGestureRecognizer:[[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(present)] autorelease]];
+        }
         _host = vv::PluginViewHost::create(_page->root, options);
         auto* page = _page.get();
         if ([argument(1) isEqualToString:@"still-editor"])
@@ -330,15 +369,42 @@ struct GuardedPage {
                 page->slider->set_background_color(colour(0x00FFFF));
                 [NSNotificationCenter.defaultCenter postNotificationName:NSExtensionHostDidBecomeActiveNotification object:nil];
             }];
-        else
+        else if (![mode isEqualToString:@"clock-editor"])
             _host->set_idle_callback([page] { page->tick(); });
+        else if (auto* clock = page->root.frame_clock())
+            clock->subscribe([page](float) { page->tick(); return true; });
+        else
+            std::fprintf(stderr, "error: the editor has no frame clock\n");
+        // The slider tells whether the host knows the size UIKit gave its view.
+        if ([mode isEqualToString:@"fit-editor"])
+            _page->on_tick = [self, page, host = _host.get()] {
+                const auto size = host->get_size();
+                const bool same = size.width == static_cast<std::uint32_t>(self.bounds.size.width) &&
+                                  size.height == static_cast<std::uint32_t>(self.bounds.size.height);
+                if (page->ticks % 30 == 0) recolour(*page->slider, same ? 0x00FFFF : 0xFF8000);
+            };
+        if ([mode hasPrefix:@"freed"] || [mode hasPrefix:@"kept"])
+            _page->on_press = [self] { dispatch_async(dispatch_get_main_queue(), ^{ [self closeEditor]; }); };
         if ([argument(1) isEqualToString:@"lost-editor"])
             _page->on_press = [host = _host.get()] { lose_gpu(*host); };
         if ([argument(1) isEqualToString:@"losing-editor"]) keep_losing_gpu(*_page, *_host);
         _host->attach_to_parent(self);
-    } else {
+        if ([mode isEqualToString:@"stuck-editor"]) ((UIView*)_host->native_handle()).autoresizingMask = 0;
+    } else if (![argument(1) isEqualToString:@"fit-editor"] && ![argument(1) isEqualToString:@"stuck-editor"]) {
         _host->set_size(width, height);
     }
+}
+- (void)present {
+    if (_host) _host->resume_presentation();
+}
+- (void)closeEditor {
+    if (!_host) return;
+    @autoreleasepool {
+        watch(nil, (UIView*)_host->native_handle());
+        _host.reset();
+        _page.reset();
+    }
+    report_freed(self.window);
 }
 @end
 
@@ -379,6 +445,18 @@ struct GuardedPage {
     self.window.rootViewController = controller;
     [self.window makeKeyAndVisible];
 }
+- (void)closeWindowIn:(UIWindowScene*)scene {
+    if (!_host) return;
+    @autoreleasepool {
+        UIWindow* window = scene.windows.firstObject;
+        UIView* view = window.rootViewController.view;
+        watch(window, uses_gpu() ? view : view.subviews.firstObject);
+        _host.reset();
+        _page.reset();
+        [self show:[UIKitCornersView class] in:scene];
+    }
+    report_freed(self.window);
+}
 // Nothing asks for a frame, so only the host's own repaint can show the new colour.
 - (void)sceneDidEnterBackground:(UIScene*)scene {
     if (_page && [argument(1) isEqualToString:@"still"]) _page->slider->set_background_color(colour(0x00FFFF));
@@ -390,10 +468,9 @@ struct GuardedPage {
     if (![mode hasSuffix:@"editor"] && !vellum::app_host::register_native_dawn_bootstrap(&error))
         std::fprintf(stderr, "error bootstrap: %s\n", error.c_str());
     NSDictionary<NSString*, Class>* views =
-        @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class], @"editor" : [EditorView class],
-          @"still-editor" : [EditorView class], @"lost-editor" : [EditorView class],
-          @"losing-editor" : [EditorView class]};
-    if (Class view = views[mode]) {
+        @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class]};
+    Class view = [mode hasSuffix:@"editor"] ? [EditorView class] : views[mode];
+    if (view) {
         [self show:view in:(UIWindowScene*)scene];
         return;
     }
@@ -419,6 +496,10 @@ struct GuardedPage {
             [self show:[UIKitCornersView class] in:(UIWindowScene*)scene];
         };
     }
+    if ([mode isEqualToString:@"freed"] || [mode isEqualToString:@"kept"])
+        page->on_press = [self, scene] {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self closeWindowIn:(UIWindowScene*)scene]; });
+        };
     if ([mode isEqualToString:@"cancel"]) {
         auto* hold = [[[UILongPressGestureRecognizer alloc] init] autorelease];
         hold.minimumPressDuration = 1;
