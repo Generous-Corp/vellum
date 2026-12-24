@@ -2,15 +2,26 @@
 
 ## Unreleased
 
-- Scripts now get `wheel` events in pixels, as in a browser. For a classic mouse
-  wheel, `deltaX` and `deltaY` change from a count of lines to pixels, 40 for
-  each line on macOS. Trackpad values are the same as before. A script that
-  multiplied the old line count itself must stop doing so, or read `deltaMode`:
-  0 is pixels, and 2 is pages, for a Windows user who scrolls a page at a time.
+- Plug-in editors on Windows now take mouse, wheel, keyboard and file drop
+  input, run animations, follow the display scale, and are painted by the CPU
+  when the GPU does not start. GPU painting in these editors was tested on
+  Microsoft's software D3D12 adapter only, not on a hardware GPU. Not supported
+  yet: embedded web views, and inline text from an input method.
+- In windows and plug-in editors on macOS, and in plug-in editors on Windows, a
+  classic mouse wheel now scrolls as far as in Chromium: 40 pixels for each line
+  on macOS, and on Windows 100/3 pixels for each line that the user has set
+  there, which is 100 pixels a notch by default. Native views and scripts get the
+  same value. Trackpads are unchanged, and so are standalone SDL windows.
+- Scripts in those windows and editors now get `wheel` events in pixels, as in a
+  browser. For a classic mouse wheel, `deltaX` and `deltaY` change from a count
+  of lines to pixels. A script that multiplied the old line count itself must
+  stop doing so, or read `deltaMode`: 0 is pixels, and 2 is pages, for a Windows
+  user who scrolls a page at a time.
 - Closing or detaching a plug-in editor while the user holds a control now calls
   the control's `on_mouse_cancel()`, on macOS and Windows, so that it can end its
   automation gesture. The call can come from inside the `PluginViewHost`
-  destructor: whatever `on_mouse_cancel()` uses must outlive the host.
+  destructor, so the view tree, and whatever `on_mouse_cancel()` uses, must
+  outlive the host: destroy the host first.
 
 ## 0.2.0
 
