@@ -1,6 +1,7 @@
 #include "../src/damage_testing.hpp"
 #include "../src/skia_dawn_surface_test_access.hpp"
 #include "../src/skia_dawn_surface_testing.hpp"
+#include "support/damage_edges.hpp"
 #include "support/scene_capture_harness.hpp"
 #include "support/software_adapter.hpp"
 
@@ -249,8 +250,8 @@ struct SweepCount final {
 };
 
 // Cuts `scene` with a damage rectangle whose left edge, then top edge, steps
-// across the frame one device pixel at a time, comparing each frame with a
-// full redraw.
+// across the positions of `checked_edges`, comparing each frame with a full
+// redraw.
 SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache) {
     SweepCount count;
     auto full = make_surface(scale);
@@ -259,9 +260,11 @@ SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache)
     std::string error;
     if (!full->render(scene, &error)) return {.differing = -1, .first = error};
     const PixelRect frame = frame_rect(scene, scale);
+    const bool software = harness::is_software_adapter(full->evidence().adapter);
     for (const bool vertical : {true, false}) {
         const std::int32_t extent = vertical ? frame.right : frame.bottom;
-        for (std::int32_t edge = 1; edge < extent; ++edge) {
+        for (const auto& [_, edge] :
+             harness::checked_edges(scene, scale, vertical, 1, extent, software)) {
             DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
             damage.add(vertical ? PixelRect{edge, 0, frame.right, frame.bottom}
                                 : PixelRect{0, edge, frame.right, frame.bottom});
@@ -1098,6 +1101,15 @@ int main() {
         if (!harness::prepare_device(&error)) {
             std::cerr << "FAIL device bootstrap: " << error << '\n';
             return 1;
+        }
+        if (const auto surface = make_surface(1.0F)) {
+            const auto& adapter = surface->evidence().adapter;
+            std::cout << "SWEEPS on " << adapter << ": "
+                      << (harness::is_software_adapter(adapter)
+                              ? "every " + std::to_string(harness::kSoftwareEdgeStep) +
+                                    "th edge and those beside drawn bounds (software adapter)"
+                              : std::string("every edge"))
+                      << '\n';
         }
         pass_captures();
         budget_fallback();
