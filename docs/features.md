@@ -12,6 +12,9 @@ overlays and bindings, and reports conflicts before replacing generated output.
 Use [flex layout](../framework/core/view/include/vellum/view/geometry.hpp) and
 [controls](../framework/core/view/include/vellum/view/ui_components.hpp) such as
 combo boxes. `PluginViewHost` embeds editors in plug-in host windows.
+On Linux, [files and text dropped on an editor](../framework/core/view/platform/linux/x11_drop_target.hpp)
+reach its views. GTK applications can drop there only if the DAW's own window
+accepts drops and passes them on, because they look at no window inside it.
 Opt-in [RmlUi packages](../rmlui/README.md) cover Vellum and host-owned rendering.
 
 For scripted UIs, use [`@vellum/ui`](../packages/vellum-ui/README.md). The
