@@ -25,9 +25,11 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -489,6 +491,71 @@ FRAMEWORK_TEST(a_frame_queued_before_detach_paints_nothing) {
     root.animating = false;
     host.reset();
     [window close];
+}
+
+// Runs `next_paint` once from inside a paint, and then draws.
+class Closer : public View {
+public:
+    void paint(vellum::canvas::Canvas& canvas) override {
+        ++paints;
+        if (const auto call = std::exchange(next_paint, nullptr)) call();
+        canvas.set_fill_color(vellum::canvas::Color::hex(0x3050F0));
+        canvas.fill_rect(0, 0, 60, 80);
+    }
+    std::function<void()> next_paint;
+    int paints = 0;
+};
+
+// A view may detach, move or close the editor from its own paint. The rest of
+// the tree still draws in that frame, so what it draws in has to last.
+FRAMEWORK_TEST(a_view_may_detach_or_close_the_editor_from_its_paint) {
+    for (const bool use_gpu : {false, true}) {
+        for (const bool capture : {false, true}) {
+            @autoreleasepool {
+                Closer root;
+                PluginViewHost::Options options;
+                options.size = {120, 80};
+                options.use_gpu = use_gpu;
+                auto host = PluginViewHost::create(root, options);
+                CHECK(host != nullptr);
+                if (!host || (use_gpu && !has_gpu(host.get()))) return;
+                NSWindow* window = hidden_window();
+                NSWindow* second = hidden_window();
+                void* parent = (__bridge void*)window.contentView;
+                const auto paint = [&](PluginViewHost& editor) {
+                    if (capture) return !editor.capture_back_buffer_png().empty();
+                    return editor.present_first_frame();
+                };
+                host->attach_to_parent(parent);
+
+                root.next_paint = [&] { host->detach(); };
+                paint(*host);
+                CHECK(!root.next_paint);
+                CHECK(!host->is_attached());
+                host->attach_to_parent(parent);
+                CHECK(paint(*host));
+
+                root.next_paint = [&] {
+                    host->attach_to_parent((__bridge void*)second.contentView);
+                };
+                paint(*host);
+                CHECK(host->is_attached());
+                CHECK(second.contentView.subviews.count == 1);
+                const int before = root.paints;
+                for (int i = 0; i < 100 && root.paints == before; ++i) one_turn();
+                CHECK(root.paints > before);  // the new window gets its frame
+                CHECK(paint(*host));
+
+                root.next_paint = [&] { host.reset(); };
+                CHECK(!paint(*host));
+                CHECK(!host);
+                CHECK(second.contentView.subviews.count == 0);
+                for (int i = 0; i < 5; ++i) one_turn();
+                [window close];
+                [second close];
+            }
+        }
+    }
 }
 
 } // namespace
