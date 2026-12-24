@@ -3,21 +3,15 @@
 
 from __future__ import annotations
 
-import contextlib
-import hashlib
 import io
 import json
-import os
 from pathlib import Path, PureWindowsPath
-import re
 import struct
-import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from unittest import mock
-from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import desktop_sdk_producer as producer
