@@ -37,7 +37,7 @@ jobs:
         run: echo "SOURCE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Install Linux ARM64 SDK dependencies
-        run: bash scripts/install_linux_arm64_sdk_deps.sh
+        run: bash scripts/install_linux_sdk_deps.sh linux-arm64
 
       - name: Download and verify the locked renderer
         shell: bash

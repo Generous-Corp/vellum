@@ -33,6 +33,12 @@ DRY_TAG = "dry-run/v0.1.10/41-1"
 TAG_OBJECT = "c" * 40
 
 
+# What GitHub lists, besides its names and numbers, for a job of the GPU proof that ran.
+RAN = {"workflow_name": "Locked macOS GPU proof", "status": "completed", "runner_id": 7, "runner_name": "fixture",
+       "created_at": "2026-11-03T08:55:33Z", "started_at": "2026-11-03T08:55:35Z",
+       "completed_at": "2026-11-03T09:34:41Z"}
+
+
 def signer_evidence() -> dict:
     """The signer record verify_release_tag.py writes for the pinned release signer."""
     return {"principal": matrix.TRUST_PRINCIPAL, "ssh_fingerprint": matrix.TRUST_FINGERPRINT,
@@ -1397,8 +1403,10 @@ class Gate(unittest.TestCase):
     def test_every_script_the_release_legs_name_is_a_release_path(self) -> None:
         text = (WORKFLOWS / "gpu-macos.yml").read_text()
         legs = text[text.index("\n  sdk-intel-release:\n"):text.index("\n  sterile-consumer:\n")]
+        legs += (WORKFLOWS / "sdk-desktop-release.yml").read_text()
         named = set(re.findall(r"\b(?:scripts|tools/mirror)/[\w./-]+\.(?:py|sh|cmake)\b", legs))
-        self.assertIn("scripts/build_sdk_artifact.py", named)
+        self.assertLessEqual({"scripts/build_sdk_artifact.py", "scripts/desktop_sdk_producer.py",
+                              "scripts/verify_sdk_renderer_platform.sh"}, named)
         # Every version bump rewrites install.sh, and a bump's push starts a dry run anyway; install_core.py
         # is a payload the legs copy unchanged.
         self.assertEqual(named - set(dry.RELEASE_PATHS), {"scripts/install.sh", "scripts/install_core.py"})
@@ -1717,22 +1725,26 @@ class GreenRehearsal(unittest.TestCase):
                          {"name": dry.SIGN_JOB, "status": status, "conclusion": conclusion, "started_at": self.SIGNED}]
 
     def dry_run(self, tag: str = DRY_TAG, commit: str | None = None, created: str = "2026-12-24T01:01:00Z",
-                status: str = "completed", **conclusions: str | None) -> None:
+                status: str = "completed", required: dict | None = None, **conclusions: str | None) -> None:
         """Both runs of dry-run tag `tag`; `conclusions` overrides a job's (None: unfinished, "absent": no row).
 
         A GPU run that succeeds also starts a green finalizer run.
         """
-        for path, required in dry.REQUIRED_JOBS.items():
+        required = required or dry.required_jobs(self.history.root, self.commit)
+        for path, names in required.items():
+            if path == dry.FINALIZER_PATH:
+                continue
             number = 100 + len(self.runs)
             green = status == "completed" and all(conclusions.get(self.key(name), "success") == "success"
-                                                  for name in required)
+                                                  for name in names)
             self.runs.append({"id": number, "run_attempt": 1, "path": path, "head_branch": tag, "head_sha": commit or self.commit,
                               "status": status, "created_at": created, "html_url": f"https://example/runs/{number}",
                               "conclusion": None if status != "completed" else "success" if green else "failure"})
-            self.jobs[number] = self.rows(required, conclusions)
-            self.name_tag(number)
+            self.jobs[number] = self.rows(names, conclusions)
+            if path in dry.REQUIRED_JOBS:
+                self.name_tag(number)
             if path == GPU_RUN and green:
-                self.finalizer(number)
+                self.finalizer(number, extra=required[dry.FINALIZER_PATH][len(dry.FINALIZER_JOBS):])
 
     def name_tag(self, run: int, objects: tuple[str, ...] = (TAG_OBJECT,)) -> None:
         """Make `run`'s first job name these tag objects, or the usual one."""
@@ -2074,6 +2086,53 @@ class GreenRehearsal(unittest.TestCase):
                 changed = self.history.land(self.history.commit("change"))
                 self.assertIn("no dry run of equivalent source exists",
                               self.refusal(self.history.land(self.history.reconcile(changed))))
+
+    def enable_desktop_legs(self, *platforms: str) -> dict[str, tuple[str, ...]]:
+        """Land a source whose own leg table enables `platforms`; returns the jobs that then decide its tag."""
+        table = {name: {**row, "enabled": name in platforms} for name, row in matrix.DESKTOP_RELEASE_LEGS.items()}
+        self.history.branch(self.history.main)
+        self.history.write(matrix.DESKTOP_WORKFLOW, "name: x\n")
+        self.history.write(matrix.DESKTOP_TABLE_SOURCE, f"DESKTOP_RELEASE_LEGS = {table!r}\n")
+        self.commit = self.history.land(self.history.reconcile(self.history.land(self.history.commit("legs"))))
+        return dry.required_jobs(self.history.root, self.commit)
+
+    def test_a_disabled_desktop_leg_is_not_required(self) -> None:
+        macos = {**dry.REQUIRED_JOBS, dry.FINALIZER_PATH: dry.FINALIZER_JOBS}
+        self.assertEqual(dry.required_jobs(self.history.root, self.commit), macos)
+        self.assertEqual(self.enable_desktop_legs(), macos)
+        self.dry_run()
+        self.assertEqual(self.require(), DRY_TAG)
+
+    def test_enabling_a_desktop_leg_makes_it_required(self) -> None:
+        required = self.enable_desktop_legs("linux-x64", "windows-arm64")
+        legs = ("sdk-linux-x64-release", "sdk-windows-arm64-release")
+        checks = ("validate-sdk-artifacts (linux-x64)", "validate-sdk-artifacts (windows-arm64)")
+        self.assertEqual(required, {**dry.REQUIRED_JOBS, matrix.DESKTOP_WORKFLOW: legs,
+                                    dry.FINALIZER_PATH: (*dry.FINALIZER_JOBS, *checks)})
+        self.dry_run(required=required)
+        self.assertEqual(self.require(), DRY_TAG)
+        self.assertEqual(self.green(), DRY_TAG)
+        for name in (*legs, *checks):
+            for result in ("failure", "skipped", "absent"):
+                with self.subTest(name=name, result=result):
+                    self.runs, self.finalizers = [], []
+                    self.dry_run(required=required, **{self.key(name): result})
+                    if name in checks:
+                        self.finalizers = []
+                        self.finalizer(100, extra=checks, **{self.key(name): result})
+                    self.assertIn(f"{name} concluded ", self.refusal())
+                    self.assertIsNone(self.green())
+        self.runs, self.finalizers = [], []
+        self.dry_run(required={path: names for path, names in required.items() if path != matrix.DESKTOP_WORKFLOW})
+        self.assertIn(f"has not finished {matrix.DESKTOP_WORKFLOW}", self.refusal())
+
+    def test_an_unreadable_desktop_table_refuses(self) -> None:
+        self.enable_desktop_legs("linux-x64")
+        self.history.branch(self.commit)
+        self.history.write(matrix.DESKTOP_TABLE_SOURCE, "DESKTOP_RELEASE_LEGS = dict(a=1)\n")
+        self.commit = self.history.commit("computed")
+        self.assertIn("the tagged desktop release table is unreadable", self.refusal())
+        self.assertIsNone(self.green())
 
     def test_the_required_jobs_are_every_job_the_tags_own_runs_need(self) -> None:
         def jobs(path: str) -> dict[str, str]:
@@ -2542,7 +2601,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
             "export_receipt": "export.json",
         }
         descriptor_digest = "c" * 64
-        for platform in ("darwin-universal", "darwin-arm64", "linux-x64", "windows-x64",
+        for platform in ("darwin-universal", "darwin-arm64", *matrix.DESKTOP_RELEASE_LEGS,
                          "darwin-x64", *matrix.IOS_PLATFORMS):
             required = platform != "darwin-x64"
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
@@ -2551,9 +2610,14 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 trusted.mkdir()
                 for name, _, _ in matrix.RECEIPTS:
                     (trusted / name).write_text(json.dumps({"mirror": {}}))
-                runner_temp = PureWindowsPath(r"D:\a\_temp") if platform == "windows-x64" else root
+                runner_temp = PureWindowsPath(r"D:\a\_temp") if platform.startswith("windows-") else root
                 receipt = fetch.fetch_receipt(descriptor, descriptor_digest, runner_temp / "pulp-view-audio")
                 (trusted / "pulp-view-audio-archive.json").write_text(json.dumps(receipt))
+                rendering = trusted / "trusted-installed-rendering.json"
+                rendering.write_text(json.dumps(matrix.LINUX_RENDERING))
+                index = root / fetch.INDEX_PATH
+                index.parent.mkdir(parents=True)
+                index.write_text((ROOT / fetch.INDEX_PATH).read_text())
                 source = root / "source-fetch.json"
 
                 def verify() -> None:
@@ -2562,10 +2626,22 @@ class IOSSdkReleaseContract(unittest.TestCase):
                         root, source_fetch_receipt=source)
 
                 with mock.patch.object(matrix, "assess_sdk"), \
-                        mock.patch.object(fetch, "check_descriptor", return_value=(descriptor, descriptor_digest)), \
-                        mock.patch.object(matrix, "check_mirror_install"):
+                        mock.patch.object(fetch, "check_descriptor", return_value=(descriptor, descriptor_digest)) as pinned, \
+                        mock.patch.object(matrix, "check_mirror_install") as mirror:
                     source.write_text(json.dumps(receipt))
                     verify()
+                    desktop = platform in matrix.DESKTOP_RELEASE_LEGS
+                    self.assertEqual(pinned.call_args.args[2], platform if desktop else "darwin-arm64")
+                    self.assertEqual(mirror.call_args.args[2], root / (
+                        fetch.newest_receipt_path(json.loads(index.read_text())) if desktop else "export.json"))
+                    if platform.startswith("linux-"):
+                        rendering.write_text(json.dumps({**matrix.LINUX_RENDERING, "requested_vulkan_driver": "other"}))
+                        with self.assertRaisesRegex(ValueError, "software Vulkan driver"):
+                            verify()
+                        rendering.unlink()
+                        with self.assertRaises(FileNotFoundError):
+                            verify()
+                        rendering.write_text(json.dumps(matrix.LINUX_RENDERING))
                     source.write_text(json.dumps({**receipt, "archive_sha256": "e" * 64}))
                     if required:
                         with self.assertRaisesRegex(ValueError, "differs from the release source descriptor"):
@@ -2806,9 +2882,10 @@ class IOSSdkReleaseContract(unittest.TestCase):
                                "source_run_attempt": 1, "source_commit": source,
                                "renderer_archive_sha256": expected,
                                "renderer_lock_sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest()}
-                    jobs = [{"jobs": [{"name": job, "id": 52, "run_attempt": 1,
+                    jobs = [{"jobs": [{**RAN, "name": job, "id": 52, "run_id": 41, "run_attempt": 1,
                                        "head_sha": source, "conclusion": "success"}]}]
                     (root / "source-run-jobs.json").write_text(json.dumps(jobs))
+                    (root / "source-run-attempts.json").write_text(json.dumps([jobs]))
                     env = dict(os.environ, RUNNER_TEMP=temp, SOURCE_COMMIT=source,
                                SOURCE_RUN_ID="41", LEGACY_ONLY="false", platform=platform,
                                leg_root=str(leg), lock_root=str(lock_root),
