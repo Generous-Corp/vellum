@@ -3,6 +3,7 @@
 
 #include "framework_test.hpp"
 
+#include <vellum/render/gpu_loss.hpp>
 #include <vellum/view/click_counter.hpp>
 #include <vellum/view/host_window_scale.hpp>
 
@@ -118,6 +119,22 @@ FRAMEWORK_TEST(a_native_position_becomes_logical_and_keeps_its_sign) {
     CHECK(inside.x == 100.0f && inside.y == 50.0f);
     const Point outside = window.to_logical(-30, -3);
     CHECK(outside.x == -20.0f && outside.y == -2.0f);
+}
+
+FRAMEWORK_TEST(a_gpu_is_given_up_after_three_losses_in_a_row) {
+    vellum::render::GpuLossRecovery loss;
+    for (int round = 0; round < 2; ++round) {
+        for (unsigned i = 0; i < loss.max_restarts; ++i) {
+            CHECK(loss.may_restart());
+            for (unsigned frame = 1; frame < loss.frames_to_trust; ++frame) loss.frame_shown();
+        }
+        CHECK(!loss.may_restart());
+        loss.reset();
+    }
+    for (unsigned i = 0; i < 2 * loss.max_restarts; ++i) {
+        CHECK(loss.may_restart());
+        for (unsigned frame = 0; frame < loss.frames_to_trust; ++frame) loss.frame_shown();
+    }
 }
 
 }  // namespace
