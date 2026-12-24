@@ -1,4 +1,5 @@
 #include <vellum/view/drag_drop.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 
 #ifdef __APPLE__
 #import <Cocoa/Cocoa.h>
@@ -69,6 +70,7 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
     if (!self.rootView) return NSDragOperationNone;
     @autoreleasepool {
+        const vellum::view::EditorCallScope call;
         auto& session = vellum::view::mac_drag_session((__bridge void*)self);
         auto data = vellum::view::extract_drop_data(sender);
         bool accepted = vellum::view::dispatch_drag_enter(
@@ -78,6 +80,7 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
 }
 
 - (void)draggingExited:(id<NSDraggingInfo>)sender {
+    const vellum::view::EditorCallScope call;
     (void)sender;
     if (!self.rootView) return;
     vellum::view::dispatch_drag_exit(
@@ -92,6 +95,7 @@ static std::unordered_map<void*, vellum::view::DropTarget*> g_drop_targets;
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
     if (!self.rootView) return NO;
     @autoreleasepool {
+        const vellum::view::EditorCallScope call;
         auto& session = vellum::view::mac_drag_session((__bridge void*)self);
         auto data = vellum::view::extract_drop_data(sender);
         return vellum::view::dispatch_drop(*self.rootView, session, data,

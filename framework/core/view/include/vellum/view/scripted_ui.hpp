@@ -429,6 +429,9 @@ private:
     std::unique_ptr<ScriptInspectorPort> inspector_port_;
     std::unique_ptr<HotReloader> reloader_;
     bool root_released_ = false;
+    // The engine of a document that is being evaluated for the live root.
+    ScriptEngine* loading_engine_ = nullptr;
+    std::shared_ptr<const void> lifetime_ = std::make_shared<const char>('\0');
     std::function<void()> repaint_callback_;
     std::string host_kind_ = "unknown";
     WidgetBridge::TimeSource time_source_;

@@ -1050,6 +1050,9 @@ void WidgetBridge::set_bench_counters(render::bench::PerfCounters* counters) {
 void WidgetBridge::request_repaint() {
     PULP_TRACE_SCOPE_NAMED("render", "repaint_request");
     ++repaint_request_generation_;
+    // Closed: whatever the callback repaints may be gone.
+    if (engine_.closed())
+        return;
     if (repaint_callback_) repaint_callback_();
 }
 
@@ -1152,7 +1155,7 @@ void WidgetBridge::request_frame() {
     // invalidator) is the only thing that knows how to wake its host.
     ++repaint_request_generation_;
     if (!default_repaint_callback_) {
-        if (repaint_callback_)
+        if (repaint_callback_ && !engine_.closed())
             repaint_callback_();
         return;
     }
@@ -1412,6 +1415,9 @@ void WidgetBridge::service_frame_callbacks() {
     // Event-channel handlers also run on the frame tick, never on the writer's
     // audio thread.
     service_event_bindings();
+    // One of those handlers may have closed the editor.
+    if (engine_.closed())
+        return;
     engine_.pump_message_loop();
     // Drain any expired native-tracked setTimeout/setInterval timers so
     // consumers do not need a JS shim around the frame loop.

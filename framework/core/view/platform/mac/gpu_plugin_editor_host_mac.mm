@@ -5,6 +5,7 @@
 #include <vellum/view/modal.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/ui_components.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <vellum/view/script_event_dispatch.hpp>
 #include <vellum/view/accessibility.hpp>
 #include <vellum/view/text_accessibility.hpp>
@@ -133,7 +134,7 @@ void add_method(Class cls, SEL selector, const char* return_type, id block) {
 // Keeps an Objective-C receiver alive until the end of the enclosing scope. An
 // input method calls into plug-in code, which may close the editor and so
 // release the view's last owner; the method then returns through a view that
-// must still exist.
+// must still exist. The script and the views are kept as long (`EditorCallScope`).
 namespace {
 std::atomic<std::uint64_t> text_warms{0};
 std::atomic<std::uint64_t> host_classes{0};
@@ -149,6 +150,7 @@ struct ScopedKeepAlive {
     ~ScopedKeepAlive() { [object_ release]; }
     id object_;
 #endif
+    vellum::view::EditorCallScope call_;
     ScopedKeepAlive(const ScopedKeepAlive&) = delete;
     ScopedKeepAlive& operator=(const ScopedKeepAlive&) = delete;
 };
@@ -1580,6 +1582,7 @@ public:
     // Callbacks may throw or destroy this host, as in run_queued_paint().
     void run_frame_tick(const std::shared_ptr<std::atomic<bool>>& alive, std::uint64_t generation,
                         double frame_time) {
+        const EditorCallScope call;
         frame_tick_queued_.store(false, std::memory_order_release);
         if (!frame_link_.is_open()) return;
 #if __has_feature(objc_arc)

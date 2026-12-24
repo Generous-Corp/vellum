@@ -1,6 +1,9 @@
 // Runs a scripted UI session over a vellum::value::ParamModel: its scripts
 // reach the model, a reload rebuilds the bridge over the same model, and the
 // rejected candidate cannot write to the model.
+//
+// timing-stress-exempt: the one sleep lets a 1 ms script timer come due before
+// the next frame; no duration is measured or asserted.
 
 #include "framework_test.hpp"
 #include "../../framework/core/view/src/staged_param_model.hpp"
@@ -14,13 +17,17 @@
 #include <vellum/view/parameter_binding.hpp>
 #include <vellum/view/design_codegen.hpp>
 #include <vellum/view/view.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 #include <vellum/view/widgets.hpp>
 
+#include <chrono>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -140,6 +147,150 @@ FRAMEWORK_TEST(acceptance_does_not_suppress_late_subscribers_or_reentrant_host_c
     CHECK(staged->accept());
     CHECK(early.size() == 2 && early.back() == 1.0);
     CHECK(late.size() == 2 && approx_equal(late.front(), 1.0 / 3.0) && late.back() == 1.0);
+}
+
+// The view tree of an editor, counting how many are alive.
+int g_open_roots = 0;
+class CountedRoot final : public view::View {
+public:
+    CountedRoot() { ++g_open_roots; }
+    ~CountedRoot() override { --g_open_roots; }
+};
+
+// An editor in a window whose DAW may close it from inside any callback. The
+// window owns the frame clock and goes at once; the script and the views go as
+// an embedding hands them over.
+struct ClosableEditor {
+    explicit ClosableEditor(value::ParamModel& params) : model(params) {}
+    ~ClosableEditor() { close(); }
+
+    void open() {
+        root = std::make_unique<CountedRoot>();
+        root->set_bounds({0, 0, 300, 200});
+        clock = std::make_unique<view::FrameClock>();
+        root->set_frame_clock(clock.get());
+        // Each handler goes on after its first write, where the DAW closes the
+        // editor.
+        session = std::make_unique<view::ScriptedUiSession>(*root, model, options_for(R"JS(
+createCol('page', ''); setFlex('page', 'flex_grow', 1); layout();
+function edit() { setParam('cutoff', 1); setParam('cutoff', 0.25); createLabel('late', 'x', 'page'); }
+on('page', 'pointerdown', edit);
+onParamChanged('wave', function (p) { if (p.value === 1) edit(); if (p.value === 2) setTimeout(edit, 1); });
+)JS"));
+        std::string error;
+        CHECK(session->load(&error));
+        CHECK(error.empty());
+        root->layout_children();
+        frame();
+    }
+    void close() {
+        if (!session) return;
+        root->set_frame_clock(nullptr);
+        clock.reset();
+        session->release_root();
+        view::EditorCallScope::release(std::move(session));
+        view::EditorCallScope::release(std::move(root));
+    }
+    // What a plug-in window does for a press and for a refresh.
+    void press() {
+        const view::EditorCallScope call;
+        root->simulate_click({150, 100});
+    }
+    void frame() {
+        const view::EditorCallScope call;
+        session->poll();
+        if (!clock) return;
+        now += 1.0 / 60.0;
+        const auto tick = view::begin_host_frame(root.get(), *clock, pump, now, true);
+        if (!tick.closed) view::advance_host_frame(root.get(), *clock, tick.dt);
+    }
+
+    value::ParamModel& model;
+    std::unique_ptr<view::FrameClock> clock;
+    std::unique_ptr<view::View> root;
+    std::unique_ptr<view::ScriptedUiSession> session;
+    view::HostFramePump pump;
+    double now = 1.0;
+};
+
+enum class Then { nothing, reopen, reopen_and_close };
+
+// Opens an editor, closes it from inside the call that `run` makes into it, and
+// checks what is left when that call has returned.
+template <typename Arm, typename Run> void close_inside(Then then, Arm&& arm, Run&& run) {
+    auto inner = make_model();
+    ReentrantModel model(inner);
+    ClosableEditor editor(model);
+    editor.open();
+    CHECK(g_open_roots == 1);
+    bool closed = false;
+    int kept = 0;
+    arm(editor, model, [&] {
+        if (std::exchange(closed, true)) return;
+        editor.close();
+        if (then != Then::nothing) editor.open();
+        if (then == Then::reopen_and_close) editor.close();
+        kept = g_open_roots;
+    });
+    run(editor, model);
+    CHECK(closed);
+    // Freed only once the call had returned, and then all of it.
+    CHECK(kept == (then == Then::nothing ? 1 : 2));
+    CHECK(g_open_roots == (then == Then::reopen ? 1 : 0));
+    // The rest of the handler no longer reached the model.
+    CHECK(model.writes <= 1);
+    if (then == Then::reopen) {
+        model.after_write = {};
+        const int before = model.writes;
+        editor.press();
+        CHECK(model.writes == before + 2);
+    }
+    editor.close();
+    CHECK(g_open_roots == 0);
+}
+
+constexpr Then kThen[] = {Then::nothing, Then::reopen, Then::reopen_and_close};
+
+FRAMEWORK_TEST(a_script_handler_can_close_its_own_editor) {
+    const auto on_write = [](ClosableEditor&, ReentrantModel& model, std::function<void()> close) {
+        model.after_write = std::move(close);
+    };
+    for (const Then then : kThen) {
+        close_inside(then, on_write, [](ClosableEditor& e, ReentrantModel&) { e.press(); });
+        // From a parameter's change callback, which the frame delivers.
+        close_inside(then, on_write, [](ClosableEditor& e, ReentrantModel& model) {
+            model.CountingModel::set_normalized(model.resolve("wave"), 1.0 / 3.0);
+            model.writes = 0;
+            e.frame();
+        });
+        // From a timer, which a later frame runs.
+        close_inside(then, on_write, [](ClosableEditor& e, ReentrantModel& model) {
+            model.CountingModel::set_normalized(model.resolve("wave"), 2.0 / 3.0);
+            model.writes = 0;
+            e.frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            e.frame();
+        });
+    }
+}
+
+FRAMEWORK_TEST(a_script_handler_can_destroy_its_own_session) {
+    auto inner = make_model();
+    ReentrantModel model(inner);
+    view::View root;
+    root.set_bounds({0, 0, 300, 200});
+    auto session = std::make_unique<view::ScriptedUiSession>(root, model, options_for(
+        "createCol('page', ''); setFlex('page', 'flex_grow', 1); layout();"
+        "on('page', 'pointerdown', function () {"
+        "  setParam('cutoff', 1); setParam('cutoff', 0.25); layout(); });"));
+    std::string error;
+    CHECK(session->load(&error));
+    CHECK(error.empty());
+    root.layout_children();
+    model.after_write = [&] { session.reset(); };
+    root.simulate_click({150, 100});
+    CHECK(session == nullptr);
+    CHECK(model.writes == 1);
 }
 
 class DelayedModel final : public CountingModel {
@@ -469,6 +620,20 @@ FRAMEWORK_TEST(the_probe_sees_the_live_metadata_of_a_model_with_it) {
     CHECK(error.empty());
     CHECK(session.reload(&error));
     CHECK(error.empty());
+}
+
+FRAMEWORK_TEST(a_frame_callback_can_close_the_editor) {
+    const auto run = [](ClosableEditor& e, ReentrantModel&) { e.frame(); };
+    for (const Then then : kThen) {
+        close_inside(then, [](ClosableEditor& e, ReentrantModel&, std::function<void()> close) {
+            e.clock->subscribe([close = std::move(close)](float) { close(); return true; });
+            e.clock->subscribe([](float) { return true; });
+        }, run);
+        close_inside(then, [](ClosableEditor& e, ReentrantModel&, std::function<void()> close) {
+            e.clock->subscribe_activity([close = std::move(close)](float) { close(); });
+            e.clock->subscribe_activity([](float) {});
+        }, run);
+    }
 }
 
 FRAMEWORK_TEST(a_clock_destroyed_by_its_own_callback_stops_the_frame) {

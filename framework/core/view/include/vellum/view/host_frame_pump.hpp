@@ -218,7 +218,8 @@ HostFrameTick begin_host_frame(View* root, FrameClock& clock, HostFramePump& pum
 /// events. Feeding it the host's presentation clock would mix epochs.
 ///
 /// False when a subscriber closed the editor and destroyed the clock: the host
-/// is gone as well, so return without touching it.
+/// is gone as well, so return without touching it. The host opens an
+/// `EditorCallScope` around the whole tick, which keeps the tree until then.
 bool advance_host_frame(View* root, FrameClock& clock, float dt);
 
 /// Step 3 of a host tick, after `advance_host_frame`: does this frame
