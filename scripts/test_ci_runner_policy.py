@@ -3822,19 +3822,22 @@ class RunnerPolicyTests(unittest.TestCase):
             fake = tools / "ccache"
             fake.write_text("#!/bin/sh\necho 'ccache version 4.11'\n", encoding="utf-8")
             fake.chmod(0o755)
+            # A host may have its own ccache in /usr/bin, so the case without one
+            # runs with only the command the gate needs besides it.
             bare = Path(temporary) / "bare"
             bare.mkdir()
+            (bare / "head").symlink_to(shutil.which("head"))
 
             def run(event: str, ref: str, *, storage: str = attached, remote_only: str = "true",
                     with_ccache: bool = True) -> str:
                 env_file = Path(temporary) / "github_env"
                 env_file.write_text("", encoding="utf-8")
-                env = {"PATH": f"{tools if with_ccache else bare}:/usr/bin:/bin",
+                env = {"PATH": f"{tools}:/usr/bin:/bin" if with_ccache else str(bare),
                        "GITHUB_ENV": str(env_file), "GITHUB_EVENT_NAME": event,
                        "GITHUB_REF": ref, "CCACHE_REMOTE_STORAGE": storage,
                        "CCACHE_REMOTE_ONLY": remote_only}
-                subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, check=True,
-                               capture_output=True, text=True)
+                subprocess.run([shutil.which("bash"), "-euo", "pipefail", "-c", script], env=env,
+                               check=True, capture_output=True, text=True)
                 return env_file.read_text(encoding="utf-8")
 
             on = f"VELLUM_CCACHE_LAUNCHER={fake}\nCCACHE_COMPILERCHECK=content\n"
