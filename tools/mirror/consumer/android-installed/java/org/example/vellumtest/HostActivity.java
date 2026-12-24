@@ -6,7 +6,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -26,6 +28,9 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeAnimate(boolean on);
     private static native void nativeDropNextPaint();
     private static native void nativeReattach();
+    private static native boolean nativeTouch(MotionEvent event);
+    private static native void nativeDesign();
+    private static native void nativeMainThread();
     private static native int nativePaints();
     private static native byte[] nativeCapture();
 
@@ -39,6 +44,7 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
         nativeStart();
         view = new SurfaceView(this);
         view.getHolder().addCallback(this);
+        view.setOnTouchListener((target, event) -> nativeTouch(event));
         setContentView(view);
     }
 
@@ -56,7 +62,41 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
             check();
         } else if ("animate".equals(step)) {
             nativeAnimate(true);
+        } else if ("touch".equals(step)) {
+            nativeMainThread();
+            nativeDesign();
+        } else if ("two-fingers".equals(step)) {
+            int second = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+            send(MotionEvent.ACTION_DOWN, 0.4f);
+            send(MotionEvent.ACTION_POINTER_DOWN | second, 0.4f, 0.6f);
+            send(MotionEvent.ACTION_MOVE, 0.4f, 0.7f);
+            send(MotionEvent.ACTION_POINTER_UP, 0.4f, 0.7f);
+            send(MotionEvent.ACTION_CANCEL, 0.7f);
+        } else if ("hold".equals(step)) {
+            send(MotionEvent.ACTION_DOWN, 0.5f);
         }
+    }
+
+    /** Sends one event with a finger at each given fraction of the view, both across and down. */
+    private void send(int action, float... at) {
+        // The finger left when two become one is the second.
+        int first = action == MotionEvent.ACTION_CANCEL ? 1 : 0;
+        MotionEvent.PointerProperties[] fingers = new MotionEvent.PointerProperties[at.length];
+        MotionEvent.PointerCoords[] places = new MotionEvent.PointerCoords[at.length];
+        for (int i = 0; i < at.length; i++) {
+            fingers[i] = new MotionEvent.PointerProperties();
+            fingers[i].id = first + i;
+            fingers[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            places[i] = new MotionEvent.PointerCoords();
+            places[i].x = view.getWidth() * at[i];
+            places[i].y = view.getHeight() * at[i];
+            places[i].pressure = 1;
+        }
+        long now = SystemClock.uptimeMillis();
+        MotionEvent event = MotionEvent.obtain(now, now, action, at.length, fingers, places,
+            0, 0, 1, 1, 0, 0, 0, 0);
+        if (!view.dispatchTouchEvent(event)) Log.i(TAG, "error touch refused action=" + action);
+        event.recycle();
     }
 
     /** Once drawing has settled, reports whether the host stays idle and what it drew. */

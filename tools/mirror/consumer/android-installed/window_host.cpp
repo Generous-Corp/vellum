@@ -2,6 +2,7 @@
 #include "window_host.hpp"
 
 #include <vellum/canvas/canvas.hpp>
+#include <vellum/events/main_thread_dispatcher.hpp>
 #include <vellum/view/android_window_host.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
@@ -10,7 +11,9 @@
 #include <android/log.h>
 #include <android/native_window_jni.h>
 
+#include <chrono>
 #include <memory>
+#include <thread>
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "VellumTest", __VA_ARGS__)
 
@@ -36,6 +39,18 @@ State& state() {
 // Four different corners, so a flip, a rotation or swapped channels all show.
 class Quadrants final : public vv::View {
 public:
+    // Reports each touch in the tree's own units.
+    void on_mouse_event(const vv::MouseEvent& event) override {
+        vv::View::on_mouse_event(event);
+        const char* phase = event.is_cancelled                          ? "cancel"
+                            : event.phase == vv::MousePhase::press      ? "press"
+                            : event.phase == vv::MousePhase::drag       ? "drag"
+                            : event.phase == vv::MousePhase::release    ? "release"
+                                                                        : "other";
+        LOG("touch-%s id=%d x=%.1f y=%.1f finger=%d", phase, event.pointer_id, event.position.x,
+            event.position.y, event.pointer_type == vv::PointerType::touch);
+    }
+
     void paint(vellum::canvas::Canvas& canvas) override {
         auto& s = state();
         ++s.paints;
@@ -131,6 +146,40 @@ void reattach(JNIEnv*, jclass) {
         vv::attach_android_surface(*s.host, s.surface));
 }
 
+jboolean touch(JNIEnv* env, jclass, jobject event) {
+    auto& host = state().host;
+    return host && vv::dispatch_android_touch(*host, env, event);
+}
+
+// Letterboxes a square tree, so a touch lands right only if that is undone.
+void design(JNIEnv*, jclass) {
+    auto& s = state();
+    s.host->set_design_viewport(300, 300);
+    s.root->on_click = [] { LOG("touch-click count=1"); };
+    LOG("touch-ready design=300");
+}
+
+// Work posted from another thread runs on the main thread, in order and on time.
+void main_thread(JNIEnv*, jclass) {
+    std::thread([] {
+        using Dispatcher = vellum::events::MainThreadDispatcher;
+        const auto start = std::chrono::steady_clock::now();
+        const bool elsewhere = Dispatcher::is_main_thread();
+        const bool posted = Dispatcher::call_async_after(
+            [=] {
+                const auto waited = std::chrono::steady_clock::now() - start;
+                LOG("main-thread delayed=1 main=%d ms=%d", Dispatcher::is_main_thread(),
+                    static_cast<int>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()));
+            },
+            300);
+        int value = 0;
+        const bool ran = Dispatcher::call_sync([&] { value = Dispatcher::is_main_thread() ? 1 : 2; });
+        LOG("main-thread delayed=0 main=%d elsewhere=%d posted=%d ran=%d", value, elsewhere, posted,
+            ran);
+    }).detach();
+}
+
 jint paints(JNIEnv*, jclass) { return state().paints; }
 
 jbyteArray capture(JNIEnv* env, jclass) {
@@ -156,6 +205,9 @@ bool register_host_activity(JNIEnv* env) {
         {"nativeAnimate", "(Z)V", reinterpret_cast<void*>(animate)},
         {"nativeDropNextPaint", "()V", reinterpret_cast<void*>(drop_next_paint)},
         {"nativeReattach", "()V", reinterpret_cast<void*>(reattach)},
+        {"nativeTouch", "(Landroid/view/MotionEvent;)Z", reinterpret_cast<void*>(touch)},
+        {"nativeDesign", "()V", reinterpret_cast<void*>(design)},
+        {"nativeMainThread", "()V", reinterpret_cast<void*>(main_thread)},
         {"nativePaints", "()I", reinterpret_cast<void*>(paints)},
         {"nativeCapture", "()[B", reinterpret_cast<void*>(capture)},
     };
