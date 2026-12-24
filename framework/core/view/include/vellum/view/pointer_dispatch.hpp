@@ -429,6 +429,16 @@ struct WheelAttributes {
     uint16_t modifiers = 0;
     /// False when the deltas count discrete wheel lines rather than points.
     bool precise = true;
+    /// See MouseEvent::scroll_pixels_per_line and scroll_by_page.
+    float pixels_per_line = MouseEvent::kScrollPixelsPerLine;
+    bool by_page = false;
+
+    void apply_to(MouseEvent& event) const {
+        event.modifiers = modifiers;
+        event.scroll_precise = precise;
+        event.scroll_pixels_per_line = pixels_per_line;
+        event.scroll_by_page = by_page;
+    }
 };
 
 /// Wheel delivery with every attribute the host knows; the overloads above

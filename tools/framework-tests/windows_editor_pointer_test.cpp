@@ -264,6 +264,12 @@ FRAMEWORK_TEST(the_wheel_reports_lines_on_both_axes_where_the_pointer_is) {
         CHECK(wheels[0].scroll_delta_y == 2.0f && wheels[0].scroll_delta_x == 0.0f);
         CHECK(wheels[0].isCtrlDown());
         CHECK(!wheels[0].scroll_precise);
+        // A runner has the default settings of 3 lines and 3 characters.
+        UINT lines = 0, characters = 0;
+        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+        SystemParametersInfoW(SPI_GETWHEELSCROLLCHARS, 0, &characters, 0);
+        if (lines == 3) CHECK(std::abs(wheels[0].scroll_pixels_y(500) - 200.0f) < 0.01f);
+        if (characters == 3) CHECK(std::abs(wheels[1].scroll_pixels_x(500) - 100.0f) < 0.01f);
         CHECK(wheels[1].scroll_delta_x == 1.0f && wheels[1].scroll_delta_y == 0.0f);
     }
 }

@@ -16,6 +16,7 @@
 #include <vellum/view/platform/win_pointer_input.hpp>
 #include <vellum/view/platform/win_surface_lifecycle.hpp>
 
+#include <cmath>
 #include <cstdint>
 
 using namespace vellum::view;
@@ -237,6 +238,13 @@ FRAMEWORK_TEST(windows_wheel_deltas_use_vellum_axis_conventions) {
     CHECK(wheel_steps(pack_wheel(120), false) == -1.0f);
     CHECK(wheel_steps(pack_wheel(-240), false) == 2.0f);
     CHECK(wheel_steps(pack_wheel(120), true) == 1.0f);
+}
+
+FRAMEWORK_TEST(windows_wheel_distance_follows_the_user_setting) {
+    CHECK(std::abs(wheel_distance(3).pixels_per_step - 100.0f) < 0.001f);
+    CHECK(std::abs(wheel_distance(9).pixels_per_step - 300.0f) < 0.001f);
+    CHECK(wheel_distance(0).pixels_per_step == 0.0f && !wheel_distance(0).by_page);
+    CHECK(wheel_distance(0xFFFFFFFFu).by_page);
 }
 
 FRAMEWORK_TEST(windows_virtual_keys_map_to_vellum_key_codes) {
