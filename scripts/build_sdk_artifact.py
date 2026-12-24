@@ -91,6 +91,12 @@ RMLUI_UPSTREAM_PATTERNS = (
 MIRROR_CMAKE_PACKAGE = "mirror/lib/cmake/VellumMirror"
 MIRROR_PACKAGE_FILES = (f"{MIRROR_CMAKE_PACKAGE}/VellumMirrorTargets.cmake",)
 MIRROR_REQUIRED_TARGETS = ("MirrorView_core",)
+# The programs a Linux SDK installs in bin/, and the source detection table
+# that vellum-source-adapter reads.
+LINUX_PROGRAMS = (
+    "vellum-gpu-adapter-probe", "vellum-design-tool", "vellum-source-adapter", "vellum-design-emit",
+)
+SOURCE_DETECTION_TABLE = "share/vellum/source-detection.json"
 UI_PAYLOAD_ENTRIES = (
     "LICENSE.md", "README.md", "package.json", "package-lock.json", "scripts", "src", "test",
 )
@@ -405,7 +411,8 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
     """Refuse a pinned-Skia install tree that lacks what its profile ships.
 
     Every profile installs the GPU renderer and the landed mirror's units and
-    carries none of RmlUi's own files; the native application profile also
+    carries none of RmlUi's own files; a Linux SDK also installs the
+    GPU adapter probe and the design programs, and the native application profile also
     installs the authoring runtime, the app host and the VellumRmlUi package.
     """
 
@@ -414,8 +421,10 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         install_tree, (images["provider"],)
     ):
         raise ArtifactError("--skia-archive build did not install the GPU renderer")
-    if target.startswith("linux-") and missing_package_files(install_tree, ("bin/vellum-gpu-adapter-probe",)):
-        raise ArtifactError("--skia-archive build did not install bin/vellum-gpu-adapter-probe")
+    if target.startswith("linux-"):
+        required = (*(f"bin/{name}" for name in LINUX_PROGRAMS), SOURCE_DETECTION_TABLE)
+        if missing := missing_package_files(install_tree, required):
+            raise ArtifactError("--skia-archive build did not install " + ", ".join(missing))
     if profile.application and not (
         installed_cmake_target(install_tree, "Authoring") and
         not missing_package_files(install_tree, NATIVE_HOST_FILES)

@@ -467,7 +467,7 @@ installed_gpu_package relocatable_cmake_package sterile_consumer_configure steri
 sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_inert
 installed_mirror_single_skia_provider""".split())
 INTEL_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_x64_binaries", "installed_cli_identity"}
-LINUX_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_diagnose_gpu"}
+LINUX_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_diagnose_gpu", "installed_design_programs"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())

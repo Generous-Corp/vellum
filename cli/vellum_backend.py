@@ -48,6 +48,10 @@ class ArchiveFailure(ValueError):
         self.status = status
 
 
+class NodeMissing(RuntimeError):
+    pass
+
+
 def emit_failure(status: str, message: str, *, exit_code: int) -> int:
     print(json.dumps({
         "data": {},
@@ -89,6 +93,18 @@ def load_metadata(root: Path) -> dict[str, Any]:
     return metadata
 
 
+def unpacked_archive(root: Path) -> bool:
+    """Whether this dispatcher runs from an SDK archive that was never installed.
+
+    The installer writes the `bin/` launchers and the install manifest, so an
+    installed SDK that lost a launcher is refused instead of served from here.
+    """
+    if not os.environ.get("VELLUM_SDK_ROOT"):
+        return True
+    return (root == Path(__file__).resolve().parent
+            and not (root / "install-manifest.json").exists() and not (root / "bin").exists())
+
+
 def backend_invocation(root: Path, command: str, arguments: list[str]) -> list[str]:
     bin_dir = root / "bin"
     if command in IMPORT_COMMANDS | DESIGN_COMMANDS:
@@ -105,13 +121,14 @@ def backend_invocation(root: Path, command: str, arguments: list[str]) -> list[s
         candidate = bin_dir / name
         if candidate.is_file():
             return [str(candidate)]
-    if command in IMPORT_COMMANDS | DESIGN_COMMANDS and not os.environ.get("VELLUM_SDK_ROOT"):
+    if command in IMPORT_COMMANDS | DESIGN_COMMANDS and unpacked_archive(root):
         design_ir = root / "design-ir/bin/vellum-backend.js"
         if design_ir.is_file():
             local_node = root / "node/bin" / ("node.exe" if os.name == "nt" else "node")
             node = str(local_node) if local_node.is_file() else shutil.which("node")
             if not node:
-                raise FileNotFoundError("DesignIR import requires Node.js on PATH or in the SDK")
+                raise NodeMissing(
+                    f"'{command}' needs Node.js 20 or newer on PATH; this SDK carries no Node runtime")
             return [node, str(design_ir)]
     raise FileNotFoundError(f"installed backend executable is missing for '{command}'")
 
@@ -458,6 +475,8 @@ def main() -> int:
         return completed.returncode
     except ArchiveFailure as error:
         return emit_failure(error.status, str(error), exit_code=5)
+    except NodeMissing as error:
+        return emit_failure("capability_unavailable", str(error), exit_code=4)
     except (OSError, ValueError, json.JSONDecodeError) as error:
         return emit_failure("backend_dispatch_error", str(error), exit_code=5)
 

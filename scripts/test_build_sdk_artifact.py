@@ -1659,7 +1659,8 @@ def gpu_mirror_tree(tree: Path, suffix: str = ".so", directory: str = "lib", pre
                  for unit in ("canvas", "foundation", "state-core")}}
     manifest = {**images, "compile_definitions": ["VELLUM_RUNTIME_LOG_SHARED_STATE=1"]}
     touch(tree, builder.RUNTIME_IMAGES_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
-    for relative in (*images.values(), "bin/vellum-gpu-adapter-probe"):
+    programs = (f"bin/{name}" for name in builder.LINUX_PROGRAMS) if suffix == ".so" else ()
+    for relative in (*images.values(), *programs, builder.SOURCE_DETECTION_TABLE):
         touch(tree, relative)
 
 
@@ -1903,20 +1904,68 @@ class InstalledSdkLauncher(unittest.TestCase):
             self.assertEqual(result.returncode, 127)
             self.assertIn("vellum requires Python 3.9 or newer", result.stderr)
 
-    @unittest.skipUnless(os.name == "posix" and shutil.which("node"), "requires the shell launcher and Node.js")
+    def import_with(self, extracted: Path, root: Path, env: dict[str, str]) -> tuple[int, dict]:
+        """Create a project and import a design with an unpacked SDK's own CLI, as Pulp runs it."""
+        project = root / "imported project"
+        cli = [sys.executable, str(extracted / "vellum_cli.py"), "--json"]
+        subprocess.run([*cli, "create", "Imported Project", "--directory", str(project)],
+                       cwd=root, env=env, capture_output=True, text=True, check=True)
+        source = builder.REPO / "fixtures/design-ir/revision-a.source.json"
+        completed = subprocess.run([*cli, "import", str(source), "--source-type", "figma"],
+                                   cwd=project, env=env, capture_output=True, text=True)
+        return completed.returncode, json.loads(completed.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
     def test_import_from_an_extracted_sdk(self):
+        # Pulp names the SDK it bundles in VELLUM_SDK_ROOT; a user running the
+        # archive's own launcher does not. Neither SDK was ever installed.
+        for named in (False, True):
+            with self.subTest(sdk_root_named=named), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                extracted = self.extract_sdk(root, "test-host")
+                env = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
+                if named:
+                    env["VELLUM_SDK_ROOT"] = str(extracted)
+                code, payload = self.import_with(extracted, root, env)
+                self.assertEqual((code, payload["status"]), (0, "imported"), payload)
+
+    def test_import_without_node_names_what_is_missing(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            launcher = self.extract_sdk(root, "test-host") / "sdk/bin/vellum"
-            project = root / "imported project"
-            env = {"PATH": os.environ["PATH"]}
-            subprocess.run([str(launcher), "create", "Imported Project", "--directory", str(project)],
-                           cwd=root, env=env, capture_output=True, text=True, check=True)
-            source = builder.REPO / "fixtures/design-ir/revision-a.source.json"
-            result = subprocess.run([str(launcher), "--json", "import", str(source), "--source-type", "figma"],
-                                    cwd=project, env=env, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(json.loads(result.stdout)["status"], "imported")
+            extracted = self.extract_sdk(root, "test-host")
+            empty = root / "no programs"
+            empty.mkdir()
+            env = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
+            env.update(PATH=str(empty), VELLUM_SDK_ROOT=str(extracted))
+            code, payload = self.import_with(extracted, root, env)
+            self.assertEqual((code, payload["status"]), (4, "capability_unavailable"), payload)
+            self.assertIn("needs Node.js 20 or newer on PATH", payload["message"])
+
+    def test_an_installed_sdk_that_lost_its_launchers_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            extracted = self.extract_sdk(root, "test-host")
+            env = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
+            dispatch = [sys.executable, str(extracted / "vellum_backend.py"), "import",
+                        "--framework-version", builder.CLI_VERSION, "--cli-api", "1"]
+            env["VELLUM_SDK_ROOT"] = str(extracted)
+            for leftover in ("bin", "install-manifest.json"):
+                with self.subTest(leftover=leftover):
+                    if leftover == "bin":
+                        (extracted / leftover).mkdir()
+                    else:
+                        (extracted / leftover).write_text("{}", encoding="utf-8")
+                    completed = subprocess.run(dispatch, env=env, capture_output=True, text=True)
+                    payload = json.loads(completed.stdout)
+                    self.assertEqual((completed.returncode, payload["status"]), (5, "backend_dispatch_error"), payload)
+                    self.assertIn("installed backend executable is missing", payload["message"])
+                    project = root / f"project {leftover}"
+                    front = subprocess.run([sys.executable, str(extracted / "vellum_cli.py"), "--json", "create",
+                                            "Refused", "--directory", str(project)],
+                                           env=env, capture_output=True, text=True)
+                    self.assertEqual(json.loads(front.stdout)["status"], "invalid_sdk_artifact")
+                    if leftover == "bin":
+                        (extracted / leftover).rmdir()
 
 
 class IntelInstalledConsumerProbes(unittest.TestCase):
@@ -2029,17 +2078,24 @@ class ProfileInstallChecks(unittest.TestCase):
             with self.assertRaisesRegex(builder.ArtifactError, "landed mirror's units"):
                 builder.check_profile_install(tree, builder.sdk_profile("linux-x64"), "linux-x64")
 
-    def test_only_a_linux_tree_needs_the_gpu_adapter_probe(self):
-        for target, layout in (("linux-x64", ()), ("linux-arm64", ()), ("windows-x64", (".dll", "bin", ""))):
-            with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
-                tree = Path(text)
-                gpu_mirror_tree(tree, *layout)
-                (tree / "bin/vellum-gpu-adapter-probe").unlink()
-                if target.startswith("windows-"):
+    def test_a_linux_tree_needs_each_program_and_the_detection_table(self):
+        for target in ("linux-x64", "linux-arm64"):
+            for relative in ("bin/vellum-gpu-adapter-probe", "bin/vellum-design-tool", "bin/vellum-source-adapter",
+                             "bin/vellum-design-emit", "share/vellum/source-detection.json"):
+                with self.subTest(target=target, missing=relative), tempfile.TemporaryDirectory() as text:
+                    tree = Path(text)
+                    gpu_mirror_tree(tree)
                     builder.check_profile_install(tree, builder.sdk_profile(target), target)
-                    continue
-                with self.assertRaisesRegex(builder.ArtifactError, "did not install bin/vellum-gpu-adapter-probe"):
-                    builder.check_profile_install(tree, builder.sdk_profile(target), target)
+                    (tree / relative).unlink()
+                    with self.assertRaisesRegex(builder.ArtifactError, f"did not install {relative}$"):
+                        builder.check_profile_install(tree, builder.sdk_profile(target), target)
+
+    def test_a_windows_tree_needs_no_linux_program(self):
+        with tempfile.TemporaryDirectory() as text:
+            tree = Path(text)
+            gpu_mirror_tree(tree, ".dll", "bin", "")
+            (tree / builder.SOURCE_DETECTION_TABLE).unlink()
+            builder.check_profile_install(tree, builder.sdk_profile("windows-x64"), "windows-x64")
 
     def test_a_tree_without_the_gpu_renderer_is_refused(self):
         with tempfile.TemporaryDirectory() as text:
