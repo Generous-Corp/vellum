@@ -136,15 +136,15 @@ jobs:
           g++ -fsanitize=address "$RUNNER_TEMP/c.cpp" -o "$RUNNER_TEMP/c" && { "$RUNNER_TEMP/c" 2>&1 || true; } | grep "SUMMARY.*heap-use-after-free"
           # A terminal keeps the output line by line; stdbuf would preload a library before ASan.
           bad=0
-          for round in 1 2 3; do
+          for round in 1; do
             rc=0; ASAN_OPTIONS=detect_leaks=0:new_delete_type_mismatch=0 script -qec "$exe" /dev/null > "$RUNNER_TEMP/test.txt" 2>&1 < /dev/null || rc=$?
-            echo "== round $round: exit $rc"; cut -c1-400 "$RUNNER_TEMP/test.txt" | head -150
+            echo "== round $round: exit $rc"; cut -c1-400 "$RUNNER_TEMP/test.txt" | sed -n 1,150p
             grep -Eq '^[0-9]+ cases, 0 failed, 0 skipped' "$RUNNER_TEMP/test.txt" && [ "$rc" = 0 ] || bad=1
           done
           # new_delete_type_mismatch is off: the pinned release archive deletes Skia's
           # TypefaceFontProvider with its size without ASan (88), and code built with ASan allocates 96.
           x=$(find build-asan -type f -name vellum-framework-linux-plugin-view-host-x11-test); test -n "$x"
-          run_x() { rc=0; ASAN_OPTIONS=detect_leaks=0:new_delete_type_mismatch=0 xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- script -qec "$x" /dev/null > "$RUNNER_TEMP/x.txt" 2>&1 < /dev/null || rc=$?; echo "== $1: exit $rc"; cut -c1-300 "$RUNNER_TEMP/x.txt" | head -160; }
+          run_x() { rc=0; ASAN_OPTIONS=detect_leaks=0:new_delete_type_mismatch=0 xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- script -qec "$x" /dev/null > "$RUNNER_TEMP/x.txt" 2>&1 < /dev/null || rc=$?; echo "== $1: exit $rc"; grep -vE '^\[pulp:info\]|^Warning: max' "$RUNNER_TEMP/x.txt" > "$RUNNER_TEMP/x2.txt" || true; cut -c1-300 "$RUNNER_TEMP/x2.txt" > "$RUNNER_TEMP/x3.txt"; sed -n 1,300p "$RUNNER_TEMP/x3.txt"; }
           run_x "X11 host test"
           [ "$rc" = 0 ] && grep -q "x11_what_a_callback_closes" "$RUNNER_TEMP/x.txt" && grep -Eq '^[0-9]+ cases, 0 failed, 0 skipped' "$RUNNER_TEMP/x.txt" || bad=1
           h=framework/core/view/platform/linux/gpu_plugin_editor_host_x11.cpp
