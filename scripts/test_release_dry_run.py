@@ -85,10 +85,10 @@ def job_text(workflow: str, job: str) -> str:
 
 # A stateful stand-in for `gh`: releases, assets and tags live in a JSON file,
 # and every call is logged. It answers exactly the calls the workflow scripts
-# make and fails on anything else.
-FAKE_GH = r'''#!/usr/bin/env python3
-import hashlib, json, os, sys
-from urllib.parse import quote
+# make and fails on anything else. One publication starts it and mktemp more
+# than a hundred times, so both skip `env` and `site`, and import less.
+PYTHON = f"#!{sys.executable} -IS\n"
+FAKE_GH = PYTHON + r'''import json, os, sys
 from pathlib import Path
 state_path = Path(os.environ["FAKE_GH_STATE"])
 state = json.loads(state_path.read_text())
@@ -114,6 +114,7 @@ if args[:2] == ["release", "create"]:
                               "assets": []})
     save(); sys.exit(0)
 if args[:2] == ["release", "upload"]:
+    import hashlib
     tag, path = args[2], Path(args[3])
     release = next(r for r in state["releases"] if r["tag_name"] == tag)
     data = path.read_bytes()
@@ -125,6 +126,7 @@ if args[:2] == ["release", "verify"]:
     tag = args[2]
     release = next(r for r in state["releases"] if r["tag_name"] == tag)
     if "--format" in args:
+        from urllib.parse import quote
         print(json.dumps({"verificationResult": {"statement": {
             "predicate": {"repository": repo, "tag": tag},
             "subject": [{"uri": f"pkg:github/{repo}@{quote(tag, safe='')}",
@@ -227,21 +229,24 @@ sys.exit("fake gh: unexpected api " + " ".join(args))
 '''
 
 
-MKTEMP = r'''#!/usr/bin/env python3
-import os, re, sys, tempfile
+MKTEMP = PYTHON + r'''import os, sys
 args = sys.argv[1:]
 directory = "-d" in args
 template = next((a for a in args if a != "-d"), None)
 if template is None:
-    path = tempfile.mkdtemp() if directory else tempfile.mkstemp()[1]
-else:
-    match = re.fullmatch(r"(.*?)(X{3,})(.*)", template)
-    folder, name = os.path.split(match[1])
-    if directory:
-        path = tempfile.mkdtemp(prefix=name, suffix=match[3], dir=folder or None)
-    else:
-        handle, path = tempfile.mkstemp(prefix=name, suffix=match[3], dir=folder or None)
-        os.close(handle)
+    template = os.path.join(os.environ.get("TMPDIR", "/tmp"), "tmp.XXXXXX")
+start = template.index("XXX")
+prefix, suffix = template[:start], template[start:].lstrip("X")
+while True:
+    path = prefix + os.urandom(6).hex() + suffix
+    try:
+        if directory:
+            os.mkdir(path, 0o700)
+        else:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+        break
+    except FileExistsError:
+        pass
 print(path)
 '''
 
@@ -1887,4 +1892,6 @@ class IOSSdkReleaseContract(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    sys.path.append(str(ROOT / "tools/provenance"))
+    from git_test_environment import parallel_unittest_main
+    parallel_unittest_main()

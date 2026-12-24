@@ -19,11 +19,11 @@ from pathlib import Path
 from unittest import mock
 
 try:
-    from .git_test_environment import disable_auto_maintenance
+    from .git_test_environment import disable_auto_maintenance, parallel_unittest_main
 except ImportError:  # Direct script execution.
     import sys
     sys.path.append(str(Path(__file__).resolve().parent))  # -I drops the script dir; append keeps the standard library first
-    from git_test_environment import disable_auto_maintenance
+    from git_test_environment import disable_auto_maintenance, parallel_unittest_main
 
 disable_auto_maintenance()
 
@@ -4952,4 +4952,4 @@ class ReviewGeneratedPathTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    parallel_unittest_main()
