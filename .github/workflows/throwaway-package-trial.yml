@@ -6,7 +6,7 @@ name: Throwaway package trial
 # that no release script reads.
 on:
   push:
-    branches: [throwaway/package-trial]
+    branches: [throwaway/windows-probe-trial]
 
 permissions:
   contents: read
@@ -25,12 +25,18 @@ env:
   GIT_CONFIG_VALUE_0: ""
 
 jobs:
-  sample:
-    name: throwaway-sample (windows-arm64)
-    runs-on: windows-11-arm
-    timeout-minutes: 40
+  package:
+    name: throwaway-package (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: windows-x64, os: windows-2022 }
+          - { platform: windows-arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
     env:
-      SDK_PLATFORM: windows-arm64
+      SDK_PLATFORM: ${{ matrix.platform }}
       PYTHONUTF8: "1"
       CCACHE_DISABLE: "1"
     steps:
@@ -46,21 +52,22 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        if: startsWith(matrix.platform, 'windows-')
         with:
           python-version: '3.14'
 
-      # The package that run 51653883720 built. Reading a public repository's
-      # artifact needs no more than this job's read-only token.
-      - name: Download the package built earlier
+      - name: Install the Linux build dependencies
+        if: startsWith(matrix.platform, 'linux-')
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM"
+
+      - name: Download and verify the locked renderer archive
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/package"
-          gh api repos/Generous-Corp/vellum/actions/artifacts/17798876532/zip > "$RUNNER_TEMP/package.zip"
-          echo "6cff3294c976872cb71d9d68db43eb5fa273ebe3e4b7e64642b4fd73d310a173 *$RUNNER_TEMP/package.zip" | tr '\\' / | sha256sum -c -
-          python3 -I -m zipfile -e "$RUNNER_TEMP/package.zip" "$RUNNER_TEMP/package"
+          archive="$(python3 -I scripts/desktop_sdk_producer.py fetch-renderer \
+            --platform "$SDK_PLATFORM" --directory "$RUNNER_TEMP/renderer")"
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
       - name: Fetch and verify the pinned Pulp view-audio archive
         shell: bash
@@ -75,13 +82,85 @@ jobs:
             --output-dir "$RUNNER_TEMP/pulp-view-audio" \
             --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
 
+      - name: Build the SDK
+        shell: bash
+        run: |
+          python3 -I scripts/build_sdk_artifact.py --target "$SDK_PLATFORM" --graphics on \
+            --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk"
+
+      # The two checks below may fail without ending the job, so one run shows
+      # every later result too. The last step fails the job for them.
+      - name: Check the machine type and builder paths
+        id: paths
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          archives=("$RUNNER_TEMP/sdk"/vellum-sdk-*-"$SDK_PLATFORM".tar.gz)
+          test "${#archives[@]}" = 1
+          python3 -I scripts/desktop_sdk_producer.py check-architecture \
+            --platform "$SDK_PLATFORM" --directory "$RUNNER_TEMP/sdk"
+          python3 -I scripts/scan_sdk_builder_paths.py --archive "${archives[0]}" \
+            --builder-roots-from-env --output "$RUNNER_TEMP/sdk/sdk-builder-paths.json"
+
+      - name: Build the SDK again
+        shell: bash
+        run: |
+          python3 -I scripts/build_sdk_artifact.py --target "$SDK_PLATFORM" --graphics on \
+            --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk-second"
+
+      - name: Compare the two archives
+        id: compare
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          archives=("$RUNNER_TEMP/sdk"/vellum-sdk-*-"$SDK_PLATFORM".tar.gz)
+          archive="${archives[0]##*/}"
+          python3 -I scripts/compare_sdk_archives.py "$RUNNER_TEMP/sdk/$archive" "$RUNNER_TEMP/sdk-second/$archive"
+          cmp "$RUNNER_TEMP/sdk/SHA256SUMS" "$RUNNER_TEMP/sdk-second/SHA256SUMS"
+
+      - name: Stage the package files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/desktop_sdk_producer.py stage --platform "$SDK_PLATFORM" \
+            --directory "$RUNNER_TEMP/sdk" --view-audio-receipt "$RUNNER_TEMP/pulp-view-audio-archive.json"
+          python3 -I scripts/build_sterile_acceptance_bundle.py \
+            --output "$RUNNER_TEMP/sdk/vellum-sterile-acceptance.tar.gz"
+
+      - name: Prepare the Linux check of the installed SDK
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM" --validate
+
       - name: Prepare the Windows check of the installed SDK
+        if: startsWith(matrix.platform, 'windows-')
         shell: bash
         run: python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$SDK_PLATFORM"
 
-      - name: Run the sample and the mirror consumer
+      - name: Install and check the SDK
         shell: bash
         run: |
-          python3 -I scripts/throwaway_sample_probe.py "$SDK_PLATFORM" \
-            "$RUNNER_TEMP/package/sdk/vellum-sdk-0.2.12-windows-arm64.tar.gz" \
-            "$RUNNER_TEMP/pulp-view-audio-archive.json" "$RUNNER_TEMP/probe"
+          set -euo pipefail
+          python3 -I scripts/desktop_sdk_producer.py validate-installed --platform "$SDK_PLATFORM" \
+            --directory "$RUNNER_TEMP/sdk" --view-audio-receipt "$RUNNER_TEMP/pulp-view-audio-archive.json" \
+            --consumer "$RUNNER_TEMP/sdk-consumer"
+
+      - name: Keep the package for reading
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: throwaway-package-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/sdk/*
+            ${{ runner.temp }}/sdk-second/*.tar.gz
+          if-no-files-found: warn
+          retention-days: 3
+
+      - name: Fail for a check that failed above
+        if: ${{ !cancelled() && (steps.paths.outcome == 'failure' || steps.compare.outcome == 'failure') }}
+        shell: bash
+        run: |
+          echo "::error::builder paths: ${{ steps.paths.outcome }}, comparison: ${{ steps.compare.outcome }}"
+          exit 1
