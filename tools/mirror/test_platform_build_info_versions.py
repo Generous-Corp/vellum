@@ -76,6 +76,26 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
     def test_the_linux_export_commit_has_its_sdk_version(self) -> None:
         self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(LINUX_EXPORT_SHA), "1.307.0")
 
+    def test_windows_m161_records_reproduce_the_exported_build_info(self) -> None:
+        repo = HERE.parent.parent
+        _, receipt = mirror_package.newest_receipt(repo)
+        for platform in ("windows-x64", "windows-arm64"):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as generated:
+                record, units = mirror_package.platform_closures.load_record(repo, platform)
+                build_receipt = mirror_package.platform_build_receipt(receipt, record)
+                expected = ("e9b2c57acc5d21190b28fb6f4cc9841e48f634bf", "1.307.0")
+                self.assertEqual((build_receipt["pulp_sha"], build_receipt["build_info_version"]), expected)
+                headers = [
+                    (name, {**closure, "generated_inputs": [
+                        row for row in closure.get("generated_inputs", []) if "build_info.hpp" in row["path"]
+                    ]})
+                    for name, closure in units
+                ]
+                self.assertTrue(any(closure["generated_inputs"] for _, closure in headers))
+                mirror_package.prepare_generated(repo, build_receipt, headers, Path(generated))
+                text = next(Path(generated).rglob("build_info.hpp")).read_text(encoding="utf-8")
+                self.assertRegex(text, r"kGitDirty\s*= false;")
+
     def test_the_windows_x64_export_commit_has_its_sdk_version(self) -> None:
         self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(WINDOWS_EXPORT_SHA), "1.294.6")
 

@@ -1,0 +1,25 @@
+{
+  "change": "scoped",
+  "framework_blob": null,
+  "framework_path": "framework/core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
+  "origin": "pulp",
+  "platform_targets": {
+    "windows-arm64": "pulp-skia-chromium-raw-ptr-compat",
+    "windows-x64": "pulp-skia-chromium-raw-ptr-compat"
+  },
+  "platforms": [
+    "android-arm64-v8a",
+    "android-x86_64",
+    "linux-arm64",
+    "linux-x64",
+    "windows-arm64",
+    "windows-x64"
+  ],
+  "pulp_commits": [
+    "f3f5ad76870cfc2fa7e03181c969f9e3395d68b6",
+    "5d8ff7496e1df8cdd95ee262486cb7c9b97e1808"
+  ],
+  "pulp_path": "core/canvas/src/skia_chromium_raw_ptr_compat.cpp",
+  "reason": "The Windows closures compile this source in its own compatibility target.",
+  "target": "pulp-canvas"
+}

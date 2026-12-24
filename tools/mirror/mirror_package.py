@@ -369,6 +369,7 @@ PLATFORM_BUILD_INFO_VERSIONS = {
     "988e9e695747c9f73643becae6269f01e02af212": "1.299.0",
     "5f4faf4d03d91e7c6f99989c49330a5f411eb877": "1.299.0",
     "b6e63c404d49778cae843cee5ad4ab2adc3091a4": "1.300.0",
+    "e9b2c57acc5d21190b28fb6f4cc9841e48f634bf": "1.307.0",
 }
 
 # Exports that chose a GPU runtime commit. Pulp writes that commit into two

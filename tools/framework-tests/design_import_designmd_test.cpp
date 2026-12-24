@@ -217,4 +217,35 @@ FRAMEWORK_TEST(designmd_050_external_reference_escape_is_rejected) {
     std::filesystem::remove_all(dir);
 }
 
+FRAMEWORK_TEST(designmd_external_reference_to_the_parent_itself_is_rejected) {
+    const auto dir = std::filesystem::temp_directory_path() / "vellum-designmd-ref-parent-test";
+    std::filesystem::create_directories(dir);
+    // The reference pattern needs an extension; the anchor supplies it, so the
+    // path part is exactly "..".
+    { std::ofstream(dir / "DESIGN.md") << "See `@..#v1.0` and `@../sibling.md`\n"; }
+    const auto parsed = parse_designmd_file(dir / "DESIGN.md");
+    int parent = 0, sibling = 0;
+    for (const auto& d : parsed.diagnostics) {
+        if (d.code != "external-ref-escape") continue;
+        parent += d.path == "..#v1.0";
+        sibling += d.path == "../sibling.md";
+    }
+    CHECK(parent == 1);
+    CHECK(sibling == 1);
+    std::filesystem::remove_all(dir);
+}
+
+FRAMEWORK_TEST(designmd_external_reference_starting_with_two_dots_stays_allowed) {
+    const auto dir = std::filesystem::temp_directory_path() / "vellum-designmd-ref-dots-test";
+    std::filesystem::create_directories(dir);
+    { std::ofstream(dir / "..notes.md") << "# v1\n"; }
+    { std::ofstream(dir / "DESIGN.md") << "See `@..notes.md`\n"; }
+    const auto parsed = parse_designmd_file(dir / "DESIGN.md");
+    for (const auto& d : parsed.diagnostics) {
+        CHECK(d.code != "external-ref-escape");
+        CHECK(d.code != "external-ref-missing");
+    }
+    std::filesystem::remove_all(dir);
+}
+
 int main() { return framework_test::run_all(); }
