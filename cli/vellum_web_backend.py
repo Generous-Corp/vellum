@@ -1254,6 +1254,18 @@ def _lower_native_form_state(snapshot: dict[str, Any], nodes: dict[str, Any],
         raise BackendFailure("DOMSnapshot form state is malformed", status="test_failed")
     checked_nodes = set(checked)
     value_by_node = dict(zip(indices, strings))
+    forms_by_id = {}
+    form_ancestors = []
+    for index, node in enumerate(source_nodes):
+        parent = nodes["parentIndex"][index]
+        form_ancestors.append(
+            form_ancestors[parent] if type(parent) is int and 0 <= parent < index else None
+        )
+        if node is not None and node["name"] == "form":
+            form_ancestors[index] = index
+            form_id = node["properties"]["attributes"].get("id")
+            if form_id:
+                forms_by_id.setdefault(form_id, index)
     for index, node in enumerate(source_nodes):
         if node is None:
             continue
@@ -1290,7 +1302,11 @@ def _lower_native_form_state(snapshot: dict[str, Any], nodes: dict[str, Any],
         else:
             attributes["ua_checked"] = "1" if index in checked_nodes else "0"
             if kind == "radio" and attributes.get("name"):
-                attributes["ua_radio_group"] = attributes["name"]
+                owner = (forms_by_id.get(attributes["form"]) if "form" in attributes
+                         else form_ancestors[index])
+                attributes["ua_radio_group"] = json.dumps(
+                    [owner, attributes["name"]], separators=(",", ":")
+                )
 
 
 def lower_dom_snapshot(

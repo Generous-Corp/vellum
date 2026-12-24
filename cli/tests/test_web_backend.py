@@ -423,7 +423,14 @@ class BrowserCaptureLoweringTests(unittest.TestCase):
         self.assertEqual((slider["value"], slider["ua_value"]), ("15", "65"))
         self.assertIn("checked", checkbox)
         self.assertEqual(checkbox["ua_checked"], "0")
-        self.assertEqual((radio["ua_checked"], radio["ua_radio_group"]), ("1", "voice"))
+        self.assertEqual((radio["ua_checked"], radio["ua_radio_group"]), ("1", '[null,"voice"]'))
+
+    def test_radio_group_is_scoped_to_its_form(self) -> None:
+        snapshot = self.form_snapshot()
+        snapshot["strings"][1] = "FORM"
+        root, _, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+        radio = root["children"][0]["children"][2]["properties"]["attributes"]
+        self.assertEqual(radio["ua_radio_group"], '[1,"voice"]')
 
     def test_authored_attributes_cannot_override_captured_native_control_metadata(self) -> None:
         snapshot = self.form_snapshot()
