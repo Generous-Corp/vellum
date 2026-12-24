@@ -156,7 +156,7 @@ public:
     explicit Editor(Display* display, float design_width = 0, float design_height = 0)
         : display_(display) {
         daw = XCreateSimpleWindow(display, DefaultRootWindow(display), 30, 20, 640, 480, 0, 0, 0);
-        XSelectInput(display, daw, KeyPressMask);
+        XSelectInput(display, daw, KeyPressMask | KeyReleaseMask);
         XMapWindow(display, daw);
         const Window frame = XCreateSimpleWindow(display, daw, 60, 40, 400, 300, 0, 0, 0);
         XMapWindow(display, frame);
@@ -172,7 +172,7 @@ public:
     }
     ~Editor() {
         host.reset();
-        XDestroyWindow(display_, daw);
+        if (daw) XDestroyWindow(display_, daw);
         XCloseDisplay(display_);
     }
 
@@ -215,26 +215,35 @@ public:
         return window;
     }
     // Keys that reached the DAW since the last call.
-    std::vector<KeySym> daw_keys() {
-        std::vector<KeySym> keys;
+    struct Key {
+        KeySym symbol;
+        bool down;
+        bool synthetic;
+        bool operator==(const Key&) const = default;
+    };
+    std::vector<Key> daw_keys() {
+        std::vector<Key> keys;
         XSync(display_, False);
-        for (XEvent event; XCheckWindowEvent(display_, daw, KeyPressMask, &event);)
-            keys.push_back(XLookupKeysym(&event.xkey, 0));
+        for (XEvent event; XCheckWindowEvent(display_, daw, KeyPressMask | KeyReleaseMask, &event);)
+            keys.push_back({XLookupKeysym(&event.xkey, 0), event.type == KeyPress,
+                            event.xkey.send_event != False});
         return keys;
     }
+    void settle() {
+        XSync(display_, False);
+        for (int i = 0; i < 6 && host; ++i) {
+            host->pump_x_events();
+            usleep(4000);
+        }
+    }
+
+    Display* display() const { return display_; }
 
     Window daw = 0;
     vellum::view::View root;
     std::unique_ptr<PluginViewHost> host;
 
 private:
-    void settle() {
-        XSync(display_, False);
-        for (int i = 0; i < 6; ++i) {
-            host->pump_x_events();
-            usleep(4000);
-        }
-    }
     Display* display_;
 };
 
@@ -358,7 +367,15 @@ FRAMEWORK_TEST(x11_an_open_dropdown_takes_clicks_and_keys_over_another_control) 
     CHECK(combo->selected() == 1);
     CHECK(!combo->is_open());
     CHECK(editor.focus() == editor.daw);
-    CHECK(editor.daw_keys() == std::vector<KeySym>{XK_space});
+    using Keys = std::vector<Editor::Key>;
+    CHECK(editor.daw_keys() == (Keys{{XK_space, true, true}, {XK_space, false, true}}));
+
+    // The keyboard goes back as soon as a timer or a script closes it, too.
+    editor.click(100, 35);
+    CHECK(editor.focus() != editor.daw);
+    vellum::view::ComboBox::close_active_popup(editor.root);
+    editor.settle();
+    CHECK(editor.focus() == editor.daw);
 
     // Losing the keyboard closes it.
     editor.click(100, 35);
@@ -366,6 +383,35 @@ FRAMEWORK_TEST(x11_an_open_dropdown_takes_clicks_and_keys_over_another_control) 
     XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
     editor.move(300, 200);
     CHECK(!combo->is_open());
+}
+
+FRAMEWORK_TEST(x11_the_daw_keeps_its_keys_under_the_pointer) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.move(200, 150);
+    editor.tap(XK_a);
+    CHECK(editor.daw_keys() ==
+          (std::vector<Editor::Key>{{XK_a, true, false}, {XK_a, false, false}}));
+}
+
+FRAMEWORK_TEST(x11_a_focus_change_inside_the_daw_does_not_end_a_drag) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* probe = editor.add<Probe>({0, 0, 400, 300});
+    const Window field = XCreateSimpleWindow(display, editor.daw, 0, 0, 40, 20, 0, 0, 0);
+    XMapWindow(display, field);
+    XSetInputFocus(display, editor.daw, RevertToParent, CurrentTime);
+    editor.move(100, 100);
+    editor.button(1, true);
+    XSetInputFocus(display, field, RevertToParent, CurrentTime);
+    editor.move(200, 150);
+    CHECK(probe->of(MousePhase::release).empty());
+    CHECK(probe->of(MousePhase::drag).size() == 1);
+    editor.button(1, false);
+    CHECK(probe->of(MousePhase::release).size() == 1);
 }
 
 FRAMEWORK_TEST(x11_clicks_land_under_a_design_viewport) {
@@ -399,6 +445,75 @@ FRAMEWORK_TEST(x11_a_handler_may_destroy_the_editor) {
     }
     CHECK(editor.host == nullptr);
     CHECK(probe->of(MousePhase::release).size() == 1);
+}
+
+FRAMEWORK_TEST(x11_a_resize_callback_may_destroy_the_editor) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto held = std::make_shared<int>(0);
+    std::weak_ptr<int> capture = held;
+    bool alive_after_closing = false;
+    editor.host->set_resize_callback([&, held](uint32_t, uint32_t) {
+        // A callback the host destroyed with itself may not read its captures.
+        auto& alive = alive_after_closing;
+        auto& watched = capture;
+        auto closing = std::move(editor.host);
+        closing.reset();
+        alive = !watched.expired();
+    });
+    held.reset();
+    XResizeWindow(display,
+                  static_cast<Window>(reinterpret_cast<uintptr_t>(editor.host->native_handle())),
+                  410, 290);
+    editor.settle();
+    CHECK(editor.host == nullptr);
+    CHECK(alive_after_closing);
+}
+
+int foreign_errors = 0;
+
+// An X error the host does not expect ends this whole process, as it would a DAW.
+FRAMEWORK_TEST(x11_the_daw_may_destroy_its_window_first) {
+    Display* display = open_input_display();
+    if (!display) return;
+    for (const bool pumped : {false, true}) {
+        Editor editor(pumped ? XOpenDisplay(nullptr) : display);
+        auto* combo = editor.add<vellum::view::ComboBox>({20, 20, 200, 30});
+        combo->set_items({"Sine", "Saw"});
+        editor.click(100, 35);
+        CHECK(combo->is_open());
+        XDestroyWindow(editor.display(), editor.daw);
+        editor.daw = None;
+        XSync(editor.display(), False);
+        if (pumped) {
+            editor.settle();
+            CHECK(!editor.host->is_attached());
+            CHECK(editor.host->native_handle() == nullptr);
+            CHECK(!combo->is_open());
+        }
+        editor.host->set_size(320, 200);
+        editor.host->repaint();
+        editor.host->present_first_frame();
+        editor.host->detach();
+        editor.settle();
+    }
+}
+
+FRAMEWORK_TEST(x11_errors_on_the_daws_connection_stay_its_own) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* probe = editor.add<Probe>({0, 0, 400, 300});
+    foreign_errors = 0;
+    const auto previous = XSetErrorHandler([](Display*, XErrorEvent*) { return ++foreign_errors; });
+    probe->on_click = [&] {
+        XMapWindow(display, 1);  // no such window
+        XSync(display, False);
+    };
+    editor.click(100, 100);
+    CHECK(foreign_errors == 1);
+    XSetErrorHandler(previous);
 }
 
 }  // namespace

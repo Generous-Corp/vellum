@@ -9,6 +9,7 @@
 #include <vellum/render/skia_surface.hpp>
 #include "include/core/SkMilestone.h"
 
+#include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
@@ -16,6 +17,8 @@
 #include "x11_resize_echo.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <bitset>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -23,25 +26,42 @@
 namespace vellum::view::detail {
 namespace {
 
-// Ignores X errors while a request names a window another client owns. That
-// window may be gone, and Xlib's default handler ends the whole host process.
+// Ignores X errors on the editor's own connection, and passes on any other.
+// The DAW may destroy its window, and the editor's inside it, at any time, and
+// Xlib's default handler ends the whole process. Xlib reports an error only
+// from a call on the connection it belongs to, so every member that makes such
+// a call holds one of these. It may outlive the host: it never uses the
+// connection.
 class IgnoreXErrors {
 public:
-    explicit IgnoreXErrors(Display* display) : display_(display) {
-        XSync(display_, False);
-        previous_ = XSetErrorHandler([](Display*, XErrorEvent*) { return 0; });
+    explicit IgnoreXErrors(Display* display) : display_(display), outer_(innermost) {
+        innermost = this;
+        previous_ = XSetErrorHandler(&IgnoreXErrors::handle);
+        if (previous_ != &IgnoreXErrors::handle) others = previous_;
     }
     ~IgnoreXErrors() {
-        XSync(display_, False);
         XSetErrorHandler(previous_);
+        innermost = outer_;
     }
     IgnoreXErrors(const IgnoreXErrors&) = delete;
     IgnoreXErrors& operator=(const IgnoreXErrors&) = delete;
 
 private:
+    static int handle(Display* display, XErrorEvent* error) {
+        for (const auto* guard = innermost; guard; guard = guard->outer_)
+            if (guard->display_ == display) return 0;
+        const XErrorHandler pass_on = others;
+        return pass_on ? pass_on(display, error) : 0;
+    }
+
+    static thread_local IgnoreXErrors* innermost;
+    static std::atomic<XErrorHandler> others;
     Display* display_;
+    IgnoreXErrors* outer_;
     XErrorHandler previous_;
 };
+thread_local IgnoreXErrors* IgnoreXErrors::innermost = nullptr;
+std::atomic<XErrorHandler> IgnoreXErrors::others{nullptr};
 
 uint16_t modifiers_from(unsigned state) {
     uint16_t result = kModNone;
@@ -103,10 +123,9 @@ public:
             publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
             return;
         }
-        XSelectInput(display_, window_,
-                     ExposureMask | StructureNotifyMask | ButtonPressMask | ButtonReleaseMask |
-                         PointerMotionMask | EnterWindowMask | LeaveWindowMask | KeyPressMask |
-                         KeyReleaseMask | FocusChangeMask);
+        select_events(/*keys=*/false);
+        // A held key then repeats its press only, so a release is a real one.
+        XkbSetDetectableAutoRepeat(display_, True, nullptr);
         XSetWindowBackground(display_, window_, background_rgb_);
 
         gpu_ = render::GpuSurface::create_dawn();
@@ -139,6 +158,7 @@ public:
 #if SK_MILESTONE >= 160
         retry_.cancel();
 #endif
+        const IgnoreXErrors ignore(display_);
         if (display_ && window_) {
             return_keyboard();
             XUnmapWindow(display_, window_);
@@ -157,6 +177,7 @@ public:
 
     void attach_to_parent(NativeViewHandle parent) override {
         if (!display_ || !window_ || !parent) return;
+        const IgnoreXErrors ignore(display_);
         const Window parent_window = static_cast<Window>(reinterpret_cast<uintptr_t>(parent));
         XReparentWindow(display_, window_, parent_window, 0, 0);
         XMapWindow(display_, window_);
@@ -172,6 +193,7 @@ public:
         retry_.cancel();
 #endif
         if (!display_ || !window_ || !attached_) return;
+        const IgnoreXErrors ignore(display_);
         if (!abandon_input()) return;
         return_keyboard();
         XUnmapWindow(display_, window_);
@@ -181,10 +203,13 @@ public:
     }
 
     void repaint() override {
-        if (display_ && window_) XClearArea(display_, window_, 0, 0, 0, 0, True);
+        if (!display_ || !window_) return;
+        const IgnoreXErrors ignore(display_);
+        XClearArea(display_, window_, 0, 0, 0, 0, True);
     }
 
     void set_size(uint32_t width, uint32_t height) override {
+        const IgnoreXErrors ignore(display_);
         size_ = {width, height};
         if (display_ && window_) {
             resize_echo_.note_self_resize(XNextRequest(display_));
@@ -228,6 +253,7 @@ public:
 
     void set_scale_factor(float scale) override {
         if (scale <= 0.0f) return;
+        const IgnoreXErrors ignore(display_);
         scale_factor_ = scale;
         resize_surfaces();
         repaint();
@@ -242,6 +268,7 @@ public:
 
     void pump_x_events() override {
         if (!display_) return;
+        const IgnoreXErrors ignore(display_);
         // Widget, script and resize callbacks may destroy this host. The
         // pointer session goes with it, so its token says when to stop.
         const auto alive = pointer_.alive_token();
@@ -259,8 +286,12 @@ public:
                 if (width != size_.width || height != size_.height) {
                     size_ = {width, height};
                     resize_surfaces();
-                    if (resize_callback_) resize_callback_(width, height);
+                    // A copy, because the callback may destroy the host.
+                    const auto resized = resize_callback_;
+                    if (resized) resized(width, height);
                 }
+            } else if (event.type == DestroyNotify) {
+                window_destroyed();
             } else {
                 handle_input(event);
             }
@@ -269,6 +300,8 @@ public:
         // Content may have moved under a still pointer.
         const bool hover_changed = attached_ && reevaluate_stationary_hover(root_);
         if (!*alive) return;
+        // A timer or script may have closed the overlay that needed the keyboard.
+        if (keyboard_borrowed_) sync_keyboard(CurrentTime);
         if (hover_changed) repaint();
         if (exposed) paint();
 #if SK_MILESTONE >= 160
@@ -322,12 +355,18 @@ private:
             case KeyRelease:
                 key_event(event.xkey);
                 break;
+            case FocusIn:
+                // The DAW may hand the editor the keyboard itself.
+                if (event.xfocus.detail != NotifyPointer && has_keyboard()) select_events(true);
+                break;
             case FocusOut:
                 // A grab is not a loss, and neither is giving the keyboard back.
-                if (event.xfocus.mode != NotifyNormal ||
+                // NotifyPointer is the focus moving between the DAW's windows
+                // while the pointer is over this one.
+                if (event.xfocus.mode != NotifyNormal || event.xfocus.detail == NotifyPointer ||
                     event.xfocus.serial == returned_focus_serial_ || has_keyboard())
                     break;
-                keyboard_borrowed_ = false;
+                keyboard_gone();
                 abandon_input();
                 break;
             default:
@@ -341,6 +380,34 @@ private:
     }
 
     void pointer_left() { deliver_hover_move(root_, {-1.0f, -1.0f}, kModNone); }
+
+    // The DAW destroyed its window, and this one with it, before the editor.
+    void window_destroyed() {
+        window_ = None;
+        attached_ = false;
+        keyboard_borrowed_ = false;
+        taken_keys_.reset();
+#if SK_MILESTONE >= 160
+        retry_.cancel();
+#endif
+        gpu_ready_ = false;
+        const auto alive = pointer_.alive_token();
+        invalidate_gpu_surface();
+        if (!*alive) return;
+        skia_.reset();
+        gpu_.reset();
+        abandon_input();
+    }
+
+    // The key events are the DAW's unless this window has the keyboard: a
+    // window that selects them takes them from the DAW whenever the pointer is
+    // over it.
+    void select_events(bool keys) {
+        XSelectInput(display_, window_,
+                     ExposureMask | StructureNotifyMask | ButtonPressMask | ButtonReleaseMask |
+                         PointerMotionMask | EnterWindowMask | LeaveWindowMask | FocusChangeMask |
+                         (keys ? KeyPressMask | KeyReleaseMask : NoEventMask));
+    }
 
     // Closes an open dropdown and ends any press, when no release may arrive.
     // Returns false when a callback destroyed this host.
@@ -375,25 +442,37 @@ private:
     // decline.
     void sync_keyboard(Time time) {
         if (!root_overlay_owns_keyboard(root_)) {
-            return_keyboard();
+            // The key that closed it is still down: the DAW never saw its
+            // press, so its release ends here too.
+            if (taken_keys_.none()) return_keyboard();
             return;
         }
         if (keyboard_borrowed_) return;
         XGetInputFocus(display_, &previous_focus_, &previous_revert_);
         if (previous_focus_ == window_) return;
-        const IgnoreXErrors ignore(display_);
+        select_events(true);
         XSetInputFocus(display_, window_, RevertToParent, time);
         keyboard_borrowed_ = true;
     }
 
     void return_keyboard() {
-        if (!std::exchange(keyboard_borrowed_, false) || !has_keyboard()) return;
-        const IgnoreXErrors ignore(display_);
+        const bool borrowed = keyboard_borrowed_;
+        if (!borrowed) return;
+        const bool ours = has_keyboard();
+        keyboard_gone();
+        if (!ours) return;
         returned_focus_serial_ = NextRequest(display_);
         XSetInputFocus(display_, previous_focus_, previous_revert_, CurrentTime);
     }
 
+    void keyboard_gone() {
+        keyboard_borrowed_ = false;
+        taken_keys_.reset();
+        select_events(false);
+    }
+
     bool has_keyboard() const {
+        if (!window_) return false;
         Window focused = None;
         int revert = 0;
         XGetInputFocus(display_, &focused, &revert);
@@ -402,15 +481,22 @@ private:
 
     void key_event(XKeyEvent& event) {
         const auto alive = pointer_.alive_token();
+        const bool down = event.type == KeyPress;
+        const std::size_t code = event.keycode % taken_keys_.size();
+        // Repeats and the release go where the press went.
+        const bool press_taken = taken_keys_[code];
+        bool taken = false;
         if (root_overlay_owns_keyboard(root_)) {
             const KeyEvent key{navigation_key_from(XLookupKeysym(&event, 0)),
-                               modifiers_from(event.state), event.type == KeyPress, false};
-            const auto disposition = route_plugin_key(root_, {key, /*is_function_key=*/true});
+                               modifiers_from(event.state), down, false};
+            taken = route_plugin_key(root_, {key, /*is_function_key=*/true}) !=
+                    PluginKeyDisposition::forward_to_host;
             if (!*alive) return;
-            if (disposition != PluginKeyDisposition::forward_to_host) {
-                sync_keyboard(event.time);
-                return;
-            }
+        }
+        taken_keys_[code] = down && (taken || press_taken);
+        if (press_taken || (down && taken)) {
+            sync_keyboard(event.time);
+            return;
         }
         // A key the host itself sent here must not bounce back to it.
         if (!event.send_event) forward_key(event);
@@ -424,7 +510,6 @@ private:
             if (XQueryTree(display_, window_, &root, &target, &children, &count) == 0) return;
             if (children) XFree(children);
         }
-        const IgnoreXErrors ignore(display_);
         XEvent forwarded{};
         forwarded.xkey = event;
         forwarded.xkey.window = target;
@@ -437,6 +522,7 @@ private:
     }
 
     bool paint() {
+        const IgnoreXErrors ignore(display_);
 #if SK_MILESTONE >= 160
         if (retry_.pending()) return false;
         // Seed from this attempt, never from a previous Skia frame.
@@ -507,6 +593,7 @@ private:
     HostPointerSession pointer_{root_};
     ClickCounter clicks_;
     bool keyboard_borrowed_ = false;
+    std::bitset<256> taken_keys_;  // held keys whose press an overlay took
     Window previous_focus_ = None;
     int previous_revert_ = RevertToNone;
     unsigned long returned_focus_serial_ = 0;
