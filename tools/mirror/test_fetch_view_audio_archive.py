@@ -116,8 +116,8 @@ class FetchTest(unittest.TestCase):
         descriptor.update(overrides)
         self.write_descriptor(descriptor)
 
-    def write_descriptor(self, descriptor: dict) -> None:
-        (self.root / fva.DESCRIPTOR_PATH).write_text(json.dumps(descriptor), encoding="utf-8")
+    def write_descriptor(self, descriptor: dict, platform: str = "darwin-arm64") -> None:
+        (self.root / fva.descriptor_path(platform)).write_text(json.dumps(descriptor), encoding="utf-8")
 
     def descriptor(self) -> dict:
         return json.loads((self.root / fva.DESCRIPTOR_PATH).read_text(encoding="utf-8"))
@@ -131,6 +131,65 @@ class FetchTest(unittest.TestCase):
 
     def fetch(self) -> dict:
         return fva.fetch(self.root, REPO, self.out, str(self.gh), self.fetcher)
+
+    LINUX = "linux-arm64"
+    LINUX_TAG = f"artifact/pulp-view-audio-linux-arm64/{PULP_SHA}"
+
+    def pin_linux(self, manifest_platform: object = LINUX, **overrides: object) -> None:
+        """Pin the served assets as the Linux ARM64 release, beside the darwin one."""
+        darwin = (self.root / fva.DESCRIPTOR_PATH).read_bytes()
+        self.manifest.pop("platform", None)
+        if manifest_platform is not None:
+            self.manifest["platform"] = manifest_platform
+        self.publish(**{"platform": self.LINUX, "release_tag": self.LINUX_TAG, **overrides})
+        self.write_descriptor(self.descriptor(), self.LINUX)
+        (self.root / fva.DESCRIPTOR_PATH).write_bytes(darwin)
+
+    def fetch_linux(self) -> dict:
+        return fva.fetch(self.root, REPO, self.out, str(self.gh), self.fetcher, platform=self.LINUX)
+
+    def test_each_platform_is_pinned_by_its_own_descriptor(self) -> None:
+        with self.assertRaisesRegex(fva.Unusable, "linux-arm64 archive is not pinned yet"):
+            self.fetch_linux()
+        self.pin_linux()
+        path = self.root / "provenance/mirror/pulp-view-audio-archive-linux-arm64.json"
+        result = self.fetch_linux()
+        self.assertEqual(result["descriptor_sha256"], sha(path.read_bytes()))
+        self.assertTrue(all(url.startswith(f"https://github.com/{REPO}/releases/download/{self.LINUX_TAG}/")
+                            for url in self.urls))
+        self.assertNotEqual(path.read_bytes(), (self.root / fva.DESCRIPTOR_PATH).read_bytes())
+        self.assertEqual(fva.check_descriptor(self.root, REPO)[0]["release_tag"], TAG)
+
+    def test_a_linux_descriptor_cannot_pin_the_darwin_archive(self) -> None:
+        for change in ({"release_tag": TAG}, {"platform": "darwin-arm64"}, {"platform": "linux-x64"}):
+            with self.subTest(change=change):
+                self.pin_linux(**change)
+                with self.assertRaises(fva.Mismatch):
+                    self.fetch_linux()
+        self.assertEqual(self.urls, [])
+        # The darwin descriptor itself, copied under the Linux name.
+        self.write_descriptor(self.descriptor(), self.LINUX)
+        with self.assertRaisesRegex(fva.Mismatch, "pins platform 'darwin-arm64', not 'linux-arm64'"):
+            self.fetch_linux()
+
+    def test_the_attested_manifest_must_name_the_platform(self) -> None:
+        for recorded in (None, "darwin-arm64", "linux-x64"):
+            with self.subTest(recorded=recorded):
+                self.pin_linux(recorded)
+                self.out = Path(self.tmp.name) / f"out-{recorded}"
+                with self.assertRaisesRegex(fva.Mismatch, "manifest platform .* != 'linux-arm64'"):
+                    self.fetch_linux()
+        self.assertFalse(self.gh_log.exists())
+
+    def test_a_darwin_manifest_may_name_its_platform_but_no_other(self) -> None:
+        self.manifest["platform"] = "darwin-arm64"
+        self.publish()
+        self.fetch()
+        self.manifest["platform"] = self.LINUX
+        self.publish()
+        self.out = Path(self.tmp.name) / "other"
+        with self.assertRaisesRegex(fva.Mismatch, "manifest platform 'linux-arm64' != 'darwin-arm64'"):
+            self.fetch()
 
     def test_a_pinned_published_archive_is_verified(self) -> None:
         result = self.fetch()
