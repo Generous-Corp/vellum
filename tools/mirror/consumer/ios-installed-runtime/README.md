@@ -24,6 +24,7 @@ frame that never reached the screen.
 | `testStillWindowRedrawsWhenActive` | a window that asks for no frames is redrawn when the app returns |
 | `testStillEditorRedrawsWhenItsHostIsActive` | an editor does the same when the app that hosts its extension becomes active. The notification is posted by hand |
 | `testWindowDrawsAfterAFailedGpuStart` | a window whose first GPU start fails draws after a later one. Control: it stays blank when every start fails |
+| `testWindowReplacesALostGpu`, `testEditorReplacesALostGpu` | after a forced loss of the GPU the next change is drawn, three times in a row. Control: a fourth loss is not repaired |
 | `testRotation` | correct corners and touches in landscape, and after turning back |
 | `testBackgroundAndForeground` | three trips to the home screen, each followed by a touch and new frames |
 | `testDesignViewportMapsTouches` | a letterboxed page, with touches mapped into it |
