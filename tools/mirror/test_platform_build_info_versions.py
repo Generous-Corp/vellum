@@ -53,6 +53,26 @@ class PlatformBuildInfoVersionsTest(unittest.TestCase):
                 self.assertRaisesRegex(mirror_package.PlanError, "does not match the closure digest"):
             mirror_package.prepare_generated(repo, build_receipt, headers, Path(generated))
 
+    def test_linux_m161_records_reproduce_the_exported_build_info(self) -> None:
+        repo = HERE.parent.parent
+        _, receipt = mirror_package.newest_receipt(repo)
+        for platform in ("linux-arm64",):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as generated:
+                record, units = mirror_package.platform_closures.load_record(repo, platform)
+                build_receipt = mirror_package.platform_build_receipt(receipt, record)
+                self.assertEqual(build_receipt["pulp_sha"], LINUX_EXPORT_SHA)
+                self.assertEqual(build_receipt["build_info_version"], "1.307.0")
+                headers = [
+                    (name, {**closure, "generated_inputs": [
+                        row for row in closure.get("generated_inputs", []) if "build_info.hpp" in row["path"]
+                    ]})
+                    for name, closure in units
+                ]
+                self.assertTrue(any(closure["generated_inputs"] for _, closure in headers))
+                mirror_package.prepare_generated(repo, build_receipt, headers, Path(generated))
+                text = next(Path(generated).rglob("build_info.hpp")).read_text(encoding="utf-8")
+                self.assertRegex(text, r"kGitDirty\s*= false;")
+
     def test_the_linux_export_commit_has_its_sdk_version(self) -> None:
         self.assertEqual(mirror_package.PLATFORM_BUILD_INFO_VERSIONS.get(LINUX_EXPORT_SHA), "1.307.0")
 
