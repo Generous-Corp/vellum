@@ -370,6 +370,9 @@ both targets twice on Ubuntu for release and dry-run tags, compares the
 archives and retains separate per-ABI evidence. These archives do not prove
 installed consumption, lifecycle, input or Vulkan readback on a device.
 
+An Android SDK carries no emoji font of its own and draws color emoji with the
+device's font. A device with no system emoji font shows no color emoji.
+
 The normal builder refuses a dirty source tree so `source_commit` identifies
 the packaged bytes. Its explicit `--allow-dirty` mode exists for local testing
 and records `source_tree_clean=false` in metadata and evidence.

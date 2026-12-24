@@ -26,6 +26,14 @@
       "sha256": "c68eba2f13bdbfada6d58ed93377fd42412d25f092edd4e256d69c6dc64dde30"
     },
     {
+      "file": "provenance/framework/ports.d/android_gpu_surface.cpp~c907848d~1.json",
+      "sha256": "9e407849ee4eb77c0493716cf6280065735b6c424183d0d59f685fe2ad9e8351"
+    },
+    {
+      "file": "provenance/framework/ports.d/android_gpu_surface_jni.cpp~6b9f408a~1.json",
+      "sha256": "aa345a2a7c9f3337db9e4a66688f3a28453a98a8a234a2cf83de4a2a6b57dff3"
+    },
+    {
       "file": "provenance/framework/ports.d/avahi_backend.cpp~4730b555~1.json",
       "sha256": "6f1fda9dc48eee814ebd9aee0f4be33b05955804302e1d1b0c05db19d101a9a4"
     },
@@ -170,6 +178,10 @@
       "sha256": "b7df2a711934c75c9812a415b19d1fa56faca8235236c5a968c0cad3f7874f02"
     },
     {
+      "file": "provenance/framework/ports.d/gpu_compute.cpp~ba7c1fc5~3.json",
+      "sha256": "db112f1fff8042e637c9537410b42d039d0553e93f6fecffaf318ede2d352970"
+    },
+    {
       "file": "provenance/framework/ports.d/gpu_compute.hpp~529e299d~1.json",
       "sha256": "19846c1d69665f01e6d352c5a33f8bceecea66b4e775eead01fe5fb57d2b83e5"
     },
@@ -180,6 +192,14 @@
     {
       "file": "provenance/framework/ports.d/gpu_diagnostics.cpp~fecbc5b8~1.json",
       "sha256": "63b974bdbff97ecabfe375784615f2aec1c838245f307436b936ccd46fcaa60e"
+    },
+    {
+      "file": "provenance/framework/ports.d/gpu_diagnostics.cpp~fecbc5b8~2.json",
+      "sha256": "743cf4567ece41bccc44036a98a8660974980b5dc1c7ae984dcd01b322d95ccc"
+    },
+    {
+      "file": "provenance/framework/ports.d/gpu_error_scopes.cpp~3a8d82e3~1.json",
+      "sha256": "3157cb7023c19d614b9f5f6b4144a713b27c90c67510b6826fec9ccdf7194066"
     },
     {
       "file": "provenance/framework/ports.d/gpu_pass.cpp~3da74d43~1.json",
@@ -198,6 +218,10 @@
       "sha256": "af102e8fa4db700d6c94c5f63ecf27504ff2d3b0702a96ecb13acbb42da50128"
     },
     {
+      "file": "provenance/framework/ports.d/gpu_pass.cpp~3da74d43~5.json",
+      "sha256": "ff30a9c86425a6ab6eee6dc3d8256dbd89e60cc00520f47b882232f984388dda"
+    },
+    {
       "file": "provenance/framework/ports.d/gpu_pass_internal.hpp~203cc501~1.json",
       "sha256": "152b7ca2c38d1e5febb405374be70d73c690b95bde9d08f391a3329a133522c1"
     },
@@ -206,12 +230,20 @@
       "sha256": "9ce689cfd0e7a870f331cc9bc850b441b1c5abbca250dd749f07ff3c334c12fb"
     },
     {
+      "file": "provenance/framework/ports.d/gpu_proc_installer.cpp~fa71dd6e~2.json",
+      "sha256": "9896c7ea7398f3ca2ab86eed4b01864fb571651435c244e7632bfd032dff8e66"
+    },
+    {
       "file": "provenance/framework/ports.d/gpu_proc_installer.hpp~a2752bdd~1.json",
       "sha256": "e24350fd55e32709d087e3dadea71df1a3edbe2816fe1800b08a40f22dee4479"
     },
     {
       "file": "provenance/framework/ports.d/gpu_proc_installer_native.cpp~a5bc0061~1.json",
       "sha256": "2a19e1088f07d41d553b677eacf21400129462565fed95b811d8ec166ee970c4"
+    },
+    {
+      "file": "provenance/framework/ports.d/gpu_proc_installer_native.cpp~a5bc0061~2.json",
+      "sha256": "a5b1fa8b4771cf5541f9bcba05aae5ed0672e648c372176b8fcbdf1144ac0b7e"
     },
     {
       "file": "provenance/framework/ports.d/gpu_proc_installer_registry.hpp~ccf072b5~1.json",
@@ -230,12 +262,24 @@
       "sha256": "fd9fbdcdd5fc17bc5b05787250b20ad65f8a916f207d5520fad7de18a76a85ec"
     },
     {
+      "file": "provenance/framework/ports.d/gpu_readback.cpp~22501a9c~4.json",
+      "sha256": "e5163c16f075cbfdfa18567f735b07ab4d92403ef6411cba178a2a2406e4eb1a"
+    },
+    {
       "file": "provenance/framework/ports.d/gpu_startup_report.cpp~7f3a8319~1.json",
       "sha256": "7b738dab0ab012a464874dc523c1337402822e1a64f6d4c6a0eeae001d0c15a8"
     },
     {
+      "file": "provenance/framework/ports.d/gpu_startup_report.cpp~7f3a8319~2.json",
+      "sha256": "e19518a2f195df866d1c70e04fe5f4f004f6cf6b9878c8f7ee460b70f5267636"
+    },
+    {
       "file": "provenance/framework/ports.d/gpu_surface_dawn.cpp~b41bad83~1.json",
       "sha256": "de48bd6411393a5a99006c67ad359c1f5c9d7e07c51c09519ad667d94e1f9fd8"
+    },
+    {
+      "file": "provenance/framework/ports.d/gpu_surface_dawn.cpp~b41bad83~2.json",
+      "sha256": "123ff8bb7c6efc0f472b4a4f2aeefbe4bcd54fcb3ca17c707d6828f76c22ce75"
     },
     {
       "file": "provenance/framework/ports.d/hit_test.hpp~f4bc609d~1.json",
@@ -542,12 +586,20 @@
       "sha256": "e7ed78c800cd734d73d59765070afa2f7ca135d872fc1775f29b2143acff1159"
     },
     {
+      "file": "provenance/framework/ports.d/render_loop_android.cpp~361f10ab~1.json",
+      "sha256": "048dcfef4a50f6dd04457ef7f6045c33174bcb32d74d955614c467d17d625b75"
+    },
+    {
       "file": "provenance/framework/ports.d/render_loop_apple.mm~729d7ab5~1.json",
       "sha256": "bfff2f540b94f26f4292ef82c18703abb49cf1e96a464b59c0bb329808a7c468"
     },
     {
       "file": "provenance/framework/ports.d/screenshot_skia.cpp~b4884005~1.json",
       "sha256": "806dfe3dd4d401992f714271488c34cd7c3e694a2193c590f45cb10c3d88f08e"
+    },
+    {
+      "file": "provenance/framework/ports.d/screenshot_skia.cpp~b4884005~2.json",
+      "sha256": "a862c2e7699ceeea28f1cc42ce61813d10cdfa4b761948eae72dbb011e4f91d2"
     },
     {
       "file": "provenance/framework/ports.d/skia_chromium_raw_ptr_compat.cpp~0e3f90e3~1.json",
