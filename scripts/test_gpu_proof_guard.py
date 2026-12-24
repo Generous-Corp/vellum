@@ -343,7 +343,7 @@ class MainProofTests(unittest.TestCase):
         self.assertEqual(posts[-1][0], f"repos/{REPO}/issues")
         self.assertEqual(posts[-1][1]["title"], guard.MAIN_PROOF_ISSUE_TITLE)
         body = posts[-1][1]["body"]
-        for fragment in ("runs/2", "compare/ggg...bbb", "Last green", "<!-- main-proof-run: 2 -->"):
+        for fragment in ("runs/2", "compare/ggg...bbb", "Last green", "<!-- main-proof-run: 2 failed -->"):
             self.assertIn(fragment, body)
         open_issue = [{"number": 7, "title": guard.MAIN_PROOF_ISSUE_TITLE, "body": body},
                       {"number": 9, "title": guard.MAIN_PROOF_ISSUE_TITLE, "body": ""},
@@ -380,6 +380,125 @@ class MainProofTests(unittest.TestCase):
         self.assertEqual(guard.main_proof(repository=REPO, max_gap_hours=30, api=api, now=NOW)["alarms"], [])
         self.assertEqual(len(seen), 2)
         self.assertTrue(all("branch=main" in path and guard.WORKFLOW_FILE in path for path in seen), seen)
+
+
+def nightly_jobs(*failed, step=None, **conclusions):
+    """A nightly's jobs: the proof and the Intel leg, green but for `failed`."""
+    names = {"gpu-macos-arm64": "success", "sterile-consumer": "success", "sdk-intel-release": "success",
+             **dict.fromkeys(failed, "failure"), **{key.replace("_", "-"): value for key, value in conclusions.items()}}
+    return [{"name": name, "conclusion": conclusion, "steps": [
+        {"name": "Check out", "conclusion": "success"}, {"name": step or "Run it", "conclusion": conclusion}]}
+        for name, conclusion in names.items()]
+
+
+class NightlyVerdictTests(unittest.TestCase):
+    """One failure, one issue: release-watchdog.yml reports the release legs and the reproducibility step."""
+
+    CASES = (
+        (nightly_jobs("sdk-intel-release"), "success"),
+        (nightly_jobs("gpu-macos-arm64", step=guard.REPRODUCIBLE_STEP, sterile_consumer="skipped"), "neutral"),
+        (nightly_jobs("gpu-macos-arm64", "sdk-intel-release", step=guard.REPRODUCIBLE_STEP,
+                      sterile_consumer="skipped"), "neutral"),
+        (nightly_jobs("gpu-macos-arm64", sterile_consumer="skipped"), None),
+        (nightly_jobs("gpu-macos-arm64", "sdk-intel-release", sterile_consumer="skipped"), None),
+        (nightly_jobs("sterile-consumer", "sdk-intel-release"), None),
+        (nightly_jobs("sdk-intel-release", sterile_consumer="skipped"), None),
+        # A failed job that is neither a leg nor the proof is not the watchdog's.
+        (nightly_jobs("sdk-intel-release", other="failure"), None),
+        (nightly_jobs("gpu-macos-arm64", step=guard.REPRODUCIBLE_STEP, sterile_consumer="skipped", other="failure"),
+         None),
+        (nightly_jobs(), None), ([], None))
+
+    def test_the_verdict_is_the_proofs_own(self) -> None:
+        spec = importlib.util.spec_from_file_location("gpu_proof_periodic", ROOT / "scripts/gpu_proof_periodic.py")
+        periodic = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(periodic)
+        for number, (jobs, verdict) in enumerate(self.CASES):
+            with self.subTest(case=number):
+                self.assertEqual(guard.nightly_verdict(jobs), verdict)
+                self.assertEqual(periodic.nightly_verdict(jobs), verdict)
+        for name in ("PROOF_JOBS", "RELEASE_LEG", "REPRODUCIBLE_STEP"):
+            self.assertEqual(getattr(guard, name), getattr(periodic, name))
+        self.assertIn(f"- name: {guard.REPRODUCIBLE_STEP}\n", (ROOT / ".github/workflows/gpu-macos.yml").read_text())
+
+    def alarms(self, runs, jobs):
+        def api(path):
+            if "/jobs" in path:
+                if isinstance(jobs, Exception):
+                    raise jobs
+                self.read.append(path)
+                return {"jobs": jobs}
+            return {"workflow_runs": [dict(row) for row in runs if f"event={row['event']}&" in path]}
+
+        self.read = []
+        return guard.main_proof(repository=REPO, max_gap_hours=30, api=api, now=NOW)
+
+    def test_a_failure_the_watchdog_reports_opens_no_second_issue(self) -> None:
+        runs = [main_run(3, "failure", hours_ago=2), main_run(1, "success", hours_ago=26)]
+        for jobs, green in ((nightly_jobs("sdk-intel-release"), 3), (self.CASES[1][0], 1)):
+            report = self.alarms(runs, jobs)
+            self.assertEqual(report["alarms"], [])
+            self.assertEqual(report["last_green"]["id"], green)
+            self.assertEqual(len(self.read), 1)
+
+    def sync(self, report, body):
+        """What the watch does to an open issue with this body: its answer, the comments and the edits."""
+        posts, patches = [], []
+        issue = {"number": 7, "title": guard.MAIN_PROOF_ISSUE_TITLE, "body": body}
+        outcome = guard.sync_main_proof_issue(REPO, report, lambda path: [issue],
+                                              lambda path, payload: posts.append(payload),
+                                              lambda path, payload: patches.append(payload))
+        return outcome, posts, patches
+
+    def test_nightlies_without_a_verdict_do_not_hide_the_gap(self) -> None:
+        unproven = self.CASES[1][0]
+        green = main_run(1, "success", hours_ago=50)
+        runs = [main_run(3, "failure", hours_ago=2), main_run(2, "failure", hours_ago=26), green]
+        report = self.alarms(runs, unproven)
+        self.assertEqual(len(report["alarms"]), 1)
+        self.assertIn("no full proof of main started since", report["alarms"][0])
+        # Twenty of them, with an old green, one still running, and no green at all.
+        nights = [main_run(100 - day, "failure", hours_ago=2 + 24 * day) for day in range(20)]
+        running = main_run(200, None, hours_ago=1, status="in_progress")
+        for name, case in {"old green": [*nights, main_run(1, "success", hours_ago=500)], "no green": nights,
+                           "running": [running, *nights, main_run(1, "success", hours_ago=500)],
+                           "running, no green": [running, *nights]}.items():
+            with self.subTest(case=name):
+                report = self.alarms(case, unproven)
+                self.assertEqual(len(report["alarms"]), 1)
+                outcome, _, patches = self.sync(report, "<!-- main-proof-run: 50 failed -->")
+                self.assertNotIn("closed", outcome)
+                self.assertNotIn("state", patches[0])
+        # A first run still running is no alarm.
+        self.assertEqual(self.alarms([running], unproven)["alarms"], [])
+
+    def test_only_a_newer_green_proof_closes_the_issue(self) -> None:
+        # The gap was reported against green run 1; a run that merely started does not answer it.
+        gap = self.alarms([main_run(1, "success", hours_ago=31)], [])
+        self.assertEqual(len(gap["alarms"]), 1)
+        body = guard.main_proof_body(gap)
+        started = [main_run(2, None, hours_ago=0.5, status="in_progress"), main_run(1, "success", hours_ago=31)]
+        report = self.alarms(started, [])
+        self.assertEqual(report["alarms"], [])
+        outcome, posts, patches = self.sync(report, body)
+        self.assertIn("stays open", outcome)
+        self.assertEqual((posts, patches), ([], []))
+        report = self.alarms([main_run(2, "success", hours_ago=0.5), main_run(1, "success", hours_ago=31)], [])
+        self.assertIn("closed issue 7", self.sync(report, body)[0])
+        # A failure is answered by a later green, or by its own re-run, and not by an older green.
+        failed = guard.main_proof_body(self.alarms([main_run(5, "failure", hours_ago=2)], nightly_jobs("gpu-macos-arm64")))
+        for number, closes in ((4, False), (5, True), (6, True)):
+            report = self.alarms([main_run(number, "success", hours_ago=2)], [])
+            with self.subTest(green=number):
+                self.assertEqual("closed issue 7" in self.sync(report, failed)[0], closes)
+
+    def test_a_failed_proof_an_unreadable_one_and_a_dispatch_still_alarm(self) -> None:
+        failed = [main_run(3, "failure", hours_ago=2)]
+        self.assertEqual(len(self.alarms(failed, nightly_jobs("gpu-macos-arm64"))["alarms"]), 1)
+        for unreadable in (OSError("gh"), None, [None], {"message": "no"}):
+            self.assertEqual(len(self.alarms(failed, unreadable)["alarms"]), 1)
+        self.assertEqual(len(self.alarms([main_run(3, "cancelled", hours_ago=2)],
+                                         nightly_jobs(sdk_intel_release="cancelled"))["alarms"]), 1)
 
 
 class MainProofWorkflowTests(unittest.TestCase):

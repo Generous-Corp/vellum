@@ -73,46 +73,79 @@ jobs:
           set -euo pipefail
           title="Release pipeline failed: $WORKFLOW"
           advice="A release cannot complete while this fails. A pushed release tag is frozen: when its own pipeline cannot pass, retire the tag in \`provenance/retired-release-tags.json\` and release the next version."
+          rehearsal="Release rehearsal failed: $WORKFLOW"
+          rehearsal_advice="No release tag was made. Land the fix, and the reconcile that covers it starts the next dry run. For an infrastructure failure, use Re-run all jobs on the \`Sign the release tag\` run that made this dry run."
           nightly=()
-          if [ "$WORKFLOW" = "Sign the release tag" ]; then
-            advice="Unless the run says it pushed one, no release tag was made. A refusal names what refused it: land the fix, and the reconcile that covers it tries again."
-          fi
-          # A finalizer run's event and branch are the same for a dry run and a release.
-          if [ "$WORKFLOW" = "Finalize immutable SDK release" ]; then
-            advice="If a dry run started this, no release tag was made: land the fix, and the reconcile that covers it starts the next dry run. $advice"
-          fi
+          # The issues a successful run closes.
+          closes=("$title")
+          # The tag workflow and the finalizer serve releases and dry runs, and
+          # their event and branch are the same for both, so their jobs tell.
+          case "$WORKFLOW" in
+            "Sign the release tag"|"Finalize immutable SDK release")
+              jobs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
+                --jq '.jobs[] | "\(.name)=\(.conclusion)"')" || jobs=""
+              passed() { grep -qxF "$1=success" <<< "$jobs"; }
+              failed() { grep -E "^($1)=" <<< "$jobs" | grep -qvE '=(success|skipped|neutral|null)$'; }
+              closes=()
+              ;;
+          esac
+          case "$WORKFLOW" in
+            "Sign the release tag")
+              advice="Unless the run says it pushed one, no release tag was made. A refusal names what refused it: land the fix, and the reconcile that covers it tries again."
+              # Most successful runs sign nothing, which proves nothing.
+              if passed sign-release-tag; then closes+=("$title"); fi
+              if passed sign-dry-run-tag; then closes+=("$rehearsal"); fi
+              if failed 'dry-run-gate|dry-run-policy-check|sign-dry-run-tag' \
+                && ! failed 'select-release-commit|release-policy-check|sign-release-tag'; then
+                title="$rehearsal"
+                advice="$rehearsal_advice"
+              fi
+              ;;
+            "Finalize immutable SDK release")
+              # Only a dry run's finalizer runs clean-dry-run.
+              if passed clean-dry-run || failed clean-dry-run; then
+                title="$rehearsal"
+                advice="$rehearsal_advice"
+              elif [ -z "$jobs" ]; then
+                advice="The run's jobs could not be read. If a dry run started it, no release tag was made. $advice"
+              fi
+              # After a failed GPU run only the cleanup runs, and that proves nothing.
+              if passed finalize-sdk-release; then closes+=("$title"); fi
+              ;;
+          esac
           case "$EVENT:$HEAD_BRANCH" in
             push:dry-run/v*)
-              title="Release rehearsal failed: $WORKFLOW"
-              advice="No release tag was made. Land the fix, and the reconcile that covers it starts the next dry run. For an infrastructure failure, use Re-run all jobs on the \`Sign the release tag\` run that made this dry run."
+              title="$rehearsal"
+              closes=("$title")
+              advice="$rehearsal_advice"
               ;;
             schedule:*)
               if [ "$WORKFLOW" = "Locked macOS GPU proof" ]; then
                 title="Nightly release legs failed"
+                closes=("$title")
                 advice="The next release will be refused until this is fixed."
                 nightly=(--nightly)
               fi
               ;;
           esac
-          existing="$(TITLE="$title" gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open \
-            -f per_page=100 --paginate \
-            --jq '.[] | select(.pull_request == null and .title == env.TITLE) | .number' | head -n 1)"
+          open_issue() {
+            TITLE="$1" gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open \
+              -f per_page=100 --paginate \
+              --jq '.[] | select(.pull_request == null and .title == env.TITLE) | .number' | head -n 1
+          }
           case "$CONCLUSION" in
             success)
-              # Most successful runs of the tag workflow sign nothing, which proves nothing.
-              if [ -n "$existing" ] && [ "$WORKFLOW" = "Sign the release tag" ]; then
-                signed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
-                  --jq '.jobs[] | select((.name | test("^sign-")) and .conclusion == "success") | .name')"
-                [ -n "$signed" ] || existing=""
-              fi
-              if [ -n "$existing" ]; then
+              for name in ${closes[@]+"${closes[@]}"}; do
+                existing="$(open_issue "$name")"
+                [ -n "$existing" ] || continue
                 gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$existing/comments" \
                   -f body="$WORKFLOW succeeded again: $RUN_URL (\`$HEAD_SHA\`). Closing." > /dev/null
                 gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$existing" \
                   -f state=closed -f state_reason=completed > /dev/null
-              fi
+              done
               ;;
             failure|timed_out|startup_failure)
+              existing="$(open_issue "$title")"
               # An unreadable run is still reported, without its jobs.
               if ! python3 -I scripts/release_dry_run.py failures --run-id "$RUN_ID" \
                 ${nightly[@]+"${nightly[@]}"} > "$RUNNER_TEMP/failures.md"; then
@@ -136,7 +169,7 @@ jobs:
                 echo
                 echo "$advice"
                 echo
-                echo "_This issue closes on the next successful run._"
+                echo "_This issue closes on the next successful run of the same kind._"
               } > "$RUNNER_TEMP/body.md"
               if [ -n "$existing" ]; then
                 gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$existing" \

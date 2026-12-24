@@ -206,7 +206,8 @@ Two workflows make a missing release loud instead of silent:
 
 - `release-watchdog.yml` opens one issue per workflow (`Release pipeline failed: <name>`) when `version-at-land.yml`
   or `release-tag.yml` fails on `main`, or when the GPU proof, provenance or SDK finalizer fails for a release tag,
-  and closes it on the next successful run. A failed dry run has its own issue (`Release rehearsal failed: <name>`),
+  and closes it on the next successful run of the same kind: a green dry run never closes a real release's issue.
+  A failed dry run has its own issue (`Release rehearsal failed: <name>`),
   and so has the nightly GPU proof when a release leg or the reproducibility check fails
   (`Nightly release legs failed`). The issue names each failed job, its step, its first error and an owner (the
   `VELLUM_PIPELINE_OWNER` repository variable), and every further failure adds a comment.
