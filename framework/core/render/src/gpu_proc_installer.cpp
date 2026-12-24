@@ -15,6 +15,7 @@
 // Declared in gpu-runtime's private detail/editor_dawn_procs.hpp.
 namespace gpu_runtime {
 bool dawn_bootstrap_was_refused(std::string* reason);
+bool dawn_proc_installer_is_registered();
 }
 #endif
 
@@ -80,7 +81,11 @@ bool ensure_editor_dawn_procs(std::string* error) {
     if (ensure_dawn_procs(&reason))
         return true;
     std::string refusal;
-    if (gpu_runtime::dawn_bootstrap_was_refused(&refusal))
+    if (gpu_runtime::dawn_proc_installer_is_registered())
+        reason = "an installer was registered with gpu_runtime::set_dawn_proc_installer(), which "
+                 "this device layer does not ask; register it with "
+                 "vellum::render::set_dawn_proc_installer()";
+    else if (gpu_runtime::dawn_bootstrap_was_refused(&refusal))
         reason = "a Dawn bootstrap was refused: " + refusal;
     else if (!registry().has_host_installer() &&
              gpu_runtime::register_native_dawn_bootstrap({}, &reason) && ensure_dawn_procs(&reason))
