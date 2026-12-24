@@ -49,10 +49,10 @@ jobs:
         shell: bash
         run: |
           set +e -uo pipefail
-          run() { exe="$(find "$RUNNER_TEMP/build" -name vellum-framework-widget-bridge-test -type f | head -1)"; "$exe" > out.txt 2>&1; c=$?; echo "$1 exit $c"; grep -aE 'failed|FAIL|runs, hook' out.txt | cut -c1-300; tail -2 out.txt; }
+          run() { exe="$(find "$RUNNER_TEMP/build" -name vellum-framework-widget-bridge-test -type f | head -1)"; "$exe" > "$RUNNER_TEMP/out.txt" 2>&1; c=$?; echo "$1 exit $c"; grep -aE 'failed|FAIL|runs, hook' "$RUNNER_TEMP/out.txt" | cut -c1-300; tail -2 "$RUNNER_TEMP/out.txt"; }
           run "=== with the fix"; good=$c
           git checkout -q 8719f56b51121c63526fe8a93ef5f96bc3aa745e -- framework/core/view/src/widget_bridge/bridge_dispatch.cpp framework/core/view/src/widget_bridge.cpp framework/core/view/js/web-compat-document.js
-          cmake "$RUNNER_TEMP/build" > configure.txt 2>&1 || { tail -30 configure.txt; exit 1; }
-          cmake --build "$RUNNER_TEMP/build" --parallel 3 --target vellum-framework-widget-bridge-test > build.txt 2>&1 || { tail -30 build.txt; exit 1; }
+          cmake "$RUNNER_TEMP/build" > "$RUNNER_TEMP/configure.txt" 2>&1 || { tail -30 "$RUNNER_TEMP/configure.txt"; exit 1; }
+          cmake --build "$RUNNER_TEMP/build" --parallel 3 --target vellum-framework-widget-bridge-test > "$RUNNER_TEMP/build.txt" 2>&1 || { tail -30 "$RUNNER_TEMP/build.txt"; exit 1; }
           run "=== without the fix"
           [ "$good" = 0 ] && [ "$c" != 0 ]
