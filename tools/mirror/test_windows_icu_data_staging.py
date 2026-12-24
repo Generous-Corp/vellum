@@ -49,7 +49,8 @@ class IcuDataStagingTest(unittest.TestCase):
         done, work = configure_and_build({"build/share/other.dat": "x"})
         try:
             self.assertNotEqual(done.returncode, 0)
-            self.assertIn("carries no icudtl.dat", done.stderr)
+            # CMake wraps a message at a column, so the path's length moves the break.
+            self.assertIn("carries no icudtl.dat", " ".join(done.stderr.split()))
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
