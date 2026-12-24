@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdio>
 
 #ifdef _WIN32
 
@@ -267,6 +268,7 @@ public:
     // IRangeValueProvider
     IFACEMETHODIMP SetValue(double val) override {
         Call call(*this);
+        std::fprintf(stderr, "PROBE provider SetValue called valid=%d disabled=%d\n", static_cast<int>(static_cast<bool>(call)), static_cast<int>(call && is_disabled(call.view())));
         if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
         // IsEnabled reports false for a disabled View, so a client holding
         // this pattern from before the View was disabled must not write.
@@ -297,6 +299,7 @@ public:
         // a Knob with no value interface at all.
         Call call(*this);
         if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
+        std::fprintf(stderr, "PROBE provider IsReadOnly asked disabled=%d\n", static_cast<int>(is_disabled(call.view())));
         *pRetVal = uia::is_read_only(role_or_none(call.view()),
                                      value_iface(call.view()) != nullptr,
                                      editable_text_iface(call.view()) != nullptr) ||
@@ -346,6 +349,7 @@ public:
         // this every Narrator edit was rejected while get_IsReadOnly claimed
         // the field was editable.
         Call call(*this);
+        std::fprintf(stderr, "PROBE provider SetValue called valid=%d disabled=%d\n", static_cast<int>(static_cast<bool>(call)), static_cast<int>(call && is_disabled(call.view())));
         if (!call) return UIA_E_ELEMENTNOTAVAILABLE;
         if (is_disabled(call.view())) return UIA_E_ELEMENTNOTENABLED;
         auto* tif = editable_text_iface(call.view());
