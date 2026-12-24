@@ -1941,6 +1941,28 @@ class InstalledSdkLauncher(unittest.TestCase):
             self.assertEqual((code, payload["status"]), (4, "capability_unavailable"), payload)
             self.assertIn("needs Node.js 20 or newer on PATH", payload["message"])
 
+    def test_an_unpacked_sdk_refuses_a_project_that_pins_an_artifact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            extracted = self.extract_sdk(root, "test-host")
+            env = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
+            env["VELLUM_SDK_ROOT"] = str(extracted)
+            project = root / "project"
+            cli = [sys.executable, str(extracted / "vellum_cli.py"), "--json"]
+            subprocess.run([*cli, "create", "Pinned", "--directory", str(project)],
+                           cwd=root, env=env, capture_output=True, text=True, check=True)
+            lock_path = project / "framework.lock"
+            lock = json.loads(lock_path.read_text(encoding="utf-8"))
+            self.assertIs(lock["framework"]["artifact"]["verified"], False)
+            lock["framework"]["artifact"] = {
+                "verified": True, "sha256": "a" * 64, "target": "test-host", "sourceCommit": "b" * 40}
+            lock_path.write_text(json.dumps(lock), encoding="utf-8")
+            source = builder.REPO / "fixtures/design-ir/revision-a.source.json"
+            completed = subprocess.run([*cli, "import", str(source), "--source-type", "figma"],
+                                       cwd=project, env=env, capture_output=True, text=True)
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertEqual(json.loads(completed.stdout)["status"], "sdk_artifact_mismatch")
+
     def test_an_installed_sdk_that_lost_its_launchers_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

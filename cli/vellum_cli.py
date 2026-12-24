@@ -946,7 +946,7 @@ def runs_from_unpacked_archive() -> bool:
     root = Path(__file__).resolve().parent
     return (Path(configured).expanduser().resolve() == root
             and (root / "metadata.json").is_file() and (root / "vellum_backend.py").is_file()
-            and not (root / "install-manifest.json").exists() and not (root / "bin").exists())
+            and not any(os.path.lexists(root / name) for name in ("install-manifest.json", "bin")))
 
 
 def locate_backend() -> Path | None:
@@ -1069,6 +1069,18 @@ def validate_project_sdk(
     lock: dict[str, Any], sdk: tuple[Path, dict[str, Any], dict[str, Any]] | None,
 ) -> None:
     if sdk is None:
+        if runs_from_unpacked_archive() and lock["framework"]["artifact"]["verified"]:
+            raise CliFailure(
+                "Project pins a verified Vellum SDK artifact, but this SDK was unpacked and never installed, "
+                "so its artifact cannot be compared.",
+                status="sdk_artifact_mismatch",
+                exit_code=EXIT_PROJECT,
+                diagnostics=[{
+                    "level": "error",
+                    "code": "artifact_pin_mismatch",
+                    "message": f"Install the exact artifact SHA pinned by {LOCK_NAME} and use that SDK.",
+                }],
+            )
         return
     sdk_root, metadata, install_manifest = sdk
     locked_version = lock["framework"]["version"]

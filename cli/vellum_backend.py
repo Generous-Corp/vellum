@@ -97,12 +97,13 @@ def unpacked_archive(root: Path) -> bool:
     """Whether this dispatcher runs from an SDK archive that was never installed.
 
     The installer writes the `bin/` launchers and the install manifest, so an
-    installed SDK that lost a launcher is refused instead of served from here.
+    installed SDK that lost only one of them is refused instead of served from
+    here.
     """
     if not os.environ.get("VELLUM_SDK_ROOT"):
         return True
     return (root == Path(__file__).resolve().parent
-            and not (root / "install-manifest.json").exists() and not (root / "bin").exists())
+            and not any(os.path.lexists(root / name) for name in ("install-manifest.json", "bin")))
 
 
 def backend_invocation(root: Path, command: str, arguments: list[str]) -> list[str]:
