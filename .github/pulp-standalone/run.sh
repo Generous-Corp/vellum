@@ -37,7 +37,7 @@ assert s.count(old) == 1, (old, s.count(old))
 open(p, "w", encoding="utf-8", newline="").write(s.replace(old, new))
 PY
 }
-control() { # name file old new: the native test must run and fail
+control() { # name file old new [step]: the native test must run and fail, at that step
   echo "=== control: $1"
   replace "$2" "$3" "$4"
   build control
@@ -46,6 +46,8 @@ control() { # name file old new: the native test must run and fail
   git checkout -q -- "$2"
   test $rc -ne 0
   grep -qE "tests failed out of" ctest-control.log
+  last=$(grep -oE "step: .*" ctest-control.log | tail -1 | tr -d '\r'); echo "=== last $last"
+  [ -z "${5:-}" ] || test "$last" = "step: $5"
   echo "=== control failed as it must: $1"
 }
 case $step in
@@ -61,12 +63,13 @@ test)
   ctest --test-dir build -R "$native" --no-tests=error -V 2>&1 | cut -c1-400 ;;
 controls)
   control "the editor is not told of a resize" ${P}_window.cpp \
-    "if (echo || width < 1 || height < 1)" "if (echo || width > 0 || height < 1)"
+    "if (echo || width < 1 || height < 1)" "if (echo || width > 0 || height < 1)" "the child follows the window"
   if [ "${RUNNER_OS:-}" = Windows ]; then
     control "no frames while the window is moved" ${P}_window.cpp \
-      "            live.frame_(event->window.windowID);" "            (void)live;"
+      "            live.frame_(event->window.windowID);" "            (void)live;" \
+      "the editor ticks while the user moves the window"
     control "minimized settings are only raised" ${P}_window.cpp \
-      "SDL_RestoreWindow(window_);" "{}"
+      "SDL_RestoreWindow(window_);" "{}" "the shortcut brings minimized settings back"
   else
     control "Ctrl shortcuts are not taken" ${P}_events.cpp \
       "        if (!event.is_repeat && item.action)" "        if (false)"

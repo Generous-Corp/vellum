@@ -2861,10 +2861,10 @@ index 0000000000..c7d2e8d2ed
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_native.cpp b/test/test_standalone_contract_editor_sdl_native.cpp
 new file mode 100644
-index 0000000000..25ff773561
+index 0000000000..5f51d2b2f2
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_native.cpp
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,470 @@
 +// test_standalone_contract_editor_sdl_native.cpp: the contract-editor standalone on
 +// Windows and Linux with a real window and a real child window in it. The
 +// child treats the keyboard as an editor that owns it does: on Linux it takes
@@ -2883,6 +2883,7 @@ index 0000000000..25ff773561
 +
 +#include <SDL3/SDL.h>
 +
++#include <cstdio>
 +#include <functional>
 +#include <memory>
 +#include <string>
@@ -3297,6 +3298,8 @@ index 0000000000..25ff773561
 +            return;
 +        if (!acted) {
 +            acted = true;
++            // Printed at once: a run that hangs still names its step.
++            std::fprintf(stderr, "step: %s\n", steps[step].name);
 +            steps[step].act();
 +            return;
 +        }
