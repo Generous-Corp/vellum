@@ -1101,6 +1101,9 @@ function materialize(value, runtime, path) {
         node.component = value.props.component;
         node.properties = cloneJson(value.props.properties, `${path}.properties`);
     }
+    if (value.props.importedFormState !== undefined) {
+        node.importedFormState = cloneJson(value.props.importedFormState, `${path}.importedFormState`);
+    }
     for (const property of ['accessibilityLabel', 'accessibilityValue']) {
         if (value.props[property] !== undefined && typeof value.props[property] !== 'string') {
             throw new TypeError(`${path}.${property} must be a string`);
