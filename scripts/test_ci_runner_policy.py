@@ -89,10 +89,6 @@ EXPECTED_RUNNERS = {
     "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
-    "sdk-linux-arm64.yml": (
-        "VELLUM_LINUX_ARM64_SDK_RUNS_ON_JSON",
-        '["ubuntu-24.04-arm"]',
-    ),
     "version-at-land.yml": ("__hosted__", "ubuntu-latest"),
     "windows.yml": ("__hosted__", "windows-2022"),
     "workflow-lint.yml": ("__hosted__", "ubuntu-latest"),

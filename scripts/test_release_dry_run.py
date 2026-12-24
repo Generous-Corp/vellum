@@ -1398,14 +1398,14 @@ class GreenRehearsal(unittest.TestCase):
                          {"name": dry.SIGN_JOB, "status": status, "conclusion": conclusion, "started_at": self.SIGNED}]
 
     def dry_run(self, tag: str = DRY_TAG, commit: str | None = None, created: str = "2026-12-24T01:01:00Z",
-                status: str = "completed", **conclusions: str | None) -> None:
+                status: str = "completed", required: dict | None = None, **conclusions: str | None) -> None:
         """Both runs of dry-run tag `tag`; `conclusions` overrides a job's (None: unfinished, "absent": no row)."""
-        for path, required in dry.REQUIRED_JOBS.items():
+        for path, names in (required or dry.REQUIRED_JOBS).items():
             number = 100 + len(self.runs)
             self.runs.append({"id": number, "path": path, "head_branch": tag, "head_sha": commit or self.commit,
                               "status": status, "created_at": created, "html_url": f"https://example/runs/{number}"})
             self.jobs[number] = []
-            for name in required:
+            for name in names:
                 result = conclusions.get(name.replace("-", "_"), "success")
                 if result != "absent":
                     self.jobs[number].append({"name": name, "status": "completed" if result else "in_progress",
@@ -1451,10 +1451,10 @@ class GreenRehearsal(unittest.TestCase):
                             self.assertIn("'Build it'", message)
 
     def test_every_failed_leg_is_named(self) -> None:
-        self.dry_run(sdk_intel_release="failure", sdk_android_release="failure")
+        self.dry_run(sdk_intel_release="failure", sterile_consumer="failure")
         message = self.refusal()
         self.assertIn("sdk-intel-release", message)
-        self.assertIn("sdk-android-release", message)
+        self.assertIn("sterile-consumer", message)
 
     def test_without_a_dry_run_the_tag_is_refused(self) -> None:
         for conclusion in ("skipped", "failure"):
@@ -1476,8 +1476,8 @@ class GreenRehearsal(unittest.TestCase):
         self.assertEqual(self.slept, 3 * dry.POLL_SECONDS)
 
     def test_a_failed_leg_refuses_before_the_rest_finish(self) -> None:
-        self.dry_run(status="in_progress", sdk_intel_release=None, sdk_android_release="failure")
-        self.assertIn("sdk-android-release concluded failure", self.refusal())
+        self.dry_run(status="in_progress", sdk_intel_release=None, sterile_consumer="failure")
+        self.assertIn("sterile-consumer concluded failure", self.refusal())
         self.assertEqual(self.slept, 0)
 
     def test_a_dry_run_that_never_finishes_is_refused_at_the_deadline(self) -> None:
@@ -1533,6 +1533,44 @@ class GreenRehearsal(unittest.TestCase):
                 changed = self.history.land(self.history.commit("change"))
                 self.assertIn("no dry run of equivalent source exists",
                               self.refusal(self.history.land(self.history.reconcile(changed))))
+
+    def enable_desktop_legs(self, *platforms: str) -> dict[str, tuple[str, ...]]:
+        """Land a source whose own leg table enables `platforms`; returns the jobs that then decide its tag."""
+        table = {name: {**row, "enabled": name in platforms} for name, row in matrix.DESKTOP_RELEASE_LEGS.items()}
+        self.history.branch(self.history.main)
+        self.history.write(matrix.DESKTOP_WORKFLOW, "name: x\n")
+        self.history.write(matrix.DESKTOP_TABLE_SOURCE, f"DESKTOP_RELEASE_LEGS = {table!r}\n")
+        self.commit = self.history.land(self.history.reconcile(self.history.land(self.history.commit("legs"))))
+        return dry.required_jobs(self.history.root, self.commit)
+
+    def test_a_disabled_desktop_leg_is_not_required(self) -> None:
+        self.assertEqual(dry.required_jobs(self.history.root, self.commit), dry.REQUIRED_JOBS)
+        self.assertEqual(self.enable_desktop_legs(), dry.REQUIRED_JOBS)
+        self.dry_run()
+        self.assertEqual(self.require(), DRY_TAG)
+
+    def test_enabling_a_desktop_leg_makes_it_required(self) -> None:
+        required = self.enable_desktop_legs("linux-x64", "windows-arm64")
+        legs = ("sdk-linux-x64-release", "sdk-windows-arm64-release")
+        self.assertEqual(required, {**dry.REQUIRED_JOBS, matrix.DESKTOP_WORKFLOW: legs})
+        self.dry_run(required=required)
+        self.assertEqual(self.require(), DRY_TAG)
+        for name in legs:
+            for result in ("failure", "skipped", "absent"):
+                with self.subTest(name=name, result=result):
+                    self.runs = []
+                    self.dry_run(required=required, **{name.replace("-", "_"): result})
+                    self.assertIn(f"{name} concluded ", self.refusal())
+        self.runs = []
+        self.dry_run()  # The producer never ran.
+        self.assertIn(f"has not finished {matrix.DESKTOP_WORKFLOW}", self.refusal())
+
+    def test_an_unreadable_desktop_table_refuses(self) -> None:
+        self.enable_desktop_legs("linux-x64")
+        self.history.branch(self.commit)
+        self.history.write(matrix.DESKTOP_TABLE_SOURCE, "DESKTOP_RELEASE_LEGS = dict(a=1)\n")
+        self.commit = self.history.commit("computed")
+        self.assertIn("cannot be read", self.refusal())
 
     def test_the_required_jobs_are_every_job_the_tags_own_runs_need(self) -> None:
         def jobs(path: str) -> dict[str, str]:

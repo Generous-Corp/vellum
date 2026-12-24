@@ -158,7 +158,7 @@ def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
             for platform in DESKTOP_RELEASE_LEGS if table.get(platform, {}).get("enabled")]
 
 
-def desktop_legs(source: str) -> list[tuple[str, str]]:
+def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]:
     """The desktop legs the release source enables.
 
     A source from before the producer workflow existed has none. Any other
@@ -168,10 +168,10 @@ def desktop_legs(source: str) -> list[tuple[str, str]]:
         raise ValueError("the release source is not a full commit")
     present = subprocess.check_output(
         ["git", "ls-tree", "--name-only", source, "--", DESKTOP_WORKFLOW, DESKTOP_TABLE_SOURCE],
-        text=True).splitlines()
+        cwd=root, text=True).splitlines()
     text = ""
     if DESKTOP_TABLE_SOURCE in present:
-        text = subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], text=True,
+        text = subprocess.check_output(["git", "show", f"{source}:{DESKTOP_TABLE_SOURCE}"], cwd=root, text=True,
                                        encoding="utf-8")
     declares = "DESKTOP_RELEASE_LEGS" in text
     if DESKTOP_WORKFLOW not in present:

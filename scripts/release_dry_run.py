@@ -32,7 +32,7 @@ is the one the next release of that version would carry. The release identity
             tag always starts one, because require_green holds that tag for it.
 
 pretag_checks.py calls require_green before release-tag.yml may sign a release
-tag: a dry run of equivalent source must have passed every job in REQUIRED_JOBS.
+tag: a dry run of equivalent source must have passed every job required_jobs names.
 """
 
 from __future__ import annotations
@@ -65,13 +65,17 @@ RELEASE_PATHS = (
     ".github/workflows/gpu-macos.yml",
     ".github/workflows/provenance.yml",
     ".github/workflows/release-tag.yml",
+    ".github/workflows/sdk-desktop-release.yml",
     ".github/workflows/sdk-release.yml",
     "scripts/check_release_policy.py",
     "scripts/collect_release_tag_rulesets.py",
+    "scripts/desktop_sdk_producer.py",
+    "scripts/install_linux_sdk_deps.sh",
     "scripts/pretag_checks.py",
     "scripts/release_dry_run.py",
     "scripts/release_request.py",
     "scripts/sdk_release_matrix.py",
+    "scripts/sdk_target_profile.py",
     "scripts/render_release_notes.py",
     "scripts/select_exact_provenance_run.py",
     "scripts/select_release.py",
@@ -84,12 +88,11 @@ RELEASE_PATHS = (
 )
 # The jobs a dry-run tag's own runs must pass before the release tag is made: a
 # pushed release tag is frozen, so one of these failing on it retires the
-# version. The SDK finalizer is not here: it runs main's code, so it can be
-# fixed and re-run after the tag exists.
+# version. required_jobs adds the Linux and Windows legs the commit enables. The
+# SDK finalizer is not here: it runs main's code, so it can be fixed and re-run
+# after the tag exists.
 REQUIRED_JOBS = {
-    ".github/workflows/gpu-macos.yml": (
-        "gpu-macos-arm64", "sterile-consumer", "sdk-intel-release", "sdk-ios-device-release",
-        "sdk-ios-simulator-release", "sdk-android-release"),
+    ".github/workflows/gpu-macos.yml": ("gpu-macos-arm64", "sterile-consumer", "sdk-intel-release"),
     ".github/workflows/provenance.yml": ("forbidden-deps", "observatory-verify", "provenance-verify"),
 }
 SIGN_JOB = "sign-dry-run-tag"
@@ -283,29 +286,47 @@ def gh_rows(path: str, key: str) -> list[dict]:
     return [row for page in json.loads(done.stdout) for row in page[key]]
 
 
-def newest_dry_run(commits: list[str], version: str, read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict]]:
+def required_jobs(root: Path, commit: str) -> dict[str, tuple[str, ...]]:
+    """The jobs a dry run of `commit` must pass, by workflow: REQUIRED_JOBS and each desktop leg it enables.
+
+    The legs come from the table in that commit, which the release itself
+    reads, so enabling a leg makes it required without a second edit here.
+    """
+    import sdk_release_matrix as sdk  # noqa: PLC0415
+
+    try:
+        legs = sdk.desktop_legs(commit, root)
+    except (subprocess.CalledProcessError, ValueError) as error:
+        raise DryRunError(f"the desktop release legs of {commit} cannot be read: {error}") from error
+    desktop = {sdk.DESKTOP_WORKFLOW: tuple(sdk.desktop_job(platform) for platform, _ in legs)} if legs else {}
+    return {**REQUIRED_JOBS, **desktop}
+
+
+def newest_dry_run(commits: list[str], version: str, required: dict[str, tuple[str, ...]],
+                   read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict]]:
     """The newest dry-run tag of `version` on any of `commits`, and its workflow runs."""
     found: dict[tuple[int, int], tuple[str, list[dict]]] = {}
     for commit in commits:
         for run in read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs"):
             tag = str(run["head_branch"])
             match = DRY_RUN_TAG.fullmatch(tag)
-            if match and match["version"] == version and run["path"] in REQUIRED_JOBS:
+            if match and match["version"] == version and run["path"] in required:
                 number, attempt = tag.rsplit("/", 1)[1].split("-")
                 found.setdefault((int(number), int(attempt)), (tag, []))[1].append(run)
     return found[max(found)] if found else ("", [])
 
 
-def judge(tag: str, runs: list[dict], read: Callable[[str, str], list[dict]]) -> tuple[str, str]:
+def judge(tag: str, runs: list[dict], required: dict[str, tuple[str, ...]],
+          read: Callable[[str, str], list[dict]]) -> tuple[str, str]:
     """`passed`, `failed` or `pending` for one dry run, and the jobs that decided it."""
     waiting, failed = [], []
-    for path, required in REQUIRED_JOBS.items():
+    for path, names in required.items():
         run = max((row for row in runs if row["path"] == path), key=lambda row: row["id"], default=None)
         if run is None:
             waiting.append(path)
             continue
         jobs = {row["name"]: row for row in read(f"runs/{run['id']}/jobs?per_page=100", "jobs")}
-        for name in required:
+        for name in names:
             job = jobs.get(name, {"status": "missing", "conclusion": "missing"})
             if job["status"] == "completed" and job["conclusion"] == "success":
                 continue
@@ -331,11 +352,12 @@ def require_green(root: Path, commit: str, version: str, run_id: str,
     and no later reconcile is needed. An answer that cannot be read is asked
     for again until the deadline and never counts as green.
     """
-    commits, deadline = equivalent_commits(root, commit), clock() + WAIT_SECONDS
+    commits, required, deadline = equivalent_commits(root, commit), required_jobs(root, commit), clock() + WAIT_SECONDS
     while True:
         try:
-            tag, runs = newest_dry_run(commits, version, read)
-            state, reason = judge(tag, runs, read) if runs else ("missing", "no dry run of equivalent source exists")
+            tag, runs = newest_dry_run(commits, version, required, read)
+            state, reason = (judge(tag, runs, required, read) if runs
+                             else ("missing", "no dry run of equivalent source exists"))
             if state == "passed":
                 return tag
             sign = next((row for row in read(f"runs/{run_id}/jobs?per_page=100", "jobs") if row["name"] == SIGN_JOB),
