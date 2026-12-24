@@ -60,6 +60,17 @@ function(_gpu_runtime_define_dawn library include_dirs digest)
         # links the same pair beside Skia.
         set_property(TARGET VellumGpuRuntime::Dawn APPEND PROPERTY INTERFACE_LINK_LIBRARIES
             dxguid onecore)
+        # The locked archive's std::runtime_error does not copy its message, and
+        # an image keeps the first copy it links. This object holds the regular
+        # definitions; every image that links Dawn must link it too.
+        set(_exceptions "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/windows_std_exceptions.obj")
+        if(TARGET gpu-runtime-windows-std-exceptions)
+            set(_exceptions "$<TARGET_OBJECTS:gpu-runtime-windows-std-exceptions>")
+        elseif(NOT EXISTS "${_exceptions}")
+            message(FATAL_ERROR "gpu-runtime: the package lacks ${_exceptions}")
+        endif()
+        set_property(TARGET VellumGpuRuntime::Dawn APPEND PROPERTY INTERFACE_LINK_LIBRARIES
+            "${_exceptions}")
     endif()
 endfunction()
 
