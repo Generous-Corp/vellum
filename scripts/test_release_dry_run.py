@@ -22,6 +22,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_dry_run as dry  # noqa: E402
+import release_request as rr  # noqa: E402
 import sdk_release_matrix as matrix  # noqa: E402
 import verify_release_tag as vrt  # noqa: E402
 
@@ -1497,6 +1498,612 @@ class Gate(unittest.TestCase):
         run, reason = dry.gate(history.root, "push", "f" * 40, after, self.runs())
         self.assertFalse(run)
         self.assertIn("cannot be read", reason)
+
+
+GPU_RUN, PROVENANCE_RUN = dry.REQUIRED_JOBS
+
+
+class GreenRehearsal(unittest.TestCase):
+    """No release tag without a dry run of the same source that passed every leg."""
+
+    SIGNED = "2026-12-24T01:00:00Z"
+    BOUNDARY = dry.LEGACY_BOUNDARY
+    GPU = (WORKFLOWS / "gpu-macos.yml").read_text()
+
+    def setUp(self) -> None:
+        import test_release_request as trr  # noqa: PLC0415
+        self.history = trr.History(self)
+        self.legacy = self.history.land(self.history.reconcile(self.workflow("jobs:\n  gpu-macos-arm64:\n")))
+        self.workflow(self.GPU)
+        self.commit = self.history.land(self.history.reconcile(self.history.bump()))
+        boundary = mock.patch.object(dry, "LEGACY_BOUNDARY", self.legacy)
+        boundary.start()
+        self.addCleanup(boundary.stop)
+        self.runs: list[dict] = []
+        self.finalizers: list[dict] = []
+        self.jobs: dict[int, list[dict]] = {}
+        self.slept, self.asked = 0, self.commit
+        self.sign("completed", "success")
+
+    def workflow(self, text: str) -> str:
+        """Land this GPU workflow on the scratch main."""
+        self.history.branch(self.history.main)
+        self.history.write(GPU_RUN, text)
+        return self.history.land(self.history.commit("workflow"))
+
+    def sign(self, status: str, conclusion: str | None) -> None:
+        self.jobs[41] = [{"name": "select-release-commit", "status": "in_progress", "conclusion": None},
+                         {"name": dry.SIGN_JOB, "status": status, "conclusion": conclusion, "started_at": self.SIGNED}]
+
+    def dry_run(self, tag: str = DRY_TAG, commit: str | None = None, created: str = "2026-12-24T01:01:00Z",
+                status: str = "completed", **conclusions: str | None) -> None:
+        """Both runs of dry-run tag `tag`; `conclusions` overrides a job's (None: unfinished, "absent": no row).
+
+        A GPU run that succeeds also starts a green finalizer run.
+        """
+        for path, required in dry.REQUIRED_JOBS.items():
+            number = 100 + len(self.runs)
+            green = status == "completed" and all(conclusions.get(self.key(name), "success") == "success"
+                                                  for name in required)
+            self.runs.append({"id": number, "run_attempt": 1, "path": path, "head_branch": tag, "head_sha": commit or self.commit,
+                              "status": status, "created_at": created, "html_url": f"https://example/runs/{number}",
+                              "conclusion": None if status != "completed" else "success" if green else "failure"})
+            self.jobs[number] = self.rows(required, conclusions)
+            self.name_tag(number)
+            if path == GPU_RUN and green:
+                self.finalizer(number)
+
+    def name_tag(self, run: int, objects: tuple[str, ...] = (TAG_OBJECT,)) -> None:
+        """Make `run`'s first job name these tag objects, or the usual one."""
+        steps = self.jobs[run][0]["steps"] if self.jobs[run] else []
+        steps[:] = [step for step in steps if "tag object" not in step["name"]] + [
+            {"name": f"Signed tag object {name}", "conclusion": "success"} for name in objects]
+
+    @staticmethod
+    def key(name: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "_", name).strip("_")
+
+    def rows(self, names: tuple[str, ...], conclusions: dict) -> list[dict]:
+        found = [(name, conclusions.get(self.key(name), "success")) for name in names]
+        return [{"name": name, "status": "completed" if result else "in_progress", "conclusion": result,
+                 "steps": [{"name": "Check out", "conclusion": "success"}, {"name": "Build it", "conclusion": result}]}
+                for name, result in found if result != "absent"]
+
+    def finalizer(self, source: int, status: str = "completed", extra: tuple[str, ...] = (), attempt: int = 1,
+                  **conclusions: str | None) -> int:
+        """A finalizer run started by GPU run `source`; `conclusions` as for dry_run."""
+        number = 500 + len(self.finalizers)
+        failed = status == "completed" and set(conclusions.values()) - {"success"}
+        self.finalizers.append({"id": number, "run_attempt": 1, "head_sha": "d" * 40, "path": dry.FINALIZER_PATH, "head_branch": "main", "status": status,
+                                "conclusion": None if status != "completed" else "failure" if failed else "success",
+                                "html_url": f"https://example/runs/{number}"})
+        self.jobs[number] = [{"name": dry.SOURCE_JOB, "status": "completed", "conclusion": "success", "steps": [
+            {"name": dry.SOURCE_STEP.format(source, attempt), "conclusion": "success"}]},
+            *self.rows((*dry.FINALIZER_JOBS, *extra), conclusions)]
+        self.name_tag(number)
+        return number
+
+    def read(self, path: str, key: str, timeout: float = 1) -> list[dict]:
+        self.assertTrue(0 < timeout <= dry.READ_SECONDS)
+        if key == "jobs":
+            number, attempt = (int(part) for part in re.fullmatch(
+                r"runs/(\d+)/attempts/(\d+)/jobs\?per_page=100", path).groups())
+            head = next((run["head_sha"] for run in self.runs + self.finalizers if run["id"] == number), self.asked)
+            return [{"run_id": number, "run_attempt": attempt, "head_sha": head, **row} for row in self.jobs[number]]
+        if path.startswith("workflows/"):
+            self.assertRegex(path, r"^workflows/sdk-release\.yml/runs\?event=workflow_run&created=%3E%3D2026-12-24T")
+            return self.finalizers
+        self.assertIn("&event=push&", path)
+        return [run for run in self.runs if f"head_sha={run['head_sha']}&" in path]
+
+    def sleep(self, seconds: float) -> None:
+        self.slept += seconds
+
+    def require(self, commit: str | None = None, sleep=None) -> str:
+        self.asked = commit or self.commit
+        with contextlib.redirect_stdout(io.StringIO()):
+            return dry.require_green(self.history.root, self.asked, "0.1.10", 41, 1, self.read,
+                                     lambda: self.slept, sleep or self.sleep)
+
+    def refusal(self, commit: str | None = None) -> str:
+        with self.assertRaises(dry.DryRunError) as caught:
+            self.require(commit)
+        return str(caught.exception)
+
+    def test_a_dry_run_that_passed_every_leg_lets_the_tag_be_made(self) -> None:
+        self.dry_run()
+        self.assertEqual(self.require(), DRY_TAG)
+        self.assertEqual(self.slept, 0)
+
+    def test_any_leg_that_did_not_pass_refuses_and_is_named(self) -> None:
+        for path, required in dry.REQUIRED_JOBS.items():
+            for name in required:
+                for result in ("failure", "skipped", "cancelled", "timed_out", "absent"):
+                    with self.subTest(name=name, result=result):
+                        self.runs = []
+                        self.dry_run(**{name.replace("-", "_"): result})
+                        message = self.refusal()
+                        self.assertIn(f"{name} concluded ", message)
+                        self.assertIn(next(run["html_url"] for run in self.runs if run["path"] == path), message)
+                        if result == "failure":
+                            self.assertIn("'Build it'", message)
+
+    def test_every_failed_leg_is_named(self) -> None:
+        self.dry_run(sdk_intel_release="failure", provenance_verify="failure")
+        message = self.refusal()
+        self.assertIn("sdk-intel-release", message)
+        self.assertIn("provenance-verify", message)
+
+    def finalized(self, *args, **conclusions) -> int:
+        """A dry run whose GPU and provenance runs are green, with this finalizer run instead of a green one."""
+        self.runs, self.finalizers, self.slept = [], [], 0
+        self.dry_run()
+        self.finalizers = []
+        return self.finalizer(100, *args, **conclusions)
+
+    def test_every_finalizer_job_must_succeed(self) -> None:
+        self.finalized()
+        self.assertEqual(self.require(), DRY_TAG)
+        for name in dry.FINALIZER_JOBS:
+            for result in ("failure", "skipped", "cancelled", "timed_out", "absent"):
+                with self.subTest(name=name, result=result):
+                    number = self.finalized(**{self.key(name): result})
+                    message = self.refusal()
+                    self.assertIn(f"{name} concluded {'missing' if result == 'absent' else result}", message)
+                    self.assertIn(f"https://example/runs/{number}", message)
+                    self.assertEqual(self.slept, 0)
+
+    def test_every_leg_the_finalizer_validates_must_succeed(self) -> None:
+        leg = f"{dry.VALIDATE_JOB}linux-x64)"
+        rows = [{"platform": name} for name in ("darwin-arm64", "darwin-x64", "linux-x64")]
+        answer = {"legacy-only": "false", "matrix": json.dumps({"include": rows})}
+        with mock.patch.object(dry, "finalizer_selection", return_value=answer):
+            self.finalized(extra=(leg,))
+            self.assertEqual(self.require(), DRY_TAG)
+            self.finalized(extra=(leg,), **{self.key(leg): "failure"})
+            self.assertIn(f"{leg} concluded failure", self.refusal())
+            # A selected leg that the finalizer never reports is required all the same.
+            self.finalized()
+            self.assertIn(f"{leg} concluded missing", self.refusal())
+
+    def test_a_running_finalizer_is_waited_for(self) -> None:
+        for name in dry.FINALIZER_JOBS:
+            for result in (None, "absent"):
+                with self.subTest(name=name, result=result):
+                    self.finalized("in_progress", **{self.key(name): result})
+                    message = self.refusal()
+                    self.assertIn("no green dry run in 5 hours", message)
+                    self.assertIn(name, message)
+        self.finalized("in_progress", finalize_sdk_release=None)
+
+        def sleep(seconds: float) -> None:
+            self.sleep(seconds)
+            self.finalizers = []
+            self.finalizer(100)
+
+        self.assertEqual(self.require(sleep=sleep), DRY_TAG)
+        self.assertEqual(self.slept, dry.POLL_SECONDS)
+
+    def test_only_a_finalizer_that_names_this_gpu_run_counts(self) -> None:
+        # Another run's green finalizer, one without the name, and none at all are never green.
+        self.dry_run()
+        # Nor is the right step name in another job, or a selector job that has no steps yet.
+        other = [{"name": "other", "steps": [{"name": dry.SOURCE_STEP.format(100, 1)}]}]
+        for source in (99, 1000, 10, None):
+            with self.subTest(source=source):
+                self.finalizers, self.slept = [], 0
+                if source:
+                    self.jobs[self.finalizer(source)] += other
+                message = self.refusal()
+                self.assertIn("no green dry run in 5 hours", message)
+                self.assertIn("no run of it names GPU run 100 attempt 1", message)
+
+    def test_the_newest_finalizer_of_the_gpu_run_decides(self) -> None:
+        self.finalized(finalize_sdk_release="failure")
+        self.finalizer(100)
+        self.assertEqual(self.require(), DRY_TAG)
+        self.finalizer(100, validate_universal_sdk="failure")
+        self.finalizers.append({"id": 900, "head_sha": "d" * 40, "conclusion": "skipped"})
+        self.assertIn("validate-universal-sdk concluded failure", self.refusal())
+
+    def test_a_gpu_run_that_did_not_succeed_starts_no_finalizer(self) -> None:
+        self.dry_run()
+        self.runs[0]["conclusion"] = "failure"
+        self.assertIn(f"the {GPU_RUN} run concluded failure", self.refusal())
+        self.assertEqual(self.slept, 0)
+
+    def test_the_provenance_run_itself_must_succeed(self) -> None:
+        self.dry_run()
+        for conclusion in ("failure", "cancelled"):
+            self.runs[1]["conclusion"] = conclusion
+            self.assertIn(f"the {PROVENANCE_RUN} run concluded {conclusion}", self.refusal())
+        self.runs[1].update(status="in_progress", conclusion=None)
+        self.assertIn(f"has not finished {PROVENANCE_RUN} (run 101)", self.refusal())
+
+    def test_an_older_attempts_finalizer_never_counts(self) -> None:
+        self.dry_run()
+        self.runs[0]["run_attempt"] = 2
+        self.assertIn("no run of it names GPU run 100 attempt 2", self.refusal())
+        self.slept = 0
+        self.finalizer(100, attempt=2)
+        self.assertEqual(self.require(), DRY_TAG)
+        self.finalizer(100)  # a late rerun for attempt 1 does not replace it
+        self.assertEqual(self.require(), DRY_TAG)
+
+    def test_job_rows_must_be_unique_and_the_runs_own(self) -> None:
+        for number in (41, 100, 101, 500):
+            for change in ({"run_id": 7}, {"run_attempt": 9}, {"head_sha": "e" * 40}, None):
+                with self.subTest(run=number, change=change):
+                    self.runs, self.finalizers, self.slept = [], [], 0
+                    self.sign("completed", "failure")
+                    if number != 41:
+                        self.dry_run()
+                    rows = self.jobs[number]
+                    rows.append(dict(rows[-1])) if change is None else rows[-1].update(change)
+                    message = self.refusal()
+                    self.assertIn("no green dry run in 5 hours", message)
+                    self.assertIn("the result is unknown", message)
+
+    def test_every_run_must_name_one_signed_tag_object(self) -> None:
+        # Never green, and never an error that ends the wait: the last case turns green later.
+        for runs in ((100,), (101,), (500,), (100, 101, 500)):
+            for objects in ((), ("e" * 40,) * len(runs), (TAG_OBJECT, TAG_OBJECT), (TAG_OBJECT, "e" * 40), ("not-an-object",)):
+                with self.subTest(runs=runs, objects=objects):
+                    self.runs, self.finalizers, self.slept = [], [], 0
+                    self.dry_run()
+                    for run in runs:
+                        self.name_tag(run, objects)
+                    message = self.refusal()
+                    self.assertIn("no green dry run in 5 hours", message)
+                    self.assertIn("do not each name the same commit and signed tag object", message)
+        self.slept = 0
+        self.assertEqual(self.require(sleep=lambda seconds: (self.sleep(seconds), [self.name_tag(run) for run in runs])), DRY_TAG)
+        # A failed step names nothing.
+        self.jobs[500][0]["steps"][-1]["conclusion"] = "failure"
+        self.assertIn("do not each name", self.refusal())
+
+    def test_runs_of_two_equivalent_commits_never_combine(self) -> None:
+        later = self.history.land(self.history.reconcile(self.commit))
+        self.dry_run()
+        self.assertEqual(self.require(later), DRY_TAG)
+        self.runs[1]["head_sha"] = later
+        self.assertIn("do not each name the same commit", self.refusal(later))
+
+    def test_the_tag_object_is_named_only_after_its_signature_was_checked(self) -> None:
+        for path, job in ((GPU_RUN, "gpu-macos-arm64"), (PROVENANCE_RUN, "provenance-verify"),
+                          (dry.FINALIZER_PATH, "finalize-sdk-release")):
+            with self.subTest(path=path):
+                text = job_text(Path(path).name, job)
+                self.assertEqual((ROOT / path).read_text().count("- name: Signed tag object ${{"), 1)
+                before, _, after = text.partition("- name: Signed tag object ${{ ")
+                self.assertIn("verify_release_tag.py", before.rsplit("\n      - name: ", 1)[1])
+                self.assertIn(after.split(" }}")[0], (
+                    "env.VELLUM_TAG_OBJECT_SHA", "steps.promotion-tag.outputs.object", "steps.source.outputs.tag-object"))
+
+    def test_an_unreadable_finalizer_is_unknown_and_refuses(self) -> None:
+        self.dry_run()
+        for broken in ("workflows/", "runs/500/"):
+            self.slept = 0
+
+            def read(path: str, key: str, timeout: float, prefix: str = broken) -> list[dict]:
+                if path.startswith(prefix):
+                    raise subprocess.CalledProcessError(1, "gh")
+                return self.read(path, key)
+
+            with self.subTest(broken=broken), self.assertRaisesRegex(dry.DryRunError, "the result is unknown"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                dry.require_green(self.history.root, self.commit, "0.1.10", 41, 1, read, lambda: self.slept, self.sleep)
+
+    def test_a_dry_run_of_another_commit_never_counts(self) -> None:
+        self.sign("completed", "skipped")
+        self.dry_run(commit="f" * 40)
+        self.assertIn("no dry run of equivalent source exists", self.refusal())
+        # Even when the API returns it for this commit.
+        with mock.patch.object(self, "read", side_effect=lambda path, key, _: self.runs if key == "workflow_runs"
+                               else GreenRehearsal.read(self, path, key)):
+            self.assertIn("no dry run of equivalent source exists", self.refusal())
+
+    def test_without_a_dry_run_the_tag_is_refused(self) -> None:
+        for conclusion in ("skipped", "failure"):
+            self.sign("completed", conclusion)
+            self.assertIn(f"this run started no dry run ({dry.SIGN_JOB}: {conclusion})", self.refusal())
+        self.assertEqual(self.slept, 0)
+
+    def test_the_run_waits_for_its_own_dry_run_and_then_signs_the_same_commit(self) -> None:
+        self.sign("queued", None)
+        steps = iter((lambda: self.sign("completed", "success"),
+                      lambda: self.dry_run(status="in_progress", sdk_intel_release=None),
+                      lambda: (self.runs.clear(), self.dry_run())))
+
+        def sleep(seconds: float) -> None:
+            self.sleep(seconds)
+            next(steps)()
+
+        self.assertEqual(self.require(sleep=sleep), DRY_TAG)
+        self.assertEqual(self.slept, 3 * dry.POLL_SECONDS)
+
+    def test_a_failed_leg_refuses_before_the_rest_finish(self) -> None:
+        self.dry_run(status="in_progress", sdk_intel_release=None, gpu_macos_arm64="failure")
+        self.assertIn("gpu-macos-arm64 concluded failure", self.refusal())
+        self.assertEqual(self.slept, 0)
+
+    def test_a_dry_run_that_never_finishes_is_refused_at_the_deadline(self) -> None:
+        self.dry_run(status="in_progress", sdk_intel_release=None)
+        message = self.refusal()
+        self.assertIn("no green dry run in 5 hours", message)
+        self.assertIn("sdk-intel-release", message)
+
+    def test_an_unreadable_answer_is_never_green(self) -> None:
+        self.dry_run()
+        for error in (subprocess.CalledProcessError(1, "gh"), subprocess.TimeoutExpired("gh", 120), KeyError("jobs"),
+                      ValueError("not JSON")):
+            self.slept = 0
+            with self.subTest(error=error), mock.patch.object(self, "read", side_effect=error):
+                self.assertIn("could not be read", self.refusal())
+
+    def test_re_running_the_whole_run_replaces_a_failed_dry_run(self) -> None:
+        # The first attempt's dry run predates this attempt's signing job, so it does not decide.
+        self.dry_run(created="2026-12-24T00:10:00Z", sdk_intel_release="failure")
+
+        def sleep(seconds: float) -> None:
+            self.sleep(seconds)
+            if len(self.runs) == 2:
+                self.dry_run("dry-run/v0.1.10/41-2")
+
+        self.assertEqual(self.require(sleep=sleep), "dry-run/v0.1.10/41-2")
+
+    def test_a_green_dry_run_of_an_earlier_attempt_still_counts(self) -> None:
+        # Re-running failed jobs keeps attempt 1's signing job and tag, relisted under attempt 2. Re-running all
+        # jobs signs a new tag, but the same source has already passed.
+        self.dry_run("dry-run/v0.1.10/41-1")
+        for status, conclusion in (("completed", "success"), ("queued", None)):
+            self.sign(status, conclusion)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(dry.require_green(self.history.root, self.commit, "0.1.10", 41, 2, self.read,
+                                                   lambda: self.slept, self.sleep), DRY_TAG)
+        self.assertEqual(self.slept, 0)
+
+    def test_the_newest_dry_run_decides(self) -> None:
+        self.dry_run("dry-run/v0.1.10/9-1")
+        self.dry_run("dry-run/v0.1.10/41-1", sterile_consumer="failure")
+        message = self.refusal()
+        self.assertIn("dry-run/v0.1.10/41-1: sterile-consumer", message)
+        self.assertIn("re-run all jobs of this Sign the release tag run", message)
+
+    def test_only_a_dry_run_tag_of_the_same_version_counts(self) -> None:
+        self.sign("completed", "skipped")
+        for tag in ("main", "v0.1.10", "dry-run/v0.1.9/41-1", "dry-run/v0.1.10/x", "dry-run/v0.1.10/41-1/x"):
+            self.runs = []
+            self.dry_run(tag)
+            with self.subTest(tag=tag):
+                self.assertIn("no dry run of equivalent source exists", self.refusal())
+
+    def test_only_observatory_evidence_may_differ_from_the_rehearsed_source(self) -> None:
+        # A later evidence-only reconcile keeps the green dry run; any other change needs a new one.
+        self.sign("completed", "skipped")
+        self.dry_run()
+        later = self.history.land(self.history.reconcile(self.commit))
+        self.assertEqual(self.require(later), DRY_TAG)
+        for path in ("src/app.txt", rr.RETIRED_TAGS, f"{rr.OBSERVATORY}/vellum-native-paths.json",
+                     f"{rr.EVENTS_PREFIX}nested/x.yaml", f"{rr.EVENTS_PREFIX}x.json"):
+            with self.subTest(path=path):
+                self.history.main = self.commit
+                self.history.branch(self.commit)
+                self.history.write(path, "changed\n")
+                changed = self.history.land(self.history.commit("change"))
+                self.assertIn("no dry run of equivalent source exists",
+                              self.refusal(self.history.land(self.history.reconcile(changed))))
+
+    def test_the_required_jobs_are_every_job_the_tags_own_runs_need(self) -> None:
+        def jobs(path: str) -> dict[str, str]:
+            text = (ROOT / path).read_text()
+            parts = re.split(r"(?m)^  ([a-z0-9-]+):\n", text[text.index("\njobs:\n") + 6:])
+            return dict(zip(parts[1::2], parts[2::2]))
+
+        gpu = jobs(GPU_RUN)
+        tag_only = {name for name, body in gpu.items() if "startsWith(github.ref, 'refs/tags/dry-run/v')" in body}
+        self.assertEqual(set(dry.REQUIRED_JOBS[GPU_RUN]), tag_only | {"gpu-macos-arm64", "sterile-consumer"})
+        self.assertEqual(set(dry.REQUIRED_JOBS[PROVENANCE_RUN]), set(jobs(PROVENANCE_RUN)))
+        for path, required in dry.REQUIRED_JOBS.items():
+            for name in required:
+                shown = re.search(r"(?m)^    name: (.*)$", jobs(path)[name])
+                self.assertEqual(shown[1] if shown else name, name)
+        finalizer = jobs(dry.FINALIZER_PATH)
+        self.assertEqual({name.split(" (")[0] for name in dry.FINALIZER_JOBS},
+                         set(finalizer) - {"release-platforms", "clean-dry-run"})
+        self.assertIn(f"    name: {dry.VALIDATE_JOB}${{{{ matrix.platform }}}})\n", finalizer["validate-sdk-artifacts"])
+        self.assertNotIn("\n    name:", finalizer[dry.SOURCE_JOB])
+        step = dry.SOURCE_STEP.format("${{ github.event.workflow_run.id }}", "${{ github.event.workflow_run.run_attempt }}")
+        self.assertIn(f"      - name: {step}\n", finalizer[dry.SOURCE_JOB])
+        self.assertIn(f"\n  {dry.SIGN_JOB}:\n    name: {dry.SIGN_JOB}\n", (WORKFLOWS / "release-tag.yml").read_text())
+
+    def test_the_validated_legs_are_the_ones_the_finalizer_selects(self) -> None:
+        import yaml  # noqa: PLC0415
+        steps = yaml.safe_load((ROOT / dry.FINALIZER_PATH).read_text())["jobs"]["release-platforms"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "platforms"]
+        with tempfile.TemporaryDirectory() as directory:
+            root, output = Path(directory), Path(directory) / "output"
+            (root / GPU_RUN).parent.mkdir(parents=True)
+            (root / GPU_RUN).write_text((ROOT / GPU_RUN).read_text())
+            for command in (["init", "-q"], ["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.invalid",
+                                                           "commit", "-qm", "x"]):
+                subprocess.run(["git", *command], cwd=root, check=True)
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            subprocess.run(["bash", "-euo", "pipefail", "-c", body], cwd=root, check=True, timeout=30,
+                           env={**os.environ, "SOURCE_COMMIT": head, "GITHUB_OUTPUT": str(output)})
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual([f"{dry.VALIDATE_JOB}{row['platform']})" for row in json.loads(outputs["matrix"])["include"]],
+                         [name for name in dry.FINALIZER_JOBS if name.startswith(dry.VALIDATE_JOB)])
+        # The step that chose these legs is also what allows a run without the Intel and universal jobs.
+        self.assertEqual(outputs["legacy-only"], "false")
+
+    def test_a_run_without_the_intel_or_universal_jobs_is_refused(self) -> None:
+        self.dry_run(sdk_intel_release="skipped")
+        self.assertIn("sdk-intel-release concluded skipped", self.refusal())
+        intel, universal = f"{dry.VALIDATE_JOB}darwin-x64)", "validate-universal-sdk"
+        for name, result in ((intel, "skipped"), (intel, "absent"), (universal, "skipped")):
+            with self.subTest(name=name, result=result):
+                self.finalized(**{self.key(name): result})
+                self.assertIn(f"{name} concluded {'missing' if result == 'absent' else result}", self.refusal())
+
+    def test_a_legacy_source_is_refused_before_any_run_is_read(self) -> None:
+        # Each has a green dry run, so only the source check can refuse it.
+        dropped = self.workflow(self.GPU.replace("\n  sdk-intel-release:\n", "\n  # sdk-intel-release:\n  other:\n"))
+        history = self.history
+        history.branch(history.main)
+        history.git("rm", "-q", GPU_RUN)
+        missing = history.land(history.commit("no workflow"))
+        # One that has the job is still refused at or before the boundary.
+        for commit, boundary, reason in (
+                (self.legacy, self.legacy, f"is {self.legacy} or older"), (history.base, self.legacy, "or older"),
+                (self.commit, self.commit, "or older"), (self.commit, history.main, "or older"),
+                (dropped, self.legacy, "outside the pinned legacy history"),
+                (missing, self.legacy, "cannot be shown"), (self.commit, "f" * 40, "cannot be shown"),
+                ("f" * 40, self.legacy, "cannot be shown")):
+            self.runs, self.finalizers = [], []
+            self.dry_run(commit=commit)
+            with self.subTest(commit=commit, boundary=boundary, reason=reason), \
+                    mock.patch.object(dry, "LEGACY_BOUNDARY", boundary), \
+                    mock.patch.object(self, "read", side_effect=AssertionError("a run was read")):
+                self.assertIn(reason, self.refusal(commit))
+                self.assertEqual(self.slept, 0)
+        self.runs, self.finalizers = [], []
+        self.dry_run()
+        self.assertEqual(self.require(), DRY_TAG)
+
+    def test_the_intel_job_is_found_as_the_finalizer_finds_it(self) -> None:
+        job, end = "\n  sdk-intel-release:\n", self.GPU.rstrip("\n")
+        shapes = {
+            "comment on jobs": (self.GPU.replace("\njobs:\n", "\njobs:  # every job\n"), None),
+            "quoted key": (self.GPU.replace(job, '\n  "sdk-intel-release":  # Intel\n'), None),
+            "malformed": (end + "\n  broken: [\n", "unreadable"),
+            "duplicate": (end + job + "    runs-on: macos-15-intel\n", "duplicate"),
+            "only in a string": (end.replace(job, "\n  other:\n") + "\nnotes: |1" + job,
+                                 "outside the pinned legacy history"),
+        }
+        for shape, (text, reason) in shapes.items():
+            with self.subTest(shape=shape):
+                self.assertNotEqual(text, self.GPU)
+                commit = self.workflow(text)
+                if reason:
+                    with self.assertRaisesRegex(dry.DryRunError, f"{commit} cannot be shown .*{reason}"):
+                        dry.refuse_legacy_source(self.history.root, commit)
+                else:
+                    dry.refuse_legacy_source(self.history.root, commit)
+        # An answer without the Intel SDK refuses, whatever led to it.
+        both = json.dumps({"include": [{"platform": "darwin-arm64"}, {"platform": "darwin-x64"}]})
+        for answer, accepted in (({"legacy-only": "false", "matrix": both}, True),
+                                 ({"legacy-only": "true", "matrix": both}, False),
+                                 ({"legacy-only": "false", "matrix": '{"include":[{"platform":"darwin-arm64"}]}'}, False),
+                                 ({"matrix": both}, False), ({}, False)):
+            with self.subTest(answer=answer), mock.patch.object(dry, "finalizer_selection", return_value=answer), \
+                    contextlib.nullcontext() if accepted else self.assertRaises(dry.DryRunError):
+                dry.refuse_legacy_source(self.history.root, self.commit)
+
+    def test_nothing_is_accepted_after_the_deadline(self) -> None:
+        self.dry_run(status="in_progress", sdk_intel_release=None)
+
+        def late(seconds: float) -> None:
+            # The sleep overran, and the dry run turned green meanwhile.
+            self.slept += dry.WAIT_SECONDS
+            self.runs, self.finalizers = [], []
+            self.dry_run()
+
+        with self.assertRaisesRegex(dry.DryRunError, "no green dry run in 5 hours"):
+            self.require(sleep=late)
+        # Reads that are each in time can still end after it, the last one included.
+        for spent, accepted in ((1, True), (dry.WAIT_SECONDS / 4, False)):
+            self.slept, reads = 0, []
+
+            def slow(path: str, key: str, timeout: float) -> list[dict]:
+                reads.append(timeout)
+                self.slept += spent
+                return GreenRehearsal.read(self, path, key, timeout)
+
+            with mock.patch.object(self, "read", slow):
+                if accepted:
+                    self.assertEqual(self.require(), DRY_TAG)
+                    count = len(reads)
+                else:
+                    self.refusal()
+        self.slept, spent = 0, dry.WAIT_SECONDS / count
+        with mock.patch.object(self, "read", slow):
+            self.assertIn("no green dry run", self.refusal())
+        self.assertEqual(self.slept, dry.WAIT_SECONDS)
+
+    def test_reads_and_sleeps_end_by_the_deadline(self) -> None:
+        self.dry_run(status="in_progress", sdk_intel_release=None)
+        sleeps, reads = [], []
+
+        def read(path: str, key: str, timeout: float) -> list[dict]:
+            reads.append((self.slept, timeout))
+            return GreenRehearsal.read(self, path, key, timeout)
+
+        with mock.patch.object(dry, "WAIT_SECONDS", 650), mock.patch.object(self, "read", read), \
+                self.assertRaises(dry.DryRunError):
+            self.require(sleep=lambda seconds: (sleeps.append(seconds), self.sleep(seconds)))
+        self.assertEqual(sleeps, [300, 300, 50])
+        self.assertEqual({at: timeout for at, timeout in reads}, {0: 120, 300: 120, 600: 50})
+        # The platform selection before the first read is bounded too.
+        self.slept, given = 0, []
+
+        def select(root: Path, commit: str, timeout: float) -> dict[str, str]:
+            given.append(timeout)
+            self.slept += 60
+            raise subprocess.TimeoutExpired("bash", timeout)
+
+        with mock.patch.object(dry, "WAIT_SECONDS", 50), mock.patch.object(dry, "finalizer_selection", select):
+            self.assertIn("cannot be shown", self.refusal())
+        self.assertEqual(given, [50])
+
+    def test_a_legacy_dry_run_source_is_refused_too(self) -> None:
+        # The commit is current, and an equivalent one a dry run could have tagged is not.
+        later = self.history.land(self.history.reconcile(self.commit))
+        self.dry_run()
+        self.assertEqual(self.require(later), DRY_TAG)
+        with mock.patch.object(dry, "LEGACY_BOUNDARY", self.commit), \
+                mock.patch.object(self, "read", side_effect=AssertionError("a run was read")):
+            self.assertIn(f"{self.commit} is {self.commit} or older", self.refusal(later))
+
+    def test_the_selector_cannot_pass_a_legacy_commit(self) -> None:
+        import pretag_checks as pc  # noqa: PLC0415
+        with mock.patch.object(dry, "newest_dry_run", side_effect=AssertionError("a run was read")), \
+                self.assertRaisesRegex(pc.PretagError, "A new release must ship the Intel and universal SDKs"):
+            pc.require_dry_run(self.history.root, "v0.1.10", self.legacy)
+        # The checks that end there are a plain step of the job the signing job needs.
+        select = job_text("release-tag.yml", "select-release-commit")
+        self.assertIn('python3 -I scripts/pretag_checks.py --tag "$TAG" --commit "$GITHUB_SHA"', select)
+        self.assertNotIn("continue-on-error", select)
+        self.assertNotIn("|| true", select)
+        self.assertIn("    needs: [select-release-commit, release-policy-check]\n",
+                      job_text("release-tag.yml", "sign-release-tag"))
+        # Finalizing a tag that already exists never asks for a dry run.
+        for path in WORKFLOWS.glob("*.yml"):
+            if path.name != "release-tag.yml":
+                self.assertNotRegex(path.read_text(), r"python3 .*(pretag_checks|release_request)\.py", path.name)
+        # One boundary, spelled in both files.
+        self.assertIn("legacy_boundary=" + self.BOUNDARY + "\n", (ROOT / dry.FINALIZER_PATH).read_text())
+
+    def test_a_release_candidate_always_starts_its_own_dry_run(self) -> None:
+        root = self.history.root
+        self.history.git("remote", "add", "origin", str(root))
+        self.assertEqual(dry.waiting_release(root, self.commit), "v0.1.10")
+        before = self.history.git("rev-parse", f"{self.commit}^1")
+        busy = [{"workflow_runs": [{"name": dry.FINALIZER, "head_branch": "main", "status": "queued", "id": 1}]}]
+        self.assertFalse(dry.gate(root, "push", before, self.commit, busy)[0])
+        run, reason = dry.gate(root, "push", before, self.commit, busy, "v0.1.10")
+        self.assertTrue(run)
+        self.assertIn("v0.1.10 is waiting for a green dry run", reason)
+        self.history.git("tag", "v0.1.10", self.commit)
+        self.assertIsNone(dry.waiting_release(root, self.commit))
+
+    def test_the_selector_job_can_read_runs_and_does_not_block_its_dry_run(self) -> None:
+        select = job_text("release-tag.yml", "select-release-commit")
+        self.assertIn("      actions: read\n", select)
+        self.assertIn("--pretag-replay", select)
+        self.assertNotIn("timeout-minutes", select)
+        gate = (WORKFLOWS / "release-tag.yml").read_text().split("\n  dry-run-gate:\n", 1)[1].split("steps:", 1)[0]
+        self.assertNotIn("needs:", gate)
 
 
 class Target(unittest.TestCase):
