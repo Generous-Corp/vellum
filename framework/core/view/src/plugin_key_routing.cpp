@@ -80,6 +80,7 @@ bool is_plugin_navigation_key(KeyCode key, std::uint16_t modifiers) {
 }
 
 PluginKeyDisposition route_plugin_key(View& root, const PluginKeyOffer& offer) {
+    if (root.drop_stopped_input()) return PluginKeyDisposition::forward_to_host;
     const KeyEvent& ke = offer.key;
 
     // 1. An open overlay owns Escape, focus or no focus.
@@ -135,6 +136,7 @@ PluginKeyDisposition route_plugin_key(View& root, const PluginKeyOffer& offer) {
 }
 
 bool editor_needs_keyboard(View& root) {
+    if (root.drop_stopped_input()) return false;
     return key_input_focus(root) != nullptr || root_overlay_owns_keyboard(root);
 }
 
@@ -204,6 +206,7 @@ bool route_modal_key(View& root, const KeyEvent& key, const std::function<bool()
 PluginKeyDisposition route_editor_key(View& root, const PluginKeyOffer& offer,
                                       const std::function<bool()>& editor_open,
                                       bool shares_keyboard) {
+    if (root.drop_stopped_input()) return PluginKeyDisposition::forward_to_host;
     const KeyEvent& key = offer.key;
     if (!key.is_down) {
         if (root.on_global_key) root.on_global_key(key);
@@ -247,6 +250,7 @@ PluginKeyDisposition route_editor_key(View& root, const PluginKeyOffer& offer,
 }
 
 bool end_editor_key_input(View& root) {
+    if (root.drop_stopped_input()) return false;
     View* focus = key_input_focus(root);
     if (focus == nullptr) return false;
     focus->release_input_focus();

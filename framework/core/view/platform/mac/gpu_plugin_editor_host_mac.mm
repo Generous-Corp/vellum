@@ -271,7 +271,7 @@ void end_editor_key_input(NSView* host) {
     CFAutorelease(CFRetain((__bridge CFTypeRef)host));
     objc_setAssociatedObject(host, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN);
     forget_forwarded_presses(host);
-    View* root = ((VellumMirrorView*)host).rootView;
+    View* root = [(VellumMirrorView*)host inputRoot];
     if (root == nullptr) return;
     if (!end_editor_key_input(*root)) return;
     if (((VellumMirrorView*)host).rootView != root) return;  // the callback closed the editor
@@ -304,7 +304,7 @@ NSResponder* live_prior_responder(NSNumber* saved, NSWindow* win) {
 // inside the editor does.
 void sync_key_focus(NSView* host, bool from_frame = false) {
     NSWindow* win = host.window;
-    View* root = ((VellumMirrorView*)host).rootView;
+    View* root = [(VellumMirrorView*)host inputRoot];
     if (win == nil) return;
     View* focus = root ? focused_input_under_root(*root) : nullptr;
     const bool focus_needs_keys =
@@ -384,7 +384,7 @@ bool editor_keeps_key(View* root, NSEvent* event) {
 // Offers a kept key to the open dialog (see route_modal_key). Returns false
 // when the window view's own key handling should run.
 bool handle_modal_key(VellumMirrorView* host, NSEvent* event) {
-    View* root = host.rootView;
+    View* root = [host inputRoot];
     if (root == nullptr) return false;
     KeyEvent key;
     key.key = mac_geometry::key_code_from_ns(event.keyCode);
@@ -429,11 +429,11 @@ void install_key_ownership(Class cls) {
     // a host that may never type. The editor offers one only while a text
     // field is focused, which is also the only time it takes typed text.
     add_typed_method(cls, @selector(inputContext), std::string(@encode(id)) + "@:", ^id(VellumMirrorView* host) {
-        if (!text_input_focused(host.rootView)) return nil;
+        if (!text_input_focused([host inputRoot])) return nil;
         return super_id(host, @selector(inputContext));
     });
     add_typed_method(cls, @selector(acceptsFirstResponder), std::string(@encode(BOOL)) + "@:", ^BOOL(VellumMirrorView* host) {
-        return editor_should_hold_keyboard(host.rootView);
+        return editor_should_hold_keyboard([host inputRoot]);
     });
     add_typed_method(cls, @selector(syncKeyFocus), "v@:", ^(NSView* host) { sync_key_focus(host); });
     // The host moved the keyboard elsewhere: a text field left open would
@@ -444,7 +444,7 @@ void install_key_ownership(Class cls) {
     });
     add_typed_method(cls, @selector(keyDown:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
         const ScopedKeepAlive keep_alive(host);
-        View* root = host.rootView;
+        View* root = [host inputRoot];
         if (!editor_should_hold_keyboard(root)) {
             if (NSResponder* next = host.nextResponder) [next keyDown:event];
             return;
@@ -463,7 +463,7 @@ void install_key_ownership(Class cls) {
     });
     add_typed_method(cls, @selector(keyUp:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
         const ScopedKeepAlive keep_alive(host);
-        View* root = host.rootView;
+        View* root = [host inputRoot];
         // A release goes where its press went, whatever has focus now. The
         // record ends with the release, on every path.
         const bool owed = forwarded_presses().erase({(__bridge const void*)host, event.keyCode}) != 0;
@@ -483,7 +483,7 @@ void install_key_ownership(Class cls) {
     // claim a plain key; a Command chord reaches the root's global hook.
     add_typed_method(cls, @selector(performKeyEquivalent:), std::string(@encode(BOOL)) + "@:@", ^BOOL(VellumMirrorView* host, NSEvent* event) {
         const ScopedKeepAlive keep_alive(host);
-        View* root = host.rootView;
+        View* root = [host inputRoot];
         // A DAW can claim Space or Return here, before keyDown:, for its
         // transport. While a dialog holds the editor's keyboard, its keys are
         // the dialog's: take them now and route them as keyDown: would. This
@@ -646,6 +646,7 @@ public:
         if (std::string(v) == "after-surface") return GpuInitFailure::after_surface;
         return GpuInitFailure::none;
     }
+    bool supports_stop_input() const noexcept override { return true; }
     ~MacPluginViewHost() override {
         alive_->store(false, std::memory_order_release);
         // A control still held would otherwise never hear that its press ended,
