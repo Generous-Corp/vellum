@@ -1370,6 +1370,8 @@ class Gate(unittest.TestCase):
         gate = job_text("release-tag.yml", "dry-run-gate")
         self.assertNotIn("environment", gate)
         self.assertNotIn("secrets.", gate)
+        # Without the token no dry run is known to be green, and every push repeats one.
+        self.assertIn("        id: gate\n        env:\n          GH_TOKEN: ${{ github.token }}\n", gate)
         for status in dry.ACTIVE:
             self.assertIn(status, gate)
 

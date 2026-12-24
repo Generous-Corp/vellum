@@ -159,10 +159,10 @@ and provenance runs need (`release_dry_run.REQUIRED_JOBS`), and the SDK finalize
 `FINALIZER_JOBS`: each platform's installed SDK, the universal SDK and the draft release. Two commits are equivalent when their trees differ only by
 what an observatory reconcile may change: the cursor, the two reports and new event files.
 
-A push whose commit would be tagged always starts a dry run of that commit, and `select-release-commit` waits for it
-after the content checks pass, up to five hours. When it is green, the same workflow run signs that commit in the
-`release` environment, so no later reconcile is needed. When a leg fails, no tag is made, and the error names each
-failed leg, its step and its run. Then:
+A push whose commit would be tagged starts a dry run of that commit, unless the newest dry run of equivalent source is
+known to be green already, and `select-release-commit` waits for it after the content checks pass, up to five hours.
+When it is green, the same workflow run signs that commit in the `release` environment, so no later reconcile is
+needed. When a leg fails, no tag is made, and the error names each failed leg, its step and its run. Then:
 
 - to fix the cause, land the fix; the reconcile that covers it starts the next dry run by itself;
 - to retry an infrastructure failure, use **Re-run all jobs** on that `Sign the release tag` run. Re-running the dry
