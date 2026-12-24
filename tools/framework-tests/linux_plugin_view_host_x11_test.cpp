@@ -554,10 +554,10 @@ int foreign_errors = 0;
 
 // An X error the host does not expect ends this whole process, as it would a DAW.
 FRAMEWORK_TEST(x11_the_daw_may_destroy_its_window_first) {
-    Display* display = open_input_display();
-    if (!display) return;
     for (const bool pumped : {false, true}) {
-        Editor editor(pumped ? XOpenDisplay(nullptr) : display);
+        Display* display = open_input_display();
+        if (!display) return;
+        Editor editor(display);
         auto* combo = editor.add<vellum::view::ComboBox>({20, 20, 200, 30});
         combo->set_items({"Sine", "Saw"});
         editor.click(100, 35);
