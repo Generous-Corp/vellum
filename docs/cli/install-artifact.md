@@ -233,7 +233,12 @@ On `linux-x64`, `linux-arm64`, `windows-x64` and `windows-arm64` the same option
 installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
 `bin/` on Windows, with their import libraries in `lib/`). On Linux it also carries
 `bin/vellum-gpu-adapter-probe`, which `vellum diagnose-gpu` runs; its package
-check needs a Vulkan adapter, and a software driver is enough. It carries no
+check needs a Vulkan adapter, and a software driver is enough. The Linux SDK also has
+`vellum-design-tool`, `vellum-source-adapter` and `vellum-design-emit` in `bin/`, with
+`share/vellum/source-detection.json`; `vellum design`, `vellum import --detect-only` and
+`vellum import --mode baked --emit` run them. A project import on such an SDK runs the
+Node.js 20 or newer found on `PATH`, and reports `capability_unavailable` (exit 4) when
+there is none. It carries no
 Authoring, app host, `@vellum/ui` or RmlUi package, so it takes no Node runtime:
 only the macOS application profile, or a `--web-payload`, needs one. Build it
 with the command above, without the `--node-*` options, on a host of that

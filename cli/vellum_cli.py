@@ -933,13 +933,29 @@ def load_project(path: str | None) -> tuple[Path, dict[str, Any]]:
     return root, lock
 
 
+def runs_from_unpacked_archive() -> bool:
+    """Whether VELLUM_SDK_ROOT names the unpacked SDK archive this CLI runs from.
+
+    An archive that was never installed has no install manifest and no `bin/`
+    launchers, so there is no installed identity to read and the dispatcher
+    beside this file serves it, as it does when the variable is unset.
+    """
+    configured = os.environ.get("VELLUM_SDK_ROOT")
+    if not configured:
+        return False
+    root = Path(__file__).resolve().parent
+    return (Path(configured).expanduser().resolve() == root
+            and (root / "metadata.json").is_file() and (root / "vellum_backend.py").is_file()
+            and not any(os.path.lexists(root / name) for name in ("install-manifest.json", "bin")))
+
+
 def locate_backend() -> Path | None:
     override = os.environ.get("VELLUM_BACKEND")
     if override:
         candidate = Path(override).expanduser()
         return candidate.resolve() if candidate.is_file() and os.access(candidate, os.X_OK) else None
     sdk_root = os.environ.get("VELLUM_SDK_ROOT")
-    if sdk_root:
+    if sdk_root and not runs_from_unpacked_archive():
         for name in BACKEND_NAMES:
             candidate = Path(sdk_root).expanduser() / "bin" / name
             if candidate.is_file() and os.access(candidate, os.X_OK):
@@ -1001,7 +1017,7 @@ def load_install_manifest(sdk_root: Path) -> dict[str, Any]:
 
 def load_sdk_metadata() -> tuple[Path, dict[str, Any], dict[str, Any]] | None:
     sdk_root_value = os.environ.get("VELLUM_SDK_ROOT")
-    if not sdk_root_value:
+    if not sdk_root_value or runs_from_unpacked_archive():
         return None
     sdk_root = Path(sdk_root_value).expanduser().resolve()
     metadata_path = sdk_root / "metadata.json"
@@ -1053,6 +1069,18 @@ def validate_project_sdk(
     lock: dict[str, Any], sdk: tuple[Path, dict[str, Any], dict[str, Any]] | None,
 ) -> None:
     if sdk is None:
+        if runs_from_unpacked_archive() and lock["framework"]["artifact"]["verified"]:
+            raise CliFailure(
+                "Project pins a verified Vellum SDK artifact, but this SDK was unpacked and never installed, "
+                "so its artifact cannot be compared.",
+                status="sdk_artifact_mismatch",
+                exit_code=EXIT_PROJECT,
+                diagnostics=[{
+                    "level": "error",
+                    "code": "artifact_pin_mismatch",
+                    "message": f"Install the exact artifact SHA pinned by {LOCK_NAME} and use that SDK.",
+                }],
+            )
         return
     sdk_root, metadata, install_manifest = sdk
     locked_version = lock["framework"]["version"]
@@ -1681,7 +1709,8 @@ def fig_decoder() -> tuple[str, Path]:
                 shutil.which("node"))
     if script is None or node is None:
         raise CliFailure(
-            "This SDK cannot decode a local .fig file: it has no Node runtime or fig decoder.",
+            "This SDK does not provide the .fig decoder." if script is None else
+            "Decoding a local .fig file needs Node.js 20 or newer on PATH; this SDK carries no Node runtime.",
             status="capability_unavailable", exit_code=EXIT_UNAVAILABLE,
         )
     return node, script

@@ -32,7 +32,10 @@ MIRROR_FILES = {
     "sdk/mirror/lib/cmake/VellumMirror/VellumMirrorTargets.cmake": b"# Vellum::MirrorView_core\n",
 }
 PROBE_FILE = {"sdk/bin/vellum-gpu-adapter-probe": b"probe\n"}
-MIRROR_FILES |= PROBE_FILE
+DESIGN_FILES = {f"sdk/bin/{name}": b"program\n"
+                for name in ("vellum-design-tool", "vellum-source-adapter", "vellum-design-emit")}
+DESIGN_FILES["sdk/share/vellum/source-detection.json"] = b"{}\n"
+MIRROR_FILES |= PROBE_FILE | DESIGN_FILES
 
 
 class FakeToolchain:
@@ -42,6 +45,10 @@ class FakeToolchain:
     CONFLICT = ('CMake Error: The INTERFACE_VELLUM_SKIA_DAWN_PROVIDER property of "alternate-provider" does\n'
                 'not agree with the value of VELLUM_SKIA_DAWN_PROVIDER already determined\n'
                 'for "provider-conflict".\n')
+
+    # What the design programs answer: the detected source, the emitted file,
+    # and an argument of the one command that fails.
+    detected, emitted, failing = "claude", "// view\n", None
 
     def __init__(self, package_dir: str | None = None, conflict: str = CONFLICT) -> None:
         self.conflict = conflict
@@ -70,9 +77,20 @@ class FakeToolchain:
             return SimpleNamespace(stdout="mirror consumer: ok\n")
         return SimpleNamespace(stdout="")
 
-    def subprocess_run(self, arguments, *, env=None, **_):
+    def subprocess_run(self, arguments, *, env=None, cwd=None, **_):
         arguments = [str(item) for item in arguments]
         self.commands.append(arguments)
+        if "design" in arguments or "import" in arguments:
+            status, data = "ok", {}
+            if "--detect-only" in arguments:
+                status, data = "detected", {"source": self.detected}
+            elif "--emit" in arguments:
+                status = "emitted"
+                (Path(cwd) / "ui.cpp").write_text(self.emitted, encoding="utf-8")
+            if self.failing in arguments:
+                status = "capability_unavailable"
+            return subprocess.CompletedProcess(arguments, 4 if self.failing in arguments else 0,
+                                               json.dumps({"ok": True, "status": status, "data": data}), "")
         if "diagnose-gpu" in arguments:
             control = "--simulate-empty-adapter" in arguments
             return subprocess.CompletedProcess(arguments, 5 if control else 0, json.dumps({
@@ -115,9 +133,13 @@ class GpuMirrorValidation(unittest.TestCase):
                 evidence = consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
                 self.assertTrue(all(evidence["checks"].values()), evidence["checks"])
                 self.assertEqual((evidence["target"], evidence["mirror"]["origin_commit"]), (target, ORIGIN))
-                # The Linux SDK carries the GPU adapter probe; Windows has none yet.
-                self.assertEqual(toolchain.mentions("diagnose-gpu"), target.startswith("linux-"))
-                self.assertEqual("installed_diagnose_gpu" in evidence["checks"], target.startswith("linux-"))
+                # The Linux SDK carries the GPU adapter probe and the design programs;
+                # Windows has none yet. Each design program ran one command.
+                linux = target.startswith("linux-")
+                for argument in ("diagnose-gpu", "md-lint", "--detect-only", "--emit"):
+                    self.assertEqual(toolchain.mentions(argument), linux, argument)
+                for check in ("installed_diagnose_gpu", "installed_design_programs"):
+                    self.assertEqual(check in evidence["checks"], linux, check)
                 # No shell installer, no activation, no macOS image or probe.
                 self.assertFalse(toolchain.mentions("install.sh"))
                 self.assertFalse(toolchain.mentions(".dylib"))
@@ -180,6 +202,37 @@ class GpuMirrorValidation(unittest.TestCase):
             (root / "work").mkdir()
             with self.assertRaisesRegex(consumer["ValidationError"], "no sdk/bin/vellum-gpu-adapter-probe"):
                 consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
+
+    def test_an_sdk_without_a_design_program_is_refused(self):
+        for target in (name for name in LAYOUTS if name.startswith("linux-")):
+            for missing in ("sdk/bin/vellum-design-tool", "sdk/bin/vellum-source-adapter",
+                            "sdk/bin/vellum-design-emit", "sdk/share/vellum/source-detection.json"):
+                with self.subTest(target=target, missing=missing), \
+                        self.assertRaisesRegex(Exception, f"no {missing}$"):
+                    self.validate_with(FakeToolchain(), target, without=missing)
+
+    def test_every_design_program_must_answer(self):
+        changes = (({"failing": "md-lint"}, "md-lint DESIGN.md expected ok"),
+                   ({"failing": "--detect-only"}, "expected detected"),
+                   ({"failing": "--emit"}, "expected emitted"),
+                   ({"detected": "stitch"}, "named the wrong source"),
+                   ({"emitted": ""}, "wrote no ui.cpp"))
+        for change, refusal in changes:
+            with self.subTest(change=change), self.assertRaisesRegex(Exception, refusal):
+                toolchain = FakeToolchain()
+                vars(toolchain).update(change)
+                self.validate_with(toolchain, "linux-x64")
+
+    def validate_with(self, toolchain: FakeToolchain, target: str, without: str | None = None) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "archive").mkdir()
+            archive = gpu_archive(root / "archive", target, files={
+                name: data for name, data in MIRROR_FILES.items() if name != without})
+            consumer = runpy.run_path(str(CONSUMER))
+            toolchain.install(consumer["validate_installed_mirror"].__globals__)
+            (root / "work").mkdir()
+            consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
 
     @unittest.skipUnless(os.name == "posix", "runs the shell launcher")
     def test_the_installed_probe_must_run_and_answer(self):
@@ -506,7 +559,10 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                 checks.pop("installed_mirror_consumer")
                 unprobed = dict(receipt["checks"])
                 unprobed.pop("installed_diagnose_gpu")
+                undesigned = dict(receipt["checks"])
+                undesigned.pop("installed_design_programs")
                 for record, platform, message in (
+                        ({**receipt, "checks": undesigned}, "linux-x64", "incomplete installed checks"),
                         ({**receipt, "checks": checks}, "linux-x64", "incomplete installed checks"),
                         ({**receipt, "checks": unprobed}, "linux-x64", "incomplete installed checks"),
                         ({**receipt, "rmlui": {"consumer_ran": True}}, "linux-x64", "fields differ"),
