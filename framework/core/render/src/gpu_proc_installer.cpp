@@ -6,17 +6,24 @@
 
 #include <vellum/runtime/log.hpp>
 
+#if defined(VELLUM_DAWN_PROCS_HOST_OWNED)
+#include <gpu_runtime/dawn_bootstrap.hpp>
+#endif
+
 namespace vellum::render {
 
 namespace detail {
 #if defined(VELLUM_DAWN_PROCS_HOST_OWNED)
-// The embedding host owns Dawn's proc table, so Pulp has no installer of its
-// own: until the host registers one, every Dawn object creation fails.
-bool refuse_unowned_dawn_procs(void* /*context*/, std::string* error) {
+// The embedding host owns Dawn's proc table, so this layer installs nothing. It uses the
+// table that the host's Dawn bootstrap installed, and until there is one every Dawn object
+// creation fails.
+bool use_host_dawn_bootstrap(void* /*context*/, std::string* error) {
+    if (gpu_runtime::dawn_bootstrap_is_registered())
+        return true;
     if (error != nullptr)
-        *error = "Dawn proc table is host-owned (VELLUM_DAWN_PROCS_HOST_OWNED) and no host "
-                 "installer is registered; call set_dawn_proc_installer() before creating "
-                 "any GpuSurface or GpuCompute";
+        *error = "Dawn proc table is host-owned (VELLUM_DAWN_PROCS_HOST_OWNED) and the host has "
+                 "not installed it; register a Dawn bootstrap or call set_dawn_proc_installer() "
+                 "before creating any GpuSurface or GpuCompute";
     return false;
 }
 #else
@@ -31,7 +38,7 @@ namespace {
 detail::DawnProcInstallerRegistry& registry() {
 #if defined(VELLUM_DAWN_PROCS_HOST_OWNED)
     static detail::DawnProcInstallerRegistry instance(
-        DawnProcInstaller{&detail::refuse_unowned_dawn_procs, nullptr});
+        DawnProcInstaller{&detail::use_host_dawn_bootstrap, nullptr});
 #else
     static detail::DawnProcInstallerRegistry instance(
         DawnProcInstaller{&detail::install_native_dawn_procs, nullptr});
