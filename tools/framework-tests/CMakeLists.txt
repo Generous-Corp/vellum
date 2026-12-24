@@ -1395,9 +1395,15 @@ if(WIN32)
         SOURCES windows_accessibility_test.cpp
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-windows-accessibility-test PRIVATE ole32 oleaut32)
+    vellum_add_framework_test(windows-editor-pointer
+        SOURCES windows_editor_pointer_test.cpp
+        UNITS Vellum::MirrorView_core)
+    # These share the desktop's cursor, focus and topmost windows.
+    set_tests_properties(vellum.framework.windows-editor-pointer
+        PROPERTIES RESOURCE_LOCK windows-desktop)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        windows_accessibility_test.cpp)
+        windows_accessibility_test.cpp windows_editor_pointer_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
