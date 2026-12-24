@@ -102,15 +102,18 @@ class ParsingTest(unittest.TestCase):
         with self.assertRaisesRegex(aic.CheckFailed, "no global configuration"):
             aic.configuration_number("DISPLAY MANAGER")
 
-    def test_a_device_uses_only_an_installed_system_image(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            sdk, home = Path(directory, "sdk"), Path(directory, "avd")
-            with self.assertRaisesRegex(aic.CheckFailed, "no system image"):
-                aic.create_device(home, sdk, aic.IMAGE)
-            (sdk / aic.IMAGE.replace(";", "/")).mkdir(parents=True)
-            aic.create_device(home, sdk, aic.IMAGE)
-            config = (home / "vellum.avd/config.ini").read_text()
-            self.assertIn("image.sysdir.1=system-images/android-34/google_apis/arm64-v8a/\n", config)
+    def test_a_device_uses_only_an_installed_system_image_of_its_abi(self) -> None:
+        for abi, processor in (("arm64-v8a", "arm64"), ("x86_64", "x86_64")):
+            image = aic.IMAGE.format(abi=abi)
+            with self.subTest(abi=abi), tempfile.TemporaryDirectory() as directory:
+                sdk, home = Path(directory, "sdk"), Path(directory, "avd")
+                with self.assertRaisesRegex(aic.CheckFailed, "no system image"):
+                    aic.create_device(home, sdk, image)
+                (sdk / image.replace(";", "/")).mkdir(parents=True)
+                aic.create_device(home, sdk, image)
+                config = (home / "vellum.avd/config.ini").read_text()
+                self.assertIn(f"image.sysdir.1=system-images/android-34/google_apis/{abi}/\n", config)
+                self.assertIn(f"abi.type={abi}\nhw.cpu.arch={processor}\n", config)
 
     def test_a_touch_is_placed_in_a_letterboxed_tree(self) -> None:
         tall = aic.Layout("layout x=10 y=20 width=600 height=1000 density=2.0")
@@ -128,6 +131,20 @@ class ParsingTest(unittest.TestCase):
         session.lines = lambda: ["libraries loaded=true", "libraries loaded=true", "burst frames=30"]
         with self.assertRaisesRegex(aic.CheckFailed, "restarted the activity"):
             session.wait("burst")
+
+    def test_a_wait_ends_and_names_what_never_came(self) -> None:
+        session = aic.Session(None, Path("."))
+        session.lines = lambda: ["libraries loaded=true", "layout x=0"]
+        with self.assertRaisesRegex(aic.CheckFailed, "no 'burst' line number 1 in 0 seconds.*layout x=0"):
+            session.wait("burst", seconds=0)
+        session.lines = lambda: ["layout x=0", "error the burst did not end in 30 seconds"]
+        with self.assertRaisesRegex(aic.CheckFailed, "the burst did not end"):
+            session.wait("idle")
+
+    def test_the_newest_line_counts_when_a_passing_size_added_one(self) -> None:
+        session = aic.Session(None, Path("."))
+        session.lines = lambda: ["burst frames=30", "burst frames=30", "burst frames=12"]
+        self.assertEqual(session.newest("burst", 2), "burst frames=12")
 
     def test_a_wrong_or_absent_field_is_refused(self) -> None:
         aic.expect_fields("hooks after data-dir=set", data_dir="set")
