@@ -134,6 +134,7 @@ jobs:
           build() {
             sed -i "s/$cpu//" "$src"; if grep -qF "$cpu" "$src"; then exit 1; fi
             { echo "######## $1"; grep -n -B5 "HasFeature(wgpu::FeatureName::TimestampQuery)" "$src"; } >> "$out"
+            cmake -S . -B build-linux > "$RUNNER_TEMP/$1.configure.log" 2>&1 || { cat "$RUNNER_TEMP/$1.configure.log"; exit 1; }
             cmake --build build-linux --parallel 4 --target vellum-gpu-adapter-probe > "$RUNNER_TEMP/$1.log" 2>&1 || { cat "$RUNNER_TEMP/$1.log"; exit 1; }
             for i in 1 2 3; do "$probe" > "$RUNNER_TEMP/one.txt" 2>&1 && rc=0 || rc=$?; echo "$rc" >> "$RUNNER_TEMP/$1.codes"; { echo "run $i exit $rc"; cat "$RUNNER_TEMP/one.txt"; } >> "$out"; done
           }
