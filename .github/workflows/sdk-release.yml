@@ -974,6 +974,28 @@ jobs:
             --release-tag "$RELEASE_IDENTITY" \
             --output "$RUNNER_TEMP/immutable-release-preflight.json"
 
+      # The list of known differences is the tagged commit's own, like the SDKs.
+      - name: Compare the Linux and Windows SDKs with the macOS SDK
+        run: |
+          set -euo pipefail
+          legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
+          archives=()
+          while read -r platform _; do
+            case "$platform" in
+              linux-*|windows-*)
+                archives+=(--archive "$platform=$RUNNER_TEMP/gpu/$platform/vellum-sdk-$RELEASE_VERSION-$platform.tar.gz") ;;
+            esac
+          done <<< "$legs"
+          if [ "${#archives[@]}" -eq 0 ]; then
+            echo "This release has no Linux or Windows SDK."
+            exit 0
+          fi
+          git show "$SOURCE_COMMIT:scripts/sdk_platform_differences.json" > "$RUNNER_TEMP/sdk-platform-differences.json"
+          python3 -I scripts/sdk_platform_differences.py \
+            --list "$RUNNER_TEMP/sdk-platform-differences.json" \
+            --reference "$RUNNER_TEMP/gpu/darwin-universal/vellum-sdk-$RELEASE_VERSION-darwin-universal.tar.gz" \
+            "${archives[@]}"
+
       - name: Bind the gpu-runtime archive to its validated record
         run: |
           set -euo pipefail

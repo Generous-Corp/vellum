@@ -1,0 +1,55 @@
+{
+  "schema": "vellum.sdk-platform-differences.v1",
+  "missing": [
+    {
+      "platforms": ["linux", "windows"],
+      "files": ["sdk/bin/vellum-app-host", "sdk/lib/vellum-application-host.ARCHIVE",
+                "sdk/include/vellum/app_host/*"],
+      "reason": "The app host runs on macOS only."
+    },
+    {
+      "platforms": ["linux", "windows"],
+      "files": ["sdk/lib/vellum-authoring.SHARED", "sdk/include/vellum/authoring/*", "ui/*",
+                "vellum_native_backend.py", "vellum_web_backend.py", "vellum_html_source.py"],
+      "reason": "The JavaScript app runtime, @vellum/ui and the build commands that use them need the app host."
+    },
+    {
+      "platforms": ["linux", "windows"],
+      "files": ["node/*"],
+      "reason": "The packaged Node runtime belongs to the app commands. Design import uses an installed Node."
+    },
+    {
+      "platforms": ["linux", "windows"],
+      "files": ["sdk/lib/vellum-host-c.SHARED", "sdk/lib/pkgconfig/vellum-host-c.pc",
+                "sdk/include/vellum/c/vellum_host.h"],
+      "reason": "The C interface wraps the app host."
+    },
+    {
+      "platforms": ["linux", "windows"],
+      "files": ["sdk/bin/vellum-design-debug"],
+      "reason": "The design debug runner uses macOS capture code."
+    },
+    {
+      "platforms": ["linux", "windows"],
+      "files": ["sdk/lib/vellum-rmlui-*", "sdk/lib/cmake/VellumRmlUi/*", "sdk/include/vellum/rmlui/*",
+                "sdk/share/VellumRmlUi/*", "sdk/share/doc/VellumRmlUi/*"],
+      "reason": "The RmlUi package is part of the macOS application SDK only."
+    },
+    {
+      "platforms": ["linux", "windows"],
+      "files": ["sdk/mirror/lib/vellum-mirror-service-discovery-IDENTITY.SHARED"],
+      "reason": "Service discovery uses Bonjour."
+    },
+    {
+      "platforms": ["linux", "windows"],
+      "files": ["sdk/mirror/lib/vellum-mirror-timeline-editor-IDENTITY.SHARED",
+                "sdk/mirror/include/vellum/timeline/*", "sdk/mirror/include/vellum/timeline_editor/*"],
+      "reason": "The timeline editor unit is built for macOS only. Pulp has its own and does not use this one."
+    },
+    {
+      "platforms": ["linux", "windows"],
+      "files": ["sdk/mirror/share/licenses/draco/LICENSE"],
+      "reason": "Draco is compiled on macOS only. Elsewhere the decoder is a stub, so the SDK holds no Draco code."
+    }
+  ]
+}

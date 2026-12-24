@@ -51,6 +51,12 @@ that has no row for a leg `main` enables fails it too; a disabled leg needs a
 row that says so. These legs publish the SDK archive and its two verification
 records, without the gpu-runtime and RmlUi archives.
 
+The finalizer compares the files of each Linux and Windows SDK with those of the
+macOS SDK. A file that only the macOS SDK has must be listed in
+`scripts/sdk_platform_differences.json` with the reason, and an entry that no
+longer matches a missing file fails the release too. When you add a file to the
+macOS SDK, ship it on every platform or add it to that list.
+
 To check a leg before enabling it, start `sdk-desktop-release.yml` by hand and
 name the platform. It builds the commit you start it on, which must be on main.
 A manual run never supplies a release. Every producer run, by hand or for a tag,
