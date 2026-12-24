@@ -26,13 +26,12 @@ MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024
 MAX_COMPUTED_STYLES = 128
 CAPTURE_STYLE_NAMES = (
     "display", "visibility", "color", "font-size", "background-image",
-    "list-style-image", "content", "background-color", "color-scheme", "font-family", "font-weight", "box-shadow",
+    "list-style-image", "content", "background-color", "font-family", "font-weight", "box-shadow",
     *(f"border-{side}-{field}" for side in ("top", "right", "bottom", "left")
       for field in ("width", "style", "color")),
     *(f"border-{corner}-radius" for corner in
       ("top-left", "top-right", "bottom-right", "bottom-left")),
-    "font-style",
-    "letter-spacing", "opacity",
+    "font-style", "letter-spacing", "opacity", "appearance", "accent-color", "color-scheme",
 )
 DEFAULT_TIMEOUT = 15.0
 ALLOWED_COMMANDS = {
@@ -638,7 +637,7 @@ class CdpClient:
             for fraction in (0.25, 0.5, 0.75, 1.0):
                 self.command("Input.dispatchMouseEvent", {
                     "type": "mouseMoved", "x": x + dx * fraction, "y": y + dy * fraction,
-                    "button": "none", "buttons": 1})
+                    "button": "left", "buttons": 1})
         finally:
             self.command("Input.dispatchMouseEvent", {
                 "type": "mouseReleased", "x": end_x, "y": end_y, "button": "left", "clickCount": 1})

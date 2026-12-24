@@ -864,6 +864,10 @@ _CSS_RGB = re.compile(
     rf"rgba?\(\s*({_CSS_NUMBER}),\s*({_CSS_NUMBER}),\s*({_CSS_NUMBER})"
     rf"(?:,\s*({_CSS_NUMBER}))?\s*\)"
 )
+_CSS_OKLAB = re.compile(
+    rf"oklab\(\s*({_CSS_NUMBER})\s+({_CSS_NUMBER})\s+({_CSS_NUMBER})"
+    rf"(?:\s*/\s*({_CSS_NUMBER}))?\s*\)"
+)
 _BOX_CORNERS = (
     ("top-left", "TopLeft"), ("top-right", "TopRight"),
     ("bottom-right", "BottomRight"), ("bottom-left", "BottomLeft"),
@@ -878,6 +882,31 @@ def _computed_color(value: str) -> str | None:
     alpha = float(match[4]) if match[4] else 1
     channels.append(alpha * 255)
     encoded = "".join(f"{int(min(255, max(0, channel)) + 0.5):02x}" for channel in channels)
+    return "#" + (encoded[:6] if encoded.endswith("ff") else encoded)
+
+
+def _oklab_stop_color(match: re.Match[str]) -> str | None:
+    lightness, a, b = (float(value) for value in match.groups()[:3])
+    alpha = float(match[4]) if match[4] else 1.0
+    if not 0 <= lightness <= 1 or not 0 <= alpha <= 1 or max(abs(a), abs(b)) > 1:
+        return None
+    # CSS Color 4 OKLab to linear sRGB conversion. The native ramp stores
+    # sRGB stops and converts them back to OKLab for interpolation.
+    l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3
+    m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3
+    s = (lightness - 0.0894841775 * a - 1.2914855480 * b) ** 3
+    channels = (
+        +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    )
+    # Permit excursions that encode to the same 8-bit endpoint after rounding.
+    # Keep wider-gamut stops explicit rather than clipping them silently.
+    if any(not -0.00015 <= value <= 1.00446 for value in channels):
+        return None
+    rgb = [12.92 * value if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
+           for value in channels]
+    encoded = "".join(f"{int(min(1, max(0, value)) * 255 + 0.5):02x}" for value in (*rgb, alpha))
     return "#" + (encoded[:6] if encoded.endswith("ff") else encoded)
 
 
@@ -915,14 +944,26 @@ def _css_components(value: str) -> list[str]:
     return parts
 
 
-def _computed_gradient(layer: str) -> dict[str, Any] | None:
-    match = re.fullmatch(r"(linear|radial)-gradient\((.*)\)", layer)
+def _computed_gradient(layer: str, box: tuple[float, ...] | None = None) -> dict[str, Any] | None:
+    match = re.fullmatch(r"(linear|radial|conic)-gradient\((.*)\)", layer)
     if not match:
         return None
     kind, value = match.groups()
     parts = _css_components(value)
     gradient: dict[str, Any] = {"kind": kind}
-    if kind == "linear":
+    if kind == "conic":
+        preamble = re.fullmatch(
+            rf"(?:from ({_CSS_NUMBER})deg)?(?:\s*at ({_CSS_NUMBER})% ({_CSS_NUMBER})%)?",
+            parts[0],
+        )
+        if preamble:
+            angle, x, y = preamble.groups()
+            gradient.update(angle=float(angle or 0) % 360,
+                            centerX=float(x or 50) / 100, centerY=float(y or 50) / 100)
+            parts.pop(0)
+        else:
+            gradient["angle"] = 0
+    elif kind == "linear":
         directions = {"to top": 0, "to right": 90, "to bottom": 180, "to left": 270}
         if parts[0].startswith("to ") and parts[0] not in directions:
             return None
@@ -969,6 +1010,13 @@ def _computed_gradient(layer: str) -> dict[str, Any] | None:
             if len(position) != 2 or not all(re.fullmatch(percent, value) for value in position):
                 return None
             center = tuple(float(value[:-1]) / 100 for value in position)
+        if looks_like_preamble and radius_values is None:
+            if shape_name != "circle" or box is None or min(box[2:4]) <= 0:
+                return None
+            dx = max(abs(center[0]), abs(1 - center[0])) * box[2]
+            dy = max(abs(center[1]), abs(1 - center[1])) * box[3]
+            radius = math.hypot(dx, dy)
+            radii = (radius / box[2], radius / box[3])
         gradient.update(radiusX=radii[0], radiusY=radii[1], centerX=center[0], centerY=center[1])
         if not looks_like_preamble:
             gradient["_defaultRadialRadius"] = True
@@ -980,11 +1028,25 @@ def _computed_gradient(layer: str) -> dict[str, Any] | None:
     positions = []
     for part in parts:
         color_match = _CSS_RGB.match(part)
-        if color_match is None:
+        if color_match is not None:
+            color = _computed_color(color_match[0])
+        else:
+            color_match = _CSS_OKLAB.match(part)
+            if color_match is None:
+                return None
+            color = _oklab_stop_color(color_match)
+            gradient["interpolation"] = "oklab"
+        if color is None:
             return None
-        color = _computed_color(color_match[0])
         suffix = part[color_match.end():].strip()
         position = _computed_length(suffix, "%")
+        if position is None and kind == "conic" and (angle := _computed_length(suffix, "deg")) is not None:
+            position = angle / 360 * 100
+        if position is None and kind == "linear" and box and (length := _computed_length(suffix)) is not None:
+            radians = math.radians(gradient["angle"])
+            line = abs(math.sin(radians)) * box[2] + abs(math.cos(radians)) * box[3]
+            if line > 0:
+                position = length / line * 100
         if suffix and (position is None or not 0 <= position <= 100):
             return None
         stops.append({"color": color})
@@ -1032,11 +1094,17 @@ def _computed_repeating_linear_gradient(layer: str) -> dict[str, Any] | None:
         return None
     positions = []
     colors = []
+    uses_oklab = False
     for part in parts:
         color_match = _CSS_RGB.match(part)
-        if not color_match:
-            return None
-        color = _computed_color(color_match[0])
+        if color_match:
+            color = _computed_color(color_match[0])
+        else:
+            color_match = _CSS_OKLAB.match(part)
+            if color_match is None:
+                return None
+            color = _oklab_stop_color(color_match)
+            uses_oklab = True
         position = _computed_length(part[color_match.end():].strip())
         if color is None or position is None or position < 0:
             return None
@@ -1052,6 +1120,7 @@ def _computed_repeating_linear_gradient(layer: str) -> dict[str, Any] | None:
         "angle": 180 if angle is None else angle % 360,
         "repeating": True,
         "repeatLength": period,
+        **({"interpolation": "oklab"} if uses_oklab else {}),
         "stops": [{"position": position / period, "color": color}
                   for position, color in zip(positions, colors)],
     }
@@ -1128,7 +1197,7 @@ def _lower_computed_material(node: dict[str, Any], computed: dict[str, str],
         layers = _css_components(computed.get("background-image", "none"))
         gradients = []
         for layer in reversed(layers):
-            gradient = _computed_gradient(layer) or _computed_repeating_linear_gradient(layer)
+            gradient = _computed_gradient(layer, box) or _computed_repeating_linear_gradient(layer)
             if gradient is None:
                 if re.match(r"(?:repeating-)?(?:linear|radial|conic)-gradient\(", layer):
                     raise BackendFailure(
@@ -1259,6 +1328,77 @@ def _lower_uniform_dashed_border(node: dict[str, Any]) -> None:
         },
         "children": [],
     })
+
+
+def _lower_native_form_state(snapshot: dict[str, Any], nodes: dict[str, Any],
+                             source_nodes: list[dict[str, Any] | None]) -> None:
+    """Retain native form values from the settled browser rather than HTML defaults."""
+    checks = nodes.get("inputChecked", {})
+    values = nodes.get("inputValue", {})
+    if not isinstance(checks, dict) or not isinstance(values, dict):
+        raise BackendFailure("DOMSnapshot form state is malformed", status="test_failed")
+    checked = checks.get("index", [])
+    indices, strings = values.get("index", []), values.get("value", [])
+    if (not isinstance(checked, list) or not isinstance(indices, list) or
+            not isinstance(strings, list) or len(indices) != len(strings) or
+            any(type(index) is not int or not 0 <= index < len(source_nodes)
+                for index in [*checked, *indices])):
+        raise BackendFailure("DOMSnapshot form state is malformed", status="test_failed")
+    checked_nodes = set(checked)
+    value_by_node = dict(zip(indices, strings))
+    forms_by_id = {}
+    form_ancestors = []
+    for index, node in enumerate(source_nodes):
+        parent = nodes["parentIndex"][index]
+        form_ancestors.append(
+            form_ancestors[parent] if type(parent) is int and 0 <= parent < index else None
+        )
+        if node is not None and node["name"] == "form":
+            form_ancestors[index] = index
+            form_id = node["properties"]["attributes"].get("id")
+            if form_id:
+                forms_by_id.setdefault(form_id, index)
+    for index, node in enumerate(source_nodes):
+        if node is None:
+            continue
+        attributes = node["properties"].get("attributes")
+        if attributes is None:
+            continue
+        # These attributes are written by capture, so source markup cannot
+        # override the observed state or turn an arbitrary node into a widget.
+        for field in (
+            "native_theme", "ua_control", "ua_disabled", "ua_accent", "ua_color_scheme",
+            "ua_min", "ua_max", "ua_step", "ua_value", "ua_checked", "ua_radio_group",
+        ):
+            attributes.pop(field, None)
+        if node["name"] != "input":
+            continue
+        kind = attributes.get("type", "").lower()
+        if kind not in {"range", "checkbox", "radio"}:
+            continue
+        styles = node["properties"].get("computedStyles", {})
+        if styles.get("appearance", "auto") == "none":
+            continue
+        attributes.update(native_theme="native", ua_control=kind)
+        if "disabled" in attributes:
+            attributes["ua_disabled"] = ""
+        for css, key in (("accent-color", "ua_accent"), ("color-scheme", "ua_color_scheme")):
+            if styles.get(css) and styles[css] != "auto":
+                attributes[key] = styles[css]
+        if kind == "range":
+            for field in ("min", "max", "step"):
+                if field in attributes:
+                    attributes["ua_" + field] = attributes[field]
+            if index in value_by_node:
+                attributes["ua_value"] = _snapshot_string(snapshot, value_by_node[index], "range input value")
+        else:
+            attributes["ua_checked"] = "1" if index in checked_nodes else "0"
+            if kind == "radio" and attributes.get("name"):
+                owner = (forms_by_id.get(attributes["form"]) if "form" in attributes
+                         else form_ancestors[index])
+                attributes["ua_radio_group"] = json.dumps(
+                    [owner, attributes["name"]], separators=(",", ":")
+                )
 
 
 def lower_dom_snapshot(
@@ -1426,6 +1566,7 @@ def lower_dom_snapshot(
         source_nodes[parent]["children"].append(source_nodes[index])  # type: ignore[index]
         tree_children.setdefault(parent, []).append(index)
     _lower_layout_boxes(source_nodes, tree_children, root_index, boxes)
+    _lower_native_form_state(snapshot, nodes, source_nodes)
     for index in included - inside_image:
         _lower_uniform_dashed_border(source_nodes[index])
     assets = [record["asset"] for record in records.values()]
@@ -1472,6 +1613,7 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
     counts = {"svg": 0, "button": 0}
     lost_box_shadows = 0
     buttons = []
+    controls = []
     pending = [(root, 0, 0)]
     while pending:
         node, parent_x, parent_y = pending.pop()
@@ -1487,7 +1629,14 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
         if layout.get("width", 0) > 0 and layout.get("height", 0) > 0 and shadow != "none":
             lost_box_shadows += len(_css_components(shadow)) - len(
                 properties.get("paint", {}).get("boxShadow", []))
-        role = properties.get("attributes", {}).get("role", "").split()
+        attributes = properties.get("attributes", {})
+        input_type = attributes.get("type", "").lower()
+        if (name == "input" and input_type in {"range", "checkbox", "radio"} and
+                "disabled" not in attributes and
+                styles.get("visibility") not in {"hidden", "collapse"} and
+                layout.get("width", 0) > 0 and layout.get("height", 0) > 0):
+            controls.append({"type": input_type, "domNodeIndex": properties.get("domNodeIndex")})
+        role = attributes.get("role", "").split()
         category = "button" if name == "button" or role[:1] == ["button"] else name
         if category not in counts:
             continue
@@ -1525,6 +1674,14 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
             "disposition": "web-only",
             "message": f"{counts['button']} visible browser buttons have no imported native button behavior.",
             "detail": buttons,
+        })
+    if controls:
+        losses.append({
+            "code": "browser-form-control-unmaterialized",
+            "severity": "warning",
+            "disposition": "unsupported",
+            "message": f"{len(controls)} browser form controls have no native control semantics.",
+            "detail": controls[:32],
         })
     return losses
 
