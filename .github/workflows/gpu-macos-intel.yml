@@ -87,18 +87,20 @@ jobs:
           ctest --test-dir build -N -R "$regex"
           ctest --test-dir build -j1 -V --no-tests=error -R "$regex"
 
-      - name: With the old wheel code
+      - name: With the old horizontal sign
         shell: bash
         run: |
           set -uo pipefail
-          
-          cp .proof/old_wheel_host.cpp framework/core/view/src/sdl_window_host.cpp
-          git add framework
-          git -c user.name=proof -c user.email=proof@invalid commit -qm "old wheel"
+          f=framework/core/view/platform/mac/window_host_mac.mm
+          sed -i '' 's/static_cast<float>(-event.scrollingDeltaX)/static_cast<float>(event.scrollingDeltaX)/' "$f"
+          test "$(git diff --numstat -- "$f" | cut -f1,2)" = "$(printf '1\t1')" || exit 1
+          git -c user.name=proof -c user.email=proof@invalid commit -qam "old sign"
           cmake build > "$RUNNER_TEMP/configure.log" 2>&1 || { cat "$RUNNER_TEMP/configure.log"; exit 1; }
-          cmake --build build --parallel 3 --target vellum-framework-mac-sdl-window-wheel-test || exit 1
-          if ctest --test-dir build -V --no-tests=error -R '^vellum[.]framework[.]mac-sdl-window-wheel$' > "$RUNNER_TEMP/old.log" 2>&1; then
-            echo "::error::the test passes on the old wheel code"; exit 1
+          cmake --build build --parallel 3 --target vellum-framework-plugin-view-host-wheel-test || exit 1
+          if ctest --test-dir build -V --no-tests=error -R '^vellum[.]framework[.]plugin-view-host-wheel$' > "$RUNNER_TEMP/old.log" 2>&1; then
+            echo "::error::the test passes with the old sign"; exit 1
           fi
           cat "$RUNNER_TEMP/old.log"
-          grep -q "FAIL a_wheel_turn_scrolls_the_sdl_window_like_the_editor_window" "$RUNNER_TEMP/old.log" || { echo "::error::failed for another reason"; exit 1; }
+          for name in plug_in_host_marks_a_classic_wheel_tick_as_line_based plug_in_host_marks_trackpad_style_scrolling_as_precise a_script_gets_wheel_deltas_in_pixels a_list_in_an_editor_scrolls_with_the_fingers a_list_in_a_window_scrolls_with_the_fingers; do
+            grep -q "FAIL $name" "$RUNNER_TEMP/old.log" || { echo "::error::$name does not fail"; exit 1; }
+          done
