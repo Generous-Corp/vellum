@@ -169,6 +169,7 @@ jobs:
           for n in 3-test 4-hide-show 7-link 8-vst3-hide; do git apply --index "$p/$n.patch"; done; at "test a6cdf0dc1" dfafc5eb2e4761bf3f99ddf7fb8acfd6a043b171
           for n in 5-retired 6-hide-frees; do git apply --index "$p/$n.patch"; done; at "with 9aefc80a2 and 784bcca49" d898f39df5f2c6822d0fd2a09486f0b1c11bb89a
           git apply --index "$p/9-callback.patch"; at "test 19e0fd344" bc4c373dd943f84139cb2b4f8e7154b893446070
+          git apply --index "$p/10-port.patch"; at "port 93758aa07" ac47930e4f8961444fa2ca260c5412f1fc8492ac
           git diff --cached --stat
           ./setup.sh --ci --deps-only > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -60 "$RUNNER_TEMP/setup.log"; exit 1; }
 
@@ -197,15 +198,35 @@ jobs:
           cd "$RUNNER_TEMP/pulp"
           ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400
 
+      - name: The unit tests of the port fix
+        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pulp"
+          mapfile -t targets < <(ninja -C build -t targets all | sed -nE 's/^(pulp-test-(host-parameter-edit|editor-host|group-cap-format)): phony$/\1/p' | sort -u)
+          echo "targets: ${targets[*]}"; test "${#targets[@]}" -gt 0
+          cmake --build build --parallel 4 --target "${targets[@]}" > "$RUNNER_TEMP/unit.log" 2>&1 || {
+            grep -nE "error:|FAILED|undefined" "$RUNNER_TEMP/unit.log" | cut -c1-400 | head -30; exit 1; }
+          for s in test/test_editor_host.cpp test/test_host_parameter_edit.cpp; do grep -c "$(basename "$s")" build/build.ninja; done
+          ran=0
+          for t in "${targets[@]}"; do
+            exe=$(find build -name "$t" -type f -perm -u+x | head -1)
+            if [ -n "$exe" ]; then echo "== $exe"; "$exe" "[editor-host],[host-parameter-edit]" 2>&1 | tail -40; ran=1; fi
+          done
+          test "$ran" = 1
+
       - name: The same with freed memory overwritten
         if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
         shell: bash
         run: |
           set -o pipefail
           cd "$RUNNER_TEMP/pulp"
+          rc=0
           for _ in 1 2 3; do
-            MALLOC_PERTURB_=165 ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400 || exit 1
+            MALLOC_PERTURB_=165 ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400 || rc=1
           done
+          exit "$rc"
 
       - name: Where it crashes
         env:
@@ -228,12 +249,12 @@ jobs:
           cd "$RUNNER_TEMP/pulp"; p="$GITHUB_WORKSPACE/.github/pulp-x11"
           git apply --index -R "$p/6-hide-frees.patch"; git apply --index -R "$p/2-idle.patch"
           git apply --index "$p/control/6-hide-frees-without-idle.patch"
-          test "$(git write-tree)" = 4d6d4d2a4068a0d17f82dc1ce98a15a024e8f8e0
+          test "$(git write-tree)" = d7de67b786de9f0875de9469f7e12498eff87b48
           bash "$RUNNER_TEMP/b.sh" idle
           ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c1.log" && rc=0 || rc=$?
           git apply --index -R "$p/control/6-hide-frees-without-idle.patch"
           git apply --index "$p/2-idle.patch"; git apply --index "$p/6-hide-frees.patch"
-          test "$(git write-tree)" = bc4c373dd943f84139cb2b4f8e7154b893446070
+          test "$(git write-tree)" = ac47930e4f8961444fa2ca260c5412f1fc8492ac
           test "$rc" -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c1.log"
 
       - name: Control 2, without the X11 parent commits
@@ -242,9 +263,9 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/pulp"
-          test "$(git write-tree)" = bc4c373dd943f84139cb2b4f8e7154b893446070
+          test "$(git write-tree)" = ac47930e4f8961444fa2ca260c5412f1fc8492ac
           git apply --index -R "$GITHUB_WORKSPACE/.github/pulp-x11/1-parent.patch"
-          test "$(git write-tree)" = 743f537c5a16c70b94dbd6b160e36a1a2f97fcf8
+          test "$(git write-tree)" = f8f0760fc2297511991549d5a2f9b9793dd6a7a9
           bash "$RUNNER_TEMP/b.sh" parent
           ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c2.log" && rc=0 || rc=$?
           test "$rc" -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c2.log"
