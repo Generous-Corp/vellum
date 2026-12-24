@@ -49,6 +49,9 @@ EM_JS(int, was_written, (const char* text), { return written.includes(UTF8ToStri
 
 namespace {
 
+// Before the library's own start-up code, which expects a page.
+[[gnu::constructor(101)]] void before_library_start() { install_page(); }
+
 int failures = 0;
 
 void check(bool ok, const char* what) {
@@ -124,7 +127,10 @@ void test_frame_loop() {
 void test_clipboard() {
     using vellum::platform::Clipboard;
 
-    check(!Clipboard::has_text(), "the clipboard starts empty");
+    // Nothing has called Clipboard yet, as on a page the user pastes into first.
+    paste("first paste");
+    check(Clipboard::get_text() == "first paste", "the first paste on a page is not lost");
+    check(Clipboard::set_text("") && !Clipboard::has_text(), "empty text is no text");
     check(Clipboard::set_text("caf\u00e9 \U0001F3B9"), "text is accepted");
     check(was_written("caf\u00e9 \U0001F3B9"), "text reaches the browser clipboard");
     check(Clipboard::get_text() == "caf\u00e9 \U0001F3B9", "text reads back");
@@ -138,7 +144,6 @@ void test_clipboard() {
 } // namespace
 
 int main() {
-    install_page();
     test_frame_loop();
     test_clipboard();
     if (failures == 0)

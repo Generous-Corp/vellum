@@ -3,7 +3,8 @@
 // A page cannot read the system clipboard synchronously. Writes go to it
 // through navigator.clipboard. Reads return the text last written here or last
 // delivered by a paste event, which is when the browser hands over the system
-// clipboard.
+// clipboard. The listener is installed when the module starts: installed by the
+// first call here, it would miss the paste that led to that call.
 //
 // Binary data has no synchronous browser equivalent, so those calls report
 // failure.
@@ -22,6 +23,7 @@ EM_JS(void, vellum_clipboard_install, (), {
     if (Module.__vellumClipboardInstalled) return;
     Module.__vellumClipboardInstalled = true;
     Module.__vellumClipboardText = "";
+    if (typeof document === "undefined") return;
     // Capture phase: the text must be current before any paste handler runs.
     document.addEventListener("paste", function(event) {
         var text = event.clipboardData ? event.clipboardData.getData("text") : null;
@@ -50,6 +52,10 @@ EM_JS(void, vellum_clipboard_read, (char* buffer, int capacity), {
 EM_JS_DEPS(vellum_clipboard, "$UTF8ToString,$lengthBytesUTF8,$stringToUTF8");
 
 namespace vellum::platform {
+
+namespace {
+[[maybe_unused]] const bool installed_at_start = (vellum_clipboard_install(), true);
+} // namespace
 
 bool Clipboard::set_text(const std::string& text) {
     vellum_clipboard_install();
