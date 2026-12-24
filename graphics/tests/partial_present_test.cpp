@@ -962,6 +962,17 @@ constexpr std::int32_t kSoftwareEdgeStep = 16;
 // software adapter it takes every edge but stops at the first such frame.
 enum class SweepKind { check, control };
 
+// Whether to leave out a negative control. Without some rules a software adapter
+// draws the cut content one level off in a few pixels, which is within its
+// allowance: the largest seen on Direct3D's WARP is in `seen`. That control
+// proves nothing there, so it is reported as not tested rather than passed.
+bool not_tested_on_software(const std::string& control, const std::string& seen) {
+    if (!software_adapter) return false;
+    std::cout << "NOT TESTED on a software adapter: " << control << " (" << seen
+              << ", one level)\n";
+    return true;
+}
+
 // The positions in [first, last) a damage edge takes across `scene`.
 std::vector<std::int32_t> swept_edges(const Scene& scene, float scale, bool vertical,
                                       std::int32_t first, std::int32_t last, SweepKind kind) {
@@ -1081,6 +1092,7 @@ void self_layer_enclosure() {
                enclosed.stats.damage_area_pixels > enclosed.modelled,
            "damage cutting a self-layered rectangle redraws its whole layer",
            outcome_detail(enclosed));
+    if (not_tested_on_software("a cut self-layered rectangle", "2 of 480,000 pixels")) return;
     RulesOverride off({.enclose_own_layers = false});
     const auto cut = redraw_edit(before, after, 2.0F);
     expect(cut.rendered && !cut.stats.full_repaint && !cut.identical,
@@ -1258,6 +1270,10 @@ struct SweepCase final {
     std::string what;
     Scene scene;
     hooks::PartialRedrawRules off;
+    // The scales whose control a software adapter's allowance hides, and the
+    // most pixels seen to differ there.
+    std::vector<float> hidden_on_software{};
+    std::string seen{};
 };
 
 Scene gradient_kind_scene(GradientKind kind, GradientSpread spread) {
@@ -1326,6 +1342,9 @@ void gradient_kind_sweeps() {
             }
         }
     }
+    if (not_tested_on_software("a gradient cut without fill enclosure", "12 of 480,000 pixels")) {
+        return;
+    }
     RulesOverride off({.enclose_interpolated_fills = false});
     for (const auto kind :
          {GradientKind::radial, GradientKind::two_circle_radial, GradientKind::conic}) {
@@ -1347,10 +1366,11 @@ void grouping_sweeps() {
         {"images", image_sweep_scene(400.0F, 300.0F),
          {.enclose_images = false}},
         {"nested clips", grouped_version(harness::fixtures::clip_nested(400.0F, 300.0F)),
-         {.enclose_clips = false}},
+         {.enclose_clips = false}, {1.0F, 2.0F}, "2 of 120,000 and 6 of 480,000 pixels"},
         {"an alpha mask", plain_mask_scene(400.0F, 300.0F), {.enclose_group_layers = false}},
         {"a luminance mask", grouped_version(harness::fixtures::mask_luminance(400.0F, 300.0F)),
-         {.enclose_interpolated_fills = false, .enclose_group_layers = false}},
+         {.enclose_interpolated_fills = false, .enclose_group_layers = false}, {1.0F},
+         "5 of 120,000 pixels"},
         {"an isolated group", grouped_version(harness::fixtures::isolated_overlap(400.0F, 300.0F)),
          {.enclose_group_layers = false}},
     };
@@ -1362,6 +1382,12 @@ void grouping_sweeps() {
                    size + "a damage edge swept across " + sweep.what +
                        " leaves every frame byte-identical",
                    sweep_detail(enclosed));
+            if (std::count(sweep.hidden_on_software.begin(), sweep.hidden_on_software.end(),
+                           scale) != 0 &&
+                not_tested_on_software(size + sweep.what + " cut without its enclosure rule",
+                                       sweep.seen)) {
+                continue;
+            }
             RulesOverride off(sweep.off);
             const auto cut = sweep_damage_edges(sweep.scene, scale, false, SweepKind::control);
             expect(cut.differing > 0,
@@ -2402,7 +2428,7 @@ void transformed_blur_reach_sweep() {
             }
         }
     }
-    const auto sweep = [&configs](int& swept, std::string& first) {
+    const auto sweep = [&configs](int& swept, std::string& first, SweepKind kind) {
         int bad = 0;
         swept = 0;
         for (const auto& config : configs) {
@@ -2413,13 +2439,14 @@ void transformed_blur_reach_sweep() {
                 first = "angle " + std::to_string(config.angle) + " turn " +
                     std::to_string(config.turn_scale) + " @" +
                     std::to_string(static_cast<int>(config.device_scale)) + "x: " + detail;
+                if (software_adapter && kind == SweepKind::control) break;
             }
         }
         return bad;
     };
     int swept = 0;
     std::string first;
-    const int enclosed = sweep(swept, first);
+    const int enclosed = sweep(swept, first, SweepKind::check);
     expect(enclosed == 0,
            "damage cutting a rotated blurred-shadow rectangle's tail leaves every frame "
            "byte-identical",
@@ -2437,7 +2464,7 @@ void transformed_blur_reach_sweep() {
     {
         BlurReachOverride legacy(3.0F);
         std::string legacy_first;
-        const int cut = sweep(swept, legacy_first);
+        const int cut = sweep(swept, legacy_first, SweepKind::control);
         expect(cut > 0,
                "negative control: with the old 1.5 x radius reach some rotated blurred-shadow "
                "rectangles are not byte-identical",
