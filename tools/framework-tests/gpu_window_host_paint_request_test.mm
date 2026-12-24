@@ -238,6 +238,43 @@ FRAMEWORK_TEST(a_resize_gets_its_own_retries) {
     host.reset();
 }
 
+// Every submission runs out of GPU memory while `outages_left` lasts, so each of
+// those frames ends in `recreate`, as it does while a lost device is not back.
+WindowHost* outage_host = nullptr;
+int outages_left = 0;
+bool run_out_of_memory(bool accepted) {
+    if (outages_left == 0) return accepted;
+    --outages_left;
+    static_cast<wgpu::Device*>(outage_host->gpu_surface()->dawn_device_handle())
+        ->InjectError(wgpu::ErrorType::OutOfMemory, "an outage longer than the retry limit");
+    return accepted;
+}
+
+FRAMEWORK_TEST(an_outage_longer_than_the_retry_limit_ends_in_a_drawn_frame) {
+    [NSApplication sharedApplication];
+    Animator root;
+    auto host = make_hidden_host(root);
+    CHECK(host != nullptr && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    host->repaint();
+    CHECK(paints_during(0.5, *host, root) >= 1);
+
+    constexpr int outages = 2 * static_cast<int>(vellum::render::FrameRetry::limit);
+    outage_host = host.get();
+    outages_left = outages;
+    vellum::render::SkiaSurface::set_insert_outcome_hook_for_testing(run_out_of_memory);
+    host->repaint();  // the only request; every later frame is a retry
+    const int tries = paints_during(4.0, *host, root);
+    vellum::render::SkiaSurface::set_insert_outcome_hook_for_testing(nullptr);
+    std::printf("outage: %d paint(s), %d outage(s) left\n", tries, outages_left);
+    CHECK(outages_left == 0);
+    CHECK(tries == outages + 1);
+    CHECK(host->last_frame_gpu_submission_observed());
+    outage_host = nullptr;
+    host.reset();
+}
+
 FRAMEWORK_TEST(a_capture_of_a_rejected_frame_is_empty) {
     [NSApplication sharedApplication];
     Animator root;

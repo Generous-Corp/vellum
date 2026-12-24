@@ -619,7 +619,7 @@ public:
         render::apply_display_rate_change((__bridge void*)display_link_,
                                           rate_boost_.on_vsync(draw));
         if (draw)
-            retry_.finish(render_frame(), now);
+            settle_retry(retry_, render_frame(), now);
     }
 
     void set_close_callback(std::function<void()> cb) override {
