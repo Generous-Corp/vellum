@@ -38,10 +38,10 @@ index 87aa27d35de1201e0168b7d59549fd1db04d35d3..d3a91e4a9c63d5b62a007e0aa5eb7915
  apps get a Start-menu shortcut** under `$SMPROGRAMS\<publisher>` (removed on
  uninstall); plugins get none. When you touch the generator, add/extend the
 diff --git a/.github/workflows/install-consumer-smoke.yml b/.github/workflows/install-consumer-smoke.yml
-index 79c74f2a97ad202faec901b1189955e2fba05153..91ea3c52a7e5b0f411393ed41132b20355206dd5 100644
+index 79c74f2a97ad202faec901b1189955e2fba05153..432e52cf217a1e0d44b36b34ee15c4e4af80b626 100644
 --- a/.github/workflows/install-consumer-smoke.yml
 +++ b/.github/workflows/install-consumer-smoke.yml
-@@ -223,4 +223,14 @@ jobs:
+@@ -223,4 +223,19 @@ jobs:
              exit 1
            fi
            echo "OK: no Pulp-internal CMAKE_SOURCE_DIR references in installed CMake config."
@@ -55,6 +55,11 @@ index 79c74f2a97ad202faec901b1189955e2fba05153..91ea3c52a7e5b0f411393ed41132b203
 +          fi
 +          test -s "$PREFIX/lib/cmake/Pulp/PulpTargets.cmake"
 +          echo "OK: installed targets name no system library path."
++        shell: bash
++
++      - name: Build a plug-in with only the documented packages
++        if: runner.os == 'Linux'
++        run: tools/ci/documented_packages_smoke.sh "${RUNNER_TEMP}/pulp-install"
          shell: bash
 diff --git a/DEPENDENCIES.md b/DEPENDENCIES.md
 index 377c8be405767c70cbea78e2aaa3d6b4d6cb3b43..f248ed19dc0d4eeae2ffb5fe67f2d59295dd9701 100644
@@ -1407,11 +1412,65 @@ index da070222a4a3c5b5624c2b4cbe8fe4bad6c96859..05084c84544ac95236d909da6c52538c
                  const_cast<char**>(argv), environ);
  }
  
+diff --git a/docs/guides/getting-started.md b/docs/guides/getting-started.md
+index 41511caa3d3dda5f037fbdd420818a8f5c9fab45..44d93bac3f917ad706e85ccc555d1b323fffb4d0 100644
+--- a/docs/guides/getting-started.md
++++ b/docs/guides/getting-started.md
+@@ -59,8 +59,10 @@ add yourself.
+     `gh release verify-asset`.
+ 
+ You need a C++20 compiler and CMake 3.24 or later. On macOS, install the Xcode
+-Command Line Tools (`xcode-select --install`). On Linux, install the ALSA
+-headers (`sudo apt install libasound2-dev`). Run `pulp doctor` to check the
++Command Line Tools (`xcode-select --install`). On Linux, install the ALSA,
++X11 and fontconfig headers
++(`sudo apt install libasound2-dev libx11-dev libfontconfig-dev`; other
++distributions are in the [Linux guide](platforms/linux.md#dependencies)). Run `pulp doctor` to check the
+ toolchain; `pulp doctor --fix` repairs what it can.
+ 
+ ## Create and run
 diff --git a/docs/guides/platforms/linux.md b/docs/guides/platforms/linux.md
-index 50161786282383435c4103ae8a3aee1ad4044636..eee952eb8ffdd4fc6a4b880e24b98859b5ca8d86 100644
+index 50161786282383435c4103ae8a3aee1ad4044636..704e68b0e2272c17ade0b6ebdee2ea243d783751 100644
 --- a/docs/guides/platforms/linux.md
 +++ b/docs/guides/platforms/linux.md
-@@ -199,7 +199,16 @@ formats when their SDK/header dependencies are enabled.
+@@ -20,13 +20,16 @@ unknown. ARM64 packaging must measure the final binary; do not apply the x64
+ ### Ubuntu / Debian
+ 
+ ```bash
+-sudo apt-get install build-essential cmake git libasound2-dev
++sudo apt-get install build-essential cmake git libasound2-dev libx11-dev libfontconfig-dev
+ ```
+ 
++X11 and fontconfig are for plug-ins with an editor. JACK is optional: Pulp loads
++it at run time where it is installed, and a build needs nothing for it.
++`pulp doctor` checks for all of these. They are enough to build against the SDK;
++building Pulp itself needs more (see [Building from source](../build.md)).
++
+ A plug-in with an editor is linked against Skia, which calls fontconfig for
+-font lookup. Install fontconfig's development package on the build machine
+-(`sudo apt-get install libfontconfig-dev`; `fontconfig-devel` on Fedora,
+-`fontconfig` on Arch). A plug-in built with `pulp_add_plugin()`, or by linking
++font lookup. A plug-in built with `pulp_add_plugin()`, or by linking
+ the installed SDK's `Pulp::view` / `Pulp::canvas`, then records `libfontconfig`
+ as a needed library, so it loads in a host that has not loaded fontconfig
+ itself. End users need the runtime package (`libfontconfig1`), which every
+@@ -38,13 +41,13 @@ list `libfontconfig` and no `undefined symbol` lines.
+ ### Fedora / RHEL
+ 
+ ```bash
+-sudo dnf install gcc-c++ cmake git alsa-lib-devel
++sudo dnf install gcc-c++ cmake git alsa-lib-devel libX11-devel fontconfig-devel
+ ```
+ 
+ ### Arch
+ 
+ ```bash
+-sudo pacman -S base-devel cmake git alsa-lib
++sudo pacman -S base-devel cmake git alsa-lib libx11 fontconfig
+ ```
+ 
+ ## External SDKs
+@@ -199,7 +202,16 @@ formats when their SDK/header dependencies are enabled.
  After `pulp build`, `pulp ship package --version <version>` packages the built
  VST3, CLAP, and LV2 bundles from `build/{VST3,CLAP,LV2}` as a `.deb` in
  `artifacts/` using `dpkg-deb`. If `dpkg-deb` is not available, the command
@@ -1454,6 +1513,31 @@ index 814896d54b38e8bbdc23a6ebab5924b926419bc0..b37150a630f418dee65672805ad9b32a
  
  ## CI/CD (GitHub Actions)
  
+diff --git a/docs/guides/troubleshooting.md b/docs/guides/troubleshooting.md
+index 117ebdc3b4504792866ae43019a3f99b773a7463..527994125061f7171555d36dfbe908ce580f8324 100644
+--- a/docs/guides/troubleshooting.md
++++ b/docs/guides/troubleshooting.md
+@@ -99,6 +99,7 @@ Each failed check includes a fix command. Common ones:
+ | git-lfs missing | `brew install git-lfs && git lfs install` |
+ | VST3 SDK missing | `git clone --depth 1 --recursive --branch v3.8.1_build_84 https://github.com/steinbergmedia/vst3sdk.git external/vst3sdk` |
+ | ALSA headers missing | `sudo apt install libasound2-dev` (Linux) |
++| X11 and fontconfig headers missing | `sudo apt install libx11-dev libfontconfig-dev` (Linux) |
+ 
+ ### No C++20 support
+ 
+diff --git a/docs/reference/cli.md b/docs/reference/cli.md
+index 3ff08331872f93f447712c6bcc32b68ca5ab9000..088c2cf9d560b450bf6e19d59dfbb13f78b5d6c4 100644
+--- a/docs/reference/cli.md
++++ b/docs/reference/cli.md
+@@ -663,7 +663,7 @@ no-op and exits 0 so cross-platform scripts do not need OS conditionals.
+ 
+ Checks are platform-gated — only relevant checks run on each OS:
+ - **macOS**: git, compiler, CMake, git-lfs, LFS files, VST3 SDK, AudioUnitSDK, optional AAX SDK/validator, build state
+-- **Linux**: git, compiler, CMake, git-lfs, LFS files, VST3 SDK, ALSA dev headers, build state
++- **Linux**: git, compiler, CMake, git-lfs, LFS files, VST3 SDK, ALSA dev headers, X11 and fontconfig dev headers, build state
+ - **Windows**: git, compiler, CMake, git-lfs, LFS files, VST3 SDK, optional AAX SDK/validator, build state
+ 
+ Mode-specific checks:
 diff --git a/docs/reference/modules.md b/docs/reference/modules.md
 index 42f0785ec5dae2cee863da35f95a1693d2fe0abc..5e7032c16305c8f13c6468b738179bef28ed61bd 100644
 --- a/docs/reference/modules.md
@@ -2600,6 +2684,139 @@ index 0000000000000000000000000000000000000000..f1fee1cdbbfa64668a98f861e64846ef
 +    REQUIRE(got->has_value());
 +    REQUIRE((*got)->ends_with("pulp-dialog-test.wav"));
 +}
+diff --git a/tools/ci/documented_packages_smoke.sh b/tools/ci/documented_packages_smoke.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..5ea02112ef96d18b8c4e29ae0456a78e6f509808
+--- /dev/null
++++ b/tools/ci/documented_packages_smoke.sh
+@@ -0,0 +1,58 @@
++#!/usr/bin/env bash
++# documented_packages_smoke.sh SDK_PREFIX
++#
++# Builds a plug-in with an editor against an installed SDK in a clean Ubuntu
++# container that has only the packages docs/guides/platforms/linux.md names,
++# and runs the SDK's own `pulp doctor` check there. An SDK that needs a package
++# the guide leaves out fails here, not on a new user's machine.
++set -euo pipefail
++
++prefix=$(cd "$1" && pwd)
++root=$(cd "$(dirname "$0")/../.." && pwd)
++packages=$(sed -n 's/^sudo apt-get install \(build-essential .*\)$/\1/p' \
++    "$root/docs/guides/platforms/linux.md" | head -1)
++[ -n "$packages" ] || { echo "error: no package list in the Linux guide" >&2; exit 1; }
++echo "documented packages: $packages"
++
++exec docker run --rm -i -v "$prefix:/sdk:ro" -e PACKAGES="$packages" ubuntu:24.04 bash -euo pipefail <<'IN'
++export DEBIAN_FRONTEND=noninteractive
++apt-get update -qq
++apt-get install -y -qq --no-install-recommends $PACKAGES >/dev/null
++mkdir -p /w/src && cd /w
++cat > src/gain.cpp <<'CPP'
++#include <pulp/format/processor.hpp>
++struct Gain : pulp::format::Processor {
++    pulp::format::PluginDescriptor descriptor() const override {
++        return {.name = "Gain", .manufacturer = "Pulp", .bundle_id = "audio.pulp.smoke",
++                .version = "1.0.0"};
++    }
++    void define_parameters(pulp::state::StateStore&) override {}
++    void prepare(const pulp::format::PrepareContext&) override {}
++    void process(pulp::audio::BufferView<float>&, const pulp::audio::BufferView<const float>&,
++                 pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
++                 const pulp::format::ProcessContext&) override {}
++};
++std::unique_ptr<pulp::format::Processor> make_gain() { return std::make_unique<Gain>(); }
++CPP
++cat > src/clap_entry.cpp <<'CPP'
++#include <pulp/format/clap_entry.hpp>
++std::unique_ptr<pulp::format::Processor> make_gain();
++PULP_CLAP_PLUGIN(make_gain)
++CPP
++cat > CMakeLists.txt <<'CMAKE'
++cmake_minimum_required(VERSION 3.24)
++project(Gain VERSION 1.0.0 LANGUAGES C CXX)
++set(CMAKE_CXX_STANDARD 20)
++find_package(Pulp REQUIRED)
++set(PULP_PLUGIN_ENTRY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
++pulp_add_plugin(Gain SOURCES src/gain.cpp FORMATS CLAP PLUGIN_NAME "Gain"
++    BUNDLE_ID audio.pulp.smoke MANUFACTURER Pulp VERSION 1.0.0)
++CMAKE
++cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/sdk
++cmake --build build --target Gain_CLAP -j4
++module=$(find build -name '*.clap' -type f | head -1)
++test -n "$module"
++if ldd -r "$module" 2>&1 | grep -E 'not found|undefined symbol'; then exit 1; fi
++/sdk/bin/pulp-cpp doctor --only "dev headers"
++echo "OK: the documented packages build a plug-in with an editor."
++IN
+diff --git a/tools/cli/cli_doctor_helpers.cpp b/tools/cli/cli_doctor_helpers.cpp
+index 6152659146f5625cb5b4f2e6440fb166ad42b1a1..ebb19e0c47dcd706ca5bca5b9d485dc776c7dc6a 100644
+--- a/tools/cli/cli_doctor_helpers.cpp
++++ b/tools/cli/cli_doctor_helpers.cpp
+@@ -590,24 +590,49 @@ std::vector<DoctorCheck> run_doctor_checks(const fs::path& active_root, bool sta
+ #endif
+ 
+ #ifdef __linux__
+-    if (doctor_check_matches_only_filter(only_filter, "ALSA dev headers")) {
+-        DoctorCheck c{"ALSA dev headers", false, {}, {}};
+-        int rc = std::system("pkg-config --exists alsa 2>/dev/null");
+-        if (rc == 0) {
++    // What building against the SDK needs besides a compiler. The Linux guide
++    // (docs/guides/platforms/linux.md) lists the same packages, and CI builds
++    // a plug-in on a machine with only those.
++    struct DevPackages {
++        const char* check;
++        const char* includes; // preprocessed, because pkg-config may be absent
++        const char* detail;
++        const char* apt;
++        const char* dnf;
++        const char* pacman;
++        const char* zypper;
++    };
++    static constexpr DevPackages kDevPackages[] = {
++        {"ALSA dev headers", "#include <alsa/asoundlib.h>", "alsa/asoundlib.h", "libasound2-dev",
++         "alsa-lib-devel", "alsa-lib", "alsa-devel"},
++        {"X11 and fontconfig dev headers",
++         "#include <X11/Xlib.h>\\n#include <fontconfig/fontconfig.h>",
++         "for plug-ins with an editor", "libx11-dev libfontconfig-dev",
++         "libX11-devel fontconfig-devel", "libx11 fontconfig", "libX11-devel fontconfig-devel"},
++    };
++    for (const auto& need : kDevPackages) {
++        if (!doctor_check_matches_only_filter(only_filter, need.check))
++            continue;
++        DoctorCheck c{need.check, false, {}, {}};
++        const std::string probe = std::string("printf '") + need.includes +
++                                  "\\n' | ${CXX:-c++} -E -x c++ - >/dev/null 2>&1";
++        if (std::system(probe.c_str()) == 0) {
+             c.passed = true;
+-            c.detail = "libasound2-dev";
++            c.detail = need.detail;
+         } else {
+-            auto distro_id = exec_output("grep '^ID=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '\"'");
+-            if (distro_id == "ubuntu" || distro_id == "debian" || distro_id == "pop" || distro_id == "mint")
+-                c.fix = "sudo apt install libasound2-dev";
+-            else if (distro_id == "fedora" || distro_id == "rhel" || distro_id == "centos")
+-                c.fix = "sudo dnf install alsa-lib-devel";
+-            else if (distro_id == "arch" || distro_id == "manjaro")
+-                c.fix = "sudo pacman -S alsa-lib";
+-            else if (distro_id == "opensuse" || distro_id == "sles")
+-                c.fix = "sudo zypper install alsa-devel";
++            const auto distro = exec_output(
++                "grep '^ID=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '\"'");
++            if (distro == "ubuntu" || distro == "debian" || distro == "pop" || distro == "linuxmint")
++                c.fix = std::string("sudo apt install ") + need.apt;
++            else if (distro == "fedora" || distro == "rhel" || distro == "centos")
++                c.fix = std::string("sudo dnf install ") + need.dnf;
++            else if (distro == "arch" || distro == "manjaro")
++                c.fix = std::string("sudo pacman -S ") + need.pacman;
++            else if (distro.starts_with("opensuse") || distro == "sles")
++                c.fix = std::string("sudo zypper install ") + need.zypper;
+             else
+-                c.fix = "Install ALSA development headers (check your distro's package manager)";
++                c.fix = std::string("Install the development packages for ") + need.check +
++                        " (Debian names: " + need.apt + ")";
+         }
+         checks.push_back(c);
+     }
 diff --git a/tools/cli/cmd_ship.cpp b/tools/cli/cmd_ship.cpp
 index 154eca823b675a465bb80a1746543cf010df6917..b43143fd91d7c366d70e4bd222356b9cca927969 100644
 --- a/tools/cli/cmd_ship.cpp

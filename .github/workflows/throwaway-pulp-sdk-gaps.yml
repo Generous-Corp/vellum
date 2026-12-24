@@ -13,7 +13,7 @@ permissions:
 jobs:
   linux-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
@@ -21,14 +21,14 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ninja-build libasound2-dev libjack-jackd2-dev jackd2 dbus dpkg-dev \
             libdbus-1-dev libfontconfig1-dev libfreetype-dev libx11-dev libxext-dev libxcursor-dev libxrandr-dev libxi-dev libxss-dev \
-            libxtst-dev libxkbcommon-dev libxfixes-dev libwayland-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dev nsis > /dev/null
+            libxtst-dev libxkbcommon-dev libxfixes-dev libwayland-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dev libglib2.0-dev libvulkan-dev libxinerama-dev libxrender-dev nsis > /dev/null
       - run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh"
         working-directory: ${{ runner.temp }}
       - run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/linux-tests.sh"
         working-directory: ${{ runner.temp }}
   linux-sdk:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
@@ -64,7 +64,7 @@ jobs:
       - run: docker run --rm -v "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps:/gaps:ro" -v "$GITHUB_WORKSPACE/sdk:/sdk:ro" ${{ matrix.image }} bash /gaps/linux-consumer.sh ${{ matrix.distro }}
   windows:
     runs-on: windows-2022
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - shell: bash
         run: git config --global core.autocrlf false

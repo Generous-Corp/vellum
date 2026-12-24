@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); V=1.308.0; R=https://github.com/Generous-Corp/pulp/releases/download/v$V
 say() { echo; echo "##### $*"; }
 cd pulp
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=OFF -DPULP_ENABLE_GPU=OFF \
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=OFF -DPULP_ENABLE_GPU=ON \
   -DFETCHCONTENT_BASE_DIR="$PWD/fc" -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl > ../configure.log 2>&1 || { tail -60 ../configure.log; exit 1; }
 b() { cmake --build build --parallel 4 --target "$@" -- -k 0 > ../build.log 2>&1 || { grep -nE "error|FAILED|unresolved|ninja:" ../build.log | cut -c1-400 | head -40; return 1; }; }
 b pulp-test-windows-native-dialogs pulp-test-platform-dialog-delivery pulp-test-platform-win32-main-thread pulp-test-group-core-platform pulp-test-nsis-installer pulp-cli
@@ -46,10 +46,8 @@ b pulp-test-windows-native-dialogs
 rc=0; timeout 60 "$(exe pulp-test-windows-native-dialogs)" "destroying the scope*" > ../c.log 2>&1 || rc=$?; tail -5 ../c.log; echo "exit $rc (124 is a hang)"
 git checkout -q -- core
 say "SDK consumer"
-cmake -S . -B build-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_BUILD_TESTS=OFF -DPULP_BUILD_EXAMPLES=OFF -DPULP_ENABLE_GPU=OFF \
-  -DFETCHCONTENT_BASE_DIR="$PWD/fc" -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl > ../configure2.log 2>&1 || { tail -60 ../configure2.log; exit 1; }
-cmake --build build-sdk --parallel 4 --target pulp-sdk-install-dependencies -- -k 0 > ../build2.log 2>&1 || { grep -nE "error|FAILED|unresolved|ninja:" ../build2.log | cut -c1-400 | head -40; exit 1; }
-cmake --install build-sdk --prefix C:/w/sdk > ../install.log 2>&1 || { tail -40 ../install.log; exit 1; }
+cmake --build build --parallel 4 --target pulp-sdk-install-dependencies -- -k 0 > ../build2.log 2>&1 || { grep -nE "error|FAILED|unresolved|ninja:" ../build2.log | cut -c1-400 | head -40; exit 1; }
+cmake --install build --prefix C:/w/sdk > ../install.log 2>&1 || { tail -40 ../install.log; exit 1; }
 cp -R "$here/probe" $w/probe; cp -R "$here/nominmax" $w/nominmax; cd $w
 cmake -S probe -B pb -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:/w/sdk -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl > pb.log 2>&1 && cmake --build pb >> pb.log 2>&1 || { tail -25 pb.log; exit 1; }
 timeout 60 ./pb/platform_probe.exe | tee probe.txt || echo "probe exit $?"

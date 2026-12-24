@@ -3,7 +3,7 @@
 set -euo pipefail
 cd pulp
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=OFF \
-  -DPULP_ENABLE_GPU=OFF > ../configure.log 2>&1 || { tail -60 ../configure.log; exit 1; }
+  -DPULP_ENABLE_GPU=ON > ../configure.log 2>&1 || { tail -60 ../configure.log; exit 1; }
 grep -i "jack" ../configure.log
 targets="pulp-test-linux-native-dialogs pulp-test-platform-dialog-delivery pulp-test-platform-host-run-loop pulp-test-group-core-platform
   pulp-test-linux-packaging pulp-test-nsis-installer pulp-cli pulp-test-cli-ship-shellout"
