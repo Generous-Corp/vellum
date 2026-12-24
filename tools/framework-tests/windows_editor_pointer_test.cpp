@@ -1,6 +1,6 @@
 // The Windows editor window's pointer handling, driven the way a host
 // application drives it: real messages to the child window inside a parent
-// window, at 100% and 150% scale. Clicks are posted and pumped so they carry
+// window, at 100%, 150% and 200% scale. Clicks are posted and pumped so they carry
 // their own message times; the rest is sent, so a pointer that happens to be
 // elsewhere on the test machine's desktop cannot interleave.
 
@@ -23,7 +23,7 @@ using namespace vellum::view;
 
 namespace {
 
-constexpr float kScales[] = {1.0f, 1.5f};
+constexpr float kScales[] = {1.0f, 1.5f, 2.0f};
 
 class Pad : public View {
 public:
