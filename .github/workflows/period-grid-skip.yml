@@ -1,0 +1,68 @@
+name: Period grid skip (throwaway)
+
+# Throwaway branch only: builds and tests the tree that holds every platform
+# stack. Never merged.
+on:
+  push:
+    branches: [throwaway/period-grid-skip-mac]
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_NDK_VERSION: 30.0.14904198
+  CCACHE_DISABLE: "1"
+  CMAKE_BUILD_PARALLEL_LEVEL: "4"
+  VELLUM_UNLISTED_TEST_POLICY: gpu
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
+
+jobs:
+  macos:
+    name: macOS arm64 (period grid)
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      VELLUM_RENDERER_PLATFORM: macos-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8d21fded5a04ae2b034f76b6d4ac0aa8b472e9ba
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download the locked renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/extract_workflow_step.py \
+            --workflow .github/workflows/gpu-macos.yml --job gpu-macos-arm64 \
+            --step "Download and verify the locked Skia and Dawn archive" \
+            --output "$RUNNER_TEMP/renderer.sh"
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/renderer.sh"
+      - name: Fetch the pinned view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I tools/mirror/fetch_view_audio_archive.py --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp --output-dir "$RUNNER_TEMP/view-audio" --json
+          find "$RUNNER_TEMP/view-audio" -name '*.a'
+      - name: Configure and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ninja > /dev/null || brew install --quiet ninja
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DVELLUM_BUILD_TESTS=ON -DVELLUM_ENABLE_GPU=ON -DVELLUM_REQUIRE_GPU=ON \
+            -DVELLUM_ENABLE_GRAPHICS=ON -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_ENABLE_MIRROR=ON \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" -DVELLUM_MIRROR_DEPS_DIR="$VELLUM_MIRROR_DEPS_DIR" \
+            -DVELLUM_BUILD_SMOKE_NATIVE=OFF -DVELLUM_VIEW_AUDIO_ARCHIVE="$RUNNER_TEMP/view-audio/libpulp-view-audio.a"
+          cmake --build build --target vellum-framework-main-thread-period-grid-test
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: ctest --test-dir build --verbose --no-tests=error -R main-thread-period-grid
