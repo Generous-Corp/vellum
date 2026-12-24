@@ -42,21 +42,23 @@ The Linux and Windows SDKs come from a second workflow,
 `sdk-desktop-release.yml`, that the same tag push starts.
 `DESKTOP_RELEASE_LEGS` in `scripts/sdk_target_profile.py` lists the four legs
 (`linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`). All four are
-disabled today, so a release carries none of them. `sdk-release.yml` reads that table at the
-tagged commit. For each enabled leg it waits up to three hours for the producer
-run, holds that run and its job to the tag, the commit and the runner, then
-validates the SDK on the same kind of runner. A leg that is missing, failed or
-late fails the release; it is never left out. These legs publish the SDK
-archive and its two verification records, without the gpu-runtime and RmlUi
-archives.
+disabled today, so a release carries none of them. `sdk-release.yml` reads that
+table at the tagged commit. For each enabled leg it waits up to three hours for
+the producer run, holds that run and its job to the tag, the commit and the
+runner, then validates the SDK on the same kind of runner. A leg that is
+missing, failed or late fails the release; it is never left out. A tagged table
+that has no row for a leg `main` enables fails it too; a disabled leg needs a
+row that says so. These legs publish the SDK archive and its two verification
+records, without the gpu-runtime and RmlUi archives.
 
 To check a leg before enabling it, start `sdk-desktop-release.yml` by hand and
-name the platform. It builds the commit you start it on, which must be on main,
-and checks the installed SDK too. A manual run never supplies a release. To enable a leg, set
+name the platform. It builds the commit you start it on, which must be on main.
+A manual run never supplies a release. Every producer run, by hand or for a tag,
+installs the SDK it built and runs a consumer against it. To enable a leg, set
 `enabled` in both copies of the table (`scripts/sdk_release_matrix.py` holds the
 other, and a test keeps them equal). That also makes the leg a required part of
-the green dry run a release tag needs. A dry run whose
-producer failed needs a new dry run, because its tag is deleted at the end.
+the green dry run a release tag needs. A dry run whose producer failed needs a
+new dry run, because its tag is deleted at the end.
 
 Only the bot's pull request can release: `release-tag.yml` re-derives the bump
 from main's history and tags nothing when the landed version differs from it in

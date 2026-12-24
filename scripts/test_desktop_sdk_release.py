@@ -171,6 +171,17 @@ class Selection(unittest.TestCase):
                 desktop = [row for row in self.platforms() if row[0] in PLATFORMS]
                 self.assertEqual(desktop, [(name, f"vellum-gpu-{name}-evidence") for name in platforms])
 
+    def test_a_tagged_table_must_name_every_leg_this_workflow_enables(self) -> None:
+        with_all = {name: {**row, "enabled": name == "windows-arm64"} for name, row in release.DESKTOP_RELEASE_LEGS.items()}
+        with mock.patch.object(release, "DESKTOP_RELEASE_LEGS", with_all):
+            table = {name: {**row, "enabled": False} for name, row in with_all.items()}
+            self.assertEqual(release.desktop_legs_from_table(f"DESKTOP_RELEASE_LEGS = {table}\n"), [])
+            del table["linux-x64"]  # Not enabled here either, so the source may predate it.
+            self.assertEqual(release.desktop_legs_from_table(f"DESKTOP_RELEASE_LEGS = {table}\n"), [])
+            del table["windows-arm64"]
+            with self.assertRaisesRegex(ValueError, "does not mention windows-arm64"):
+                release.desktop_legs_from_table(f"DESKTOP_RELEASE_LEGS = {table}\n")
+
     def test_an_unreadable_or_inconsistent_source_is_refused(self) -> None:
         enabled = self.enable("linux-x64")
         for name, changes, message in (
@@ -668,16 +679,27 @@ class Workflows(unittest.TestCase):
     def step(self, name: str) -> str:
         return PRODUCER.read_text().split(f"      - name: {name}\n", 1)[1].split("\n      - name: ", 1)[0]
 
-    def test_a_manual_run_builds_a_commit_on_main_and_checks_the_installed_sdk(self) -> None:
+    def test_a_manual_run_builds_a_commit_on_main(self) -> None:
         manual = "        if: github.event_name == 'workflow_dispatch'"
         ancestry = self.step("Require a manual run's commit to be on main")
         self.assertTrue(ancestry.startswith(f"{manual}\n"))
         self.assertIn("git fetch --no-tags origin main", ancestry)
         self.assertIn('git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD', ancestry)
-        for name in ("Prepare the Linux check of a manual run", "Prepare the Windows check of a manual run",
-                     "Install and check the SDK of a manual run"):
-            self.assertTrue(self.step(name).startswith(manual), name)
-        self.assertIn("validate-installed", self.step("Install and check the SDK of a manual run"))
+
+    def test_every_run_checks_the_installed_sdk_before_it_is_kept(self) -> None:
+        build = PRODUCER.read_text().split("\n  build:\n", 1)[1]
+        # The job itself runs on a tag push as well as by hand.
+        self.assertEqual(re.findall(r"(?m)^    if: (.+)$", build), ["needs.select.outputs.platforms != '[]'"])
+        self.assertNotIn("github.event_name", build)
+        for system, script in (("Linux", "install_linux_sdk_deps.sh"), ("Windows", "export-msvc")):
+            step = self.step(f"Prepare the {system} check of the installed SDK")
+            self.assertTrue(step.startswith(f"        if: startsWith(matrix.platform, '{system.lower()}-')\n"), step)
+            self.assertIn(script, step)
+        check = self.step("Install and check the SDK")
+        self.assertIn("validate-installed", check)
+        self.assertNotRegex(check, r"(?m)^        (if|continue-on-error):")
+        names = re.findall(r"(?m)^      - name: (.+)$", build)
+        self.assertLess(names.index("Install and check the SDK"), names.index("Retain the SDK and its release evidence"))
 
     def test_each_leg_verifies_its_renderer_and_fetches_its_own_view_audio_archive(self) -> None:
         self.assertIn('verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json "$SDK_PLATFORM"',
@@ -699,6 +721,22 @@ class Workflows(unittest.TestCase):
         script = step_script(FINALIZER, "Require renderer release eligibility at the release source")
         case = next(line for line in script.splitlines() if "android-x86_64" in line and line.rstrip().endswith(")"))
         self.assertLessEqual(set(PLATFORMS), set(case.strip().rstrip(")").split("|")))
+        # Run the loop against a source whose evidence differs from this checkout's.
+        loop = script[script.index('legs="$(python3 -I scripts/sdk_release_matrix.py legs)"'):]
+        loop = loop[:loop.index('done <<< "$legs"\n') + len('done <<< "$legs"\n')]
+        fakes = ('git() { [ "$1 $2" = "show $SOURCE_COMMIT:provenance/renderer-platform-evidence.json" ] || return 1; '
+                 'echo "tagged evidence"; }\n'
+                 'python3() { case "$*" in *renderer_platform_evidence.py*) '
+                 'while [ "$1" != --evidence ]; do shift; done; cat "$2" >> "$RUNNER_TEMP/seen" ;; '
+                 '*) command python3 "$@" ;; esac; }\n')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "renderer-lock.json").write_text((ROOT / "gpu-runtime/renderer-lock.json").read_text())
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", fakes + loop], cwd=ROOT, capture_output=True,
+                                  text=True, env={**os.environ, "lock_root": directory, "RUNNER_TEMP": directory,
+                                                  "SOURCE_COMMIT": SOURCE, "RELEASE_MATRIX": matrix_of(*PLATFORMS)})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual((root / "seen").read_text(), "tagged evidence\n" * len(PLATFORMS))
         source = step_script(FINALIZER, "Bind the exact successful build run and signed tag")
         self.assertIn("sdk_release_matrix.py verify-desktop-run\n", source)
         download = step_script(FINALIZER, "Download the exact source-run GPU artifact")
