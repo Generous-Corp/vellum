@@ -1,0 +1,10 @@
+{
+  "framework_path": "framework/core/render/include/vellum/render/gpu_start.hpp",
+  "change": "added",
+  "target": null,
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "Tries a window's or editor's GPU start again after it failed; shared by the platform hosts."
+}

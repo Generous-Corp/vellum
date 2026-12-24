@@ -724,11 +724,12 @@ public:
     void set_nominal_frame_dt(float dt) { frame_pump_.set_nominal_dt(dt); }
 
     void tick(double frame_time) {
-        if (!alive_->load(std::memory_order_acquire)) return;
+        const auto alive = alive_;  // outlives a host that the callback destroys
+        if (!alive->load(std::memory_order_acquire)) return;
         // Pump idle (scripted poll: async results, timers, rAF) FIRST so any
         // request_repaint they trigger is seen below.
         if (idle_callback_) idle_callback_();
-        if (!alive_->load(std::memory_order_acquire)) return;
+        if (!alive->load(std::memory_order_acquire)) return;
 
         const auto tick_result = begin_host_frame(
             &root_, frame_clock_, frame_pump_, frame_time,

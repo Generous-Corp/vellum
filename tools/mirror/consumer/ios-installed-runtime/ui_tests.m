@@ -38,11 +38,14 @@ static const CGPoint kEmoji = {-55, -65}, kUnassigned = {55, -65};
     XCUIDevice.sharedDevice.orientation = UIDeviceOrientationPortrait;
 }
 
-- (void)launch:(NSString *)mode {
+- (void)launch:(NSString *)mode failedGpuStarts:(NSString *)count {
     self.app = [[XCUIApplication alloc] initWithBundleIdentifier:@"org.vellum.installed-ios-runtime"];
     self.app.launchArguments = [mode componentsSeparatedByString:@" "];
+    self.app.launchEnvironment = @{@"VELLUM_TEST_GPU_STARTS_FAIL" : count};
     [self.app launch];
 }
+
+- (void)launch:(NSString *)mode { [self launch:mode failedGpuStarts:@"0"]; }
 
 // The screen as upright sRGB pixels. A named shot is also kept in Documents.
 - (Shot *)shot:(NSString *)name {
@@ -220,6 +223,18 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [[self coordinate:kSlider zoom:1] pressForDuration:1.5];
     [self waitFor:kOrange at:kSlider zoom:1 name:@"held-after"];
     [self waitFor:kCyan at:kButton zoom:1 name:@"held-press-ended"];
+}
+
+// VELLUM_TEST_GPU_STARTS_FAIL makes a window's first GPU starts fail. One failure must not
+// leave it blank. With more failures than tries it stays blank, so the setting does work.
+- (void)testWindowDrawsAfterAFailedGpuStart {
+    [self launch:@"window" failedGpuStarts:@"99"];
+    [NSThread sleepForTimeInterval:4];
+    Shot *blank = [self shot:@"never-started"];
+    XCTAssertNotNil(cornersFault(blank, whole(blank)), @"the GPU started although every start should fail");
+    [self launch:@"window" failedGpuStarts:@"1"];
+    [self waitForCorners:@"started-late"];
+    [self requireMovingStrip:@"started-late"];
 }
 
 // UIKit cancels the touch while the finger is still down. That is not a click.
