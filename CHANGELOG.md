@@ -11,8 +11,15 @@
   classic mouse wheel now scrolls as far as in Chromium: 40 pixels for each line
   on macOS, and on Windows 100/3 pixels for each line that the user has set
   there, which is 100 pixels a notch by default. Native views and scripts get the
-  same value. Trackpads are unchanged, and so are standalone SDL windows.
-- Scripts in those windows and editors now get `wheel` events in pixels, as in a
+  same value. Trackpads are unchanged there.
+- Standalone SDL windows now scroll as far as those windows and editors do on
+  macOS and Windows, and 120 pixels a notch under X11, as in Chromium. They took
+  SDL's count of notches for pixels, so a notch moved 1 pixel, and a trackpad on
+  macOS a tenth of a pixel for each point. Trackpads therefore scroll faster in
+  these windows than before. With natural scrolling on, they also no longer
+  scroll the wrong way. Under Wayland the distance is unchanged, because SDL does
+  not say which device was used.
+- Scripts in all these windows and editors now get `wheel` events in pixels, as in a
   browser. For a classic mouse wheel, `deltaX` and `deltaY` change from a count
   of lines to pixels. A script that multiplied the old line count itself must
   stop doing so, or read `deltaMode`: 0 is pixels, and 2 is pages, for a Windows
