@@ -1,7 +1,7 @@
 # The View tree and its browser host as one WebAssembly static library.
 #
 # VELLUM_SKIA_ARCHIVE names the wasm32 archive gpu-runtime/renderer-lock.json
-# pins. Emscripten must be the release that archive was built with: the static
+# pins, or its wasm32-simd one with VELLUM_WEB_SKIA_SIMD. SDKs carry the first. Emscripten must be the release that archive was built with: the static
 # library and its C++ runtime are linked together.
 
 set(VELLUM_WEB_EMSCRIPTEN_VERSION 7.0.0)
@@ -12,7 +12,12 @@ if(NOT EMSCRIPTEN_VERSION VERSION_EQUAL VELLUM_WEB_EMSCRIPTEN_VERSION)
 endif()
 
 include("${PROJECT_SOURCE_DIR}/gpu-runtime/cmake/GpuRuntimeRendererLock.cmake")
-gpu_runtime_read_renderer_lock(PLATFORM wasm32 PREFIX _vellum_web_skia)
+option(VELLUM_WEB_SKIA_SIMD "Use the SIMD Skia archive, for the raster benchmark" OFF)
+set(_vellum_web_platform wasm32)
+if(VELLUM_WEB_SKIA_SIMD)
+    set(_vellum_web_platform wasm32-simd)
+endif()
+gpu_runtime_read_renderer_lock(PLATFORM ${_vellum_web_platform} PREFIX _vellum_web_skia)
 if(NOT EXISTS "${VELLUM_SKIA_ARCHIVE}")
     message(FATAL_ERROR
         "Vellum: VELLUM_ENABLE_WEB_VIEW needs VELLUM_SKIA_ARCHIVE, a local copy of "
@@ -21,7 +26,7 @@ endif()
 file(SHA256 "${VELLUM_SKIA_ARCHIVE}" _vellum_web_skia_actual)
 if(NOT _vellum_web_skia_actual STREQUAL _vellum_web_skia_SHA256)
     message(FATAL_ERROR
-        "Vellum: ${VELLUM_SKIA_ARCHIVE} is not the locked wasm32 Skia archive; expected "
+        "Vellum: ${VELLUM_SKIA_ARCHIVE} is not the locked ${_vellum_web_platform} Skia archive; expected "
         "${_vellum_web_skia_SHA256}, got ${_vellum_web_skia_actual}")
 endif()
 set(_vellum_web_skia_dir "${CMAKE_CURRENT_BINARY_DIR}/skia-${_vellum_web_skia_SHA256}")
@@ -43,6 +48,9 @@ foreach(_archive IN ITEMS
         "$<BUILD_INTERFACE:${_path}>" "$<INSTALL_INTERFACE:$<INSTALL_PREFIX>/lib/${_archive}>")
     list(APPEND _vellum_web_skia_archives "${_path}")
 endforeach()
+if(VELLUM_WEB_SKIA_SIMD)
+    target_link_options(vellum-web-skia INTERFACE "-msimd128")
+endif()
 target_include_directories(vellum-web-skia SYSTEM INTERFACE
     "$<BUILD_INTERFACE:${_vellum_web_skia_dir}/build/include>" "$<INSTALL_INTERFACE:include/skia>")
 # The archive is built with is_trivial_abi. Without the same setting here,

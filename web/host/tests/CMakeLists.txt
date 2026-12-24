@@ -66,3 +66,9 @@ set_tests_properties(vellum.web.input-web vellum.web.window-host PROPERTIES SKIP
 add_custom_target(vellum-web-view-tests DEPENDS
     vellum-web-page-services-test vellum-web-input-router-test vellum-web-view-tree-test
     vellum-web-skia-surface-test vellum-web-input-web-test vellum-web-window-host-test)
+
+# Run by hand: raster_benchmark.py compares two builds.
+vellum_add_web_editor(vellum-web-raster-benchmark
+    SOURCES raster_benchmark.cpp EXPORTED_FUNCTIONS raster_frame)
+set_target_properties(vellum-web-raster-benchmark PROPERTIES
+    EXCLUDE_FROM_ALL ON RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/raster")
