@@ -1,18 +1,39 @@
 # Installed Android consumer
 
-An app built from a packed `android-arm64-v8a` SDK archive. It compiles no Vellum
-source and sets no mirror build macro. `scripts/android_installed_consumer.py` builds
-and signs its APK, and fails if the app needs a library that neither the SDK nor
-Android supplies.
+An app built from a packed `android-arm64-v8a` SDK archive and run on a headless
+emulator. It compiles no Vellum source and sets no mirror build macro.
+`scripts/android_installed_consumer.py` checks:
 
-It needs an Android SDK with build-tools and a platform, plus the NDK and a JDK.
-Nothing is downloaded, and nothing is run on a device or an emulator.
+- every library loads straight from the APK, and nothing it needs is missing;
+- the app's own `JNI_OnLoad` runs and registers its methods;
+- the SDK's JNI names bind and work: `com.pulp.PulpFileProvider`,
+  `com.pulp.PulpActivity` and `com.vellum.render.VellumGpuSurface`;
+- `SkiaDawnSurface` presents to the window through Vulkan, judged by a screenshot of
+  the composited display;
+- `RenderLoop` delivers one Choreographer callback for each request, none when idle
+  and none while paused;
+- a tap changes only what it hits, and a swipe reports its moves;
+- pause, resume and rotation keep the process alive and redraw the right pixels;
+- an emoji and two Thai letters come from the system fonts, while an unassigned code
+  point draws the missing-glyph box;
+- no GPU time is reported, because Vellum measures it on Metal only;
+- the same pixel check refuses a scene with one wrong colour.
+
+An emulator proves none of this for a phone's own GPU driver.
+
+It needs an Android SDK with platform-tools, build-tools, a platform, the emulator and
+`system-images;android-34;google_apis;arm64-v8a`, plus the NDK and a JDK. Nothing is
+downloaded. The run has its own virtual device, keys and adb server in the work
+directory, opens no window, and stops the emulator it started.
 
 ```sh
 python3 scripts/android_installed_consumer.py \
   --archive "$SDK_ARCHIVE" --sha256 "$SDK_SHA256" --work-directory "$NEW_DIRECTORY" \
   --android-sdk "$ANDROID_HOME" --ndk "$ANDROID_NDK_HOME" --java-home "$JAVA_HOME"
 ```
+
+`result.json` records what was observed, next to the screenshots and logs. Add
+`--build-only` to stop after the APK, or `--gpu swiftshader_indirect` for a software GPU.
 
 What an app must do, as this one does:
 
