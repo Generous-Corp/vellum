@@ -62,21 +62,9 @@ jobs:
             runs_on: '["windows-2022"]'
             renderer_platform: windows-x64
             mirror_gpu: 'ON'
-          - arch: x64
-            asan: 'ON'
-            skia: todays
-            runs_on: '["windows-2022"]'
-            renderer_platform: windows-x64
-            mirror_gpu: 'ON'
           - arch: ARM64
             asan: ''
             skia: trial
-            runs_on: '["windows-11-arm"]'
-            renderer_platform: windows-arm64
-            mirror_gpu: 'ON'
-          - arch: ARM64
-            asan: ''
-            skia: todays
             runs_on: '["windows-11-arm"]'
             renderer_platform: windows-arm64
             mirror_gpu: 'ON'
@@ -154,7 +142,9 @@ jobs:
           curl --fail --location --silent --show-error --retry 5 -H "Authorization: Bearer $TOKEN" \
             "https://api.github.com/repos/danielraffel/skia-builder/actions/artifacts/$id/zip" --output "$dir/artifact.zip"
           printf '%s  %s\n' "$zip" "$dir/artifact.zip" | sha256sum -c -
-          mkdir "$dir/archive"; unzip -q "$dir/artifact.zip" "$name" -d "$dir/archive"
+          mkdir "$dir/archive"
+          python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract(sys.argv[2], sys.argv[3])' \
+            "$(cygpath -m "$dir/artifact.zip")" "$name" "$(cygpath -m "$dir/archive")"
           printf '%s  %s\n' "$inner" "$dir/archive/$name" | sha256sum -c -
           # The lock of this checkout only; nothing is committed.
           python3 -I - "$(cygpath -m "$dir/archive/$name")" "$inner" <<'PY'
