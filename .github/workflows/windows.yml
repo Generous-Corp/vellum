@@ -174,7 +174,8 @@ jobs:
           if [ "$gpu" -lt 16 ]; then
             echo "::error::only $gpu GPU cases ran, of 16"; exit 1
           fi
-          for case in a_click_hits_what_is_seen_when_the_editor_follows_windows \
+          for case in a_click_hits_what_is_seen_on_a_display_at_150_percent \
+                      a_click_hits_what_is_seen_when_the_editor_follows_windows \
                       what_is_seen_at_a_pixel_is_what_a_click_there_hits \
                       what_the_gpu_shows_at_a_pixel_is_what_a_click_there_hits \
                       a_click_reaches_the_control_under_it \
@@ -243,7 +244,7 @@ jobs:
             done
           }
           h=$view/platform/win/gpu_plugin_editor_host_win.cpp
-          both="a_click_hits_what_is_seen_when_the_editor_follows_windows what_is_seen_at_a_pixel_is_what_a_click_there_hits what_the_gpu_shows_at_a_pixel_is_what_a_click_there_hits"
+          both="a_click_hits_what_is_seen_on_a_display_at_150_percent a_click_hits_what_is_seen_when_the_editor_follows_windows what_is_seen_at_a_pixel_is_what_a_click_there_hits what_the_gpu_shows_at_a_pixel_is_what_a_click_there_hits"
           # The window gets the logical size.
           sed -i "/^    void apply_native_size(/,/^    }/{s/window_.native_width()/window_.width()/;s/window_.native_height()/window_.height()/}" $h; changed $h
           git diff -U0 -- framework | grep "^[-+] "
@@ -254,7 +255,7 @@ jobs:
           sed -i "s/void handle_dpi_message() { use_window_dpi(); }/void handle_dpi_message() {}/" $h; changed $h
           git diff -U0 -- framework | grep "^[-+] "
           build windows-editor-cpu-paint
-          fails deaf-to-windows windows-editor-cpu-paint a_click_hits_what_is_seen_when_the_editor_follows_windows
+          fails deaf-to-windows windows-editor-cpu-paint a_click_hits_what_is_seen_on_a_display_at_150_percent a_click_hits_what_is_seen_when_the_editor_follows_windows
           git checkout "$good" -- framework || exit 1
           # Positions stay in physical pixels.
           sed -i "s/return window_to_root_point(window_.to_logical(x, y));/return window_to_root_point({static_cast<float>(x), static_cast<float>(y)});/" $h; changed $h
