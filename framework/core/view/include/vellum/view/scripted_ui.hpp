@@ -153,6 +153,11 @@ class ScriptedUiSession : public ScriptedEditorSession {
     /// when it returns true. Inside a ScopedDeferredDocumentLoad (a host's
     /// view-creation call) a slow one logs a one-time warning naming
     /// load_deferrable(), because the host shows no editor until it returns.
+    ///
+    /// A host may close the editor while its script is being loaded or reloaded,
+    /// in the callback of a parameter the script sets. The owner must then hand
+    /// this session to EditorCallScope::release() and not destroy it itself; the
+    /// load returns false.
     bool load(std::string* error = nullptr);
     /// View-first load. Outside a ScopedDeferredDocumentLoad this is load().
     /// Inside one it only verifies the script can be read, returns true, and
@@ -429,8 +434,8 @@ private:
     std::unique_ptr<ScriptInspectorPort> inspector_port_;
     std::unique_ptr<HotReloader> reloader_;
     bool root_released_ = false;
-    // The engine of a document that is being evaluated for the live root.
-    ScriptEngine* loading_engine_ = nullptr;
+    // The bridge of a document that is being loaded and is not yet `bridge_`.
+    WidgetBridge* loading_bridge_ = nullptr;
     std::shared_ptr<const void> lifetime_ = std::make_shared<const char>('\0');
     std::function<void()> repaint_callback_;
     std::string host_kind_ = "unknown";

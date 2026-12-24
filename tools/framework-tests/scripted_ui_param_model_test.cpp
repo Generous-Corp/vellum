@@ -13,6 +13,7 @@
 #include <vellum/value/param_metadata.hpp>
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/host_frame_pump.hpp>
+#include <vellum/view/script_event_dispatch.hpp>
 #include <vellum/view/scripted_ui.hpp>
 #include <vellum/view/parameter_binding.hpp>
 #include <vellum/view/design_codegen.hpp>
@@ -42,6 +43,7 @@ public:
     explicit CountingModel(value::InMemoryParamModel& inner) : inner_(inner) {}
     int writes = 0;
     int begins = 0;
+    int ends = 0;
 
     value::ParamHandle resolve(std::string_view key) override { return inner_.resolve(key); }
     double normalized(value::ParamHandle p) override { return inner_.normalized(p); }
@@ -53,7 +55,10 @@ public:
         ++begins;
         inner_.begin(p);
     }
-    void end(value::ParamHandle p) override { inner_.end(p); }
+    void end(value::ParamHandle p) override {
+        ++ends;
+        inner_.end(p);
+    }
     std::string display_text(value::ParamHandle p, double n) override { return inner_.display_text(p, n); }
     int value_count(value::ParamHandle p) override { return inner_.value_count(p); }
     value::Subscription subscribe(Listener l) override { return inner_.subscribe(std::move(l)); }
@@ -127,6 +132,11 @@ class ReentrantModel final : public CountingModel {
 public:
     using CountingModel::CountingModel;
     std::function<void()> after_write;
+    std::function<void()> after_begin;
+    void begin(value::ParamHandle p) override {
+        CountingModel::begin(p);
+        if (const auto callback = std::exchange(after_begin, {})) callback();
+    }
     void set_normalized(value::ParamHandle p, double n) override {
         CountingModel::set_normalized(p, n);
         auto callback = std::exchange(after_write, {});
@@ -181,23 +191,34 @@ public:
 // An editor in a window whose DAW may close it from inside any callback. The
 // window owns the frame clock and goes at once; the script and the views go as
 // an embedding hands them over.
+// Each handler goes on after its first write, where the DAW closes the editor.
+constexpr const char* kEditingScript = R"JS(
+createCol('page', ''); setFlex('page', 'flex_grow', 1); layout();
+function edit() { setParam('cutoff', 1); setParam('cutoff', 0.25); createLabel('late', 'x', 'page'); }
+on('page', 'pointerdown', edit);
+on('document', 'keydown', edit);
+onParamChanged('wave', function (p) { if (p.value === 1) edit(); if (p.value === 2) setTimeout(edit, 1); });
+)JS";
+// Edits while it is being loaded.
+constexpr const char* kLoadingScript = R"JS(
+createCol('page', '');
+setParam('cutoff', 0.25); setParam('wave', 1); createLabel('late', 'x', 'page'); layout();
+)JS";
+
 struct ClosableEditor {
-    explicit ClosableEditor(value::ParamModel& params) : model(params) {}
+    explicit ClosableEditor(value::ParamModel& params, std::string source = kEditingScript)
+        : model(params), script(std::move(source)) {}
     ~ClosableEditor() { close(); }
 
-    void open() {
+    void create() {
         root = std::make_unique<CountedRoot>();
         root->set_bounds({0, 0, 300, 200});
         clock = std::make_unique<view::FrameClock>();
         root->set_frame_clock(clock.get());
-        // Each handler goes on after its first write, where the DAW closes the
-        // editor.
-        session = std::make_unique<view::ScriptedUiSession>(*root, model, options_for(R"JS(
-createCol('page', ''); setFlex('page', 'flex_grow', 1); layout();
-function edit() { setParam('cutoff', 1); setParam('cutoff', 0.25); createLabel('late', 'x', 'page'); }
-on('page', 'pointerdown', edit);
-onParamChanged('wave', function (p) { if (p.value === 1) edit(); if (p.value === 2) setTimeout(edit, 1); });
-)JS"));
+        session = std::make_unique<view::ScriptedUiSession>(*root, model, options_for(script));
+    }
+    void open() {
+        create();
         std::string error;
         CHECK(session->load(&error));
         CHECK(error.empty());
@@ -227,6 +248,7 @@ onParamChanged('wave', function (p) { if (p.value === 1) edit(); if (p.value ===
     }
 
     value::ParamModel& model;
+    std::string script;
     std::unique_ptr<view::FrameClock> clock;
     std::unique_ptr<view::View> root;
     std::unique_ptr<view::ScriptedUiSession> session;
@@ -258,7 +280,8 @@ template <typename Arm, typename Run> void close_inside(Then then, Arm&& arm, Ru
     // Freed only once the call had returned, and then all of it.
     CHECK(kept == (then == Then::nothing ? 1 : 2));
     CHECK(g_open_roots == (then == Then::reopen ? 1 : 0));
-    // The rest of the handler no longer reached the model.
+    // The rest of the handler no longer reached the model, and an editor opened
+    // inside it did not get the same key.
     CHECK(model.writes <= 1);
     if (then == Then::reopen) {
         model.after_write = {};
@@ -292,7 +315,111 @@ FRAMEWORK_TEST(a_script_handler_can_close_its_own_editor) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             e.frame();
         });
+        // From a key, which every live script gets.
+        close_inside(then, on_write, [](ClosableEditor&, ReentrantModel&) {
+            view::script_events::dispatch_global_key('a', 0, true);
+        });
+        close_inside(then, on_write, [](ClosableEditor& e, ReentrantModel&) {
+            view::script_events::dispatch_key_for_root(*e.root, 'a', 0, true);
+        });
+        close_inside(then, on_write, [](ClosableEditor&, ReentrantModel&) {
+            view::WidgetBridge::dispatch_document_event("keydown", "{}");
+        });
     }
+}
+
+// The DAW closes the editor on the first write of the script that `run` loads.
+template <typename Run> void close_while_loading(Then then, bool reload, Run&& run) {
+    auto inner = make_model();
+    ReentrantModel model(inner);
+    ClosableEditor editor(model, kLoadingScript);
+    if (reload) editor.open(); else editor.create();
+    model.writes = 0;
+    bool closed = false;
+    int kept = 0;
+    model.after_write = [&] {
+        closed = true;
+        editor.close();
+        if (then != Then::nothing) editor.open();
+        if (then == Then::reopen_and_close) editor.close();
+        kept = g_open_roots;
+    };
+    CHECK(!run(*editor.session));
+    CHECK(closed);
+    CHECK(kept == (then == Then::nothing ? 1 : 2));
+    CHECK(g_open_roots == (then == Then::reopen ? 1 : 0));
+    // One write, and the two of the editor that was opened inside it.
+    CHECK(model.writes == (then == Then::nothing ? 1 : 3));
+    editor.close();
+    CHECK(g_open_roots == 0);
+}
+
+FRAMEWORK_TEST(a_script_can_close_its_own_editor_while_it_loads) {
+    for (const Then then : kThen) {
+        std::string error;
+        close_while_loading(then, false, [&](view::ScriptedUiSession& s) { return s.load(&error); });
+        CHECK(!error.empty());
+        close_while_loading(then, false, [](view::ScriptedUiSession& s) {
+            const view::ScopedDeferredDocumentLoad hosted;
+            CHECK(s.load_deferrable());
+            return s.complete_pending_load();
+        });
+        // The first frame shows the empty editor, the second loads.
+        close_while_loading(then, false, [](view::ScriptedUiSession& s) {
+            {
+                const view::ScopedDeferredDocumentLoad hosted;
+                CHECK(s.load_deferrable());
+            }
+            CHECK(s.poll());
+            return s.poll();
+        });
+    }
+}
+
+FRAMEWORK_TEST(a_reload_can_close_the_editor_when_its_writes_are_delivered) {
+    for (const Then then : kThen) {
+        std::string error;
+        close_while_loading(then, true, [&](view::ScriptedUiSession& s) { return s.reload(&error); });
+        CHECK(!error.empty());
+        // As poll() does it, inside a call that is already open. The file watcher
+        // that makes poll() reload is not run here.
+        close_while_loading(then, true, [](view::ScriptedUiSession& s) {
+            const view::EditorCallScope call;
+            return s.reload();
+        });
+    }
+}
+
+// The host closes in the first begin, or in the first write.
+void cut_off_an_acceptance(bool in_begin) {
+    auto inner = make_model();
+    ReentrantModel model(inner);
+    auto staged = view::stage_params(model);
+    int heard = 0;
+    auto subscription = staged->subscribe([&](auto, double) { ++heard; });
+    const auto cutoff = staged->resolve("cutoff");
+    const auto wave = staged->resolve("wave");
+    staged->begin(cutoff);
+    staged->set_normalized(cutoff, 1.0);
+    staged->end(cutoff);
+    staged->begin(wave);
+    staged->set_normalized(wave, 1.0);
+    staged->end(wave);
+    heard = 0;
+    int ends_when_closed = 0;
+    (in_begin ? model.after_begin : model.after_write) = [&] {
+        staged->cut_off();
+        ends_when_closed = model.ends;
+    };
+    staged->accept();
+    CHECK(ends_when_closed == 1);
+    CHECK(model.begins == 1 && model.writes == (in_begin ? 0 : 1) && model.ends == 1);
+    CHECK(heard == 0);
+}
+
+FRAMEWORK_TEST(a_cut_off_acceptance_ends_the_gesture_it_opened) {
+    cut_off_an_acceptance(true);
+    cut_off_an_acceptance(false);
 }
 
 FRAMEWORK_TEST(a_script_handler_can_destroy_its_own_session) {

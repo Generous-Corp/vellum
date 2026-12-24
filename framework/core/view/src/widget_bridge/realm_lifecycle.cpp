@@ -4,6 +4,7 @@
 #include <vellum/view/ui_components.hpp>
 #include <vellum/canvas/bundled_fonts.hpp>
 
+#include "../staged_param_model.hpp"
 #include "bridge_dispatch.hpp"
 #include "layout_baselines.hpp"
 #include "value_widget_access.hpp"
@@ -210,9 +211,12 @@ void WidgetBridge::force_retire_root_for_owner_teardown() noexcept {
 void WidgetBridge::cut_off_from_owner() noexcept {
     engine_.close();
     release_all_param_gesture_routes();
+    deliver_deferred_model_gesture_ends();
     param_subscriptions_.clear();
     event_bindings_.clear();
     param_bindings_.clear();
+    if (staged_params_)
+        staged_params_->cut_off();
 }
 
 void WidgetBridge::commit_realm_retirement(

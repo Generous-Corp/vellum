@@ -480,8 +480,8 @@ void ScriptedUiSession::release_root() noexcept {
     document_load_pending_ = false;
     document_loaded_callback_ = {};
     EditorCallScope::release(std::move(reloader_));
-    if (loading_engine_ != nullptr)
-        loading_engine_->close();
+    if (loading_bridge_ != nullptr)
+        loading_bridge_->cut_off_from_owner();
     // The last use of the store and of the parameters: a session closed from inside its own script
     // is destroyed later, when both may be gone.
     store_.flush_deferred_gesture_releases();
@@ -502,6 +502,7 @@ void ScriptedUiSession::attach_gpu_surface(render::GpuSurface* gpu_surface) {
 }
 
 bool ScriptedUiSession::load(std::string* error) {
+    const EditorCallScope call;
     if (runtime_realm_quarantined_) {
         if (error) *error = "scripted UI runtime realm is quarantined";
         return false;
@@ -529,6 +530,7 @@ bool ScriptedUiSession::load(std::string* error) {
 }
 
 bool ScriptedUiSession::load_deferrable(std::string* error) {
+    const EditorCallScope call;
     if (runtime_realm_quarantined_) {
         if (error) *error = "scripted UI runtime realm is quarantined";
         return false;
@@ -564,6 +566,7 @@ bool ScriptedUiSession::settling() const noexcept {
 }
 
 bool ScriptedUiSession::complete_pending_load(std::string* error) {
+    const EditorCallScope call;
     if (!document_load_pending_) return bridge_ != nullptr;
     return load_now(error);
 }
@@ -638,6 +641,7 @@ bool ScriptedUiSession::load_now(std::string* error) {
 }
 
 bool ScriptedUiSession::reload(std::string* error) {
+    const EditorCallScope call;
     if (runtime_realm_quarantined_) {
         if (error) *error = "scripted UI runtime realm is quarantined";
         return false;
@@ -653,6 +657,7 @@ bool ScriptedUiSession::reload(std::string* error) {
 }
 
 bool ScriptedUiSession::reload_from(std::filesystem::path script_path, std::string* error) {
+    const EditorCallScope call;
     if (rebuilding_) {
         if (error) *error = "Scripted UI reload is already active";
         return false;
@@ -947,6 +952,8 @@ void ScriptedUiSession::install_native_message_handler(
             });
 }
 
+constexpr const char* kClosedWhileLoading = "the editor was closed by the script it was loading";
+
 bool ScriptedUiSession::rebuild_from_code(
     const std::string& code, const std::filesystem::path& source_path, bool preserve_state,
     std::string* error, std::optional<ScriptInspectorPort::EvaluationDeadline> deadline) {
@@ -978,7 +985,8 @@ bool ScriptedUiSession::rebuild_from_code(
         // Deadline recovery is fail-closed: once native nodes are retired, a
         // partially cleared or provisional realm must not become observable to
         // assistive technology. poll() republishes only a successful reset.
-        if (!accessibility_retired || deadline) return;
+        // A closed editor has nothing left to publish.
+        if (!accessibility_retired || deadline || root_released_) return;
         try {
             accessibility_tree_changed(root_);
         } catch (const std::exception& e) {
@@ -1190,6 +1198,9 @@ bool ScriptedUiSession::rebuild_from_code(
         next_bridge.reset(new WidgetBridge(*next_engine, next_root,
             params_ ? nullptr : &store_, params_, gpu_surface_, granted_capabilities_,
             candidate_root.has_value()));
+        // Until it is published, a close cuts this bridge off through here.
+        loading_bridge_ = next_bridge.get();
+        const runtime::ScopeGuard not_loading([this] { loading_bridge_ = nullptr; });
         check_deadline();
         if (runtime_import_enabled_)
             next_bridge->install_runtime_import_handlers();
@@ -1208,12 +1219,10 @@ bool ScriptedUiSession::rebuild_from_code(
         next_bridge->checking_reload_shaders_ = !deadline;
         {
             PULP_TRACE_SCOPE_NAMED("js", "scripted_ui_live_realm");
-            loading_engine_ = next_engine.get();
-            const runtime::ScopeGuard loaded([this] { loading_engine_ = nullptr; });
             load_script_before_deadline(*next_bridge, *next_engine, code, deadline);
         }
         if (root_released_)
-            throw std::runtime_error("the editor was closed by the script it was loading");
+            throw std::runtime_error(kClosedWhileLoading);
         if (!deadline) {
             if (auto shader_error = next_bridge->shader_reload_failure(); !shader_error.empty())
                 throw std::runtime_error(shader_error);
@@ -1267,6 +1276,7 @@ bool ScriptedUiSession::rebuild_from_code(
         if (!inspector_prepared) detach_inspector_port();
         engine_ = std::move(next_engine);
         bridge_ = std::move(next_bridge);
+        loading_bridge_ = nullptr;
         // Re-point the inspector bridge at the freshly-committed engine so a
         // debug console survives hot reloads. attach() runs on the UI/engine
         // thread (same thread as poll()'s pump), which it records for
@@ -1309,6 +1319,12 @@ bool ScriptedUiSession::rebuild_from_code(
             if (retired.bridge) retired.bridge->finish_reload_retirement();
         if (!bridge_->accept_parameters())
             runtime::log_warn("Accepted UI reload: deferred host delivery failed");
+        if (root_released_) {
+            // The host closed the editor on one of the accepted writes. The
+            // realm is gone from this session and the root is retired.
+            if (error) *error = kClosedWhileLoading;
+            return false;
+        }
         if (!deadline) {
             // The pre-clear will-change barrier already made every old native
             // node inert. Republishing the replacement tree is best-effort and

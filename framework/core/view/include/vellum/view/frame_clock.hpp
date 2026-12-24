@@ -12,7 +12,7 @@
 namespace vellum::view {
 
 class FrameClock {
-  public:
+public:
     /// Advance the clock by dt seconds. Called once per frame by the host.
     /// False when a subscriber destroyed this clock, by closing the editor that
     /// owns it: the caller must then touch neither the clock nor its owner.
