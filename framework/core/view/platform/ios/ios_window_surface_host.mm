@@ -332,6 +332,7 @@ private:
 
 #ifdef VELLUM_HAS_SKIA
 #include "ios_frame_request.hpp"
+#include <vellum/render/gpu_start.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/render_loop.hpp>
 #include <vellum/render/skia_surface.hpp>
@@ -408,7 +409,7 @@ public:
     }
 
     void show() override {
-        if (metal_view_ && !skia_surface_) gpu_start_.allow_retries(GpuStart::Clock::now());
+        if (metal_view_ && !skia_surface_) gpu_start_.allow_retries(render::GpuStart::Clock::now());
         restart_frames(needs_repaint_, retry_);
     }
     void hide() override {}
@@ -560,7 +561,7 @@ public:
                 host->handle_resize(w, h);
             };
 
-            gpu_start_.attempt(GpuStart::Clock::now(), [this] { return start_gpu(); });
+            gpu_start_.attempt(render::GpuStart::Clock::now(), [this] { return start_gpu(); });
 
             UIViewController *vc = [[UIViewController alloc] init];
             vc.view = metal_view_;
@@ -593,7 +594,7 @@ private:
     std::atomic<bool> needs_repaint_{false};
     // Redraws a failed frame after a delay, a limited number of times.
     render::FrameRetry retry_;
-    GpuStart gpu_start_;
+    render::GpuStart gpu_start_;
     // Requests the panel maximum frame rate while frames are drawn.
     render::DisplayRateBoost rate_boost_;
     std::shared_ptr<std::atomic<bool>> host_liveness_ =

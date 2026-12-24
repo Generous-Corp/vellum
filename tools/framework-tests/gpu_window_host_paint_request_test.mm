@@ -2,7 +2,8 @@
 // view that animates that way gets one frame per vsync instead of freezing
 // after its first frame, and a view that asks for nothing stops painting. Once a
 // window's close callback has run it paints nothing more until its loop runs
-// again. A frame that Dawn always rejects is tried a few times, not for ever.
+// again. A frame that Dawn always rejects is tried a few times, not for ever. A
+// window whose GPU fails to start at first draws once a later try succeeds.
 //
 // The window is created hidden and never ordered in. Its frames come from the
 // hidden-window frame timer, which drives the same frame callback the display
@@ -26,6 +27,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 
@@ -153,6 +155,43 @@ int paints_during(double seconds, WindowHost& host, const Animator& root) {
     host.run_event_loop_until([] { return true; });
     [deadline invalidate];
     return root.paints - before;
+}
+
+// Creates a window whose first `failures` GPU starts fail, and runs it for `seconds`.
+struct FailedStart {
+    Animator root;
+    std::unique_ptr<WindowHost> host;
+    bool gpu_at_first = false;
+    int paints = 0;
+
+    FailedStart(const char* failures, double seconds) {
+        [NSApplication sharedApplication];
+        setenv("VELLUM_TEST_GPU_STARTS_FAIL", failures, 1);
+        host = make_hidden_host(root);
+        if (host) {
+            gpu_at_first = host->is_gpu_backed();
+            paints = paints_during(seconds, *host, root);
+        }
+        unsetenv("VELLUM_TEST_GPU_STARTS_FAIL");
+    }
+};
+
+FRAMEWORK_TEST(a_window_draws_after_a_failed_gpu_start) {
+    FailedStart window("1", 1.5);
+    CHECK(window.host != nullptr);
+    if (!window.host) return;
+    CHECK(!window.gpu_at_first);
+    CHECK(window.host->is_gpu_backed());
+    CHECK(window.paints >= 1);
+}
+
+FRAMEWORK_TEST(a_gpu_that_never_starts_leaves_the_window_blank) {
+    // Control for the test above: the setting does stop the GPU.
+    FailedStart window("99", 1.5);
+    CHECK(window.host != nullptr);
+    if (!window.host) return;
+    CHECK(!window.host->is_gpu_backed());
+    CHECK(window.paints == 0);
 }
 
 // Makes Dawn reject the next `rejections_left` frames, by writing past the end

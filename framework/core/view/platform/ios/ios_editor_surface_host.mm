@@ -483,6 +483,7 @@ private:
 #include "include/core/SkMilestone.h"
 #include "ios_frame_request.hpp"
 #include <vellum/render/gpu_proc_installer.hpp>
+#include <vellum/render/gpu_start.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/render_loop.hpp>
 #include <vellum/render/skia_surface.hpp>
@@ -583,7 +584,7 @@ public:
             metal_view_.onWindowChange = ^{ this->handle_window_change(); };
             metal_view_.onLayout = ^{ this->handle_layout(); };
             metal_view_.onActive = ^{
-                if (!skia_surface_) gpu_start_.allow_retries(GpuStart::Clock::now());
+                if (!skia_surface_) gpu_start_.allow_retries(render::GpuStart::Clock::now());
                 restart_frames(needs_repaint_, retry_);
             };
 
@@ -627,7 +628,7 @@ public:
             // "Not yet" until the pair below actually exists, so a consumer
             // observing mid-construction never reads the null as "CPU host".
             mark_gpu_surface_pending();
-            gpu_start_.attempt(GpuStart::Clock::now(), [this] { return start_gpu(); });
+            gpu_start_.attempt(render::GpuStart::Clock::now(), [this] { return start_gpu(); });
             publish_gpu_surface(gpu_surface_.get(), gpu_surface_ ? GpuSurfaceState::ready
                                                                  : GpuSurfaceState::unavailable);
         }
@@ -867,7 +868,7 @@ private:
     std::atomic<bool> needs_repaint_{false};
     // Redraws a failed frame after a delay, a limited number of times.
     render::FrameRetry retry_;
-    GpuStart gpu_start_;
+    render::GpuStart gpu_start_;
     // Requests the panel maximum frame rate while frames are drawn.
     render::DisplayRateBoost rate_boost_;
     CADisplayLink* display_link_ = nil;
