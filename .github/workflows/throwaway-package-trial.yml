@@ -32,6 +32,7 @@ jobs:
       matrix:
         include:
           - { platform: windows-x64, os: windows-2022 }
+          - { platform: windows-arm64, os: windows-11-arm }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
