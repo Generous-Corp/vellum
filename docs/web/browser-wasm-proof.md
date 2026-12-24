@@ -63,14 +63,40 @@ ctest --test-dir build-web-view -R 'vellum\.web\.(page-services|input-router|vie
 ```
 
 These tests run in Node. `vellum.web.input-router` sends pointers, touches and
-keys into a View tree as the page listeners do, without a browser. `vellum.web.input-web`
-sends real ones to the listeners in headless Chrome, along with compositions, pastes
-and changes of focus, size and pixel ratio; it needs `VELLUM_CHROME_PATH`. `vellum.web.view-tree` lays out and paints with Skia's
-CPU surface, so it says nothing about WebGL. `vellum.web.skia-surface` does: it
-draws through Skia on WebGL2 in headless Chrome, and covers resizing, two canvases
-on a page, and context loss and recovery. `vellum.web.view-tree` also links every object of the
-library, which fails if a listed source needs one that is not. The archive
-carries its own ICU data, so no `icudtl.dat` is shipped or loaded.
+keys into a View tree as the page listeners do. `vellum.web.view-tree` lays out
+and paints with Skia's CPU surface, so it says nothing about WebGL. It also
+links every object of the library, which fails if a listed source needs one that
+is not. The archive carries its own ICU data, so no `icudtl.dat` is shipped or
+loaded.
+
+Three more run in headless Chrome:
+
+- `vellum.web.skia-surface` draws through Skia on WebGL2, and covers resizing,
+  two canvases on a page, and context loss and recovery.
+- `vellum.web.input-web` sends real input to the page listeners, along with
+  compositions, pastes and changes of focus, size and pixel ratio.
+- `vellum.web.window-host` runs an editor through `WindowHost` and checks what
+  the page shows, when it asks for frames, and what closing it leaves behind.
+
+The last two take the browser from `VELLUM_CHROME_PATH` and skip without it.
+
+### What the window host does
+
+`install_browser_window_host("#canvas")` makes `WindowHost::create()` open its
+window in that canvas. The page sizes the canvas in CSS and the tree follows.
+Frames are requested only while something needs one. `run_event_loop()` returns
+at once, because the page owns the event loop.
+
+Known limits:
+
+- Tested in Chrome on macOS only. Safari, Firefox, Windows and the keyboards of
+  phones and tablets are untested.
+- An Android keyboard deletes text without sending a key, which is not handled.
+- Files and text cannot be dropped on the canvas.
+- A page can read the system clipboard only during a paste. A paste the program
+  starts itself, such as from a menu it draws, gets the text last copied or
+  pasted in the page.
+- The tree is not exposed to screen readers.
 
 ## Installed application lane
 

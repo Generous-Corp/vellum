@@ -146,6 +146,7 @@ set(_vellum_web_view_sources
     view/src/gesture.cpp
     view/src/gpu_surface_observer.cpp
     view/src/grid_layout.cpp
+    view/src/host_frame_pump.cpp
     view/src/hover_cursor.cpp
     view/src/image_cache.cpp
     view/src/inspector_facts.cpp
@@ -205,14 +206,17 @@ add_library(vellum-web-view STATIC
     src/input_router.cpp
     src/input_web.cpp
     src/render_loop_web.cpp
-    src/skia_surface_web.cpp)
+    src/skia_surface_web.cpp
+    src/window_host_web.cpp)
 foreach(_unit IN ITEMS platform runtime events simd state dataplane canvas render view)
     target_include_directories(vellum-web-view PUBLIC "${_vellum_web_framework}/core/${_unit}/include")
 endforeach()
+target_include_directories(vellum-web-view PUBLIC include)
 target_include_directories(vellum-web-view PRIVATE
     "${_vellum_web_framework}/core/render/src"
     "${_vellum_web_framework}/external/nanosvg")
-target_include_directories(vellum-web-view SYSTEM PRIVATE "${choc_SOURCE_DIR}")
+# Public: the task dispatcher's header reads it.
+target_include_directories(vellum-web-view SYSTEM PUBLIC "${choc_SOURCE_DIR}")
 target_compile_features(vellum-web-view PUBLIC cxx_std_20)
 # Public: the headers read these too. Framework sources test both spellings of
 # the Skia switch.

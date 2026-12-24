@@ -126,6 +126,11 @@ def text(page: Page) -> None:
     page.fixture("key({key: 'V'}, 'keyup')")
     page.fixture("paste('?')")
     heard(page, plain, "also after a paste key that pasted nothing")
+    page.fixture(f"key({{key: 'V', {held}}})")
+    page.fixture("give('before')")
+    page.fixture("give('canvas')")
+    page.fixture("paste('.')")
+    heard(page, plain, "or one whose release the page got")
 
 
 def focus(page: Page) -> None:
@@ -136,7 +141,7 @@ def focus(page: Page) -> None:
         page.key("Tab", modifiers=8)
         page.key("Tab", modifiers=8)
         page.expect("active()", "before", f"Shift-Tab goes back past {what}")
-    page.expect("text(1)", "bone two!?", "Tab types nothing")
+    page.expect("text(1)", "bone two!?.", "Tab types nothing")
     page.fixture("give('after')")
     page.fixture("focus(0)")
     page.expect("active()", "after", "the tree does not take the keyboard from the page")

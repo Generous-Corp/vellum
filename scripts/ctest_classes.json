@@ -513,7 +513,8 @@
       "vellum.web.superconvolver-view",
       "vellum.web.superconvolver-view-move-control",
       "vellum.web.superconvolver-view-swap-control",
-      "vellum.web.text-ime-accessibility"
+      "vellum.web.text-ime-accessibility",
+      "vellum.web.window-host"
     ]
   },
   "cheap-lane-extra": [
@@ -1287,6 +1288,13 @@
       "graphics/tests/vector_asset_gpu_test.cpp",
       "web/shell/**",
       "web/tests/run_vector_canvas_oracle.py"
+    ],
+    "vellum.web.window-host": [
+      "web/host/include/vellum/view/web/browser_window_host.hpp",
+      "web/host/src/window_host_web.cpp",
+      "web/host/tests/window_host_test.cpp",
+      "web/host/tests/window_host_test.html",
+      "web/host/tests/window_host_test.py"
     ]
   },
   "own-source-unresolved": {

@@ -11,6 +11,7 @@
     {"pulp_path": "core/render/src/skia_surface_ganesh.cpp", "pulp_sha256": "bd6f37146ce62560acbfd967a87883878245fe8615b22eec8f92031cf8b6a71f", "vellum_path": "web/host/src/skia_surface_web.cpp"},
     {"pulp_path": "integrations/legacy-platform-hosts/web/include/pulp/view/web/web_event_translate.hpp", "pulp_sha256": "7fadc1885ff797257cc437853e92cdf46ee7fc3b0d926e5a7eb9bbb7b3b8d9fc", "vellum_path": "web/host/src/input_router.cpp"},
     {"pulp_path": "integrations/legacy-platform-hosts/web/src/web_input.cpp", "pulp_sha256": "83d7db59374a96d7e9f898abc7b6548917afbec0ca9fb9f1d8bdae793be18930", "vellum_path": "web/host/src/input_web.cpp"},
+    {"pulp_path": "integrations/legacy-platform-hosts/web/src/window_host_web.cpp", "pulp_sha256": "10960b3dd25c625738c7e0d14e2dd6dc54bdf79378cc6b2acef2a8d6e8d195bf", "vellum_path": "web/host/src/window_host_web.cpp"},
     {"pulp_path": "integrations/legacy-platform-hosts/tests/test_window_host_web.cpp", "pulp_sha256": "b785bc3b84b913f200c8e4968d176ff6a66d5617ae819a533ccca0273d32cecb", "vellum_path": "web/host/tests/input_router_test.cpp"},
     {"pulp_path": "tools/cmake/PulpWebUi.cmake", "pulp_sha256": "e631786aa88364666f491bdb39ceeb876296bbc14f3285e086e111534e64c485", "vellum_path": "web/host/CMakeLists.txt"}
   ]

@@ -1,0 +1,141 @@
+// An editor in a browser window, for window_host_test.py to drive.
+
+#include <vellum/view/web/browser_window_host.hpp>
+
+#include <vellum/canvas/canvas.hpp>
+#include <vellum/events/main_thread_dispatcher.hpp>
+#include <vellum/view/text_editor.hpp>
+#include <vellum/view/window_host.hpp>
+
+#include <emscripten/emscripten.h>
+
+#include <cstdio>
+#include <memory>
+#include <string>
+
+using namespace vellum;
+using namespace vellum::view;
+
+namespace {
+
+/// Blue, or green once pressed.
+class Lamp : public View {
+public:
+    void on_mouse_down(Point) override {
+        lit = !lit;
+        request_repaint();
+    }
+    void paint(canvas::Canvas& canvas) override {
+        ++paints;
+        canvas.set_fill_color(lit ? canvas::Color::rgba8(0, 200, 0) : canvas::Color::rgba8(0, 0, 200));
+        canvas.fill_rect(0, 0, bounds().width, bounds().height);
+        if (repaint_while_painting > 0 && repaint_while_painting--)
+            request_repaint();
+    }
+    bool lit = false;
+    int paints = 0;
+    int repaint_while_painting = 0;
+};
+
+struct Editor {
+    View root;
+    Lamp* lamp;
+    std::unique_ptr<WindowHost> window;
+};
+
+std::unique_ptr<Editor> editor;
+std::string seen;
+
+void place(View& root, std::unique_ptr<View> view, Rect at) {
+    view->set_position(View::Position::absolute);
+    view->set_left(at.x);
+    view->set_top(at.y);
+    view->flex().preferred_width = at.width;
+    view->flex().preferred_height = at.height;
+    root.add_child(std::move(view));
+}
+
+const char* hold(const std::string& text) {
+    static std::string held;
+    held = text;
+    return held.c_str();
+}
+
+} // namespace
+
+extern "C" {
+
+EMSCRIPTEN_KEEPALIVE int host_open(const char* selector) {
+    web::install_browser_window_host(selector);
+    auto next = std::make_unique<Editor>();
+    auto lamp = std::make_unique<Lamp>();
+    next->lamp = lamp.get();
+    place(next->root, std::move(lamp), {0, 0, 50, 50});
+    place(next->root, std::make_unique<TextEditor>(), {60, 0, 80, 20});
+    WindowOptions options;
+    options.background_rgb = 0xC80000;
+    next->window = WindowHost::create(next->root, options);
+    if (!next->window)
+        return 0;
+    next->window->set_resize_callback([](uint32_t width, uint32_t height) {
+        seen += "size " + std::to_string(width) + "x" + std::to_string(height) + ";";
+    });
+    next->window->set_close_callback([] {
+        seen += "closed;";
+        editor.reset();
+    });
+    editor = std::move(next);
+    editor->window->run_event_loop();
+    return 1;
+}
+
+/// Whether a second window can open while the first is there.
+EMSCRIPTEN_KEEPALIVE int host_open_second(const char* selector) {
+    web::install_browser_window_host(selector);
+    View root;
+    return WindowHost::create(root, WindowOptions{}) != nullptr;
+}
+
+EMSCRIPTEN_KEEPALIVE int host_is_open() { return editor != nullptr; }
+EMSCRIPTEN_KEEPALIVE void host_close() { editor->window->request_close(); }
+EMSCRIPTEN_KEEPALIVE void host_drop() { editor.reset(); }
+EMSCRIPTEN_KEEPALIVE void host_show(int visible) {
+    visible ? editor->window->show() : editor->window->hide();
+}
+EMSCRIPTEN_KEEPALIVE int host_paints() { return editor->lamp->paints; }
+EMSCRIPTEN_KEEPALIVE int host_has_gpu() { return editor->window->is_gpu_backed(); }
+EMSCRIPTEN_KEEPALIVE void host_animate(int on) { editor->lamp->set_continuous_repaint(on != 0); }
+EMSCRIPTEN_KEEPALIVE void host_repaint_while_painting(int times) {
+    editor->lamp->repaint_while_painting = times;
+    editor->window->repaint();
+}
+EMSCRIPTEN_KEEPALIVE void host_design(float width, float height) {
+    editor->window->set_design_viewport(width, height);
+}
+EMSCRIPTEN_KEEPALIVE const char* host_root_size() {
+    const Rect box = editor->root.bounds();
+    char text[64];
+    std::snprintf(text, sizeof text, "%gx%g", box.width, box.height);
+    return hold(text);
+}
+EMSCRIPTEN_KEEPALIVE int host_capture_bytes() {
+    return static_cast<int>(editor->window->capture_back_buffer_png().size());
+}
+EMSCRIPTEN_KEEPALIVE int host_post(const char* name, int delay_ms) {
+    const auto task = [text = std::string(name) + ";"] { seen += text; };
+    return delay_ms ? events::MainThreadDispatcher::call_async_after(task, delay_ms)
+                    : events::MainThreadDispatcher::call_async(task);
+}
+/// Closes with a task waiting that drops the window.
+EMSCRIPTEN_KEEPALIVE void host_close_dropping() {
+    events::MainThreadDispatcher::call_async([] { editor.reset(); });
+    editor->window->request_close();
+}
+EMSCRIPTEN_KEEPALIVE int host_has_dispatcher() { return events::MainThreadDispatcher::has_backend(); }
+EMSCRIPTEN_KEEPALIVE const char* host_seen() {
+    const char* text = hold(seen);
+    seen.clear();
+    return text;
+}
+
+} // extern "C"

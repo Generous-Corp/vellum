@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Drives the editor of window_host_test.cpp in a real browser."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+
+from page_driver import Page, run
+
+RED, GREEN, BLUE = [200, 0, 0], [0, 200, 0], [0, 0, 200]
+
+
+def verify(page: Page) -> None:
+    page.expect("call('host_open', 'number', '#absent')", 0, "a missing canvas opens no window")
+    page.fixture("style('display', 'block')")
+    page.expect("call('host_open', 'number', '#canvas')", 1, "a window opens")
+    page.expect("shown()", "block", "and leaves the page's own display alone")
+    page.expect("call('host_open_second', 'number', '#canvas')", 0, "a second one in its canvas is refused")
+    page.expect("call('host_open_second', 'number', 'canvas')", 0, "whatever the canvas is called")
+    page.expect("pixel(10, 10)", BLUE, "it paints without being asked")
+    page.expect("pixel(200, 100)", RED, "on its own background")
+    page.expect("framesIn(500)", 0, "an idle editor asks for no frames")
+
+    page.click(10, 10)
+    page.expect("pixel(10, 10)", GREEN, "a press reaches the view and shows")
+    page.click(100, 10)
+    page.key("a", "a")
+    page.check(page.fixture("framesIn(1500)") > 0, "a blinking caret keeps frames coming")
+    page.click(10, 10)
+    page.expect("framesIn(500)", 0, "and leaving it stops them")
+
+    page.fixture("call('host_animate', null, 1)")
+    page.fixture("call('host_show', null, 1)")
+    page.check(page.fixture("framesIn(500)") > 10, "an animation keeps frames coming")
+    page.fixture("call('host_show', null, 0)")
+    page.expect("shown()", "none", "a hidden window hides its canvas")
+    page.expect("framesIn(500)", 0, "and draws nothing")
+    page.fixture("call('host_show', null, 1)")
+    page.expect("shown()", "block", "shown again it has its display back")
+    page.check(page.fixture("framesIn(500)") > 10, "and goes on")
+    page.fixture("call('host_animate', null, 0)")
+    page.expect("framesIn(500)", 0, "until the animation ends")
+    before = page.fixture("call('host_paints', 'number')")
+    page.fixture("call('host_repaint_while_painting', null, 3)")
+    page.fixture("framesIn(10)")
+    page.expect(f"call('host_paints', 'number') - {before}", 4,
+                "a repaint asked for while painting gets the next frame")
+
+    page.fixture("call('host_seen', 'string')")
+    page.fixture("style('width', '400px')")
+    page.expect("buffer()", [400, 200], "the window follows its canvas")
+    page.expect("call('host_root_size', 'string')", "400x200", "and so does the tree")
+    page.expect("call('host_seen', 'string')", "size 400x200;", "which is told once")
+    page.size(820, 620, 2)
+    page.expect("buffer()", [800, 400], "a denser screen gets more pixels")
+    page.expect("pixel(99, 99)", BLUE, "at the same size")
+    page.expect("pixel(101, 101)", RED, "and no larger")
+
+    page.fixture("call('host_design', null, 100, 100)")
+    page.expect("pixel(210, 10)", BLUE, "a design viewport is scaled and centred")
+    page.expect("pixel(190, 10)", RED, "between bars")
+    page.click(110, 90)
+    page.expect("pixel(210, 10)", GREEN, "and its input is mapped back")
+    page.click(110, 90)
+    page.fixture("call('host_design', null, 0, 0)")
+    page.check(page.fixture("call('host_capture_bytes', 'number')") > 100, "the window can be captured")
+
+    page.fixture("lose()")
+    page.expect("call('host_has_gpu', 'number')", 0, "a lost context is reported")
+    page.click(10, 10)
+    page.fixture("restore()")
+    page.expect("call('host_has_gpu', 'number')", 1, "and so is its return")
+    page.expect("pixel(10, 10)", GREEN, "with what changed meanwhile")
+    page.expect("framesIn(500)", 0, "and then the window is idle again")
+
+    page.expect("posted('now', 0, 50)", [1, "", "now;"], "a posted task runs in a later turn")
+    page.expect("posted('later', 200, 100)", [1, "", ""], "a delayed one waits")
+    page.fixture("framesIn(200)")
+    page.expect("call('host_seen', 'string')", "later;", "for its delay")
+
+    page.fixture("call('host_post', 'number', 'last', 5000)")
+    page.fixture("call('host_close', null)")
+    page.expect("call('host_seen', 'string')", "last;closed;", "closing runs what was accepted")
+    page.expect("call('host_is_open', 'number')", 0, "and the callback may drop the window")
+    page.expect("fields()", 0, "which leaves nothing in the page")
+    page.expect("call('host_has_dispatcher', 'number')", 0, "or in the dispatcher")
+    page.expect("framesIn(300)", 0, "or in the frame queue")
+
+    page.expect("call('host_open', 'number', '#unsized')", 1, "a canvas without a size in CSS works")
+    page.expect("buffer('unsized')", [240, 120], "at the screen's density")
+    page.expect("laidOut('unsized')", [120, 60], "without growing")
+    page.expect("call('host_open_second', 'number', '#canvas')", 1, "two canvases hold two windows")
+    page.fixture("call('host_drop', null)")
+    page.expect("framesIn(300)", 0, "a window dropped without closing stops")
+
+    page.expect("call('host_open', 'number', '#canvas')", 1, "a canvas is free once its window is gone")
+    page.expect("shown()", "block", "and is shown again")
+    page.fixture("framesIn(10)")
+    page.fixture("call('host_seen', 'string')")
+    page.fixture("call('host_close_dropping', null)")
+    page.expect("call('host_is_open', 'number')", 0, "a posted task may drop the window as it closes")
+    page.expect("call('host_seen', 'string')", "", "which is then not told that it closed")
+
+
+if __name__ == "__main__":
+    raise SystemExit(run(Path(sys.argv[1]), verify))
