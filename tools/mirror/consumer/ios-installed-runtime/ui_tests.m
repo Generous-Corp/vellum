@@ -260,6 +260,25 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [self waitFor:kMagenta at:kButton zoom:1 name:@"cancel-then-tapped"];
 }
 
+// A tap on the button loses the GPU and changes the button's colour, which only a new GPU can show.
+- (void)testWindowReplacesALostGpu { [self checkLostGpu:@"lost"]; }
+- (void)testEditorReplacesALostGpu { [self checkLostGpu:@"lost-editor"]; }
+- (void)checkLostGpu:(NSString *)mode {
+    [self launch:mode];
+    [self waitFor:kGrey at:kButton zoom:1 name:[mode stringByAppendingString:@"-before"]];
+    for (int loss = 1; loss <= 3; ++loss) {
+        [[self coordinate:kButton zoom:1] tap];
+        [self waitFor:loss % 2 ? kMagenta : kGrey at:kButton zoom:1 name:[NSString stringWithFormat:@"%@-%d", mode, loss]];
+    }
+    [self waitForCorners:[mode stringByAppendingString:@"-corners"]];
+    [self requireMovingStrip:[mode stringByAppendingString:@"-strip"]];
+    // The host gives up at the fourth loss in a row, so this change must not show.
+    [[self coordinate:kButton zoom:1] tap];
+    [NSThread sleepForTimeInterval:3];
+    const Pixel pixel = [self pixel:kButton in:[self shot:[mode stringByAppendingString:@"-given-up"]] zoom:1];
+    XCTAssertFalse(matches(pixel, kGrey), @"the GPU was started a fourth time");
+}
+
 - (void)testRotation {
     [self launch:@"window"];
     [self waitForCorners:@"rotation-portrait"];

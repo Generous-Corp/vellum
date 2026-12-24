@@ -534,6 +534,9 @@ private:
 #include "include/core/SkMilestone.h"
 #include "ios_frame_request.hpp"
 #include <vellum/render/gpu_proc_installer.hpp>
+#include <vellum/render/gpu_loss.hpp>
+#include <vellum/render/gpu_pass.hpp>
+#include <vellum/render/gpu_start.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/render_loop.hpp>
 #include <vellum/render/skia_surface.hpp>
@@ -633,7 +636,7 @@ public:
                 UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             metal_view_.onWindowChange = ^{ this->handle_window_change(); };
             metal_view_.onLayout = ^{ this->handle_layout(); };
-            metal_view_.onActive = ^{ restart_frames(needs_repaint_, retry_); };
+            metal_view_.onActive = ^{ start_over(); };
 
             // Native drag-and-drop. Map a drop point through the Metal view's
             // LIVE pointTransform (the inverse design-viewport map touches use).
@@ -678,26 +681,10 @@ public:
             // A plug-in has no app code to register Dawn, so the editor does.
             std::string proc_error;
             if (render::ensure_editor_dawn_procs(&proc_error))
-                gpu_surface_ = render::GpuSurface::create_dawn();
+                start_gpu();
             else
                 runtime::log_error("Plug-in editor: no GPU painting, Dawn is not available: {}",
                                    proc_error);
-            if (gpu_surface_) {
-                render::GpuSurface::Config gpu_cfg{};
-                gpu_cfg.width = pw;
-                gpu_cfg.height = ph;
-                gpu_cfg.native_surface_handle = (__bridge void*)layer;
-                if (gpu_surface_->initialize(gpu_cfg)) {
-                    render::SkiaSurface::Config skia_cfg{};
-                    skia_cfg.width = opts.size.width;
-                    skia_cfg.height = opts.size.height;
-                    skia_cfg.scale_factor = static_cast<float>(scale_);
-                    skia_surface_ = render::SkiaSurface::create(*gpu_surface_, skia_cfg);
-                    if (!skia_surface_) gpu_surface_.reset();
-                } else {
-                    gpu_surface_.reset();
-                }
-            }
             // Publish the decided state exactly once, either way.
             publish_gpu_surface(gpu_surface_.get(),
                                 gpu_surface_ && skia_surface_
@@ -726,8 +713,7 @@ public:
         // consumer holding the raw pointer drops it here rather than on its
         // next frame.
         publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
-        skia_surface_.reset();
-        gpu_surface_.reset();
+        release_gpu();
         root_.set_frame_clock(nullptr);
     }
 
@@ -746,7 +732,7 @@ public:
             if (pv && metal_view_) {
                 [pv addSubview:metal_view_];
                 // Display link starts via -didMoveToWindow → handle_window_change().
-                restart_frames(needs_repaint_, retry_);
+                start_over();
             }
         }
     }
@@ -790,6 +776,9 @@ public:
             needs_repaint_.store(true, std::memory_order_relaxed);
         }
         const auto now = render::FrameRetry::Clock::now();
+        if (gpu_lost()) replace_lost_gpu(now);
+        else if (gpu_start_.take_due(now)) restart_gpu(now);
+        if (!alive->load(std::memory_order_acquire)) return;
         const bool draw = take_frame_request(needs_repaint_, retry_, now);
         render::apply_display_rate_change((__bridge void*)display_link_,
                                           rate_boost_.on_vsync(draw));
@@ -935,6 +924,11 @@ private:
     std::atomic<bool> needs_repaint_{false};
     // Redraws a failed frame after a delay, a limited number of times.
     render::FrameRetry retry_;
+    // An editor whose first start fails is replaced by one that draws on the CPU,
+    // so this only repeats a start that follows a lost GPU.
+    render::GpuStart gpu_start_;
+    render::GpuDevice gpu_device_;  // gpu_surface_'s, to ask whether it was lost
+    render::GpuLossRecovery gpu_loss_;
     // Requests the panel maximum frame rate while frames are drawn.
     render::DisplayRateBoost rate_boost_;
     CADisplayLink* display_link_ = nil;
@@ -1014,6 +1008,77 @@ private:
         }
     }
 
+    // Creates the surfaces at the editor's present size. False leaves neither.
+    // GpuSurface takes physical pixels, SkiaSurface the logical size and the scale.
+    bool start_gpu() {
+        gpu_surface_ = render::GpuSurface::create_dawn();
+        render::GpuSurface::Config gpu_cfg{};
+        gpu_cfg.width = static_cast<uint32_t>(size_.width * scale_);
+        gpu_cfg.height = static_cast<uint32_t>(size_.height * scale_);
+        gpu_cfg.native_surface_handle = (__bridge void*)[metal_view_ metalLayer];
+        if (gpu_surface_ && gpu_surface_->initialize(gpu_cfg)) {
+            render::SkiaSurface::Config skia_cfg{};
+            skia_cfg.width = size_.width;
+            skia_cfg.height = size_.height;
+            skia_cfg.scale_factor = static_cast<float>(scale_);
+            skia_surface_ = render::SkiaSurface::create(*gpu_surface_, skia_cfg);
+            if (skia_surface_ && watch_gpu()) return true;
+        }
+        release_gpu();
+        return false;
+    }
+
+    bool gpu_lost() const { return gpu_surface_ && gpu_device_.is_lost(); }
+
+    // Keeps the new surface's device, to notice when it is lost.
+    bool watch_gpu() {
+        auto device = render::GpuDevice::from_surface(*gpu_surface_);
+        if (!device) return false;
+        gpu_device_ = std::move(device).value();
+        return true;
+    }
+
+    void release_gpu() {
+        gpu_device_ = {};
+        skia_surface_.reset();
+        gpu_surface_.reset();
+    }
+
+    // Whoever draws with the surface hears that it goes while it still exists, and
+    // may destroy this host then. The layer takes one surface at a time.
+    void replace_lost_gpu(render::GpuStart::Clock::time_point now) {
+        const auto alive = alive_;
+        const bool again = gpu_loss_.may_restart();
+        if (again)
+            runtime::log_warn("Plug-in editor: the GPU was lost, starting it again");
+        else
+            runtime::log_error("Plug-in editor: the GPU was lost again and again; the editor "
+                               "tries once more when the app becomes active");
+        publish_gpu_surface(nullptr,
+                            again ? GpuSurfaceState::pending : GpuSurfaceState::unavailable);
+        if (!alive->load(std::memory_order_acquire)) return;
+        release_gpu();
+        if (again) restart_gpu(now);
+    }
+
+    // May destroy this host, through publish_gpu_surface().
+    void restart_gpu(render::GpuStart::Clock::time_point now) {
+        if (gpu_start_.attempt(now, [this] { return start_gpu(); })) {
+            restart_frames(needs_repaint_, retry_);
+            publish_gpu_surface(gpu_surface_.get(), GpuSurfaceState::ready);
+        } else if (!gpu_start_.pending()) {
+            runtime::log_error("Plug-in editor: the GPU did not start again");
+            publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
+        }
+    }
+
+    // For an editor that is attached or whose app becomes active.
+    void start_over() {
+        gpu_loss_.reset();
+        if (!skia_surface_) gpu_start_.allow_retries(render::GpuStart::Clock::now());
+        restart_frames(needs_repaint_, retry_);
+    }
+
     render::FrameOutcome render_frame() {
         if (!gpu_surface_ || !skia_surface_) return render::FrameOutcome::failed;
         if (!gpu_surface_->begin_frame()) return render::FrameOutcome::failed;
@@ -1061,7 +1126,11 @@ private:
 #if SK_MILESTONE >= 160
         const auto submitted =
             cv ? skia_surface_->end_frame() : skia_surface_->last_frame_outcome();
-        return skia_surface_->present_frame(*gpu_surface_, submitted);
+        const auto outcome = skia_surface_->present_frame(*gpu_surface_, submitted);
+        // Dawn takes work for a lost GPU without an error, and shows nothing.
+        if (gpu_lost()) return render::FrameOutcome::failed;
+        gpu_loss_.frame_shown();
+        return outcome;
 #else
         skia_surface_->end_frame();
         gpu_surface_->end_frame();
