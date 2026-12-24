@@ -65,7 +65,7 @@ IDENTITIES = {
     "linux-x64": ("Linux", "x86_64"),
     "linux-arm64": ("Linux", "aarch64"),
     "windows-x64": ("Windows", "AMD64"),
-    "windows-arm64": ("Windows", "ARM64"),
+    "windows-arm64": ("Windows", "arm64"),
     "ios-device-arm64": ("iOS", "arm64"),
     "ios-simulator-arm64": ("iOS", "arm64"),
     "android-arm64-v8a": ("Android", "aarch64"),
