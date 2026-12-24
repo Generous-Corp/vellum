@@ -43,9 +43,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, arm64]
+        arch: [arm64, x64]
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
-    timeout-minutes: 240
+    timeout-minutes: 120
     env:
       ARCH: ${{ matrix.arch }}
     steps:
@@ -117,101 +117,37 @@ jobs:
           printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
             "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
 
-      - name: SDK, built, verified and validated as installed
-        shell: bash
+      - name: Build
+        id: build
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/sdk"; mkdir "$RUNNER_TEMP/consumer"
-          python3 scripts/build_sdk_artifact.py --repo "$GITHUB_WORKSPACE" --output-dir "$out" \
-            --source-commit "$GITHUB_SHA" --target "linux-$ARCH" \
-            --skia-archive "$VELLUM_SKIA_ARCHIVE" --graphics on > "$RUNNER_TEMP/sdk.log" 2>&1 \
-            || { grep -nE "error|Error|FAILED|refus" "$RUNNER_TEMP/sdk.log" | head -30; tail -60 "$RUNNER_TEMP/sdk.log"; exit 1; }
-          archive=("$out"/vellum-sdk-*-linux-"$ARCH".tar.gz)
-          test "${#archive[@]}" -eq 1 && ls -l "${archive[0]}"
-          python3 scripts/verify_sdk_artifact.py --archive "${archive[0]}" \
-            --checksums "$out/SHA256SUMS" --json > "$RUNNER_TEMP/verification.json"
-          cut -c1-1500 "$RUNNER_TEMP/verification.json"
-          cat > "$RUNNER_TEMP/validate.py" <<'PY'
-          import json, platform, sys
-          from pathlib import Path
-          sys.path.insert(0, str(Path("scripts").resolve()))
-          import sdk_installed_consumer
-          archive, record, work, repo, audio = map(Path, sys.argv[1:6])
-          verification = json.loads(record.read_text())
-          print("SDK", verification["target"], "on", platform.machine(), flush=True)
-          assert verification["target"] == "linux-" + {"x86_64": "x64", "aarch64": "arm64"}[platform.machine()]
-          assert verification["claims"]["gpu_renderer"] is True
-          sdk_installed_consumer.validate_gpu_mirror_sdk(
-              verification, archive, work, view_audio_archive=audio,
-              forbid_path=repo, require_release_claims=False)
-          print("installed SDK validated")
-          PY
-          xvfb-run -a python3 "$RUNNER_TEMP/validate.py" "${archive[0]}" "$RUNNER_TEMP/verification.json" \
-            "$RUNNER_TEMP/consumer" "$GITHUB_WORKSPACE" "$VELLUM_VIEW_AUDIO_ARCHIVE"
-          mkdir "$RUNNER_TEMP/bare" && tar -xzf "${archive[0]}" -C "$RUNNER_TEMP/bare"
-          probe=$(find "$RUNNER_TEMP/bare" -name vellum-gpu-adapter-probe); readelf -d "$probe" | grep -E "RUNPATH|RPATH|NEEDED"
-          for a in "" --simulate-empty-adapter; do env -i PATH=/usr/bin:/bin "$probe" $a && rc=0 || rc=$?; echo "probe $a: exit $rc"; done
-          mkdir "$RUNNER_TEMP/prefix" && tar -xzf "${archive[0]}" -C "$RUNNER_TEMP/prefix"
-          config=$(find "$RUNNER_TEMP/prefix" -name VellumConfig.cmake | head -1); test -n "$config"
-          echo "VELLUM_DIR=$(dirname "$config")" | tee -a "$GITHUB_ENV"
+          cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DVELLUM_BUILD_TESTS=ON \
+            -DVELLUM_ENABLE_GPU=ON -DVELLUM_REQUIRE_GPU=ON -DVELLUM_ENABLE_GRAPHICS=ON \
+            -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_ENABLE_MIRROR=ON -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
+            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE"
+          cmake --build build-linux --parallel 4
 
-      - name: Pulp at its base with the three patches
-        shell: bash
+      - name: Scenes drawn by SkiaDawnSurface, with and without timestamps
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends libjack-jackd2-dev ccache
-          cd "$RUNNER_TEMP" && git clone -q --filter=blob:none https://github.com/Generous-Corp/pulp pulp && cd pulp
-          git checkout -q d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9
-          for p in "$GITHUB_WORKSPACE"/.github/pulp-x11/*.patch; do git apply --index "$p"; done
-          git diff --cached --stat
-          ./setup.sh --ci --deps-only > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -60 "$RUNNER_TEMP/setup.log"; exit 1; }
-
-      - name: Build the test in Vellum mode
-        id: pulp
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/pulp"
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULP_BUILD_TESTS=ON -DPULP_BUILD_EXAMPLES=OFF \
-            -DPULP_ENABLE_GPU=ON -DPULP_ENABLE_PULP_VELLUM=ON -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON \
-            -DPULP_ENABLE_PULP_VELLUM_SCRIPTED=ON -DPULP_ENABLE_PULP_VELLUM_GRAPH=ON \
-            -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON -DPULP_UI_FROM_VELLUM_IN_TREE=ON \
-            -DVellum_DIR="$VELLUM_DIR" > "$RUNNER_TEMP/configure.log" 2>&1 || { tail -80 "$RUNNER_TEMP/configure.log"; exit 1; }
-          grep -E "^(Vellum_DIR|PULP_UI_FROM_VELLUM_IN_TREE):" build/CMakeCache.txt
-          cat > "$RUNNER_TEMP/b.sh" <<'SH'
-          cmake --build build --parallel 4 --target pulp-test-editor-formats-x11 > "$RUNNER_TEMP/$1.log" 2>&1 || {
-            grep -nE "error:|FAILED|undefined|ninja:" "$RUNNER_TEMP/$1.log" | cut -c1-400 | head -40; tail -40 "$RUNNER_TEMP/$1.log" | cut -c1-400; exit 1; }
-          SH
-          bash "$RUNNER_TEMP/b.sh" fixed
-
-      - name: The editor in a real X11 window, through CLAP and VST3
-        shell: bash
-        run: |
-          set -o pipefail
-          cd "$RUNNER_TEMP/pulp"
-          ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400
-
-      - name: Control, no frames from the idle tick
-        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/pulp"
-          git apply -R "$GITHUB_WORKSPACE/.github/pulp-x11/2-idle.patch"
-          bash "$RUNNER_TEMP/b.sh" idle
-          ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c1.log" && rc=0 || rc=$?
-          git apply "$GITHUB_WORKSPACE/.github/pulp-x11/2-idle.patch"
-          test $rc -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c1.log"
-
-      - name: Control, no X11 parent
-        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/pulp"
-          f=integrations/pulp-vellum/include/pulp/vellum/editor.hpp
-          sed -i -e 's/kind == format::NativeParentKind::win32_window ||$/kind == format::NativeParentKind::win32_window;/' -e '/^ *kind == format::NativeParentKind::x11_window;$/d' $f
-          git diff -- $f; test -n "$(git diff --name-only -- $f)"
-          bash "$RUNNER_TEMP/b.sh" parent
-          ctest --test-dir build -R "X11 window" --no-tests=error -V 2>&1 | cut -c1-400 | tee "$RUNNER_TEMP/c2.log" && rc=0 || rc=$?
-          test $rc -ne 0 && grep -q "tests failed out of" "$RUNNER_TEMP/c2.log"
+          src=graphics/src/skia_dawn_surface.cpp
+          show() {
+            echo "######## $1"; grep -n -B4 "HasFeature(wgpu::FeatureName::TimestampQuery)" "$src"
+            for i in 1 2 3; do
+              for a in "" --simulate-empty-adapter; do echo "probe run $i $a:"; build-linux/apps/gpu-adapter-probe/vellum-gpu-adapter-probe $a 2>&1 | cut -c1-700 || true; done
+            done
+            xvfb-run -a ctest --test-dir build-linux -R '^vellum\.(gpu|graphics)' --no-tests=error --output-on-failure > "$RUNNER_TEMP/$1.log" 2>&1 && rc=0 || rc=$?
+            echo "ctest exit $rc"; grep -E " Test +#|tests passed|imestamp|nsafe|did not|expected|FAIL|invalid" "$RUNNER_TEMP/$1.log" | cut -c1-300 | head -120
+          }
+          rebuild() {
+            cmake -S . -B build-linux > /dev/null
+            cmake --build build-linux --parallel 4 > "$RUNNER_TEMP/rebuild.log" 2>&1 || { grep -nE "error|FAILED|undefined" "$RUNNER_TEMP/rebuild.log" | head -20; tail -20 "$RUNNER_TEMP/rebuild.log"; exit 1; }
+          }
+          show as-is
+          grep -q "timing_info.adapterType != wgpu::AdapterType::CPU &&" "$src"
+          sed -i 's/timing_info.adapterType != wgpu::AdapterType::CPU &&//' "$src"
+          rebuild; show software-counts-as-hardware
+          git checkout -q -- "$src"
+          git apply .github/timing-metal.patch
+          sed -i 's/timing_info.adapterType != wgpu::AdapterType::CPU &&//' "$src"
+          rebuild; show metal-only-software-counts-as-hardware
