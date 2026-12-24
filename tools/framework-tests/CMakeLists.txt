@@ -791,6 +791,26 @@ else()
     target_compile_definitions(vellum-framework-draco-decoder-test PRIVATE VELLUM_TEST_EXPECT_DRACO=0)
 endif()
 
+# A GPU probe skips (exit 77) without a device, except in the GPU lane
+# (VELLUM_REQUIRE_GPU=ON), where the same condition fails and a negative
+# control forces it to prove the probe reports a failure, not a skip.
+function(vellum_framework_gpu_probe name)
+    set(_target "vellum-framework-${name}-test")
+    if(VELLUM_REQUIRE_GPU)
+        target_compile_definitions(${_target} PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
+        add_test(NAME vellum.framework.${name}-required-failure
+            COMMAND "${CMAKE_COMMAND}"
+                -DTEST_EXECUTABLE=$<TARGET_FILE:${_target}>
+                -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_GPU_UNAVAILABLE=1
+                -DEXPECTED_OUTPUT=FAIL
+                -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+        set_tests_properties(vellum.framework.${name}-required-failure
+            PROPERTIES LABELS framework)
+    else()
+        set_tests_properties(vellum.framework.${name} PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+endfunction()
+
 # The scripted WebGPU binding against a headless Dawn device (the Null
 # adapter). The provider exports the gpu_runtime surface ABI, so these tests
 # use Vellum::Gpu and keep the provider's Dawn copy process-wide. They need the
@@ -852,25 +872,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
     else()
         set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES SKIP_RETURN_CODE 77)
     endif()
-    # A GPU probe skips (exit 77) without a device, except in the GPU lane
-    # (VELLUM_REQUIRE_GPU=ON), where the same condition fails and a negative
-    # control forces it to prove the probe reports a failure, not a skip.
-    function(vellum_framework_gpu_probe name)
-        set(_target "vellum-framework-${name}-test")
-        if(VELLUM_REQUIRE_GPU)
-            target_compile_definitions(${_target} PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
-            add_test(NAME vellum.framework.${name}-required-failure
-                COMMAND "${CMAKE_COMMAND}"
-                    -DTEST_EXECUTABLE=$<TARGET_FILE:${_target}>
-                    -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_GPU_UNAVAILABLE=1
-                    -DEXPECTED_OUTPUT=FAIL
-                    -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
-            set_tests_properties(vellum.framework.${name}-required-failure
-                PROPERTIES LABELS framework)
-        else()
-            set_tests_properties(vellum.framework.${name} PROPERTIES SKIP_RETURN_CODE 77)
-        endif()
-    endfunction()
     # SkiaSurface frames, retained layers, the persistent scene and readback.
     vellum_add_framework_test(skia-surface-frames
         SOURCES skia_surface_frames_test.cpp
@@ -1337,7 +1338,7 @@ vellum_add_framework_test(widget-bridge-param-model
 # that must also pass (an unexported path, and a run with the resize and the
 # click left out).
 set(_vellum_linux_host_sources linux_atspi_tree_test.cpp linux_sdl_window_x11_test.cpp
-    linux_plugin_view_host_x11_test.cpp)
+    linux_plugin_view_host_x11_test.cpp linux_plugin_view_host_x11_pixels_test.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     find_package(X11 REQUIRED COMPONENTS Xtst)
     vellum_add_framework_test(linux-atspi-tree
@@ -1350,6 +1351,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
         SOURCES linux_plugin_view_host_x11_test.cpp
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-linux-plugin-view-host-x11-test PRIVATE X11::X11 X11::Xtst)
+    # Reads the editor back from the DAW's window, so it needs a GPU.
+    vellum_add_framework_test(linux-plugin-view-host-x11-pixels
+        SOURCES linux_plugin_view_host_x11_pixels_test.cpp
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-pixels-test PRIVATE X11::X11 X11::Xtst)
+    vellum_framework_gpu_probe(linux-plugin-view-host-x11-pixels)
+    set_tests_properties(vellum.framework.linux-plugin-view-host-x11-pixels PROPERTIES
+        LABELS "framework;linux-host" TIMEOUT 120)
     target_link_libraries(vellum-framework-linux-sdl-window-x11-test PRIVATE X11::X11 X11::Xtst)
     add_test(NAME vellum.framework.linux-sdl-window-x11-control
         COMMAND vellum-framework-linux-sdl-window-x11-test --control)
