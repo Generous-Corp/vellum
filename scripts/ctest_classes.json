@@ -15,6 +15,7 @@
       "gpu-runtime.graphite-host-checker-unit",
       "gpu-runtime.graphite-host-platform",
       "gpu-runtime.renderer-lock-reader",
+      "gpu-runtime.windows-std-exceptions",
       "vellum-notices-manifest",
       "vellum.animation",
       "vellum.authoring",
@@ -450,6 +451,7 @@
       "vellum.provider-dead-strip",
       "vellum.provider-exports-in-tree",
       "vellum.provider-release-symbols",
+      "vellum.provider-std-exceptions",
       "vellum.rmlui.cpu-blend-control",
       "vellum.rmlui.cpu-vs-metal",
       "vellum.rmlui.first-frame-transform",
@@ -1097,6 +1099,10 @@
     "vellum.provider-release-symbols": [
       "cmake/VellumSkiaDawn.cmake",
       "graphics/tests/test_provider_release_symbols.py"
+    ],
+    "vellum.provider-std-exceptions": [
+      "gpu-runtime/src/windows_std_exceptions.cpp",
+      "gpu-runtime/tests/check_windows_std_exceptions.cmake"
     ],
     "vellum.rmlui.cpu-bench": [
       "rmlui/tests/cpu_bench.cpp",
