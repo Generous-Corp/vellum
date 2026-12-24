@@ -304,6 +304,7 @@ public:
     // clock and its animations, then at most one frame. Each step may destroy
     // or detach this host.
     void advance_frame(double timestamp_seconds) override {
+        release_hidden_caches();
         // A timer may still be queued when the editor is removed.
         if (!display_ || !attached_) return;
         const auto alive = pointer_.alive_token();
@@ -395,15 +396,22 @@ private:
         if (!XGetWindowAttributes(display_, window_, &seen)) return;
         const bool was_hidden = std::exchange(hidden_, seen.map_state != IsViewable);
         if (hidden_ && !was_hidden) became_hidden();
+        if (!hidden_ && was_hidden) needs_repaint_ = true;
     }
 
     // A hidden editor paints nothing, so its caches would only hold memory. The
     // surfaces stay, and the window's next Expose paints again.
     void became_hidden() {
-        if (!skia_ || gpu_lost()) return;
-        // What the GPU still draws with cannot be freed.
-        skia_->wait_for_submitted_work();
-        release_gpu_caches();
+        caches_unwanted_ = true;
+        release_hidden_caches();
+    }
+
+    // What the GPU still draws with cannot be freed, and waiting for it could
+    // block the DAW. So later ticks go on until no frame is left.
+    void release_hidden_caches() {
+        if (!caches_unwanted_) return;
+        if (skia_ && !gpu_lost()) release_gpu_caches();
+        caches_unwanted_ = skia_ && !gpu_lost() && skia_->gpu_frames_in_flight() > 0;
     }
 
     Point root_point(int x, int y) const {
@@ -645,6 +653,7 @@ private:
     bool paint() {
         const IgnoreXErrors ignore(display_);
         needs_repaint_ = false;
+        caches_unwanted_ = false;
 #if SK_MILESTONE >= 160
         if (retry_.pending()) return false;
 #endif
@@ -823,6 +832,7 @@ private:
     bool attached_ = false;
     bool hidden_ = false;      // it, or a window around it, is unmapped
     double next_look_ = 0.0;
+    bool caches_unwanted_ = false;  // hidden, and a frame still uses some
     bool gpu_ready_ = false;
     float scale_factor_ = 1.0f;
     float design_width_ = 0.0f;
