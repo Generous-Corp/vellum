@@ -1,0 +1,21 @@
+{
+  "framework_path": "framework/core/platform/src/open_url.cpp",
+  "change": "scoped",
+  "target": "pulp-platform",
+  "origin": "pulp",
+  "pulp_path": "core/platform/src/open_url.cpp",
+  "pulp_commits": [
+    "3da8e088da5daae6be8c297936c9b4a1320b8e8d"
+  ],
+  "framework_blob": null,
+  "reason": "The Skia M161 mobile closures also compile this source.",
+  "platforms": [
+    "ios-device-arm64",
+    "ios-simulator-arm64",
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64",
+    "windows-arm64",
+    "windows-x64"
+  ]
+}
