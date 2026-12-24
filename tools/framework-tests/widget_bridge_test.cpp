@@ -1950,6 +1950,66 @@ FRAMEWORK_TEST(a_thread_with_little_stack_gets_a_script_error) {
     });
 }
 
+FRAMEWORK_TEST(an_error_hook_that_dispatches_ends_when_the_stack_runs_out) {
+    // The stack runs out before the depth cap, so the error leaves the hook's
+    // own dispatch and every level above reports it. `limit` and the clock stop
+    // the script where each of those reports runs the hook again.
+    on_thread_with_stack(kSmallStack, [] {
+        try {
+            Harness h;
+            h.bridge.load_script(R"(
+                globalThis.runs = 0;
+                globalThis.limit = 20000;
+                globalThis.stopped = false;
+                globalThis.printed = [];
+                console.error = function (text) { printed.push(String(text)); };
+                globalThis.started = Date.now();
+                globalThis.again = function () {
+                    if (stopped || runs >= limit || Date.now() - started > 20000) {
+                        stopped = true;
+                        return;
+                    }
+                    // A frame of its own size at each level, so that the stack
+                    // runs out before 32 dispatches on every platform.
+                    (function deeper(n) {
+                        if (n > 0) { deeper(n - 1); return; }
+                        __dispatch__('w1', 'click', {});
+                    })(8);
+                };
+                on('w1', 'click', function () { runs += 1; again(); });
+            )");
+            h.engine.evaluate("__dispatch__('w1', 'click', {})");
+            CHECK(h.js_string("runs < 32") == "true");
+            CHECK(h.js_string("__pulpLastDispatchError__.indexOf('dispatch nested more than') < 0") ==
+                  "true");
+
+            h.engine.evaluate(R"(
+                runs = 0;
+                printed = [];
+                globalThis.hook_calls = 0;
+                globalThis.errors_before = __pulpDispatchErrorCount__;
+                globalThis.__dispatchError__ = function () { hook_calls += 1; again(); };
+                started = Date.now();
+                __dispatch__('w1', 'click', {});
+            )");
+            CHECK(h.js_string("stopped") == "false");
+            CHECK(h.js_string("runs < 1000") == "true");
+            // The hook got some errors; the others are printed, each count once.
+            CHECK(h.js_string("hook_calls > 0 && printed.length > 0") == "true");
+            CHECK(h.js_string("printed.reduce(function (sum, text) {"
+                              "  return sum + parseInt(text, 10); }, 0) + hook_calls"
+                              " === __pulpDispatchErrorCount__ - errors_before") == "true");
+            CHECK(h.js_string("__pulpDispatchErrorsInHook__") == "0");
+            CHECK(h.js_string("__pulpDispatchDepth__") == "0");
+            std::printf("  runs, hook calls, prints: %s\n",
+                        h.js_string("[runs, hook_calls, printed.length].join()").c_str());
+        } catch (const std::exception& error) {
+            std::printf("  the script failed: %s\n", error.what());
+            CHECK(false);
+        }
+    });
+}
+
 FRAMEWORK_TEST(a_nested_callback_only_dispatch_past_the_depth_cap_is_refused) {
     Harness h;
     h.bridge.load_script(R"(

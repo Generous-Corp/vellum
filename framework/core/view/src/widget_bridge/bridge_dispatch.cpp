@@ -73,13 +73,38 @@ function __pulpDispatchErrorText__(e) {
     try { stack = e && e.stack ? '\n' + e.stack : ''; } catch (_) {}
     return head + stack;
 }
+// Runs the __dispatchError__ hook, never inside itself. A hook may dispatch, and
+// that dispatch may fail too: with the stack nearly used up, every level would
+// call the hook again and the work would triple with each one. Errors that
+// arrive while the hook runs are counted and printed once when it is done.
+var __pulpDispatchErrorHookRuns__ = false;
+var __pulpDispatchErrorsInHook__ = 0;
+var __pulpLastDispatchErrorInHook__ = '';
+function __pulpCallDispatchErrorHook__(id, eventName, text) {
+    if (__pulpDispatchErrorHookRuns__) {
+        ++__pulpDispatchErrorsInHook__;
+        __pulpLastDispatchErrorInHook__ = text;
+        return;
+    }
+    __pulpDispatchErrorHookRuns__ = true;
+    try { __dispatchError__(id, eventName, text); }
+    finally {
+        __pulpDispatchErrorHookRuns__ = false;
+        if (__pulpDispatchErrorsInHook__ > 0 && typeof console !== 'undefined' && console.error) {
+            console.error(__pulpDispatchErrorsInHook__ + ' dispatch error(s) while __dispatchError__ '
+                          + 'ran; the last: ' + __pulpLastDispatchErrorInHook__);
+            // Only now: where printing fails, the next report prints them.
+            __pulpDispatchErrorsInHook__ = 0;
+        }
+    }
+}
 function __pulpReportDispatchError__(id, eventName, e) {
     var text = __pulpDispatchErrorText__(e);
     ++__pulpDispatchErrorCount__;
     var repeat = text === __pulpLastDispatchError__;
     __pulpDispatchErrorRepeats__ = repeat ? __pulpDispatchErrorRepeats__ + 1 : 0;
     __pulpLastDispatchError__ = text;
-    if (typeof __dispatchError__ === 'function') { __dispatchError__(id, eventName, text); return; }
+    if (typeof __dispatchError__ === 'function') { __pulpCallDispatchErrorHook__(id, eventName, text); return; }
     if (typeof console === 'undefined' || !console.error) return;
     if (!repeat)
         console.error('dispatch ' + String(eventName) + ' on ' + String(id) + ': ' + text);

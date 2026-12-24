@@ -549,7 +549,7 @@ var document = {
             try { snapshot[i](event); }
             catch (e) {
                 if (typeof __dispatchError__ === 'function') {
-                    __dispatchError__('document', event.type, String(e && e.stack ? e.stack : e));
+                    __pulpCallDispatchErrorHook__('document', event.type, String(e && e.stack ? e.stack : e));
                 }
             }
             if (event._stoppedImmediate) break;

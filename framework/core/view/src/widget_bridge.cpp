@@ -238,7 +238,7 @@ if (!globalThis.window.__pulpListenerShim__) {
         for (var i = 0; i < list.length; i++) {
             try { list[i](ev); }
             catch (e) {
-                if (typeof __dispatchError__ === 'function') __dispatchError__('window', ev.type, String(e && e.stack ? e.stack : e));
+                if (typeof __dispatchError__ === 'function') __pulpCallDispatchErrorHook__('window', ev.type, String(e && e.stack ? e.stack : e));
             }
         }
         return !(ev && ev.defaultPrevented);
