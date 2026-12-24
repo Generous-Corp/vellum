@@ -128,8 +128,9 @@ struct Editor {
     void click_field() { click(40, 25); }
     void click_nothing() { click(350, 280); }
     static int count(UINT message, WPARAM wparam) {
+        const Seen wanted{message, wparam};
         return static_cast<int>(
-            std::count(g_parent_keys.begin(), g_parent_keys.end(), Seen{message, wparam}));
+            std::count(g_parent_keys.begin(), g_parent_keys.end(), wanted));
     }
 };
 
