@@ -369,10 +369,12 @@ private:
         while (XPending(display_)) {
             XEvent event{};
             XNextEvent(display_, &event);
+            // Read first: Xlib clears the key code of a press that ends a letter.
+            const std::size_t pressed = event.type == KeyPress ? key_index(event.xkey) : 0;
             if (XFilterEvent(&event, None)) {
                 // The input method has the press, so its release is no key of
                 // the DAW's either. It may still hand the press back.
-                if (event.type == KeyPress) composing_keys_[key_index(event.xkey)] = true;
+                if (event.type == KeyPress) composing_keys_[pressed] = true;
                 continue;
             }
             if (event.type == MappingNotify) {
@@ -545,6 +547,7 @@ private:
         frame_pump_.suspend();
         ticked_ = false;
         keyboard_borrowed_ = false;
+        keys_selected_ = false;
         text_input_.close();
         forget_keys();
 #if SK_MILESTONE >= 160
@@ -628,7 +631,7 @@ private:
     }
 
     void take_keyboard(Time time) {
-        if (keyboard_borrowed_) return;
+        if (keyboard_borrowed_ || !window_) return;
         XGetInputFocus(display_, &previous_focus_, &previous_revert_);
         if (previous_focus_ == window_) return;
         select_events(true);
