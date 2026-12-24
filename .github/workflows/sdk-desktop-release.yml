@@ -4,10 +4,11 @@ name: Desktop SDK producer
 # release dry-run tag, builds every leg that DESKTOP_RELEASE_LEGS in
 # scripts/sdk_target_profile.py enables at that commit. sdk-release.yml reads
 # the same table from the tag, waits for this run, and refuses the release when
-# an enabled leg failed or is missing.
+# an enabled leg failed or is missing. Every run installs the SDK it built and
+# builds and runs a consumer against it; sdk-release.yml checks the published
+# archive again.
 #
-# A manual run builds one leg of a commit on main, enabled or not, and checks the
-# installed SDK itself. The release does that for a tagged build. It cannot
+# A manual run builds one leg of a commit on main, enabled or not. It cannot
 # supply a release: sdk-release.yml accepts only a run a push of the tag started.
 on:
   push:
@@ -173,18 +174,19 @@ jobs:
           python3 -I scripts/desktop_sdk_producer.py bind --platform "$SDK_PLATFORM" \
             --directory "$RUNNER_TEMP/sdk" --renderer "$VELLUM_SKIA_ARCHIVE"
 
-      - name: Prepare the Linux check of a manual run
-        if: github.event_name == 'workflow_dispatch' && startsWith(matrix.platform, 'linux-')
+      # Every run proves its SDK installs, so a dry run or a release tag fails here
+      # when it does not.
+      - name: Prepare the Linux check of the installed SDK
+        if: startsWith(matrix.platform, 'linux-')
         shell: bash
         run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM" --validate
 
-      - name: Prepare the Windows check of a manual run
-        if: github.event_name == 'workflow_dispatch' && startsWith(matrix.platform, 'windows-')
+      - name: Prepare the Windows check of the installed SDK
+        if: startsWith(matrix.platform, 'windows-')
         shell: bash
         run: python3 -I scripts/desktop_sdk_producer.py export-msvc --platform "$SDK_PLATFORM"
 
-      - name: Install and check the SDK of a manual run
-        if: github.event_name == 'workflow_dispatch'
+      - name: Install and check the SDK
         shell: bash
         run: |
           set -euo pipefail
