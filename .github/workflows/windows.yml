@@ -50,66 +50,24 @@ concurrency:
 
 jobs:
   probe:
-    name: Pulp pull request step
+    name: Two copies in one image
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Enter the MSVC x64 developer environment
-        shell: pwsh
+      - shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $vs = & $vswhere -latest -products * `
-            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
-            -property installationPath
-          if (-not $vs) { throw 'no Visual Studio installation with the x64 C++ toolset' }
-          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
-          cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') {
-              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            }
-          }
-      - name: Test exceptions behind the Skia and Dawn archives
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $sdk = "$env:RUNNER_TEMP/sdk-exceptions".Replace('\', '/')
-          New-Item -ItemType Directory -Force -Path $sdk | Out-Null
-          gh release download --repo Generous-Corp/pulp --pattern pulp-sdk-windows-x64.tar.gz --dir $sdk
-          if ($LASTEXITCODE -ne 0) { throw 'cannot download the published SDK' }
-          tar -xzf $sdk/pulp-sdk-windows-x64.tar.gz -C $sdk
-          if ($LASTEXITCODE -ne 0) { throw 'cannot unpack the published SDK' }
-          Copy-Item -Force tools/cmake/FindSkia.cmake, tools/cmake/windows_std_exceptions.cpp $sdk/pulp-sdk/lib/cmake/Pulp
-          cmake "-DSDK_DIR=$sdk/pulp-sdk" "-DWORK_DIR=$sdk/work" -DPLATFORM=x64 `
-            -P test/cmake/test_windows_std_exceptions.cmake
-          if ($LASTEXITCODE -ne 0) { throw 'exceptions are lost behind the Skia and Dawn archives' }
-      - name: Take the fix out
-        shell: bash
-        run: cp tools/cmake/FindSkia-main.cmake tools/cmake/FindSkia.cmake; rm -rf "$(cygpath "$RUNNER_TEMP")/sdk-exceptions"
-      - name: Test exceptions behind the Skia and Dawn archives (without the fix)
-        id: without
-        continue-on-error: true
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $sdk = "$env:RUNNER_TEMP/sdk-exceptions".Replace('\', '/')
-          New-Item -ItemType Directory -Force -Path $sdk | Out-Null
-          gh release download --repo Generous-Corp/pulp --pattern pulp-sdk-windows-x64.tar.gz --dir $sdk
-          if ($LASTEXITCODE -ne 0) { throw 'cannot download the published SDK' }
-          tar -xzf $sdk/pulp-sdk-windows-x64.tar.gz -C $sdk
-          if ($LASTEXITCODE -ne 0) { throw 'cannot unpack the published SDK' }
-          Copy-Item -Force tools/cmake/FindSkia.cmake, tools/cmake/windows_std_exceptions.cpp $sdk/pulp-sdk/lib/cmake/Pulp
-          cmake "-DSDK_DIR=$sdk/pulp-sdk" "-DWORK_DIR=$sdk/work" -DPLATFORM=x64 `
-            -P test/cmake/test_windows_std_exceptions.cmake
-          if ($LASTEXITCODE -ne 0) { throw 'exceptions are lost behind the Skia and Dawn archives' }
-      - name: Compare
-        shell: bash
-        run: |
-          echo "RESULT without the fix: ${{ steps.without.outcome }} (want failure)"; [ "${{ steps.without.outcome }}" = failure ]
+          mkdir two && cd two && echo 'int main() {}' > main.cpp
+          cat > CMakeLists.txt <<'X'
+          cmake_minimum_required(VERSION 3.24)
+          project(two LANGUAGES CXX)
+          set(CMAKE_CXX_STANDARD 20)
+          foreach(name pulp-windows-std-exceptions gpu-runtime-windows-std-exceptions)
+            add_library(${name} OBJECT ../tools/cmake/windows_std_exceptions.cpp)
+            target_compile_options(${name} PRIVATE /EHsc /Ob0)
+          endforeach()
+          add_executable(app main.cpp $<TARGET_OBJECTS:pulp-windows-std-exceptions> $<TARGET_OBJECTS:gpu-runtime-windows-std-exceptions>)
+          X
+          cmake -S . -B b && cmake --build b --config Release 2>&1 | tee out.txt; grep -aE 'LNK[0-9]+' out.txt | sort -u | sed 's/^/RESULT /'
