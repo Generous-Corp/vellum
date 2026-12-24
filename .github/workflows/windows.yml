@@ -55,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x64, runs_on: windows-2022, sdk: x64, sha: 045601f29f838347722ee928d459a804d78d31c3dbb9f0450e549bfbb575a944 }
+          - { arch: x64, runs_on: windows-2025, sdk: x64, sha: 045601f29f838347722ee928d459a804d78d31c3dbb9f0450e549bfbb575a944 }
           - { arch: ARM64, runs_on: windows-11-arm, sdk: arm64, sha: 36138e33e838c7821755d8a0dd8fc9ecd66a6eadd0db581e60ac81cf96bc9778 }
     runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 60
@@ -83,16 +83,16 @@ jobs:
             cmake --build "b-$mode" --config Release --parallel 4 --target app Probe_CLAP load || bad=1
             for p in app Probe_CLAP; do
               echo "PROBE link order of $p:"
-              grep -A1 -i 'AdditionalDependencies' "b-$mode/$p.vcxproj" | grep -i skia | tail -1 | tr ';' '\n' | sed 's/.*[\\/]//' | grep -iE 'lib|obj' | tr '\n' ' '; echo
+              find "b-$mode/$p.dir" -name 'link*.command*.tlog' | while read -r f; do iconv -f UTF-16 -t UTF-8 "$f"; done | tr ' ' '\n' | grep -iE '[.](lib|obj)"?$' | sed 's/.*[\\/]//; s/"//g' | tr '\n' ' ' | sed 's/^/PROBE /' | cut -c1-3500; echo
             done
             for m in app plugin; do
               echo "PROBE who provides runtime_error in $m:"
               grep -E '[?][?]([01]|_7|_G|_E)runtime_error@std@@|_Raise@exception@stdext' "b-$mode/$m.map" | grep -vE 'unwind|dtor' | awk '{print "PROBE  ", $2, $NF}'
             done
-            "b-$mode/Release/app.exe"; echo "PROBE app exit $?"
+            for m in app plugin; do echo "PROBE map check, $m:"; cmake "-DMAP=$(cygpath -m "$PWD/b-$mode/$m.map")" -P gpu-runtime/tests/check_windows_std_exceptions.cmake 2>&1 | grep -oE '([?][?]?[A-Za-z_$?].*@@[A-Z0-9_@]*|taken from.*) .*' | awk '{print "PROBE    ", $1, $NF}' | cut -c1-200; done
             dll="$(find "b-$mode" -name '*.clap' -type f | head -1)"
-            [ -n "$dll" ] || dll="$(find "b-$mode" -iname 'probe*.dll' -type f | head -1)"
+            for i in $(seq 0 13); do "b-$mode/Release/app.exe" $i; c=$?; [ $c = 0 ] || echo "PROBE   app case $i exit $c"; done
             echo "PROBE plug-in $dll"
-            "b-$mode/Release/load.exe" "$(cygpath -w "$PWD/$dll")"; echo "PROBE plug-in exit $?"
+            for i in $(seq 0 13); do "b-$mode/Release/load.exe" "$(cygpath -w "$PWD/$dll")" $i; c=$?; [ $c = 0 ] || echo "PROBE   plug-in case $i exit $c"; done
           done
           exit $bad
