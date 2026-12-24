@@ -135,7 +135,8 @@ const editor = await create();
 editor.ccall("editor_open", null, ["string"], ["#canvas"]);
 ```
 
-Each asset opens as `/<file name>`. An editor is single-threaded. To link the
+Each asset opens as `/<file name>`. An editor is single-threaded. SDKs carry only
+Skia's scalar build, so an editor cannot be built against its SIMD one. To link the
 library into some other kind of target, use `Vellum::WebView` directly.
 
 `web/host/tests/consumer` is a complete example. `scripts/build_web_payload.py`
