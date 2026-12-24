@@ -25,6 +25,7 @@
       "CMAKE_SYSTEM_NAME": "Windows",
       "CMAKE_SYSTEM_PROCESSOR": "AMD64",
       "MSVC": "1",
+      "PULP_ANDROID_UI": "ON",
       "PULP_AUDIO_QUALITY_LAB_GATE": "OFF",
       "PULP_AUV3_DISABLE_LIBRARY_VALIDATION": "OFF",
       "PULP_BENCHMARK": "OFF",
@@ -110,7 +111,7 @@
       "PULP_RUST_CLI_TARGET": "",
       "PULP_SANITIZER": "",
       "PULP_SIMD_BACKEND": "auto",
-      "PULP_SKIA_AUTOFETCH": "ON",
+      "PULP_SKIA_AUTOFETCH": "OFF",
       "PULP_STRICT_PLUGIN_IDENTITY": "OFF",
       "PULP_SYSTEM_ICU": "OFF",
       "PULP_TEST_PCH": "OFF",
@@ -132,7 +133,7 @@
       "PULP_VIEW_JS_DIR": "core/view/js",
       "PULP_VULKAN_AVAILABLE": "OFF"
     },
-    "options_sha256": "108e84d6d9bdd4a0b561039e9bf722a7eb9f60d28a7af58d2c94840a53e56e36"
+    "options_sha256": "8bee8b504f1b8535cdd82d120d9539f0f80b34ce3412a8b30b6ba9035489be27"
   },
   "external_inputs": [
     {
@@ -529,7 +530,7 @@
         "core/runtime/CMakeLists.txt",
         "core/runtime/include/pulp/runtime/build_info.hpp.in"
       ],
-      "sha256": "607b73895b6563726dae1ea752db96834a020c038f9b8922268653bc5075d3c9"
+      "sha256": "aefd5ce8b80e70ed5e4aa035d766cb2e29f703a2b68906445e0c0baac7f8d665"
     }
   ],
   "missing_targets": [],
@@ -578,7 +579,6 @@
         "external/pugixml"
       ],
       "link_targets": [
-        "ZERO_CHECK",
         "everest",
         "hwy",
         "mbedcrypto",
@@ -610,7 +610,6 @@
     }
   ],
   "transitive_link_targets": [
-    "ZERO_CHECK",
     "everest",
     "hwy",
     "mbedcrypto",
