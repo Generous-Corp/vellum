@@ -7,9 +7,12 @@
 //   dropdown      the same, with a dropdown whose open list covers the button
 //   popover       the same, with an open popover that covers the button
 //   close         the same, closed and destroyed by a drag, which leaves plain UIViews
+//   still         the same without a frame loop; the slider changes colour in the background
 //   editor        the same page in the plug-in editor host, as an AUv3 shows it
+//   still-editor  that editor without a frame loop, told that its extension became active
 //   scene         a graphics scene on SkiaDawnSurface, without the window host
 //   uikit         plain UIViews, to show that the test reads a screenshot correctly
+// A second argument, "cpu", draws a window or editor without the GPU.
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #include <sys/mman.h>
@@ -64,6 +67,13 @@ struct Popover : vv::View {
     std::function<void()> pressed;
     void on_mouse_down(vv::Point) override { pressed(); }
 };
+
+NSString* argument(NSUInteger index) {
+    NSArray<NSString*>* all = NSProcessInfo.processInfo.arguments;
+    return index < all.count ? all[index] : @"";
+}
+
+bool uses_gpu() { return ![argument(2) isEqualToString:@"cpu"]; }
 
 // Four different corners, so a flip, a rotation or swapped channels all show. The
 // white card holds an emoji, a code point no font has, a button, a slider and a
@@ -240,13 +250,19 @@ struct GuardedPage {
     const auto width = static_cast<std::uint32_t>(self.bounds.size.width);
     const auto height = static_cast<std::uint32_t>(self.bounds.size.height);
     if (!_host) {
-        _page = std::make_unique<Page>("editor");
+        _page = std::make_unique<Page>(argument(1).UTF8String);
         vv::PluginViewHost::Options options;
         options.size = {width, height};
-        options.use_gpu = true;
+        options.use_gpu = uses_gpu();
         _host = vv::PluginViewHost::create(_page->root, options);
         auto* page = _page.get();
-        _host->set_idle_callback([page] { page->tick(); });
+        if ([argument(1) isEqualToString:@"still-editor"])
+            [NSTimer scheduledTimerWithTimeInterval:6 repeats:NO block:^(NSTimer*) {
+                page->slider->set_background_color(colour(0x00FFFF));
+                [NSNotificationCenter.defaultCenter postNotificationName:NSExtensionHostDidBecomeActiveNotification object:nil];
+            }];
+        else
+            _host->set_idle_callback([page] { page->tick(); });
         _host->attach_to_parent(self);
     } else {
         _host->set_size(width, height);
@@ -291,25 +307,30 @@ struct GuardedPage {
     self.window.rootViewController = controller;
     [self.window makeKeyAndVisible];
 }
+// Nothing asks for a frame, so only the host's own repaint can show the new colour.
+- (void)sceneDidEnterBackground:(UIScene*)scene {
+    if (_page && [argument(1) isEqualToString:@"still"]) _page->slider->set_background_color(colour(0x00FFFF));
+}
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)options {
-    NSString* mode = NSProcessInfo.processInfo.arguments.count > 1 ? NSProcessInfo.processInfo.arguments[1] : @"window";
+    NSString* mode = argument(1);
     std::string error;
     // The editor registers Dawn itself, because a plug-in has no app code that could.
-    if (![mode isEqualToString:@"editor"] && !vellum::app_host::register_native_dawn_bootstrap(&error))
+    if (![mode hasSuffix:@"editor"] && !vellum::app_host::register_native_dawn_bootstrap(&error))
         std::fprintf(stderr, "error bootstrap: %s\n", error.c_str());
     NSDictionary<NSString*, Class>* views =
-        @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class], @"editor" : [EditorView class]};
+        @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class], @"editor" : [EditorView class],
+          @"still-editor" : [EditorView class]};
     if (Class view = views[mode]) {
         [self show:view in:(UIWindowScene*)scene];
         return;
     }
     _page = GuardedPage::create(mode.UTF8String);
     vv::WindowOptions window;
-    window.use_gpu = true;
+    window.use_gpu = uses_gpu();
     _host = vv::WindowHost::create(_page->root, window);
     if ([mode isEqualToString:@"viewport"]) _host->set_design_viewport(kDesign, kDesign);
     auto* page = _page.get();
-    _host->set_idle_callback([page] { page->tick(); });
+    if (![mode isEqualToString:@"still"]) _host->set_idle_callback([page] { page->tick(); });
     _host->run_event_loop();
     if ([mode isEqualToString:@"close"]) {
         // The root hears a drag last, after the slider and the card.

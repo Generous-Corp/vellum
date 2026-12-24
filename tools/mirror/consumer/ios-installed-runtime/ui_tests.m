@@ -40,7 +40,7 @@ static const CGPoint kEmoji = {-55, -65}, kUnassigned = {55, -65};
 
 - (void)launch:(NSString *)mode {
     self.app = [[XCUIApplication alloc] initWithBundleIdentifier:@"org.vellum.installed-ios-runtime"];
-    self.app.launchArguments = @[ mode ];
+    self.app.launchArguments = [mode componentsSeparatedByString:@" "];
     [self.app launch];
 }
 
@@ -180,14 +180,37 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     XCTAssertEqual([self hues:kUnassigned in:shot], 0);
 }
 
-- (void)testTouchReachesTheViewUnderTheFinger {
-    [self launch:@"window"];
+- (void)checkTouches:(NSString *)mode {
+    [self launch:mode];
     [self waitFor:kGrey at:kButton zoom:1 name:@"touch-before"];
     [[self coordinate:kButton zoom:1] tap];
     [self waitFor:kMagenta at:kButton zoom:1 name:@"touch-tapped"];
     XCTAssertTrue(matches([self pixel:kSlider in:[self shot:nil] zoom:1], kGrey), @"the tap also reached the slider");
     [self dragSlider];
     [self waitFor:kCyan at:kSlider zoom:1 name:@"touch-dragged"];
+}
+
+- (void)testTouchReachesTheViewUnderTheFinger { [self checkTouches:@"window"]; }
+- (void)testCpuWindowTouches { [self checkTouches:@"window cpu"]; }
+- (void)testCpuEditorTouches { [self checkTouches:@"editor cpu"]; }
+
+// The page draws no frames of its own. What changed while the app was away must show.
+- (void)testStillWindowRedrawsWhenActive {
+    [self launch:@"still"];
+    [self waitFor:kGrey at:kSlider zoom:1 name:@"still-before"];
+    [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];
+    XCTAssertTrue([self.app waitForState:XCUIApplicationStateRunningBackground timeout:20] ||
+                  self.app.state == XCUIApplicationStateRunningBackgroundSuspended);
+    [NSThread sleepForTimeInterval:3];
+    [self.app activate];
+    [self waitFor:kCyan at:kSlider zoom:1 name:@"still-after"];
+}
+
+// An extension hears from the app that hosts it instead of from a scene.
+- (void)testStillEditorRedrawsWhenItsHostIsActive {
+    [self launch:@"still-editor"];
+    [self waitFor:kGrey at:kSlider zoom:1 name:@"still-editor-before"];
+    [self waitFor:kCyan at:kSlider zoom:1 name:@"still-editor-after"];
 }
 
 // The slider has a long-press recognizer. When it claims the touch, the slider's press must end.
@@ -253,8 +276,10 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
 }
 
 // The open list covers the button. A tap on a row must choose it and not press the button.
-- (void)testDropdownCoversTheViewUnderIt {
-    [self launch:@"dropdown"];
+- (void)testDropdownCoversTheViewUnderIt { [self checkDropdown:@"dropdown"]; }
+- (void)testCpuDropdownCoversTheViewUnderIt { [self checkDropdown:@"dropdown cpu"]; }
+- (void)checkDropdown:(NSString *)mode {
+    [self launch:mode];
     const CGPoint field = {0, -45}, second = {60, 11}, third = {60, 35};
     [self waitFor:kGrey at:kButton zoom:1 name:@"dropdown-before"];
     [[self coordinate:field zoom:1] tap];

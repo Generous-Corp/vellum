@@ -16,7 +16,6 @@
 #include <vellum/view/drag_drop.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 // ── VellumIOSDragDrop: UIDrop/UIDrag interaction delegate ──────────────────────
@@ -183,12 +182,7 @@
 
 // ── VellumPluginUIView: UIView subclass for DAW embedding on iOS ──────────────
 
-@interface VellumPluginUIView : UIView {
-    std::unordered_map<void*, int> _touchIdMap;
-    int _nextTouchId;
-    CADisplayLink* _gestureDisplayLink;
-}
-@property (nonatomic, assign) vellum::view::View* rootView;
+@interface VellumPluginUIView : VellumCpuTouchView
 @end
 
 @implementation VellumPluginUIView
@@ -197,55 +191,9 @@
     self = [super initWithFrame:frame];
     if (self) {
         self.backgroundColor = [UIColor blackColor];
-        self.multipleTouchEnabled = YES;
         self.contentMode = UIViewContentModeRedraw;
-        _nextTouchId = 0;
-        _gestureDisplayLink = nil;
     }
     return self;
-}
-
-- (void)dealloc {
-    [_gestureDisplayLink invalidate];
-    _gestureDisplayLink = nil;
-    [super dealloc];
-}
-
-- (int)stableIdForTouch:(UITouch*)touch {
-    void* key = (__bridge void*)touch;
-    auto it = _touchIdMap.find(key);
-    if (it != _touchIdMap.end()) return it->second;
-    int newId = _nextTouchId++;
-    _touchIdMap[key] = newId;
-    return newId;
-}
-
-- (void)removeTouchId:(UITouch*)touch {
-    _touchIdMap.erase((__bridge void*)touch);
-    if (_touchIdMap.empty()) _nextTouchId = 0;
-}
-
-- (vellum::view::MouseEvent)mouseEventFromTouch:(UITouch*)touch isDown:(BOOL)isDown {
-    CGPoint loc = [touch locationInView:self];
-    vellum::view::MouseEvent me;
-    me.position = {static_cast<float>(loc.x), static_cast<float>(loc.y)};
-    me.window_position = me.position;
-    me.button = vellum::view::MouseButton::left;
-    me.pointer_id = [self stableIdForTouch:touch];
-    me.is_down = isDown;
-    me.modifiers = 0x8000;
-
-    if (touch.maximumPossibleForce > 0)
-        me.pressure = static_cast<float>(touch.force / touch.maximumPossibleForce);
-    if (touch.type == UITouchTypePencil) {
-        me.pointer_type = vellum::view::PointerType::pen;
-        me.altitude_angle = static_cast<float>(touch.altitudeAngle);
-        me.azimuth_angle = static_cast<float>([touch azimuthAngleInView:self]);
-    } else {
-        me.pointer_type = vellum::view::PointerType::touch;
-    }
-
-    return me;
 }
 
 - (void)drawRect:(CGRect)rect {
@@ -276,100 +224,10 @@
             static_cast<float>(bounds.size.height)});
         self.rootView->layout_children();
         self.rootView->paint_all(canvas);
+        vellum::view::View::paint_overlays(canvas, self.rootView);
     }
 
     CGContextRestoreGState(ctx);
-}
-
-- (void)syncGestureDisplayLink {
-    const bool wants_frames =
-        self.rootView && self.rootView->has_time_driven_gestures();
-    if (wants_frames) {
-        if (_gestureDisplayLink) return;
-        _gestureDisplayLink = [CADisplayLink displayLinkWithTarget:self
-                                                           selector:@selector(gestureDisplayLinkTick:)];
-        [_gestureDisplayLink addToRunLoop:[NSRunLoop mainRunLoop]
-                                   forMode:NSRunLoopCommonModes];
-        return;
-    }
-    if (_gestureDisplayLink) {
-        [_gestureDisplayLink invalidate];
-        _gestureDisplayLink = nil;
-    }
-}
-
-- (void)gestureDisplayLinkTick:(CADisplayLink*)link {
-    (void)link;
-    if (!self.rootView) {
-        [self syncGestureDisplayLink];
-        return;
-    }
-    self.rootView->advance_gesture_recognizers();
-    [self setNeedsDisplay];
-    [self syncGestureDisplayLink];
-}
-
-// ── Touch handling → MouseEvent with stable pointer identity ────────────────
-
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!self.rootView) return;
-    for (UITouch *touch in touches) {
-        auto me = [self mouseEventFromTouch:touch isDown:YES];
-        me.phase = vellum::view::MousePhase::press;
-        if (self.rootView->dispatch_gesture_pointer_event(me)) {
-            [self syncGestureDisplayLink];
-            [self setNeedsDisplay];
-            continue;
-        }
-        self.rootView->on_mouse_down(me.position);
-    }
-}
-
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!self.rootView) return;
-    for (UITouch *touch in touches) {
-        auto me = [self mouseEventFromTouch:touch isDown:YES];
-        me.phase = vellum::view::MousePhase::drag;
-        if (self.rootView->dispatch_gesture_pointer_event(me)) {
-            [self syncGestureDisplayLink];
-            [self setNeedsDisplay];
-            continue;
-        }
-        self.rootView->on_mouse_drag(me.position);
-    }
-}
-
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!self.rootView) return;
-    for (UITouch *touch in touches) {
-        auto me = [self mouseEventFromTouch:touch isDown:NO];
-        me.phase = vellum::view::MousePhase::release;
-        if (self.rootView->dispatch_gesture_pointer_event(me)) {
-            [self removeTouchId:touch];
-            [self syncGestureDisplayLink];
-            [self setNeedsDisplay];
-            continue;
-        }
-        self.rootView->on_mouse_up(me.position);
-        [self removeTouchId:touch];
-    }
-}
-
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (!self.rootView) return;
-    for (UITouch *touch in touches) {
-        auto me = [self mouseEventFromTouch:touch isDown:NO];
-        me.is_cancelled = true;
-        me.phase = vellum::view::MousePhase::release;
-        if (self.rootView->dispatch_gesture_pointer_event(me)) {
-            [self removeTouchId:touch];
-            [self syncGestureDisplayLink];
-            [self setNeedsDisplay];
-            continue;
-        }
-        self.rootView->on_mouse_cancel(me.position);
-        [self removeTouchId:touch];
-    }
 }
 
 // ── Safe area insets ────────────────────────────────────────────────────────
@@ -515,6 +373,7 @@ public:
 
     ~IOSPluginViewHost() override {
         root_.set_plugin_view_host(nullptr);
+        view_.rootView = nullptr;  // UIKit may keep the view after this host
         [drag_drop_ invalidate];
         detach();
     }
@@ -723,6 +582,7 @@ public:
                 UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             metal_view_.onWindowChange = ^{ this->handle_window_change(); };
             metal_view_.onLayout = ^{ this->handle_layout(); };
+            metal_view_.onActive = ^{ restart_frames(needs_repaint_, retry_); };
 
             // Native drag-and-drop. Map a drop point through the Metal view's
             // LIVE pointTransform (the inverse design-viewport map touches use).
@@ -808,6 +668,7 @@ public:
             metal_view_.rootView = nullptr;
             metal_view_.onWindowChange = nil;
             metal_view_.onLayout = nil;
+            metal_view_.onActive = nil;
             [drag_drop_ invalidate];
         }
         // Publish the teardown while the surfaces are still alive, so a
