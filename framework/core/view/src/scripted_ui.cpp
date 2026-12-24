@@ -1295,9 +1295,11 @@ bool ScriptedUiSession::rebuild_from_code(
         }
         return true;
     } catch (const std::exception& e) {
+        // Copied before the cleanup, after which the text is not always intact.
+        std::string message = e.what();
         retain_provisional_realm();
         republish_accessibility_after_failure();
-        if (error) *error = e.what();
+        if (error) *error = std::move(message);
         last_reload_metrics_.total_ms = ms(t0, clock::now());
         return false;
     } catch (...) {
