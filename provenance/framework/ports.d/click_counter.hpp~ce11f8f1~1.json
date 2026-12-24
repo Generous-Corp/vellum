@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/view/include/vellum/view/click_counter.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Counts a double or triple click from separate presses, for the native window hosts. Written for Vellum.",
+  "target": null
+}

@@ -303,7 +303,9 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     intel = verification["target"] == "darwin-x64"
     if intel:
         for image in sorted((*sdk_prefix.rglob("*.dylib"), *sdk_prefix.rglob("*.a"))):
-            run(["lipo", "-verify_arch", "x86_64", str(image)], cwd=root)
+            # The image goes first: Xcode 16.4 reads every word after
+            # -verify_arch as an architecture, the path included.
+            run(["lipo", str(image), "-verify_arch", "x86_64"], cwd=root)
         validate_sdk_launcher(sdk_prefix)
     consumer_source, consumer_build = root / "consumer-source", root / "consumer-build"
     shutil.copytree(SUPPORT_ROOT / "apps/minimal-scene", consumer_source)
