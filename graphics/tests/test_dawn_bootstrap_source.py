@@ -56,7 +56,7 @@ HOSTS = (
 # host is `skia.present_frame(gpu, ...)` in another.
 PRESENT = r"\bskia_?(?:->|\.)present_frame\(\*?gpu_?,\s*"
 LAST_OUTCOME = r"skia_?(?:->|\.)last_frame_outcome\(\)\)"
-DIRECT_PRESENT = r"\bgpu_?(?:->|\.)end_frame\(\);"
+DIRECT_PRESENT = r"\bgpu_?(?:\(\))?(?:->|\.)end_frame\(\);"
 
 
 def retry_contract_errors(source: str) -> list[str]:
@@ -237,7 +237,8 @@ class GraphitePressureBoundary(unittest.TestCase):
         self.assertNotEqual(
             settlement_errors("        clear_pending_dirty();\n", "retire_damage",
                               "clear_pending_dirty()"), [])
-        for skia, gpu in (("skia_->", "gpu_->"), ("skia->", "gpu->"), ("skia.", "gpu.")):
+        for skia, gpu in (("skia_->", "gpu_->"), ("skia->", "gpu->"), ("skia.", "gpu."),
+                          ("scope.skia().", "scope.gpu().")):
             with self.subTest(gpu=gpu):
                 self.assertIn("presents directly after readback", capture_errors(
                     "capture_back_buffer_png() override {\n"
