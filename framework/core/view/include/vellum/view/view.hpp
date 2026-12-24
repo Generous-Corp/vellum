@@ -2592,6 +2592,12 @@ public:
     virtual void set_plugin_view_host(PluginViewHost* host);
     PluginViewHost* plugin_view_host() const { return plugin_view_host_; }
 
+    /// Asked by everything that is about to give this tree input. After
+    /// PluginViewHost::stop_input() it returns true, and the caller must then
+    /// call no view: the whole tree has forgotten its presses, gestures, hover,
+    /// drag, open dropdown and focus, without a callback. Main thread only.
+    bool drop_stopped_input() noexcept;
+
     /// Does this widget temporarily need host-delivered navigation keys?
     ///
     /// Plugin roots must not become general keyboard sinks: doing so steals
@@ -3080,6 +3086,7 @@ private:
     std::shared_ptr<WidgetMetrics> metrics_;
     /// Only the ROOT's copy is ever populated (start_drag walks up to find it),
     /// so concurrent trees cannot see each other's drag.
+    void forget_input() noexcept;
     std::unique_ptr<ActiveDrag> active_drag_;
     /// Per-root interaction slots (S11). Like `active_drag_`, only the ROOT's
     /// copy is populated; `interaction()` walks up to it. Detached widgets use a

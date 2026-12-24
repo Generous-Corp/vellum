@@ -293,6 +293,8 @@ void editor_host_closed() noexcept {
 } // namespace detail
 
 PluginViewHost::~PluginViewHost() {
+    // The tree outlives this host. ~View() cannot ask it, because it may be gone.
+    if (root_view_ && root_view_->plugin_view_host() == this) root_view_->drop_stopped_input();
     if (root_view_ && root_view_->plugin_view_host() == this)
         root_view_->set_plugin_view_host(nullptr);
 
