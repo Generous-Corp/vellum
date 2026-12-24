@@ -2,9 +2,10 @@
 // session bus it owns the names of the accessibility bus and its registry,
 // names the session bus as the accessibility bus, and learns the editor's
 // address from the editor's own Embed call. It then reads the editor as a
-// screen reader does. It needs an X server and a session bus of its own:
+// screen reader does. It needs an X server and a session bus of its own on which
+// the desktop's real accessibility service cannot start:
 //
-//   xvfb-run -a dbus-run-session -- <this test>
+//   xvfb-run -a dbus-run-session --config-file=session_bus_without_services.conf -- <this test>
 
 #include "framework_test.hpp"
 #include "x11_display.hpp"
@@ -45,12 +46,15 @@ constexpr const char* kProperties = "org.freedesktop.DBus.Properties";
 class Desktop {
 public:
     explicit Desktop(std::chrono::milliseconds slow = {}) : slow_(slow) {
-        ready_ = bus_.connect_session() && own("org.a11y.Bus") &&
-                 own("org.a11y.atspi.Registry") &&
+        ready_ =
+            step("connect to the session bus", bus_.connect_session()) && own("org.a11y.Bus") &&
+            own("org.a11y.atspi.Registry") &&
+            step("serve the accessibility bus's address",
                  bus_.register_object("/org/a11y/bus",
-                                      [this](DBus::CallContext& call) { return address(call); }) &&
-                 bus_.register_object(kRoot,
-                                      [this](DBus::CallContext& call) { return embed(call); });
+                                      [this](DBus::CallContext& call) { return address(call); })) &&
+            step("serve the registry", bus_.register_object(kRoot, [this](DBus::CallContext& call) {
+                return embed(call);
+            }));
         if (ready_)
             thread_ = std::thread([this] {
                 while (!stop_) bus_.dispatch(5);
@@ -69,17 +73,23 @@ public:
     }
 
 private:
+    static bool step(const char* what, bool done) {
+        if (!done) std::printf("  the test's desktop could not %s\n", what);
+        return done;
+    }
     bool own(const char* name) {
         unsigned answer = 0;
-        return bus_.call_method(
-                   "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-                   "RequestName",
-                   [&](DBus::Writer& writer) {
-                       writer.append_string(name);
-                       writer.append_uint32(4);  // do not queue
-                   },
-                   [&](DBus::Reader& reader) { reader.read_uint32(answer); }) &&
-               answer == 1;  // the primary owner
+        const bool called = bus_.call_method(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+            [&](DBus::Writer& writer) {
+                writer.append_string(name);
+                writer.append_uint32(4);  // do not queue
+            },
+            [&](DBus::Reader& reader) { reader.read_uint32(answer); });
+        if (called && answer == 1) return true;  // the primary owner
+        std::printf("  the test's desktop could not own %s: %s\n", name,
+                    answer == 3 ? "another program on this bus has it" : "the bus refused");
+        return false;
     }
     bool address(DBus::CallContext& call) {
         if (call.member() != "GetAddress") return false;

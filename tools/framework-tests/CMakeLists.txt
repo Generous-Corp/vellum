@@ -34,11 +34,12 @@ set(_vellum_framework_test_includes
     "${VELLUM_MIRROR_BUILD_INFO_DIR}"
     "${VELLUM_MIRROR_CHOC_ROOT}")
 
-# vellum_add_framework_test(<name> SOURCES <file>... UNITS <Vellum::Mirror target>... [ARGS <arg>...])
+# vellum_add_framework_test(<name> SOURCES <file>... UNITS <Vellum::Mirror target>... [ARGS <arg>...]
+#                           [LAUNCHER <command> <arg>...])
 # Builds one test executable and registers it as `vellum.framework.<name>`
-# with the `framework` label.
+# with the `framework` label. CTest runs it through LAUNCHER if there is one.
 function(vellum_add_framework_test name)
-    cmake_parse_arguments(PARSE_ARGV 1 _test "" "" "SOURCES;UNITS;ARGS")
+    cmake_parse_arguments(PARSE_ARGV 1 _test "" "" "SOURCES;UNITS;ARGS;LAUNCHER")
     if(NOT _test_SOURCES OR NOT _test_UNITS)
         message(FATAL_ERROR "vellum_add_framework_test(${name}) needs SOURCES and UNITS")
     endif()
@@ -57,7 +58,11 @@ function(vellum_add_framework_test name)
         CXX_STANDARD_REQUIRED ON
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
-    add_test(NAME "vellum.framework.${name}" COMMAND "${_target}" ${_test_ARGS})
+    set(_command "${_target}")
+    if(_test_LAUNCHER)
+        set(_command ${_test_LAUNCHER} "$<TARGET_FILE:${_target}>")
+    endif()
+    add_test(NAME "vellum.framework.${name}" COMMAND ${_command} ${_test_ARGS})
     set_tests_properties("vellum.framework.${name}" PROPERTIES LABELS framework)
     foreach(_source IN LISTS _test_SOURCES)
         get_filename_component(_source "${_source}" NAME)
@@ -1344,9 +1349,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-linux-plugin-view-host-x11-test PRIVATE
         X11::X11 X11::Xfixes X11::Xtst)
+    # Plays the desktop's accessibility bus. An earlier test can have started the
+    # real one on the session bus they share, so this test gets a bus of its own.
     vellum_add_framework_test(linux-plugin-view-host-x11-accessibility
         SOURCES linux_plugin_view_host_x11_accessibility_test.cpp
-        UNITS Vellum::MirrorView_core)
+        UNITS Vellum::MirrorView_core
+        LAUNCHER dbus-run-session
+            "--config-file=${CMAKE_CURRENT_SOURCE_DIR}/session_bus_without_services.conf" --)
     target_link_libraries(vellum-framework-linux-plugin-view-host-x11-accessibility-test PRIVATE
         X11::X11)
     # Reads the editor back from the DAW's window, so it needs a GPU.
