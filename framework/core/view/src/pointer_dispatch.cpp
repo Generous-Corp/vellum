@@ -1173,8 +1173,7 @@ void deliver_mouse_wheel(View& root, Point root_pt, float scroll_delta_x, float 
             MouseEvent me;
             me.position = point_to_local(root_pt, combo, &root);
             me.window_position = root_pt;
-            me.modifiers = modifiers;
-            me.scroll_precise = attributes.precise;
+            attributes.apply_to(me);
             me.is_wheel = true;
             me.scroll_delta_x = scroll_delta_x;
             me.scroll_delta_y = scroll_delta_y;
@@ -1201,8 +1200,7 @@ void deliver_mouse_wheel(View& root, Point root_pt, float scroll_delta_x, float 
             MouseEvent me;
             me.position = root_pt;
             me.window_position = root_pt;
-            me.modifiers = modifiers;
-            me.scroll_precise = attributes.precise;
+            attributes.apply_to(me);
             me.is_wheel = true;
             me.scroll_delta_x = scroll_delta_x;
             me.scroll_delta_y = scroll_delta_y;
@@ -1221,8 +1219,7 @@ void deliver_mouse_wheel(View& root, Point root_pt, float scroll_delta_x, float 
     // `e.clientX - rect.left` (e.g. anchor-frequency for trackpad zoom) get
     // `0 - rect.left` and the wrong anchor.
     me.window_position = root_pt;
-    me.modifiers = modifiers;
-    me.scroll_precise = attributes.precise;
+    attributes.apply_to(me);
     me.is_wheel = true;
     me.scroll_delta_x = scroll_delta_x;
     me.scroll_delta_y = scroll_delta_y;

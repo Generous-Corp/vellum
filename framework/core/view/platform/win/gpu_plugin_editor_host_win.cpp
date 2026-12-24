@@ -593,11 +593,16 @@ public:
         // pointer message.
         POINT position{client_x(lparam), client_y(lparam)};
         if (!ScreenToClient(hwnd_, &position)) return;
-        const float lines = win_input::wheel_steps(static_cast<uint32_t>(wparam), horizontal);
+        const float steps = win_input::wheel_steps(static_cast<uint32_t>(wparam), horizontal);
+        UINT lines = 3;
+        SystemParametersInfoW(horizontal ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0,
+                              &lines, 0);
+        const auto distance = win_input::wheel_distance(lines);
         const auto alive = pointer_.alive_token();
-        deliver_mouse_wheel(root_, root_point(position.x, position.y), horizontal ? lines : 0.0f,
-                            horizontal ? 0.0f : lines,
-                            WheelAttributes{mouse_modifiers(wparam), /*precise=*/false},
+        deliver_mouse_wheel(root_, root_point(position.x, position.y), horizontal ? steps : 0.0f,
+                            horizontal ? 0.0f : steps,
+                            WheelAttributes{mouse_modifiers(wparam), /*precise=*/false,
+                                            distance.pixels_per_step, distance.by_page},
                             WheelHost{});
         if (*alive) show_input();
     }

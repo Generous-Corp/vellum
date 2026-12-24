@@ -248,6 +248,20 @@ constexpr float wheel_steps(uint32_t wparam, bool horizontal) noexcept {
     return horizontal ? steps : -steps;
 }
 
+struct WheelDistance {
+    float pixels_per_step;
+    bool by_page;
+};
+
+// How far a wheel notch scrolls, from the user's setting: the lines (or, for a
+// horizontal wheel, characters) of a notch, or a page. A line is 100/3 pixels, so
+// that the default of 3 lines scrolls 100, as it does in Chromium on Windows.
+constexpr WheelDistance wheel_distance(uint32_t lines_per_notch) noexcept {
+    constexpr uint32_t whole_page = 0xFFFFFFFFu;  // WHEEL_PAGESCROLL
+    if (lines_per_notch == whole_page) return {0.0f, true};
+    return {static_cast<float>(lines_per_notch) * 100.0f / 3.0f, false};
+}
+
 // ── Cursor ───────────────────────────────────────────────────────────────
 
 // The system cursor for a style, as the resource number behind the IDC_*

@@ -36,8 +36,9 @@ MouseEvent wheel(float dx, float dy, bool precise, std::uint16_t modifiers = 0) 
 bool near(float a, float b) { return std::abs(a - b) < 0.01f; }
 
 // `offset` is the view's vertical scroll offset, 0 at the start. Every view
-// here has far more than 1200 pixels to scroll.
-void check_scrolls(const char* name, View& view, const std::function<float()>& offset) {
+// here can scroll by more than 1200 pixels; it is 200 or, for the menu, 400 high.
+void check_scrolls(const char* name, View& view, const std::function<float()>& offset,
+                   float page = 200.0f) {
     const auto moves = [&](float delta, bool precise, float pixels, std::uint16_t modifiers = 0) {
         const float before = offset();
         view.on_mouse_event(wheel(0, delta, precise, modifiers));
@@ -57,6 +58,21 @@ void check_scrolls(const char* name, View& view, const std::function<float()>& o
     moves(-0.25f, true, -0.25f);
     moves(12.5f, true, 12.5f);
     moves(1.0f, true, 1.0f, kModShift);
+
+    // A host may say how far the user wants a notch to scroll.
+    const auto notch = [&](float delta, bool precise, float per_line, bool by_page) {
+        MouseEvent event = wheel(0, delta, precise);
+        event.scroll_pixels_per_line = per_line;
+        event.scroll_by_page = by_page;
+        const float before = offset();
+        view.on_mouse_event(event);
+        return offset() - before;
+    };
+    CHECK(near(notch(1.0f, false, 100.0f, false), 100.0f));
+    CHECK(near(notch(-0.5f, false, 100.0f, false), -50.0f));
+    CHECK(near(notch(1.0f, false, 0.0f, false), 0.0f));
+    CHECK(near(notch(1.0f, true, 100.0f, true), 1.0f));
+    CHECK(near(notch(1.0f, false, 0.0f, true), page * 0.875f));
 }
 
 std::vector<std::string> many_items() { return std::vector<std::string>(500, "item"); }
@@ -135,7 +151,8 @@ FRAMEWORK_TEST(long_context_menu_scrolls_by_lines_or_pixels) {
         items[i].label = "item";
     }
     view.set_items(std::move(items));
-    check_scrolls("ContextMenu", view, [&] { return view.scroll_offset(); });
+    check_scrolls("ContextMenu", view, [&] { return view.scroll_offset(); },
+                  view.layout().box.height);
 }
 
 FRAMEWORK_TEST(list_box_scrolls_by_lines_or_pixels) {

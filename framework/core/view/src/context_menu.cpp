@@ -494,7 +494,7 @@ void ContextMenu::on_mouse_event(const MouseEvent& event) {
         if (lay.max_scroll <= 0.0f)
             return;
         const float before = scroll_;
-        scroll_ = std::clamp(scroll_ + event.scroll_pixels_y(), 0.0f, lay.max_scroll);
+        scroll_ = std::clamp(scroll_ + event.scroll_pixels_y(lay.box.height), 0.0f, lay.max_scroll);
         if (scroll_ != before)
             request_repaint();
         return;

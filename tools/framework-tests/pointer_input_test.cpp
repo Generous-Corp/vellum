@@ -97,6 +97,8 @@ void check_wheel_routes_carry(bool precise) {
     WheelAttributes attributes;
     attributes.precise = precise;
     attributes.modifiers = kModShift;
+    attributes.pixels_per_line = 100.0f;
+    attributes.by_page = true;
     int repaints = 0;
 
     // A wants_wheel_scroll target under the cursor.
@@ -111,6 +113,7 @@ void check_wheel_routes_carry(bool precise) {
         CHECK(spy->hits == 1);
         CHECK(spy->last.is_wheel);
         CHECK(spy->last.scroll_precise == precise);
+        CHECK(spy->last.scroll_pixels_per_line == 100.0f && spy->last.scroll_by_page);
         CHECK(spy->last.modifiers == kModShift);
         CHECK(spy->last.scroll_delta_y == -1.0f);
     }
@@ -126,6 +129,7 @@ void check_wheel_routes_carry(bool precise) {
         deliver_mouse_wheel(root, {10, 10}, 0.0f, -1.0f, attributes, counting_host(repaints));
         CHECK(spy->hits == 1);
         CHECK(spy->last.scroll_precise == precise);
+        CHECK(spy->last.scroll_pixels_per_line == 100.0f && spy->last.scroll_by_page);
     }
     // The W3C bubble to a pointer-registered ancestor.
     {
@@ -141,6 +145,7 @@ void check_wheel_routes_carry(bool precise) {
         deliver_mouse_wheel(root, {70, 60}, 0.0f, -1.0f, attributes, counting_host(repaints));
         CHECK(wrap->wheel_events == 1);
         CHECK(wrap->last.scroll_precise == precise);
+        CHECK(wrap->last.scroll_pixels_per_line == 100.0f && wrap->last.scroll_by_page);
     }
 }
 
