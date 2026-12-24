@@ -65,7 +65,17 @@ function(_gpu_runtime_define_dawn library include_dirs digest)
         # definitions; every image that links Dawn must link it too.
         set(_exceptions "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/windows_std_exceptions.obj")
         if(TARGET gpu-runtime-windows-std-exceptions)
-            set(_exceptions "$<TARGET_OBJECTS:gpu-runtime-windows-std-exceptions>")
+            # CMake copies an imported target's link libraries into try_compile's
+            # scratch project, where $<TARGET_OBJECTS> of a target built here is
+            # an error. Behind a carrier target and TARGET_NAME_IF_EXISTS, the
+            # entry expands to nothing there.
+            if(NOT TARGET gpu-runtime-windows-std-exceptions-link)
+                add_library(gpu-runtime-windows-std-exceptions-link INTERFACE)
+                target_link_libraries(gpu-runtime-windows-std-exceptions-link INTERFACE
+                    "$<TARGET_OBJECTS:gpu-runtime-windows-std-exceptions>")
+            endif()
+            set(_exceptions
+                "$<TARGET_NAME_IF_EXISTS:gpu-runtime-windows-std-exceptions-link>")
         elseif(NOT EXISTS "${_exceptions}")
             message(FATAL_ERROR "gpu-runtime: the package lacks ${_exceptions}")
         endif()
