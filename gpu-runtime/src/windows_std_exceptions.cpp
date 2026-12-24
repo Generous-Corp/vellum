@@ -17,13 +17,21 @@
 //
 // Archive code uses these copies too. It reserves the smaller object of its own
 // layout, so a constructor from here writes up to 8 bytes past it. That is safe
-// only because archive code never goes on after building one: its next call is
-// always stdext::exception::_Raise, which ends the process. See _Raise below.
+// only because archive code that builds an exception itself never goes on: its
+// next call is always stdext::exception::_Raise, which ends the process. See
+// _Raise below. The throwing helpers are different; see the second limit.
 //
 // Limit: many of the archives' stream functions (flush, some operator<<) have
 // clear() inlined and end the process where they should throw. A stream with
 // exceptions() set can still abort if the linker keeps one of those. Only
 // archives built with exceptions fix that.
+//
+// Limit: archive code that calls a throwing helper, such as
+// std::_Throw_bad_optional_access, gets the copy from here, which throws. The
+// exception then passes through archive frames whose destructors do not run, so
+// a lock held there stays locked. Code that catches it must not go on using Skia
+// or Dawn. The archives' own copy ended the process. Only archives built with
+// exceptions fix that.
 
 #if defined(_HAS_EXCEPTIONS) && !_HAS_EXCEPTIONS
 #error "This file must be compiled with exceptions"

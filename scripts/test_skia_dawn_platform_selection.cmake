@@ -342,7 +342,7 @@ set(_on_windows "set(APPLE FALSE)\nset(WIN32 TRUE)")
 _dawn_project(dawn-windows windows-x64 "${_work}/win-dawn.json" "${_work}/dawn_combined.lib" OK
     "${_on_windows}\nadd_custom_target(gpu-runtime-windows-std-exceptions)")
 _dawn_project(dawn-windows-no-exception-object windows-x64 "${_work}/win-dawn.json"
-    "${_work}/dawn_combined.lib" "the package lacks [^ ]*windows_std_exceptions.obj" "${_on_windows}")
+    "${_work}/dawn_combined.lib" "the package lacks .*windows_std_exceptions.obj" "${_on_windows}")
 _dawn_project(dawn-linux linux-x64 "${_work}/linux-dawn.json" "${_work}/libdawn_combined.a" OK
     "set(APPLE FALSE)\nset(WIN32 FALSE)")
 # A row that locks only the other platform's name finds no digest: the windows
