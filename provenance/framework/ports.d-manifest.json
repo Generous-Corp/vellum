@@ -338,6 +338,10 @@
       "sha256": "202ccda4edb35d7b1e7c762888998fd22a334c6f4174d5cbe12780817fdab327"
     },
     {
+      "file": "provenance/framework/ports.d/wgsl_compile.cpp~40bb4ffc~4.json",
+      "sha256": "29051ba66ad63ab5c3cde397be1e93260251bd0877fddae0a922ee2e1bb279bf"
+    },
+    {
       "file": "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~1.json",
       "sha256": "1cb3f996c43983be46d9e12773e7a0024ae87d5f386ef18f570ed7a6acbb8f85"
     },
@@ -348,6 +352,10 @@
     {
       "file": "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~3.json",
       "sha256": "c21110d6a0667f3ab63e7a4de31250fbfbeffe596ea07b1d716cdbda8e9c2e1a"
+    },
+    {
+      "file": "provenance/framework/ports.d/wgsl_diagnostics.cpp~63986295~4.json",
+      "sha256": "edbb8c88b2aa69b1d82caf8b7ed159afffc300c490b40e3394adf51afa0ef856"
     },
     {
       "file": "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~1.json",
