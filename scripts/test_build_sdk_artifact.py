@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import inspect
 import importlib.util
@@ -1781,7 +1782,6 @@ class InstalledSdkLauncher(unittest.TestCase):
 
 class IntelInstalledConsumerProbes(unittest.TestCase):
     def test_architecture_and_launcher_failures_refuse_a_receipt(self):
-        from contextlib import ExitStack
         from sdk_release_matrix import NATIVE_RELEASE_COMMANDS
 
         for failure in (None, "architecture", "launcher"):
@@ -1796,7 +1796,7 @@ class IntelInstalledConsumerProbes(unittest.TestCase):
                 commands = []
                 def run(command, **kwargs):
                     commands.append(command)
-                    if failure == "architecture" and command[:3] == ["lipo", "-verify_arch", "x86_64"]:
+                    if failure == "architecture" and command[0] == "lipo":
                         raise ValidationError("architecture probe failed")
                 stack.enter_context(mock.patch.object(consumer, "extract_archive", side_effect=extract))
                 stack.enter_context(mock.patch.object(consumer, "runtime_images", return_value={"gpu": "lib/libgpu.dylib"}))
@@ -1821,9 +1821,55 @@ class IntelInstalledConsumerProbes(unittest.TestCase):
                     self.assertTrue(receipt["checks"]["installed_x64_binaries"])
                     self.assertTrue(receipt["checks"]["installed_cli_identity"])
                     self.assertEqual([command for command in commands if command[0] == "lipo"], [
-                        ["lipo", "-verify_arch", "x86_64", str(prefix / "lib/libgpu.dylib")],
-                        ["lipo", "-verify_arch", "x86_64", str(prefix / "lib/libmirror.a")]])
+                        ["lipo", str(prefix / "lib/libgpu.dylib"), "-verify_arch", "x86_64"],
+                        ["lipo", str(prefix / "lib/libmirror.a"), "-verify_arch", "x86_64"]])
                     launcher.assert_called_once_with(prefix)
+
+    @unittest.skipUnless(os.name == "posix", "uses a shell script as lipo")
+    def test_the_architecture_probe_runs_under_xcode_16_4(self):
+        # That lipo takes every word after -verify_arch as an architecture, so
+        # it refuses a path there. Later ones accept either order.
+        from sdk_release_matrix import NATIVE_RELEASE_COMMANDS
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            tools = root / "tools"
+            tools.mkdir()
+            lipo = tools / "lipo"
+            lipo.write_text("""#!/bin/sh
+image=
+if [ "$1" != -verify_arch ]; then image=$1; shift; fi
+[ "$1" = -verify_arch ] || exit 64
+shift
+for arch in "$@"; do
+    case $arch in
+        x86_64|arm64) ;;
+        *) echo "lipo: unknown architecture specification flag: $arch" >&2; exit 1 ;;
+    esac
+    [ -n "$image" ] && [ "$(cat "$image")" = "$arch" ] || exit 1
+done
+""")
+            lipo.chmod(0o755)
+            stack.enter_context(mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}))
+            stack.enter_context(mock.patch.object(consumer, "runtime_images", return_value={}))
+            # The probe is done once the launcher check starts.
+            stack.enter_context(mock.patch.object(consumer, "validate_sdk_launcher",
+                                                  side_effect=ValidationError("reached the launcher")))
+            verification = {"target": "darwin-x64", "sha256": "a" * 64, "claims": {
+                "gpu_renderer": True, "targets": {target: {"commands": dict.fromkeys(NATIVE_RELEASE_COMMANDS, False)}
+                                                  for target in ("macos", "web")}}}
+            for name, arch, expected in (("intel", "x86_64", "reached the launcher"),
+                                         ("arm", "arm64", "command failed")):
+                def extract(*args):
+                    touch(args[1] / "sdk", "lib/cmake/Vellum/VellumConfig.cmake").write_text("Vellum::Gpu")
+                    touch(args[1] / "sdk", consumer.RUNTIME_IMAGES_MANIFEST)
+                    touch(args[1] / "sdk", "lib/libgpu.dylib").write_text(arch)
+                work = root / name
+                work.mkdir()
+                with self.subTest(image=arch), mock.patch.object(consumer, "extract_archive", side_effect=extract):
+                    with self.assertRaisesRegex(ValidationError, expected) as refused:
+                        consumer.validate_gpu_mirror_sdk(verification, work / "sdk.tar.gz", work)
+                    self.assertNotIn("unknown architecture", str(refused.exception))
 
 
 class ProfileInstallChecks(unittest.TestCase):
