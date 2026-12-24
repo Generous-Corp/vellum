@@ -12,6 +12,7 @@
 #include <vellum/graphics/token_receipts.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -149,7 +150,10 @@ struct Capture final {
     harness::CaptureResult result;
 };
 
+double t_read = 0;
+struct ReadTimer { std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); ~ReadTimer() { t_read += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); } };
 Capture capture(SkiaDawnSurface& surface) {
+    ReadTimer timer;
     Capture out;
     out.result.evidence = surface.evidence();
     out.ok = surface.capture_rgba(out.result.rgba, out.result.pixel_width,
@@ -3000,55 +3004,56 @@ int main(int argc, char** argv) {
                               : std::string("every edge"))
                       << '\n';
         }
-        scripted_sequence(400, 300, 1.0F);
-        scripted_sequence(400, 300, 2.0F);
-        host_invalidation();
-        recreation_and_failure();
-        explicit_damage();
-        capture_after_failure();
-        mismatched_damage_frame();
-        device_loss();
-        command_extents();
-        damage_model_version_gate();
-        compositing_sequence(400, 300, 1.0F);
-        compositing_sequence(400, 300, 2.0F);
-        cached_compositing_sequence(400, 300, 1.0F);
-        cached_compositing_sequence(400, 300, 2.0F);
-        path_scenes();
-        whole_path_enclosure();
-        stroke_outset_negative_control();
-        oscillating_stroke_damage();
-        path_corner_enclosure();
-        empty_path_extent();
-        self_layer_enclosure();
-        interpolated_fill_sweep();
-        gradient_kind_sweeps();
-        multisampling_cross_pass();
-        large_path();
-        transformed_blur_reach_sweep();
-        one_stale_edge_control();
-        grouping_sweeps();
-        faded_group_shadow_tails();
+        { const auto t0 = std::chrono::steady_clock::now(); scripted_sequence(400, 300, 1.0F); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " scripted_sequence(400, 300, 1.0F)" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); scripted_sequence(400, 300, 2.0F); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " scripted_sequence(400, 300, 2.0F)" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); host_invalidation(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " host_invalidation()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); recreation_and_failure(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " recreation_and_failure()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); explicit_damage(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " explicit_damage()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); capture_after_failure(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " capture_after_failure()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); mismatched_damage_frame(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " mismatched_damage_frame()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); device_loss(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " device_loss()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); command_extents(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " command_extents()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); damage_model_version_gate(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " damage_model_version_gate()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); compositing_sequence(400, 300, 1.0F); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " compositing_sequence(400, 300, 1.0F)" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); compositing_sequence(400, 300, 2.0F); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " compositing_sequence(400, 300, 2.0F)" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); cached_compositing_sequence(400, 300, 1.0F); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " cached_compositing_sequence(400, 300, 1.0F)" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); cached_compositing_sequence(400, 300, 2.0F); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " cached_compositing_sequence(400, 300, 2.0F)" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); path_scenes(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " path_scenes()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); whole_path_enclosure(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " whole_path_enclosure()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); stroke_outset_negative_control(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " stroke_outset_negative_control()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); oscillating_stroke_damage(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " oscillating_stroke_damage()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); path_corner_enclosure(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " path_corner_enclosure()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); empty_path_extent(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " empty_path_extent()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); self_layer_enclosure(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " self_layer_enclosure()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); interpolated_fill_sweep(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " interpolated_fill_sweep()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); gradient_kind_sweeps(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " gradient_kind_sweeps()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); multisampling_cross_pass(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " multisampling_cross_pass()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); large_path(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " large_path()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); transformed_blur_reach_sweep(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " transformed_blur_reach_sweep()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); one_stale_edge_control(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " one_stale_edge_control()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); grouping_sweeps(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " grouping_sweeps()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); faded_group_shadow_tails(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " faded_group_shadow_tails()" << std::endl; }
         for (const bool cached : {false, true}) {
-            grouping_sequence(1.0F, cached);
-            grouping_sequence(2.0F, cached);
+            { const auto t0 = std::chrono::steady_clock::now(); grouping_sequence(1.0F, cached); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " grouping_sequence(1.0F, cached)" << std::endl; }
+            { const auto t0 = std::chrono::steady_clock::now(); grouping_sequence(2.0F, cached); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " grouping_sequence(2.0F, cached)" << std::endl; }
         }
-        grouping_damage_controls();
-        clearing_group_redraw();
-        blend_sweeps();
+        { const auto t0 = std::chrono::steady_clock::now(); grouping_damage_controls(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " grouping_damage_controls()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); clearing_group_redraw(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " clearing_group_redraw()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); blend_sweeps(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " blend_sweeps()" << std::endl; }
         for (const bool cached : {false, true}) {
-            blend_sequence(1.0F, cached);
-            blend_sequence(2.0F, cached);
+            { const auto t0 = std::chrono::steady_clock::now(); blend_sequence(1.0F, cached); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " blend_sequence(1.0F, cached)" << std::endl; }
+            { const auto t0 = std::chrono::steady_clock::now(); blend_sequence(2.0F, cached); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " blend_sequence(2.0F, cached)" << std::endl; }
         }
-        blend_damage_controls();
+        { const auto t0 = std::chrono::steady_clock::now(); blend_damage_controls(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " blend_damage_controls()" << std::endl; }
         for (const bool cached : {false, true}) {
-            theme_switch_sequence(1.0F, cached);
-            theme_switch_sequence(2.0F, cached);
+            { const auto t0 = std::chrono::steady_clock::now(); theme_switch_sequence(1.0F, cached); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " theme_switch_sequence(1.0F, cached)" << std::endl; }
+            { const auto t0 = std::chrono::steady_clock::now(); theme_switch_sequence(2.0F, cached); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " theme_switch_sequence(2.0F, cached)" << std::endl; }
         }
     } catch (const std::exception& exception) {
         std::cerr << "FAIL " << exception.what() << '\n';
         return 1;
     }
+    std::cout << "TIME all readbacks " << t_read << std::endl;
     std::cout << harness::describe_edge_totals() << '\n';
     std::cout << "partial presentation " << (failures == 0 ? "passed" : "failed") << '\n';
     return failures == 0 ? 0 : 1;
