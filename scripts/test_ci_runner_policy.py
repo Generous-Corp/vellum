@@ -6909,5 +6909,23 @@ class GpuPackageOffslotTests(unittest.TestCase):
         self.assertIn("scripts/gpu_package_receipt.py verify", self.body)
 
 
+class WebEmsdkPinTests(unittest.TestCase):
+    """The web payload builds with the Emscripten of the locked wasm Skia archives."""
+
+    # Read from the emsdk-toolchain manifests of this Skia release. A lock move
+    # fails here until the new manifests are read.
+    RELEASE = "chrome/m161-attested.3"
+    VERSION = "7.0.0"
+
+    def test_workflow_installs_the_toolchain_of_the_locked_wasm_archives(self) -> None:
+        lock = json.loads((ROOT / "gpu-runtime" / "renderer-lock.json").read_text(encoding="utf-8"))
+        for row in ("wasm32", "wasm32-simd"):
+            self.assertEqual(lock["platforms"][row]["release"], self.RELEASE)
+        text = (WORKFLOWS / "gpu-macos.yml").read_text(encoding="utf-8")
+        installed = re.findall(r'emsdk" (?:install|activate) (\S+)', text)
+        self.assertTrue(installed)
+        self.assertEqual(set(installed), {self.VERSION})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

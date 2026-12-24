@@ -1127,10 +1127,10 @@ jobs:
           git init "$emsdk"
           git -C "$emsdk" remote add origin https://github.com/emscripten-core/emsdk.git
           git -C "$emsdk" fetch --depth=1 origin \
-            7f06d88dc04b71a08d0c275df9cb68337e7128fd
+            1693ce7359fc9694f198694f902a2cc061239b86
           git -C "$emsdk" checkout --detach FETCH_HEAD
-          "$emsdk/emsdk" install 6.0.2
-          "$emsdk/emsdk" activate 6.0.2
+          "$emsdk/emsdk" install 7.0.0
+          "$emsdk/emsdk" activate 7.0.0
           printf 'VELLUM_EMSDK=%s\n' "$emsdk" >> "$GITHUB_ENV"
 
       - name: Install the pinned Chrome browser
