@@ -118,8 +118,7 @@ IFACEMETHODIMP PulpFragmentProvider::GetPropertyValue(PROPERTYID propertyId,
         }
         case UIA_IsEnabledPropertyId: {
             pRetVal->vt = VT_BOOL;
-            pRetVal->boolVal =
-                (v->access_disabled() == "true") ? VARIANT_FALSE : VARIANT_TRUE;
+            pRetVal->boolVal = uia_is_disabled(*v) ? VARIANT_FALSE : VARIANT_TRUE;
             break;
         }
         case UIA_HasKeyboardFocusPropertyId: {
