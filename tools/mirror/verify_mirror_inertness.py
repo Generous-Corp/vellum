@@ -101,6 +101,14 @@ DEBTS = {debt: spellings[0] for debt, spellings in DEBT_SPELLINGS.items()}
 # but which no view-audio floor rule attributes to view-audio. `rules` names the
 # checks it may answer; `file` is the Pulp source that defines it.
 _RTTI_PREFIX = r"(?:(?:typeinfo name for|typeinfo for|vtable for) )?"
+# WaveformRecorder::set_state stores one closure in a std::function. libc++ names
+# that wrapper __func<closure...>, matched in the debt itself; libstdc++ emits
+# these two members of _Function_handler instead, and only they are declared.
+_RECORDER_FUNCTION_HANDLER = (
+    rf"^std::_Function_handler<void \(\), {_NS}::view::WaveformRecorder::set_state"
+    rf"\({_NS}::view::WaveformRecorder::State, {_NS}::view::Notify\)::\{{lambda\(\)#1\}}>::"
+    r"(?:_M_invoke\(std::_Any_data const&\)"
+    r"|_M_manager\(std::_Any_data&, std::_Any_data const&, std::_Manager_operation\))$")
 NAME_DEBTS = {
     "view-core-level-display": {
         "rules": ["no-audio-symbols"],
@@ -110,7 +118,8 @@ NAME_DEBTS = {
     },
     "view-core-waveform-recorder": {
         "rules": ["no-audio-symbols"],
-        "pattern": rf"^{_RTTI_PREFIX}(?:std::__1::__function::__func<)?{_NS}::view::WaveformRecorder(?:::|$)",
+        "pattern": rf"^{_RTTI_PREFIX}(?:std::__1::__function::__func<)?{_NS}::view::WaveformRecorder(?:::|$)"
+                   rf"|{_RECORDER_FUNCTION_HANDLER}",
         "file": "core/view/src/widgets.cpp",
         "owner": "Phase 6",
     },

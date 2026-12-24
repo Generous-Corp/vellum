@@ -269,6 +269,45 @@ class NameDebtTest(unittest.TestCase):
                                            "provider: pulp::view::WaveformRecorderPanel::paint()"])
         self.assertEqual(sum(len(hits) for hits in report["debts"].values()), 0)
 
+    # What GNU nm demangles from a Linux provider for the one std::function
+    # WaveformRecorder::set_state builds.
+    RECORDER_CLOSURE = ("vellum::view::WaveformRecorder::set_state(vellum::view::WaveformRecorder::State, "
+                        "vellum::view::Notify)::{lambda()#1}")
+    RECORDER_INVOKE = f"std::_Function_handler<void (), {RECORDER_CLOSURE}>::_M_invoke(std::_Any_data const&)"
+    RECORDER_MANAGER = (f"std::_Function_handler<void (), {RECORDER_CLOSURE}>::_M_manager("
+                        "std::_Any_data&, std::_Any_data const&, std::_Manager_operation)")
+
+    def test_the_libstdcxx_wrapper_of_the_recorder_closure_is_the_same_debt(self) -> None:
+        names = [self.RECORDER_INVOKE, self.RECORDER_MANAGER]
+        names += [name.replace("vellum::", "pulp::") for name in names]
+        report = self.report(*names)
+        self.assertEqual(report["audio"], [])
+        self.assertEqual(sorted(report["debts"]["view-core-waveform-recorder"]),
+                         sorted(f"provider: {name}" for name in names))
+
+    def test_any_other_libstdcxx_wrapper_naming_the_recorder_fails(self) -> None:
+        invoke = self.RECORDER_INVOKE
+        refused = {
+            "another method": invoke.replace("::set_state(", "::set_level("),
+            "another overload": invoke.replace(", vellum::view::Notify)", ")"),
+            "another closure of the method": invoke.replace("#1}", "#2}"),
+            "another callable signature": invoke.replace("<void ()", "<void (float)"),
+            "another return type": invoke.replace("<void ()", "<bool ()"),
+            "another class": invoke.replace("::WaveformRecorder::set_state", "::WaveformView::set_state"),
+            "text before the wrapper": "vellum::view::Knob::paint() " + invoke,
+            "the wrapper as an argument": f"std::vector<{invoke[:invoke.index('::_M_')]} >::clear()",
+            "text after the wrapper": invoke + "::operator()",
+            "another member": invoke.replace("_M_invoke(std::_Any_data const&)", "_M_clone()"),
+            "another member signature": self.RECORDER_MANAGER.replace(", std::_Manager_operation", ""),
+        }
+        self.assertEqual(self.report(invoke)["audio"], [])
+        for change, name in refused.items():
+            with self.subTest(change=change):
+                self.assertNotEqual(name, invoke)
+                report = self.report(name)
+                self.assertEqual({*report["audio"], *report["forward"]}, {f"provider: {name}"})
+                self.assertEqual(report["debts"]["view-core-waveform-recorder"], [])
+
     def test_floor_symbol_fails_even_when_a_debt_names_it(self) -> None:
         floor = vi.ViewAudioFloor({"pulp::view::LevelDisplay::~LevelDisplay()"})
         report = self.report("pulp::view::LevelDisplay::~LevelDisplay()", floor=floor)
@@ -715,7 +754,11 @@ ROOT_CONTROLS = {
     "PACKAGE_INCLUDE": ["/opt/sdk/mirror/include/@include@/canvas/canvas.hpp"],
     "PACKAGE_SYMBOL": ["@namespace@::canvas::Canvas::save()"],
     "view-core-level-display": ["typeinfo for @namespace@::view::LevelDisplay"],
-    "view-core-waveform-recorder": ["@namespace@::view::WaveformRecorder::start()"],
+    "view-core-waveform-recorder": [
+        "@namespace@::view::WaveformRecorder::start()",
+        "std::_Function_handler<void (), @namespace@::view::WaveformRecorder::set_state("
+        "@namespace@::view::WaveformRecorder::State, @namespace@::view::Notify)::{lambda()#1}>::"
+        "_M_invoke(std::_Any_data const&)"],
     "view-core-paint-waveform": ["@namespace@::view::painters::paint_waveform(Canvas&)"],
     "design-import-level-display-binding": ["@namespace@::view::bind_imported_level_display(int)"],
     "design-import-deprecated-bind-virtuals": ["@namespace@::view::NativeImportBindingContext::bind_meter(int)"],
