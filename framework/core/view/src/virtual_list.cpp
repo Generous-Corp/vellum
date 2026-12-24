@@ -281,7 +281,7 @@ void VirtualList::paint(canvas::Canvas& canvas) {
 
 void VirtualList::on_mouse_event(const MouseEvent& event) {
     if (event.is_wheel) {
-        scroll_by(event.scroll_delta_y);
+        scroll_by(event.scroll_pixels_y());
         return;
     }
 
