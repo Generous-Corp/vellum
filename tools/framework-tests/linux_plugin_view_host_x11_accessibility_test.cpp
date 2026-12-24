@@ -290,10 +290,19 @@ FRAMEWORK_TEST(x11_a_screen_reader_reads_and_moves_an_applications_editor) {
     // The window moves without an event for the editor inside it.
     editor.move_window(130, 220);
     CHECK((on_screen(editor, name, views[0]) == Extents{130 + 60 + 20, 220 + 40 + 30, 200, 24}));
-    // Half the size, drawn from the top left corner of the same window.
-    editor.host->set_design_viewport(800, 600);
+    // Half the size, in the middle of the window: 200x300 at (100, 0). The host
+    // lays the views out for it, so the slider asks for its own place.
+    editor.slider->set_position(View::Position::absolute);
+    editor.slider->set_left(20);
+    editor.slider->set_top(60);
+    editor.slider->flex().preferred_width = 120;
+    editor.slider->flex().preferred_height = 40;
+    editor.host->set_design_viewport(400, 600);
     editor.tick();
-    CHECK((on_screen(editor, name, views[0]) == Extents{130 + 60 + 10, 220 + 40 + 15, 100, 12}));
+    const auto placed = editor.slider->bounds();
+    CHECK(placed.x == 20 && placed.y == 60 && placed.width == 120 && placed.height == 40);
+    CHECK((on_screen(editor, name, views[0]) ==
+           Extents{130 + 60 + 100 + 10, 220 + 40 + 30, 60, 20}));
 
     editor.host->detach();
     CHECK(children(editor, name).empty());
@@ -333,6 +342,8 @@ FRAMEWORK_TEST(x11_a_screen_readers_change_may_close_the_editor) {
     CHECK(desktop.ready());
     Editor editor(Keyboard::owned);
     const std::string name = connect(editor, desktop);
+    CHECK(!name.empty());
+    if (name.empty()) return;
     const auto views = children(editor, name);
     CHECK(views.size() == 1);
     if (views.size() != 1) return;
