@@ -110,29 +110,29 @@ jobs:
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 
       - name: Build
-        run: cmake --build build-linux --parallel 4 --target vellum-framework-linux-sdl-window-x11-test
+        run: cmake --build build-linux --parallel 4 --target vellum-framework-stop-input-test vellum-framework-design-frame-host-param-test vellum-framework-host-pointer-session-test
 
-      - name: With the new wheel code
+      - name: With the fix
         shell: bash
         run: |
           set -euo pipefail
-          xvfb-run -a ctest --test-dir build-linux -V --no-tests=error \
-            -R '^vellum[.]framework[.]linux-sdl-window-x11(-control)?$' | tee new.log
-          ! grep -Eq 'Skipped|Not Run' new.log
-          mv new.log "$RUNNER_TEMP/"
+          ctest --test-dir build-linux -V --no-tests=error \
+            -R '^vellum[.]framework[.](stop-input|design-frame-host-param|host-pointer-session)$' | tee "$RUNNER_TEMP/new.log"
+          grep -q "PASS a_dying_view_does_not_ask_a_dead_host" "$RUNNER_TEMP/new.log"
 
-      - name: With the old wheel code
+      - name: With a view that asks its host while it dies
         shell: bash
         run: |
-          set -uo pipefail
-          
-          cp .proof/old_wheel_host.cpp framework/core/view/src/sdl_window_host.cpp
+          set +e -uo pipefail
+          sed -i 's/^    drain_retired();$/    drain_retired();\n    if (!parent_) drop_stopped_input();/' framework/core/view/src/view.cpp
+          git diff -- framework
+          git diff --quiet -- framework && { echo "::error::nothing changed"; exit 1; }
           git add framework
-          git -c user.name=proof -c user.email=proof@invalid commit -qm "old wheel"
+          git -c user.name=proof -c user.email=proof@invalid commit -qm control
           cmake build-linux > "$RUNNER_TEMP/configure.log" 2>&1 || { cat "$RUNNER_TEMP/configure.log"; exit 1; }
-          cmake --build build-linux --parallel 4 --target vellum-framework-linux-sdl-window-x11-test || exit 1
-          if xvfb-run -a ctest --test-dir build-linux -V --no-tests=error -R '^vellum[.]framework[.]linux-sdl-window-x11$' > "$RUNNER_TEMP/old.log" 2>&1; then
-            echo "::error::the test passes on the old wheel code"; exit 1
-          fi
+          cmake --build build-linux --parallel 4 --target vellum-framework-stop-input-test || exit 1
+          ctest --test-dir build-linux -V --no-tests=error -R '^vellum[.]framework[.]stop-input$' > "$RUNNER_TEMP/old.log" 2>&1
+          code=$?
           cat "$RUNNER_TEMP/old.log"
-          grep -q "FAIL window_is_created_resized_and_receives_a_server_click" "$RUNNER_TEMP/old.log" || { echo "::error::failed for another reason"; exit 1; }
+          [ "$code" -ne 0 ] || { echo "::error::the test passes without the fix"; exit 1; }
+          grep -q "FAIL a_dying_view_does_not_ask_a_dead_host" "$RUNNER_TEMP/old.log" || { echo "::error::failed for another reason"; exit 1; }
