@@ -489,6 +489,16 @@ if(_unknown_result EQUAL 0 OR NOT _unknown_error MATCHES "unsupported GPU platfo
     message(FATAL_ERROR "unknown platform was accepted: ${_unknown_error}")
 endif()
 
+# Pulp has the same file and pins the same digest.
+file(READ "${CMAKE_CURRENT_LIST_DIR}/../gpu-runtime/src/windows_std_exceptions.cpp" _source)
+string(REPLACE "\r\n" "\n" _source "${_source}")
+string(SHA256 _digest "${_source}")
+if(NOT _digest STREQUAL "f2dd709d4f6a86b98120daf7a4f3a42cad108d3d92653012cfd961abd4b96ca5")
+    message(FATAL_ERROR "gpu-runtime/src/windows_std_exceptions.cpp changed. Make the same change to "
+        "Pulp's tools/cmake/windows_std_exceptions.cpp and update the digest in both repositories. Both "
+        "files go when https://github.com/Generous-Corp/vellum/issues/1568 is done.")
+endif()
+
 # Installed images name their search directories in the target's own spelling.
 # A script has no targets, so record the property the function would set.
 function(set_target_properties target)
