@@ -4158,29 +4158,37 @@ class RepositoryInventoryTest(unittest.TestCase):
 
 
 class IndexedRecordGeneratedInputsTest(unittest.TestCase):
-    """The linux-x64 record proves the generated inputs its closures name."""
+    """Indexed platform records prove the generated inputs their closures name."""
 
-    def test_linux_record_build_info_matches_its_closure_digest(self) -> None:
+    def test_indexed_records_build_info_matches_their_closure_digest(self) -> None:
         repo = HERE.parents[1]
         _, receipt = mp.newest_receipt(repo)
-        record, units = mp.platform_closures.load_record(repo, "linux-x64")
-        build_receipt = mp.platform_build_receipt(receipt, record)
-        info_units = [(name, {**closure, "generated_inputs": [
-            row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
-            for name, closure in units]
-        with tempfile.TemporaryDirectory() as generated:
-            result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
-            self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+            with self.subTest(platform=platform):
+                record, units = mp.platform_closures.load_record(repo, platform)
+                build_receipt = mp.platform_build_receipt(receipt, record)
+                info_units = [(name, {**closure, "generated_inputs": [
+                    row for row in closure.get("generated_inputs", []) if "build_info" in row["path"]]})
+                    for name, closure in units]
+                with tempfile.TemporaryDirectory() as generated:
+                    result = mp.prepare_generated(repo, build_receipt, info_units, Path(generated))
+                    self.assertTrue((Path(result["build_info_dir"]) / "vellum/runtime/build_info.hpp").is_file())
 
 
-class LinuxIndexedSourceTest(unittest.TestCase):
-    def test_linux_closure_sources_match_the_framework_and_ports_ledger(self) -> None:
+class IndexedSourceTest(unittest.TestCase):
+    def test_indexed_closure_sources_match_the_framework_and_ports_ledger(self) -> None:
         repo = HERE.parents[1]
         _, added, removed, scopes = mp.framework_file_set_scoped(repo)
         rows, errors = mp.framework_ports.load(repo)
         self.assertEqual(errors, [])
         overrides = mp.framework_ports.platform_targets(rows)
-        for platform in ("linux-x64", "linux-arm64"):
+        changed_windows_sources = {
+            "framework/core/render/src/gpu_compute.cpp",
+            "framework/core/render/src/gpu_pass.cpp",
+            "framework/core/render/src/wgsl_compile.cpp",
+            "framework/core/render/src/wgsl_diagnostics.cpp",
+        }
+        for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
             _, units = mp.platform_closures.load_record(repo, platform)
             for unit, closure in units:
                 for target in closure["targets"]:
@@ -4189,6 +4197,8 @@ class LinuxIndexedSourceTest(unittest.TestCase):
                             continue
                         path = mp.mirrored(repo, source, confined=True)
                         relative = path.relative_to(repo).as_posix()
+                        if platform.startswith("windows-") and relative not in changed_windows_sources:
+                            continue
                         with self.subTest(platform=platform, unit=unit, source=source):
                             self.assertTrue(path.is_file())
                             if relative in added:
