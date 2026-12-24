@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 EXPECTED_RUNNERS = {
+    "android-emulator.yml": ("__hosted__", "ubuntu-24.04"),
     "android.yml": ("__hosted__", "ubuntu-24.04"),
     "authority-activation.yml": ("__hosted__", "ubuntu-latest"),
     "authority-release.yml": ("__hosted__", "ubuntu-latest"),
@@ -3642,7 +3643,8 @@ class RunnerPolicyTests(unittest.TestCase):
         build = steps["Build both Android SDKs"]
         for required in ("for abi in arm64-v8a x86_64", "--target", "--android-ndk",
                          "build_sdk_artifact.py", "compare_sdk_archives.py",
-                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py"):
+                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py",
+                         'test -s "$second/$symbols"', 'shasum -a 256 "$archive" "$symbols" install.sh'):
             self.assertIn(required, build)
         binding = steps["Bind renderer evidence to the Android build"]
         self.assertIn("len(jobs) != 1", binding)
@@ -4985,7 +4987,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     fails within its own timeout rather than the job's."""
 
     BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
-                       "sdk-desktop-release.yml")
+                       "sdk-desktop-release.yml", "android-emulator.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",

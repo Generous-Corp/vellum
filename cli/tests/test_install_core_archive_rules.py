@@ -25,6 +25,8 @@ FAT_MAGIC = b"\xca\xfe\xba\xbe"
 SHARED_LOG = "VELLUM_RUNTIME_LOG_SHARED_STATE=1"
 LAYOUTS = {
     "linux-x64": ("lib/libvellum-skia-dawn-provider-a1b2.so", "mirror/lib/libvellum-mirror-{}-a1b2.so"),
+    "android-arm64-v8a": ("lib/libvellum-skia-dawn-provider-a1b2.so", "mirror/lib/libvellum-mirror-{}-a1b2.so"),
+    "android-x86_64": ("lib/libvellum-skia-dawn-provider-a1b2.so", "mirror/lib/libvellum-mirror-{}-a1b2.so"),
     "windows-x64": ("bin/vellum-skia-dawn-provider-a1b2.dll", "mirror/bin/vellum-mirror-{}-a1b2.dll"),
     "windows-arm64": ("bin/vellum-skia-dawn-provider-a1b2.dll", "mirror/bin/vellum-mirror-{}-a1b2.dll"),
     "ios-device-arm64": ("lib/libvellum-skia-dawn-provider-a1b2.a", "mirror/lib/libvellum-mirror-{}-a1b2.a"),

@@ -4186,7 +4186,7 @@ class IndexedClosureSourceTest(unittest.TestCase):
         self.assertEqual(errors, [])
         overrides = mp.framework_ports.platform_targets(rows)
         for platform in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64",
-                         "ios-device-arm64", "ios-simulator-arm64"):
+                         "ios-device-arm64", "ios-simulator-arm64", "android-arm64-v8a", "android-x86_64"):
             _, units = mp.platform_closures.load_record(repo, platform)
             for unit, closure in units:
                 for target in closure["targets"]:

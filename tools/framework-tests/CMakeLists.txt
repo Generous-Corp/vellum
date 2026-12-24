@@ -419,6 +419,11 @@ vellum_add_framework_test(stop-input
     SOURCES stop_input_test.cpp
     UNITS Vellum::MirrorView_core)
 
+# The Android host's touch routing, without Android.
+vellum_add_framework_test(android-touch-router
+    SOURCES android_touch_router_test.cpp
+    UNITS Vellum::MirrorView_core)
+
 vellum_add_framework_test(pointer-input
     SOURCES pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)

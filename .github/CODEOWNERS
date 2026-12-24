@@ -43,7 +43,10 @@
 /scripts/retired_release_tags.py @danielraffel
 /scripts/run_ci_lane.py @danielraffel
 /scripts/run_parity_proofs.py @danielraffel
+/scripts/sdk_android_binaries.py @danielraffel
+/scripts/sdk_native_binaries.py @danielraffel
 /scripts/sdk_release_matrix.py @danielraffel
+/scripts/sdk_target_profile.py @danielraffel
 /scripts/select_release.py @danielraffel
 /scripts/verify_immutable_release_preflight.py @danielraffel
 /scripts/verify_release_attestation.py @danielraffel

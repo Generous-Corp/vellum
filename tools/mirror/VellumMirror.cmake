@@ -405,6 +405,12 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
                 "${PROJECT_SOURCE_DIR}/framework/core/render/include"
                 "${PROJECT_SOURCE_DIR}/framework/core/runtime/include")
         endif()
+        # Vellum's Android GPU surface sits on gpu-runtime's device interface,
+        # which Pulp's Android closures do not name.
+        if(_vellum_mirror_target STREQUAL "pulp-render" AND
+           CMAKE_SYSTEM_NAME STREQUAL "Android")
+            target_link_libraries("${_vellum_mirror_target}" PRIVATE gpu-runtime-device-api)
+        endif()
         # Logging reaches the runtime library's one registry
         # (<vellum/runtime/log.hpp>); the unit libraries pass this on to every
         # target that links them.
@@ -499,6 +505,24 @@ if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(pulp-view-core PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/view/include")
     target_link_libraries(pulp-view-core PRIVATE X11::X11)
+endif()
+
+# The com.vellum names an app declares for the platform library.
+if(TARGET pulp-platform AND CMAKE_SYSTEM_NAME STREQUAL "Android")
+    target_sources(pulp-platform PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/platform/platform/android/vellum_java_names.cpp")
+endif()
+
+# Android draws into the app's own surface. It has no editor host, so
+# PluginViewHost::create refuses there.
+if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Android")
+    target_sources(pulp-view-core PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/src/plugin_view_host.cpp"
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/android/plugin_view_host_android.cpp"
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/android/window_host_android.cpp")
+    target_include_directories(pulp-view-core PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include"
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 endif()
 
 # Windows owns the HWND child editor host. Its Dawn surface is created after
@@ -872,6 +896,10 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
             target_sources("${_library}" PRIVATE
                 "${VELLUM_MIRROR_SOURCE_DIR}/external/pugixml/pugixml.cpp")
             target_compile_features("${_library}" PRIVATE cxx_std_20)
+        endif()
+        if(CMAKE_SYSTEM_NAME STREQUAL "Android")
+            # The platform sources call the NDK's log and asset manager.
+            target_link_libraries("${_library}" PRIVATE android log)
         endif()
         if(WIN32)
             vellum_mirror_windows_export_def("${_image}"

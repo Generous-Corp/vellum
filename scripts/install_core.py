@@ -649,6 +649,7 @@ RUNTIME_IMAGE_LAYOUTS = {
     "darwin": ("lib", "lib", ".dylib", True),
     "ios": ("lib", "lib", ".a", False),
     "linux": ("lib", "lib", ".so", False),
+    "android": ("lib", "lib", ".so", False),
     "windows": ("bin", "", ".dll", False),
 }
 STATIC_ARCHIVE_SUFFIX = ".a"
@@ -1230,8 +1231,8 @@ def inspect_open_archive(
 
 # What an archive may claim on each target. The native application (the app
 # host, the authoring runtime and the commands built on them) ships only for
-# darwin-arm64; Intel macOS, iOS, Linux and Windows archives carry the GPU renderer
-# and the mirror for CMake consumers. A target outside the table may claim
+# darwin-arm64; Intel macOS, iOS, Linux, Windows and Android archives carry the
+# GPU renderer and the mirror for CMake consumers. A target outside the table may claim
 # neither.
 TARGET_CAPABILITIES = {
     "darwin-arm64": frozenset({"gpu_renderer", "native_application"}),
@@ -1243,6 +1244,8 @@ TARGET_CAPABILITIES = {
     "linux-arm64": frozenset({"gpu_renderer"}),
     "windows-x64": frozenset({"gpu_renderer"}),
     "windows-arm64": frozenset({"gpu_renderer"}),
+    "android-arm64-v8a": frozenset({"gpu_renderer"}),
+    "android-x86_64": frozenset({"gpu_renderer"}),
 }
 
 
