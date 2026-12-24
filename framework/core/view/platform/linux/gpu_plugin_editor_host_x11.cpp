@@ -198,6 +198,7 @@ public:
         XMapWindow(display_, window_);
         XFlush(display_);
         attached_ = true;
+        hidden_ = false;
         if (!try_given_up_gpu_again()) return;
         repaint();
     }
@@ -216,6 +217,7 @@ public:
         XReparentWindow(display_, window_, DefaultRootWindow(display_), 0, 0);
         XFlush(display_);
         attached_ = false;
+        became_hidden();
         // The time until the next attach is not animation time.
         frame_pump_.suspend();
         ticked_ = false;
@@ -308,6 +310,7 @@ public:
         const auto still_open = [&] { return *alive && attached_; };
         ticked_ = true;
         if (!drain_x_events() || !still_open()) return;
+        look_whether_hidden(timestamp_seconds);
         // An editor that shows nothing new has to notice a lost GPU as well.
         if (gpu_lost()) needs_repaint_ = true;
         if (should_dispatch_host_frame(frame_pump_, needs_repaint_, wants_ticks(),
@@ -320,7 +323,7 @@ public:
             if (tick.should_render) advance_host_frame(&root_, frame_clock_, tick.dt);
             if (!still_open()) return;
             // A subscriber that shows nothing new keeps the ticks, not the frames.
-            if (host_frame_composites(tick, needs_repaint_)) paint();
+            if (host_frame_composites(tick, needs_repaint_) && !hidden_) paint();
             if (!still_open()) return;
             animating_ = tick.animating;
         }
@@ -330,7 +333,7 @@ public:
     void pump_x_events() override {
         if (!display_ || !drain_x_events()) return;
         const auto alive = pointer_.alive_token();
-        if (attached_ && needs_repaint_) paint();
+        if (attached_ && needs_repaint_ && !hidden_) paint();
         if (*alive) retry_failed_frame();
     }
 
@@ -349,6 +352,7 @@ private:
             XEvent event{};
             XNextEvent(display_, &event);
             if (event.type == Expose) {
+                hidden_ = false;
                 needs_repaint_ = true;  // one frame per pump, after all its input
             } else if (event.type == ConfigureNotify) {
                 // An echo of an earlier set_size() must not undo a later one.
@@ -363,6 +367,8 @@ private:
                     const auto resized = resize_callback_;
                     if (resized) resized(width, height);
                 }
+            } else if (event.type == UnmapNotify) {
+                next_look_ = 0.0;  // hidden, or only moved to another parent
             } else if (event.type == DestroyNotify) {
                 window_destroyed();
             } else {
@@ -377,6 +383,27 @@ private:
         if (keyboard_borrowed_) sync_keyboard(CurrentTime);
         if (hover_changed) needs_repaint_ = true;
         return true;
+    }
+
+    // X sends this window no event when the DAW hides a window around it, so a
+    // tick asks, once a second.
+    void look_whether_hidden(double now) {
+        if (now < next_look_ && next_look_ - now <= 1.0) return;
+        next_look_ = now + 1.0;
+        const IgnoreXErrors ignore(display_);
+        XWindowAttributes seen{};
+        if (!XGetWindowAttributes(display_, window_, &seen)) return;
+        const bool was_hidden = std::exchange(hidden_, seen.map_state != IsViewable);
+        if (hidden_ && !was_hidden) became_hidden();
+    }
+
+    // A hidden editor paints nothing, so its caches would only hold memory. The
+    // surfaces stay, and the window's next Expose paints again.
+    void became_hidden() {
+        if (!skia_ || gpu_lost()) return;
+        // What the GPU still draws with cannot be freed.
+        skia_->wait_for_submitted_work();
+        release_gpu_caches();
     }
 
     Point root_point(int x, int y) const {
@@ -611,7 +638,7 @@ private:
     void retry_failed_frame() {
 #if SK_MILESTONE >= 160
         if (!attached_) retry_.cancel();
-        else if (retry_.take_due(render::FrameRetry::Clock::now())) paint();
+        else if (!hidden_ && retry_.take_due(render::FrameRetry::Clock::now())) paint();
 #endif
     }
 
@@ -794,6 +821,8 @@ private:
     bool animating_ = false;
     bool ticked_ = false;  // advance_frame() runs since the attach
     bool attached_ = false;
+    bool hidden_ = false;      // it, or a window around it, is unmapped
+    double next_look_ = 0.0;
     bool gpu_ready_ = false;
     float scale_factor_ = 1.0f;
     float design_width_ = 0.0f;

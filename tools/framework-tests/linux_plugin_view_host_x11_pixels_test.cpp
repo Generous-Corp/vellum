@@ -234,16 +234,22 @@ struct Glow : vellum::view::View {
     }
 };
 
-FRAMEWORK_TEST(x11_pixels_a_hidden_editor_gives_its_gpu_caches_back) {
-    Editor editor(shared_display);
+// Shows the glow and returns what the caches hold with it.
+PluginViewHost::GpuCacheUsage fill_caches(Editor& editor) {
     auto glow = std::make_unique<Glow>();
     glow->set_bounds({250, 150, 120, 120});
     editor.root.add_child(std::move(glow));
     editor.root.request_repaint();
     editor.tick();
-    CHECK(editor.daw.shows(310, 210, kYellow));  // so the GPU has finished the frame
-    const auto shown = editor.host->gpu_cache_usage();
-    CHECK(shown.purgeable > 0);  // otherwise there is nothing to give back
+    CHECK(editor.daw.shows(310, 210, kYellow));
+    const auto usage = editor.host->gpu_cache_usage();
+    CHECK(usage.purgeable > 0);
+    return usage;
+}
+
+FRAMEWORK_TEST(x11_pixels_a_hidden_editor_gives_its_gpu_caches_back) {
+    Editor editor(shared_display);
+    const auto shown = fill_caches(editor);
     editor.host->release_gpu_caches();
     const auto hidden = editor.host->gpu_cache_usage();
     CHECK(hidden.purgeable == 0);
@@ -255,6 +261,63 @@ FRAMEWORK_TEST(x11_pixels_a_hidden_editor_gives_its_gpu_caches_back) {
     editor.tick();
     CHECK(editor.daw.shows(150, 110, kBlue));
     CHECK(editor.daw.shows(310, 210, kYellow));
+}
+
+void hide_and_show(Editor& editor, Window hidden) {
+    const auto shown = fill_caches(editor);
+    XUnmapWindow(shared_display, hidden);
+    XSync(shared_display, False);
+    // Its content keeps changing, as an animation's does.
+    for (int i = 0; i < 90; ++i) {
+        editor.quad->color = i % 2 ? kRed : kBlue;
+        editor.quad->request_repaint();
+        editor.tick();
+    }
+    const auto usage = editor.host->gpu_cache_usage();
+    CHECK(usage.purgeable == 0);
+    CHECK(usage.budgeted < shown.budgeted);
+
+    editor.quad->color = kBlue;
+    editor.quad->request_repaint();
+    editor.tick();
+    XMapWindow(shared_display, hidden);
+    XSync(shared_display, False);
+    editor.tick();
+    CHECK(editor.daw.shows(150, 110, kBlue));
+    CHECK(editor.daw.shows(310, 210, kYellow));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_daw_that_hides_its_window_gets_the_gpu_caches_back) {
+    Editor editor(shared_display);
+    hide_and_show(editor, editor.daw.window);
+}
+
+FRAMEWORK_TEST(x11_pixels_a_daw_that_hides_the_editor_gets_the_gpu_caches_back) {
+    Editor editor(shared_display);
+    hide_and_show(editor, static_cast<Window>(
+                              reinterpret_cast<uintptr_t>(editor.host->native_handle())));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_detached_editor_gives_its_gpu_caches_back) {
+    Editor editor(shared_display);
+    const auto shown = fill_caches(editor);
+    editor.host->detach();
+    const auto usage = editor.host->gpu_cache_usage();
+    CHECK(usage.purgeable == 0);
+    CHECK(usage.budgeted < shown.budgeted);
+    editor.host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(editor.daw.frame)));
+    editor.tick();
+    CHECK(editor.daw.shows(310, 210, kYellow));
+}
+
+FRAMEWORK_TEST(x11_pixels_releasing_the_caches_of_a_lost_gpu_does_not_stop_its_replacement) {
+    Editor editor(shared_display);
+    fill_caches(editor);
+    lose_gpu(*editor.host);
+    editor.host->release_gpu_caches();
+    editor.quad->color = kBlue;
+    editor.quad->request_repaint();
+    CHECK(tick_until(editor, [&] { return editor.daw.shows(150, 110, kBlue); }));
 }
 
 FRAMEWORK_TEST(x11_pixels_a_lost_gpu_is_replaced_while_nothing_new_is_shown) {
