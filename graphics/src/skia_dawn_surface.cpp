@@ -15,7 +15,6 @@
 
 #include "skia_dawn_surface_test_access.hpp"
 #include <gpu_runtime/gpu_diagnostics.hpp>
-#include "../../gpu-runtime/src/detail/dawn_errors.hpp"
 #include "../../gpu-runtime/src/detail/graphite_pressure.hpp"
 #include <gpu_runtime/gpu_surface.hpp>
 
@@ -134,6 +133,7 @@ std::atomic<bool> enclose_group_layers{true};
 std::atomic<bool> enclose_vector_assets{true};
 std::atomic<bool> enclose_effects{true};
 std::atomic<bool> enclose_backdrops{true};
+std::atomic<bool> enclose_clearing_groups{true};
 
 std::atomic<std::uint32_t> failing_recreations{0U};
 std::atomic<std::uint32_t> losing_recreations{0U};
@@ -143,8 +143,6 @@ std::atomic<std::uint32_t> failing_rebuilds{0U};
 std::atomic<std::uint32_t> losing_frames{0U};
 #if SK_MILESTONE >= 160
 std::atomic<std::uint32_t> ooming_submits{0U};
-std::atomic<std::uint32_t> rejected_submits{0U};
-std::atomic<std::uint32_t> invalid_command_buffers{0U};
 std::atomic<std::uint32_t> ooming_effect_layers{0U};
 #endif
 std::atomic<testing::RecoveryClock> recovery_clock{nullptr};
@@ -1658,6 +1656,13 @@ bool close_over_layers(const Scene& scene, const std::vector<PaintCommand>& comm
     std::vector<PixelRect> layers;
     std::vector<Extent> extents;
     for (std::size_t begin = 0; begin < commands.size(); ++begin) {
+        // The layer of a group that empties its backdrop reaches as far as the
+        // clip, cached or not, so a cut anywhere in the frame resizes it and can
+        // move its pixels by a level.
+        if (enclose_clearing_groups && commands[begin].kind == PaintCommand::Kind::begin_layer &&
+            blend_mode_clears_backdrop(commands[begin].blend_mode)) {
+            return false;
+        }
         // An effect group's filters and backdrop do not reproduce through a
         // partial clip, cached or not: its whole painted area, and the area
         // its backdrop samples, are redrawn together.
@@ -2277,35 +2282,25 @@ public:
             device_descriptor.requiredFeatures = timestamp_feature;
         }
 #if SK_MILESTONE >= 160
-        auto signals = std::make_shared<DeviceSignals>();
+        auto oom = std::make_shared<std::atomic<std::uint64_t>>(0);
         // Dawn retires the uncaptured-error callback before releasing the loss closure.
         device_descriptor.SetUncapturedErrorCallback(
-            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message,
-               DeviceSignals* signals) {
-                if (type == wgpu::ErrorType::OutOfMemory) {
-                    signals->oom.fetch_add(1, std::memory_order_relaxed);
-                    return;
-                }
-                signals->errors.report("SkiaDawnSurface", type,
-                                       {message.data, message.length});
-            }, signals.get());
-#else
-        device_descriptor.SetUncapturedErrorCallback(
-            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView message) {
-                static gpu_runtime::detail::DawnErrors errors;
-                errors.report("SkiaDawnSurface", type, {message.data, message.length});
-            });
+            [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView,
+               std::atomic<std::uint64_t>* epoch) {
+                if (type == wgpu::ErrorType::OutOfMemory)
+                    epoch->fetch_add(1, std::memory_order_relaxed);
+            }, oom.get());
 #endif
         device_descriptor.SetDeviceLostCallback(
             wgpu::CallbackMode::AllowSpontaneous,
             [state = loss_, generation
 #if SK_MILESTONE >= 160
-             , signals
+             , oom
 #endif
             ](const wgpu::Device&, wgpu::DeviceLostReason reason, wgpu::StringView message) {
 #if SK_MILESTONE >= 160
                 // Dawn retires the error callback before delivering device loss.
-                (void)signals;
+                (void)oom;
 #endif
                 if (reason == wgpu::DeviceLostReason::Destroyed ||
                     reason == wgpu::DeviceLostReason::CallbackCancelled ||
@@ -2346,7 +2341,7 @@ public:
         device_ = std::move(device);
         queue_ = device_.GetQueue();
 #if SK_MILESTONE >= 160
-        signals_ = std::move(signals);
+        oom_ = std::move(oom);
 #endif
         generation_.store(generation, std::memory_order_relaxed);
         return true;
@@ -2362,12 +2357,7 @@ public:
 
 #if SK_MILESTONE >= 160
     std::uint64_t oom_epoch() const noexcept {
-        return signals_ ? signals_->oom.load(std::memory_order_relaxed) : 0;
-    }
-
-    // Validation and internal errors the current device has reported.
-    std::uint64_t rejected() const noexcept {
-        return signals_ ? signals_->errors.rejected() : 0;
+        return oom_ ? oom_->load(std::memory_order_relaxed) : 0;
     }
 #endif
 
@@ -2530,11 +2520,7 @@ private:
     std::atomic<std::uint64_t> generation_{0};
     std::shared_ptr<LossState> loss_ = std::make_shared<LossState>();
 #if SK_MILESTONE >= 160
-    struct DeviceSignals final {
-        std::atomic<std::uint64_t> oom{0};
-        gpu_runtime::detail::DawnErrors errors;
-    };
-    std::shared_ptr<DeviceSignals> signals_;
+    std::shared_ptr<std::atomic<std::uint64_t>> oom_;
 #endif
     std::uint64_t reported_loss_ = 0;
     std::atomic<std::thread::id> render_thread_{};
@@ -2692,8 +2678,7 @@ public:
         if (evidence_.adapter.empty()) {
             evidence_.adapter = "Dawn " + evidence_.backend + " adapter";
         }
-        // configure_surface has already named a window's format.
-        if (!surface_) evidence_.texture_format = "bgra8unorm";
+        evidence_.texture_format = "bgra8unorm";
         if (evidence_.backend != platform_backend_name()) {
             set_error(error, "requested " + std::string(platform_backend_name()) +
                       " backend but Dawn selected " + evidence_.backend);
@@ -3098,25 +3083,18 @@ private:
             std::lround(static_cast<double>(config_.height) * config_.scale)));
     }
 
-    bool presents_bgra() const {
-        return preferred_format_ == wgpu::TextureFormat::BGRA8Unorm;
-    }
-
     bool configure_surface(std::string* error) {
         wgpu::SurfaceCapabilities capabilities{};
         surface_.GetCapabilities(adapter_, &capabilities);
-        // Desktop windows take BGRA. Android's Vulkan loader offers RGBA instead.
         preferred_format_ = wgpu::TextureFormat::Undefined;
         for (std::size_t index = 0; index < capabilities.formatCount; ++index) {
-            const auto format = capabilities.formats[index];
-            if (format == wgpu::TextureFormat::BGRA8Unorm) {
-                preferred_format_ = format;
+            if (capabilities.formats[index] == wgpu::TextureFormat::BGRA8Unorm) {
+                preferred_format_ = wgpu::TextureFormat::BGRA8Unorm;
                 break;
             }
-            if (format == wgpu::TextureFormat::RGBA8Unorm) preferred_format_ = format;
         }
         if (preferred_format_ == wgpu::TextureFormat::Undefined) {
-            set_error(error, "Dawn surface supports neither BGRA8Unorm nor RGBA8Unorm");
+            set_error(error, "Dawn surface does not support the required BGRA8Unorm format");
             return false;
         }
 
@@ -3142,7 +3120,7 @@ private:
 #if SK_MILESTONE >= 160
         surface_needs_configure_ = false;
 #endif
-        evidence_.texture_format = presents_bgra() ? "bgra8unorm" : "rgba8unorm";
+        evidence_.texture_format = "bgra8unorm";
         return true;
     }
 
@@ -3995,8 +3973,7 @@ private:
             return false;
         }
         frame_surface_ = SkSurfaces::WrapBackendTexture(
-            recorder_.get(), backend_texture,
-            presents_bgra() ? kBGRA_8888_SkColorType : kRGBA_8888_SkColorType,
+            recorder_.get(), backend_texture, kBGRA_8888_SkColorType,
             SkColorSpace::MakeSRGB(), nullptr);
         if (!frame_surface_) {
             set_error(error, "Skia could not wrap Dawn's native surface texture");
@@ -4114,7 +4091,6 @@ private:
             detail::FrameTraceSlice present_slice("graphics.present");
 #if SK_MILESTONE >= 160
             if (!poll_graphite_pressure(error)) return false;
-            const auto rejected = core_->rejected();
             const auto status = surface_.Present();
 #else
             surface_.Present();
@@ -4129,7 +4105,6 @@ private:
                 set_error(error, "Dawn could not present the native surface texture");
                 return false;
             }
-            if (!accepted_since(rejected, error)) return false;
 #endif
             if (stats != nullptr) stats->presented = true;
         }
@@ -4138,61 +4113,18 @@ private:
     }
 
     bool submit_graphite(skgpu::graphite::SyncToCpu sync, std::string* error = nullptr) {
-#if SK_MILESTONE >= 160
-        const auto rejected = core_->rejected();
-#endif
-        const bool submitted = context_->submit(sync);
+        context_->submit(sync);
 #if SK_MILESTONE >= 160
         if (take_injection(ooming_submits))
             device_.InjectError(wgpu::ErrorType::OutOfMemory, "Vellum submit pressure test");
-        if (take_injection(rejected_submits))
-            device_.InjectError(wgpu::ErrorType::Validation, "Vellum rejected submit test");
-        if (take_injection(invalid_command_buffers)) submit_invalid_commands();
-        if (!poll_graphite_pressure(error) || !accepted_since(rejected, error)) return false;
+        return poll_graphite_pressure(error);
+#else
+        (void)error;
+        return true;
 #endif
-        // A lost device is recovered by the next frame, not reported here.
-        if (submitted || stale()) return true;
-        gpu_runtime::detail::log_error("SkiaDawnSurface: Graphite could not submit its work");
-        gpu_runtime::emit_gpu_diagnostic(gpu_runtime::GpuDiagnosticSeverity::error,
-                                         "vellum.graphics.submit_failed",
-                                         "Graphite could not submit its work");
-        drop_frame();
-        set_error(error, "Graphite could not submit the frame's GPU work");
-        return false;
-    }
-
-    // Forgets a frame whose work did not reach the GPU, so the next one repaints
-    // it all.
-    void drop_frame() {
-        retained_valid_ = false;
-        retained_reason_ = FullRepaintReason::previous_frame_failed;
-        frame_surface_.reset();
-        current_texture_ = nullptr;
-        if (surface_ && !surface_needs_configure_) {
-            surface_.Unconfigure();
-            surface_needs_configure_ = true;
-        }
     }
 
 #if SK_MILESTONE >= 160
-    // For tests: one invalid command, which makes Dawn drop the whole buffer.
-    void submit_invalid_commands() {
-        const wgpu::CommandEncoder encoder = device_.CreateCommandEncoder();
-        encoder.InjectValidationError("Vellum invalid command buffer test");
-        const wgpu::CommandBuffer commands = encoder.Finish();
-        core_->queue().Submit(1, &commands);
-    }
-
-    // Whether Dawn has refused nothing since its error count was `rejected`.
-    // It drops the work that raised an error, so the retained image may miss
-    // this frame and the next one repaints it all.
-    bool accepted_since(std::uint64_t rejected, std::string* error) {
-        if (core_->rejected() == rejected) return true;
-        drop_frame();
-        set_error(error, "Dawn rejected the submitted GPU work; the log has its message");
-        return false;
-    }
-
     bool poll_graphite_pressure(std::string* error) {
         core_->instance().ProcessEvents();
         const auto dawn_epoch = core_->oom_epoch();
@@ -4315,6 +4247,8 @@ private:
         while (!state->finished.load(std::memory_order_acquire) &&
                std::chrono::steady_clock::now() < deadline) {
             context_->checkAsyncWorkCompletion();
+            // The submit above waited for the GPU, so this check mostly ends it.
+            if (state->finished.load(std::memory_order_acquire)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         if (!state->finished.load(std::memory_order_acquire)) {
@@ -4586,6 +4520,7 @@ void set_partial_redraw_rules(const PartialRedrawRules& rules) noexcept {
     enclose_vector_assets = rules.enclose_vector_assets;
     enclose_effects = rules.enclose_effects;
     enclose_backdrops = rules.enclose_backdrops;
+    enclose_clearing_groups = rules.enclose_clearing_groups;
 }
 
 PartialRedrawRules partial_redraw_rules() noexcept {
@@ -4597,7 +4532,8 @@ PartialRedrawRules partial_redraw_rules() noexcept {
             .enclose_group_layers = enclose_group_layers,
             .enclose_vector_assets = enclose_vector_assets,
             .enclose_effects = enclose_effects,
-            .enclose_backdrops = enclose_backdrops};
+            .enclose_backdrops = enclose_backdrops,
+            .enclose_clearing_groups = enclose_clearing_groups};
 }
 
 void set_rectangle_batching(bool enabled) noexcept { rectangle_batching = enabled; }
@@ -4628,16 +4564,6 @@ const void* renderer_material_registry() noexcept { return &MaterialRegistry::sh
 
 #if SK_MILESTONE >= 160
 void oom_during_submits(std::uint32_t count) noexcept { ooming_submits = count; }
-
-void reject_submits(std::uint32_t count) noexcept { rejected_submits = count; }
-
-void submit_invalid_command_buffers(std::uint32_t count) noexcept {
-    invalid_command_buffers = count;
-}
-
-std::uint64_t gpu_diagnostics_emitted() noexcept {
-    return gpu_runtime::gpu_diagnostics_stats().emitted;
-}
 
 void oom_during_effect_allocations(std::uint32_t count) noexcept {
     ooming_effect_layers = count;

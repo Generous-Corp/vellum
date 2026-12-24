@@ -1,6 +1,7 @@
 #include "../src/damage_testing.hpp"
 #include "../src/skia_dawn_surface_test_access.hpp"
 #include "../src/skia_dawn_surface_testing.hpp"
+#include "support/damage_edges.hpp"
 #include "support/scene_capture_harness.hpp"
 #include "support/software_adapter.hpp"
 
@@ -17,9 +18,9 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -79,8 +80,7 @@ Capture capture(SkiaDawnSurface& surface) {
     return out;
 }
 
-bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
-    const auto left = capture(a);
+bool identical(const Capture& left, SkiaDawnSurface& b, std::string& message) {
     const auto right = capture(b);
     if (!left.ok || !right.ok) {
         message = left.error + right.error;
@@ -89,6 +89,10 @@ bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
     const auto verdict = harness::assert_identical(left.result, right.result);
     message = verdict.message;
     return static_cast<bool>(verdict);
+}
+
+bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
+    return identical(capture(a), b, message);
 }
 
 struct RulesOverride final {
@@ -127,17 +131,8 @@ SceneNode& node(Scene& scene, const std::string& id) {
     return *found;
 }
 
-// The adapter this run draws on.
-std::string adapter_name;
-
-// Stripes behind everything, so a blur or backdrop has detail to spread. At
-// scale 1 a width of 8.5 puts their right edges on half a pixel. A software
-// adapter rounds such an edge's half coverage up or down depending on where the
-// redrawn area starts, with or without an effect, so it gets whole pixels.
-constexpr float kHalfPixelStripe = 8.5F;
-constexpr float kWholePixelStripe = 8.0F;
-
-Scene striped_scene(float stripe_width) {
+// Stripes behind everything, so a blur or backdrop has detail to spread.
+Scene striped_scene() {
     Scene scene;
     scene.scene_version = kDamageModelSceneVersion;
     scene.width = kWidth;
@@ -148,16 +143,11 @@ Scene striped_scene(float stripe_width) {
     for (int stripe = 0; stripe < 12; ++stripe) {
         const float x = 6.0F + static_cast<float>(stripe) * 19.0F;
         scene.root.children.push_back(box("stripe" + std::to_string(stripe),
-                                          {x, 10.0F, stripe_width, 160.0F},
+                                          {x, 10.0F, 8.5F, 160.0F},
                                           stripe % 2 == 0 ? Color::hex(0xFDE68A)
                                                           : Color::hex(0x34D399)));
     }
     return scene;
-}
-
-Scene striped_scene() {
-    return striped_scene(harness::is_software_adapter(adapter_name) ? kWholePixelStripe
-                                                                    : kHalfPixelStripe);
 }
 
 SceneNode effect_group(std::vector<NodeEffect> effects) {
@@ -264,29 +254,41 @@ struct SweepCount final {
 };
 
 // Cuts `scene` with a damage rectangle whose left edge, then top edge, steps
-// across the frame one device pixel at a time, comparing each frame with a
-// full redraw.
-SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache) {
+// across the positions of `checked_edges`, comparing each frame with a full
+// redraw.
+// At the edge `stale`, the frame before is white all over, so the pixels
+// outside the damage are wrong there.
+SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache,
+                              std::optional<harness::Edge> stale = {}) {
     SweepCount count;
     auto full = make_surface(scale);
     auto partial = make_surface(scale, layer_cache);
     if (!full || !partial) return {.differing = -1};
     std::string error;
     if (!full->render(scene, &error)) return {.differing = -1, .first = error};
+    const auto expected = capture(*full);
     const PixelRect frame = frame_rect(scene, scale);
+    const bool software = harness::is_software_adapter(full->evidence().adapter);
+    // After an identical frame the surface already holds the whole scene.
+    bool holds_scene = false;
     for (const bool vertical : {true, false}) {
         const std::int32_t extent = vertical ? frame.right : frame.bottom;
-        for (std::int32_t edge = 1; edge < extent; ++edge) {
+        for (const auto& [_, edge] :
+             harness::checked_edges(scene, scale, vertical, 1, extent, software)) {
             DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
             damage.add(vertical ? PixelRect{edge, 0, frame.right, frame.bottom}
                                 : PixelRect{0, edge, frame.right, frame.bottom});
-            if (!partial->render(scene, &error) || !partial->render(scene, damage, &error)) {
+            const bool is_stale = stale == harness::Edge{vertical, edge};
+            if (((is_stale || !holds_scene) &&
+                 !partial->render(is_stale ? harness::whited_out(scene) : scene, &error)) ||
+                !partial->render(scene, damage, &error)) {
                 return {.differing = -1, .first = error};
             }
             ++count.edges;
             if (!partial->frame_stats().full_repaint) ++count.partial;
             std::string message;
-            if (!identical(*full, *partial, message)) {
+            holds_scene = identical(expected, *partial, message);
+            if (!holds_scene) {
                 if (count.differing == 0) {
                     count.first = std::string(vertical ? "x=" : "y=") + std::to_string(edge) +
                                   ": " + message;
@@ -311,21 +313,10 @@ void sweeps() {
     const auto bare = sweep_damage_edges(control, 2.0F, false);
     expect(bare.differing == 0 && bare.partial > 0,
            "control: the stripes and the front node sweep byte-identical", sweep_detail(bare));
-    // No effect is drawn here, so a difference comes from the stripes alone.
-    const auto half = sweep_damage_edges(striped_scene(kHalfPixelStripe), 1.0F, false);
-    if (harness::is_software_adapter(adapter_name)) {
-        std::cout << "NOT TESTED on " << adapter_name
-                  << ": effects over stripes with half-pixel edges. Without any effect those "
-                     "stripes give: " << sweep_detail(half) << '\n';
-        const auto whole = sweep_damage_edges(striped_scene(kWholePixelStripe), 1.0F, false);
-        expect(whole.differing == 0 && whole.partial > 0,
-               "control: stripes with whole-pixel edges alone sweep byte-identical at scale 1",
-               sweep_detail(whole));
-    } else {
-        expect(half.differing == 0 && half.partial > 0,
-               "control: stripes with half-pixel edges alone sweep byte-identical at scale 1",
-               sweep_detail(half));
-    }
+    const auto stale = sweep_damage_edges(control, 2.0F, false, harness::Edge{true, 1});
+    expect(stale.differing == 1 && stale.partial > 0 && stale.first.starts_with("x=1:"),
+           "negative control: one stale column at one edge fails that edge alone",
+           sweep_detail(stale));
     for (const auto& sweep : effect_scenes()) {
         for (const float scale : {1.0F, 2.0F}) {
             for (const bool cached : {false, true}) {
@@ -551,29 +542,9 @@ void damage_rule_controls() {
                          {.grow_by_radius = false}});
     }
     {
-        // The member's move also moves the area the shadow is drawn from. A
-        // software adapter then rounds a few unmoved shadow pixels one level
-        // differently, in a full redraw too, so there the area is held still.
-        const auto moved = [](bool area_held) {
-            Scene before = filter_scene({drop_shadow()});
-            if (area_held) {
-                auto& members = node(before, "fx").children;
-                members.push_back(box("fx/h0", {0.0F, 0.0F, 2.0F, 2.0F}, Color::hex(0xFFFFFF)));
-                members.push_back(box("fx/h1", {118.0F, 88.0F, 2.0F, 2.0F}, Color::hex(0xFFFFFF)));
-            }
-            Scene after = before;
-            node(after, "fx/b").bounds.y += 6.0F;
-            return std::pair{std::move(before), std::move(after)};
-        };
-        const bool software = harness::is_software_adapter(adapter_name);
-        if (software) {
-            const auto [before, after] = moved(false);
-            const std::string measured = coverage_detail(damage_coverage(before, after, scale));
-            std::cout << "NOT TESTED on " << adapter_name
-                      << ": a drop shadow whose area moves with a member. Measured: " << measured
-                      << '\n';
-        }
-        const auto [before, after] = moved(software);
+        Scene before = filter_scene({drop_shadow()});
+        Scene after = before;
+        node(after, "fx/b").bounds.y += 6.0F;
         cases.push_back({"a moved member inside a drop shadow", before, after,
                          {.grow_by_radius = false}});
     }
@@ -1149,10 +1120,15 @@ int main() {
             std::cerr << "FAIL device bootstrap: " << error << '\n';
             return 1;
         }
-        const auto surface = make_surface(1.0F);
-        if (!surface) return 1;
-        adapter_name = surface->evidence().adapter;
-        std::cout << "adapter: " << adapter_name << '\n';
+        if (const auto surface = make_surface(1.0F)) {
+            const auto& adapter = surface->evidence().adapter;
+            std::cout << "SWEEPS on " << adapter << ": "
+                      << (harness::is_software_adapter(adapter)
+                              ? "every " + std::to_string(harness::kSoftwareEdgeStep) +
+                                    "th edge and those beside drawn bounds (software adapter)"
+                              : std::string("every edge"))
+                      << '\n';
+        }
         pass_captures();
         budget_fallback();
         cached_layers();
@@ -1168,6 +1144,7 @@ int main() {
         std::cerr << "FAIL " << exception.what() << '\n';
         return 1;
     }
+    std::cout << harness::describe_edge_totals() << '\n';
     std::cout << "effects on the GPU " << (failures == 0 ? "passed" : "failed") << '\n';
     return failures == 0 ? 0 : 1;
 }

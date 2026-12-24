@@ -1025,7 +1025,6 @@ class VerifyExtractionTests(unittest.TestCase):
             "tools/mirror/consumer/cross_image_main.cpp",
             "tools/mirror/consumer/direct_gpu_main.cpp",
             "tools/mirror/consumer/direct_main.cpp",
-            "tools/mirror/consumer/ios-installed-runtime/app.mm",
             "tools/mirror/consumer/main.cpp",
             "tools/mirror/consumer/plugin_view_host_headless_main.cpp",
             "tools/mirror/consumer/plugin_view_host_main.mm",
@@ -1035,8 +1034,6 @@ class VerifyExtractionTests(unittest.TestCase):
             "tools/mirror/consumer/runtime_image_census_main.cpp",
             "tools/mirror/consumer/threejs_v8_main.cpp",
             "tools/mirror/consumer/v8_main.cpp",
-            "tools/mirror/consumer/android-installed/app.cpp",
-            "tools/mirror/consumer/android-installed/window_host.cpp",
             "tools/mirror/canvas_provider_anchor.cpp",
             "cmake/vellum_js_bytecode_main.cpp",
             "tools/mirror/js-bytecode-consumer/main.cpp",
@@ -1049,7 +1046,6 @@ class VerifyExtractionTests(unittest.TestCase):
             "tools/mirror/verify_mirror_inertness.py",
             "tools/mirror/test_verify_mirror_inertness.py",
             "tools/mirror/test_rename_mirror_namespace.py",
-            "tools/mirror/test_gpu_proc_installer_port.py",
         })
         self.assertEqual(verify_extraction.RENAMED_MIRROR_SCAN_ROOTS,
                          verify_extraction.EXPECTED_ACTIVE_ROOTS + ("components", "product", "tools", "web"))
@@ -1159,9 +1155,7 @@ class VerifyExtractionTests(unittest.TestCase):
     def test_recorded_framework_name_debt_holds_on_this_tree(self) -> None:
         if not (ROOT / "framework").is_dir():
             self.skipTest("this checkout has no framework/")
-        # As the verifier runs it: a byte-identical Pulp import keeps its source's names.
-        errors, totals = verify_extraction.framework_debt_errors(
-            ROOT, verify_extraction.exact_origin_import_paths(ROOT))
+        errors, totals = verify_extraction.framework_debt_errors(ROOT)
         self.assertEqual(errors, [])
         self.assertGreater(totals["pulp-package-or-target"], 0)  # control: the scan reads framework/
 

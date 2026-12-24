@@ -473,6 +473,17 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertIn("Not yet available: Windows, Linux, iOS, Android.", notes)
         self.assertIn("Most people want the Vellum SDK for their platform; it includes everything.", notes)
 
+    def test_a_linux_or_windows_sdk_is_not_said_to_include_everything(self) -> None:
+        for targets, named in ((("linux-x64",), "Linux"), (("windows-arm64",), "Windows"),
+                               (("windows-x64", "linux-arm64"), "Linux and Windows")):
+            with self.subTest(targets=targets):
+                assets = self.DARWIN_ASSETS | {f"vellum-sdk-0.2.8-{target}.tar.gz" for target in targets}
+                notes = release_notes.render(self.REPOSITORY, "v0.2.8", assets)
+                self.assertIn("SDK for their platform; on macOS it includes everything.", notes)
+                self.assertIn(f"The Vellum SDK for {named} contains the GPU renderer", notes)
+                self.assertIn("It has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi", notes)
+        self.assertNotIn("It has no app host", release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
+
     def test_missing_platform_asset_does_not_create_a_dead_link(self) -> None:
         assets = self.DARWIN_ASSETS | {"vellum-sdk-0.2.8-darwin-x64.tar.gz"}
         notes = release_notes.render(self.REPOSITORY, "v0.2.8", assets)
@@ -540,19 +551,6 @@ class ReleaseNotesTest(unittest.TestCase):
         row = next(line for line in notes.splitlines() if "Windows | x64" in line)
         self.assertEqual(row.count(self.DOWNLOAD_BASE), 3)
         self.assertIn("Windows 10+", row)
-
-    def test_linux_rows_state_the_versions_the_library_check_allows(self) -> None:
-        cmake = (ROOT / "cmake/VellumElfExports.cmake").read_text(encoding="utf-8")
-        limits = dict(re.findall(r"--max ([A-Z]+)_([0-9.]+)", cmake))
-        self.assertEqual(limits["GLIBC"], release_notes.LINUX_GLIBC_MINIMUM)
-        self.assertEqual(limits["GLIBCXX"], release_notes.LINUX_LIBSTDCXX_MINIMUM)
-        assets = {f"vellum-sdk-0.2.8-linux-{arch}.tar.gz" for arch in ("x64", "arm64")}
-        notes = release_notes.render(self.REPOSITORY, "v0.2.8", assets)
-        rows = [line for line in notes.splitlines() if line.startswith("| Linux |")]
-        self.assertEqual(len(rows), 2)
-        for row in rows:
-            self.assertIn(f"glibc {limits['GLIBC']}+", row)
-            self.assertIn(f"GLIBCXX_{limits['GLIBCXX']}", row)
 
     def test_unknown_archive_stops_rendering(self) -> None:
         for name in (

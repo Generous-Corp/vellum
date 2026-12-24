@@ -11,9 +11,9 @@ name: Mobile SDK qualification
 #      sources that carry the platform's port.
 #   2. sdk_release_matrix.py accepts every file the job uploads, including
 #      pulp-view-audio-archive.json, which sdk-android-release does not write yet.
-#   3. validate_installed_sdk.py passes on the archive. It links the iOS
-#      consumers with the iOS toolchain and runs none of them. It still
-#      configures and runs the Android ones with the host toolchain.
+#   3. validate_installed_sdk.py passes on the archive. Today it configures and
+#      runs its consumers with the host toolchain, and verify_mirror_inertness.py
+#      refuses iOS and Android targets.
 
 on:
   workflow_dispatch:
@@ -79,7 +79,7 @@ jobs:
           cmake -S tools/mirror/consumer/ios-auv3 -B build-ios-device -G Xcode \
             -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.3 -DVELLUM_RMLUI_IOS_METAL_RUNTIME_TEST=OFF
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DVELLUM_RMLUI_IOS_METAL_RUNTIME_TEST=OFF
           cmake --build build-ios-device --config Release --parallel 4 --target \
             vellum-ios-auv3-integration vellum-ios-auv3-proof vellum-rmlui-metal-ios-compile
           python3 -I scripts/ios_simulator_checks.py platform --sdk iphoneos \
@@ -177,7 +177,7 @@ jobs:
           cmake -S tools/mirror/consumer/ios-auv3 -B build-ios -G Xcode \
             -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.3
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0
           cmake --build build-ios --config Release --parallel 4 --target \
             vellum-ios-auv3-integration vellum-ios-auv3-proof vellum-rmlui-metal-ios-compile
           python3 -I scripts/ios_simulator_checks.py platform \
@@ -294,14 +294,11 @@ jobs:
             archives=("$input"/vellum-sdk-*-android-"$abi".tar.gz)
             test "${#archives[@]}" = 1
             archive="${archives[0]##*/}"
-            symbols="${archive%.tar.gz}-symbols.zip"
-            test -s "$input/$symbols"
-            test -s "$second/$symbols"
             python3 -I scripts/compare_sdk_archives.py "$input/$archive" "$second/$archive"
             cmp "$input/SHA256SUMS" "$second/SHA256SUMS"
             (cd scripts && shasum -a 256 -c INSTALLER_SHA256SUMS)
             cp scripts/install.sh scripts/install_core.py "$input/"
-            (cd "$input" && shasum -a 256 "$archive" "$symbols" install.sh install_core.py | LC_ALL=C sort > SHA256SUMS)
+            (cd "$input" && shasum -a 256 "$archive" install.sh install_core.py | LC_ALL=C sort > SHA256SUMS)
             python3 -I scripts/scan_sdk_builder_paths.py --archive "$input/$archive" \
               --builder-roots-from-env --output "$input/sdk-builder-paths.json"
             python3 -I scripts/build_sterile_acceptance_bundle.py \

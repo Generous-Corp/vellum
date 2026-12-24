@@ -52,17 +52,17 @@ if(VELLUM_HAS_SKIA_DAWN)
     # The provider group is the only image that contains Skia-consuming
     # implementation objects. Keeping these objects beside the pinned Skia
     # definitions avoids a private Skia symbol crossing a dylib boundary.
-    target_sources(${VELLUM_PROVIDER_CODE} PRIVATE
+    target_sources(vellum-skia-dawn-provider PRIVATE
         src/dawn_bootstrap.cpp
         src/frame_trace.cpp
         src/image_decode.cpp
         src/skia_dawn_surface.cpp
         src/skia_raster_surface.cpp
         src/text_paragraph.cpp)
-    target_include_directories(${VELLUM_PROVIDER_CODE} PRIVATE
+    target_include_directories(vellum-skia-dawn-provider PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_compile_features(${VELLUM_PROVIDER_CODE} PRIVATE cxx_std_20)
-    target_compile_definitions(${VELLUM_PROVIDER_CODE} PRIVATE
+    target_compile_features(vellum-skia-dawn-provider PRIVATE cxx_std_20)
+    target_compile_definitions(vellum-skia-dawn-provider PRIVATE
         VELLUM_HAS_SKIA_DAWN=1
         VELLUM_DATADIR_FROM_LIBDIR="${_vellum_datadir_from_libdir}"
         VELLUM_BUILD_DATADIR_FROM_PROVIDER_DIR="${_vellum_build_datadir_from_provider_dir}")
@@ -70,40 +70,26 @@ if(VELLUM_HAS_SKIA_DAWN)
     # emitters, which exist only in a tracing build (it requires the mirror).
     # Without the option the object references none of them.
     if(VELLUM_ENABLE_TRACING AND VELLUM_ENABLE_MIRROR)
-        target_compile_definitions(${VELLUM_PROVIDER_CODE} PRIVATE
+        target_compile_definitions(vellum-skia-dawn-provider PRIVATE
             VELLUM_NATIVE_TRACE_BRIDGE=1)
     endif()
-    target_link_libraries(${VELLUM_PROVIDER_CODE} PUBLIC Vellum::Graphics)
-    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-        target_link_libraries(vellum-skia-dawn-provider PUBLIC Vellum::Graphics)
-    endif()
+    target_link_libraries(vellum-skia-dawn-provider PUBLIC Vellum::Graphics)
     # gpu-runtime's coordinator is the image's one Dawn proc-table installer;
     # Vellum's ABI v1 bootstrap forwards to it (src/dawn_bootstrap.cpp). It is
     # linked statically with hidden symbols, so this provider is its only copy.
-    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-        target_link_libraries(${VELLUM_PROVIDER_CODE} PRIVATE VellumGpuRuntime::DeviceProvider)
-        vellum_ios_provider_link_whole(VellumGpuRuntime::DeviceProvider)
-    else()
-        target_link_libraries(${VELLUM_PROVIDER_CODE} PRIVATE
-            "$<LINK_LIBRARY:WHOLE_ARCHIVE,VellumGpuRuntime::DeviceProvider>")
-    endif()
+    target_link_libraries(vellum-skia-dawn-provider PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,VellumGpuRuntime::DeviceProvider>")
 
     # Preserve the Vellum::Gpu binary identity for existing consumers. It is a
     # forwarding frontend; all GPU implementation symbols live in the group.
-    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-        add_library(vellum-gpu STATIC src/gpu_frontend_anchor.cpp)
-    else()
-        add_library(vellum-gpu SHARED src/gpu_frontend_anchor.cpp)
-    endif()
+    add_library(vellum-gpu SHARED src/gpu_frontend_anchor.cpp)
     add_library(Vellum::Gpu ALIAS vellum-gpu)
 
     set_target_properties(vellum-gpu PROPERTIES
         EXPORT_NAME Gpu
         MACOSX_RPATH ON
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET})
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
-        vellum_set_install_rpath(vellum-gpu "@loader_path")
-    endif()
+    vellum_set_install_rpath(vellum-gpu "@loader_path")
 
     target_include_directories(vellum-gpu
         PUBLIC
@@ -119,7 +105,7 @@ if(VELLUM_HAS_SKIA_DAWN)
     # owner of the GPU implementation symbols. Mach-O needs an explicit
     # re-export; on ELF and PE the PUBLIC provider link above already reaches
     # every consumer.
-    if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    if(APPLE)
         target_link_options(vellum-gpu PRIVATE
             "LINKER:-reexport_library,$<TARGET_FILE:vellum-skia-dawn-provider>")
     endif()

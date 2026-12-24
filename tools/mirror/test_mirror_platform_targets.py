@@ -13,7 +13,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -110,12 +109,6 @@ def toolchain(system: str, processor: str, path: Path, apple_sdk: str = "") -> N
     apple = (f'set(CMAKE_OSX_SYSROOT "{apple_sdk}")\n'
              f'set(CMAKE_OSX_ARCHITECTURES "{processor}")\n'
              if system == "iOS" else "")
-    if system == "iOS" and sys.platform != "darwin":
-        # A host compiler that knows no Apple -arch cannot pass CMake's check
-        # of it, and the host has no install_name_tool. The probe runs neither.
-        apple += "".join(f"set(CMAKE_{language}_COMPILER_WORKS TRUE)\n"
-                         for language in ("C", "CXX", "OBJC", "OBJCXX"))
-        apple += 'set(CMAKE_INSTALL_NAME_TOOL "${CMAKE_COMMAND}")\n'
     # CMake's Android platform module insists on an NDK before project() runs.
     # The probe only needs the target identity and generated properties, so
     # bootstrap that configure as Linux (which supports shared libraries and
@@ -133,13 +126,6 @@ def toolchain(system: str, processor: str, path: Path, apple_sdk: str = "") -> N
 def probe(tmp: Path, system: str, processor: str, v8: bool,
           apple_sdk: str = "") -> dict[tuple[str, str], str]:
     root = make_root(tmp)
-    if apple_sdk and sys.platform != "darwin":
-        # CMake asks xcrun for a named SDK and takes a path as it is. The probe
-        # compiles nothing, so an empty SDK of the right name configures it.
-        names = {"iphoneos": "iPhoneOS.sdk", "iphonesimulator": "iPhoneSimulator.sdk"}
-        sdk = tmp / names[apple_sdk]
-        sdk.mkdir()
-        apple_sdk = str(sdk)
     report = tmp / "report.txt"
     command = ["cmake", "-S", str(PROBE), "-B", str(tmp / "build"),
                f"-DPROBE_ROOT={root}", f"-DPROBE_REPORT={report}",
@@ -239,9 +225,6 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                 self.assertIn("Vellum::SkiaDawnProvider",
                               props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
                 self.assertIn("vellum-v8", props[("vellum-skia-dawn-provider", "LINK_LIBRARIES")])
-                foundation = props[("vellum-mirror-foundation", "LINK_LIBRARIES")].split(";")
-                self.assertNotIn("android", foundation)
-                self.assertNotIn("log", foundation)
 
     def test_windows_generates_win32_host_and_dll_provider(self) -> None:
         for processor in ("AMD64", "ARM64"):
@@ -260,7 +243,7 @@ class MirrorPlatformTargetTests(unittest.TestCase):
     def test_ios_device_and_simulator_probe_their_declared_sdk(self) -> None:
         for sdk in ("iphoneos", "iphonesimulator"):
             with self.subTest(sdk=sdk):
-                props = self.run_platform("iOS", "arm64", v8=False, apple_sdk=sdk)
+                props = self.run_platform("iOS", "arm64", apple_sdk=sdk)
                 self.assertEqual(props[("vellum-ios-auv3", "TYPE")], "STATIC_LIBRARY")
                 self.assertIn("Vellum::MirrorView_core", props[("vellum-ios-auv3", "LINK_LIBRARIES")])
                 self.assertIn("ios_au_editor_controller.mm", props[("vellum-ios-auv3", "SOURCES")])
@@ -271,41 +254,6 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                               props[("pulp-view-core", "SOURCES")])
                 self.assertNotIn("gpu_plugin_editor_host_mac.mm",
                                  props[("pulp-view-core", "SOURCES")])
-
-    def test_ios_units_are_archives_that_link_the_provider(self) -> None:
-        for sdk, target in (("iphoneos", "ios-device-arm64"), ("iphonesimulator", "ios-simulator-arm64")):
-            with self.subTest(sdk=sdk):
-                props = self.run_platform("iOS", "arm64", v8=False, apple_sdk=sdk)
-                self.assertEqual(props[("vellum-skia-dawn-provider", "TYPE")], "STATIC_LIBRARY")
-                # An archive records no system libraries, so the package must.
-                interface = props[("vellum-skia-dawn-provider", "INTERFACE_LINK_LIBRARIES")]
-                for framework in ("Metal", "UIKit", "QuartzCore", "CoreText"):
-                    self.assertIn(f"-framework {framework}", interface)
-                for unit in ("view-core", "view-script", "canvas"):
-                    self.assertEqual(props[(f"vellum-mirror-{unit}", "TYPE")], "STATIC_LIBRARY")
-                    self.assertIn("Vellum::SkiaDawnProvider",
-                                  props[(f"vellum-mirror-{unit}", "INTERFACE_LINK_LIBRARIES")])
-                    self.assertEqual(props[(f"vellum-mirror-{unit}", "INSTALL_RPATH")], "")
-                images = self.runtime_images_as_installed(props, target)
-                self.assertRegex(images["provider"], r"\Alib/libvellum-skia-dawn-provider-[0-9a-f]+\.a\Z")
-                for unit in ("canvas", "foundation", "state-core"):
-                    self.assertRegex(images[unit], rf"\Amirror/lib/libvellum-mirror-{unit}-[0-9a-f]+\.a\Z")
-                rules = props[("cmake_install.cmake", "")]
-                self.assertNotIn("SHARED_LIBRARY", rules)
-
-    def test_the_ios_auv3_library_installs_outside_the_mirror(self) -> None:
-        # install_core.py refuses audio framework use anywhere under mirror/.
-        text = (REPO / "integrations/vellum-auv3-ios/CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertNotIn("VELLUM_MIRROR_INSTALL_DIR", text)
-        self.assertIn("EXPORT VellumIOSAUv3Targets", text)
-        header = (REPO / "integrations/vellum-auv3-ios/ios_au_editor_controller.h").read_text(encoding="utf-8")
-        self.assertNotRegex(header, r"#\s*(?:include|import)\s*<vellum/")
-        config = (REPO / "cmake/VellumConfig.cmake.in").read_text(encoding="utf-8")
-        self.assertLess(config.index("VellumMirrorTargets.cmake"), config.index("VellumIOSAUv3Targets.cmake"))
-
-    def test_ios_refuses_the_shared_v8(self) -> None:
-        with self.assertRaisesRegex(AssertionError, r"installs only\s+archives"):
-            self.run_platform("iOS", "arm64", v8=True, apple_sdk="iphoneos")
 
     def test_darwin_keeps_loader_path_arm64_and_dylib_provider(self) -> None:
         if os.uname().sysname != "Darwin":
@@ -337,16 +285,10 @@ class MirrorPlatformTargetTests(unittest.TestCase):
                     self.assertEqual(props[(f"vellum-mirror-{unit}", "OSX_ARCHITECTURES")], "")
                 self.assertEqual(v8_provider_path(props), "libv8.so")
                 sources = props[("pulp-view-core", "SOURCES")]
-                self.assertIn("src/plugin_view_host.cpp", sources)
-                self.assertIn("plugin_view_host_android.cpp", sources)
-                self.assertIn("/window_host_android.cpp", sources)
                 self.assertNotIn("gpu_plugin_editor_host_x11.cpp", sources)
                 self.assertNotIn("gpu_plugin_editor_host_win.cpp", sources)
                 self.assertIn("Vellum::SkiaDawnProvider",
                               props[("vellum-mirror-canvas", "INTERFACE_LINK_LIBRARIES")])
-                foundation = props[("vellum-mirror-foundation", "LINK_LIBRARIES")].split(";")
-                self.assertIn("android", foundation)
-                self.assertIn("log", foundation)
 
     def runtime_images_as_installed(self, props, target: str) -> dict[str, str]:
         """The manifest the module generated, read by the installer that ships with it."""

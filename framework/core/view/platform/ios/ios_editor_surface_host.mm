@@ -9,14 +9,13 @@
 
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
-#include "ios_touch_view.hpp"
 #include <algorithm>
 #include <atomic>
-#include <functional>
 #include <vellum/canvas/cg_canvas.hpp>
 #include <vellum/view/drag_drop.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 // ── VellumIOSDragDrop: UIDrop/UIDrag interaction delegate ──────────────────────
@@ -183,58 +182,69 @@
 
 // ── VellumPluginUIView: UIView subclass for DAW embedding on iOS ──────────────
 
-@interface VellumPluginUIView : VellumCpuTouchView
-// Runs once per display refresh while the view is in a window.
-@property (nonatomic, copy) void (^onIdle)(void);
+@interface VellumPluginUIView : UIView {
+    std::unordered_map<void*, int> _touchIdMap;
+    int _nextTouchId;
+    CADisplayLink* _gestureDisplayLink;
+}
+@property (nonatomic, assign) vellum::view::View* rootView;
 @end
 
-@implementation VellumPluginUIView {
-    CADisplayLink* _idleLink;  // retains this view, so it lives only while the view has a window
-}
-
-- (void)dealloc {
-    [_onIdle release];
-    [super dealloc];
-}
-
-- (void)setOnIdle:(void (^)(void))onIdle {
-    if (onIdle != _onIdle) {
-        [_onIdle release];
-        _onIdle = [onIdle copy];
-    }
-    [self updateIdleLink];
-}
-
-- (void)didMoveToWindow {
-    [super didMoveToWindow];
-    [self updateIdleLink];
-}
-
-- (void)updateIdleLink {
-    const BOOL wanted = self.window && _onIdle;
-    if (wanted == (_idleLink != nil)) return;
-    if (wanted) {
-        _idleLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(idleTick:)];
-        [_idleLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-    } else {
-        [_idleLink invalidate];
-        _idleLink = nil;
-    }
-}
-
-- (void)idleTick:(CADisplayLink*)link {
-    // The callback may close the editor, which clears the block, or replace it.
-    void (^idle)(void) = [[_onIdle retain] autorelease];
-    if (idle) idle();
-}
+@implementation VellumPluginUIView
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
         self.backgroundColor = [UIColor blackColor];
+        self.multipleTouchEnabled = YES;
         self.contentMode = UIViewContentModeRedraw;
+        _nextTouchId = 0;
+        _gestureDisplayLink = nil;
     }
     return self;
+}
+
+- (void)dealloc {
+    [_gestureDisplayLink invalidate];
+    _gestureDisplayLink = nil;
+    [super dealloc];
+}
+
+- (int)stableIdForTouch:(UITouch*)touch {
+    void* key = (__bridge void*)touch;
+    auto it = _touchIdMap.find(key);
+    if (it != _touchIdMap.end()) return it->second;
+    int newId = _nextTouchId++;
+    _touchIdMap[key] = newId;
+    return newId;
+}
+
+- (void)removeTouchId:(UITouch*)touch {
+    _touchIdMap.erase((__bridge void*)touch);
+    if (_touchIdMap.empty()) _nextTouchId = 0;
+}
+
+- (vellum::view::MouseEvent)mouseEventFromTouch:(UITouch*)touch isDown:(BOOL)isDown {
+    CGPoint loc = [touch locationInView:self];
+    vellum::view::MouseEvent me;
+    me.position = {static_cast<float>(loc.x), static_cast<float>(loc.y)};
+    me.window_position = me.position;
+    me.button = vellum::view::MouseButton::left;
+    me.pointer_id = [self stableIdForTouch:touch];
+    me.is_down = isDown;
+    me.modifiers = 0x8000;
+
+    if (touch.maximumPossibleForce > 0)
+        me.pressure = static_cast<float>(touch.force / touch.maximumPossibleForce);
+    if (touch.type == UITouchTypePencil) {
+        me.pointer_type = vellum::view::PointerType::pen;
+        me.altitude_angle = static_cast<float>(touch.altitudeAngle);
+        me.azimuth_angle = static_cast<float>([touch azimuthAngleInView:self]);
+    } else {
+        me.pointer_type = vellum::view::PointerType::touch;
+    }
+
+    return me;
 }
 
 - (void)drawRect:(CGRect)rect {
@@ -265,10 +275,100 @@
             static_cast<float>(bounds.size.height)});
         self.rootView->layout_children();
         self.rootView->paint_all(canvas);
-        vellum::view::View::paint_overlays(canvas, self.rootView);
     }
 
     CGContextRestoreGState(ctx);
+}
+
+- (void)syncGestureDisplayLink {
+    const bool wants_frames =
+        self.rootView && self.rootView->has_time_driven_gestures();
+    if (wants_frames) {
+        if (_gestureDisplayLink) return;
+        _gestureDisplayLink = [CADisplayLink displayLinkWithTarget:self
+                                                           selector:@selector(gestureDisplayLinkTick:)];
+        [_gestureDisplayLink addToRunLoop:[NSRunLoop mainRunLoop]
+                                   forMode:NSRunLoopCommonModes];
+        return;
+    }
+    if (_gestureDisplayLink) {
+        [_gestureDisplayLink invalidate];
+        _gestureDisplayLink = nil;
+    }
+}
+
+- (void)gestureDisplayLinkTick:(CADisplayLink*)link {
+    (void)link;
+    if (!self.rootView) {
+        [self syncGestureDisplayLink];
+        return;
+    }
+    self.rootView->advance_gesture_recognizers();
+    [self setNeedsDisplay];
+    [self syncGestureDisplayLink];
+}
+
+// ── Touch handling → MouseEvent with stable pointer identity ────────────────
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!self.rootView) return;
+    for (UITouch *touch in touches) {
+        auto me = [self mouseEventFromTouch:touch isDown:YES];
+        me.phase = vellum::view::MousePhase::press;
+        if (self.rootView->dispatch_gesture_pointer_event(me)) {
+            [self syncGestureDisplayLink];
+            [self setNeedsDisplay];
+            continue;
+        }
+        self.rootView->on_mouse_down(me.position);
+    }
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!self.rootView) return;
+    for (UITouch *touch in touches) {
+        auto me = [self mouseEventFromTouch:touch isDown:YES];
+        me.phase = vellum::view::MousePhase::drag;
+        if (self.rootView->dispatch_gesture_pointer_event(me)) {
+            [self syncGestureDisplayLink];
+            [self setNeedsDisplay];
+            continue;
+        }
+        self.rootView->on_mouse_drag(me.position);
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!self.rootView) return;
+    for (UITouch *touch in touches) {
+        auto me = [self mouseEventFromTouch:touch isDown:NO];
+        me.phase = vellum::view::MousePhase::release;
+        if (self.rootView->dispatch_gesture_pointer_event(me)) {
+            [self removeTouchId:touch];
+            [self syncGestureDisplayLink];
+            [self setNeedsDisplay];
+            continue;
+        }
+        self.rootView->on_mouse_up(me.position);
+        [self removeTouchId:touch];
+    }
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!self.rootView) return;
+    for (UITouch *touch in touches) {
+        auto me = [self mouseEventFromTouch:touch isDown:NO];
+        me.is_cancelled = true;
+        me.phase = vellum::view::MousePhase::release;
+        if (self.rootView->dispatch_gesture_pointer_event(me)) {
+            [self removeTouchId:touch];
+            [self syncGestureDisplayLink];
+            [self setNeedsDisplay];
+            continue;
+        }
+        self.rootView->on_mouse_cancel(me.position);
+        [self removeTouchId:touch];
+    }
 }
 
 // ── Safe area insets ────────────────────────────────────────────────────────
@@ -414,8 +514,6 @@ public:
 
     ~IOSPluginViewHost() override {
         root_.set_plugin_view_host(nullptr);
-        view_.rootView = nullptr;  // UIKit may keep the view after this host
-        view_.onIdle = nil;
         [drag_drop_ invalidate];
         detach();
     }
@@ -467,15 +565,6 @@ public:
             view_.frame = CGRectMake(0, 0, width, height);
             [view_ setNeedsDisplay];
         }
-    }
-
-    // This host has no frame loop. A scripted editor's timers and async results
-    // still need their pump, also when it only draws here because its GPU failed.
-    void set_idle_callback(std::function<void()> callback) override {
-        if (callback)
-            view_.onIdle = ^{ callback(); };
-        else
-            view_.onIdle = nil;
     }
 
     Size get_size() const override {
@@ -532,13 +621,7 @@ private:
 
 #ifdef VELLUM_HAS_SKIA
 #include "include/core/SkMilestone.h"
-#include "ios_frame_request.hpp"
-#include <vellum/render/gpu_proc_installer.hpp>
-#include <vellum/render/gpu_loss.hpp>
-#include <vellum/render/gpu_pass.hpp>
-#include <vellum/render/gpu_start.hpp>
 #include <vellum/render/gpu_surface.hpp>
-#include <vellum/render/render_loop.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/host_frame_pump.hpp>
@@ -561,9 +644,17 @@ class IOSGpuPluginViewHost;
 // not by attach_to_parent — the AUv3 controller adds this view to its own
 // hierarchy, so the host wires `onWindowChange` / `onLayout` to start/stop
 // the link and re-sync surfaces at the right times.
-@interface VellumMetalPluginView : VellumTouchView
+@interface VellumMetalPluginView : UIView
 @property (nonatomic, copy) void (^onWindowChange)(void);
 @property (nonatomic, copy) void (^onLayout)(void);
+// View tree the host paints into — set by IOSGpuPluginViewHost so touch input
+// can hit_test + dispatch JS pointer events (the GPU path previously had no
+// touch handling at all, so a scripted editor like the Three.js cube was
+// completely inert to drag/pinch).
+@property (nonatomic, assign) vellum::view::View* rootView;
+// Inverse design-viewport transform applied to each touch point before
+// hit_test, mirroring the mac plugin host's pointTransform. nil = identity.
+@property (nonatomic, copy) vellum::view::Point (^pointTransform)(vellum::view::Point);
 @end
 
 namespace {
@@ -597,11 +688,59 @@ bool ios_view_in_tree(vellum::view::View* needle, vellum::view::View* root) {
     return false;
 }
 
+// Build a MouseEvent in ROOT space from a UITouch. `position` is overwritten
+// with target-local coords by the caller; `window_position` stays root-space
+// (the bridge maps it to clientX/Y, which web-compat mirrors into pageX/Y for
+// OrbitControls' touch path).
+vellum::view::MouseEvent ios_mouse_event_from_touch(
+        UIView* view, UITouch* touch, int pointer_id, bool is_down,
+        vellum::view::Point (^xform)(vellum::view::Point)) {
+    CGPoint loc = [touch locationInView:view];
+    vellum::view::Point pt{static_cast<float>(loc.x), static_cast<float>(loc.y)};
+    if (xform) pt = xform(pt);  // host-space → root-space (inverse design viewport)
+    vellum::view::MouseEvent me;
+    me.position = pt;
+    me.window_position = pt;
+    me.button = vellum::view::MouseButton::left;
+    me.pointer_id = pointer_id;
+    me.is_down = is_down;
+    me.modifiers = 0x8000;
+    if (touch.maximumPossibleForce > 0)
+        me.pressure = static_cast<float>(touch.force / touch.maximumPossibleForce);
+    if (touch.type == UITouchTypePencil) {
+        me.pointer_type = vellum::view::PointerType::pen;
+        me.altitude_angle = static_cast<float>(touch.altitudeAngle);
+        me.azimuth_angle = static_cast<float>([touch azimuthAngleInView:view]);
+    } else {
+        me.pointer_type = vellum::view::PointerType::touch;
+    }
+    return me;
+}
+
 }  // namespace
 
-@implementation VellumMetalPluginView
+@implementation VellumMetalPluginView {
+    // Stable per-UITouch pointer ids (OrbitControls keys its pinch dolly on two
+    // distinct touch pointerIds, so the SAME finger must keep the SAME id across
+    // moves). Same scheme as the CPU VellumPluginUIView.
+    std::unordered_map<void*, int> _touchIdMap;
+    int _nextTouchId;
+    // Per-pointer drag target captured at touchesBegan and reused for that
+    // pointer's moves/ends, so a finger that drifts off the canvas still routes
+    // to the gesture owner (mirrors the mac plugin host's _dragTarget, but
+    // per-pointer for multi-touch).
+    std::unordered_map<int, vellum::view::ViewCapture> _dragTargets;
+}
 + (Class)layerClass { return [CAMetalLayer class]; }
 - (CAMetalLayer *)metalLayer { return (CAMetalLayer *)self.layer; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _nextTouchId = 0;
+        self.multipleTouchEnabled = YES;
+    }
+    return self;
+}
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     if (self.onWindowChange) self.onWindowChange();
@@ -609,6 +748,168 @@ bool ios_view_in_tree(vellum::view::View* needle, vellum::view::View* root) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (self.onLayout) self.onLayout();
+}
+
+- (int)stableIdForTouch:(UITouch*)touch {
+    void* key = (__bridge void*)touch;
+    auto it = _touchIdMap.find(key);
+    if (it != _touchIdMap.end()) return it->second;
+    int newId = _nextTouchId++;
+    _touchIdMap[key] = newId;
+    return newId;
+}
+- (void)removeTouchId:(UITouch*)touch {
+    _touchIdMap.erase((__bridge void*)touch);
+    if (_touchIdMap.empty()) _nextTouchId = 0;
+}
+
+// ── Touch → Vellum View hit_test + JS pointer/mouse dispatch ──────────────────
+// Mirrors the mac editor host's pointer handlers: hit_test on
+// down, capture a per-pointer drag target, fire on_mouse_event (→ JS
+// pointerdown/up) + on_pointer_move (→ JS pointermove with full identity), and
+// bubble to ancestors that registered handlers. JS handlers reach into the
+// bridge and CAN throw across this ObjC frame, so each dispatch is wrapped in
+// try/catch exactly as the mac host does.
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    vellum::view::View* root = self.rootView;
+    if (!root) return;
+    for (UITouch* touch in touches) {
+      try {
+        const int pid = [self stableIdForTouch:touch];
+        auto me = ios_mouse_event_from_touch(self, touch, pid, /*is_down=*/true,
+                                             self.pointTransform);
+        me.phase = vellum::view::MousePhase::press;
+        if (root->dispatch_gesture_pointer_event(me)) continue;
+        vellum::view::View* target = root->hit_test(me.window_position);
+        if (!target) continue;
+        auto& capture = _dragTargets[pid];
+        capture.set(target);
+        if (target->focusable()) target->claim_input_focus();
+        target = capture.live_in(*root);
+        if (!target) { _dragTargets.erase(pid); continue; }
+        const vellum::view::PointerAttributes pointer{
+            .type = me.pointer_type,
+            .pressure = me.pressure,
+            .pointer_id = pid,
+            .altitude_angle = me.altitude_angle,
+            .azimuth_angle = me.azimuth_angle,
+        };
+        if (!vellum::view::deliver_mouse_down(
+                *root, target, me.window_position, me.modifiers,
+                static_cast<int>(me.click_count), true,
+                vellum::view::MouseButton::left, {}, pointer))
+            _dragTargets.erase(pid);
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "[plugin-gpu-host] touchesBegan handler threw: %s\n", e.what());
+      } catch (...) {
+        std::fprintf(stderr, "[plugin-gpu-host] touchesBegan handler threw (unknown)\n");
+      }
+    }
+    root->request_repaint();
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    vellum::view::View* root = self.rootView;
+    if (!root) return;
+    for (UITouch* touch in touches) {
+      try {
+        const int pid = [self stableIdForTouch:touch];
+        auto me = ios_mouse_event_from_touch(self, touch, pid, /*is_down=*/true,
+                                             self.pointTransform);
+        me.phase = vellum::view::MousePhase::drag;
+        if (root->dispatch_gesture_pointer_event(me)) continue;
+        auto it = _dragTargets.find(pid);
+        if (it == _dragTargets.end()) continue;
+        vellum::view::View* target = it->second.live_in(*root);
+        if (!target) { _dragTargets.erase(it); continue; }
+        const vellum::view::PointerAttributes pointer{
+            .type = me.pointer_type,
+            .pressure = me.pressure,
+            .pointer_id = pid,
+            .altitude_angle = me.altitude_angle,
+            .azimuth_angle = me.azimuth_angle,
+        };
+        vellum::view::deliver_mouse_drag(
+            *root, target, me.window_position, me.modifiers,
+            static_cast<int>(me.click_count), vellum::view::MouseButton::left,
+            pointer);
+        if (!it->second.live_in(*root)) _dragTargets.erase(pid);
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "[plugin-gpu-host] touchesMoved handler threw: %s\n", e.what());
+      } catch (...) {
+        std::fprintf(stderr, "[plugin-gpu-host] touchesMoved handler threw (unknown)\n");
+      }
+    }
+    root->request_repaint();
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self finishTouches:touches cancelled:NO];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self finishTouches:touches cancelled:YES];
+}
+
+- (void)finishTouches:(NSSet<UITouch *> *)touches cancelled:(BOOL)cancelled {
+    vellum::view::View* root = self.rootView;
+    for (UITouch* touch in touches) {
+      try {
+        const int pid = [self stableIdForTouch:touch];
+        auto it = _dragTargets.find(pid);
+        const auto live_target = [&]() -> vellum::view::View* {
+            if (!root) return nullptr;
+            auto current = _dragTargets.find(pid);
+            return current == _dragTargets.end()
+                       ? nullptr
+                       : current->second.live_in(*root);
+        };
+        vellum::view::View* target =
+            (root && it != _dragTargets.end()) ? live_target() : nullptr;
+        if (root) {
+            auto gesture_me = ios_mouse_event_from_touch(self, touch, pid, /*is_down=*/false,
+                                                        self.pointTransform);
+            gesture_me.is_cancelled = cancelled;
+            gesture_me.phase = vellum::view::MousePhase::release;
+            if (root->dispatch_gesture_pointer_event(gesture_me)) {
+                _dragTargets.erase(pid);
+                [self removeTouchId:touch];
+                continue;
+            }
+            target = live_target();
+        }
+        if (root && target) {
+            auto me = ios_mouse_event_from_touch(self, touch, pid, /*is_down=*/false,
+                                                 self.pointTransform);
+            me.is_cancelled = cancelled;
+            me.phase = vellum::view::MousePhase::release;
+            const vellum::view::PointerAttributes pointer{
+                .type = me.pointer_type,
+                .pressure = me.pressure,
+                .pointer_id = pid,
+                .altitude_angle = me.altitude_angle,
+                .azimuth_angle = me.azimuth_angle,
+            };
+            if (cancelled) {
+                vellum::view::deliver_mouse_cancel(
+                    *root, target, me.window_position, me.modifiers,
+                    static_cast<int>(me.click_count),
+                    vellum::view::MouseButton::left, pointer);
+            } else {
+                vellum::view::deliver_mouse_up(
+                    *root, target, me.window_position, me.modifiers,
+                    static_cast<int>(me.click_count), {},
+                    vellum::view::MouseButton::left, pointer);
+            }
+        }
+        _dragTargets.erase(pid);
+        [self removeTouchId:touch];
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "[plugin-gpu-host] touchesEnded handler threw: %s\n", e.what());
+      } catch (...) {
+        std::fprintf(stderr, "[plugin-gpu-host] touchesEnded handler threw (unknown)\n");
+      }
+    }
+    if (root) root->request_repaint();
 }
 @end
 
@@ -624,7 +925,6 @@ class IOSGpuPluginViewHost : public PluginViewHost {
 public:
     IOSGpuPluginViewHost(View& root, const Options& opts)
         : root_(root), size_(opts.size),
-          background_rgb_(opts.background_rgb & 0xFFFFFFu),
           alive_(std::make_shared<std::atomic<bool>>(true)) {
         @autoreleasepool {
             root_.set_frame_clock(&frame_clock_);
@@ -636,7 +936,6 @@ public:
                 UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             metal_view_.onWindowChange = ^{ this->handle_window_change(); };
             metal_view_.onLayout = ^{ this->handle_layout(); };
-            metal_view_.onActive = ^{ start_over(); };
 
             // Native drag-and-drop. Map a drop point through the Metal view's
             // LIVE pointTransform (the inverse design-viewport map touches use).
@@ -678,13 +977,23 @@ public:
             // "Not yet" until the pair below actually exists, so a consumer
             // observing mid-construction never reads the null as "CPU host".
             mark_gpu_surface_pending();
-            // A plug-in has no app code to register Dawn, so the editor does.
-            std::string proc_error;
-            if (render::ensure_editor_dawn_procs(&proc_error))
-                start_gpu();
-            else
-                runtime::log_error("Plug-in editor: no GPU painting, Dawn is not available: {}",
-                                   proc_error);
+            gpu_surface_ = render::GpuSurface::create_dawn();
+            if (gpu_surface_) {
+                render::GpuSurface::Config gpu_cfg{};
+                gpu_cfg.width = pw;
+                gpu_cfg.height = ph;
+                gpu_cfg.native_surface_handle = (__bridge void*)layer;
+                if (gpu_surface_->initialize(gpu_cfg)) {
+                    render::SkiaSurface::Config skia_cfg{};
+                    skia_cfg.width = opts.size.width;
+                    skia_cfg.height = opts.size.height;
+                    skia_cfg.scale_factor = static_cast<float>(scale_);
+                    skia_surface_ = render::SkiaSurface::create(*gpu_surface_, skia_cfg);
+                    if (!skia_surface_) gpu_surface_.reset();
+                } else {
+                    gpu_surface_.reset();
+                }
+            }
             // Publish the decided state exactly once, either way.
             publish_gpu_surface(gpu_surface_.get(),
                                 gpu_surface_ && skia_surface_
@@ -706,14 +1015,14 @@ public:
             metal_view_.rootView = nullptr;
             metal_view_.onWindowChange = nil;
             metal_view_.onLayout = nil;
-            metal_view_.onActive = nil;
             [drag_drop_ invalidate];
         }
         // Publish the teardown while the surfaces are still alive, so a
         // consumer holding the raw pointer drops it here rather than on its
         // next frame.
         publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
-        release_gpu();
+        skia_surface_.reset();
+        gpu_surface_.reset();
         root_.set_frame_clock(nullptr);
     }
 
@@ -732,7 +1041,7 @@ public:
             if (pv && metal_view_) {
                 [pv addSubview:metal_view_];
                 // Display link starts via -didMoveToWindow → handle_window_change().
-                start_over();
+                needs_repaint_.store(true, std::memory_order_relaxed);
             }
         }
     }
@@ -761,12 +1070,11 @@ public:
     void set_nominal_frame_dt(float dt) { frame_pump_.set_nominal_dt(dt); }
 
     void tick(double frame_time) {
-        const auto alive = alive_;  // outlives a host that the callback destroys
-        if (!alive->load(std::memory_order_acquire)) return;
+        if (!alive_->load(std::memory_order_acquire)) return;
         // Pump idle (scripted poll: async results, timers, rAF) FIRST so any
         // request_repaint they trigger is seen below.
         if (idle_callback_) idle_callback_();
-        if (!alive->load(std::memory_order_acquire)) return;
+        if (!alive_->load(std::memory_order_acquire)) return;
 
         const auto tick_result = begin_host_frame(
             &root_, frame_clock_, frame_pump_, frame_time,
@@ -775,15 +1083,9 @@ public:
             advance_host_frame(&root_, frame_clock_, tick_result.dt);
             needs_repaint_.store(true, std::memory_order_relaxed);
         }
-        const auto now = render::FrameRetry::Clock::now();
-        if (gpu_lost()) replace_lost_gpu(now);
-        else if (gpu_start_.take_due(now)) restart_gpu(now);
-        if (!alive->load(std::memory_order_acquire)) return;
-        const bool draw = take_frame_request(needs_repaint_, retry_, now);
-        render::apply_display_rate_change((__bridge void*)display_link_,
-                                          rate_boost_.on_vsync(draw));
-        if (draw)
-            retry_.finish(render_frame(), now);
+        if (needs_repaint_.exchange(false, std::memory_order_relaxed)) {
+            render_frame();
+        }
     }
 
     void set_size(uint32_t w, uint32_t h) override {
@@ -802,7 +1104,7 @@ public:
                 skia_surface_->resize(w, h, static_cast<float>(scale_));
             }
         }
-        restart_frames(needs_repaint_, retry_);
+        needs_repaint_.store(true, std::memory_order_relaxed);
     }
 
     Size get_size() const override { return size_; }
@@ -817,18 +1119,6 @@ public:
     // through the same wgpu::Surface that paints the editor.
     render::GpuSurface* gpu_surface() const override {
         return gpu_surface_.get();
-    }
-
-    GpuCacheUsage gpu_cache_usage() const override {
-        if (!skia_surface_)
-            return {};
-        const auto bytes = skia_surface_->gpu_cache_bytes();
-        return {bytes.budgeted, bytes.purgeable};
-    }
-
-    void release_gpu_caches() override {
-        if (skia_surface_)
-            skia_surface_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
     }
 
     void set_idle_callback(std::function<void()> callback) override {
@@ -913,7 +1203,6 @@ public:
 private:
     View& root_;
     Size size_;
-    std::uint32_t background_rgb_ = kEditorHostClearRgb;  ///< Options::background_rgb
     VellumMetalPluginView* metal_view_ = nil;
     VellumIOSDragDrop* drag_drop_ = nil;
     std::unique_ptr<render::GpuSurface> gpu_surface_;
@@ -922,15 +1211,6 @@ private:
     // Measured-dt source, fed by the CADisplayLink's targetTimestamp.
     HostFramePump frame_pump_;
     std::atomic<bool> needs_repaint_{false};
-    // Redraws a failed frame after a delay, a limited number of times.
-    render::FrameRetry retry_;
-    // An editor whose first start fails is replaced by one that draws on the CPU,
-    // so this only repeats a start that follows a lost GPU.
-    render::GpuStart gpu_start_;
-    render::GpuDevice gpu_device_;  // gpu_surface_'s, to ask whether it was lost
-    render::GpuLossRecovery gpu_loss_;
-    // Requests the panel maximum frame rate while frames are drawn.
-    render::DisplayRateBoost rate_boost_;
     CADisplayLink* display_link_ = nil;
     VellumIOSPluginDisplayLinkTarget* display_link_target_ = nil;
     std::function<void()> idle_callback_;
@@ -962,7 +1242,7 @@ private:
         if (metal_view_.window) {
             scale_ = current_scale();
             start_display_link();
-            restart_frames(needs_repaint_, retry_);
+            needs_repaint_.store(true, std::memory_order_relaxed);
         } else {
             stop_display_link();
         }
@@ -995,7 +1275,6 @@ private:
 
     void stop_display_link() {
         frame_pump_.suspend();
-        render::apply_display_rate_change((__bridge void*)display_link_, rate_boost_.on_stop());
         @autoreleasepool {
             if (display_link_) {
                 [display_link_ invalidate];
@@ -1008,88 +1287,17 @@ private:
         }
     }
 
-    // Creates the surfaces at the editor's present size. False leaves neither.
-    // GpuSurface takes physical pixels, SkiaSurface the logical size and the scale.
-    bool start_gpu() {
-        gpu_surface_ = render::GpuSurface::create_dawn();
-        render::GpuSurface::Config gpu_cfg{};
-        gpu_cfg.width = static_cast<uint32_t>(size_.width * scale_);
-        gpu_cfg.height = static_cast<uint32_t>(size_.height * scale_);
-        gpu_cfg.native_surface_handle = (__bridge void*)[metal_view_ metalLayer];
-        if (gpu_surface_ && gpu_surface_->initialize(gpu_cfg)) {
-            render::SkiaSurface::Config skia_cfg{};
-            skia_cfg.width = size_.width;
-            skia_cfg.height = size_.height;
-            skia_cfg.scale_factor = static_cast<float>(scale_);
-            skia_surface_ = render::SkiaSurface::create(*gpu_surface_, skia_cfg);
-            if (skia_surface_ && watch_gpu()) return true;
-        }
-        release_gpu();
-        return false;
-    }
-
-    bool gpu_lost() const { return gpu_surface_ && gpu_device_.is_lost(); }
-
-    // Keeps the new surface's device, to notice when it is lost.
-    bool watch_gpu() {
-        auto device = render::GpuDevice::from_surface(*gpu_surface_);
-        if (!device) return false;
-        gpu_device_ = std::move(device).value();
-        return true;
-    }
-
-    void release_gpu() {
-        gpu_device_ = {};
-        skia_surface_.reset();
-        gpu_surface_.reset();
-    }
-
-    // Whoever draws with the surface hears that it goes while it still exists, and
-    // may destroy this host then. The layer takes one surface at a time.
-    void replace_lost_gpu(render::GpuStart::Clock::time_point now) {
-        const auto alive = alive_;
-        const bool again = gpu_loss_.may_restart();
-        if (again)
-            runtime::log_warn("Plug-in editor: the GPU was lost, starting it again");
-        else
-            runtime::log_error("Plug-in editor: the GPU was lost again and again; the editor "
-                               "tries once more when the app becomes active");
-        publish_gpu_surface(nullptr,
-                            again ? GpuSurfaceState::pending : GpuSurfaceState::unavailable);
-        if (!alive->load(std::memory_order_acquire)) return;
-        release_gpu();
-        if (again) restart_gpu(now);
-    }
-
-    // May destroy this host, through publish_gpu_surface().
-    void restart_gpu(render::GpuStart::Clock::time_point now) {
-        if (gpu_start_.attempt(now, [this] { return start_gpu(); })) {
-            restart_frames(needs_repaint_, retry_);
-            publish_gpu_surface(gpu_surface_.get(), GpuSurfaceState::ready);
-        } else if (!gpu_start_.pending()) {
-            runtime::log_error("Plug-in editor: the GPU did not start again");
-            publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
-        }
-    }
-
-    // For an editor that is attached or whose app becomes active.
-    void start_over() {
-        gpu_loss_.reset();
-        if (!skia_surface_) gpu_start_.allow_retries(render::GpuStart::Clock::now());
-        restart_frames(needs_repaint_, retry_);
-    }
-
-    render::FrameOutcome render_frame() {
-        if (!gpu_surface_ || !skia_surface_) return render::FrameOutcome::failed;
-        if (!gpu_surface_->begin_frame()) return render::FrameOutcome::failed;
+    void render_frame() {
+        if (!gpu_surface_ || !skia_surface_) return;
+        if (!gpu_surface_->begin_frame()) return;
 
         auto* cv = skia_surface_->begin_frame();
         if (cv) {
             const float bw = static_cast<float>(size_.width);
             const float bh = static_cast<float>(size_.height);
-            // The editor's own background first, at host bounds: the whole
-            // frame until the document mounts, the letterbox bars after.
-            cv->set_fill_color(canvas::Color::hex(background_rgb_));
+            // Clear at host bounds first so any design-viewport letterbox bars
+            // share the design background color.
+            cv->set_fill_color(canvas::Color::rgba8(30, 30, 46));
             cv->fill_rect(0, 0, bw, bh);
 
             float sx, sy, tx, ty;
@@ -1126,15 +1334,12 @@ private:
 #if SK_MILESTONE >= 160
         const auto submitted =
             cv ? skia_surface_->end_frame() : skia_surface_->last_frame_outcome();
-        const auto outcome = skia_surface_->present_frame(*gpu_surface_, submitted);
-        // Dawn takes work for a lost GPU without an error, and shows nothing.
-        if (gpu_lost()) return render::FrameOutcome::failed;
-        gpu_loss_.frame_shown();
-        return outcome;
+        const auto presented = skia_surface_->present_frame(*gpu_surface_, submitted);
+        if (render::settle_frame(presented).request_repaint)
+            needs_repaint_.store(true, std::memory_order_relaxed);
 #else
         skia_surface_->end_frame();
         gpu_surface_->end_frame();
-        return render::FrameOutcome::presented;
 #endif
     }
 };
@@ -1158,24 +1363,34 @@ private:
 
 #endif // VELLUM_HAS_SKIA
 
-namespace vellum::view::detail {
+namespace vellum::view {
 
-// PluginViewHost::create() (src/plugin_view_host.cpp) calls this and binds the
-// host it returns to the view tree.
-std::unique_ptr<PluginViewHost> make_platform_plugin_view_host(
-    View& root, const PluginViewHost::Options& options) {
+// Factory functions
+std::unique_ptr<PluginViewHost> PluginViewHost::create(View& root, Size size) {
+    auto host = std::make_unique<IOSPluginViewHost>(root, size);
+    root.set_plugin_view_host(host.get());
+    return host;
+}
+
+std::unique_ptr<PluginViewHost> PluginViewHost::create(View& root, const Options& options) {
 #ifdef VELLUM_HAS_SKIA
     if (options.use_gpu) {
         auto host = std::make_unique<IOSGpuPluginViewHost>(root, options);
-        if (host->is_gpu_backed()) return host;
+        if (host->is_gpu_backed()) {
+            root.set_plugin_view_host(host.get());
+            return host;
+        }
         // GPU init failed — fall back to the CoreGraphics host so the editor
         // never disappears. The runtime scream-guard in the adapter
         // (`warn_if_unexpected_cpu_fallback`) logs the mismatch loudly.
+        host.reset();
     }
 #endif
-    return std::make_unique<IOSPluginViewHost>(root, options.size);
+    auto host = std::make_unique<IOSPluginViewHost>(root, options.size);
+    root.set_plugin_view_host(host.get());
+    return host;
 }
 
-} // namespace vellum::view::detail
+} // namespace vellum::view
 
 #endif // TARGET_OS_IOS

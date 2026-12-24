@@ -166,9 +166,8 @@ def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
 def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]:
     """The desktop legs the release source enables.
 
-    A source from before the producer workflow existed has none, which its own
-    history must show. Any other source must carry both the workflow and a
-    readable table, so deleting the workflow cannot drop the legs unnoticed.
+    A source from before the producer workflow existed has none. Any other
+    source must carry both the workflow and a readable table.
     """
     if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("the release source is not a full commit")
@@ -183,13 +182,6 @@ def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]
     if DESKTOP_WORKFLOW not in present:
         if declares and desktop_legs_from_table(text):
             raise ValueError(f"the release source enables desktop legs without {DESKTOP_WORKFLOW}")
-        if subprocess.check_output(["git", "rev-parse", "--is-shallow-repository"], cwd=root, text=True).strip() != "false":
-            raise ValueError(f"a shallow clone cannot show whether the release source predates {DESKTOP_WORKFLOW}")
-        # Every parent is followed, so a merge that dropped the file is found too.
-        added = subprocess.check_output(["git", "log", "--full-history", "--diff-filter=A", "--format=%H", source, "--",
-                                         DESKTOP_WORKFLOW], cwd=root, text=True).split()
-        if added:
-            raise ValueError(f"the release source removed {DESKTOP_WORKFLOW}, which {added[0]} added")
         return []
     if not declares:
         raise ValueError(f"the release source has {DESKTOP_WORKFLOW} but no desktop release table")
@@ -353,7 +345,7 @@ def download_validation(root: Path, platforms: list[str], repository: str, run_i
 
 
 def download_source(root: Path, repository: str, run_id: int, name: str, platform: str,
-                    *, validated: bool) -> None:
+                    *, validated: bool, missing_ok: bool = False) -> bool:
     endpoint = f"repos/{repository}/actions"
     identity_name = "trusted-source-artifact.json"
     listing = subprocess.check_output([
@@ -365,6 +357,11 @@ def download_source(root: Path, repository: str, run_id: int, name: str, platfor
             isinstance(page, dict) and isinstance(page.get("artifacts"), list) for page in pages):
         raise ValueError("invalid source artifact listing")
     artifacts = [row for page in pages for row in page["artifacts"]]
+    if missing_ok:
+        if pages and not artifacts:
+            return False
+        if len(artifacts) != 1:
+            raise ValueError(f"expected one source artifact for {name}")
     rows = [row for row in artifacts if isinstance(row, dict) and row.get("expired") is not True]
     if len(rows) != 1 or rows[0].get("expired") is not False:
         raise ValueError(f"expected one active source artifact for {name}")
@@ -411,6 +408,7 @@ def download_source(root: Path, repository: str, run_id: int, name: str, platfor
             archive.extractall(target)
     if not validated:
         (root / identity_name).write_text(json.dumps(identity, sort_keys=True) + "\n", encoding="utf-8")
+    return True
 
 
 def download_universal(root: Path, repository: str, run_id: int, run_attempt: int) -> None:
@@ -464,11 +462,7 @@ def archives(version: str, platform: str) -> tuple[str, ...]:
 
 def sdk_assets(version: str, platform: str) -> tuple[str, ...]:
     sdk = archives(version, platform)[0]
-    if platform.startswith("darwin-"):
-        return sdk, sdk.removesuffix(".tar.gz") + "-provider.dSYM.zip"
-    if platform in ANDROID_PLATFORMS:
-        return sdk, sdk.removesuffix(".tar.gz") + "-symbols.zip"
-    return (sdk,)
+    return (sdk, sdk.removesuffix(".tar.gz") + "-provider.dSYM.zip") if platform.startswith("darwin-") else (sdk,)
 
 
 def validate_provider_dwarf(provider: Path, dwarf: Path, output=None) -> None:
@@ -497,14 +491,7 @@ def validate_provider_dwarf(provider: Path, dwarf: Path, output=None) -> None:
 
 
 def validate_provider_sidecar(archive: Path, sidecar: Path) -> dict:
-    """Validate the debug sidecar against the libraries of the SDK checked by this job."""
-    android = next((platform for platform in ANDROID_PLATFORMS
-                    if archive.name.endswith(f"-{platform}.tar.gz")), None)
-    if android:
-        from sdk_android_binaries import validate_symbols_archive
-        validate_symbols_archive(archive, sidecar, android)
-        return {"schema": "vellum.provider-debug.v1", "sdk_sha256": checksum_line(archive).split()[0],
-                "sidecar": sidecar.name, "sha256": checksum_line(sidecar).split()[0]}
+    """Validate the sidecar against the provider in the SDK checked by this job."""
     with tempfile.TemporaryDirectory(prefix="vellum-provider-debug-") as temporary:
         root = Path(temporary)
         with tarfile.open(archive, "r:gz") as sdk:
@@ -690,11 +677,6 @@ installed_gpu_package relocatable_cmake_package sterile_consumer_configure steri
 sterile_consumer_test installed_mirror_consumer installed_mirror_phase6_debts_inert
 installed_mirror_single_skia_provider""".split())
 INTEL_GPU_MIRROR_CHECKS = GPU_MIRROR_CHECKS | {"installed_x64_binaries", "installed_cli_identity"}
-# A mobile SDK's consumers are linked but not run, and its receipt says so.
-LINKED_GPU_MIRROR_CHECKS = (GPU_MIRROR_CHECKS - {"sterile_consumer_test", "installed_mirror_consumer"}
-                            | {"installed_mirror_consumer_linked"})
-IOS_GPU_MIRROR_CHECKS = LINKED_GPU_MIRROR_CHECKS | {
-    "installed_app_and_extension_linked", "installed_second_skia_refused", "other_ios_sdk_refused"}
 NATIVE_RELEASE_COMMANDS = ("build", "run", "test", "capture", "package")
 INERT_CHECKS = set("""no-widgets-gate-definition no-audio-headers no-audio-symbols
 name-only-forward-declarations no-pulp-kept-references plugin-view-host-exports""".split())
@@ -777,33 +759,15 @@ def check_mirror_debts(mirror: dict, proof: dict) -> None:
                 raise ValueError(f"SDK mirror symbol debt lacks inspection evidence for {key}")
 
 
-def gpu_mirror_checks(platform: str) -> set[str]:
-    """The checks a GPU + mirror SDK's installed receipt must carry, no more and no fewer."""
-    if platform in IOS_PLATFORMS:
-        return IOS_GPU_MIRROR_CHECKS
-    if platform in ANDROID_PLATFORMS:
-        return LINKED_GPU_MIRROR_CHECKS
-    return INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64" else GPU_MIRROR_CHECKS
-
-
-def linked_consumer_output(platform: str) -> str:
-    """What the receipt records for a mirror consumer no build host can run."""
-    return f"linked for {platform}, not run"
-
-
-def check_mirror(mirror: object, platform: str) -> None:
+def check_mirror(mirror: object) -> None:
     if not isinstance(mirror, dict) or set(mirror) != {
         "export_id", "origin_commit", "mirror_sha", "consumer_output", "consumer_ran",
         "two_providers_refused", "inertness", "debt_probe_includes",
     }:
         raise ValueError("SDK mirror receipt fields differ")
-    output = mirror["consumer_output"]
-    if platform in (*IOS_PLATFORMS, *ANDROID_PLATFORMS):
-        consumer = mirror["consumer_ran"] is False and output == linked_consumer_output(platform)
-    else:
-        consumer = (mirror["consumer_ran"] is True and isinstance(output, str)
-                    and output.startswith("mirror consumer: ok"))
-    if (not consumer or mirror["two_providers_refused"] is not True
+    if (mirror["consumer_ran"] is not True or mirror["two_providers_refused"] is not True
+            or not isinstance(mirror["consumer_output"], str)
+            or not mirror["consumer_output"].startswith("mirror consumer: ok")
             or not isinstance(mirror["export_id"], str) or not mirror["export_id"].strip()
             or any(not isinstance(mirror[key], str) or not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", mirror[key])
                    for key in ("origin_commit", "mirror_sha"))):
@@ -940,9 +904,10 @@ def assess_sdk(record: dict, schema: str, digest: str, version: str, platform: s
             artifact.get("claims"), sort_keys=True, allow_nan=False
         ):
             raise ValueError("SDK receipt claims differ from the verified artifact")
-        check_mirror(record["mirror"], platform)
+        check_mirror(record["mirror"])
         if not application:
-            if not success_checks(record.get("checks"), gpu_mirror_checks(platform)):
+            required = INTEL_GPU_MIRROR_CHECKS if platform == "darwin-x64" else GPU_MIRROR_CHECKS
+            if not success_checks(record.get("checks"), required):
                 raise ValueError("SDK receipt has incomplete installed checks")
             return
         rmlui = record["rmlui"]
@@ -1002,9 +967,6 @@ def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Pa
     if windows:
         libraries.update(path for path in installed_paths if path.parent == mirror / "bin"
                          and path.suffix.lower() == ".dll")
-    if platform in IOS_PLATFORMS:
-        libraries.update(path for path in installed_paths if path.parent == PurePosixPath("sdk/lib")
-                         and path.suffix == ".a")
     image_paths = libraries | images
     consumer = "vellum-mirror-consumer.exe" if windows else "vellum-mirror-consumer"
     expected_images = {path.name for path in image_paths} | {consumer}

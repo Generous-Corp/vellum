@@ -401,8 +401,6 @@ vellum_add_framework_test(stationary-hover
 vellum_add_framework_test(design-import-locale
     SOURCES design_import_locale_test.cpp
     UNITS Vellum::MirrorView_core)
-# A host without the German locale skips the case that needs it.
-set_tests_properties(vellum.framework.design-import-locale PROPERTIES SKIP_RETURN_CODE 77)
 
 vellum_add_framework_test(text-shaper-break-anywhere
     SOURCES text_shaper_break_anywhere_test.cpp
@@ -414,21 +412,8 @@ vellum_add_framework_test(host-pointer-session
     SOURCES host_pointer_session_test.cpp
     UNITS Vellum::MirrorView_core)
 
-# The Android host's touch routing, without Android.
-vellum_add_framework_test(android-touch-router
-    SOURCES android_touch_router_test.cpp
-    UNITS Vellum::MirrorView_core)
-
-# Stopping an editor's input from another thread, without a window.
-vellum_add_framework_test(stop-input
-    SOURCES stop_input_test.cpp
-    UNITS Vellum::MirrorView_core)
-
 vellum_add_framework_test(pointer-input
     SOURCES pointer_input_test.cpp
-    UNITS Vellum::MirrorView_core)
-vellum_add_framework_test(wheel-scroll
-    SOURCES wheel_scroll_test.cpp
     UNITS Vellum::MirrorView_core)
 
 vellum_add_framework_test(widget-bridge
@@ -778,7 +763,7 @@ vellum_add_framework_test(knob-fine-drag
 
 # The view-script unit runs the sealed V8 provider (VELLUM_ENABLE_V8). Without
 # V8 the same test is the control: it must still run to completion and fail
-# exactly its eight V8 cases while its QuickJS case passes, which proves the
+# exactly its seven V8 cases while its QuickJS case passes, which proves the
 # checks see a build that does not link V8.
 vellum_add_framework_test(v8-engine
     SOURCES v8_engine_test.cpp
@@ -802,26 +787,6 @@ if(VELLUM_ENABLE_DRACO)
 else()
     target_compile_definitions(vellum-framework-draco-decoder-test PRIVATE VELLUM_TEST_EXPECT_DRACO=0)
 endif()
-
-# A GPU probe skips (exit 77) without a device, except in the GPU lane
-# (VELLUM_REQUIRE_GPU=ON), where the same condition fails and a negative
-# control forces it to prove the probe reports a failure, not a skip.
-function(vellum_framework_gpu_probe name)
-    set(_target "vellum-framework-${name}-test")
-    if(VELLUM_REQUIRE_GPU)
-        target_compile_definitions(${_target} PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
-        add_test(NAME vellum.framework.${name}-required-failure
-            COMMAND "${CMAKE_COMMAND}"
-                -DTEST_EXECUTABLE=$<TARGET_FILE:${_target}>
-                -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_GPU_UNAVAILABLE=1
-                -DEXPECTED_OUTPUT=FAIL
-                -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
-        set_tests_properties(vellum.framework.${name}-required-failure
-            PROPERTIES LABELS framework)
-    else()
-        set_tests_properties(vellum.framework.${name} PROPERTIES SKIP_RETURN_CODE 77)
-    endif()
-endfunction()
 
 # The scripted WebGPU binding against a headless Dawn device (the Null
 # adapter). The provider exports the gpu_runtime surface ABI, so these tests
@@ -884,12 +849,30 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
     else()
         set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES SKIP_RETURN_CODE 77)
     endif()
+    # A GPU probe skips (exit 77) without a device, except in the GPU lane
+    # (VELLUM_REQUIRE_GPU=ON), where the same condition fails and a negative
+    # control forces it to prove the probe reports a failure, not a skip.
+    function(vellum_framework_gpu_probe name)
+        set(_target "vellum-framework-${name}-test")
+        if(VELLUM_REQUIRE_GPU)
+            target_compile_definitions(${_target} PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
+            add_test(NAME vellum.framework.${name}-required-failure
+                COMMAND "${CMAKE_COMMAND}"
+                    -DTEST_EXECUTABLE=$<TARGET_FILE:${_target}>
+                    -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_GPU_UNAVAILABLE=1
+                    -DEXPECTED_OUTPUT=FAIL
+                    -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+            set_tests_properties(vellum.framework.${name}-required-failure
+                PROPERTIES LABELS framework)
+        else()
+            set_tests_properties(vellum.framework.${name} PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
+    endfunction()
     # SkiaSurface frames, retained layers, the persistent scene and readback.
     vellum_add_framework_test(skia-surface-frames
         SOURCES skia_surface_frames_test.cpp
         UNITS Vellum::MirrorRender_2d Vellum::DawnHeaders Vellum::Gpu)
     target_include_directories(vellum-framework-skia-surface-frames-test PRIVATE
-        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/ios"
         "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
     vellum_framework_gpu_probe(skia-surface-frames)
     # Canvas path fills and strokes rasterized on the device and read back.
@@ -1351,7 +1334,7 @@ vellum_add_framework_test(widget-bridge-param-model
 # that must also pass (an unexported path, and a run with the resize and the
 # click left out).
 set(_vellum_linux_host_sources linux_atspi_tree_test.cpp linux_sdl_window_x11_test.cpp
-    linux_plugin_view_host_x11_test.cpp linux_plugin_view_host_x11_pixels_test.cpp)
+    linux_plugin_view_host_x11_test.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     find_package(X11 REQUIRED COMPONENTS Xtst)
     vellum_add_framework_test(linux-atspi-tree
@@ -1363,15 +1346,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     vellum_add_framework_test(linux-plugin-view-host-x11
         SOURCES linux_plugin_view_host_x11_test.cpp
         UNITS Vellum::MirrorView_core)
-    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-test PRIVATE X11::X11 X11::Xtst)
-    # Reads the editor back from the DAW's window, so it needs a GPU.
-    vellum_add_framework_test(linux-plugin-view-host-x11-pixels
-        SOURCES linux_plugin_view_host_x11_pixels_test.cpp
-        UNITS Vellum::MirrorView_core)
-    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-pixels-test PRIVATE X11::X11 X11::Xtst)
-    vellum_framework_gpu_probe(linux-plugin-view-host-x11-pixels)
-    set_tests_properties(vellum.framework.linux-plugin-view-host-x11-pixels PROPERTIES
-        LABELS "framework;linux-host" TIMEOUT 120)
+    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-test PRIVATE X11::X11)
     target_link_libraries(vellum-framework-linux-sdl-window-x11-test PRIVATE X11::X11 X11::Xtst)
     add_test(NAME vellum.framework.linux-sdl-window-x11-control
         COMMAND vellum-framework-linux-sdl-window-x11-test --control)
@@ -1417,60 +1392,17 @@ if(WIN32)
         SOURCES windows_accessibility_test.cpp
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-windows-accessibility-test PRIVATE ole32 oleaut32)
-    vellum_add_framework_test(windows-editor-pointer
-        SOURCES windows_editor_pointer_test.cpp
-        UNITS Vellum::MirrorView_core)
-    # These share the desktop's cursor, focus and topmost windows.
-    set_tests_properties(vellum.framework.windows-editor-pointer
-        PROPERTIES RESOURCE_LOCK windows-desktop)
-    vellum_add_framework_test(windows-editor-keyboard
-        SOURCES windows_editor_keyboard_test.cpp
-        UNITS Vellum::MirrorView_core)
-    set_tests_properties(vellum.framework.windows-editor-keyboard
-        PROPERTIES RESOURCE_LOCK windows-desktop)
-    vellum_add_framework_test(windows-editor-frames
-        SOURCES windows_editor_frames_test.cpp
-        UNITS Vellum::MirrorView_core)
-    set_tests_properties(vellum.framework.windows-editor-frames
-        PROPERTIES RESOURCE_LOCK windows-desktop)
-    vellum_add_framework_test(windows-editor-cpu-paint
-        SOURCES windows_editor_cpu_paint_test.cpp
-        UNITS Vellum::MirrorView_core Vellum::DawnHeaders)
-    set_tests_properties(vellum.framework.windows-editor-cpu-paint
-        PROPERTIES RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77)
-    vellum_add_framework_test(windows-editor-drop
-        SOURCES windows_editor_drop_test.cpp
-        UNITS Vellum::MirrorView_core)
-    set_tests_properties(vellum.framework.windows-editor-drop
-        PROPERTIES RESOURCE_LOCK windows-desktop)
-    target_link_libraries(vellum-framework-windows-editor-drop-test PRIVATE ole32 shell32)
-    vellum_add_framework_test(windows-editor-stop-input
-        SOURCES windows_editor_stop_input_test.cpp
-        UNITS Vellum::MirrorView_core)
-    set_tests_properties(vellum.framework.windows-editor-stop-input
-        PROPERTIES RESOURCE_LOCK windows-desktop TIMEOUT 120)
-    target_link_libraries(vellum-framework-windows-editor-stop-input-test
-        PRIVATE ole32 oleaut32)
-    vellum_add_framework_test(windows-sdl-window-wheel
-        SOURCES windows_sdl_window_wheel_test.cpp
-        UNITS Vellum::MirrorView_core)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-        windows_accessibility_test.cpp windows_editor_pointer_test.cpp
-        windows_editor_keyboard_test.cpp windows_editor_frames_test.cpp
-        windows_editor_cpu_paint_test.cpp windows_editor_drop_test.cpp
-        windows_sdl_window_wheel_test.cpp windows_editor_stop_input_test.cpp)
+        windows_accessibility_test.cpp)
 endif()
 
 # The Windows editor's pointer, keyboard and surface-lifecycle logic carries no
 # <windows.h>, so these run on every platform rather than only on Windows.
-vellum_add_framework_test(host-window-input
-    SOURCES host_window_input_test.cpp
+vellum_add_framework_test(win-plugin-input-router
+    SOURCES win_plugin_input_router_test.cpp
     UNITS Vellum::MirrorView_core)
 
-vellum_add_framework_test(editor-keyboard
-    SOURCES editor_keyboard_test.cpp
-    UNITS Vellum::MirrorView_core)
 vellum_add_framework_test(win-pointer-input
     SOURCES win_pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)
@@ -1629,27 +1561,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     # window is never ordered in.
     vellum_add_framework_test(plugin-view-host-wheel
         SOURCES plugin_view_host_wheel_test.mm
-        UNITS Vellum::MirrorView_core Vellum::MirrorView_script)
+        UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-plugin-view-host-wheel-test PRIVATE
         "-framework AppKit")
     set_tests_properties(vellum.framework.plugin-view-host-wheel PROPERTIES TIMEOUT 60)
-
-    # An editor whose input is stopped from another thread; the window is never
-    # ordered in.
-    vellum_add_framework_test(plugin-view-host-stop-input
-        SOURCES plugin_view_host_stop_input_test.mm
-        UNITS Vellum::MirrorView_core)
-    target_link_libraries(vellum-framework-plugin-view-host-stop-input-test PRIVATE
-        "-framework AppKit")
-    set_tests_properties(vellum.framework.plugin-view-host-stop-input PROPERTIES TIMEOUT 120)
-
-    # The same events through the SDL window, which is never shown.
-    vellum_add_framework_test(mac-sdl-window-wheel
-        SOURCES mac_sdl_window_wheel_test.mm
-        UNITS Vellum::MirrorView_core)
-    target_link_libraries(vellum-framework-mac-sdl-window-wheel-test PRIVATE
-        "-framework AppKit")
-    set_tests_properties(vellum.framework.mac-sdl-window-wheel PROPERTIES TIMEOUT 60)
 
     vellum_add_framework_test(plugin-view-host-prewarm
         SOURCES plugin_view_host_prewarm_test.mm
@@ -1729,7 +1644,6 @@ else()
         macos_accessibility_roles_test.mm macos_text_accessibility_test.mm
         macos_window_host_accessibility_test.mm
         web_view_test.mm plugin_view_host_cursor_test.mm plugin_view_host_wheel_test.mm
-        mac_sdl_window_wheel_test.mm plugin_view_host_stop_input_test.mm
         plugin_view_host_native_child_test.mm
         plugin_view_host_prewarm_test.mm
         plugin_view_host_key_ownership_test.mm
@@ -1740,11 +1654,10 @@ else()
         plugin_view_host_stationary_hover_test.mm)
 endif()
 
-# iOS-only: compiled by tools/mirror/consumer/ios-auv3 and ios-installed against
-# the iOS SDKs, never by this macOS tree. Naming them here keeps the guard below
-# honest.
+# iOS-only: compiled by tools/mirror/consumer/ios-auv3 against the iOS simulator
+# SDK, never by this macOS tree. Naming it here keeps the guard below honest.
 set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES
-    ios_au_editor_controller_test.mm ios_installed_app_test.mm)
+    ios_au_editor_controller_test.mm)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_executable(vellum-framework-accessibility-geometry-test accessibility_geometry_test.mm)

@@ -7,9 +7,6 @@
 namespace vellum::graphics::testing {
 void oom_during_submits(std::uint32_t count) noexcept;
 void oom_during_effect_allocations(std::uint32_t count) noexcept;
-void reject_submits(std::uint32_t count) noexcept;
-void submit_invalid_command_buffers(std::uint32_t count) noexcept;
-std::uint64_t gpu_diagnostics_emitted() noexcept;
 }
 #endif
 #include "support/scene_capture_harness.hpp"
@@ -663,50 +660,6 @@ void oom_retries_once_and_preserves_output_size() {
            "uncaptured OOM keeps the original Dawn device");
 }
 
-// Dawn drops the work of a submission that raises an error, so the frame did not
-// draw. It fails once, on the same device, and the next one repaints in full.
-void a_rejected_submission_fails_its_frame() {
-    auto device = make_device();
-    auto surface = device ? make_surface(device) : nullptr;
-    const Scene scene = base_scene();
-    if (!surface || !render(*surface, scene, "the frame before the rejection renders")) return;
-    const auto before = surface->frame_stats().frame;
-    hooks::reject_submits(1);
-    std::string error;
-    expect(!surface->render_incremental(scene, &error) &&
-               error.find("Dawn rejected") != std::string::npos &&
-               surface->frame_stats().frame == before,
-           "a frame whose submission raises a validation error fails", error);
-    hooks::reject_submits(0);
-    if (!render(*surface, scene, "the next frame renders")) return;
-    expect(surface->frame_stats().full_repaint_reason == FullRepaintReason::previous_frame_failed,
-           "the frame after a rejection repaints in full", describe(surface->frame_stats()));
-    expect_matches_fresh(*surface, scene, "the frame after a rejection is complete");
-    expect(device->recovery_stats().generation == 1U && device->recovery_stats().losses == 0U,
-           "a rejected submission keeps the device", describe(device->recovery_stats()));
-}
-
-// One invalid command makes Dawn drop its whole command buffer. That must be
-// reported and must fail the frame, and a valid frame must report nothing.
-void an_invalid_command_buffer_is_reported() {
-    auto surface = make_surface();
-    const Scene scene = base_scene();
-    if (!surface) return;
-    const auto before = hooks::gpu_diagnostics_emitted();
-    if (!render(*surface, scene, "a valid frame renders")) return;
-    const auto clean = hooks::gpu_diagnostics_emitted();
-    expect(clean == before, "a valid frame reports no GPU error");
-    hooks::submit_invalid_command_buffers(1);
-    std::string error;
-    expect(!surface->render_incremental(scene, &error) &&
-               error.find("Dawn rejected") != std::string::npos,
-           "a frame submitted with an invalid command buffer fails", error);
-    hooks::submit_invalid_command_buffers(0);
-    expect(hooks::gpu_diagnostics_emitted() > clean, "the invalid command buffer is reported");
-    if (!render(*surface, scene, "the next frame renders")) return;
-    expect_matches_fresh(*surface, scene, "the frame after an invalid command buffer is complete");
-}
-
 void effect_allocation_failure_retries_through_dawn_pressure() {
     auto device = make_device();
     auto surface = device ? make_surface(device) : nullptr;
@@ -821,8 +774,6 @@ int main() {
         loss_during_a_frame();
 #if SK_MILESTONE >= 160
         oom_retries_once_and_preserves_output_size();
-        a_rejected_submission_fails_its_frame();
-        an_invalid_command_buffer_is_reported();
         effect_allocation_failure_retries_through_dawn_pressure();
         two_editors_keep_distinct_devices_and_drop_stale_readback();
 #endif

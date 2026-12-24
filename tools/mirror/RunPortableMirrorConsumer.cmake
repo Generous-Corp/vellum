@@ -290,6 +290,28 @@ else()
     message(STATUS "NOT CHECKED on Windows: Dawn proc-table references and the weak Tint conflict (ELF and Mach-O only)")
 endif()
 
+# The inertness check reads how the consumer was compiled and which headers it
+# read. Visual Studio's generator records neither, so there Ninja builds it and the
+# consumers after it, with the same compiler in its Visual Studio environment.
+if(VELLUM_GENERATOR MATCHES "^Visual Studio")
+    set(_vcvars vcvars64.bat)
+    if(VELLUM_GENERATOR_PLATFORM MATCHES "^[Aa][Rr][Mm]64$")
+        set(_vcvars vcvarsarm64.bat)
+    endif()
+    file(TO_NATIVE_PATH "${VELLUM_GENERATOR_INSTANCE}/VC/Auxiliary/Build/${_vcvars}" _vcvars)
+    file(TO_NATIVE_PATH "${_work}/msvc-environment.cmd" _environment)
+    file(WRITE "${_work}/msvc-environment.cmd"
+        "@call \"${_vcvars}\" >nul || exit /b 1\r\n@set\r\n")
+    _run("Visual Studio environment" cmd /d /c "${_environment}")
+    foreach(_name "[Pp][Aa][Tt][Hh]" INCLUDE LIB LIBPATH VCToolsInstallDir)
+        if(NOT "\n${_last_stdout}" MATCHES "\n(${_name})=([^\r\n]+)")
+            message(FATAL_ERROR "mirror consumer test: ${_vcvars} sets no ${_name}")
+        endif()
+        set(ENV{${CMAKE_MATCH_1}} "${CMAKE_MATCH_2}")
+    endforeach()
+    set(_generator -G Ninja "-DCMAKE_CXX_COMPILER=${VELLUM_CXX_COMPILER}")
+endif()
+
 # The debts of the packaged headers, compiled and linked into the consumer.
 _run("debt probe" "${Python3_EXECUTABLE}" "${_mirror_tools}/verify_mirror_inertness.py"
     --prefix "${_prefix}" --install-libdir "${VELLUM_INSTALL_LIBDIR}" ${_view_audio_args}
@@ -298,9 +320,14 @@ _build_consumer("consumer" "${_mirror_tools}/consumer" "${_work}/consumer"
     "-DVELLUM_MIRROR_DEBT_PROBE=${_work}/debt_probe.cpp")
 set(_consumer_image "${_work}/consumer/bin/vellum-mirror-consumer${_exe}")
 _run("consumer run" "${_consumer_image}" "${VELLUM_MIRROR_ORIGIN}")
+# The proof reads the images of one machine type, x64 unless told otherwise.
+set(_target_args)
+if(NOT _elf AND VELLUM_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64)$")
+    set(_target_args --target windows-arm64)
+endif()
 _run("mirror inertness" "${Python3_EXECUTABLE}" "${_mirror_tools}/verify_mirror_inertness.py"
     --prefix "${_prefix}" --install-libdir "${VELLUM_INSTALL_LIBDIR}" ${_view_audio_args}
-    --consumer-build "${_work}/consumer" --image "${_consumer_image}"
+    --consumer-build "${_work}/consumer" --image "${_consumer_image}" ${_target_args}
     --output "${_work}/inertness.json")
 
 if(_elf)

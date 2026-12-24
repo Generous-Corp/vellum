@@ -27,7 +27,6 @@
 #include <vellum/view/widgets.hpp>
 #include <vellum/render/frame_trace_adapter.hpp>
 #include <vellum/runtime/trace.hpp>
-#include "../cpu_editor_frame.hpp"
 #include "mac_gpu_host_config.h"
 #include "window_host_mac_internal.hpp"
 #include "window_host_mac_metal_view.h"
@@ -57,12 +56,6 @@
 #include <system_error>
 #include <thread>
 #include <vector>
-
-// The macOS device layer is gpu-runtime's. Declared in its private
-// detail/editor_dawn_procs.hpp.
-namespace gpu_runtime {
-bool ensure_editor_dawn_procs(std::string* error);
-}
 
 // Provided by the accessibility units compiled into this image: the window-host
 // element tree and the painted-text element lookup.
@@ -208,15 +201,18 @@ void install_view_accessibility() {
 // chain, so the host's own handling (transport, Musical Typing, accelerators)
 // sees every key. Merely having a focused knob or button never qualifies.
 
-// The rules are shared with the other platforms: see plugin_key_routing.hpp.
+View* focused_under(View* root) { return root ? focused_input_under_root(*root) : nullptr; }
 
 bool text_input_focused(View* root) {
-    View* focus = root ? focused_input_under_root(*root) : nullptr;
+    View* focus = focused_under(root);
     return focus != nullptr && focus->accepts_text_input();
 }
 
 bool editor_should_hold_keyboard(View* root) {
-    return root != nullptr && editor_needs_keyboard(*root);
+    View* focus = focused_under(root);
+    if (focus != nullptr && (focus->accepts_text_input() || focus->accepts_navigation_input()))
+        return true;
+    return root != nullptr && root_overlay_owns_keyboard(*root);
 }
 
 constexpr char kPriorResponderKey = 0;
@@ -271,9 +267,13 @@ void end_editor_key_input(NSView* host) {
     CFAutorelease(CFRetain((__bridge CFTypeRef)host));
     objc_setAssociatedObject(host, &kPriorResponderKey, nil, OBJC_ASSOCIATION_RETAIN);
     forget_forwarded_presses(host);
-    View* root = [(VellumMirrorView*)host inputRoot];
+    View* root = ((VellumMirrorView*)host).rootView;
     if (root == nullptr) return;
-    if (!end_editor_key_input(*root)) return;
+    View* focus = focused_under(root);
+    if (focus == nullptr || (!focus->accepts_text_input() && !focus->accepts_navigation_input()))
+        return;
+    focus->release_input_focus();
+    focus->on_focus_changed(false);
     if (((VellumMirrorView*)host).rootView != root) return;  // the callback closed the editor
     [host setNeedsDisplay:YES];
 }
@@ -304,9 +304,9 @@ NSResponder* live_prior_responder(NSNumber* saved, NSWindow* win) {
 // inside the editor does.
 void sync_key_focus(NSView* host, bool from_frame = false) {
     NSWindow* win = host.window;
-    View* root = [(VellumMirrorView*)host inputRoot];
+    View* root = ((VellumMirrorView*)host).rootView;
     if (win == nil) return;
-    View* focus = root ? focused_input_under_root(*root) : nullptr;
+    View* focus = focused_under(root);
     const bool focus_needs_keys =
         focus != nullptr && (focus->accepts_text_input() || focus->accepts_navigation_input());
     if (g_key_forwarding_view == host) return;
@@ -375,30 +375,172 @@ bool is_command_or_control(NSEvent* event) {
     return (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
 }
 
-bool editor_keeps_key(View* root, NSEvent* event) {
-    return root != nullptr &&
-           editor_keeps_key(*root, mac_geometry::key_code_from_ns(event.keyCode),
-                            mac_geometry::modifiers_from_ns_flags(event.modifierFlags));
+// The topmost ModalOverlay on screen under `view`, or nullptr. Topmost = last
+// child wins, depth first, as it is painted; a hidden subtree is not on screen.
+ModalOverlay* topmost_modal_overlay(View* view) {
+    if (view == nullptr || !view->visible()) return nullptr;
+    for (std::size_t i = view->child_count(); i > 0; --i)
+        if (ModalOverlay* modal = topmost_modal_overlay(view->child_at(i - 1))) return modal;
+    return dynamic_cast<ModalOverlay*>(view);
 }
 
-// Offers a kept key to the open dialog (see route_modal_key). Returns false
-// when the window view's own key handling should run.
+// The modal dialog on screen under `root`, or nullptr. A dialog is what the
+// framework already treats as modal for pointer input: a ModalOverlay, or the
+// active claimed overlay whose accessible role is dialog (role="dialog" or
+// role="alertdialog" in a scripted UI). A claimed popover with any other role
+// is a menu for keyboard purposes.
+View* open_modal_dialog(View* root) {
+    if (root == nullptr) return nullptr;
+    if (ModalOverlay* modal = topmost_modal_overlay(root)) return modal;
+    auto* state = root->existing_interaction();
+    View* overlay = state != nullptr ? state->active_overlay : nullptr;
+    if (overlay == nullptr || overlay->access_role() != View::AccessRole::dialog) return nullptr;
+    View* top = overlay;
+    for (View* v = overlay; v != nullptr; v = v->parent()) {
+        if (!v->visible()) return nullptr;
+        top = v;
+    }
+    return top == root ? overlay : nullptr;
+}
+
+// The keys a modal dialog keeps: the user is working in it, so Tab and
+// Shift-Tab move between its controls, Space and Enter press the focused one,
+// Escape dismisses it and the arrows adjust or move. No chord is kept.
+bool is_modal_dialog_key(KeyCode key, std::uint16_t modifiers) {
+    constexpr std::uint16_t kChordModifiers = kModCtrl | kModAlt | kModMeta | kModCmd;
+    if ((modifiers & kChordModifiers) != 0) return false;
+    return key == KeyCode::tab || key == KeyCode::space || key == KeyCode::enter ||
+           key == KeyCode::escape || key == KeyCode::left || key == KeyCode::right ||
+           key == KeyCode::up || key == KeyCode::down;
+}
+
+// While the editor holds the keyboard, does it keep this key or hand it on?
+//
+// - A focused text field keeps every key except a Command or Control chord,
+//   because any printable character is its content.
+// - An open menu, list box or combo popup, or a scripted navigation claim,
+//   keeps only the arrows, Home, End, Enter and Escape. It is a transient
+//   choice, so Musical Typing, its octave and velocity keys, Tab and Space for
+//   transport all go to the DAW while it is open. A navigation-set key belongs
+//   to the open interaction even when it does not act on that key.
+// - A modal dialog keeps Tab, Shift-Tab, Space, Enter, Escape and the arrows,
+//   so keyboard users can move through and operate its controls. Every other
+//   key, Musical Typing included, goes to the DAW. A menu opened inside the
+//   dialog takes the menu rule while it is open.
+// The modal dialog whose key rule applies now, or nullptr when a text field,
+// an open menu or a navigation claim has the keyboard instead.
+// The open dialog that governs the keyboard, or nullptr when an open menu or a
+// focused navigation view has it instead. A text field inside the dialog still
+// takes its own keys; only Tab is shared with the dialog (see handle_modal_key).
+bool is_inside(View* view, View* ancestor) {
+    for (View* v = view; v != nullptr; v = v->parent())
+        if (v == ancestor) return true;
+    return false;
+}
+
+View* dialog_holding_keys(View* root) {
+    View* dialog = open_modal_dialog(root);
+    if (dialog == nullptr) return nullptr;
+    // A menu or navigation view inside the dialog takes the menu rule while
+    // it is open. One behind the dialog is inert and never takes the keys.
+    View* focus = focused_under(root);
+    // active_popup_in answers for the whole tree, so check containment here.
+    if (is_inside(ComboBox::active_popup_in(*root), dialog) ||
+        (focus != nullptr && !focus->accepts_text_input() &&
+         focus->accepts_navigation_input() && is_inside(focus, dialog)))
+        return nullptr;
+    return dialog;
+}
+
+// A focused text field owns the keys only when no dialog is open, or when the
+// field is inside the dialog. A field left focused behind a dialog is inert,
+// like the rest of the content behind it.
+bool text_field_owns_keys(View* root) {
+    if (!text_input_focused(root)) return false;
+    View* dialog = open_modal_dialog(root);
+    return dialog == nullptr || is_inside(focused_under(root), dialog);
+}
+
+View* modal_owning_keys(View* root) {
+    if (root == nullptr || text_field_owns_keys(root)) return nullptr;
+    return dialog_holding_keys(root);
+}
+
+bool editor_keeps_key(View* root, NSEvent* event) {
+    if (text_field_owns_keys(root)) return !is_command_or_control(event);
+    const KeyCode key = mac_geometry::key_code_from_ns(event.keyCode);
+    const std::uint16_t mods = mac_geometry::modifiers_from_ns_flags(event.modifierFlags);
+    if (modal_owning_keys(root) != nullptr) return is_modal_dialog_key(key, mods);
+    return is_plugin_navigation_key(key, mods);
+}
+
+// A key the editor keeps while a dialog is open.
+//
+// - Tab and Shift-Tab: the focused control inside the dialog (a text field
+//   included) is offered the key first; if it declines, focus moves to the
+//   dialog's next or previous control and wraps inside the dialog. A control
+//   or text field focused behind the dialog is never offered the key: focus
+//   moves into the dialog instead.
+// - Any other dialog key while the focus is behind the dialog: the content
+//   behind a dialog is inert, so the key goes nowhere. Escape still reaches the
+//   dialog through the window view's own handling.
+//
+// Returns false when the window view's own key handling should run.
 bool handle_modal_key(VellumMirrorView* host, NSEvent* event) {
-    View* root = [host inputRoot];
-    if (root == nullptr) return false;
+    View* root = host.rootView;
+    View* dialog = dialog_holding_keys(root);
+    if (dialog == nullptr) return false;
     KeyEvent key;
     key.key = mac_geometry::key_code_from_ns(event.keyCode);
     key.modifiers = mac_geometry::modifiers_from_ns_flags(event.modifierFlags);
     key.is_down = true;
     key.is_repeat = event.isARepeat;
-    // A control's handler can run script or host code that tears the editor
-    // down. Keep the native view alive across the call, and use neither it nor
-    // the root afterwards unless the editor still owns that same root.
-    CFTypeRef keep = CFRetain((__bridge CFTypeRef)host);
-    struct Release { CFTypeRef ref; ~Release() { CFRelease(ref); } } release{keep};
-    const auto open = [host, root] { return host.rootView == root && host.window != nil; };
-    if (!route_modal_key(*root, key, open)) return false;
-    if (open()) [host setNeedsDisplay:YES];
+    const bool is_tab = key.key == KeyCode::tab && !is_command_or_control(event) &&
+                        (key.modifiers & kModAlt) == 0;
+    View* current = focused_under(root);
+    const bool in_dialog = is_inside(current, dialog);
+    if (!is_tab) {
+        if (in_dialog || key.key == KeyCode::escape) return false;
+        [host setNeedsDisplay:YES];
+        return true;
+    }
+    View* from = nullptr;
+    if (in_dialog) {
+        ViewCapture offered;
+        offered.set(current);
+        // The control's handler can run script or host code that tears the
+        // editor down. Keep the native view alive across the call, and use
+        // neither it nor the root afterwards unless the editor still owns that
+        // same root.
+        CFTypeRef keep = CFRetain((__bridge CFTypeRef)host);
+        struct Release { CFTypeRef ref; ~Release() { CFRelease(ref); } } release{keep};
+        const bool handled = deliver_key_event(*current, key);
+        if (host.rootView != root || host.window == nil) return true;
+        if (handled) {
+            [host setNeedsDisplay:YES];
+            return true;
+        }
+        // The control's handler may have moved the focus itself, or removed
+        // the control (another view may now live at its address). Compare by
+        // identity, not address: an explicit move stands, and a removed
+        // control is never touched again.
+        View* still = offered.live_in(*root);
+        View* after = focused_under(root);
+        if (after != nullptr && after != still) {
+            [host setNeedsDisplay:YES];
+            return true;
+        }
+        dialog = dialog_holding_keys(root);
+        if (dialog == nullptr) {
+            [host setNeedsDisplay:YES];
+            return true;
+        }
+        from = after != nullptr && is_inside(after, dialog) ? after : nullptr;
+    }
+    View* next = (key.modifiers & kModShift) != 0 ? View::focus_prev(*dialog, from)
+                                                  : View::focus_next(*dialog, from);
+    if (next != nullptr) transfer_input_focus(*root, next, FocusCause::keyboard);
+    [host setNeedsDisplay:YES];
     return true;
 }
 
@@ -429,11 +571,11 @@ void install_key_ownership(Class cls) {
     // a host that may never type. The editor offers one only while a text
     // field is focused, which is also the only time it takes typed text.
     add_typed_method(cls, @selector(inputContext), std::string(@encode(id)) + "@:", ^id(VellumMirrorView* host) {
-        if (!text_input_focused([host inputRoot])) return nil;
+        if (!text_input_focused(host.rootView)) return nil;
         return super_id(host, @selector(inputContext));
     });
     add_typed_method(cls, @selector(acceptsFirstResponder), std::string(@encode(BOOL)) + "@:", ^BOOL(VellumMirrorView* host) {
-        return editor_should_hold_keyboard([host inputRoot]);
+        return editor_should_hold_keyboard(host.rootView);
     });
     add_typed_method(cls, @selector(syncKeyFocus), "v@:", ^(NSView* host) { sync_key_focus(host); });
     // The host moved the keyboard elsewhere: a text field left open would
@@ -444,7 +586,7 @@ void install_key_ownership(Class cls) {
     });
     add_typed_method(cls, @selector(keyDown:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
         const ScopedKeepAlive keep_alive(host);
-        View* root = [host inputRoot];
+        View* root = host.rootView;
         if (!editor_should_hold_keyboard(root)) {
             if (NSResponder* next = host.nextResponder) [next keyDown:event];
             return;
@@ -463,7 +605,7 @@ void install_key_ownership(Class cls) {
     });
     add_typed_method(cls, @selector(keyUp:), "v@:@", ^(VellumMirrorView* host, NSEvent* event) {
         const ScopedKeepAlive keep_alive(host);
-        View* root = [host inputRoot];
+        View* root = host.rootView;
         // A release goes where its press went, whatever has focus now. The
         // record ends with the release, on every path.
         const bool owed = forwarded_presses().erase({(__bridge const void*)host, event.keyCode}) != 0;
@@ -483,20 +625,20 @@ void install_key_ownership(Class cls) {
     // claim a plain key; a Command chord reaches the root's global hook.
     add_typed_method(cls, @selector(performKeyEquivalent:), std::string(@encode(BOOL)) + "@:@", ^BOOL(VellumMirrorView* host, NSEvent* event) {
         const ScopedKeepAlive keep_alive(host);
-        View* root = [host inputRoot];
+        View* root = host.rootView;
         // A DAW can claim Space or Return here, before keyDown:, for its
         // transport. While a dialog holds the editor's keyboard, its keys are
         // the dialog's: take them now and route them as keyDown: would. This
         // must run before the text-field fast path, because a field inside a
         // dialog owns plain keys but the dialog still owns its key equivalents.
         if (!is_command_or_control(event) && host.window.firstResponder == host &&
-            root != nullptr && dialog_holding_keys(*root) != nullptr &&
+            root != nullptr && dialog_holding_keys(root) != nullptr &&
             is_modal_dialog_key(mac_geometry::key_code_from_ns(event.keyCode),
                                 mac_geometry::modifiers_from_ns_flags(event.modifierFlags))) {
             [host keyDown:event];
             return YES;
         }
-        if (root == nullptr || text_field_owns_keys(*root))
+        if (root == nullptr || text_field_owns_keys(root))
             return super_bool_event(host, @selector(performKeyEquivalent:), event);
         if ((event.modifierFlags & NSEventModifierFlagCommand) == 0) return NO;
         KeyEvent key;
@@ -584,14 +726,8 @@ public:
         // frame on the main run loop (see queue_paint()).
         view_.repaintBlock = ^{ this->queue_paint(); };
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
-        if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create) {
-            std::string proc_error;
-            if (gpu_runtime::ensure_editor_dawn_procs(&proc_error))
-                gpu_ = render::GpuSurface::create_dawn();
-            else
-                runtime::log_error("Plug-in editor: no GPU painting, Dawn is not available: {}",
-                                   proc_error);
-        }
+        if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create)
+            gpu_ = render::GpuSurface::create_dawn();
         if (gpu_) {
             render::GpuSurface::Config c;
             const CGFloat scale = view_.metalLayer.contentsScale;
@@ -631,7 +767,7 @@ public:
             if (wants_gpu && !fallback_logged.exchange(true))
                 runtime::log_warn("[plugin-gpu-host] gpu init failed falling_back=cpu-paint");
             // However it got here, a root that needs the GPU says it has none.
-            gpu_notice_.show(root_);
+            if (root_.requires_gpu_host()) show_gpu_unavailable_notice();
         }
     }
     // VELLUM_TEST_PLUGIN_GPU_INIT_FAILS makes GPU initialization fail, so a
@@ -646,14 +782,24 @@ public:
         if (std::string(v) == "after-surface") return GpuInitFailure::after_surface;
         return GpuInitFailure::none;
     }
-    bool supports_stop_input() const noexcept override { return true; }
+    // A view that needs the GPU says so in its own tree when it does not get
+    // one: a label, which accessibility reads like any other.
+    void show_gpu_unavailable_notice() {
+        auto label = std::make_unique<Label>(
+            "GPU unavailable: this editor needs the GPU and is shown without it.");
+        label->set_position(View::Position::absolute);
+        label->set_top(8);
+        label->set_left(8);
+        gpu_notice_ = label.get();
+        // add_child() returns nullptr when it attached the child and hands the
+        // child back when it refused it. Keep gpu_notice_ only on attach, so
+        // the destructor removes the label; drop it when the child was refused
+        // (the returned unique_ptr then frees it).
+        const bool refused = root_.add_child(std::move(label)) != nullptr;
+        if (refused) gpu_notice_ = nullptr;
+    }
     ~MacPluginViewHost() override {
         alive_->store(false, std::memory_order_release);
-        // A control still held would otherwise never hear that its press ended,
-        // and its automation gesture would stay open. It may ask for a repaint,
-        // but nothing paints from here on.
-        paint_held_ = true;
-        [view_ cancelHeldPress];
         // Stopping waits for a callback in flight, so none runs past here.
         // alive_ is already false: nothing is delivered to the editor.
         stop_frame_link();
@@ -676,7 +822,7 @@ public:
             layer.drawableSize = CGSizeMake(1, 1);
             [CATransaction commit];
         }
-        gpu_notice_.hide(root_);
+        if (gpu_notice_) root_.remove_child(gpu_notice_);
         [view_ removeFromSuperview];
 #if !__has_feature(objc_arc)
         // The constructor's alloc is this host's reference; without the
@@ -697,12 +843,6 @@ public:
             // drag motion is delivered by the stop, and the editor it reaches
             // may destroy this host: nothing below runs then.
             if (!stop_frame_link()) return;
-            // As in detach(): the move ends a press in the old window.
-            if (view_.superview != nil) {
-                const std::shared_ptr<std::atomic<bool>> alive = alive_;
-                [view_ cancelHeldPress];
-                if (!alive->load(std::memory_order_acquire)) return;
-            }
             [view_ removeFromSuperview];
             // A new parent composites this layer from scratch: its first
             // frame goes out with the transaction that inserts it.
@@ -744,11 +884,6 @@ public:
         // Held drag motion is delivered by the stop; the editor may destroy
         // this host from it.
         if (!stop_frame_link()) return;
-        // A control still held gets no release once the view is out of the
-        // window. Hearing so, it may destroy this host too.
-        const std::shared_ptr<std::atomic<bool>> alive = alive_;
-        [view_ cancelHeldPress];
-        if (!alive->load(std::memory_order_acquire)) return;
         if (!remove_frame_clock()) return;
         [view_ removeFromSuperview];
     }
@@ -869,44 +1004,33 @@ public:
         return paint();
     }
     std::size_t presented_frame_count() const override { return presented_frame_count_; }
-    // As in paint(): a view may close the editor while it is captured, and no
-    // paint runs inside another.
     std::vector<uint8_t> capture_back_buffer_png() override {
-        if (painting_) return {};
-        const auto alive = alive_;
-#if !__has_feature(objc_arc)
-        [[view_ retain] autorelease];
-#endif
-        const PaintScope scope(*this, alive);
-        paint_started_ = std::chrono::steady_clock::now();
         if (cpu_paint_) {
+            const auto alive = alive_;
             layout_scene();
             if (!alive->load(std::memory_order_acquire)) return {};
-            CpuEditorFrame frame;
-            if (!rasterize_scene(CpuPixelOrder::rgba, frame)) return {};
-            return render::HeadlessSurface::encode_png(
-                {std::move(frame.pixels), frame.width, frame.height});
+            render::HeadlessSurface::Rgba rgba;
+            if (!rasterize_scene(kRGBA_8888_SkColorType, rgba.pixels, rgba.width, rgba.height))
+                return {};
+            return render::HeadlessSurface::encode_png(rgba);
         }
         if (!gpu_ready_) return {};
         // A resize requested while the view had no parent is still pending:
         // apply it, so the capture is at the editor's current size. Nothing
         // is presented.
         if (surfaces_stale_) resize_surfaces();
-        const auto gpu = gpu_;
-        const auto skia = skia_;
-        if (!gpu->begin_frame()) return {};
-        auto* c = skia->begin_frame();
+        if (!gpu_->begin_frame()) return {};
+        auto* c = skia_->begin_frame();
         // No drawable to wrap: settle the frame through the surface, so the
         // acquired drawable is not presented as ready and a retry is queued.
-        const auto submitted = c ? (paint_scene(*c), skia->end_frame())
-                                 : skia->last_frame_outcome();
-        if (!alive->load(std::memory_order_acquire)) return {};
+        const auto submitted = c ? (paint_scene(*c), skia_->end_frame())
+                                 : skia_->last_frame_outcome();
         std::vector<uint8_t> px;
         uint32_t w = 0, h = 0;
-        const bool ok = skia->read_current_rgba(px, w, h);
+        const bool ok = skia_->read_current_rgba(px, w, h);
         // Present through the surface, so a failed native present is
         // reported and recovered like any other frame.
-        const auto presented = skia->present_frame(*gpu, submitted);
+        const auto presented = skia_->present_frame(*gpu_, submitted);
         if (render::settle_frame(presented).request_repaint) queue_paint();
         if (!ok) return {};
         render::HeadlessSurface::Rgba rgba{std::move(px),w,h};
@@ -1044,22 +1168,18 @@ public:
             return reached;
         }
         if (surfaces_stale_) resize_surfaces();
-        // Kept until this paint is over, since a view may destroy this host
-        // from its own paint. The Skia surface goes first.
-        const auto gpu = gpu_;
-        const auto skia = skia_;
-        canvas::Canvas* c = nullptr;
+        decltype(skia_->begin_frame()) c = nullptr;
         {
             VELLUM_TRACE_SPAN("render", "drawable_acquire");
-            if (!gpu_ready_ || !gpu->begin_frame()) {
+            if (!gpu_ready_ || !gpu_->begin_frame()) {
                 restore_queued_paint();
                 return false;
             }
-            c = skia->begin_frame();
+            c = skia_->begin_frame();
             if (!c) {
                 // Settle through the surface so the unwrapped drawable is
                 // discarded and recovered, not presented as ready.
-                skia->present_frame(*gpu, skia->last_frame_outcome());
+                skia_->present_frame(*gpu_, skia_->last_frame_outcome());
                 restore_queued_paint();
                 return false;
             }
@@ -1074,16 +1194,15 @@ public:
                                     "width", static_cast<int64_t>(size_.width),
                                     "height", static_cast<int64_t>(size_.height));
         paint_scene(*c);
-        auto outcome = skia->end_frame();
-        if (!alive->load(std::memory_order_acquire)) return false;
+        auto outcome = skia_->end_frame();
         if (with_transaction) {
-            skia->wait_for_submitted_work();
+            skia_->wait_for_submitted_work();
 #if SK_MILESTONE >= 160
-            outcome = skia->last_frame_outcome();
+            outcome = skia_->last_frame_outcome();
 #endif
             layer.presentsWithTransaction = YES;
         }
-        outcome = skia->present_frame(*gpu, outcome);
+        outcome = skia_->present_frame(*gpu_, outcome);
         if (with_transaction) {
             [CATransaction flush];
             layer.presentsWithTransaction = NO;
@@ -1656,17 +1775,33 @@ private:
         }
         if (alive->load(std::memory_order_acquire)) in_hover_settle_frame_ = false;
     }
-    // The scene in memory, at the layer's backing scale.
-    bool rasterize_scene(CpuPixelOrder order, CpuEditorFrame& frame) {
+    // The scene drawn with Skia's raster backend at the layer's backing
+    // scale, into `pixels` (tightly packed rows of `color_type`).
+    bool rasterize_scene(SkColorType color_type, std::vector<uint8_t>& pixels,
+                         uint32_t& width, uint32_t& height) {
         const auto alive = alive_;
         const CGFloat scale = view_.metalLayer.contentsScale > 0 ? view_.metalLayer.contentsScale : 1.0;
-        const auto w = std::lround(size_.width * scale);
-        const auto h = std::lround(size_.height * scale);
+        const auto w = static_cast<int>(std::lround(size_.width * scale));
+        const auto h = static_cast<int>(std::lround(size_.height * scale));
         if (w <= 0 || h <= 0) return false;
-        return paint_cpu_editor_frame(frame, static_cast<uint32_t>(w), static_cast<uint32_t>(h),
-                                      static_cast<float>(scale), order, cpu_retained_layers(),
-                                      [this](canvas::Canvas& c) { paint_scene(c); }) &&
-               alive->load(std::memory_order_acquire);
+        const SkImageInfo info = SkImageInfo::Make(w, h, color_type, kPremul_SkAlphaType,
+                                                   SkColorSpace::MakeSRGB());
+        // Not cleared: paint_scene() fills the whole frame first.
+        pixels.resize(info.computeMinByteSize());
+        auto surface = SkSurfaces::WrapPixels(info, pixels.data(), info.minRowBytes());
+        if (!surface) return false;
+        SkCanvas* sk = surface->getCanvas();
+        sk->scale(static_cast<float>(scale), static_cast<float>(scale));
+        {
+            canvas::SkiaCanvas c(sk, nullptr, cpu_retained_layers());
+            paint_scene(c);
+            // A layer that was not cacheable has been drawn by now; drop it.
+            c.prune_abandoned_retained_layers();
+        }
+        if (!alive->load(std::memory_order_acquire)) return false;
+        width = static_cast<uint32_t>(w);
+        height = static_cast<uint32_t>(h);
+        return true;
     }
     // A CPU frame: the scene rasterized into an image the layer shows. Core
     // Animation commits it with the transaction this paint runs in, so the
@@ -1676,13 +1811,13 @@ private:
         // VELLUM_TEST_CPU_FRAME_FAILS=1 makes a CPU frame miss output, for tests.
         if (const char* v = std::getenv("VELLUM_TEST_CPU_FRAME_FAILS"); v && v[0] == '1')
             return false;
-        CpuEditorFrame frame;
-        if (!rasterize_scene(CpuPixelOrder::bgra, frame)) return false;
+        auto pixels = std::make_unique<std::vector<uint8_t>>();
+        uint32_t w = 0, h = 0;
+        if (!rasterize_scene(kBGRA_8888_SkColorType, *pixels, w, h)) return false;
         // Offscreen output is available through capture, never the native layer.
         if (offscreen_) return true;
-        const uint32_t w = frame.width, h = frame.height;
         const size_t row_bytes = static_cast<size_t>(w) * 4;
-        auto* owned = new std::vector<uint8_t>(std::move(frame.pixels));
+        auto* owned = pixels.release();
         CGDataProviderRef provider = CGDataProviderCreateWithData(
             owned, owned->data(), owned->size(),
             [](void* info, const void*, size_t) { delete static_cast<std::vector<uint8_t>*>(info); });
@@ -1742,13 +1877,12 @@ private:
     // present_cpu_frame()): an editor that asked for no GPU, or one whose GPU
     // could not be initialized.
     bool cpu_paint_ = false;
-    GpuUnavailableNotice gpu_notice_;
+    View* gpu_notice_ = nullptr;
     float fixed_aspect_ratio_ = 0.0f;
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
     bool design_top_align_ = false;
-    // Shared with a paint in progress, which may outlive this host.
-    std::shared_ptr<render::GpuSurface> gpu_; std::shared_ptr<render::SkiaSurface> skia_;
+    std::unique_ptr<render::GpuSurface> gpu_; std::unique_ptr<render::SkiaSurface> skia_;
     std::size_t presented_frame_count_ = 0;
     double graphite_surface_creation_ms_ = -1.0;
     double first_gpu_paint_to_present_ms_ = -1.0;

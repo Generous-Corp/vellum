@@ -15,7 +15,6 @@
       "gpu-runtime.graphite-host-checker-unit",
       "gpu-runtime.graphite-host-platform",
       "gpu-runtime.renderer-lock-reader",
-      "gpu-runtime.web-dawn-pin",
       "gpu-runtime.windows-std-exceptions",
       "vellum-notices-manifest",
       "vellum.animation",
@@ -66,7 +65,6 @@
       "vellum.framework.accessibility-geometry",
       "vellum.framework.accessibility-provider",
       "vellum.framework.accessibility-tree",
-      "vellum.framework.android-touch-router",
       "vellum.framework.atspi-mapping",
       "vellum.framework.binary-unique-name",
       "vellum.framework.canvas-raster-parity",
@@ -90,7 +88,6 @@
       "vellum.framework.design-ir-assets-exchange",
       "vellum.framework.draco-decoder",
       "vellum.framework.durable-file-replacement",
-      "vellum.framework.editor-keyboard",
       "vellum.framework.event-stubs-contract",
       "vellum.framework.fader-parity",
       "vellum.framework.file-drag",
@@ -112,7 +109,6 @@
       "vellum.framework.host-param-surface-model",
       "vellum.framework.host-pointer-session",
       "vellum.framework.host-run-loop",
-      "vellum.framework.host-window-input",
       "vellum.framework.interaction-router",
       "vellum.framework.js-bytecode-embed",
       "vellum.framework.jsx-lock",
@@ -122,7 +118,6 @@
       "vellum.framework.linux-plugin-view-host-x11",
       "vellum.framework.linux-sdl-window-x11",
       "vellum.framework.linux-sdl-window-x11-control",
-      "vellum.framework.mac-sdl-window-wheel",
       "vellum.framework.mac-window-host-stationary-hover",
       "vellum.framework.macos-accessibility-roles",
       "vellum.framework.macos-text-accessibility",
@@ -149,7 +144,6 @@
       "vellum.framework.plugin-view-host-native-child",
       "vellum.framework.plugin-view-host-prewarm",
       "vellum.framework.plugin-view-host-stationary-hover",
-      "vellum.framework.plugin-view-host-stop-input",
       "vellum.framework.plugin-view-host-text-input-frameworks",
       "vellum.framework.plugin-view-host-wheel",
       "vellum.framework.pointer-input",
@@ -175,7 +169,6 @@
       "vellum.framework.skp-capture",
       "vellum.framework.stationary-hover",
       "vellum.framework.stitch-transport-bar-parity",
-      "vellum.framework.stop-input",
       "vellum.framework.test-visibility",
       "vellum.framework.text-button-measure",
       "vellum.framework.text-shaper-break-anywhere",
@@ -184,20 +177,13 @@
       "vellum.framework.web-view",
       "vellum.framework.web-view-backend-stub",
       "vellum.framework.web-view-header-consumer",
-      "vellum.framework.wheel-scroll",
       "vellum.framework.widget-bridge",
       "vellum.framework.widget-bridge-param-model",
+      "vellum.framework.win-plugin-input-router",
       "vellum.framework.win-pointer-input",
       "vellum.framework.windows-accessibility",
       "vellum.framework.windows-bonjour-backend",
       "vellum.framework.windows-bonjour-dnssd",
-      "vellum.framework.windows-editor-cpu-paint",
-      "vellum.framework.windows-editor-drop",
-      "vellum.framework.windows-editor-frames",
-      "vellum.framework.windows-editor-keyboard",
-      "vellum.framework.windows-editor-pointer",
-      "vellum.framework.windows-editor-stop-input",
-      "vellum.framework.windows-sdl-window-wheel",
       "vellum.framework.x11-resize-echo",
       "vellum.framework.xml-properties-file-backup",
       "vellum.gpu-runtime-artifact-unit",
@@ -220,10 +206,6 @@
       "vellum.legacy-config-caller",
       "vellum.limits-drift",
       "vellum.limits-production-drift",
-      "vellum.linux-library-exports",
-      "vellum.linux-library-exports-control",
-      "vellum.linux-library-versions",
-      "vellum.linux-library-versions-control",
       "vellum.mirror-export-targets",
       "vellum.mirror-export-unit",
       "vellum.mirror-js-bytecode-collision",
@@ -344,7 +326,6 @@
       "gpu-runtime.device",
       "gpu-runtime.device-release",
       "gpu-runtime.graphite-old-sdk-host",
-      "gpu-runtime.web-consumer",
       "vellum.app-host",
       "vellum.app-host-agent-workflow",
       "vellum.app-host-canvas-asset",
@@ -373,8 +354,6 @@
       "vellum.framework.gpu-window-host-stationary-hover-required-failure",
       "vellum.framework.headless-surface-gpu",
       "vellum.framework.headless-surface-gpu-required-failure",
-      "vellum.framework.linux-plugin-view-host-x11-pixels",
-      "vellum.framework.linux-plugin-view-host-x11-pixels-required-failure",
       "vellum.framework.native-trace",
       "vellum.framework.paragraph-cache-sizes",
       "vellum.framework.paragraph-cache-sizes-required-failure",
@@ -443,8 +422,12 @@
       "vellum.gpu.node_transform_rotation_scale",
       "vellum.gpu.outset_shadow_spread_diagonal",
       "vellum.gpu.packaged_text_fallback_weights",
-      "vellum.gpu.partial-present",
+      "vellum.gpu.partial-present-first-blends",
+      "vellum.gpu.partial-present-frames",
+      "vellum.gpu.partial-present-groups",
       "vellum.gpu.partial-present-native",
+      "vellum.gpu.partial-present-other-blends",
+      "vellum.gpu.partial-present-shadows",
       "vellum.gpu.path_arc_gradient_and_refusal",
       "vellum.gpu.path_damage_bounds_contain_paint",
       "vellum.gpu.path_fill_rule_and_stroke",
@@ -574,11 +557,6 @@
     "gpu-runtime.install-consumer": [
       "gpu-runtime/tests/install_consumer_test.cmake"
     ],
-    "gpu-runtime.web-consumer": [
-      "gpu-runtime/cmake/VellumGpuRuntimeWebConfig.cmake.in",
-      "gpu-runtime/tests/web-consumer/**",
-      "gpu-runtime/tests/web_consumer_test.py"
-    ],
     "vellum.app-host": [
       "apps/app-host/component_registry.cpp",
       "apps/app-host/macos_accessibility.mm",
@@ -699,16 +677,6 @@
       "cmake/CheckRequiredGpuFailure.cmake",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/headless_surface_gpu_test.cpp"
-    ],
-    "vellum.framework.linux-plugin-view-host-x11-pixels": [
-      "tools/framework-tests/framework_test.hpp",
-      "tools/framework-tests/gpu_required.hpp",
-      "tools/framework-tests/linux_plugin_view_host_x11_pixels_test.cpp"
-    ],
-    "vellum.framework.linux-plugin-view-host-x11-pixels-required-failure": [
-      "tools/framework-tests/framework_test.hpp",
-      "tools/framework-tests/gpu_required.hpp",
-      "tools/framework-tests/linux_plugin_view_host_x11_pixels_test.cpp"
     ],
     "vellum.framework.native-trace": [
       "tools/framework-tests/native_trace_test.cpp",
@@ -833,16 +801,12 @@
     "vellum.framework.plugin-view-host-teardown": [
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
-      "tools/framework-tests/held_press_scenes.hpp",
-      "tools/framework-tests/plugin_view_host_teardown_test.mm",
-      "tools/framework-tests/test_layout.hpp"
+      "tools/framework-tests/plugin_view_host_teardown_test.mm"
     ],
     "vellum.framework.plugin-view-host-teardown-required-failure": [
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
-      "tools/framework-tests/held_press_scenes.hpp",
-      "tools/framework-tests/plugin_view_host_teardown_test.mm",
-      "tools/framework-tests/test_layout.hpp"
+      "tools/framework-tests/plugin_view_host_teardown_test.mm"
     ],
     "vellum.framework.runtime-effect-names-gpu": [
       "tools/framework-tests/framework_test.hpp",
@@ -967,6 +931,7 @@
     ],
     "vellum.gpu.effects": [
       "graphics/tests/effect_gpu_test.cpp",
+      "graphics/tests/support/damage_edges.hpp",
       "graphics/tests/support/scene_capture_harness.hpp",
       "graphics/tests/support/software_adapter.hpp"
     ],
@@ -1021,16 +986,50 @@
     "vellum.gpu.packaged_text_fallback_weights": [
       "graphics/tests/gpu_style_test.cpp"
     ],
-    "vellum.gpu.partial-present": [
+    "vellum.gpu.partial-present-first-blends": [
       "graphics/tests/partial_present_test.cpp",
       "graphics/tests/rectangle_batch_gpu_test.cpp",
+      "graphics/tests/support/damage_edges.hpp",
       "graphics/tests/support/gpu_test_environment.hpp",
-      "graphics/tests/support/scene_capture_harness.hpp"
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/support/software_adapter.hpp"
+    ],
+    "vellum.gpu.partial-present-frames": [
+      "graphics/tests/partial_present_test.cpp",
+      "graphics/tests/rectangle_batch_gpu_test.cpp",
+      "graphics/tests/support/damage_edges.hpp",
+      "graphics/tests/support/gpu_test_environment.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/support/software_adapter.hpp"
+    ],
+    "vellum.gpu.partial-present-groups": [
+      "graphics/tests/partial_present_test.cpp",
+      "graphics/tests/rectangle_batch_gpu_test.cpp",
+      "graphics/tests/support/damage_edges.hpp",
+      "graphics/tests/support/gpu_test_environment.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/support/software_adapter.hpp"
     ],
     "vellum.gpu.partial-present-native": [
       "graphics/tests/partial_present_bench.mm",
       "graphics/tests/support/gpu_test_environment.hpp",
       "graphics/tests/support/scene_capture_harness.hpp"
+    ],
+    "vellum.gpu.partial-present-other-blends": [
+      "graphics/tests/partial_present_test.cpp",
+      "graphics/tests/rectangle_batch_gpu_test.cpp",
+      "graphics/tests/support/damage_edges.hpp",
+      "graphics/tests/support/gpu_test_environment.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/support/software_adapter.hpp"
+    ],
+    "vellum.gpu.partial-present-shadows": [
+      "graphics/tests/partial_present_test.cpp",
+      "graphics/tests/rectangle_batch_gpu_test.cpp",
+      "graphics/tests/support/damage_edges.hpp",
+      "graphics/tests/support/gpu_test_environment.hpp",
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/support/software_adapter.hpp"
     ],
     "vellum.gpu.path_arc_gradient_and_refusal": [
       "graphics/tests/gpu_style_test.cpp"
@@ -1058,8 +1057,10 @@
     "vellum.gpu.rectangle-batches": [
       "graphics/tests/partial_present_test.cpp",
       "graphics/tests/rectangle_batch_gpu_test.cpp",
+      "graphics/tests/support/damage_edges.hpp",
       "graphics/tests/support/gpu_test_environment.hpp",
-      "graphics/tests/support/scene_capture_harness.hpp"
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/support/software_adapter.hpp"
     ],
     "vellum.gpu.render-cache": [
       "graphics/tests/render_cache_gpu_test.cpp",
@@ -1242,15 +1243,18 @@
     ],
     "vellum.scene-capture-harness": [
       "graphics/tests/scene_capture_harness_test.cpp",
-      "graphics/tests/support/scene_capture_harness.hpp"
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/support/software_adapter.hpp"
     ],
     "vellum.scene-capture-harness.compare": [
       "graphics/tests/scene_capture_harness_test.cpp",
-      "graphics/tests/support/scene_capture_harness.hpp"
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/support/software_adapter.hpp"
     ],
     "vellum.scene-capture-harness.record": [
       "graphics/tests/scene_capture_harness_test.cpp",
-      "graphics/tests/support/scene_capture_harness.hpp"
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/support/software_adapter.hpp"
     ],
     "vellum.smoke-native": [
       "apps/smoke-native/main.mm"

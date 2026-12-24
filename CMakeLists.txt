@@ -78,18 +78,6 @@ if(VELLUM_ENABLE_ADDRESS_SANITIZER)
     add_link_options(-fsanitize=address)
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    include(cmake/VellumElfExports.cmake)
-    # GCC marks an inline function's static STB_GNU_UNIQUE, which the loader
-    # shares by name across the whole process, two plug-ins included, and which
-    # keeps a library from ever unloading.
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-gnu-unique>")
-    endif()
-    # Once every library exists, so that a new one is covered too.
-    cmake_language(DEFER CALL vellum_limit_elf_exports)
-endif()
-
 # The minimum macOS every Vellum binary declares. It is 13.3, not the 13.0 the
 # locked Dawn archive's objects need, because the mirrored runtime formats
 # floating-point values with std::format, and libc++.dylib exports the
@@ -106,20 +94,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND VELLUM_ENABLE_GPU AND
    NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "${VELLUM_MACOS_DEPLOYMENT_TARGET}" CACHE STRING
         "Minimum macOS version for the locked Vellum GPU artifact" FORCE)
-endif()
-
-# The minimum iOS of an SDK: libc++ makes the floating-point std::to_chars and
-# std::format the runtime uses available from 16.3. Without a value here Xcode
-# compiles for the newest iOS its SDK knows.
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    set(VELLUM_IOS_DEPLOYMENT_TARGET "16.3")
-    if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
-        set(CMAKE_OSX_DEPLOYMENT_TARGET "${VELLUM_IOS_DEPLOYMENT_TARGET}" CACHE STRING
-            "Minimum iOS version for the Vellum libraries" FORCE)
-    elseif(CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS VELLUM_IOS_DEPLOYMENT_TARGET)
-        message(FATAL_ERROR "Vellum: iOS ${VELLUM_IOS_DEPLOYMENT_TARGET} is the oldest supported version; "
-            "CMAKE_OSX_DEPLOYMENT_TARGET is ${CMAKE_OSX_DEPLOYMENT_TARGET}")
-    endif()
 endif()
 
 include(cmake/VellumThreeJsPayload.cmake)
@@ -662,6 +636,7 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DVELLUM_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                 "-DVELLUM_INSTALL_CONSUMER_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/apps/minimal-scene"
+                "-DVELLUM_INSTALL_CONSUMER_MEASURES_TEXT=$<TARGET_EXISTS:vellum-gpu>"
                 "-DVELLUM_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
                 "-DTEST_CONFIG=$<CONFIG>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunInstallConsumer.cmake")
@@ -977,6 +952,7 @@ if(VELLUM_BUILD_TESTS)
                 "-DVELLUM_TARGET_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}"
                 "-DVELLUM_GENERATOR=${CMAKE_GENERATOR}"
                 "-DVELLUM_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+                "-DVELLUM_GENERATOR_INSTANCE=${CMAKE_GENERATOR_INSTANCE}"
                 "-DVELLUM_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
                 "-DVELLUM_PROVIDER_LINK_MAPS=${VELLUM_PROVIDER_LINK_MAPS}"
                 "-DVELLUM_ENABLE_V8=${VELLUM_MIRROR_HAS_V8}"

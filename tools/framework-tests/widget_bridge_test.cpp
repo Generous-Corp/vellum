@@ -42,10 +42,15 @@
 
 #ifdef _WIN32
 #include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+// For a thread with little stack.
+#ifdef _WIN32
 #include <vellum/platform/win32_sane.hpp>
 #else
 #include <pthread.h>
-#include <unistd.h>
 #endif
 
 namespace {
@@ -1938,7 +1943,9 @@ FRAMEWORK_TEST(a_thread_with_little_stack_gets_a_script_error) {
             CHECK(h.js_string("__pulpDispatchDepth__") == "0");
             CHECK(h.js_string("1 + 1") == "2");
         } catch (const std::exception& error) {
-            std::printf("  a thread with little stack: %s\n", error.what());
+            // Setting up the bridge has to fit, or nothing above was checked.
+            std::printf("  the bridge failed on a small stack: %s\n", error.what());
+            CHECK(false);
         }
     });
 }
@@ -2061,36 +2068,6 @@ FRAMEWORK_TEST(hosts_skip_an_open_dropdown_under_a_hidden_ancestor) {
     open.group->set_visible(true);
     open.root.set_visible(false);
     CHECK(view::enabled_open_popup_in(open.root) == nullptr);
-}
-
-// Scripts get a wheel event as browsers report it: pixels, whatever the host
-// counted in, or pages when the user has chosen page steps.
-FRAMEWORK_TEST(scripts_get_wheel_deltas_in_pixels) {
-    Harness h;
-    h.bridge.load_script("createPanel('w', ''); var got = '';"
-                         "on('w', 'wheel', function(e) {"
-                         "  got = [e.deltaX, e.deltaY, e.deltaMode].join(); });"
-                         "registerWheel('w');");
-    auto* w = h.bridge.widget("w");
-    CHECK(w && w->on_dom_wheel_event);
-    if (!w || !w->on_dom_wheel_event) return;
-    const auto got = [&](view::MouseEvent event) {
-        event.is_wheel = true;
-        w->on_dom_wheel_event(event, true);
-        return h.js_string("got");
-    };
-    view::MouseEvent trackpad;
-    trackpad.scroll_delta_x = -0.25f;
-    trackpad.scroll_delta_y = 12.5f;
-    CHECK(got(trackpad) == "-0.25,12.5,0");
-    view::MouseEvent notch;
-    notch.scroll_precise = false;
-    notch.scroll_delta_y = 2.0f;
-    CHECK(got(notch) == "0,80,0");
-    notch.scroll_pixels_per_line = 100.0f;
-    CHECK(got(notch) == "0,200,0");
-    notch.scroll_by_page = true;
-    CHECK(got(notch) == "0,2,2");
 }
 
 // A native wheel tick over a scroll view moves its offset; the bridge reads that

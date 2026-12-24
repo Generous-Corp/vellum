@@ -43,18 +43,6 @@ def touch(root: Path, relative: str) -> Path:
 
 
 class AndroidToolchainTests(unittest.TestCase):
-    def test_debug_paths_name_neither_the_ndk_nor_the_temporary_directory(self):
-        with tempfile.TemporaryDirectory() as text:
-            root = Path(text).resolve()
-            (root / "real").mkdir()
-            (root / "link").symlink_to("real")
-            flags = builder.deterministic_build_flags(
-                "android-x86_64", root / "link", "/vellum-sdk-artifact", root / "ndk")["CMAKE_CXX_FLAGS"].split()
-        for source, mapped in ((root / "link", "/vellum-sdk-artifact"),
-                               (root / "real", "/vellum-sdk-artifact"), (root / "ndk", "/android-ndk")):
-            for kind in ("file", "macro", "debug"):
-                self.assertIn(f"-f{kind}-prefix-map={source}={mapped}", flags)
-
     def test_build_uses_the_selected_ndk_and_abi(self):
         class Configured(Exception):
             pass
@@ -1584,7 +1572,7 @@ class NormalizeNativeBinaries(unittest.TestCase):
 
     def test_the_build_normalizes_linux_and_windows_install_trees(self):
         source = inspect.getsource(builder.build)
-        self.assertIn('if target.startswith(("linux-", "windows-", "android-")):\n'
+        self.assertIn('if target.startswith(("linux-", "windows-")):\n'
                       "                normalize_native_binaries(install_tree, commit, target, "
                       "signed_vendor_binaries(target))", source)
         self.assertIn("static_archives(install_tree, target)", source)
@@ -1641,11 +1629,6 @@ class TargetsAndToolchains(unittest.TestCase):
             self.assertEqual(builder.generator_options("linux-x64"), ["-G", "Ninja"])
         with mock.patch.object(builder.shutil, "which", return_value=None):
             self.assertEqual(builder.generator_options("darwin-arm64"), [])
-
-    def test_ios_configures_xcode_without_code_signing(self):
-        for target in ("ios-device-arm64", "ios-simulator-arm64"):
-            self.assertEqual(builder.generator_options(target),
-                             ["-G", "Xcode", "-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO"])
 
     def test_import_libraries_are_static_archives_only_on_windows(self):
         with tempfile.TemporaryDirectory() as text:

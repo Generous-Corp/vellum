@@ -9,15 +9,10 @@ VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 RUN = r"[1-9][0-9]*-[1-9][0-9]*"
 MACOS_SDK_MINIMUM = "13.3"
 MACOS_CLI_MINIMUM = "15"
-# What the shipped libraries need, checked by vellum.linux-library-versions with
-# the same limits (cmake/VellumElfExports.cmake). GCC 13.2 ships GLIBCXX_3.4.32.
-LINUX_GLIBC_MINIMUM = "2.38"
-LINUX_LIBSTDCXX_MINIMUM = "3.4.32"
 PLATFORM_MINIMUMS = {
     "macOS": f"{MACOS_SDK_MINIMUM}+ for SDK libraries, {MACOS_CLI_MINIMUM}+ for CLI and native app bundles",
     "Windows": "Windows 10+",
-    "Linux": (f"glibc {LINUX_GLIBC_MINIMUM}+ and libstdc++ with GLIBCXX_{LINUX_LIBSTDCXX_MINIMUM} (GCC 13.2+) for "
-              "SDK libraries; Ubuntu 24.04+, not 22.04"),
+    "Linux": "Linux toolchain floor not declared",
     "iOS device": "iOS 16+",
     "iOS simulator": "iOS 16+",
     "Android": "API 26+",
@@ -117,7 +112,7 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
 
     archive_suffixes = tuple(f".{extension}" for extension in ARCHIVE_EXTENSIONS)
     auxiliary_archives = re.compile(
-        rf"vellum-sdk-{VERSION}-(darwin-[A-Za-z0-9_-]+-provider\.dSYM|android-[A-Za-z0-9_-]+-symbols)\.zip"
+        rf"vellum-sdk-{VERSION}-(darwin-[A-Za-z0-9_-]+)-provider\.dSYM\.zip"
     )
     unknown_archives = sorted(
         name for name in assets - linked_archives
@@ -126,11 +121,19 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
     if unknown_archives:
         raise ValueError("unmapped release archives: " + ", ".join(unknown_archives))
 
+    smaller = " and ".join(family for family in ("Linux", "Windows") if family in available_families)
+    everything = "on macOS it includes everything" if smaller else "it includes everything"
     sections = [
-        "Most people want the Vellum SDK for their platform; it includes everything. "
+        f"Most people want the Vellum SDK for their platform; {everything}. "
         "The GPU runtime and RmlUi SDK are smaller pieces for using one part on its own.",
         "\n".join(rows),
     ]
+    if smaller:
+        sections.append(
+            f"The Vellum SDK for {smaller} contains the GPU renderer, the framework libraries that Pulp uses "
+            "and the `vellum` CLI. It has no app host, JavaScript app runtime, `@vellum/ui` or RmlUi, "
+            "so the CLI cannot build, run, test, capture or package apps there."
+        )
     missing_families = [family for family in ("macOS", "Windows", "Linux", "iOS", "Android", "Web/Wasm")
                        if family not in available_families]
     if missing_families:

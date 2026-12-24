@@ -24,7 +24,6 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 EXPECTED_RUNNERS = {
-    "android-emulator.yml": ("__hosted__", "ubuntu-24.04"),
     "android.yml": ("__hosted__", "ubuntu-24.04"),
     "authority-activation.yml": ("__hosted__", "ubuntu-latest"),
     "authority-release.yml": ("__hosted__", "ubuntu-latest"),
@@ -90,6 +89,10 @@ EXPECTED_RUNNERS = {
     "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
+    "sdk-linux-arm64.yml": (
+        "VELLUM_LINUX_ARM64_SDK_RUNS_ON_JSON",
+        '["ubuntu-24.04-arm"]',
+    ),
     "version-at-land.yml": ("__hosted__", "ubuntu-latest"),
     "windows.yml": ("__hosted__", "windows-2022"),
     "workflow-lint.yml": ("__hosted__", "ubuntu-latest"),
@@ -3639,8 +3642,7 @@ class RunnerPolicyTests(unittest.TestCase):
         build = steps["Build both Android SDKs"]
         for required in ("for abi in arm64-v8a x86_64", "--target", "--android-ndk",
                          "build_sdk_artifact.py", "compare_sdk_archives.py",
-                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py",
-                         'test -s "$second/$symbols"', 'shasum -a 256 "$archive" "$symbols" install.sh'):
+                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py"):
             self.assertIn(required, build)
         binding = steps["Bind renderer evidence to the Android build"]
         self.assertIn("len(jobs) != 1", binding)
@@ -3980,22 +3982,19 @@ class RunnerPolicyTests(unittest.TestCase):
             fake = tools / "ccache"
             fake.write_text("#!/bin/sh\necho 'ccache version 4.11'\n", encoding="utf-8")
             fake.chmod(0o755)
-            # A host may have its own ccache in /usr/bin, so the case without one
-            # runs with only the command the gate needs besides it.
             bare = Path(temporary) / "bare"
             bare.mkdir()
-            (bare / "head").symlink_to(shutil.which("head"))
 
             def run(event: str, ref: str, *, storage: str = attached, remote_only: str = "true",
                     with_ccache: bool = True) -> str:
                 env_file = Path(temporary) / "github_env"
                 env_file.write_text("", encoding="utf-8")
-                env = {"PATH": f"{tools}:/usr/bin:/bin" if with_ccache else str(bare),
+                env = {"PATH": f"{tools if with_ccache else bare}:/usr/bin:/bin",
                        "GITHUB_ENV": str(env_file), "GITHUB_EVENT_NAME": event,
                        "GITHUB_REF": ref, "CCACHE_REMOTE_STORAGE": storage,
                        "CCACHE_REMOTE_ONLY": remote_only}
-                subprocess.run([shutil.which("bash"), "-euo", "pipefail", "-c", script], env=env,
-                               check=True, capture_output=True, text=True)
+                subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, check=True,
+                               capture_output=True, text=True)
                 return env_file.read_text(encoding="utf-8")
 
             on = f"VELLUM_CCACHE_LAUNCHER={fake}\nCCACHE_COMPILERCHECK=content\n"
@@ -4983,7 +4982,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     fails within its own timeout rather than the job's."""
 
     BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
-                       "android-emulator.yml", "sdk-desktop-release.yml")
+                       "sdk-desktop-release.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",
@@ -5843,7 +5842,7 @@ class ReleaseShapeTests(unittest.TestCase):
                                                  "compiled_by": []}}
                 changed = {**mirror, "debt_probe_includes": [h for h in shipped if h not in omitted],
                            "inertness": {**proof, "debts": debts}}
-                matrix.check_mirror(changed, "darwin-arm64")  # internally consistent, so only the archive can refuse it
+                matrix.check_mirror(changed)  # internally consistent, so only the archive can refuse it
                 for directory in (trusted, validation):
                     (directory / name).write_text(json.dumps({**original, "mirror": changed}))
                 message = "debt probe includes differ"

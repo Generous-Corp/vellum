@@ -31,7 +31,6 @@
 #include "webgpu/webgpu_cpp.h"
 #include <gpu_runtime/gpu_diagnostics.hpp>
 #include <gpu_runtime/gpu_proc_installer.hpp>
-#include "detail/dawn_errors.hpp"
 #include "detail/device_release.hpp"
 #include "detail/log.hpp"
 
@@ -457,13 +456,9 @@ public:
                     return;
                 }
 #endif
-#if GPU_RUNTIME_SKIA_MILESTONE >= 160
-                signals->errors.report("GpuSurface", type, msg);
-#else
                 detail::log_error("GpuSurface: WebGPU error ({}): {}",
                     static_cast<int>(type), msg);
                 emit_gpu_diagnostic(GpuDiagnosticSeverity::error, "dawn.uncaptured_error", msg);
-#endif
             }
 #if GPU_RUNTIME_SKIA_MILESTONE >= 160
             // Dawn retires the error callback before running the loss callback,
@@ -530,10 +525,6 @@ public:
 
     bool consume_oom() {
         return signals_ && signals_->oom.exchange(false, std::memory_order_acq_rel);
-    }
-
-    std::uint64_t rejected() const {
-        return signals_ ? signals_->errors.rejected() : 0;
     }
 
     bool device_lost() const {
@@ -928,7 +919,6 @@ public:
     struct DeviceSignals {
         std::atomic<bool> oom{false};
         std::atomic<bool> lost{false};
-        detail::DawnErrors errors;
     };
 
     std::shared_ptr<DeviceSignals> signals_;
@@ -987,11 +977,6 @@ namespace detail {
 bool take_dawn_surface_oom(GpuSurface& surface) {
     auto* dawn = dynamic_cast<DawnGpuSurface*>(&surface);
     return dawn && dawn->consume_oom();
-}
-
-std::uint64_t dawn_surface_rejected(const GpuSurface& surface) {
-    const auto* dawn = dynamic_cast<const DawnGpuSurface*>(&surface);
-    return dawn ? dawn->rejected() : 0;
 }
 
 bool dawn_surface_device_lost(const GpuSurface& surface) {

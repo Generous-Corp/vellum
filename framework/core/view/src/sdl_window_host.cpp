@@ -14,7 +14,6 @@
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
-#include "sdl_wheel.hpp"
 #ifdef _WIN32
 #include "../platform/win/accessibility_win_internal.hpp"
 #endif
@@ -32,7 +31,6 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -40,16 +38,7 @@
 
 // On macOS, use CoreGraphics canvas for rendering into SDL surface
 #ifdef __APPLE__
-#include <TargetConditionals.h>
 #include <vellum/canvas/cg_canvas.hpp>
-#endif
-
-// Whether this platform defines init_accessibility(). Android and iOS do not,
-// so this host holds no provider there.
-#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
-#define VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER 0
-#else
-#define VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER 1
 #endif
 
 namespace vellum::view {
@@ -88,14 +77,12 @@ class SdlWindowHostImpl : public SdlWindowHost {
             std::cerr << "[pulp] SDL_Init failed: " << SDL_GetError() << "\n";
             return;
         }
-        wheel_.emplace();
 
         window_ = SDL_CreateWindow(
             options_.title.c_str(),
             static_cast<int>(options_.width),
             static_cast<int>(options_.height),
-            (options_.resizable ? SDL_WINDOW_RESIZABLE : 0) |
-                (options_.visible ? 0 : SDL_WINDOW_HIDDEN) | SDL_WINDOW_HIGH_PIXEL_DENSITY
+            (options_.resizable ? SDL_WINDOW_RESIZABLE : 0) | SDL_WINDOW_HIGH_PIXEL_DENSITY
         );
 
         if (!window_) {
@@ -141,7 +128,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
 
     ~SdlWindowHostImpl() {
         *alive_ = false;
-#if VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER && !defined(_WIN32)
+#ifndef _WIN32
         accessibility_.release();
 #endif
         root_.set_frame_clock(nullptr);
@@ -153,12 +140,11 @@ class SdlWindowHostImpl : public SdlWindowHost {
         if (cursor_) SDL_DestroyCursor(cursor_);
         if (renderer_) SDL_DestroyRenderer(renderer_);
         if (window_) SDL_DestroyWindow(window_);
-        wheel_.reset();
         SDL_Quit();
     }
 
     void show() {
-        if (window_ && options_.visible) SDL_ShowWindow(window_);
+        if (window_) SDL_ShowWindow(window_);
     }
 
     void hide() {
@@ -216,10 +202,9 @@ class SdlWindowHostImpl : public SdlWindowHost {
         SDL_StartTextInput(window_);
         register_dispatcher();
 
-#if VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER && !defined(_WIN32)
+#ifndef _WIN32
         // Linux exports the accessible tree over D-Bus for the event loop,
-        // which pumps the provider each iteration. Neither TalkBack on
-        // Android nor VoiceOver on iOS is wired up for this host.
+        // which pumps the provider each iteration.
         accessibility_ = AccessibilityRegistration(init_accessibility(root_, nullptr));
 #endif
 
@@ -294,12 +279,10 @@ class SdlWindowHostImpl : public SdlWindowHost {
                         break;
                     case SDL_EVENT_MOUSE_WHEEL: {
                         const auto point = window_to_root(event.wheel.mouse_x, event.wheel.mouse_y);
-                        const auto alive = alive_;
-                        const SdlWheel wheel =
-                            wheel_->read(event.wheel, modifiers(SDL_GetModState()));
-                        deliver_mouse_wheel(root_, point, wheel.x, wheel.y, wheel.attributes,
-                                            WheelHost{});
-                        if (!*alive) return;
+                        const float direction = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.f : 1.f;
+                        deliver_mouse_wheel(root_, point, direction * event.wheel.x,
+                                            -direction * event.wheel.y,
+                                            modifiers(SDL_GetModState()), WheelHost{});
                         needs_repaint_ = true;
                         break;
                     }
@@ -386,9 +369,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
                 }
             }
 #endif
-#if VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER
             accessibility_pump(accessibility_.get());
-#endif
 
             if (idle_callback_)
                 idle_callback_();
@@ -415,7 +396,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
 
         if (!cancel_pointer(/*buttons_lost=*/true)) return;
         SDL_StopTextInput(window_);
-#if VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER && !defined(_WIN32)
+#ifndef _WIN32
         accessibility_.release();
 #endif
         shutdown_dispatcher();
@@ -472,7 +453,6 @@ private:
     Options options_;
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
-    std::optional<SdlWheelReader> wheel_;
     std::function<void()> close_callback_;
     std::function<void()> idle_callback_;
     bool needs_repaint_ = false;
@@ -482,9 +462,7 @@ private:
 
     // Windows binds the provider to the HWND lifetime. Linux pumps its
     // provider for the event loop and also releases it on early destruction.
-#if VELLUM_SDL_HOST_HAS_ACCESSIBILITY_PROVIDER
     AccessibilityRegistration accessibility_;
-#endif
 
     // Files accumulated across an in-flight native drag-drop sequence
     // (SDL_EVENT_DROP_BEGIN … DROP_FILE* … DROP_COMPLETE) and the last reported

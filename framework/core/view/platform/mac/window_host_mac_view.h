@@ -42,13 +42,6 @@
 // so none of them can run a `std::function` (`on_click` / `on_global_click`)
 // whose closure references freed bridge/engine state.
 - (void)prepareForTeardown;
-/// The root view for anything that comes from the user, or null when there is
-/// none or PluginViewHost::stop_input() was called. Every method that hands
-/// input to the views asks it first.
-- (vellum::view::View*)inputRoot;
-/// Tells a control that is still pressed that its press is over and no release
-/// will come. Call it before -prepareForTeardown, which forgets the press.
-- (void)cancelHeldPress;
 - (void)setRelativeMouseMode:(BOOL)enabled;
 /// Opt IN to per-frame drag coalescing. Default NO, and that default is
 /// deliberate: a host that does not drive `flushCoalescedPointerInput` every

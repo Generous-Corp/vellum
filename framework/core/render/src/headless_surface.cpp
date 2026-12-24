@@ -108,11 +108,7 @@ public:
         // wrapped swapchain texture); the offscreen `offscreen_surface_`
         // we render into here survives, so `read_current_rgba` still
         // has a valid source after the submit.
-        if (!frame_reached_output(skia_->end_frame())) {
-            gpu_->end_frame();
-            last_error_ = "HeadlessSurface: the GPU rejected the frame; the log has its message";
-            return out;
-        }
+        skia_->end_frame();
 
         std::vector<uint8_t> pixels;
         uint32_t pw = 0, ph = 0;

@@ -17,9 +17,6 @@ public:
         uint32_t width = 400;
         uint32_t height = 300;
         bool resizable = true;
-        /// False keeps the window off the screen for good, for a run nobody
-        /// watches. It still takes events.
-        bool visible = true;
 
         Options() = default;
     };

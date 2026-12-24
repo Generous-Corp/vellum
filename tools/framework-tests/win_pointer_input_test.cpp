@@ -16,7 +16,6 @@
 #include <vellum/view/platform/win_pointer_input.hpp>
 #include <vellum/view/platform/win_surface_lifecycle.hpp>
 
-#include <cmath>
 #include <cstdint>
 
 using namespace vellum::view;
@@ -240,13 +239,6 @@ FRAMEWORK_TEST(windows_wheel_deltas_use_vellum_axis_conventions) {
     CHECK(wheel_steps(pack_wheel(120), true) == 1.0f);
 }
 
-FRAMEWORK_TEST(windows_wheel_distance_follows_the_user_setting) {
-    CHECK(std::abs(wheel_distance(3).pixels_per_step - 100.0f) < 0.001f);
-    CHECK(std::abs(wheel_distance(9).pixels_per_step - 300.0f) < 0.001f);
-    CHECK(wheel_distance(0).pixels_per_step == 0.0f && !wheel_distance(0).by_page);
-    CHECK(wheel_distance(0xFFFFFFFFu).by_page);
-}
-
 FRAMEWORK_TEST(windows_virtual_keys_map_to_vellum_key_codes) {
     CHECK(key_code_from_virtual_key('A') == KeyCode::a);
     CHECK(key_code_from_virtual_key('9') == KeyCode::num9);
@@ -309,49 +301,4 @@ FRAMEWORK_TEST(windows_editor_retries_surface_creation_after_a_failure) {
     CHECK(!(lifecycle.surfaces_created()));
     CHECK(lifecycle.note_attached());
 }
-FRAMEWORK_TEST(windows_mouse_message_reports_every_button_held) {
-    const auto bit = [](MouseButton button) { return HostPointerSession::button_bit(button); };
-    CHECK(held_buttons(0) == 0);
-    CHECK(held_buttons(kMkShift | kMkControl) == 0);
-    CHECK(held_buttons(kMkLButton | kMkShift) == bit(MouseButton::left));
-    CHECK(held_buttons(kMkRButton | kMkMButton) ==
-          (bit(MouseButton::right) | bit(MouseButton::middle)));
-}
-
-FRAMEWORK_TEST(windows_alt_gr_is_not_a_shortcut) {
-    CHECK(without_alt_gr(kModCtrl | kModAlt, true) == 0);
-    CHECK(without_alt_gr(kModCtrl | kModAlt | kModShift, true) == kModShift);
-    CHECK(without_alt_gr(kModCtrl | kModAlt, false) == (kModCtrl | kModAlt));
-    CHECK(without_alt_gr(kModCtrl, true) == kModCtrl);
-}
-
-FRAMEWORK_TEST(windows_characters_join_surrogates_and_drop_control_codes) {
-    CharacterInput input;
-    CHECK(input.push(u'a') == u"a");
-    CHECK(input.push(0x01).empty());
-    CHECK(input.push(0x7F).empty());
-    CHECK(input.push(0xD83D).empty());
-    CHECK(input.push(0xDE00) == std::u16string({0xD83D, 0xDE00}));
-    // Half a pair is dropped, and does not spoil what follows.
-    CHECK(input.push(0xDE00).empty());
-    CHECK(input.push(0xD83D).empty());
-    CHECK(input.push(u'b') == u"b");
-    CHECK(input.push(0xDE00).empty());
-    CHECK(input.push(0xD83D).empty());
-    input.reset();
-    CHECK(input.push(0xDE00).empty());
-}
-
-FRAMEWORK_TEST(windows_cursor_follows_the_style) {
-    using Style = View::CursorStyle;
-    CHECK(system_cursor(Style::default_) == 32512);
-    CHECK(system_cursor(Style::text) == 32513);
-    CHECK(system_cursor(Style::horizontal_resize) == 32644);
-    CHECK(system_cursor(Style::top_left_resize) == system_cursor(Style::bottom_right_resize));
-    CHECK(system_cursor(Style::top_left_resize) != system_cursor(Style::top_right_resize));
-    CHECK(system_cursor(Style::zoom_in) == 32512);
-    // Only a hidden cursor is no cursor.
-    CHECK(system_cursor(Style::invisible) == 0);
-}
-
 int main(int argc, char** argv) { return framework_test::run_all(argc, argv); }
