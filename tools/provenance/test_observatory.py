@@ -1255,9 +1255,114 @@ class ObservatoryTests(unittest.TestCase):
             self.assertFalse(any(cmd[1:3] == ["cat-file", "-e"] for cmd in commands))
             self.assertEqual(len(batches), 1)
             self.assertGreater(len(batches[0].splitlines()), 2)
-            self.assertIn(["git", "rev-parse", f"{head}^{{tree}}", f"{feature}^{{tree}}", f"{main_later}^{{tree}}"],
-                          commands)
+            # The merge adds nothing beyond its two sides, so it gets no event.
+            # The change the pull request brings gets one.
+            self.assertIn(f"vellum-{feature}", result["new_events"])
             self.assertNotIn(f"vellum-{head}", result["new_events"])
+
+    def test_batched_patch_ids_equal_the_ids_of_single_commits(self) -> None:
+        git_module = sys.modules[observatory.observation_for_commit.__module__]
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary) / "repo"
+            root, change = init_repo(repo, "graphics/render.cpp")
+            commits = {"root": root, "change": change}
+            (repo / "a.bin").write_bytes(bytes(range(256)) * 8)
+            write(repo / "graphics/after-binary.cpp", "int after = 1;\n")
+            commits["binary first"] = commit_all(repo, "a binary file and a text file")
+            (repo / "a.bin").write_bytes(bytes(reversed(range(256))) * 8)
+            commits["binary only"] = commit_all(repo, "change the binary file")
+            write(repo / "note.txt", f"commit {root}\nFrom {root}\n{root}\n")
+            commits["text like a commit header"] = commit_all(repo, f"commit {root}")
+            run(repo, "git", "commit", "--allow-empty", "-m", "empty")
+            commits["empty"] = run(repo, "git", "rev-parse", "HEAD")
+            run(repo, "git", "update-index", "--chmod=+x", "note.txt")
+            run(repo, "git", "commit", "-m", "mode only")
+            commits["mode only"] = run(repo, "git", "rev-parse", "HEAD")
+            run(repo, "git", "reset", "-q", "--hard")
+            run(repo, "git", "mv", "graphics/render.cpp", "graphics/renamed.cpp")
+            commits["rename"] = commit_all(repo, "rename")
+            for text, name in (("int value = 30;\n", "side"), ("int value = 40;\n", "main")):
+                run(repo, "git", "checkout", "-q", *(["-b"] if name == "side" else []), name)
+                write(repo / "graphics/renamed.cpp", text)
+                write(repo / "graphics/second.cpp", text)
+                commits[f"before the merge, {name}"] = commit_all(repo, name)
+            subprocess.run(["git", "merge", "side"], cwd=repo, capture_output=True, check=False)
+            # Two resolved files: patch-id prints a second row without a commit.
+            write(repo / "graphics/renamed.cpp", "int value = 70;\n")
+            write(repo / "graphics/second.cpp", "int value = 80;\n")
+            commits["resolved merge"] = commit_all(repo, "merge side")
+            run(repo, "git", "checkout", "-q", "-b", "clean", commits["rename"])
+            write(repo / "graphics/clean.cpp", "int clean = 1;\n")
+            commits["clean side"] = commit_all(repo, "clean side")
+            run(repo, "git", "checkout", "-q", "main")
+            run(repo, "git", "merge", "--no-edit", "clean")
+            commits["clean merge"] = run(repo, "git", "rev-parse", "HEAD")
+
+            single = {name: git_module._read_patch_id(repo, sha) for name, sha in commits.items()}
+            git_module.load_patch_ids(repo, commits.values())
+            loaded = dict(git_module._patch_ids_by_commit(repo))
+            for name, sha in commits.items():
+                with self.subTest(commit=name):
+                    # A commit without an id must be absent, not wrong.
+                    self.assertEqual(loaded.get(sha), single[name])
+                    self.assertEqual(git_module.patch_id(repo, sha), single[name])
+            self.assertIsNone(single["empty"])
+            present = [value for value in single.values() if value is not None]
+            self.assertGreaterEqual(len(present), 9)
+            self.assertEqual(len(present), len(set(present)))
+
+    def test_verify_does_not_start_more_git_processes_for_a_longer_history(self) -> None:
+        def grow(vellum: Path, start: int, count: int) -> None:
+            for index in range(start, start + count):
+                write(vellum / f"graphics/linear-{index}.cpp", f"int value = {index};\n")
+                commit_all(vellum, f"mapped {index}")
+                run(vellum, "git", "checkout", "-q", "-b", f"side-{index}")
+                write(vellum / f"docs/side-{index}.md", f"{index}\n")
+                commit_all(vellum, f"side {index}")
+                run(vellum, "git", "checkout", "-q", "main")
+                write(vellum / f"docs/main-{index}.md", f"{index}\n")
+                commit_all(vellum, f"main {index}")
+                run(vellum, "git", "merge", "--no-edit", f"side-{index}")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            top = Path(temporary)
+            pulp, vellum, root = top / "pulp", top / "vellum-source", top / "state"
+            pulp_base, pulp_head = init_repo(pulp, "unmapped/pulp.cpp")
+            vellum_base, _ = init_repo(vellum, "graphics/render.cpp")
+            make_state(root, pulp_base, vellum_base)
+            budgets = root / "product/budgets.yaml"
+            write(budgets, budgets.read_text().replace(
+                "maximum_pending_events: 20", "maximum_pending_events: 200"))
+            git_module = sys.modules[observatory.observation_for_commit.__module__]
+            counts, events = [], []
+            for start, count in ((0, 4), (4, 12)):
+                grow(vellum, start, count)
+                head = run(vellum, "git", "rev-parse", "HEAD")
+                observatory.reconcile(
+                    root=root, pulp_repo=pulp, vellum_repo=vellum, pulp_target=pulp_head,
+                    vellum_target=head, now_text="2026-10-11T00:00:00Z", write=True,
+                )
+                # A real run is a new process and starts without cached answers.
+                for name in ("_parents_by_commit", "_trees_by_commit", "_diffs_by_commit",
+                             "_patch_ids_by_commit", "tree_entries"):
+                    getattr(git_module, name).cache_clear()
+                with mock.patch.object(subprocess, "run", side_effect=subprocess.run) as git_run:
+                    observatory.verify(
+                        root=root, pulp_repo=pulp, vellum_repo=vellum, git_base=None,
+                        allow_no_git_base=True, pulp_target=pulp_head, vellum_target=head,
+                    )
+                counts.append(sum(call.args[0][0] == "git" for call in git_run.call_args_list))
+                events.append(len(observatory.load_events(root)))
+            self.assertGreaterEqual(events[1] - events[0], 12)
+            self.assertEqual(counts[0], counts[1], f"git processes for {events} events")
+
+            path, event = observatory.load_events(root)[0]
+            write_json(path, {**event, "patch_id": "0" * 40})
+            with self.assertRaisesRegex(observatory.ObservatoryError, "patch_id"):
+                observatory.verify(
+                    root=root, pulp_repo=pulp, vellum_repo=vellum, git_base=None,
+                    allow_no_git_base=True, pulp_target=pulp_head, vellum_target=head,
+                )
 
     def test_the_receiver_records_no_event_for_a_covered_integration_merge(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
