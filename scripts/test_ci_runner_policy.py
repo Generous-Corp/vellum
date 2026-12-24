@@ -84,6 +84,9 @@ EXPECTED_RUNNERS = {
         "VELLUM_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
     ),
+    # Hosted runners only: one selection job, and the build job whose matrix
+    # picks among four literal labels.
+    "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
     "sdk-linux-arm64.yml": (
@@ -499,9 +502,16 @@ PULP_VIEW_AUDIO_FETCH = """      - name: Fetch and verify the pinned Pulp view-a
 PULP_VIEW_AUDIO_RELEASE_FETCH = PULP_VIEW_AUDIO_FETCH.replace(
     '--root "$GITHUB_WORKSPACE"', '--root "$RUNNER_TEMP/release-source-pin"', 1
 )
+# A workflow added since the isolation lint runs the fetch without this
+# directory on sys.path, names the platform whose archive it pins, and leaves
+# the archive's path to the receipt, because its name differs on Windows.
+PULP_VIEW_AUDIO_DESKTOP_FETCH = PULP_VIEW_AUDIO_FETCH.replace("python3 tools/", "python3 -I tools/", 1).replace(
+    "Generous-Corp/pulp \\\n", 'Generous-Corp/pulp \\\n            --platform "$SDK_PLATFORM" \\\n', 1).split(
+        "\n          printf ", 1)[0]
 PULP_VIEW_AUDIO_FETCHES = {
     PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH,
     "sdk-release.yml": PULP_VIEW_AUDIO_RELEASE_FETCH,
+    "sdk-desktop-release.yml": PULP_VIEW_AUDIO_DESKTOP_FETCH,
 }
 # The iOS SDK legs run as independent jobs, so each materializes the same
 # attested archive in its own output directory. Keep both forms byte-for-byte
@@ -1051,6 +1061,12 @@ INTEL_CONDITIONAL_RUNS_ON = {
 }
 
 
+DESKTOP_RUNS_ON = (
+        "${{ fromJSON(matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
+        "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
+        "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || '[\"windows-11-arm\"]') }}")
+
+
 def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:
     """Return every place the Intel runner appears outside INTEL_RUNNER_SCOPE.
 
@@ -1404,6 +1420,7 @@ REUSABLE_WORKFLOW_CALLERS: dict[tuple[str, str], str] = {
 # Dynamic job names are allowed only when their complete template is reviewed.
 REVIEWED_JOB_NAME_TEMPLATES = {
     ("sdk-release.yml", "validate-sdk-artifacts"): "validate-sdk-artifacts (${{ matrix.platform }})",
+    ("sdk-desktop-release.yml", "build"): "sdk-${{ matrix.platform }}-release",
     ("windows.yml", "windows"): "Windows MSVC (${{ matrix.arch }})",
     ("rmlui.yml", "rmlui-cpu"): "rmlui CPU renderer (${{ matrix.name }})",
 }
@@ -2832,13 +2849,14 @@ class RunnerPolicyTests(unittest.TestCase):
                     "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
                 })
                 continue
+            if variable == "__desktop__":
+                self.assertEqual(runs_on_lines, [f"runs-on: {fallback}", f"runs-on: {DESKTOP_RUNS_ON}"])
+                continue
             if variable == "__mixed__":
                 self.assertEqual(
                     set(runs_on_lines),
                     {
-                        "runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
-                        "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
-                        "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
+                        "runs-on: " + INTEL_CONDITIONAL_RUNS_ON[("sdk-release.yml", "validate-sdk-artifacts")],
                         "runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || "
                         "'[\"ubuntu-latest\"]') }}",
                     },
@@ -4348,7 +4366,7 @@ class RunnerPolicyTests(unittest.TestCase):
         problems, reaching = pulp_reach_problems(filename, workflow)
         self.assertEqual(problems, [])
         self.assertGreaterEqual(reaching, 1)
-        tail = '"$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"'
+        tail = fetch.splitlines()[-1]
 
         def in_fetch(extra: str) -> str:
             return workflow.replace(fetch, fetch.replace(tail, tail + "\n" + extra), 1)
@@ -4847,7 +4865,8 @@ class NonInteractiveGitTests(unittest.TestCase):
     """A git call that is refused credentials fails at once, and a hung build step
     fails within its own timeout rather than the job's."""
 
-    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml")
+    BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
+                       "sdk-desktop-release.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",

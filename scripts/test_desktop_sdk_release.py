@@ -19,6 +19,7 @@ import sdk_release_matrix as release
 from sdk_target_profile import ArtifactError
 
 ROOT = Path(__file__).resolve().parents[1]
+PRODUCER = ROOT / ".github/workflows/sdk-desktop-release.yml"
 PLATFORMS = tuple(release.DESKTOP_RELEASE_LEGS)
 SOURCE = "a" * 40
 
@@ -209,6 +210,52 @@ class Receipts(unittest.TestCase):
         for value, platform in cases:
             with self.subTest(archive=value["archive"], platform=platform), self.assertRaises(ValueError):
                 release.check_view_audio_receipt(value, descriptor, "c" * 64, None, platform)
+
+
+class Workflows(unittest.TestCase):
+    def test_the_producer_is_the_one_the_release_expects(self) -> None:
+        text = PRODUCER.read_text()
+        self.assertEqual(str(PRODUCER.relative_to(ROOT)), release.DESKTOP_WORKFLOW)
+        self.assertTrue(text.startswith(f"name: {release.DESKTOP_WORKFLOW_NAME}\n"))
+        self.assertIn("    tags: ['v[0-9]*', 'dry-run/**']\n", text)
+        self.assertIn(f"    name: {release.desktop_job('${{ matrix.platform }}')}\n", text)
+        self.assertIn("          name: vellum-gpu-${{ matrix.platform }}-evidence\n", text)
+        self.assertIn(f"options: [{', '.join(PLATFORMS)}]", text)
+        self.assertNotIn("continue-on-error", text)
+        self.assertNotIn("secrets.", text)
+        self.assertIn("permissions:\n  actions: read\n  contents: read\n", text)
+        self.assertNotIn("inputs.ref", text)
+
+    def step(self, name: str) -> str:
+        return PRODUCER.read_text().split(f"      - name: {name}\n", 1)[1].split("\n      - name: ", 1)[0]
+
+    def test_a_manual_run_builds_a_commit_on_main_and_checks_the_installed_sdk(self) -> None:
+        manual = "        if: github.event_name == 'workflow_dispatch'"
+        ancestry = self.step("Require a manual run's commit to be on main")
+        self.assertTrue(ancestry.startswith(f"{manual}\n"))
+        self.assertIn("git fetch --no-tags origin main", ancestry)
+        self.assertIn('git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD', ancestry)
+        for name in ("Prepare the Linux check of a manual run", "Prepare the Windows check of a manual run",
+                     "Install and check the SDK of a manual run"):
+            self.assertTrue(self.step(name).startswith(manual), name)
+        self.assertIn("validate-installed", self.step("Install and check the SDK of a manual run"))
+
+    def test_each_leg_verifies_its_renderer_and_fetches_its_own_view_audio_archive(self) -> None:
+        self.assertIn('verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json "$SDK_PLATFORM"',
+                      self.step("Verify the renderer's build attestation"))
+        fetch = self.step("Fetch and verify the pinned Pulp view-audio archive")
+        self.assertIn("python3 -I tools/mirror/fetch_view_audio_archive.py", fetch)
+        self.assertIn('--platform "$SDK_PLATFORM" ', fetch)
+        self.assertNotIn("--check", fetch)
+
+    def test_the_producer_builds_each_leg_on_its_own_runner(self) -> None:
+        line = next(line for line in PRODUCER.read_text().splitlines()
+                    if "runs-on:" in line and "matrix.platform == 'linux-x64'" in line)
+        for platform, row in release.DESKTOP_RELEASE_LEGS.items():
+            with self.subTest(platform=platform):
+                label = f"""'["{row['runner']}"]'"""
+                self.assertIn(f"|| {label}) }}}}" if platform == "windows-arm64"
+                              else f"matrix.platform == '{platform}' && {label}", line)
 
 
 if __name__ == "__main__":
