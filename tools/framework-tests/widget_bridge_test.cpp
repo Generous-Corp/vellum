@@ -1938,7 +1938,9 @@ FRAMEWORK_TEST(a_thread_with_little_stack_gets_a_script_error) {
             CHECK(h.js_string("__pulpDispatchDepth__") == "0");
             CHECK(h.js_string("1 + 1") == "2");
         } catch (const std::exception& error) {
-            std::printf("  a thread with little stack: %s\n", error.what());
+            // Setting up the bridge has to fit, or nothing above was checked.
+            std::printf("  the bridge failed on a small stack: %s\n", error.what());
+            CHECK(false);
         }
     });
 }
