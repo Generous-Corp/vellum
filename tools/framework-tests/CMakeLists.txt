@@ -788,6 +788,26 @@ else()
     target_compile_definitions(vellum-framework-draco-decoder-test PRIVATE VELLUM_TEST_EXPECT_DRACO=0)
 endif()
 
+# A GPU probe skips (exit 77) without a device, except in the GPU lane
+# (VELLUM_REQUIRE_GPU=ON), where the same condition fails and a negative
+# control forces it to prove the probe reports a failure, not a skip.
+function(vellum_framework_gpu_probe name)
+    set(_target "vellum-framework-${name}-test")
+    if(VELLUM_REQUIRE_GPU)
+        target_compile_definitions(${_target} PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
+        add_test(NAME vellum.framework.${name}-required-failure
+            COMMAND "${CMAKE_COMMAND}"
+                -DTEST_EXECUTABLE=$<TARGET_FILE:${_target}>
+                -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_GPU_UNAVAILABLE=1
+                -DEXPECTED_OUTPUT=FAIL
+                -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
+        set_tests_properties(vellum.framework.${name}-required-failure
+            PROPERTIES LABELS framework)
+    else()
+        set_tests_properties(vellum.framework.${name} PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+endfunction()
+
 # The scripted WebGPU binding against a headless Dawn device (the Null
 # adapter). The provider exports the gpu_runtime surface ABI, so these tests
 # use Vellum::Gpu and keep the provider's Dawn copy process-wide. They need the
@@ -849,25 +869,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-dawn-headers AND TARGET
     else()
         set_tests_properties(vellum.framework.headless-surface-gpu PROPERTIES SKIP_RETURN_CODE 77)
     endif()
-    # A GPU probe skips (exit 77) without a device, except in the GPU lane
-    # (VELLUM_REQUIRE_GPU=ON), where the same condition fails and a negative
-    # control forces it to prove the probe reports a failure, not a skip.
-    function(vellum_framework_gpu_probe name)
-        set(_target "vellum-framework-${name}-test")
-        if(VELLUM_REQUIRE_GPU)
-            target_compile_definitions(${_target} PRIVATE VELLUM_REQUIRE_GPU_DEVICE=1)
-            add_test(NAME vellum.framework.${name}-required-failure
-                COMMAND "${CMAKE_COMMAND}"
-                    -DTEST_EXECUTABLE=$<TARGET_FILE:${_target}>
-                    -DTEST_ENVIRONMENT=VELLUM_TEST_FORCE_GPU_UNAVAILABLE=1
-                    -DEXPECTED_OUTPUT=FAIL
-                    -P "${PROJECT_SOURCE_DIR}/cmake/CheckRequiredGpuFailure.cmake")
-            set_tests_properties(vellum.framework.${name}-required-failure
-                PROPERTIES LABELS framework)
-        else()
-            set_tests_properties(vellum.framework.${name} PROPERTIES SKIP_RETURN_CODE 77)
-        endif()
-    endfunction()
     # SkiaSurface frames, retained layers, the persistent scene and readback.
     vellum_add_framework_test(skia-surface-frames
         SOURCES skia_surface_frames_test.cpp
