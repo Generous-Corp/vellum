@@ -1,6 +1,8 @@
 """Exercise the installed CMake package's iOS SDK family guard without a compiler."""
+import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 import importlib.util
@@ -10,6 +12,40 @@ consumer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(consumer)
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class RuntimeRunnerTests(unittest.TestCase):
+    """ios_installed_runtime.py must not take a crash, a hang or a missing test for a pass."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import ios_installed_runtime
+        cls.runtime = ios_installed_runtime
+
+    def test_only_a_reported_pass_counts(self):
+        output = ("Test Case '-[RuntimeTests testA]' passed (1.0 seconds).\n"
+                  "Test Case '-[RuntimeTests testB]' failed (1.0 seconds).\n"
+                  "Test Case '-[RuntimeTests testC]' started.\n")
+        self.assertEqual(self.runtime.unmet(["testA", "testB", "testC", "testD"], output),
+                         ["testB", "testC", "testD"])
+
+    def test_every_ui_test_is_expected(self):
+        source = (self.runtime.SOURCES / "ui_tests.m").read_text()
+        names = self.runtime.test_names(source)
+        self.assertEqual(len(names), source.count("- (void)test"))
+        for name in ("testTouchReachesTheViewUnderTheFinger", "testRotation", "testWrongColourIsRejected"):
+            self.assertIn(name, names)
+
+    def test_the_newest_available_ios_runtime_is_used(self):
+        def entry(name, version, available=True):
+            return {"identifier": f"com.apple.CoreSimulator.SimRuntime.{name}", "version": version,
+                    "isAvailable": available}
+        listing = json.dumps({"runtimes": [entry("iOS-9-3", "9.3"), entry("iOS-26-5", "26.5"),
+                                           entry("iOS-27-0", "27.0", False), entry("watchOS-28-0", "28.0")]})
+        self.assertTrue(self.runtime.newest_ios_runtime(listing).endswith("iOS-26-5"))
+        with self.assertRaisesRegex(RuntimeError, "no iOS simulator runtime"):
+            self.runtime.newest_ios_runtime('{"runtimes": []}')
 
 
 class InstalledIOSPackageTests(unittest.TestCase):

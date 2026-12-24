@@ -1,0 +1,272 @@
+// The app under test in ui_tests.m. It includes only headers from the installed SDK.
+// The first launch argument picks what fills the window:
+//   window        a Vellum View tree in the GPU window host
+//   wrong-colour  the same with a cyan top-left corner, which the test must reject
+//   viewport      the same, letterboxed by a design viewport
+//   cancel        the same, with a UIKit recognizer that takes over touches held for a second
+//   editor        the same page in the plug-in editor host, as an AUv3 shows it
+//   scene         a graphics scene on SkiaDawnSurface, without the window host
+//   uikit         plain UIViews, to show that the test reads a screenshot correctly
+#import <QuartzCore/QuartzCore.h>
+#import <UIKit/UIKit.h>
+
+#include <vellum/graphics/dawn_native_bootstrap.hpp>
+#include <vellum/graphics/skia_dawn_surface.hpp>
+#include <vellum/view/gesture.hpp>
+#include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/widgets.hpp>
+#include <vellum/view/window_host.hpp>
+
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace {
+
+namespace vg = vellum::graphics;
+namespace vv = vellum::view;
+
+constexpr float kDesign = 320.0F;  // the side of the square design viewport
+
+vellum::canvas::Color colour(std::uint32_t rgb) {
+    return vellum::canvas::Color::rgba8((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+}
+
+// Setting a colour alone does not ask the host for a frame.
+void recolour(vv::View& view, std::uint32_t rgb) {
+    view.set_background_color(colour(rgb));
+    view.request_repaint();
+}
+
+struct Slider : vv::View {
+    float start = 0.0F;
+    void on_mouse_down(vv::Point point) override { start = point.x; }
+    void on_mouse_drag(vv::Point point) override {
+        if (point.x - start > 60.0F) recolour(*this, 0x00FFFF);
+    }
+    // The press ends with a release once a recognizer has claimed the touch.
+    void on_mouse_up(vv::Point) override {
+        if (held) recolour(*this, 0xFF8000);
+    }
+    bool held = false;
+};
+
+// Four different corners, so a flip, a rotation or swapped channels all show. The
+// white card holds an emoji, a code point no font has, a button, a slider and a
+// strip that changes colour for as long as frames are drawn.
+struct Page {
+    // The hosts lay the tree out before every frame. These views keep the bounds they get here.
+    struct Fixed : vv::View {
+        std::function<void()> place;
+        void layout_children() override { if (place) place(); }
+    };
+    Fixed root;
+    vv::View* corners[4] = {};
+    vv::View* card = nullptr;
+    vv::View* strip = nullptr;
+    bool pressed = false;
+    int ticks = 0;
+
+    explicit Page(bool wrong_colour) {
+        const std::uint32_t colours[] = {wrong_colour ? 0x00FFFFU : 0xFF0000U, 0x00FF00U,
+                                         0x0000FFU, 0xFFFF00U};
+        for (int i = 0; i < 4; ++i) corners[i] = add(root, std::make_unique<vv::View>(), colours[i]);
+        card = add(root, std::make_unique<Fixed>(), 0xFFFFFF);
+        root.place = [this] { place(root.bounds().width / 2, root.bounds().height / 2); };
+        label("\xF0\x9F\x8C\x88", 20);  // U+1F308 rainbow
+        label("\xCD\xB8", 130);         // U+0378, unassigned
+        auto* button = add(*card, std::make_unique<vv::View>(), 0x808080);
+        button->set_bounds({20, 110, 200, 40});
+        button->on_click = [this, button] {
+            pressed = !pressed;
+            std::fprintf(stderr, "%.2f click\n", CACurrentMediaTime());
+            recolour(*button, pressed ? 0xFF00FF : 0x808080);
+        };
+        // A recognizer that has not claimed the touch must not stop the drag.
+        auto child = std::make_unique<Slider>();
+        auto* slider = child.get();
+        add(*card, std::move(child), 0x808080);
+        slider->set_bounds({20, 160, 200, 40});
+        slider->add_gesture_recognizer(std::make_unique<vv::LongPressRecognizer>())
+            .on_began = [slider](vv::GestureRecognizer&) { slider->held = true; };
+        strip = add(*card, std::make_unique<vv::View>(), 0x000000);
+        strip->set_bounds({20, 210, 200, 20});
+    }
+
+    static vv::View* add(vv::View& parent, std::unique_ptr<vv::View> child, std::uint32_t rgb) {
+        auto* raw = child.get();
+        raw->set_background_color(colour(rgb));
+        parent.add_child(std::move(child));
+        return raw;
+    }
+
+    void label(const char* text, float x) {
+        auto child = std::make_unique<vv::Label>(text);
+        child->set_font_size(64);
+        child->set_text_color(colour(0x000000));
+        child->set_bounds({x, 15, 90, 90});
+        card->add_child(std::move(child));
+    }
+
+    void place(float w, float h) {
+        for (int i = 0; i < 4; ++i)
+            corners[i]->set_bounds({static_cast<float>(i % 2) * w, static_cast<float>(i / 2) * h, w, h});
+        card->set_bounds({w - 120, h - 125, 240, 250});
+    }
+
+    void tick() {
+        if (++ticks % 30 == 0) std::fprintf(stderr, "%.2f tick %d\n", CACurrentMediaTime(), ticks);
+        if (ticks % 30 == 0)
+            recolour(*strip, ticks % 60 == 0 ? 0x000000 : 0xFF8000);
+    }
+};
+
+}  // namespace
+
+@interface SceneSurfaceView : UIView {
+    std::unique_ptr<vg::SkiaDawnSurface> _surface;
+}
+@end
+
+@implementation SceneSurfaceView
++ (Class)layerClass { return [CAMetalLayer class]; }
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const float w = static_cast<float>(self.bounds.size.width) / 2;
+    const float h = static_cast<float>(self.bounds.size.height) / 2;
+    const float scale = static_cast<float>(self.window.screen.scale);
+    const auto width = static_cast<std::uint32_t>(w * 2), height = static_cast<std::uint32_t>(h * 2);
+    std::string error;
+    if (!_surface) {
+        vg::SkiaDawnSurface::Config config{.width = width, .height = height, .scale = scale};
+        config.native_surface_handle = self.layer;
+        _surface = vg::SkiaDawnSurface::create(config, &error);
+        if (_surface)
+            std::fprintf(stderr, "scene surface: %s %s\n", _surface->evidence().backend.c_str(),
+                         _surface->evidence().texture_format.c_str());
+    } else {
+        _surface->resize(width, height, scale, &error);
+    }
+    vg::Scene scene;
+    scene.width = w * 2;
+    scene.height = h * 2;
+    scene.root.id = "root";
+    scene.root.bounds = {0, 0, w * 2, h * 2};
+    const std::uint32_t colours[] = {0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00};
+    for (int i = 0; i < 4; ++i) {
+        vg::SceneNode node;
+        node.id = "corner-" + std::to_string(i);
+        node.kind = vg::SceneNode::Kind::rectangle;
+        node.bounds = {static_cast<float>(i % 2) * w, static_cast<float>(i / 2) * h, w, h};
+        node.fill = vg::Color::hex(colours[i]);
+        scene.root.children.push_back(std::move(node));
+    }
+    if (!_surface || !_surface->render(scene, &error))
+        std::fprintf(stderr, "error scene surface: %s\n", error.c_str());
+}
+@end
+
+@interface EditorView : UIView {
+    std::unique_ptr<Page> _page;
+    std::unique_ptr<vv::PluginViewHost> _host;
+}
+@end
+
+@implementation EditorView
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const auto width = static_cast<std::uint32_t>(self.bounds.size.width);
+    const auto height = static_cast<std::uint32_t>(self.bounds.size.height);
+    if (!_host) {
+        _page = std::make_unique<Page>(false);
+        vv::PluginViewHost::Options options;
+        options.size = {width, height};
+        options.use_gpu = true;
+        _host = vv::PluginViewHost::create(_page->root, options);
+        auto* page = _page.get();
+        _host->set_idle_callback([page] { page->tick(); });
+        _host->attach_to_parent(self);
+    } else {
+        _host->set_size(width, height);
+    }
+}
+@end
+
+// Four corners from UIKit alone.
+@interface UIKitCornersView : UIView
+@end
+
+@implementation UIKitCornersView
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame]))
+        for (UIColor* fill in @[ UIColor.redColor, UIColor.greenColor, UIColor.blueColor, UIColor.yellowColor ]) {
+            UIView* corner = [[[UIView alloc] init] autorelease];
+            corner.backgroundColor = fill;
+            [self addSubview:corner];
+        }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const CGFloat w = self.bounds.size.width / 2, h = self.bounds.size.height / 2;
+    for (NSUInteger i = 0; i < 4; ++i)
+        self.subviews[i].frame = CGRectMake((i % 2) * w, (i / 2) * h, w, h);
+}
+@end
+
+@interface RuntimeSceneDelegate : UIResponder <UIWindowSceneDelegate> {
+    std::unique_ptr<Page> _page;
+    std::unique_ptr<vv::WindowHost> _host;
+}
+@property (nonatomic, retain) UIWindow* window;
+@end
+
+@implementation RuntimeSceneDelegate
+- (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)options {
+    NSString* mode = NSProcessInfo.processInfo.arguments.count > 1 ? NSProcessInfo.processInfo.arguments[1] : @"window";
+    std::string error;
+    if (!vellum::app_host::register_native_dawn_bootstrap(&error))
+        std::fprintf(stderr, "error bootstrap: %s\n", error.c_str());
+    NSDictionary<NSString*, Class>* views =
+        @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class], @"editor" : [EditorView class]};
+    if (Class view = views[mode]) {
+        self.window = [[[UIWindow alloc] initWithWindowScene:(UIWindowScene*)scene] autorelease];
+        UIViewController* controller = [[[UIViewController alloc] init] autorelease];
+        controller.view = [[[view alloc] init] autorelease];
+        self.window.rootViewController = controller;
+        [self.window makeKeyAndVisible];
+        return;
+    }
+    _page = std::make_unique<Page>([mode isEqualToString:@"wrong-colour"]);
+    vv::WindowOptions window;
+    window.use_gpu = true;
+    _host = vv::WindowHost::create(_page->root, window);
+    if ([mode isEqualToString:@"viewport"]) _host->set_design_viewport(kDesign, kDesign);
+    auto* page = _page.get();
+    _host->set_idle_callback([page] { page->tick(); });
+    _host->run_event_loop();
+    if ([mode isEqualToString:@"cancel"]) {
+        auto* hold = [[[UILongPressGestureRecognizer alloc] init] autorelease];
+        hold.minimumPressDuration = 1;
+        [((UIWindowScene*)scene).windows.firstObject addGestureRecognizer:hold];
+    }
+}
+@end
+
+@interface RuntimeAppDelegate : UIResponder <UIApplicationDelegate>
+@end
+
+@implementation RuntimeAppDelegate
+@end
+
+int main(int argc, char* argv[]) {
+    @autoreleasepool {
+        const std::string log = std::string(NSHomeDirectory().UTF8String) + "/Documents/app.log";
+        std::freopen(log.c_str(), "a", stderr);
+        std::setvbuf(stderr, nullptr, _IOLBF, 0);
+        std::fprintf(stderr, "== %s\n", argc > 1 ? argv[1] : "window");
+        return UIApplicationMain(argc, argv, nil, NSStringFromClass([RuntimeAppDelegate class]));
+    }
+}

@@ -1,0 +1,278 @@
+// Drives app.mm with real touches and rotation, and judges it only by screenshots.
+#import <UIKit/UIKit.h>
+#import <XCTest/XCTest.h>
+
+typedef struct { int red, green, blue; } Pixel;
+
+static const Pixel kRed = {255, 0, 0}, kGreen = {0, 255, 0}, kBlue = {0, 0, 255}, kYellow = {255, 255, 0};
+static const Pixel kGrey = {128, 128, 128}, kMagenta = {255, 0, 255}, kCyan = {0, 255, 255};
+static const Pixel kBlack = {0, 0, 0}, kOrange = {255, 128, 0};
+static const int kTolerance = 8;
+
+// Page coordinates from the centre of the window: x and y of each item on the card.
+static const CGPoint kButton = {0, 5}, kSlider = {0, 55}, kStrip = {0, 95};
+static const CGPoint kEmoji = {-55, -65}, kUnassigned = {55, -65};
+
+@interface Shot : NSObject
+@property(nonatomic) NSData *bytes;
+@property(nonatomic) NSInteger width, height;
+@property(nonatomic) CGFloat scale;
+@end
+
+@implementation Shot
+- (Pixel)atX:(CGFloat)x y:(CGFloat)y {
+    const NSInteger column = MIN(MAX((NSInteger)x, 0), self.width - 1), row = MIN(MAX((NSInteger)y, 0), self.height - 1);
+    const uint8_t *p = (const uint8_t *)self.bytes.bytes + (row * self.width + column) * 4;
+    return (Pixel){p[0], p[1], p[2]};
+}
+@end
+
+@interface RuntimeTests : XCTestCase
+@property(nonatomic) XCUIApplication *app;
+@end
+
+@implementation RuntimeTests
+
+- (void)setUp {
+    self.continueAfterFailure = NO;
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationPortrait;
+}
+
+- (void)launch:(NSString *)mode {
+    self.app = [[XCUIApplication alloc] initWithBundleIdentifier:@"org.vellum.installed-ios-runtime"];
+    self.app.launchArguments = @[ mode ];
+    [self.app launch];
+}
+
+// The screen as upright sRGB pixels. A named shot is also kept in Documents.
+- (Shot *)shot:(NSString *)name {
+    XCUIScreenshot *screenshot = XCUIScreen.mainScreen.screenshot;
+    UIImage *image = screenshot.image;
+    if (name)
+        [UIImagePNGRepresentation(image) writeToFile:[NSHomeDirectory() stringByAppendingFormat:@"/Documents/%@.png", name]
+                                          atomically:YES];
+    Shot *shot = [[Shot alloc] init];
+    shot.scale = image.scale;
+    shot.width = (NSInteger)round(image.size.width * image.scale);
+    shot.height = (NSInteger)round(image.size.height * image.scale);
+    NSMutableData *bytes = [NSMutableData dataWithLength:(NSUInteger)(shot.width * shot.height * 4)];
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(bytes.mutableBytes, (size_t)shot.width, (size_t)shot.height, 8,
+                                                 (size_t)shot.width * 4, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    CGContextTranslateCTM(context, 0, shot.height);
+    CGContextScaleCTM(context, 1, -1);
+    UIGraphicsPushContext(context);
+    [image drawInRect:CGRectMake(0, 0, shot.width, shot.height)];
+    UIGraphicsPopContext();
+    CGContextRelease(context);
+    shot.bytes = bytes;
+    return shot;
+}
+
+static BOOL matches(Pixel pixel, Pixel wanted) {
+    return abs(pixel.red - wanted.red) <= kTolerance && abs(pixel.green - wanted.green) <= kTolerance &&
+           abs(pixel.blue - wanted.blue) <= kTolerance;
+}
+
+// What is wrong with the four corners inside `area`, or nil.
+static NSString *cornersFault(Shot *shot, CGRect area) {
+    const Pixel wanted[] = {kRed, kGreen, kBlue, kYellow};
+    for (int i = 0; i < 4; ++i) {
+        const CGFloat x = CGRectGetMinX(area) + CGRectGetWidth(area) * (i % 2 ? 0.9 : 0.1);
+        const CGFloat y = CGRectGetMinY(area) + CGRectGetHeight(area) * (i / 2 ? 0.9 : 0.1);
+        const Pixel pixel = [shot atX:x y:y];
+        if (!matches(pixel, wanted[i]))
+            return [NSString stringWithFormat:@"corner %d of %ldx%ld is %d,%d,%d", i, (long)shot.width,
+                                              (long)shot.height, pixel.red, pixel.green, pixel.blue];
+    }
+    return nil;
+}
+
+static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.height); }
+
+- (Pixel)pixel:(CGPoint)item in:(Shot *)shot zoom:(CGFloat)zoom {
+    return [shot atX:shot.width / 2.0 + item.x * shot.scale * zoom y:shot.height / 2.0 + item.y * shot.scale * zoom];
+}
+
+- (void)waitForCorners:(NSString *)name {
+    NSString *fault = nil;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
+    do {
+        Shot *shot = [self shot:name];
+        fault = cornersFault(shot, whole(shot));
+    } while (fault && deadline.timeIntervalSinceNow > 0);
+    XCTAssertNil(fault, @"%@: %@", name, fault);
+}
+
+- (void)waitFor:(Pixel)wanted at:(CGPoint)item zoom:(CGFloat)zoom name:(NSString *)name {
+    Pixel pixel = {0, 0, 0};
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
+    do {
+        pixel = [self pixel:item in:[self shot:name] zoom:zoom];
+        if (matches(pixel, wanted)) return;
+    } while (deadline.timeIntervalSinceNow > 0);
+    XCTFail(@"%@ is %d,%d,%d", name, pixel.red, pixel.green, pixel.blue);
+}
+
+- (XCUICoordinate *)coordinate:(CGPoint)item zoom:(CGFloat)zoom {
+    XCUICoordinate *centre = [self.app coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)];
+    return [centre coordinateWithOffset:CGVectorMake(item.x * zoom, item.y * zoom)];
+}
+
+- (void)dragSlider {
+    [[self coordinate:CGPointMake(-80, kSlider.y) zoom:1] pressForDuration:0.1
+                                               thenDragToCoordinate:[self coordinate:CGPointMake(80, kSlider.y) zoom:1]];
+}
+
+// Saturated pixels in the label's box: how many of twelve hue ranges have at least 20.
+- (int)hues:(CGPoint)item in:(Shot *)shot {
+    int counts[12] = {0};
+    const CGFloat half = 40 * shot.scale, x0 = shot.width / 2.0 + item.x * shot.scale, y0 = shot.height / 2.0 + item.y * shot.scale;
+    for (CGFloat y = y0 - half; y < y0 + half; ++y)
+        for (CGFloat x = x0 - half; x < x0 + half; ++x) {
+            const Pixel p = [shot atX:x y:y];
+            CGFloat hue, saturation, brightness, alpha;
+            UIColor *colour = [UIColor colorWithRed:p.red / 255.0 green:p.green / 255.0 blue:p.blue / 255.0 alpha:1];
+            [colour getHue:&hue saturation:&saturation brightness:&brightness alpha:&alpha];
+            if (saturation > 0.4 && brightness > 0.3) ++counts[(int)(hue * 11.999)];
+        }
+    int filled = 0;
+    for (int i = 0; i < 12; ++i) filled += counts[i] >= 20;
+    return filled;
+}
+
+- (void)requireMovingStrip:(NSString *)name {
+    [self waitFor:kOrange at:kStrip zoom:1 name:name];
+    [self waitFor:kBlack at:kStrip zoom:1 name:name];
+}
+
+- (void)testScreenshotOfUIKitCorners {
+    [self launch:@"uikit"];
+    [self waitForCorners:@"uikit-portrait"];
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
+    [self waitForCorners:@"uikit-landscape"];
+}
+
+- (void)testWrongColourIsRejected {
+    [self launch:@"wrong-colour"];
+    [self waitFor:kGrey at:kButton zoom:1 name:@"wrong-colour"];
+    Shot *shot = [self shot:nil];
+    XCTAssertTrue(matches([shot atX:shot.width * 0.1 y:shot.height * 0.1], kCyan));
+    XCTAssertNotNil(cornersFault(shot, whole(shot)));
+}
+
+- (void)testWindowDrawsAndAnimates {
+    [self launch:@"window"];
+    [self waitForCorners:@"window-portrait"];
+    [self requireMovingStrip:@"window-strip"];
+    Shot *shot = [self shot:nil];
+    XCTAssertGreaterThanOrEqual([self hues:kEmoji in:shot], 4, @"the emoji has no colours");
+    XCTAssertEqual([self hues:kUnassigned in:shot], 0);
+}
+
+- (void)testTouchReachesTheViewUnderTheFinger {
+    [self launch:@"window"];
+    [self waitFor:kGrey at:kButton zoom:1 name:@"touch-before"];
+    [[self coordinate:kButton zoom:1] tap];
+    [self waitFor:kMagenta at:kButton zoom:1 name:@"touch-tapped"];
+    XCTAssertTrue(matches([self pixel:kSlider in:[self shot:nil] zoom:1], kGrey), @"the tap also reached the slider");
+    [self dragSlider];
+    [self waitFor:kCyan at:kSlider zoom:1 name:@"touch-dragged"];
+}
+
+// The slider has a long-press recognizer. When it claims the touch, the slider's press must end.
+- (void)testRecognizerTakesOverAHeldTouch {
+    [self launch:@"window"];
+    [self waitFor:kGrey at:kSlider zoom:1 name:@"held-before"];
+    [[self coordinate:kSlider zoom:1] pressForDuration:1.5];
+    [self waitFor:kOrange at:kSlider zoom:1 name:@"held-after"];
+}
+
+// UIKit cancels the touch while the finger is still down. That is not a click.
+- (void)testCancelledTouch {
+    [self launch:@"window"];
+    [self waitFor:kGrey at:kButton zoom:1 name:@"cancel-control"];
+    [[self coordinate:kButton zoom:1] pressForDuration:2];
+    [self waitFor:kMagenta at:kButton zoom:1 name:@"cancel-control"];
+
+    [self launch:@"cancel"];
+    [self waitFor:kGrey at:kButton zoom:1 name:@"cancel-before"];
+    [[self coordinate:kButton zoom:1] pressForDuration:2];
+    [NSThread sleepForTimeInterval:1];
+    XCTAssertTrue(matches([self pixel:kButton in:[self shot:@"cancel-button"] zoom:1], kGrey), @"a cancelled touch clicked");
+    [[self coordinate:kButton zoom:1] tap];
+    [self waitFor:kMagenta at:kButton zoom:1 name:@"cancel-then-tapped"];
+}
+
+- (void)testRotation {
+    [self launch:@"window"];
+    [self waitForCorners:@"rotation-portrait"];
+    Shot *portrait = [self shot:nil];
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
+    [self waitForCorners:@"rotation-landscape"];
+    Shot *landscape = [self shot:nil];
+    XCTAssertGreaterThan(landscape.width, landscape.height);
+    XCTAssertEqual(landscape.width, portrait.height);
+    [[self coordinate:kButton zoom:1] tap];
+    [self waitFor:kMagenta at:kButton zoom:1 name:@"rotation-tapped"];
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationPortrait;
+    [self waitForCorners:@"rotation-back"];
+    [self requireMovingStrip:@"rotation-strip"];
+}
+
+// The first screenshot after a return can be the picture iOS saved, so the app must
+// show a state it never had before it left.
+- (void)testBackgroundAndForeground {
+    [self launch:@"window"];
+    [self waitForCorners:@"background-before"];
+    for (int round = 0; round < 3; ++round) {
+        [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];
+        XCTAssertTrue([self.app waitForState:XCUIApplicationStateRunningBackground timeout:20] ||
+                      self.app.state == XCUIApplicationStateRunningBackgroundSuspended);
+        [NSThread sleepForTimeInterval:3];
+        Shot *home = [self shot:@"background-home"];
+        XCTAssertNotNil(cornersFault(home, whole(home)), @"the app is still on screen");
+        [self.app activate];
+        XCTAssertTrue([self.app waitForState:XCUIApplicationStateRunningForeground timeout:20]);
+        [self waitForCorners:@"background-after"];
+        [[self coordinate:kButton zoom:1] tap];
+        [self waitFor:round % 2 ? kGrey : kMagenta at:kButton zoom:1 name:@"background-tapped"];
+        [self requireMovingStrip:@"background-strip"];
+    }
+}
+
+- (void)testDesignViewportMapsTouches {
+    [self launch:@"viewport"];
+    const CGSize window = self.app.frame.size;
+    const CGFloat side = MIN(window.width, window.height), zoom = side / 320;
+    [self waitFor:kGrey at:kButton zoom:zoom name:@"viewport-before"];
+    Shot *shot = [self shot:nil];
+    const CGRect area = CGRectMake((window.width - side) / 2 * shot.scale, (window.height - side) / 2 * shot.scale,
+                                   side * shot.scale, side * shot.scale);
+    NSString *fault = cornersFault(shot, area);
+    XCTAssertNil(fault, @"%@", fault);
+    [[self coordinate:CGPointMake(kButton.x, kButton.y + 15) zoom:zoom] tap];
+    [self waitFor:kMagenta at:kButton zoom:zoom name:@"viewport-tapped"];
+}
+
+- (void)testEditorDrawsAndTakesTouches {
+    [self launch:@"editor"];
+    [self waitForCorners:@"editor-portrait"];
+    [self requireMovingStrip:@"editor-strip"];
+    [[self coordinate:kButton zoom:1] tap];
+    [self waitFor:kMagenta at:kButton zoom:1 name:@"editor-tapped"];
+    [self dragSlider];
+    [self waitFor:kCyan at:kSlider zoom:1 name:@"editor-dragged"];
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
+    [self waitForCorners:@"editor-landscape"];
+}
+
+- (void)testSceneSurface {
+    [self launch:@"scene"];
+    [self waitForCorners:@"scene-portrait"];
+    XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
+    [self waitForCorners:@"scene-landscape"];
+}
+
+@end
