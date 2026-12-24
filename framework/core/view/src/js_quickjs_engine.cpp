@@ -32,8 +32,6 @@
 #include <cstdint>
 #if defined(__APPLE__) || defined(__linux__)
 #include <pthread.h>
-#elif defined(_WIN32)
-#include <vellum/platform/win32_sane.hpp>
 #endif
 #include <cmath>
 #include <stdexcept>
@@ -96,12 +94,6 @@ static size_t current_thread_stack_remaining() noexcept {
     if (!ok)
         return 0;
     low = reinterpret_cast<std::uintptr_t>(addr);
-#elif defined(_WIN32)
-    // 1MB by default, no more than the limit asked for above.
-    ULONG_PTR bottom = 0;
-    ULONG_PTR top = 0;
-    GetCurrentThreadStackLimits(&bottom, &top);
-    low = bottom;
 #else
     return 0;
 #endif
