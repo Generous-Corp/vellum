@@ -301,4 +301,25 @@ FRAMEWORK_TEST(windows_editor_retries_surface_creation_after_a_failure) {
     CHECK(!(lifecycle.surfaces_created()));
     CHECK(lifecycle.note_attached());
 }
+FRAMEWORK_TEST(windows_mouse_message_reports_every_button_held) {
+    const auto bit = [](MouseButton button) { return HostPointerSession::button_bit(button); };
+    CHECK(held_buttons(0) == 0);
+    CHECK(held_buttons(kMkShift | kMkControl) == 0);
+    CHECK(held_buttons(kMkLButton | kMkShift) == bit(MouseButton::left));
+    CHECK(held_buttons(kMkRButton | kMkMButton) ==
+          (bit(MouseButton::right) | bit(MouseButton::middle)));
+}
+
+FRAMEWORK_TEST(windows_cursor_follows_the_style) {
+    using Style = View::CursorStyle;
+    CHECK(system_cursor(Style::default_) == 32512);
+    CHECK(system_cursor(Style::text) == 32513);
+    CHECK(system_cursor(Style::horizontal_resize) == 32644);
+    CHECK(system_cursor(Style::top_left_resize) == system_cursor(Style::bottom_right_resize));
+    CHECK(system_cursor(Style::top_left_resize) != system_cursor(Style::top_right_resize));
+    CHECK(system_cursor(Style::zoom_in) == 32512);
+    // Only a hidden cursor is no cursor.
+    CHECK(system_cursor(Style::invisible) == 0);
+}
+
 int main(int argc, char** argv) { return framework_test::run_all(argc, argv); }
