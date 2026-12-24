@@ -2847,10 +2847,10 @@ index 0000000000..c7d2e8d2ed
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_native.cpp b/test/test_standalone_contract_editor_sdl_native.cpp
 new file mode 100644
-index 0000000000..b681ff038e
+index 0000000000..25ff773561
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_native.cpp
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,467 @@
 +// test_standalone_contract_editor_sdl_native.cpp: the contract-editor standalone on
 +// Windows and Linux with a real window and a real child window in it. The
 +// child treats the keyboard as an editor that owns it does: on Linux it takes
@@ -3262,11 +3262,9 @@ index 0000000000..b681ff038e
 +         [&] { return panel.toggles == 2; }},
 +#if defined(_WIN32)
 +        // Xvfb has no window manager to minimize a window.
-+        {"the shortcut brings minimized settings back",
-+         [&] {
-+             SDL_MinimizeWindow(settings_window());
-+             g_open_child->type(',', true, true);
-+         },
++        {"the settings are minimized", [&] { SDL_MinimizeWindow(settings_window()); },
++         [&] { return (SDL_GetWindowFlags(settings_window()) & SDL_WINDOW_MINIMIZED) != 0; }},
++        {"the shortcut brings minimized settings back", [] { g_open_child->type(',', true, true); },
 +         [&] { return (SDL_GetWindowFlags(settings_window()) & SDL_WINDOW_MINIMIZED) == 0; }},
 +#endif
 +        {"the settings close alone",

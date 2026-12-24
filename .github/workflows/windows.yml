@@ -54,9 +54,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [plain]
+        mode: [plain, vellum]
     runs-on: windows-2022
-    timeout-minutes: 150
+    timeout-minutes: 300
+    env:
+      WINDOWS_RENDERER_PLATFORM: windows-x64
     steps:
       - name: Keep line endings as committed
         shell: bash
@@ -66,6 +68,53 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Download and verify the locked Skia and Dawn archive
+        if: matrix.mode == 'vellum'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin="$(python3 -I - <<'PY'
+          import json, os, re
+          with open("gpu-runtime/renderer-lock.json", encoding="utf-8") as handle:
+              lock = json.load(handle)
+          platform = lock["platforms"][os.environ["WINDOWS_RENDERER_PLATFORM"]]
+          repository, milestone = lock["builder"]["repository"], lock["milestone"]
+          release = platform.get("release", milestone)
+          asset, sha256 = platform["asset"], platform["sha256"]
+          expected_asset = {
+              "windows-x64": "skia-build-win-x64-gpu-release.zip",
+              "windows-arm64": "skia-build-win-arm64-gpu-release.zip",
+          }[os.environ["WINDOWS_RENDERER_PLATFORM"]]
+          if (repository != "https://github.com/danielraffel/skia-builder"
+                  or not re.fullmatch(r"chrome/m[0-9]+", milestone)
+                  or not re.fullmatch(re.escape(milestone) + r"(-attested\.[0-9]+)?", release)
+                  or asset != expected_asset
+                  or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
+              raise SystemExit("renderer lock names an unexpected Windows asset")
+          print(f"{repository}/releases/download/{release}/{asset}", asset, sha256)
+          PY
+          )"
+          read -r url asset sha256 <<< "${pin%$'\r'}"
+          archive="$(cygpath -u "$RUNNER_TEMP")/$asset"
+          curl --fail --location --silent --show-error \
+            --retry 12 --retry-max-time 180 --retry-all-errors --continue-at - \
+            "$url" --output "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
+      - name: Vellum's SDK from this branch
+        if: matrix.mode == 'vellum'
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/sdk"
+          python scripts/build_sdk_artifact.py --repo "$GITHUB_WORKSPACE" --output-dir "$out" \
+            --source-commit "$GITHUB_SHA" --target windows-x64 \
+            --skia-archive "$VELLUM_SKIA_ARCHIVE" --graphics on > "$RUNNER_TEMP/sdk-build.log" 2>&1 \
+            || { grep -nE "error|Error|FAILED|refus" "$RUNNER_TEMP/sdk-build.log" | cut -c1-300 | head -30; tail -40 "$RUNNER_TEMP/sdk-build.log" | cut -c1-300; exit 1; }
+          mkdir "$RUNNER_TEMP/prefix"
+          tar -xzf "$(cygpath -u "$(ls "$out"/vellum-sdk-*-windows-x64.tar.gz)")" -C "$(cygpath -u "$RUNNER_TEMP")/prefix"
+          config=$(find "$RUNNER_TEMP/prefix" -name VellumConfig.cmake | head -1); test -n "$config"
+          echo "VELLUM_DIR=$(cygpath -m "$(dirname "$config")")" | tee -a "$GITHUB_ENV"
       - name: Pulp at its base with the patch
         shell: bash
         working-directory: ${{ runner.temp }}

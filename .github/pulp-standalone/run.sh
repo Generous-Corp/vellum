@@ -98,7 +98,7 @@ consumer)
   cmake --install build-sdk --prefix "$work/sdk" > install.log 2>&1 || { tail -40 install.log; exit 1; }
   cp -R "$here/consumer" "$work/src"
   cd "$work"
-  mv ../pulp ../pulp-hidden || echo "NOT HIDDEN: the checkout is still in place"
+  mv ../pulp ../pulp-hidden || { echo "NOT HIDDEN: the checkout is still in place"; exit 1; }
   compilers=(); [ "${RUNNER_OS:-}" = Windows ] && compilers=(-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl)
   cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$work/sdk" -DCONSUMER_MODE="$2" \
     ${compilers[@]+"${compilers[@]}"} 2>&1 | tail -30
@@ -117,7 +117,10 @@ consumer)
   # The app's own settings form: opened, applied and seen by the app.
   grep -q "form: 256 to 512 applied: yes" run-1.log
   grep -q "app: buffer 512" run-1.log
-  if [ "$2" = vellum ]; then "$here/drive.sh" "$(find "$work/build" -type f -name '*VellumApp*' -perm -u+x ! -name '*.*' | head -1)" "$work"; fi ;;
+  if [ "$2" = vellum ] && [ "${RUNNER_OS:-}" = Windows ]; then
+    app=$(find "$work/build" -type f -name '*Vellum*App*.exe' | head -1); echo "vellum app: $app"
+    powershell -NoProfile -ExecutionPolicy Bypass -File "$here/drive.ps1" "$(cygpath -w "$app")" "$(cygpath -w "$work")"
+  elif [ "$2" = vellum ]; then "$here/drive.sh" "$(find "$work/build" -type f -name '*VellumApp*' -perm -u+x ! -name '*.*' | head -1)" "$work"; fi ;;
 commits)
   # Each commit below the last one, by itself: it must build and pass.
   for i in 1 2 3 4 5 6 7 8; do
