@@ -88,7 +88,7 @@ bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
 }
 
 bool same_pixels(const Capture& a, const Capture& b) {
-    return a.ok && b.ok && a.result.pixel_width == b.result.pixel_width &&
+    return a.ok && b.ok && harness::has_drawn_pixels(a.result.rgba) && a.result.pixel_width == b.result.pixel_width &&
            a.result.pixel_height == b.result.pixel_height && a.result.rgba == b.result.rgba;
 }
 
