@@ -232,8 +232,12 @@ On `linux-x64`, `linux-arm64`, `windows-x64` and `windows-arm64` the same option
 `Vellum::Gpu`, the Skia/Dawn provider and the mirror's units for CMake consumers,
 installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
 `bin/` on Windows, with their import libraries in `lib/`). On Linux and Windows it also carries
-`bin/vellum-gpu-adapter-probe` (`.exe` on Windows), which `vellum diagnose-gpu` runs;
-on Windows the DLLs it loads are installed beside it. It carries no
+`bin/vellum-gpu-adapter-probe` (`.exe` on Windows), which `vellum diagnose-gpu` runs,
+and `vellum-design-tool`, `vellum-source-adapter` and `vellum-design-emit` with
+`share/vellum/source-detection.json`, which `vellum design`, `vellum import --detect-only` and
+`vellum import --mode baked --emit` run. On Windows the DLLs these programs load are installed
+beside them. A project import on such an SDK runs the Node.js 20 or newer found on `PATH`, and
+reports `capability_unavailable` (exit 4) when there is none. It carries no
 Authoring, app host, `@vellum/ui` or RmlUi package, so it takes no Node runtime:
 only the macOS application profile, or a `--web-payload`, needs one. Build it
 with the command above, without the `--node-*` options, on a host of that
