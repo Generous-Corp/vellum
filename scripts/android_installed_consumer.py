@@ -707,6 +707,8 @@ def main() -> int:
         (work / "vulkan.json").write_text(emulator.adb("shell", "cmd", "gpu", "vkjson"))
         emulator.adb("install", "--no-streaming", str(apk), timeout=300)
         emulator.wait_until_settled()
+        # Google's own apps can log enough to push this app's lines out of the default buffer.
+        emulator.adb("logcat", "-G", "16M")
         session = Session(emulator, work)
         receipt["checks"] = check_app(session)
         (work / "app.log").write_text(emulator.adb("logcat", "-d"))
