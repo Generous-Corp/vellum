@@ -598,6 +598,20 @@ FRAMEWORK_TEST(captured_knob_art_inside_the_design_loads_as_bytes_read_once) {
     }
 }
 
+#ifdef _WIN32
+// `C:art\disc.png` depends on that drive's current directory. Appended to the
+// design's directory it would name a real file, so only the refusal keeps it out.
+FRAMEWORK_TEST(captured_knob_art_named_relative_to_a_drive_is_never_read) {
+    ContainmentFixture fixture;
+    const auto disc = write_asset_file(fixture.design / "art" / "disc.png");
+    std::unique_ptr<View> root;
+    auto* knob = materialized_knob(
+        root, captured_knob(disc.root_name().string() + "art\\disc.png"), fixture.design);
+    require(knob != nullptr);
+    CHECK(!knob->sprite_strip());
+}
+#endif
+
 #ifndef _WIN32  // drives the cache location through HOME via setenv
 FRAMEWORK_TEST(captured_knob_art_in_the_host_cache_loads_only_under_its_digest) {
     ContainmentFixture fixture;
