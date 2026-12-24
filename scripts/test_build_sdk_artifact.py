@@ -40,6 +40,18 @@ def touch(root: Path, relative: str) -> Path:
 
 
 class AndroidToolchainTests(unittest.TestCase):
+    def test_debug_paths_name_neither_the_ndk_nor_the_temporary_directory(self):
+        with tempfile.TemporaryDirectory() as text:
+            root = Path(text).resolve()
+            (root / "real").mkdir()
+            (root / "link").symlink_to("real")
+            flags = builder.deterministic_build_flags(
+                "android-x86_64", root / "link", "/vellum-sdk-artifact", root / "ndk")["CMAKE_CXX_FLAGS"].split()
+        for source, mapped in ((root / "link", "/vellum-sdk-artifact"),
+                               (root / "real", "/vellum-sdk-artifact"), (root / "ndk", "/android-ndk")):
+            for kind in ("file", "macro", "debug"):
+                self.assertIn(f"-f{kind}-prefix-map={source}={mapped}", flags)
+
     def test_build_uses_the_selected_ndk_and_abi(self):
         class Configured(Exception):
             pass

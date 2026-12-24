@@ -887,6 +887,12 @@ def deterministic_build_flags(target: str, temporary: Path, canonical_root: str,
         )}
     prefixes = [(temporary, canonical_root)]
     if ndk is not None:
+        # The compiler records its working directory by its real path, which
+        # differs where the temporary directory is a symlink (macOS). The
+        # linker orders debug strings by content, so a random name left in
+        # one would move the others.
+        if temporary.resolve() != temporary:
+            prefixes.append((temporary.resolve(), canonical_root))
         prefixes.append((ndk.resolve(), "/android-ndk"))
     path_map_flags = " ".join(
         f"-f{kind}-prefix-map={source}={mapped}"
