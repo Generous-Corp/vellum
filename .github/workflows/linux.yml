@@ -62,6 +62,8 @@ jobs:
             libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev \
             libxkbcommon-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev \
             mesa-vulkan-drivers ninja-build wayland-protocols xauth xvfb
+          # vellum.framework.design-import-locale reads CSS under it.
+          sudo locale-gen de_DE.UTF-8
 
       - name: Download and verify the locked Skia and Dawn archive
         shell: bash
@@ -176,6 +178,8 @@ jobs:
             libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev \
             libxkbcommon-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev \
             mesa-vulkan-drivers ninja-build wayland-protocols xauth xvfb
+          # vellum.framework.design-import-locale reads CSS under it.
+          sudo locale-gen de_DE.UTF-8
 
       - name: Download and verify the locked Skia and Dawn archive
         shell: bash
