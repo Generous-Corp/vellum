@@ -1493,8 +1493,7 @@ class Wiring(unittest.TestCase):
                                 "SOURCE_COMMIT": source}, check=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(json.loads(outputs["matrix"]),
-                             json.loads(release_matrix("darwin-arm64", "darwin-x64",
-                                                        *matrix.ANDROID_PLATFORMS, *matrix.IOS_PLATFORMS)))
+                             json.loads(release_matrix("darwin-arm64", "darwin-x64")))
             self.assertEqual(outputs["legacy-only"], "false")
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
@@ -1620,7 +1619,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                         verify()
 
     def test_ios_renderer_downloads_use_target_specific_lock_entries(self) -> None:
-        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+        workflow = (WORKFLOWS / "sdk-mobile-qualification.yml").read_text()
         reader = step_script("gpu-macos.yml", "Download and verify the locked Skia and Dawn archive")
         self.assertIn("platform_name = os.environ.get(\"VELLUM_RENDERER_PLATFORM\", \"macos-arm64\")", reader)
         self.assertIn("platform = lock[\"platforms\"][platform_name]", reader)
@@ -1728,7 +1727,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                     pass
                 for name in ("SHA256SUMS", "provider.dSYM.zip", "sdk-builder-paths.json"):
                     (gpu / name).write_text("unrelated output\n")
-                script = step_script("gpu-macos.yml", f"Build the {family} SDK release artifact")
+                script = step_script("sdk-mobile-qualification.yml", f"Build the {family} SDK release artifact")
                 checksum = next(line for line in script.splitlines()
                                 if "sort > SHA256SUMS" in line)
                 subprocess.run(["bash", "-euo", "pipefail", "-c", checksum], check=True,
@@ -1751,8 +1750,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "both iOS SDK legs"):
             matrix.legs(missing)
 
-    def test_tagged_source_selects_both_ios_legs(self) -> None:
-        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+    def test_the_selector_reads_the_ios_legs_the_qualification_builds(self) -> None:
+        workflow = (WORKFLOWS / "sdk-mobile-qualification.yml").read_text()
         self.assertIn("sdk-ios-device-release:", workflow)
         self.assertIn("sdk-ios-simulator-release:", workflow)
         self.assertIn("vellum-gpu-ios-device-arm64-evidence", workflow)
@@ -1774,7 +1773,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 fake_python.chmod(0o755)
                 job = f"sdk-ios-{family}-release"
                 section = re.split(r"\n  [A-Za-z0-9_-]+:\n",
-                                   (WORKFLOWS / "gpu-macos.yml").read_text().split(f"  {job}:\n", 1)[1],
+                                   (WORKFLOWS / "sdk-mobile-qualification.yml").read_text().split(f"  {job}:\n", 1)[1],
                                    maxsplit=1)[0]
                 lines = section.splitlines()
                 start = next(i for i, line in enumerate(lines)
@@ -1794,8 +1793,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertTrue((root / f"sdk-ios-{family}" / "pulp-view-audio-archive.json").is_file())
 
-    def test_ios_release_legs_retain_complete_release_evidence(self) -> None:
-        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+    def test_ios_sdk_legs_retain_complete_release_evidence(self) -> None:
+        workflow = (WORKFLOWS / "sdk-mobile-qualification.yml").read_text()
         for job, platform, label in (("sdk-ios-device-release", "ios-device-arm64", "iOS device"),
                                      ("sdk-ios-simulator-release", "ios-simulator-arm64", "iOS simulator")):
             with self.subTest(job=job):
