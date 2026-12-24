@@ -306,6 +306,47 @@ FRAMEWORK_TEST(a_deferred_editor_shows_its_background_until_it_may_present) {
     }
 }
 
+// A program may keep many editors open and show one. A hidden one gives back the
+// GPU memory it keeps between frames, and paints the same when it is shown.
+FRAMEWORK_TEST(a_hidden_editor_gives_back_its_gpu_memory) {
+    const Environment allow(allow_software, "1");
+    Editor e(true);
+    // A blur draws in a target of its own, which is kept for the next frame.
+    auto blurred = std::make_unique<View>();
+    blurred->set_bounds({100, 20, 200, 100});
+    blurred->set_background_color(vellum::canvas::Color::hex(0xF0E020));
+    blurred->set_filter_blur(6);
+    e.root.add_child(std::move(blurred));
+    e.host->attach_to_parent(e.parent);
+    if (!has_gpu(e)) return;
+    CHECK(e.shows_scene());
+    const auto print = [](const char* when, const PluginViewHost::GpuCacheUsage& usage) {
+        std::printf("  %s: %zu bytes, %zu of them can be freed\n", when, usage.budgeted,
+                    usage.purgeable);
+    };
+    const auto picture = e.host->capture_back_buffer_png();
+    CHECK(!picture.empty());
+    const auto shown = e.host->gpu_cache_usage();
+    print("shown", shown);
+    CHECK(shown.purgeable > 0);
+    ShowWindow(e.parent, SW_HIDE);
+    const auto freed = [&] {
+        const auto usage = e.host->gpu_cache_usage();
+        return usage.purgeable == 0 && usage.budgeted < shown.budgeted;
+    };
+    CHECK(run_until(freed, 5));
+    print("hidden", e.host->gpu_cache_usage());
+    // A picture taken while hidden fills the memory again, but not for long.
+    CHECK(e.host->capture_back_buffer_png() == picture);
+    print("captured", e.host->gpu_cache_usage());
+    CHECK(run_until(freed, 5));
+    ShowWindow(e.parent, SW_SHOWNOACTIVATE);
+    e.host->repaint();
+    CHECK(e.shows_scene());
+    CHECK(e.host->capture_back_buffer_png() == picture);
+    print("shown again", e.host->gpu_cache_usage());
+}
+
 // As after a driver reset or update.
 void lose_gpu(PluginViewHost& host) {
     auto* gpu = host.gpu_surface();
