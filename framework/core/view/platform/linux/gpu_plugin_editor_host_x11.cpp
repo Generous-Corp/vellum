@@ -1,3 +1,4 @@
+#include <vellum/view/click_counter.hpp>
 #include <vellum/view/overlay_dismissal.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -16,7 +17,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <cstdlib>
 #include <memory>
 #include <utility>
 
@@ -364,13 +364,10 @@ private:
         }
         const MouseButton button = button_from(event.button);
         if (button == MouseButton::none) return;
-        const bool repeat = event.button == last_press_.button &&
-                            event.time - last_press_.time <= 500 &&
-                            std::abs(event.x - last_press_.x) <= 4 &&
-                            std::abs(event.y - last_press_.y) <= 4;
-        click_count_ = repeat ? click_count_ + 1 : 1;
-        last_press_ = event;
-        pointer_.press(point, button, modifiers, click_count_);
+        // X has no double-click setting; toolkits use about these limits.
+        const int clicks = clicks_.press(button, static_cast<std::uint32_t>(event.time), event.x,
+                                         event.y, {500, 4, 4});
+        pointer_.press(point, button, modifiers, clicks);
     }
 
     // The keyboard belongs to the plug-in's host. The editor borrows it only
@@ -508,8 +505,7 @@ private:
     X11ResizeEcho resize_echo_;
     Window window_ = 0;
     HostPointerSession pointer_{root_};
-    XButtonEvent last_press_{};
-    int click_count_ = 0;
+    ClickCounter clicks_;
     bool keyboard_borrowed_ = false;
     Window previous_focus_ = None;
     int previous_revert_ = RevertToNone;

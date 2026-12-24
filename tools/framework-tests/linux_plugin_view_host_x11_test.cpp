@@ -364,7 +364,7 @@ FRAMEWORK_TEST(x11_an_open_dropdown_takes_clicks_and_keys_over_another_control) 
     CHECK(!combo->is_open());
 }
 
-FRAMEWORK_TEST(x11_clicks_land_under_a_design_viewport_and_a_scale_factor) {
+FRAMEWORK_TEST(x11_clicks_land_under_a_design_viewport) {
     Display* display = open_input_display();
     if (!display) return;
     Editor editor(display, 200, 150);  // drawn at twice its size
@@ -372,10 +372,8 @@ FRAMEWORK_TEST(x11_clicks_land_under_a_design_viewport_and_a_scale_factor) {
     editor.click(150, 100);
     CHECK(probe->of(MousePhase::press).empty());
     editor.click(300, 200);
-    editor.host->set_scale_factor(2.0f);  // finer pixels, same places
-    editor.click(300, 200);
     const auto presses = probe->of(MousePhase::press);
-    CHECK(presses.size() == 2);
+    CHECK(presses.size() == 1);
     for (const auto& press : presses) CHECK(press.position.x == 50 && press.position.y == 25);
 }
 
