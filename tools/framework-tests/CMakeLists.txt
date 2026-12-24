@@ -1496,11 +1496,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-framework-main-thread-shared-source-test PRIVATE "-framework CoreFoundation")
     set_tests_properties(vellum.framework.main-thread-shared-source PROPERTIES TIMEOUT 60)
 
+    # Two cases need a host that wakes the run loop on time. Each runs as its
+    # own entry, which exits 77 (skipped) on a host that wakes it late, so a
+    # skip there never reports the other cases as skipped.
     vellum_add_framework_test(main-thread-period-grid
         SOURCES main_thread_period_grid_test.mm
-        UNITS Vellum::MirrorFoundation)
+        UNITS Vellum::MirrorFoundation
+        ARGS --except "staggered_repeating_timers_share_main_thread_wake_ups,a_repeating_timers_first_fire_is_one_to_two_periods_away")
     target_link_libraries(vellum-framework-main-thread-period-grid-test PRIVATE "-framework CoreFoundation")
+    add_test(NAME vellum.framework.main-thread-period-grid-wake-ups
+        COMMAND vellum-framework-main-thread-period-grid-test
+            --cases staggered_repeating_timers_share_main_thread_wake_ups)
+    add_test(NAME vellum.framework.main-thread-period-grid-first-fire
+        COMMAND vellum-framework-main-thread-period-grid-test
+            --cases a_repeating_timers_first_fire_is_one_to_two_periods_away)
     set_tests_properties(vellum.framework.main-thread-period-grid PROPERTIES TIMEOUT 60)
+    set_tests_properties(vellum.framework.main-thread-period-grid-wake-ups
+        vellum.framework.main-thread-period-grid-first-fire PROPERTIES
+        LABELS framework TIMEOUT 60 SKIP_RETURN_CODE 77)
 
     vellum_add_framework_test(native-dialog-delivery
         SOURCES native_dialog_delivery_test.cpp

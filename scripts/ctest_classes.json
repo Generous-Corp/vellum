@@ -123,6 +123,8 @@
       "vellum.framework.macos-view-accessibility-install",
       "vellum.framework.macos-window-host-accessibility",
       "vellum.framework.main-thread-period-grid",
+      "vellum.framework.main-thread-period-grid-first-fire",
+      "vellum.framework.main-thread-period-grid-wake-ups",
       "vellum.framework.main-thread-shared-source",
       "vellum.framework.main-thread-timer",
       "vellum.framework.midi-learn-decode",

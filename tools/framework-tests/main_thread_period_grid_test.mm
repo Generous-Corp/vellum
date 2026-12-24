@@ -237,6 +237,6 @@ FRAMEWORK_TEST(apple_watch_fd_is_refused_and_never_calls_back) {
 
 } // namespace
 
-int main() {
-    return framework_test::run_all();
+int main(int argc, char** argv) {
+    return framework_test::run_all(argc, argv);
 }
