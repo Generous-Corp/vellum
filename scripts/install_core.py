@@ -95,9 +95,9 @@ WEB_VIEW_REQUIRED = frozenset(
        for name in ("Config", "Targets", "Targets-release")}
 )
 # The one generated web/view/ file that passes compile definitions to a consumer.
-# It may set PULP_HAS_* switches; the native-name rules refuse any other Pulp name.
+# It may name the switches listed here; the native-name rules refuse any other Pulp name.
 WEB_VIEW_TARGETS = "web/view/lib/cmake/VellumWebView/VellumWebViewTargets.cmake"
-WEB_VIEW_DEFINITION = re.compile(rb"PULP_HAS_[A-Z0-9_]+=[01]\b")
+WEB_VIEW_DEFINITIONS = frozenset({b"PULP_HAS_SKIA"})
 WEB_VIEW_HEADER = re.compile(
     r"view/include/(?:vellum|skia/include|skia/modules/skcms|choc/containers)"
     r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:h|hpp)"
@@ -251,7 +251,7 @@ def content_rule_findings(
     findings: list[dict[str, str]] = []
     for rule, pattern in rules.items():
         for match in pattern.finditer(window):
-            if name == WEB_VIEW_TARGETS and WEB_VIEW_DEFINITION.match(window, match.start()):
+            if name == WEB_VIEW_TARGETS and match.group(0) in WEB_VIEW_DEFINITIONS:
                 continue
             if mirror_exempt(name, rule, window, match.start(), window_at_start):
                 continue

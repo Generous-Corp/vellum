@@ -231,11 +231,12 @@ target_include_directories(vellum-web-view PRIVATE
 # Public: the task dispatcher's header reads it.
 target_include_directories(vellum-web-view SYSTEM PUBLIC "$<BUILD_INTERFACE:${choc_SOURCE_DIR}>")
 target_compile_features(vellum-web-view PUBLIC cxx_std_20)
-# Framework sources test both spellings of the Skia switch. The headers read the
-# public ones too, and of Pulp's names an SDK may hand a consumer only PULP_HAS_*.
+# Framework sources test both spellings of the Skia switch. A public Pulp name
+# must be read by a shipped header and listed in install_core.py's
+# WEB_VIEW_DEFINITIONS, or the installer refuses the SDK.
 target_compile_definitions(vellum-web-view
-    PUBLIC PULP_HAS_SKIA=1 VELLUM_HAS_SKIA=1 PULP_HAS_TEXT_SHAPING=1 PULP_HAS_YOGA=1
-    PRIVATE PULP_ENABLE_JS=0 PULP_VIEW_HAS_RENDER_LOOP=1)
+    PUBLIC PULP_HAS_SKIA=1 VELLUM_HAS_SKIA=1
+    PRIVATE PULP_HAS_TEXT_SHAPING=1 PULP_HAS_YOGA=1 PULP_ENABLE_JS=0 PULP_VIEW_HAS_RENDER_LOOP=1)
 target_link_libraries(vellum-web-view PUBLIC
     vellum-value pulp-bundled-fonts yogacore vellum-web-skia)
 # WebGL2 for every consumer. Browsers refuse uploads from a growable buffer,

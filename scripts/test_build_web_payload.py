@@ -63,9 +63,8 @@ class Payload(unittest.TestCase):
                 self.refuse(f"names a folder of this build: {name}",
                             lambda view, build: (view / name).write_text(f"include {build}/include"))
 
-    def test_the_targets_file_may_name_only_the_frameworks_switches(self) -> None:
+    def test_a_cmake_file_the_installer_would_refuse_fails_the_build(self) -> None:
         targets = "lib/cmake/VellumWebView/VellumWebViewTargets.cmake"
-        self.build(lambda view, _: (view / targets).write_text('"PULP_HAS_SKIA=1;VELLUM_HAS_SKIA=1"'))
         self.refuse(r"refuse VellumWebViewTargets.cmake: .*\(PULP_ENABLE_JS\)",
                     lambda view, _: (view / targets).write_text('"PULP_HAS_SKIA=1;PULP_ENABLE_JS=0"'))
 

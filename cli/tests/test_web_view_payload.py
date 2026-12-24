@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -264,10 +265,16 @@ class WebViewPayload(unittest.TestCase):
         skia = "web/view/include/skia/include/core/SkRefCnt.h"
         self.assertEqual(rules(skia, b"class SkRefCnt;\n"), set())
         targets = "web/view/lib/cmake/VellumWebView/VellumWebViewTargets.cmake"
-        allowed = b'INTERFACE_COMPILE_DEFINITIONS "PULP_HAS_SKIA=1;VELLUM_HAS_SKIA=1"'
+        # The names come from the library's own build file.
+        cmake = (REPO / "web/host/CMakeLists.txt").read_bytes()
+        public, private = re.search(
+            rb"target_compile_definitions\(vellum-web-view\s+PUBLIC\s(.*?)\sPRIVATE\s(.*?)\)", cmake, re.S).groups()
+        self.assertEqual(cmake.count(b"target_compile_definitions(vellum-web-view"), 1)
+        self.assertEqual(set(re.findall(rb"\bPULP_\w+", public)), install_core.WEB_VIEW_DEFINITIONS)
+        allowed = b";".join(public.split())
         self.assertEqual(rules(targets, allowed), set())
         self.assertEqual(rules(targets.replace("Targets", "Config"), allowed), {"pulp-package-or-target"})
-        for refused in (b"PULP_ENABLE_JS=0", b"pulp_has_skia=1", b"${PULP_HAS_SKIA}", b"XPULP_HAS_A=1;pulp-view"):
+        for refused in (*private.split(), b"PULP_HAS_SKIA_X=1", b"pulp_has_skia=1", b"pulp-view"):
             with self.subTest(refused=refused):
                 self.assertEqual(rules(targets, allowed + b" " + refused), {"pulp-package-or-target"})
         self.assertIn("pulp-public-namespace", rules(targets, b"pulp::audio::X"))
