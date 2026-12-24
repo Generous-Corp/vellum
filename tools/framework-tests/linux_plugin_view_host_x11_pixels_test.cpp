@@ -334,6 +334,31 @@ FRAMEWORK_TEST(x11_pixels_a_detached_editor_gives_its_gpu_caches_back) {
     CHECK(editor.daw.shows(310, 210, kYellow));
 }
 
+FRAMEWORK_TEST(x11_pixels_measure_release_right_after_a_frame) {
+    for (const bool large : {false, true}) for (int round = 0; round < 5; ++round) {
+        Editor editor(shared_display);
+        auto glow = std::make_unique<Glow>();
+        if (large) glow->set_bounds({0, 0, 400, 300}); else glow->set_bounds({250, 150, 120, 120});
+        editor.root.add_child(std::move(glow));
+        editor.root.request_repaint();
+        for (int i = 0; i < 5; ++i) { editor.root.request_repaint(); editor.tick(); usleep(16000); }
+        usleep(300000);
+        const auto shown = editor.host->gpu_cache_usage();
+        editor.root.request_repaint();
+        editor.tick();
+        const auto busy = editor.host->gpu_cache_usage();
+        editor.host->release_gpu_caches();
+        const auto once = editor.host->gpu_cache_usage();
+        usleep(500000);
+        const auto waited = editor.host->gpu_cache_usage();
+        editor.host->release_gpu_caches();
+        const auto twice = editor.host->gpu_cache_usage();
+        std::fprintf(stderr, "MEASURE large=%d round=%d shown=%zu/%zu after-frame=%zu/%zu released=%zu/%zu waited=%zu/%zu again=%zu/%zu\n",
+            large, round, shown.budgeted, shown.purgeable, busy.budgeted, busy.purgeable, once.budgeted, once.purgeable,
+            waited.budgeted, waited.purgeable, twice.budgeted, twice.purgeable);
+    }
+}
+
 // CLAP hides an editor by a call and leaves its window mapped, and the DAW may
 // stop the timer at the same moment. What the last frame still uses stays then,
 // and a second call frees it without a tick or a frame.
