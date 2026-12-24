@@ -42,10 +42,15 @@
 
 #ifdef _WIN32
 #include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+// For a thread with little stack.
+#ifdef _WIN32
 #include <vellum/platform/win32_sane.hpp>
 #else
 #include <pthread.h>
-#include <unistd.h>
 #endif
 
 namespace {
