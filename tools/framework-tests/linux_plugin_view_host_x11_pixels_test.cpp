@@ -183,8 +183,8 @@ FRAMEWORK_TEST(x11_pixels_a_larger_editor_fills_its_new_size) {
 
 FRAMEWORK_TEST(x11_pixels_a_design_viewport_is_drawn_at_the_windows_size) {
     Editor editor(shared_display);
-    editor.quad->set_bounds({50, 50, 50, 25});
     editor.host->set_design_viewport(200, 150);  // drawn at twice its size
+    editor.quad->set_bounds({50, 50, 50, 25});   // after the layout that call runs
     editor.host->pump_x_events();
     editor.tick();
     CHECK(editor.daw.shows(150, 125, kRed));
