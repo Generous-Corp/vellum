@@ -29,6 +29,7 @@ struct State {
     bool drop_next_paint = false;
     int attached_in_paint = -1;
     int paints = 0;
+    int paints_before_surface = 0;
 };
 
 State& state() {
@@ -87,6 +88,7 @@ void surface(JNIEnv* env, jclass, jobject surface, jint width, jint height, jflo
     if (s.surface.window) ANativeWindow_release(s.surface.window);
     s.surface = {window, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
                  density};
+    s.paints_before_surface = s.paints;
     LOG("host-surface tree=%d attached=%d", s.host != nullptr,
         s.host && vv::attach_android_surface(*s.host, s.surface));
 }
@@ -182,6 +184,8 @@ void main_thread(JNIEnv*, jclass) {
 
 jint paints(JNIEnv*, jclass) { return state().paints; }
 
+jint paints_on_surface(JNIEnv*, jclass) { return state().paints - state().paints_before_surface; }
+
 jbyteArray capture(JNIEnv* env, jclass) {
     const auto png = state().host->capture_back_buffer_png();
     const auto size = static_cast<jsize>(png.size());
@@ -209,6 +213,7 @@ bool register_host_activity(JNIEnv* env) {
         {"nativeDesign", "()V", reinterpret_cast<void*>(design)},
         {"nativeMainThread", "()V", reinterpret_cast<void*>(main_thread)},
         {"nativePaints", "()I", reinterpret_cast<void*>(paints)},
+        {"nativePaintsOnSurface", "()I", reinterpret_cast<void*>(paints_on_surface)},
         {"nativeCapture", "()[B", reinterpret_cast<void*>(capture)},
     };
     return env->RegisterNatives(activity, methods, sizeof(methods) / sizeof(methods[0])) == JNI_OK;

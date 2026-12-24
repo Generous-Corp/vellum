@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an app from a packed arm64-v8a Android SDK and check it on a headless emulator.
+"""Build an app from a packed Android SDK and check it on a headless emulator.
 
 The script unpacks the archive, builds one APK from it, boots its own emulator with
 its own device, keys and adb server, and judges the app by its log and by screenshots
@@ -28,9 +28,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CONSUMER = ROOT / "tools/mirror/consumer/android-installed"
 PACKAGE = "org.example.vellumtest"
 LIBRARY = "libvellum_installed_test.so"
-ABI = "arm64-v8a"
+ARCHITECTURES = {"arm64-v8a": "arm64", "x86_64": "x86_64"}  # ABI: the emulator's name for it
 API = 26
-IMAGE = "system-images;android-34;google_apis;arm64-v8a"
+IMAGE = "system-images;android-34;google_apis;{abi}"
 CONSOLE_PORT = 5682
 SERIAL = f"emulator-{CONSOLE_PORT}"
 ADB_SERVER_PORT = 5039
@@ -225,7 +225,7 @@ def build_apk(args: argparse.Namespace, prefix: Path, work: Path) -> Path:
     shutil.copytree(CONSUMER, source)
     run(["cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
          f"-DCMAKE_TOOLCHAIN_FILE={args.ndk}/build/cmake/android.toolchain.cmake",
-         f"-DANDROID_ABI={ABI}", f"-DANDROID_PLATFORM=android-{API}",
+         f"-DANDROID_ABI={args.abi}", f"-DANDROID_PLATFORM=android-{API}",
          f"-DVELLUM_SDK_PREFIX={prefix}"])
     run(["cmake", "--build", build, "--parallel", "4"])
     readelf = next((args.ndk / "toolchains/llvm/prebuilt").glob("*/bin/llvm-readelf"))
@@ -251,7 +251,7 @@ def build_apk(args: argparse.Namespace, prefix: Path, work: Path) -> Path:
         package.write(stage / "classes.dex", "classes.dex")
         # Stored and page-aligned, so the loader maps the libraries straight from the APK.
         for library in sorted(libraries):
-            package.write(library, f"lib/{ABI}/{library.name}", zipfile.ZIP_STORED)
+            package.write(library, f"lib/{args.abi}/{library.name}", zipfile.ZIP_STORED)
     run([tools / "zipalign", "-P", "16", "4", unsigned, aligned])
     store = work / "test.keystore"
     run([java / "keytool", "-genkeypair", "-keystore", store, "-storepass", "android", "-alias",
@@ -275,13 +275,15 @@ def create_device(home: Path, sdk: Path, image: str) -> None:
     """Describe a new virtual device named vellum, using a system image that is already installed."""
     parts = image.split(";")
     directory = "/".join(parts)
-    if len(parts) != 4 or parts[0] != "system-images" or not (sdk / directory).is_dir():
+    if (len(parts) != 4 or parts[0] != "system-images" or parts[3] not in ARCHITECTURES
+            or not (sdk / directory).is_dir()):
         raise CheckFailed(f"the Android SDK has no system image {image}")
     device = home / "vellum.avd"
     device.mkdir(parents=True)
     (home / "vellum.ini").write_text(f"avd.ini.encoding=UTF-8\npath={device}\ntarget={parts[1]}\n")
     (device / "config.ini").write_text(
-        f"avd.ini.encoding=UTF-8\nPlayStore.enabled=no\nabi.type={ABI}\nhw.cpu.arch=arm64\n"
+        f"avd.ini.encoding=UTF-8\nPlayStore.enabled=no\nabi.type={parts[3]}\n"
+        f"hw.cpu.arch={ARCHITECTURES[parts[3]]}\n"
         f"image.sysdir.1={directory}/\ntag.id={parts[2]}\nhw.lcd.density={int(160 * DENSITY)}\n"
         "hw.lcd.width=1080\nhw.lcd.height=1920\nhw.ramSize=3072\nhw.cpu.ncore=4\nhw.keyboard=no\n"
         "hw.mainKeys=no\nhw.accelerometer=yes\nhw.initialOrientation=portrait\n"
@@ -511,7 +513,7 @@ def check_window_host(session: Session) -> dict[str, object]:
     def settled(layouts: int, name: str) -> Layout:
         checked.append(name)
         layout = Layout(session.wait("layout", layouts))
-        expect_fields(session.wait("host-idle", len(checked)), paints="0")
+        expect_fields(session.wait("host-idle", len(checked)), paints="0", drawn="true")
         check_host_pixels(session.wait("host-pixels", len(checked)), layout)
         screen = session.shot(f"host-{name}")
         for (x, y), colour in QUADRANTS.items():
@@ -607,12 +609,26 @@ def check_touch(session: Session, activity: str, layout: Layout) -> None:
     expect_touch(session.wait("touch-drag", drags + 1), 1, *fraction(0.7))
     expect_touch(session.wait("touch-release", 3), 0, *fraction(0.4))
 
-    session.start("--es", "step", "hold", activity=activity)
-    session.wait("touch-press", 5)
-    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    session.start("--es", "step", "hide", activity=activity)
+    expect_fields(session.wait("host-hidden"), paints="0")
     expect_touch(session.wait("touch-cancel", 2), 0, *fraction(0.5))
+
+    layouts = session.count("layout")
+    session.start("--es", "step", "lose-surface", activity=activity)
+    expect_touch(session.wait("touch-cancel", 3), 0, *fraction(0.5))
+    session.wait("layout", layouts + 1)
+    expect_fields(session.wait("host-idle", session.count("host-pixels") + 1), paints="0",
+                  drawn="true")
+    shown = session.shot("host-surface-lost")
+    for (x, y), colour in QUADRANTS.items():
+        expect_colour(shown, "surface-lost quadrant", tree_point(layout, 300 * x, 300 * y), colour)
+
+    session.start("--es", "step", "hold", activity=activity)
+    session.wait("touch-press", 7)
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    expect_touch(session.wait("touch-cancel", 4), 0, *fraction(0.5))
     counts = {name: session.count(f"touch-{name}") for name in ("press", "drag", "release", "cancel")}
-    if counts != {"press": 5, "drag": drags + 1, "release": 3, "cancel": 2}:
+    if counts != {"press": 7, "drag": drags + 1, "release": 3, "cancel": 4}:
         raise CheckFailed(f"touches did not end as expected: {counts}")
 
 
@@ -641,10 +657,15 @@ def main() -> int:
     parser.add_argument("--java-home", type=Path, required=True)
     parser.add_argument("--build-tools", default="36.1.0")
     parser.add_argument("--platform", default="android-35")
-    parser.add_argument("--system-image", default=IMAGE, help="an installed arm64 image")
+    parser.add_argument("--abi", choices=sorted(ARCHITECTURES), default="arm64-v8a",
+                        help="the archive's ABI, which this computer must run natively")
+    parser.add_argument("--system-image", help="an installed image of that ABI")
     parser.add_argument("--gpu", choices=("host", "swiftshader_indirect"), default="host")
     parser.add_argument("--build-only", action="store_true")
     args = parser.parse_args()
+    image = args.system_image or IMAGE.format(abi=args.abi)
+    if image.split(";")[-1] != args.abi:
+        parser.error(f"{image} is not an {args.abi} image")
     work = args.work_directory.resolve()
     if work.is_relative_to(ROOT):
         parser.error("the work directory must be outside the source checkout")
@@ -662,7 +683,7 @@ def main() -> int:
         if args.build_only:
             receipt["result"] = "built"
             return 0
-        emulator = Emulator(args.android_sdk, work, args.gpu, args.system_image)
+        emulator = Emulator(args.android_sdk, work, args.gpu, image)
         emulator.wait_for_boot(420)
         receipt["system_image"] = emulator.adb("shell", "getprop", "ro.build.fingerprint").strip()
         (work / "vulkan.json").write_text(emulator.adb("shell", "cmd", "gpu", "vkjson"))

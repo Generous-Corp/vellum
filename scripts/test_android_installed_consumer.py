@@ -102,15 +102,18 @@ class ParsingTest(unittest.TestCase):
         with self.assertRaisesRegex(aic.CheckFailed, "no global configuration"):
             aic.configuration_number("DISPLAY MANAGER")
 
-    def test_a_device_uses_only_an_installed_system_image(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            sdk, home = Path(directory, "sdk"), Path(directory, "avd")
-            with self.assertRaisesRegex(aic.CheckFailed, "no system image"):
-                aic.create_device(home, sdk, aic.IMAGE)
-            (sdk / aic.IMAGE.replace(";", "/")).mkdir(parents=True)
-            aic.create_device(home, sdk, aic.IMAGE)
-            config = (home / "vellum.avd/config.ini").read_text()
-            self.assertIn("image.sysdir.1=system-images/android-34/google_apis/arm64-v8a/\n", config)
+    def test_a_device_uses_only_an_installed_system_image_of_its_abi(self) -> None:
+        for abi, processor in (("arm64-v8a", "arm64"), ("x86_64", "x86_64")):
+            image = aic.IMAGE.format(abi=abi)
+            with self.subTest(abi=abi), tempfile.TemporaryDirectory() as directory:
+                sdk, home = Path(directory, "sdk"), Path(directory, "avd")
+                with self.assertRaisesRegex(aic.CheckFailed, "no system image"):
+                    aic.create_device(home, sdk, image)
+                (sdk / image.replace(";", "/")).mkdir(parents=True)
+                aic.create_device(home, sdk, image)
+                config = (home / "vellum.avd/config.ini").read_text()
+                self.assertIn(f"image.sysdir.1=system-images/android-34/google_apis/{abi}/\n", config)
+                self.assertIn(f"abi.type={abi}\nhw.cpu.arch={processor}\n", config)
 
     def test_a_touch_is_placed_in_a_letterboxed_tree(self) -> None:
         tall = aic.Layout("layout x=10 y=20 width=600 height=1000 density=2.0")
