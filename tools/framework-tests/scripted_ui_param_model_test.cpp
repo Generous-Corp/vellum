@@ -15,6 +15,7 @@
 #include <vellum/view/widgets.hpp>
 
 #include <cmath>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -137,6 +138,27 @@ FRAMEWORK_TEST(acceptance_does_not_suppress_late_subscribers_or_reentrant_host_c
     CHECK(staged->accept());
     CHECK(early.size() == 2 && early.back() == 1.0);
     CHECK(late.size() == 2 && approx_equal(late.front(), 1.0 / 3.0) && late.back() == 1.0);
+}
+
+// A host may close the editor from the parameter change that a script handler
+// made, so the session goes while that handler is still running.
+FRAMEWORK_TEST(a_script_handler_can_close_its_own_session) {
+    auto inner = make_model();
+    ReentrantModel model(inner);
+    auto root = std::make_unique<view::View>();
+    root->set_bounds({0, 0, 300, 200});
+    auto session = std::make_unique<view::ScriptedUiSession>(*root, model, options_for(
+        "createCol('page', ''); setFlex('page', 'flex_grow', 1); layout();"
+        "on('page', 'pointerdown', function () {"
+        "  setParam('cutoff', 1); setParam('cutoff', 0.25); layout(); });"));
+    std::string error;
+    CHECK(session->load(&error));
+    CHECK(error.empty());
+    root->layout_children();
+    model.after_write = [&] { session.reset(); };
+    root->simulate_click({150, 100});
+    CHECK(session == nullptr);
+    CHECK(model.writes >= 1);
 }
 
 class DelayedModel final : public CountingModel {
