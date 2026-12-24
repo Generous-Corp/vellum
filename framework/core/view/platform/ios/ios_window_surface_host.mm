@@ -407,7 +407,10 @@ public:
         root_.set_window_host(nullptr);
     }
 
-    void show() override { restart_frames(needs_repaint_, retry_); }
+    void show() override {
+        if (metal_view_ && !skia_surface_) gpu_start_.allow_retries(GpuStart::Clock::now());
+        restart_frames(needs_repaint_, retry_);
+    }
     void hide() override {}
     bool is_visible() const override { return window_ != nil && !window_.isHidden; }
     render::GpuSurface* gpu_surface() const override { return gpu_surface_.get(); }
@@ -483,6 +486,8 @@ public:
             needs_repaint_.store(true, std::memory_order_relaxed);
         }
         const auto now = render::FrameRetry::Clock::now();
+        if (gpu_start_.take_due(now) && gpu_start_.attempt(now, [this] { return start_gpu(); }))
+            restart_frames(needs_repaint_, retry_);
         const bool draw = take_frame_request(needs_repaint_, retry_, now);
         render::apply_display_rate_change((__bridge void*)display_link_,
                                           rate_boost_.on_vsync(draw));
@@ -555,44 +560,7 @@ public:
                 host->handle_resize(w, h);
             };
 
-            CGFloat scale = UIScreen.mainScreen.scale;
-            CGSize bounds = window_.bounds.size;
-            uint32_t pw = static_cast<uint32_t>(bounds.width * scale);
-            uint32_t ph = static_cast<uint32_t>(bounds.height * scale);
-
-            // Initialize GPU surface with Metal layer.
-            // GpuSurface is an abstract interface — use the create_dawn()
-            // factory, not std::make_unique. SkiaSurface::create() takes
-            // a GpuSurface& and a Config struct that exposes only width,
-            // height, and scale_factor (it queries the GPU side for the
-            // Dawn device/queue handles internally).
-            gpu_surface_ = render::GpuSurface::create_dawn();
-            if (!gpu_surface_) {
-                runtime::log_error("iOS GPU: GpuSurface::create_dawn() returned null, "
-                                   "so the window draws nothing");
-            } else {
-                render::GpuSurface::Config gpu_config{};
-                gpu_config.width = pw;
-                gpu_config.height = ph;
-                gpu_config.native_surface_handle = (__bridge void*)[metal_view_ metalLayer];
-
-                if (!gpu_surface_->initialize(gpu_config)) {
-                    runtime::log_error("iOS GPU: GpuSurface init failed, so the window draws nothing");
-                    gpu_surface_.reset();
-                } else {
-                    CGFloat layer_scale = metal_view_.metalLayer.contentsScale;
-                    render::SkiaSurface::Config skia_config{};
-                    skia_config.width = static_cast<uint32_t>(bounds.width);
-                    skia_config.height = static_cast<uint32_t>(bounds.height);
-                    skia_config.scale_factor = static_cast<float>(layer_scale);
-
-                    skia_surface_ = render::SkiaSurface::create(*gpu_surface_, skia_config);
-                    if (!skia_surface_) {
-                        runtime::log_error("iOS GPU: SkiaSurface::create returned null");
-                        gpu_surface_.reset();
-                    }
-                }
-            }
+            gpu_start_.attempt(GpuStart::Clock::now(), [this] { return start_gpu(); });
 
             UIViewController *vc = [[UIViewController alloc] init];
             vc.view = metal_view_;
@@ -604,7 +572,7 @@ public:
             start_display_link();
             restart_frames(needs_repaint_, retry_);
 
-            runtime::log_info("iOS GPU: window host ready ({}x{} physical)", pw, ph);
+            runtime::log_info("iOS GPU: window host ready");
         }
     }
 
@@ -625,6 +593,7 @@ private:
     std::atomic<bool> needs_repaint_{false};
     // Redraws a failed frame after a delay, a limited number of times.
     render::FrameRetry retry_;
+    GpuStart gpu_start_;
     // Requests the panel maximum frame rate while frames are drawn.
     render::DisplayRateBoost rate_boost_;
     std::shared_ptr<std::atomic<bool>> host_liveness_ =
@@ -671,6 +640,36 @@ private:
             }
             display_link_target_ = nil;
         }
+    }
+
+    // Creates the surfaces at the view's present size. False leaves neither.
+    bool start_gpu() {
+        const CGSize bounds = metal_view_.bounds.size;
+        const CGFloat scale = UIScreen.mainScreen.scale;
+        gpu_surface_ = render::GpuSurface::create_dawn();
+        if (!gpu_surface_) {
+            runtime::log_error("iOS GPU: GpuSurface::create_dawn() returned null");
+            return false;
+        }
+        // GpuSurface takes physical pixels, SkiaSurface the logical size and the scale.
+        render::GpuSurface::Config gpu_config{};
+        gpu_config.width = static_cast<uint32_t>(bounds.width * scale);
+        gpu_config.height = static_cast<uint32_t>(bounds.height * scale);
+        gpu_config.native_surface_handle = (__bridge void*)[metal_view_ metalLayer];
+        if (gpu_surface_->initialize(gpu_config)) {
+            render::SkiaSurface::Config skia_config{};
+            skia_config.width = static_cast<uint32_t>(bounds.width);
+            skia_config.height = static_cast<uint32_t>(bounds.height);
+            skia_config.scale_factor = static_cast<float>(metal_view_.metalLayer.contentsScale);
+            skia_surface_ = render::SkiaSurface::create(*gpu_surface_, skia_config);
+            if (skia_surface_ && skia_surface_->is_available()) return true;
+            runtime::log_error("iOS GPU: Skia could not draw on the surface");
+        } else {
+            runtime::log_error("iOS GPU: GpuSurface init failed");
+        }
+        skia_surface_.reset();
+        gpu_surface_.reset();
+        return false;
     }
 
     render::FrameOutcome render_frame() {

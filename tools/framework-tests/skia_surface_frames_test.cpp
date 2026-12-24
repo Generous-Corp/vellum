@@ -137,6 +137,35 @@ FRAMEWORK_TEST(ios_ticks_retry_again_after_a_resize) {
     }) == 2);
 }
 
+FRAMEWORK_TEST(ios_gpu_start_is_tried_again_a_few_times) {
+    using namespace std::chrono_literals;
+    using vellum::render::FrameRetry;
+    auto now = FrameRetry::Clock::time_point{};
+    // Ten seconds of ticks after a first start at creation. Returns every start.
+    const auto starts_in = [&](vellum::view::GpuStart& gpu, auto succeeds) {
+        unsigned starts = 0;
+        for (int tick = 0; tick < 625; ++tick, now += 16ms)
+            if (gpu.take_due(now)) gpu.attempt(now, [&] { return succeeds(++starts); });
+        return starts;
+    };
+    // One failure: the next start succeeds, and is the last one.
+    vellum::view::GpuStart once;
+    CHECK(!once.attempt(now, [] { return false; }));
+    CHECK(!once.take_due(now));
+    CHECK(starts_in(once, [](unsigned) { return true; }) == 1);
+    // A GPU that never starts is not tried on every tick.
+    vellum::view::GpuStart never;
+    CHECK(!never.attempt(now, [] { return false; }));
+    CHECK(starts_in(never, [](unsigned) { return false; }) == FrameRetry::limit);
+    // Becoming active allows more tries, and one of them may succeed.
+    never.allow_retries(now);
+    CHECK(starts_in(never, [](unsigned start) { return start == 2; }) == 2);
+    // A start that succeeds at once is not repeated.
+    vellum::view::GpuStart healthy;
+    CHECK(healthy.attempt(now, [] { return true; }));
+    CHECK(starts_in(healthy, [](unsigned) { return true; }) == 0);
+}
+
 FRAMEWORK_TEST(creation_needs_an_initialized_gpu_surface) {
     auto gpu = GpuSurface::create_dawn();
     REQUIRE(!(!gpu));
