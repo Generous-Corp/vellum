@@ -33,6 +33,9 @@ PLATFORMS = (
     ("Web/Wasm", "wasm32", ("wasm32", "wasm32-simd")),
 )
 ARCHIVE_EXTENSIONS = ("tar.gz", "zip")
+# Releases that ship without a parity record. This file runs on its own in the
+# finalizer, so a test holds the list to verify_authority_expansion.py's.
+NO_PARITY_CLAIM = frozenset({"v0.2.13"})
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
@@ -130,6 +133,12 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
             f"The Apple silicon SDK libraries target macOS {MACOS_SDK_MINIMUM} or later. "
             f"The `vellum` CLI and native macOS `.app` bundles it packages require macOS {MACOS_CLI_MINIMUM} or later. "
             "The CLI packages static web output separately for hosting and use in a browser."
+        )
+
+    if tag in NO_PARITY_CLAIM:
+        sections.append(
+            "This release does not claim that Vellum matches Pulp's own UI in every respect: "
+            "the comparison of the two is not finished."
         )
 
     installer = []
