@@ -1,7 +1,7 @@
 # The installed-package proof for Linux and Windows, the counterpart of
 # RunMirrorConsumer.cmake, which reads Mach-O images. Installs this build, builds
-# and runs consumers against the installed package alone, and proves the
-# Phase-6 debts inert there. A check that reads images runs on ELF; where
+# and runs consumers against the installed package alone, and proves that the
+# mirror's known leftovers run no code there. A check that reads images runs on ELF; where
 # another platform has no reader for it, the run names what it did not check.
 cmake_minimum_required(VERSION 3.24)
 
@@ -292,7 +292,7 @@ _build_consumer("consumer" "${_mirror_tools}/consumer" "${_work}/consumer"
     "-DVELLUM_MIRROR_DEBT_PROBE=${_work}/debt_probe.cpp")
 set(_consumer_image "${_work}/consumer/bin/vellum-mirror-consumer${_exe}")
 _run("consumer run" "${_consumer_image}" "${VELLUM_MIRROR_ORIGIN}")
-_run("Phase-6 debt inertness" "${Python3_EXECUTABLE}" "${_mirror_tools}/verify_mirror_inertness.py"
+_run("mirror inertness" "${Python3_EXECUTABLE}" "${_mirror_tools}/verify_mirror_inertness.py"
     --prefix "${_prefix}" --install-libdir "${VELLUM_INSTALL_LIBDIR}" ${_view_audio_args}
     --consumer-build "${_work}/consumer" --image "${_consumer_image}"
     --output "${_work}/inertness.json")
