@@ -1333,7 +1333,7 @@ vellum_add_framework_test(widget-bridge-param-model
 set(_vellum_linux_host_sources linux_atspi_tree_test.cpp linux_sdl_window_x11_test.cpp
     linux_plugin_view_host_x11_test.cpp linux_plugin_view_host_x11_pixels_test.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
-    find_package(X11 REQUIRED COMPONENTS Xtst)
+    find_package(X11 REQUIRED COMPONENTS Xfixes Xtst)
     vellum_add_framework_test(linux-atspi-tree
         SOURCES linux_atspi_tree_test.cpp
         UNITS Vellum::MirrorView_core)
@@ -1343,7 +1343,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     vellum_add_framework_test(linux-plugin-view-host-x11
         SOURCES linux_plugin_view_host_x11_test.cpp
         UNITS Vellum::MirrorView_core)
-    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-test PRIVATE X11::X11 X11::Xtst)
+    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-test PRIVATE
+        X11::X11 X11::Xfixes X11::Xtst)
     # Reads the editor back from the DAW's window, so it needs a GPU.
     vellum_add_framework_test(linux-plugin-view-host-x11-pixels
         SOURCES linux_plugin_view_host_x11_pixels_test.cpp

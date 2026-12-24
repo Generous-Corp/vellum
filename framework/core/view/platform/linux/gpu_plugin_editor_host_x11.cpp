@@ -2,6 +2,7 @@
 #include <vellum/view/click_counter.hpp>
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/host_frame_pump.hpp>
+#include <vellum/view/hover_cursor.hpp>
 #include <vellum/view/overlay_dismissal.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -20,6 +21,7 @@
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 
+#include "x11_cursor.hpp"
 #include "x11_resize_echo.hpp"
 #include "x11_text_input.hpp"
 
@@ -395,6 +397,8 @@ private:
         // A timer or script may have moved the focus or closed an overlay.
         sync_keyboard_from_tick();
         if (hover_changed) needs_repaint_ = true;
+        if (window_)
+            if (const auto style = hover_cursor_.poll(root_)) cursor_.show(display_, window_, *style);
         return true;
     }
 
@@ -451,11 +455,13 @@ private:
                 if (*alive) sync_keyboard(event.xbutton.time);
                 break;
             case MotionNotify:
+                hover_cursor_.set_pointer(root_point(event.xmotion.x, event.xmotion.y));
                 pointer_.motion(root_point(event.xmotion.x, event.xmotion.y),
                                 modifiers_from(event.xmotion.state),
                                 held_buttons_from(event.xmotion.state));
                 break;
             case EnterNotify:
+                hover_cursor_.set_pointer(root_point(event.xcrossing.x, event.xcrossing.y));
                 pointer_.motion(root_point(event.xcrossing.x, event.xcrossing.y),
                                 modifiers_from(event.xcrossing.state),
                                 held_buttons_from(event.xcrossing.state));
@@ -499,7 +505,11 @@ private:
                y < static_cast<int>(size_.height);
     }
 
-    void pointer_left() { deliver_hover_move(root_, {-1.0f, -1.0f}, kModNone); }
+    void pointer_left() {
+        hover_cursor_.clear_pointer();
+        cursor_.clear(display_, window_);
+        deliver_hover_move(root_, {-1.0f, -1.0f}, kModNone);
+    }
 
     // The DAW destroyed its window, and this one with it, before the editor.
     void window_destroyed() {
@@ -948,6 +958,8 @@ private:
     X11ResizeEcho resize_echo_;
     Window window_ = 0;
     HostPointerSession pointer_{root_};
+    HoverCursorTracker hover_cursor_;
+    X11Cursor cursor_;
     ClickCounter clicks_;
     const bool owns_keyboard_;
     bool keyboard_borrowed_ = false;
