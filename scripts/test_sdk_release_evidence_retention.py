@@ -445,6 +445,7 @@ class RendererBindingTest(unittest.TestCase):
             ):
                 with self.subTest(legacy=legacy, platform=platform):
                     env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
+                           "jobs": str(root / "source-run-jobs.json"),
                            "RUNNER_TEMP": str(root), "platform": platform,
                            "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42",
                            "LEGACY_ONLY": legacy}
@@ -481,14 +482,18 @@ class RendererBindingTest(unittest.TestCase):
             for platform, job in (("darwin-arm64", "gpu-macos-arm64"),
                                   ("darwin-x64", "sdk-intel-release"),
                                   ("android-arm64-v8a", "sdk-android-release")):
-                (root / "source-run-jobs.json").write_text(json.dumps([{"jobs": [{"name": job, "id": 99,
-                    "conclusion": "success", "head_sha": "a" * 40, "run_attempt": 1}]}]))
+                (root / "source-run-jobs.json").write_text(json.dumps([{"jobs": [{
+                    **fixture.RAN, "name": job, "id": 99, "run_id": 42, "conclusion": "success",
+                    "head_sha": "a" * 40, "run_attempt": 1}]}]))
+                (root / "source-run-attempts.json").write_text(
+                    json.dumps([json.loads((root / "source-run-jobs.json").read_text())]))
                 binding = {"schema": "vellum.renderer-leg-binding.v1", "platform": platform,
                            "source_job": job, "source_run_id": 42, "source_commit": "a" * 40,
                            "source_job_id": 99, "source_run_attempt": 1,
                            "renderer_lock_sha256": lock_digest,
                            "renderer_archive_sha256": digest}
                 env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
+                           "jobs": str(root / "source-run-jobs.json"),
                        "RUNNER_TEMP": str(root), "platform": platform,
                        "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42", "LEGACY_ONLY": "false"}
                 for supplied in (digest, "0" * 64, "g" * 64, None):
@@ -520,6 +525,130 @@ class RendererBindingTest(unittest.TestCase):
                     done = subprocess.run(["bash", "-euo", "pipefail", "-c", command],
                                           env=env, capture_output=True, text=True, timeout=10)
                     self.assertNotEqual(done.returncode, 0)
+
+    def rerun_listings(self) -> list:
+        """Three attempts as GitHub listed them for a run whose first job never ran again."""
+        ran = {"name": "gpu-macos-arm64", "id": 125818914089, "run_attempt": 1, "run_id": 41606914382,
+               "workflow_name": "Locked macOS GPU proof", "head_sha": "6b0bee8e61e49c21076af5d6cd6bfa29a06ed75b",
+               "status": "completed", "conclusion": "success", "created_at": "2026-11-03T08:55:33Z",
+               "started_at": "2026-11-03T08:55:35Z", "completed_at": "2026-11-03T09:34:41Z",
+               "runner_id": 1000455852, "runner_name": "GitHub Actions 1000455852"}
+        other = {**ran, "name": "sterile-consumer", "id": 1}
+        return [[{"jobs": [other]}, {"jobs": [ran]}],
+                [{"jobs": [other, {**ran, "id": 126134481088, "run_attempt": 2,
+                                   "created_at": "2026-11-03T18:54:41Z"}]}],
+                [{"jobs": [other, {**ran, "id": 126311268944, "run_attempt": 3,
+                                   "created_at": "2026-11-04T00:49:09Z"}]}]]
+
+    def verify_rerun(self, attempts: object, latest: dict | None = None, **changes: object) -> str:
+        """Run the workflow's command on these listings. Empty means it passed."""
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["finalize-sdk-release"]["steps"]
+        body, = [step["run"] for step in steps if "verify-renderer-binding" in step.get("run", "")]
+        command, = re.findall(r"(python3 -I scripts/sdk_release_matrix\.py verify-renderer-binding[^\n]*)", body)
+        ran = self.rerun_listings()[0][1]["jobs"][0]
+        latest = latest or self.rerun_listings()[2][0]["jobs"][1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "renderer-archive").write_bytes(b"renderer")
+            (root / "renderer-lock.json").write_bytes(b"lock")
+            (root / "source-run-jobs.json").write_text(json.dumps([{"jobs": [latest]}]))
+            if attempts is not None:
+                (root / "source-run-attempts.json").write_text(json.dumps(attempts))
+            (root / "renderer-binding.json").write_text(json.dumps({
+                "schema": "vellum.renderer-leg-binding.v1", "platform": "darwin-arm64",
+                "source_job": "gpu-macos-arm64", "source_run_id": ran["run_id"],
+                "source_commit": ran["head_sha"], "source_job_id": ran["id"], "source_run_attempt": 1,
+                "renderer_lock_sha256": hashlib.sha256(b"lock").hexdigest(),
+                "renderer_archive_sha256": hashlib.sha256(b"renderer").hexdigest(), **changes}))
+            done = subprocess.run(["bash", "-euo", "pipefail", "-c", command], cwd=ROOT, capture_output=True,
+                                  text=True, timeout=10, env={
+                                      **os.environ, "leg_root": str(root), "lock_root": str(root),
+                                      "jobs": str(root / "source-run-jobs.json"), "RUNNER_TEMP": str(root), "platform": "darwin-arm64",
+                                      "SOURCE_COMMIT": ran["head_sha"], "SOURCE_RUN_ID": str(ran["run_id"]),
+                                      "LEGACY_ONLY": "false"})
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual(done.returncode == 0, not done.stderr, done.stderr)
+        return done.stderr
+
+    def test_a_leg_no_later_attempt_ran_keeps_its_binding(self) -> None:
+        self.assertEqual(self.verify_rerun(self.rerun_listings()), "")
+        for changes in ({"source_job_id": 126311268944}, {"source_job_id": 7}, {"source_run_id": 42},
+                        {"source_commit": "b" * 40}, {"source_run_attempt": 2}, {"source_run_attempt": 4},
+                        {"source_run_attempt": 0}, {"source_run_attempt": True},
+                        {"renderer_archive_sha256": "0" * 64}):
+            with self.subTest(changes):
+                self.assertIn("renderer binding", self.verify_rerun(self.rerun_listings(), **changes))
+
+    def test_the_newest_attempt_that_ran_the_leg_decides(self) -> None:
+        ran_again = {"id": 126134481088, "run_attempt": 2, "created_at": "2026-11-03T18:54:41Z",
+                     "started_at": "2026-11-03T18:54:43Z", "completed_at": "2026-11-03T18:56:26Z",
+                     "runner_id": 1000458875, "runner_name": "GitHub Actions 1000458875"}
+        copied = {**ran_again, "id": 126311268944, "run_attempt": 3, "created_at": "2026-11-04T00:49:09Z"}
+        for first in ("success", "failure"):
+            attempts = self.rerun_listings()
+            attempts[0][1]["jobs"][0]["conclusion"] = first
+            attempts[1][0]["jobs"][1].update(ran_again)
+            attempts[2][0]["jobs"][1].update(copied)
+            latest = attempts[2][0]["jobs"][1]
+            with self.subTest(first=first):
+                self.assertEqual(self.verify_rerun(attempts, latest, source_run_attempt=2,
+                                                   source_job_id=ran_again["id"]), "")
+                # The binding of the attempt before it, and one that names the copy.
+                for changes in ({}, {"source_run_attempt": 3, "source_job_id": copied["id"]}):
+                    self.assertIn("does not match", self.verify_rerun(attempts, latest, **changes))
+        for conclusion in ("failure", "cancelled", "timed_out", "skipped"):
+            with self.subTest(newest=conclusion):
+                attempts = self.rerun_listings()
+                latest = attempts[2][0]["jobs"][1]
+                latest.update(ran_again, id=126311268944, run_attempt=3, conclusion=conclusion)
+                self.assertIn("attempt 3 has no successful", self.verify_rerun(attempts, latest))
+
+    def test_listings_that_cannot_show_which_attempt_ran_the_leg_refuse(self) -> None:
+        for index in range(3):
+            for key, wrong in (("run_id", 42), ("head_sha", "b" * 40), ("workflow_name", "Other"),
+                               ("run_attempt", 9), ("id", 7), ("status", "in_progress"),
+                               ("conclusion", "failure"), ("conclusion", "skipped"), ("name", "other"),
+                               ("runner_id", 5), ("runner_id", None), ("runner_name", ""),
+                               ("started_at", "2026-11-03T08:55:36Z"), ("started_at", None),
+                               ("completed_at", "2026-11-03T09:34:42Z"), ("completed_at", "soon"),
+                               ("created_at", "2026-11-03T09:34:41Z"), ("created_at", None)):
+                if (index, key) == (1, "id"):
+                    continue  # nothing else names the id of a middle attempt's copy
+                with self.subTest(attempt=index + 1, key=key, wrong=wrong):
+                    attempts = self.rerun_listings()
+                    attempts[index][-1]["jobs"][-1][key] = wrong
+                    self.assertIn("darwin-arm64: ", self.verify_rerun(attempts))
+            for label, rows in (("missing", 0), ("duplicated", 2)):
+                with self.subTest(attempt=index + 1, row=label):
+                    attempts = self.rerun_listings()
+                    attempts[index][-1]["jobs"][-1:] = attempts[index][-1]["jobs"][-1:] * rows
+                    self.assertIn("exactly one gpu-macos-arm64 job", self.verify_rerun(attempts))
+        whole = self.rerun_listings()
+        never = self.rerun_listings()
+        never[0][1]["jobs"][0]["created_at"] = "2026-11-03T18:00:00Z"
+        for label, attempts in (("short", whole[:2]), ("long", whole + whole[2:]), ("empty", []), ("never ran", never),
+                                ("object", {}), ("page", [whole[0], [{}], whole[2]]), ("absent", None)):
+            with self.subTest(listing=label):
+                self.assertNotEqual(self.verify_rerun(attempts), "")
+
+    def test_the_finalizer_lists_every_attempt_of_the_source_run(self) -> None:
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["finalize-sdk-release"]["steps"]
+        body, = [step["run"] for step in steps if step.get("id") == "source"]
+        fetch, = re.findall(r'(attempt_count=.*?source-run-attempts\.json")\n', body, re.S)
+        gh = ('gh() { [[ "$*" != *"attempts/$FAIL/"* ]] || return 1; '
+              '[[ "$1 $2 $3" == "api --paginate --slurp" ]] || return 1; printf \'["%s"]\' "$4"; }\n')
+        listing = "repos/o/r/actions/runs/42/attempts/{}/jobs?per_page=100"
+        for attempts, fail, succeeds in ((1, 0, True), (3, 0, True), (3, 2, False), (0, 0, False),
+                                         (True, 0, False), (None, 0, False), ("1; x", 0, False)):
+            with self.subTest(attempts=attempts, fail=fail), tempfile.TemporaryDirectory() as directory:
+                Path(directory, "source-run.json").write_text(json.dumps({"run_attempt": attempts}))
+                done = subprocess.run(["bash", "-euo", "pipefail", "-c", gh + fetch], capture_output=True, text=True,
+                                      timeout=10, env={**os.environ, "RUNNER_TEMP": directory, "FAIL": str(fail),
+                                                       "GITHUB_REPOSITORY": "o/r", "SOURCE_RUN_ID": "42"})
+                self.assertEqual(done.returncode == 0, succeeds, done.stderr)
+                if succeeds:
+                    self.assertEqual(json.loads(Path(directory, "source-run-attempts.json").read_text()),
+                                     [[listing.format(n + 1)] for n in range(attempts)])
 
     def test_source_job_id_must_be_a_positive_integer(self) -> None:
         steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["finalize-sdk-release"]["steps"]
@@ -598,6 +727,7 @@ class RendererBindingTest(unittest.TestCase):
             (root / "renderer-archive").write_bytes(b"renderer")
             (root / "source-run-jobs.json").write_text(json.dumps([{"jobs":[{"name":"gpu-macos-arm64"}]}]))
             env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
+                           "jobs": str(root / "source-run-jobs.json"),
                    "RUNNER_TEMP": str(root), "platform": "darwin-arm64",
                    "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42", "LEGACY_ONLY": "false"}
             done = subprocess.run(["bash", "-euo", "pipefail", "-c", command], env=env,
@@ -803,125 +933,6 @@ class InlinePlatformSelectorTest(unittest.TestCase):
                                   env=env, capture_output=True, text=True, timeout=10)
             self.assertNotEqual(done.returncode, 0, done.stderr)
             self.assertEqual(output.read_text(), "")
-
-
-class PlatformSelectorTest(unittest.TestCase):
-    PIN = "ba6155af35c659356d557b55a5def33d598f64b6"
-    LEGACY = ("jobs:\n  gpu-macos-arm64:\n    name: gpu-macos-arm64\n"
-              "    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo fixture\n")
-
-    def setUp(self) -> None:
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        self.git("init", "-q", "-b", "main")
-        self.git("config", "user.name", "Selector Test")
-        self.git("config", "user.email", "selector@example.invalid")
-        self.tagged = self.root / ".github/workflows/gpu-macos.yml"
-        self.tagged.parent.mkdir(parents=True)
-        self.output = self.root / "output"
-        scripts = self.root / "scripts"
-        scripts.mkdir()
-        (scripts / "sdk_release_matrix.py").symlink_to(ROOT / "scripts/sdk_release_matrix.py")
-        self.selector = ROOT / "scripts/select_sdk_release_platforms.py"
-        self.fixture_selector = scripts / self.selector.name
-        self.source_code = self.selector.read_text()
-        self.assertIn(f'LEGACY_BOUNDARY = "{self.PIN}"', self.source_code)
-        self.step = 'python3 -I "$GITHUB_WORKSPACE/scripts/select_sdk_release_platforms.py"'
-
-    def git(self, *args: str) -> str:
-        return subprocess.check_output(["git", *args], cwd=self.root, text=True,
-                                       stderr=subprocess.PIPE).strip()
-
-    def commit(self, text: str, message: str = "workflow fixture") -> str:
-        self.tagged.write_text(text)
-        self.git("add", ".github")
-        self.git("commit", "-qm", message, "--allow-empty")
-        return self.git("rev-parse", "HEAD")
-
-    def select(self, source: str, boundary: str, *, path: str | None = None) -> subprocess.CompletedProcess:
-        self.fixture_selector.write_text(self.source_code.replace(self.PIN, boundary))
-        self.output.write_text("")
-        env = {**os.environ, "GITHUB_WORKSPACE": str(self.root), "SOURCE_COMMIT": source,
-               "GITHUB_OUTPUT": str(self.output), "PATH": path or os.environ["PATH"]}
-        return subprocess.run(["bash", "-euo", "pipefail", "-c", self.step], cwd=self.root,
-                              env=env, capture_output=True, text=True, timeout=10)
-
-    def test_only_a_valid_legacy_mapping_omits_intel(self) -> None:
-        legacy = self.LEGACY
-        legacy_source = self.commit(legacy)
-        boundary = self.commit(legacy)
-        cases = [
-            ("intel", "jobs:\n  sdk-intel-release:\n    name: sdk-intel-release\n    runs-on: macos-15-intel\n    steps:\n      - uses: actions/checkout@v4\n      - run: compare_sdk_archives.py\n      - uses: actions/upload-artifact@v4\n", 0, 2),
-            ("legacy", legacy, 0, 1),
-            ("multiple documents", legacy + "---\n" + legacy, 2, None),
-            ("null runner", legacy.replace("macos-15", "null"), 2, None),
-            ("mapping runner", legacy.replace("macos-15", "{}"), 2, None),
-            ("missing steps", legacy.split("    steps:")[0], 2, None),
-            ("malformed legacy declaration", "jobs:\n  gpu-macos-arm64: []\n", 2, None),
-            ("unnamed legacy declaration", "jobs:\n  gpu-macos-arm64:\n    runs-on: macos-15\n", 2, None),
-            ("missing jobs", "name: build\n", 2, None),
-            ("malformed jobs", "jobs: []\n", 2, None),
-            ("null jobs", "jobs: null\n", 2, None),
-            ("non-hash declaration", "jobs:\n  sdk-intel-release: []\n", 2, None),
-            ("null declaration", "jobs:\n  sdk-intel-release: null\n", 2, None),
-            ("wrong runner", "jobs:\n  sdk-intel-release:\n    runs-on: macos-15\n", 2, None),
-            ("missing runner", "jobs:\n  sdk-intel-release: {}\n", 2, None),
-            ("invalid YAML", "jobs: [\n", 2, None),
-        ]
-        for name, text, status, count in cases:
-            with self.subTest(case=name):
-                head = self.commit(text)
-                result = self.select(legacy_source if name == "legacy" else head, boundary)
-                self.assertEqual(result.returncode, status, result.stderr)
-                if count is None:
-                    self.assertEqual(self.output.read_text(), "")
-                else:
-                    outputs = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
-                    self.assertEqual(outputs["legacy-only"], "true" if count == 1 else "false")
-                    self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
-                                     ["darwin-arm64", "darwin-x64"][:count])
-
-    def test_legacy_requires_pinned_ancestry(self) -> None:
-        ancestor = self.commit(self.LEGACY)
-        boundary = self.commit(self.LEGACY)
-        deleted = self.commit(self.LEGACY)
-        renamed = self.commit(self.LEGACY + "  renamed-intel: {}\n")
-        self.git("checkout", "--orphan", "unrelated")
-        unrelated = self.commit(self.LEGACY, "unrelated workflow fixture")
-        for source, succeeds in ((ancestor, True), (boundary, True), (deleted, False),
-                                 (renamed, False), (unrelated, False), ("a" * 40, False)):
-            with self.subTest(source=source):
-                result = self.select(source, boundary)
-                self.assertEqual(result.returncode == 0, succeeds, result.stderr)
-                if succeeds:
-                    self.assertIn("legacy-only=true", self.output.read_text())
-                else:
-                    self.assertEqual(self.output.read_text(), "")
-
-    def test_legacy_requires_the_pinned_workflow_content(self) -> None:
-        source = self.commit(self.LEGACY)
-        boundary = self.commit(self.LEGACY.replace("echo fixture", "echo changed"))
-        self.git("merge-base", "--is-ancestor", source, boundary)
-        result = self.select(source, boundary)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("does not match the pinned legacy workflow", result.stderr)
-        self.assertEqual(self.output.read_text(), "")
-
-    def test_duplicate_yaml_key_is_rejected(self) -> None:
-        source = self.commit("jobs:\n  sdk-intel-release: {}\n  sdk-intel-release: {}\n")
-        result = self.select(source, source)
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertEqual(self.output.read_text(), "")
-
-    def test_a_selector_crash_never_reads_as_legacy(self) -> None:
-        source = self.commit(self.LEGACY)
-        ruby = self.root / "ruby"
-        ruby.write_text("#!/bin/sh\nexit 1\n")
-        ruby.chmod(0o755)
-        result = self.select(source, source, path=f"{self.root}:{os.environ['PATH']}")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.output.read_text(), "")
 
 
 if __name__ == "__main__":

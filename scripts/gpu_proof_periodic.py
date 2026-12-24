@@ -55,6 +55,9 @@ BOT_LOGIN = "github-actions[bot]"
 UNFINISHED = ("queued", "in_progress", "waiting", "pending", "requested")
 WAITING_JOB = ("queued", "waiting", "pending")
 PROOF_JOB = "gpu-macos-arm64"
+PROOF_JOBS = frozenset({PROOF_JOB, "sterile-consumer"})
+RELEASE_LEG = "sdk-"
+REPRODUCIBLE_STEP = "Prove the installed SDK artifact is reproducible"
 # The step only the full proof executes; a run that reused a proof, took the
 # cheap lane or skipped as unaffected leaves it skipped.
 FULL_PROOF_STEP = "Run native, capture, and sterile-consumer tests"
@@ -106,6 +109,42 @@ def newest_first(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(runs, key=lambda run: (run.get("created_at") or "", run.get("id") or 0), reverse=True)
 
 
+# The next two are gpu_proof_guard.py's, copied because each job checks out one script.
+def nightly_verdict(jobs: list[dict[str, Any]]) -> str | None:
+    """What a failed nightly says about the proof when release-watchdog.yml's own issue reports the failure.
+
+    The nightly also builds the release legs and builds the SDK twice. When
+    only release legs failed, the proof passed: `success`. When the SDK was
+    not reproducible, the tests after it never ran, so there is no verdict:
+    `neutral`. Anything else, such as a job neither of these names, is a
+    failed proof: None.
+    """
+    bad = [job for job in jobs if job.get("conclusion") not in ("success", "skipped", "neutral", None)]
+    legs = [job for job in bad if str(job.get("name")).startswith(RELEASE_LEG)]
+    proof = [job for job in bad if job.get("name") in PROOF_JOBS]
+    passed = {job.get("name") for job in jobs if job.get("conclusion") == "success"}
+    if len(legs) + len(proof) != len(bad):
+        return None
+    if legs and not proof and PROOF_JOBS <= passed:
+        return "success"
+    steps = [next((step.get("name") for step in job.get("steps") or []
+                   if step.get("conclusion") not in ("success", "skipped", None)), None) for job in proof]
+    return "neutral" if steps == [REPRODUCIBLE_STEP] else None
+
+
+def settle_nightlies(runs: list[dict[str, Any]], api: Api, repository: str) -> None:
+    """Give each failed nightly since the last green proof the verdict of its proof."""
+    for run in sorted(runs, key=lambda run: (run.get("created_at") or "", run.get("id") or 0), reverse=True):
+        if run.get("event") == "schedule" and run.get("conclusion") in ("failure", "timed_out"):
+            try:
+                jobs = api(f"repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+                run["conclusion"] = nightly_verdict(jobs) or run["conclusion"]
+            except Exception:  # unreadable or malformed: it stays a failure
+                continue
+        if run.get("conclusion") == "success":
+            return
+
+
 def backstop_runs(api: Api, repository: str) -> list[dict[str, Any]]:
     runs: dict[int, dict[str, Any]] = {}
     for event in ("workflow_dispatch", "schedule"):
@@ -113,6 +152,7 @@ def backstop_runs(api: Api, repository: str) -> list[dict[str, Any]]:
                        f"?event={event}&branch=main&per_page=50").get("workflow_runs", []):
             if is_backstop(run, repository):
                 runs[run["id"]] = run
+    settle_nightlies(list(runs.values()), api, repository)
     return newest_first(list(runs.values()))
 
 

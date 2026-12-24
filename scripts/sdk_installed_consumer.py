@@ -236,7 +236,7 @@ def validate_installed_mirror(
         *(cross := cross_arguments(target)),
     ]
     ninja = shutil.which("ninja")
-    if (target == "windows-x64" or cross) and not ninja:
+    if (target.startswith("windows-") or cross) and not ninja:
         raise ValidationError(f"Ninja is required for {target} installed-consumer dependency evidence")
     if ninja:
         cmake_common.extend(["-G", "Ninja"])

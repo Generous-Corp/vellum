@@ -1243,6 +1243,7 @@ TARGET_CAPABILITIES = {
     "linux-x64": frozenset({"gpu_renderer"}),
     "linux-arm64": frozenset({"gpu_renderer"}),
     "windows-x64": frozenset({"gpu_renderer"}),
+    "windows-arm64": frozenset({"gpu_renderer"}),
     "android-arm64-v8a": frozenset({"gpu_renderer"}),
     "android-x86_64": frozenset({"gpu_renderer"}),
 }

@@ -29,6 +29,7 @@ LAYOUTS = {
     "android-x86_64": ("lib/libvellum-skia-dawn-provider-a1b2.so", "mirror/lib/libvellum-mirror-{}-a1b2.so"),
     "windows-x64": ("bin/vellum-skia-dawn-provider-a1b2.dll", "mirror/bin/vellum-mirror-{}-a1b2.dll"),
     "ios-device-arm64": ("lib/libvellum-skia-dawn-provider-a1b2.a", "mirror/lib/libvellum-mirror-{}-a1b2.a"),
+    "windows-arm64": ("bin/vellum-skia-dawn-provider-a1b2.dll", "mirror/bin/vellum-mirror-{}-a1b2.dll"),
 }
 # A legacy layout, so the manifest rules tested for LAYOUTS do not hold for it.
 UNIVERSAL = ("lib/libvellum-skia-dawn-provider-a1b2.dylib", "mirror/lib/libvellum-mirror-{}-a1b2.dylib")

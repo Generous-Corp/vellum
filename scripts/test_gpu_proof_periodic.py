@@ -169,6 +169,23 @@ class TickTests(unittest.TestCase):
         self.assertEqual(posts, [(f"repos/{REPO}/actions/workflows/gpu-macos.yml/dispatches",
                                   {"ref": "main", "inputs": {"ctest_parallel": "split"}})])
 
+    def test_a_nightly_that_failed_only_in_a_release_leg_starts_no_bisect(self) -> None:
+        nightly = run(9, event="schedule", conclusion="failure", hours_ago=0.5, sha="tip")
+        for proof, bisected in (("success", None), ("failure", 9)):
+            def api(path, proof=proof):
+                if path.endswith("/commits/main"):
+                    return {"sha": "tip"}
+                if "/runs/9/jobs" in path:
+                    return {"jobs": [{"name": "gpu-macos-arm64", "conclusion": proof},
+                                     {"name": "sterile-consumer", "conclusion": "success"},
+                                     {"name": "sdk-intel-release", "conclusion": "failure"}]}
+                return {"workflow_runs": [dict(nightly)] if "event=schedule" in path else [], "jobs": []}
+
+            decision = periodic.tick(repository=REPO, api=api, post=lambda p, b: None, now=NOW, interval_hours=4,
+                                     stale_hours=8, ctest_parallel="split", mode="shadow")
+            self.assertEqual(decision["bisect_run"], bisected)
+            self.assertEqual(decision["last_green_sha"], None if bisected else "tip")
+
     def test_it_never_dispatches_on_an_observatory_reconcile(self) -> None:
         posts: list[tuple[str, object]] = []
 

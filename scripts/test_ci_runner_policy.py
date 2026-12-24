@@ -85,12 +85,11 @@ EXPECTED_RUNNERS = {
         "VELLUM_MACOS_RUNS_ON_JSON",
         '["macos-15"]',
     ),
+    # Hosted runners only: one selection job, and the build job whose matrix
+    # picks among four literal labels.
+    "sdk-desktop-release.yml": ("__desktop__", "ubuntu-24.04"),
     "sdk-release.yml": ("__mixed__", ""),
     "sdk-mobile-qualification.yml": ("__hosted__", "macos-15"),
-    "sdk-linux-arm64.yml": (
-        "VELLUM_LINUX_ARM64_SDK_RUNS_ON_JSON",
-        '["ubuntu-24.04-arm"]',
-    ),
     "version-at-land.yml": ("__hosted__", "ubuntu-latest"),
     "windows.yml": ("__hosted__", "windows-2022"),
     "workflow-lint.yml": ("__hosted__", "ubuntu-latest"),
@@ -496,13 +495,33 @@ PULP_VIEW_AUDIO_FETCH = """      - name: Fetch and verify the pinned Pulp view-a
 # The release finalizer runs the same fetch from its trusted main checkout,
 # rooted at the view-audio pin its preceding step materializes from the
 # release source commit, so the archive matches the receipt the SDK was built
-# from. Only --root differs.
-PULP_VIEW_AUDIO_RELEASE_FETCH = PULP_VIEW_AUDIO_FETCH.replace(
-    '--root "$GITHUB_WORKSPACE"', '--root "$RUNNER_TEMP/release-source-pin"', 1
-)
+# from. It validates SDKs of several platforms, so it names the platform whose
+# archive it pins and takes the archive's path from the receipt.
+PULP_VIEW_AUDIO_RELEASE_FETCH = """      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          platform="$(python3 -I scripts/sdk_release_matrix.py view-audio-platform)"
+          python3 tools/mirror/fetch_view_audio_archive.py \\
+            --root "$RUNNER_TEMP/release-source-pin" \\
+            --repository Generous-Corp/pulp \\
+            --platform "$platform" \\
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" \\
+            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
+          view_audio="$(python3 -I scripts/sdk_release_matrix.py view-audio-archive)"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\\n' "$view_audio" >> "$GITHUB_ENV\""""
+# A workflow added since the isolation lint runs the fetch without this
+# directory on sys.path, names the platform whose archive it pins, and leaves
+# the archive's path to the receipt, because its name differs on Windows.
+PULP_VIEW_AUDIO_DESKTOP_FETCH = PULP_VIEW_AUDIO_FETCH.replace("python3 tools/", "python3 -I tools/", 1).replace(
+    "Generous-Corp/pulp \\\n", 'Generous-Corp/pulp \\\n            --platform "$SDK_PLATFORM" \\\n', 1).split(
+        "\n          printf ", 1)[0]
 PULP_VIEW_AUDIO_FETCHES = {
     PULP_VIEW_AUDIO_FETCH_WORKFLOW: PULP_VIEW_AUDIO_FETCH,
     "sdk-release.yml": PULP_VIEW_AUDIO_RELEASE_FETCH,
+    "sdk-desktop-release.yml": PULP_VIEW_AUDIO_DESKTOP_FETCH,
 }
 # The iOS SDK legs run as independent jobs, so each materializes the same
 # attested archive in its own output directory. Keep both forms byte-for-byte
@@ -1048,8 +1067,18 @@ INTEL_CONDITIONAL_RUNS_ON = {
     ("sdk-release.yml", "validate-sdk-artifacts"):
         "${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
         "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
+        "matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
+        "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
+        "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || "
+        "matrix.platform == 'windows-arm64' && '[\"windows-11-arm\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }
+
+
+DESKTOP_RUNS_ON = (
+        "${{ fromJSON(matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
+        "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
+        "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || '[\"windows-11-arm\"]') }}")
 
 
 def intel_runner_scope_errors(workflows: dict[str, str]) -> list[str]:
@@ -1405,6 +1434,7 @@ REUSABLE_WORKFLOW_CALLERS: dict[tuple[str, str], str] = {
 # Dynamic job names are allowed only when their complete template is reviewed.
 REVIEWED_JOB_NAME_TEMPLATES = {
     ("sdk-release.yml", "validate-sdk-artifacts"): "validate-sdk-artifacts (${{ matrix.platform }})",
+    ("sdk-desktop-release.yml", "build"): "sdk-${{ matrix.platform }}-release",
     ("windows.yml", "windows"): "Windows MSVC (${{ matrix.arch }})",
     ("rmlui.yml", "rmlui-cpu"): "rmlui CPU renderer (${{ matrix.name }})",
 }
@@ -2910,13 +2940,14 @@ class RunnerPolicyTests(unittest.TestCase):
                     "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
                 })
                 continue
+            if variable == "__desktop__":
+                self.assertEqual(runs_on_lines, [f"runs-on: {fallback}", f"runs-on: {DESKTOP_RUNS_ON}"])
+                continue
             if variable == "__mixed__":
                 self.assertEqual(
                     set(runs_on_lines),
                     {
-                        "runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
-                        "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
-                        "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
+                        "runs-on: " + INTEL_CONDITIONAL_RUNS_ON[("sdk-release.yml", "validate-sdk-artifacts")],
                         "runs-on: ${{ fromJSON(vars.VELLUM_AUTHORITY_RUNS_ON_JSON || "
                         "'[\"ubuntu-latest\"]') }}",
                     },
@@ -3621,6 +3652,37 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertIn("if-no-files-found: error", upload)
             self.assertIn("retention-days: 90", upload)
 
+    def test_every_release_leg_also_runs_nightly_and_on_request(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
+        jobs = workflow_jobs(gpu)
+        legs = [name for name in jobs if name.startswith("sdk-")]
+        self.assertEqual(legs, ["sdk-intel-release"])
+        for name in legs:
+            with self.subTest(leg=name):
+                self.assertIn(
+                    "    if: >-\n      (github.event_name == 'push' &&\n"
+                    "      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))) ||\n"
+                    "      github.event_name == 'schedule' || inputs.release_legs\n", jobs[name])
+                # A request can name any branch, so a leg holds no secret and only a hosted runner.
+                self.assertNotIn("secrets.", jobs[name])
+                self.assertNotIn("    environment:", jobs[name])
+                self.assertRegex(jobs[name], r"(?m)^    runs-on: macos-15-intel$")
+        self.assertIn("      release_legs:\n", gpu)
+        self.assertIn("        type: boolean\n        default: false\n", gpu)
+        # The four-hourly proof dispatches this workflow too, and must not pay for the legs.
+        self.assertNotIn("release_legs", (ROOT / "scripts/gpu_proof_periodic.py").read_text())
+
+    def test_each_attempt_of_the_gpu_proof_keeps_its_own_release_artifact(self) -> None:
+        jobs = workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())
+        name = "vellum-gpu-macos-arm64-evidence-attempt-${{ github.run_attempt }}"
+        build, sterile = jobs["gpu-macos-arm64"], jobs["sterile-consumer"]
+        self.assertEqual(build.count(f"\n          name: {name}\n"), 2)
+        self.assertIn(f"\n      evidence_artifact: {name}\n", build.split("\n    steps:\n", 1)[0])
+        # A rerun of this job alone runs in a newer attempt than the build it reads.
+        self.assertIn("\n          name: ${{ needs.gpu-macos-arm64.outputs.evidence_artifact }}\n", sterile)
+        self.assertRegex(sterile, r"(?m)^    needs: (gpu-macos-arm64$|\[.*\bgpu-macos-arm64\b)")
+        self.assertNotIn("macos-arm64-evidence", sterile)
+
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
         finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
         selector = run_block(finalizer, "Select release platforms")
@@ -3634,7 +3696,7 @@ class RunnerPolicyTests(unittest.TestCase):
         # timeout identifies it, and the job's four builds need longer.
         self.assertIn("    name: sdk-intel-release", producer.splitlines())
         self.assertIn("    timeout-minutes: 180", producer.splitlines())
-        self.assertIn("name: vellum-gpu-macos-intel-evidence", producer)
+        self.assertIn("name: vellum-gpu-macos-intel-evidence-attempt-${{ github.run_attempt }}\n", producer)
         self.assertIn("compare_sdk_archives.py", producer)
 
         with tempfile.TemporaryDirectory() as directory:
@@ -3654,7 +3716,8 @@ class RunnerPolicyTests(unittest.TestCase):
             output = root / "output"
             output.write_text("")
             subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                           env={**os.environ, "SOURCE_COMMIT": boundary, "GITHUB_OUTPUT": str(output)})
+                           env={**os.environ, "SOURCE_COMMIT": boundary, "GITHUB_OUTPUT": str(output),
+                                "GITHUB_WORKSPACE": str(ROOT)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs["legacy-only"], "true")
             self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
@@ -3666,7 +3729,8 @@ class RunnerPolicyTests(unittest.TestCase):
 
             output.write_text("")
             subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                           env={**os.environ, "SOURCE_COMMIT": new, "GITHUB_OUTPUT": str(output)})
+                           env={**os.environ, "SOURCE_COMMIT": new, "GITHUB_OUTPUT": str(output),
+                                "GITHUB_WORKSPACE": str(ROOT)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs["legacy-only"], "false")
             matrix = json.loads(outputs["matrix"])
@@ -3707,13 +3771,15 @@ class RunnerPolicyTests(unittest.TestCase):
             missing_intel = git("rev-parse", "HEAD")
             output.write_text("")
             result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True, text=True,
-                                    env={**os.environ, "SOURCE_COMMIT": missing_intel, "GITHUB_OUTPUT": str(output)})
+                                    env={**os.environ, "SOURCE_COMMIT": missing_intel, "GITHUB_OUTPUT": str(output),
+                                "GITHUB_WORKSPACE": str(ROOT)})
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("outside the pinned legacy history", result.stderr)
             self.assertEqual(output.read_text(), "")
             output.write_text("")
             result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True,
-                                    env={**os.environ, "SOURCE_COMMIT": "0" * 40, "GITHUB_OUTPUT": str(output)})
+                                    env={**os.environ, "SOURCE_COMMIT": "0" * 40, "GITHUB_OUTPUT": str(output),
+                                "GITHUB_WORKSPACE": str(ROOT)})
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(output.read_text(), "")
 
@@ -4415,7 +4481,7 @@ class RunnerPolicyTests(unittest.TestCase):
         problems, reaching = pulp_reach_problems(filename, workflow)
         self.assertEqual(problems, [])
         self.assertGreaterEqual(reaching, 1)
-        tail = '"$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"'
+        tail = fetch.splitlines()[-1]
 
         def in_fetch(extra: str) -> str:
             return workflow.replace(fetch, fetch.replace(tail, tail + "\n" + extra), 1)
@@ -4917,7 +4983,7 @@ class NonInteractiveGitTests(unittest.TestCase):
     fails within its own timeout rather than the job's."""
 
     BUILD_WORKFLOWS = ("gpu-macos.yml", "rmlui.yml", "linux.yml", "windows.yml", "android.yml",
-                       "android-emulator.yml")
+                       "android-emulator.yml", "sdk-desktop-release.yml")
     GIT_ENV = (
         '  GIT_TERMINAL_PROMPT: "0"\n',
         "  GIT_ASKPASS: /usr/bin/false\n",
@@ -5430,16 +5496,27 @@ class ReleaseShapeTests(unittest.TestCase):
                 archive.write(path, path.name)
         listing = self.root / "source.json"
         download_log = self.root / "source-calls.log"
-        row = {"id": 17371043436, "name": self.artifact_name, "expired": False,
+        row = {"id": 17371043436, "name": f"{self.artifact_name}-attempt-1", "expired": False,
+               "created_at": "2026-11-03T09:34:32Z",
                "digest": f"sha256:{hashlib.sha256(source_zip.read_bytes()).hexdigest()}",
                "workflow_run": {"id": 1, "head_sha": self.commit, "head_branch": self.tag,
                                 "repository_id": 1309219868, "head_repository_id": 1309219868}}
         listing.write_text(json.dumps([{"total_count": 1, "artifacts": [row]}]))
+        attempt = self.root / "source-attempt.json"
+        attempt.write_text(json.dumps([{"jobs": [{
+            "name": {"darwin-x64": "sdk-intel-release"}.get(self.platform, "gpu-macos-arm64"), "id": 5, "run_id": 1,
+            "run_attempt": 1, "head_sha": self.commit, "workflow_name": "Locked macOS GPU proof",
+            "status": "completed", "conclusion": "success", "runner_id": 7, "runner_name": "fixture",
+            "created_at": "2026-11-03T08:55:33Z", "started_at": "2026-11-03T08:55:35Z",
+            "completed_at": "2026-11-03T09:34:41Z"}]}]))
         (bin_dir / "gh").write_text(textwrap.dedent("""\
             #!/bin/sh
             printf '%s\\n' "$*" >> "$DOWNLOAD_LOG"
             case "$*" in
-              "api --paginate --slurp repos/Generous-Corp/vellum/actions/runs/1/artifacts?name="*)
+              "api repos/Generous-Corp/vellum/actions/runs/1") echo '{"id":1,"run_attempt":1}' ;;
+              "api --paginate --slurp repos/Generous-Corp/vellum/actions/runs/1/attempts/1/jobs?per_page=100")
+                cat "$SOURCE_ATTEMPT" ;;
+              "api --paginate --slurp repos/Generous-Corp/vellum/actions/runs/1/artifacts?"*)
                 cat "$SOURCE_LISTING" ;;
               "api repos/Generous-Corp/vellum/actions/artifacts/17371043436/zip")
                 cat "$SOURCE_ZIP" ;;
@@ -5458,6 +5535,7 @@ class ReleaseShapeTests(unittest.TestCase):
                "RELEASE_PLATFORM": self.platform, "SOURCE_RUN_ID": "1",
                "TRIGGER_SOURCE_COMMIT": self.commit, "TRIGGER_RELEASE_TAG": self.tag, "TRIGGER_RUN_ID": "1",
                "GITHUB_REPOSITORY": "Generous-Corp/vellum", "SOURCE_ZIP": str(source_zip),
+               "SOURCE_COMMIT": self.commit, "SOURCE_ATTEMPT": str(attempt),
                "SOURCE_LISTING": str(listing), "DOWNLOAD_LOG": str(download_log)}
         validation = Path(tempfile.mkdtemp(prefix="source-validation-", dir=self.root))
         downloaded = subprocess.run(["bash", "-c", run_block(finalizer, "Download the exact source-run GPU artifact")],
@@ -6592,7 +6670,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 39)
+        self.assertEqual(count, 40)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older

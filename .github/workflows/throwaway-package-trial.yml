@@ -1,0 +1,138 @@
+name: Throwaway package trial
+
+# Throwaway branch only, never merged. Runs the build and package steps of
+# sdk-desktop-release.yml on the tree that holds every platform stack. It
+# records no release evidence: no attestation, no renderer binding, and names
+# that no release script reads.
+on:
+  push:
+    branches: [throwaway/package-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: throwaway-package-trial
+  cancel-in-progress: true
+
+env:
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_ASKPASS: /usr/bin/false
+  SSH_ASKPASS: /usr/bin/false
+  GCM_INTERACTIVE: never
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.helper
+  GIT_CONFIG_VALUE_0: ""
+
+jobs:
+  package:
+    name: throwaway-package (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, os: ubuntu-24.04 }
+          - { platform: windows-x64, os: windows-2022 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      SDK_PLATFORM: ${{ matrix.platform }}
+      PYTHONUTF8: "1"
+      CCACHE_DISABLE: "1"
+    steps:
+      - name: Keep line endings as committed
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        if: startsWith(matrix.platform, 'windows-')
+        with:
+          python-version: '3.14'
+
+      - name: Install the Linux build dependencies
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM"
+
+      - name: Download and verify the locked renderer archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(python3 -I scripts/desktop_sdk_producer.py fetch-renderer \
+            --platform "$SDK_PLATFORM" --directory "$RUNNER_TEMP/renderer")"
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
+
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/mirror/fetch_view_audio_archive.py \
+            --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp \
+            --platform "$SDK_PLATFORM" \
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" \
+            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
+
+      - name: Build the SDK
+        shell: bash
+        run: |
+          python3 -I scripts/build_sdk_artifact.py --target "$SDK_PLATFORM" --graphics on \
+            --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk"
+
+      - name: Check the machine type and builder paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          archives=("$RUNNER_TEMP/sdk"/vellum-sdk-*-"$SDK_PLATFORM".tar.gz)
+          test "${#archives[@]}" = 1
+          python3 -I scripts/desktop_sdk_producer.py check-architecture \
+            --platform "$SDK_PLATFORM" --directory "$RUNNER_TEMP/sdk"
+          python3 -I scripts/scan_sdk_builder_paths.py --archive "${archives[0]}" \
+            --builder-roots-from-env --output "$RUNNER_TEMP/sdk/sdk-builder-paths.json"
+
+      - name: Build the SDK again
+        id: second
+        shell: bash
+        run: |
+          python3 -I scripts/build_sdk_artifact.py --target "$SDK_PLATFORM" --graphics on \
+            --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/sdk-second"
+
+      - name: Compare the two archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          archives=("$RUNNER_TEMP/sdk"/vellum-sdk-*-"$SDK_PLATFORM".tar.gz)
+          archive="${archives[0]##*/}"
+          python3 -I scripts/compare_sdk_archives.py "$RUNNER_TEMP/sdk/$archive" "$RUNNER_TEMP/sdk-second/$archive"
+          cmp "$RUNNER_TEMP/sdk/SHA256SUMS" "$RUNNER_TEMP/sdk-second/SHA256SUMS"
+
+      # Runs after a failed comparison too, so one run shows both results.
+      - name: Stage the package files
+        if: ${{ !cancelled() && steps.second.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/desktop_sdk_producer.py stage --platform "$SDK_PLATFORM" \
+            --directory "$RUNNER_TEMP/sdk" --view-audio-receipt "$RUNNER_TEMP/pulp-view-audio-archive.json"
+          python3 -I scripts/build_sterile_acceptance_bundle.py \
+            --output "$RUNNER_TEMP/sdk/vellum-sterile-acceptance.tar.gz"
+
+      - name: Keep the package for reading
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: throwaway-package-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/sdk/*
+            ${{ runner.temp }}/sdk-second/*.tar.gz
+          if-no-files-found: warn
+          retention-days: 3
