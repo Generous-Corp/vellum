@@ -13,7 +13,6 @@
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/view.hpp>
 
-#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -69,6 +68,21 @@ public:
                              uint16_t modifiers);
     /// Typed, pasted or composed text. False when nothing takes text.
     bool text(const std::string& text);
+
+    // An input method composing text, as the page's composition events report.
+    void compose_begin();
+    void compose(const std::string& marked);
+    /// `text` is what to keep, or empty when the composition was dropped.
+    void compose_end(const std::string& text);
+
+    struct TextTarget {
+        View* view = nullptr;           ///< Takes text now, or null.
+        bool composition_ended = false; ///< The input method must be stopped.
+    };
+    /// Where text goes. A composition whose view lost focus is ended here, and
+    /// what it had written stays.
+    TextTarget text_target();
+
     /// The page took the keyboard or the window: no release may ever arrive.
     void blur();
 
@@ -84,15 +98,20 @@ private:
     void contact_down(const PointerInput& input, int clicks);
     void cancel_contact(int id, uint16_t modifiers);
     int count_clicks(const PointerInput& input);
-    bool gone(const std::shared_ptr<std::atomic<bool>>& alive) const;
-    /// Asks for a repaint unless `alive` was cleared.
-    void finish(const std::shared_ptr<std::atomic<bool>>& alive);
+
+    /// Outlives the router, so that a method can tell it was destroyed.
+    struct Life {
+        std::function<void()> request_repaint;
+        bool alive = true;
+    };
+    static bool gone(const std::shared_ptr<Life>& life);
+    /// Asks for a repaint unless the router is gone.
+    static void finish(const std::shared_ptr<Life>& life);
 
     View& root_;
-    std::function<void()> request_repaint_;
     HostPointerSession mouse_;
     std::unordered_map<int, Contact> contacts_;
-    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    std::shared_ptr<Life> life_;
 
     // The last press, which decides whether the next one is a double click.
     double last_press_ms_ = -1e9;
@@ -100,6 +119,9 @@ private:
     MouseButton last_button_ = MouseButton::none;
     PointerType last_type_ = PointerType::mouse;
     int clicks_ = 0;
+
+    bool composing_ = false;
+    ViewCapture composing_view_;
 };
 
 } // namespace vellum::view::web

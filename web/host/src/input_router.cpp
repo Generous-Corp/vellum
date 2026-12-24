@@ -1,6 +1,7 @@
 #include "input_router.hpp"
 
 #include <vellum/view/overlay_dismissal.hpp>
+#include <vellum/view/text_editor.hpp>
 #include <vellum/view/ui_components.hpp>
 
 #include <array>
@@ -77,21 +78,19 @@ MouseEvent gesture_event(const PointerInput& input, MouseButton button, MousePha
 } // namespace
 
 WebInputRouter::WebInputRouter(View& root, std::function<void()> request_repaint)
-    : root_(root), request_repaint_(std::move(request_repaint)), mouse_(root) {}
+    : root_(root), mouse_(root), life_(std::make_shared<Life>(std::move(request_repaint))) {}
 
 WebInputRouter::~WebInputRouter() {
-    alive_->store(false);
+    life_->alive = false;
     for (const auto& [id, contact] : contacts_)
         end_pointer_press(root_, contact.button, contact.pointer);
 }
 
-bool WebInputRouter::gone(const std::shared_ptr<std::atomic<bool>>& alive) const {
-    return !alive->load();
-}
+bool WebInputRouter::gone(const std::shared_ptr<Life>& life) { return !life->alive; }
 
-void WebInputRouter::finish(const std::shared_ptr<std::atomic<bool>>& alive) {
-    if (alive->load() && request_repaint_)
-        request_repaint_();
+void WebInputRouter::finish(const std::shared_ptr<Life>& life) {
+    if (life->alive && life->request_repaint)
+        life->request_repaint();
 }
 
 int WebInputRouter::count_clicks(const PointerInput& input) {
@@ -111,22 +110,22 @@ int WebInputRouter::count_clicks(const PointerInput& input) {
 }
 
 void WebInputRouter::pointer_down(const PointerInput& input) {
-    const auto alive = alive_;
+    const auto life = life_;
     const int clicks = count_clicks(input);
     if (input.pointer.type == PointerType::mouse)
         mouse_.press(input.position, input.button, input.modifiers, clicks);
     else
         contact_down(input, clicks);
-    finish(alive);
+    finish(life);
 }
 
 void WebInputRouter::contact_down(const PointerInput& input, int clicks) {
-    const auto alive = alive_;
+    const auto life = life_;
     const int id = input.pointer.pointer_id;
     // A press whose release never came.
     if (contacts_.contains(id)) {
         cancel_contact(id, input.modifiers);
-        if (gone(alive))
+        if (gone(life))
             return;
     }
     contacts_[id] = {{}, input.position, input.button, clicks, input.pointer};
@@ -149,36 +148,36 @@ void WebInputRouter::contact_down(const PointerInput& input, int clicks) {
     }
     if (!target) {
         const auto overlay = route_press_to_active_overlay(root_, input.position);
-        if (gone(alive) || overlay.consume_press || !contacts_.contains(id))
+        if (gone(life) || overlay.consume_press || !contacts_.contains(id))
             return;
         overlay_owns = overlay.routing == OverlayPressRouting::routed;
         target = overlay_owns ? overlay.target : root_.hit_test(input.position);
-        if (gone(alive) || !contacts_.contains(id))
+        if (gone(life) || !contacts_.contains(id))
             return;
         contacts_[id].view.set(target);
         ComboBox::notify_global_click(target);
-        if (gone(alive) || !view())
+        if (gone(life) || !view())
             return;
         transfer_input_focus(root_, view(), FocusCause::pointer);
-        if (gone(alive) || !view())
+        if (gone(life) || !view())
             return;
     } else {
         contacts_[id].view.set(target);
     }
     if (!overlay_owns &&
         should_yield_to_gesture(root_, gesture_event(input, input.button, MousePhase::press))) {
-        if (!gone(alive) && contacts_.contains(id))
+        if (!gone(life) && contacts_.contains(id))
             contacts_[id].view.reset();
         return;
     }
-    if (gone(alive) || !view())
+    if (gone(life) || !view())
         return;
     deliver_mouse_down(root_, view(), input.position, input.modifiers, clicks, true, input.button,
                        MouseDownHost{}, input.pointer);
 }
 
 void WebInputRouter::pointer_move(const PointerInput& input) {
-    const auto alive = alive_;
+    const auto life = life_;
     if (input.pointer.type == PointerType::mouse) {
         // A second button is reported as a move: only the first press and the
         // last release have events of their own.
@@ -188,10 +187,10 @@ void WebInputRouter::pointer_move(const PointerInput& input) {
             else
                 mouse_.release(input.position, input.button, input.modifiers);
         }
-        if (gone(alive))
+        if (gone(life))
             return;
         mouse_.motion(input.position, input.modifiers, input.held);
-        finish(alive);
+        finish(life);
         return;
     }
 
@@ -199,7 +198,7 @@ void WebInputRouter::pointer_move(const PointerInput& input) {
     if (it == contacts_.end()) {
         if (input.pointer.type == PointerType::pen)
             deliver_hover_move(root_, input.position, input.modifiers, input.pointer);
-        finish(alive);
+        finish(life);
         return;
     }
     it->second.position = input.position;
@@ -210,7 +209,7 @@ void WebInputRouter::pointer_move(const PointerInput& input) {
     View* target = capture.live_in(root_);
     const bool claimed = yield_to_gesture_with_handoff(
         root_, target, gesture_event(input, button, MousePhase::drag), clicks);
-    if (gone(alive))
+    if (gone(life))
         return;
     if (claimed) {
         const auto now = contacts_.find(input.pointer.pointer_id);
@@ -220,14 +219,14 @@ void WebInputRouter::pointer_move(const PointerInput& input) {
         deliver_mouse_drag(root_, capture.live_in(root_), input.position, input.modifiers, clicks,
                            button, input.pointer);
     }
-    finish(alive);
+    finish(life);
 }
 
 void WebInputRouter::pointer_up(const PointerInput& input) {
-    const auto alive = alive_;
+    const auto life = life_;
     if (input.pointer.type == PointerType::mouse) {
         mouse_.release(input.position, input.button, input.modifiers);
-        finish(alive);
+        finish(life);
         return;
     }
     auto node = contacts_.extract(input.pointer.pointer_id);
@@ -238,7 +237,7 @@ void WebInputRouter::pointer_up(const PointerInput& input) {
     const bool claimed =
         contact.button == MouseButton::left &&
         should_yield_to_gesture(root_, gesture_event(input, contact.button, MousePhase::release));
-    if (gone(alive))
+    if (gone(life))
         return;
     if (!claimed) {
         MouseUpHost host;
@@ -249,14 +248,14 @@ void WebInputRouter::pointer_up(const PointerInput& input) {
         deliver_mouse_up(root_, contact.view.live_in(root_), input.position, input.modifiers,
                          contact.clicks, host, contact.button, input.pointer);
     }
-    finish(alive);
+    finish(life);
 }
 
 void WebInputRouter::cancel_contact(int id, uint16_t modifiers) {
     auto node = contacts_.extract(id);
     if (node.empty())
         return;
-    const auto alive = alive_;
+    const auto life = life_;
     const Contact contact = node.mapped();
     end_pointer_press(root_, contact.button, contact.pointer);
     PointerInput input;
@@ -266,41 +265,41 @@ void WebInputRouter::cancel_contact(int id, uint16_t modifiers) {
     MouseEvent event = gesture_event(input, contact.button, MousePhase::release);
     event.is_cancelled = true;
     root_.dispatch_gesture_pointer_event(event);
-    if (gone(alive))
+    if (gone(life))
         return;
     deliver_mouse_cancel(root_, contact.view.live_in(root_), contact.position, modifiers,
                          contact.clicks, contact.button, contact.pointer);
 }
 
 void WebInputRouter::pointer_cancel(const PointerInput& input) {
-    const auto alive = alive_;
+    const auto life = life_;
     if (input.pointer.type == PointerType::mouse)
         mouse_.cancel(input.modifiers, /*buttons_lost=*/true);
     else
         cancel_contact(input.pointer.pointer_id, input.modifiers);
-    finish(alive);
+    finish(life);
 }
 
 void WebInputRouter::pointer_leave() {
     if (mouse_.any_held() || !contacts_.empty())
         return;
-    const auto alive = alive_;
+    const auto life = life_;
     root_.simulate_hover({-1, -1});
-    finish(alive);
+    finish(life);
 }
 
 void WebInputRouter::wheel(Point position, float dx, float dy, uint16_t modifiers) {
-    const auto alive = alive_;
+    const auto life = life_;
     deliver_mouse_wheel(root_, position, dx, dy, modifiers, WheelHost{});
-    finish(alive);
+    finish(life);
 }
 
 PluginKeyDisposition WebInputRouter::key(std::string_view name, bool is_down, bool is_repeat,
                                          uint16_t modifiers) {
-    const auto alive = alive_;
+    const auto life = life_;
     if (!is_repeat && (name == "Shift" || name == "Control" || name == "Alt" || name == "Meta")) {
         deliver_modifier_keys_changed(root_, modifiers);
-        if (gone(alive))
+        if (gone(life))
             return PluginKeyDisposition::forward_to_host;
     }
     PluginKeyOffer offer;
@@ -310,7 +309,7 @@ PluginKeyDisposition WebInputRouter::key(std::string_view name, bool is_down, bo
     offer.is_function_key = name.size() > 1 && static_cast<unsigned char>(name[0]) < 0x80;
     offer.offer_global_hook = true;
     const auto disposition = route_plugin_key(root_, offer);
-    finish(alive);
+    finish(life);
     return disposition;
 }
 
@@ -318,17 +317,67 @@ bool WebInputRouter::text(const std::string& text) {
     View* focused = focused_input_under_root(root_);
     if (text.empty() || !focused || !focused->accepts_text_input())
         return false;
-    const auto alive = alive_;
+    const auto life = life_;
     const bool delivered = deliver_text_input(*focused, {text});
-    finish(alive);
+    finish(life);
     return delivered;
 }
 
+WebInputRouter::TextTarget WebInputRouter::text_target() {
+    TextTarget target;
+    target.view = focused_input_under_root(root_);
+    if (target.view && !target.view->accepts_text_input())
+        target.view = nullptr;
+    if (composing_) {
+        View* view = composing_view_.live_in(root_);
+        if (!view || view != target.view) {
+            composing_ = false;
+            target.composition_ended = true;
+            if (auto* editor = dynamic_cast<TextEditor*>(view))
+                editor->unmark_text();
+        }
+    }
+    return target;
+}
+
+void WebInputRouter::compose_begin() {
+    View* view = text_target().view;
+    composing_ = view != nullptr;
+    composing_view_.set(view);
+}
+
+void WebInputRouter::compose(const std::string& marked) {
+    text_target();
+    if (!composing_)
+        return;
+    const auto life = life_;
+    // A view that is not an editor gets the finished text only.
+    if (auto* editor = dynamic_cast<TextEditor*>(composing_view_.live_in(root_)))
+        editor->set_marked_text(marked, static_cast<int>(marked.size()), 0);
+    finish(life);
+}
+
+void WebInputRouter::compose_end(const std::string& result) {
+    text_target();
+    if (!composing_)
+        return;
+    composing_ = false;
+    const auto life = life_;
+    text(result);
+    if (gone(life))
+        return;
+    // Dropped, or refused by the editor's own rules: nothing of it stays.
+    auto* editor = dynamic_cast<TextEditor*>(composing_view_.live_in(root_));
+    if (editor && editor->has_marked_text())
+        editor->set_marked_text("", 0, 0);
+    finish(life);
+}
+
 void WebInputRouter::blur() {
-    const auto alive = alive_;
+    const auto life = life_;
     if (mouse_.any_held()) {
         mouse_.cancel(kModNone, /*buttons_lost=*/true);
-        if (gone(alive))
+        if (gone(life))
             return;
     }
     std::vector<int> ids;
@@ -336,12 +385,12 @@ void WebInputRouter::blur() {
         ids.push_back(id);
     for (const int id : ids) {
         cancel_contact(id, kModNone);
-        if (gone(alive))
+        if (gone(life))
             return;
     }
     // Keys released elsewhere are never reported here.
     deliver_modifier_keys_changed(root_, kModNone);
-    finish(alive);
+    finish(life);
 }
 
 } // namespace vellum::view::web

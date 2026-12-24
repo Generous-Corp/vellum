@@ -323,6 +323,42 @@ void test_keys_and_text() {
           "losing the page cancels the press and the held keys");
 }
 
+void test_composition() {
+    Page page;
+    TextEditor* first = add<TextEditor>(page.root, {0, 0, 200, 40});
+    TextEditor* second = add<TextEditor>(page.root, {200, 0, 200, 40});
+    page.router->compose_begin();
+    page.router->compose("x");
+    page.router->compose_end("x");
+    check(first->text().empty(), "with nothing focused a composition writes nothing");
+
+    transfer_input_focus(page.root, first);
+    check(page.router->text_target().view == first, "text goes to the focused editor");
+    page.router->compose_begin();
+    page.router->compose("k");
+    page.router->compose("\u304b");
+    check(first->text() == "\u304b" && first->has_marked_text(), "a composition is marked");
+    page.router->compose_end("\u304b");
+    check(first->text() == "\u304b" && !first->has_marked_text(), "and committed once");
+
+    page.router->compose_begin();
+    page.router->compose("n");
+    transfer_input_focus(page.root, second);
+    const auto target = page.router->text_target();
+    check(target.view == second && target.composition_ended && !first->has_marked_text(),
+          "moving the focus ends it");
+    page.router->compose_end("n");
+    check(first->text() == "\u304bn" && second->text().empty(), "and its text stays where it was");
+
+    second->input_filter = [](std::string_view text) {
+        return text == "ok" ? std::string(text) : std::string();
+    };
+    page.router->compose_begin();
+    page.router->compose("ok");
+    page.router->compose_end("no");
+    check(second->text().empty(), "a result the editor refuses leaves nothing behind");
+}
+
 } // namespace
 
 int main() {
@@ -335,6 +371,7 @@ int main() {
     test_teardown();
     test_overlay();
     test_keys_and_text();
+    test_composition();
     if (failures == 0)
         std::printf("browser input routing: all checks passed\n");
     return failures == 0 ? 0 : 1;
