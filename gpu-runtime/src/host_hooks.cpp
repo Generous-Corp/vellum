@@ -1,5 +1,6 @@
 #include <gpu_runtime/gpu_host_hooks.hpp>
 
+#include "detail/android_log.hpp"
 #include "detail/log.hpp"
 
 #include <atomic>
@@ -37,6 +38,20 @@ const char* level_label(LogLevel level) noexcept {
     return "info";
 }
 
+#if defined(__ANDROID__)
+android_LogPriority android_priority(LogLevel level) noexcept {
+    switch (level) {
+    case LogLevel::info:
+        return ANDROID_LOG_INFO;
+    case LogLevel::warning:
+        return ANDROID_LOG_WARN;
+    case LogLevel::error:
+        return ANDROID_LOG_ERROR;
+    }
+    return ANDROID_LOG_INFO;
+}
+#endif
+
 }  // namespace
 
 void set_log_sink(LogSink sink, void* context) noexcept {
@@ -72,6 +87,9 @@ void write_log(LogLevel level, std::string_view message) noexcept {
         sink(level, message, g_log_context.load(std::memory_order_acquire));
         return;
     }
+#if defined(__ANDROID__)
+    write_android_log(android_priority(level), message);
+#endif
     std::fprintf(stderr, "[gpu_runtime] %s: %.*s\n", level_label(level),
                  static_cast<int>(message.size()), message.data());
 }
