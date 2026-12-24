@@ -41,6 +41,11 @@ bool capture(const Scene& scene, Capture& result, bool cached = true, float scal
         std::cerr << error << '\n';
         return false;
     }
+    // Two dropped frames are equal, so a blank one may not reach a comparison.
+    if (std::all_of(result.rgba.begin(), result.rgba.end(), [](std::uint8_t byte) { return byte == 0U; })) {
+        std::cerr << "the captured frame is blank\n";
+        return false;
+    }
     result.layers = surface->telemetry().layer_count;
     return true;
 }
