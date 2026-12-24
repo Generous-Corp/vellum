@@ -25,17 +25,18 @@ if(NOT VELLUM_ENABLE_MIRROR)
         "it needs VELLUM_ENABLE_MIRROR=ON")
 endif()
 
-# Only macos-arm64 has a closure and a proof for the mirror build; fail closed
+# Only macOS has a closure and a proof for the mirror build, one architecture
+# at a time (the universal SDK is assembled from two such builds); fail closed
 # elsewhere, taking the platform from CMake itself and not a cache variable.
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|x86_64)$")
     message(FATAL_ERROR
-        "Vellum: VELLUM_ENABLE_DRACO is supported only on macos-arm64 "
+        "Vellum: VELLUM_ENABLE_DRACO is supported only on macOS arm64 or x86_64 "
         "(this configure is ${CMAKE_SYSTEM_NAME}/${CMAKE_SYSTEM_PROCESSOR}); "
         "turn it off until another platform proves it")
 endif()
-if(CMAKE_OSX_ARCHITECTURES AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+if(CMAKE_OSX_ARCHITECTURES AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "^(arm64|x86_64)$")
     message(FATAL_ERROR
-        "Vellum: VELLUM_ENABLE_DRACO is supported only on macos-arm64 "
+        "Vellum: VELLUM_ENABLE_DRACO is supported only on macOS arm64 or x86_64 "
         "(CMAKE_OSX_ARCHITECTURES is '${CMAKE_OSX_ARCHITECTURES}')")
 endif()
 

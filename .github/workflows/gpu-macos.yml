@@ -2604,11 +2604,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "::notice::In-VM sterile-consumer journey: $result (mode $MODE; seal $SEAL, journey $JOURNEY, evidence $EVIDENCE, restore $RESTORE)"
   sdk-intel-release:
+    name: sdk-intel-release
     if: >-
       github.event_name == 'push' &&
       (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    # Two GPU SDK builds take about 44 minutes here, and the universal payload
+    # is two larger builds.
+    timeout-minutes: 180
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
       CMAKE_OSX_ARCHITECTURES: x86_64
