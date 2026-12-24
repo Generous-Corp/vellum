@@ -44,6 +44,11 @@ chosen = [n for n, labels in state["labels"].items()
 with open(value("--output-junit"), "w") as out:
     out.write("<testsuite>" + "".join(
         f'<testcase name="{n}" status="{state["status"].get(n, "run")}"/>' for n in chosen) + "</testsuite>")
+folder = os.path.join(value("--test-dir"), "Testing", "Temporary")
+os.makedirs(folder, exist_ok=True)
+with open(os.path.join(folder, "LastTest.log"), "w") as out:
+    for i, n in enumerate(chosen, 1):
+        out.write(f"{i}/{len(chosen)} Testing: {n}\n{state['output'].get(n, '')}\nTest Passed.\n")
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(json.dumps({"jobs": value("-j"), "tests": chosen}) + "\n")
 sys.exit(8 if any(state["status"].get(n) == "fail" for n in chosen) else 0)
@@ -54,13 +59,14 @@ class LinuxSuiteTest(unittest.TestCase):
     LABELS = {"a.unit": ["pr-fast"], "a.plain": [], NESTED: ["slow"], SKIPS: ["framework", "wgsl", "pr-fast"],
               "a.draws": ["framework", "gpu"], "a.host": ["gpu", "linux-host"]}
 
-    def run_suite(self, *arguments: str, status=None, lost=()) -> tuple[int, list[dict], str]:
+    def run_suite(self, *arguments: str, status=None, lost=(), output=None) -> tuple[int, list[dict], str]:
         with tempfile.TemporaryDirectory() as temporary:
             tools, log = Path(temporary) / "bin", Path(temporary) / "log"
             tools.mkdir()
             (tools / "ctest").write_text(FAKE_CTEST, encoding="utf-8")
             (tools / "ctest").chmod(0o755)
-            state = {"labels": self.LABELS, "status": {SKIPS: "notrun", **(status or {})}, "lost": list(lost)}
+            state = {"labels": self.LABELS, "status": {SKIPS: "notrun", **(status or {})}, "lost": list(lost),
+                     "output": output or {}}
             said = io.StringIO()
             with (mock.patch.dict(os.environ, {
                     "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log),
@@ -91,6 +97,14 @@ class LinuxSuiteTest(unittest.TestCase):
                     code, _, said = self.run_suite(status={name: status})
                     self.assertEqual(code, 1)
                     self.assertIn(f"::error::{name} was skipped", said)
+
+    def test_what_a_passing_test_could_not_check_is_named(self) -> None:
+        line = "NOT TESTED on this software adapter: a cut: no difference"
+        for name in ("a.unit", "a.draws"):
+            with self.subTest(name):
+                code, _, said = self.run_suite(output={name: f"scene 1\n{line}\nNOT TESTED checks: 1"})
+                self.assertEqual(code, 0)
+                self.assertEqual([x for x in said.splitlines() if "NOT TESTED" in x], [f"  {name}: {line}"])
 
     def test_an_expected_skip_may_start_to_pass(self) -> None:
         notice = f"::notice::{SKIPS} no longer skips on Linux"
@@ -147,11 +161,17 @@ class LinuxSuiteWorkflowTest(unittest.TestCase):
                                  f"--build-dir {build}{without}")
 
     def test_only_packing_the_sdk_waits_for_the_nightly(self) -> None:
+        # A failure in the suite must not hide the host tests.
+        built = "${{ !cancelled() && steps.build.outcome == 'success' }}"
         conditions = {(job, step["name"]): step["if"] for job, body in self.workflow["jobs"].items()
                       for step in body.get("steps", []) if "if" in step}
         self.assertEqual(conditions, {
             ("linux-arm64", "Build and validate the installed Linux ARM64 SDK smoke"):
-                "github.event_name != 'merge_group'"})
+                "github.event_name != 'merge_group'",
+            ("linux", "Test Linux hosts"): built, ("linux-arm64", "Test Linux hosts"): built})
+        for job in ("linux", "linux-arm64"):
+            self.assertEqual([s["name"] for s in self.workflow["jobs"][job]["steps"] if s.get("id") == "build"],
+                             ["Build"])
         for body in self.workflow["jobs"].values():
             self.assertNotIn("continue-on-error", body)
 
