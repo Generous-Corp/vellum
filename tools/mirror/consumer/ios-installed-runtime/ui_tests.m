@@ -276,6 +276,16 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [self waitFor:kGrey at:kButton zoom:1 name:@"popover-dismissed"];
 }
 
+// A drag handler closes the window and destroys its views while the finger is still down.
+- (void)testDragHandlerClosesTheWindow {
+    const CGPoint item = {-55, kSlider.y};
+    [self launch:@"close"];
+    [self waitFor:kGrey at:item zoom:1 name:@"close-before"];
+    [self dragSlider];
+    [self waitFor:kBlue at:item zoom:1 name:@"close-after"];
+    XCTAssertEqual(self.app.state, XCUIApplicationStateRunningForeground);
+}
+
 - (void)testDesignViewportMapsTouches {
     [self launch:@"viewport"];
     const CGSize window = self.app.frame.size;

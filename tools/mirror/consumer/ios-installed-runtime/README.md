@@ -18,6 +18,7 @@ frame that never reached the screen.
 | `testCancelledTouch` | a touch UIKit cancels is not a click, and the next tap still works |
 | `testDropdownCoversTheViewUnderIt` | a tap on an open dropdown's row does not press the button behind it; a tap outside closes it |
 | `testPopoverCoversTheViewUnderIt` | an open popover gets the press, not the button behind it; a tap outside closes it |
+| `testDragHandlerClosesTheWindow` | a drag handler can close the window and destroy its views |
 | `testRotation` | correct corners and touches in landscape, and after turning back |
 | `testBackgroundAndForeground` | three trips to the home screen, each followed by a touch and new frames |
 | `testDesignViewportMapsTouches` | a letterboxed page, with touches mapped into it |
