@@ -245,6 +245,11 @@ jobs:
           }
           h=$view/platform/win/gpu_plugin_editor_host_win.cpp
           both="a_click_hits_what_is_seen_on_a_display_at_150_percent a_click_hits_what_is_seen_when_the_editor_follows_windows what_is_seen_at_a_pixel_is_what_a_click_there_hits what_the_gpu_shows_at_a_pixel_is_what_a_click_there_hits"
+          sed -i "s/^        else continue_release();\$//" $h; changed $h
+          git diff -U0 -- framework | grep "^[-+] "
+          build windows-editor-cpu-paint
+          fails without-the-later-release windows-editor-cpu-paint a_hidden_editor_gives_back_its_gpu_memory
+          git checkout "$good" -- framework || exit 1
           # The window gets the logical size.
           sed -i "/^    void apply_native_size(/,/^    }/{s/window_.native_width()/window_.width()/;s/window_.native_height()/window_.height()/}" $h; changed $h
           git diff -U0 -- framework | grep "^[-+] "
