@@ -2,6 +2,7 @@
 #include <vellum/view/click_counter.hpp>
 #include <vellum/view/frame_clock.hpp>
 #include <vellum/view/host_frame_pump.hpp>
+#include <vellum/view/hover_cursor.hpp>
 #include <vellum/view/overlay_dismissal.hpp>
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -20,7 +21,9 @@
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 
+#include "x11_cursor.hpp"
 #include "x11_resize_echo.hpp"
+#include "x11_text_input.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -112,25 +115,11 @@ MouseButton button_from(unsigned button) {
     }
 }
 
-// The keys an open dropdown takes; every other key goes back to the host.
-KeyCode navigation_key_from(KeySym key) {
-    switch (key) {
-        case XK_Up: return KeyCode::up;
-        case XK_Down: return KeyCode::down;
-        case XK_Left: return KeyCode::left;
-        case XK_Right: return KeyCode::right;
-        case XK_Home: return KeyCode::home;
-        case XK_End: return KeyCode::end_;
-        case XK_Return: case XK_KP_Enter: return KeyCode::enter;
-        case XK_Escape: return KeyCode::escape;
-        default: return KeyCode::unknown;
-    }
-}
-
 class X11PluginViewHost final : public PluginViewHost {
 public:
     X11PluginViewHost(View& root, const Options& options)
-        : root_(root), size_(options.size), background_rgb_(options.background_rgb),
+        : root_(root), owns_keyboard_(options.keyboard == Options::Keyboard::owned),
+          size_(options.size), background_rgb_(options.background_rgb),
           vsync_(options.present_policy == PresentPolicy::vsync) {
         if (root_.frame_clock() == nullptr) root_.set_frame_clock(&frame_clock_);
         mark_gpu_surface_pending();
@@ -164,6 +153,7 @@ public:
         const IgnoreXErrors ignore(display_);
         if (display_ && window_) {
             return_keyboard();
+            text_input_.close();
             XUnmapWindow(display_, window_);
             XDestroyWindow(display_, window_);
             XSync(display_, False);
@@ -196,9 +186,11 @@ public:
             return;
         }
         XMapWindow(display_, window_);
+        if (owns_keyboard_) XSelectInput(display_, parent_window, FocusChangeMask);
         XFlush(display_);
         attached_ = true;
         hidden_ = false;
+        if (owns_keyboard_ && daw_is_active()) take_keyboard(CurrentTime);
         if (!try_given_up_gpu_again()) return;
         repaint();
     }
@@ -211,7 +203,7 @@ public:
 #endif
         if (!display_ || !window_ || !attached_) return;
         const IgnoreXErrors ignore(display_);
-        if (!abandon_input()) return;
+        if (!release_key_focus() || !abandon_input()) return;
         return_keyboard();
         XUnmapWindow(display_, window_);
         XReparentWindow(display_, window_, DefaultRootWindow(display_), 0, 0);
@@ -354,6 +346,24 @@ private:
         while (XPending(display_)) {
             XEvent event{};
             XNextEvent(display_, &event);
+            if (XFilterEvent(&event, None)) {
+                // The input method has the press, so its release is no key of
+                // the DAW's either. It may still hand the press back.
+                if (event.type == KeyPress) composing_keys_[key_index(event.xkey)] = true;
+                continue;
+            }
+            if (event.type == MappingNotify) {
+                XRefreshKeyboardMapping(&event.xmapping);
+                continue;
+            }
+            if (event.xany.window != window_) {
+                // An application window gets the keyboard back from the window
+                // manager, and its editor takes it from there.
+                if (event.type == FocusIn && owns_keyboard_ && attached_ &&
+                    event.xfocus.detail != NotifyInferior && event.xfocus.detail != NotifyPointer)
+                    take_keyboard(CurrentTime);
+                continue;
+            }
             if (event.type == Expose) {
                 hidden_ = false;
                 needs_repaint_ = true;  // one frame per pump, after all its input
@@ -382,9 +392,11 @@ private:
         // Content may have moved under a still pointer.
         const bool hover_changed = attached_ && reevaluate_stationary_hover(root_);
         if (!*alive) return false;
-        // A timer or script may have closed the overlay that needed the keyboard.
-        if (keyboard_borrowed_) sync_keyboard(CurrentTime);
+        // A timer or script may have moved the focus or closed an overlay.
+        sync_keyboard_from_tick();
         if (hover_changed) needs_repaint_ = true;
+        if (window_)
+            if (const auto style = hover_cursor_.poll(root_)) cursor_.show(display_, window_, *style);
         return true;
     }
 
@@ -441,11 +453,13 @@ private:
                 if (*alive) sync_keyboard(event.xbutton.time);
                 break;
             case MotionNotify:
+                hover_cursor_.set_pointer(root_point(event.xmotion.x, event.xmotion.y));
                 pointer_.motion(root_point(event.xmotion.x, event.xmotion.y),
                                 modifiers_from(event.xmotion.state),
                                 held_buttons_from(event.xmotion.state));
                 break;
             case EnterNotify:
+                hover_cursor_.set_pointer(root_point(event.xcrossing.x, event.xcrossing.y));
                 pointer_.motion(root_point(event.xcrossing.x, event.xcrossing.y),
                                 modifiers_from(event.xcrossing.state),
                                 held_buttons_from(event.xcrossing.state));
@@ -461,17 +475,23 @@ private:
                 break;
             case FocusIn:
                 // The DAW may hand the editor the keyboard itself.
-                if (event.xfocus.detail != NotifyPointer && has_keyboard()) select_events(true);
+                if (event.xfocus.detail != NotifyPointer && has_keyboard()) {
+                    select_events(true);
+                    sync_text_input();
+                }
                 break;
             case FocusOut:
                 // A grab is not a loss, and neither is giving the keyboard back.
                 // NotifyPointer is the focus moving between the DAW's windows
                 // while the pointer is over this one.
-                if (event.xfocus.mode != NotifyNormal || event.xfocus.detail == NotifyPointer ||
+                if (event.xfocus.mode == NotifyGrab || event.xfocus.mode == NotifyUngrab ||
+                    event.xfocus.detail == NotifyPointer ||
                     event.xfocus.serial == returned_focus_serial_ || has_keyboard())
                     break;
                 keyboard_gone();
-                abandon_input();
+                // The DAW took the keyboard: a field that kept the focus would
+                // take it straight back. An application's field keeps it.
+                if (owns_keyboard_ || release_key_focus()) abandon_input();
                 break;
             default:
                 break;
@@ -483,7 +503,11 @@ private:
                y < static_cast<int>(size_.height);
     }
 
-    void pointer_left() { deliver_hover_move(root_, {-1.0f, -1.0f}, kModNone); }
+    void pointer_left() {
+        hover_cursor_.clear_pointer();
+        cursor_.clear(display_, window_);
+        deliver_hover_move(root_, {-1.0f, -1.0f}, kModNone);
+    }
 
     // The DAW destroyed its window, and this one with it, before the editor.
     void window_destroyed() {
@@ -492,7 +516,8 @@ private:
         frame_pump_.suspend();
         ticked_ = false;
         keyboard_borrowed_ = false;
-        taken_keys_.reset();
+        text_input_.close();
+        forget_keys();
 #if SK_MILESTONE >= 160
         retry_.cancel();
 #endif
@@ -504,9 +529,11 @@ private:
     // window that selects them takes them from the DAW whenever the pointer is
     // over it.
     void select_events(bool keys) {
+        keys_selected_ = keys;
         XSelectInput(display_, window_,
                      ExposureMask | StructureNotifyMask | ButtonPressMask | ButtonReleaseMask |
                          PointerMotionMask | EnterWindowMask | LeaveWindowMask | FocusChangeMask |
+                         text_input_.event_mask() |
                          (keys ? KeyPressMask | KeyReleaseMask : NoEventMask));
     }
 
@@ -538,29 +565,98 @@ private:
         pointer_.press(point, button, modifiers, clicks);
     }
 
+    // The view that takes keys on its own: a text field, or an open list.
+    View* key_focus() const {
+        View* focus = plugin_key_focus(root_);
+        return focus && (focus->accepts_text_input() || focus->accepts_navigation_input())
+                   ? focus : nullptr;
+    }
+
     // The keyboard belongs to the plug-in's host. The editor borrows it only
-    // while a dropdown or an overlay needs it, and hands on every key they
-    // decline.
+    // while a text field, a dropdown or an overlay needs it, and hands on every
+    // key they decline. An application's editor keeps it.
     void sync_keyboard(Time time) {
-        if (!root_overlay_owns_keyboard(root_)) {
+        if (!owns_keyboard_ && !key_focus() && !root_overlay_owns_keyboard(root_)) {
             // The key that closed it is still down: the DAW never saw its
             // press, so its release ends here too.
             if (taken_keys_.none() || taken_keys_are_up()) return_keyboard();
-            return;
+        } else {
+            take_keyboard(time);
         }
+        sync_text_input();
+    }
+
+    // Without an input event the editor takes the keyboard once for each view a
+    // timer or script focuses, and never from another application.
+    void sync_keyboard_from_tick() {
+        View* const focus = key_focus();
+        const bool new_focus = focus && focus != ticked_focus_;
+        ticked_focus_ = focus;
+        if (!attached_) return;
+        if (keyboard_borrowed_ || (new_focus && daw_is_active())) sync_keyboard(CurrentTime);
+        else sync_text_input();
+    }
+
+    void take_keyboard(Time time) {
         if (keyboard_borrowed_) return;
         XGetInputFocus(display_, &previous_focus_, &previous_revert_);
         if (previous_focus_ == window_) return;
         select_events(true);
         XSetInputFocus(display_, window_, RevertToParent, time);
-        keyboard_borrowed_ = true;
+        keyboard_borrowed_ = has_keyboard();
+        if (!keyboard_borrowed_) select_events(false);  // the DAW's window is not shown yet
+    }
+
+    // The input method composes only while a text field has the keyboard.
+    void sync_text_input() {
+        View* const focus = key_focus();
+        View* const field = focus && focus->accepts_text_input() ? focus : nullptr;
+        if (field != typing_into_) text_input_.reset();
+        typing_into_ = field;
+        const bool typing = field && keys_selected_;
+        if (typing == text_input_.active()) return;
+        text_input_.set_active(display_, window_, typing);
+        select_events(keys_selected_);
+    }
+
+    // Ends typing. Returns false when the view's callback destroyed this host.
+    bool release_key_focus() {
+        View* const focus = key_focus();
+        if (!focus) return true;
+        const auto alive = pointer_.alive_token();
+        focus->release_input_focus();
+        focus->on_focus_changed(false);
+        return *alive;
+    }
+
+    // The window directly under the screen that holds `window`.
+    Window top_level(Window window) const {
+        for (;;) {
+            Window root = None, parent = None, *children = nullptr;
+            unsigned count = 0;
+            if (window == None || window == PointerRoot ||
+                !XQueryTree(display_, window, &root, &parent, &children, &count))
+                return None;
+            if (children) XFree(children);
+            if (parent == root || parent == None) return window;
+            window = parent;
+        }
+    }
+
+    // Whether the keyboard is somewhere in the window this editor is part of.
+    bool daw_is_active() const {
+        Window focused = None;
+        int revert = 0;
+        XGetInputFocus(display_, &focused, &revert);
+        const Window mine = top_level(window_);
+        return mine != None && top_level(focused) == mine;
     }
 
     // A window manager's grab can take the release of a key pressed here.
     bool taken_keys_are_up() {
         char down[32] = {};
         XQueryKeymap(display_, down);
-        // A release this pump has not read yet still has to end here.
+        // A release this tick has not read yet still has to end here.
         if (XEventsQueued(display_, QueuedAlready) > 0) return false;
         for (std::size_t code = 0; code < taken_keys_.size(); ++code)
             if (taken_keys_[code] && (down[code / 8] >> (code % 8) & 1)) return false;
@@ -574,13 +670,15 @@ private:
         keyboard_gone();
         if (!ours) return;
         returned_focus_serial_ = NextRequest(display_);
-        XSetInputFocus(display_, previous_focus_, previous_revert_, CurrentTime);
+        if (owns_keyboard_) XSetInputFocus(display_, parent_of_window(), RevertToParent, CurrentTime);
+        else XSetInputFocus(display_, previous_focus_, previous_revert_, CurrentTime);
     }
 
     void keyboard_gone() {
         keyboard_borrowed_ = false;
-        taken_keys_.reset();
+        forget_keys();
         select_events(false);
+        sync_text_input();
     }
 
     bool has_keyboard() const {
@@ -601,22 +699,60 @@ private:
         return parent;
     }
 
+    static std::size_t key_index(const XKeyEvent& event) { return event.keycode % 256; }
+
+    void forget_keys() {
+        taken_keys_.reset();
+        composing_keys_.reset();
+        held_keys_.reset();
+    }
+
+    // Types what a press means into the focused field. False when it is no text.
+    bool type_text(XKeyEvent& event) {
+        View* const field = plugin_key_focus(root_);
+        if (!field || !field->accepts_text_input()) return false;
+        const std::string text = text_input_.text(event);
+        if (text.empty()) return false;
+        needs_repaint_ = true;
+        deliver_text_input(*field, {text});
+        return true;
+    }
+
     void key_event(XKeyEvent& event) {
-        const auto alive = pointer_.alive_token();
         const bool down = event.type == KeyPress;
-        const std::size_t code = event.keycode % taken_keys_.size();
+        // The input method sends finished text as a press of no key.
+        if (event.keycode == 0) {
+            if (down) type_text(event);
+            return;
+        }
+        const auto alive = pointer_.alive_token();
+        const std::size_t code = key_index(event);
+        const bool composed = composing_keys_[code];
+        composing_keys_[code] = false;
+        if (!down && composed) return;
         // Repeats and the release go where the press went.
         const bool press_taken = taken_keys_[code];
+        const bool repeat = down && held_keys_[code];
+        held_keys_[code] = down;
         bool taken = false;
-        if (root_overlay_owns_keyboard(root_)) {
-            const KeyEvent key{navigation_key_from(XLookupKeysym(&event, 0)),
-                               modifiers_from(event.state), down, false};
-            taken = route_plugin_key(root_, {key, /*is_function_key=*/true}) !=
-                    PluginKeyDisposition::forward_to_host;
+        if (press_taken || (down && !repeat)) {
+            const KeyCode key = key_code_from(event);
+            const uint16_t modifiers = modifiers_from(event.state);
+            PluginKeyOffer offer{{key, modifiers, down, repeat},
+                                 /*is_function_key=*/static_cast<int>(key) >= 256};
+            // In a DAW only a Control chord may be the editor's own shortcut.
+            offer.offer_global_hook = owns_keyboard_ || is_main_modifier(modifiers);
+            const auto answer = route_plugin_key(root_, offer);
+            if (!*alive) return;
+            // Alt with a letter opens a menu; AltGr is another modifier.
+            taken = answer == PluginKeyDisposition::consumed ||
+                    (answer == PluginKeyDisposition::insert_as_text && down &&
+                     (modifiers & kModAlt) == 0 && type_text(event));
             if (!*alive) return;
         }
         taken_keys_[code] = down && (taken || press_taken);
         if (press_taken || (down && taken)) {
+            needs_repaint_ = true;
             sync_keyboard(event.time);
             return;
         }
@@ -625,7 +761,7 @@ private:
     }
 
     void forward_key(const XKeyEvent& event) {
-        Window target = keyboard_borrowed_ ? previous_focus_ : None;
+        Window target = keyboard_borrowed_ && !owns_keyboard_ ? previous_focus_ : None;
         if (target == None || target == PointerRoot) {
             target = parent_of_window();
             if (target == None) return;
@@ -819,9 +955,19 @@ private:
     X11ResizeEcho resize_echo_;
     Window window_ = 0;
     HostPointerSession pointer_{root_};
+    HoverCursorTracker hover_cursor_;
+    X11Cursor cursor_;
     ClickCounter clicks_;
+    const bool owns_keyboard_;
     bool keyboard_borrowed_ = false;
-    std::bitset<256> taken_keys_;  // held keys whose press an overlay took
+    bool keys_selected_ = false;
+    X11TextInput text_input_;
+    // Compared only, never used: either view may be gone.
+    View* ticked_focus_ = nullptr;
+    View* typing_into_ = nullptr;
+    std::bitset<256> held_keys_;
+    std::bitset<256> taken_keys_;      // held keys whose press the editor took
+    std::bitset<256> composing_keys_;  // held keys whose press the input method took
     Window previous_focus_ = None;
     int previous_revert_ = RevertToNone;
     unsigned long returned_focus_serial_ = 0;
