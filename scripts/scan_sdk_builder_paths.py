@@ -19,6 +19,10 @@ entries cover it), so a runner whose work directory sits directly in the home
 cannot turn the scan into a `/Users/<name>/` rule. Any other needle with fewer
 than two path components (`/Volumes/`) is refused.
 
+No path from any machine, a third-party one included, may name a person. A home
+directory (`/Users/<name>/`, `/home/<name>/`, `C:\\Users\\<name>\\`) fails unless its
+name is in SHARED_ACCOUNTS; a web address that contains `/home/` is not a path.
+
 The scan must read something: an archive with no members or no bytes fails.
 It reads every member's name, link target and bytes; it does not descend into
 archives nested inside an archive.
@@ -30,12 +34,22 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
 from typing import Mapping
 
 CHUNK = 4 * 1024 * 1024
+# Names that belong to no person: hosted runners, the machine that builds node,
+# the browser's home in Emscripten, Windows' shared folder, and `me` in examples.
+SHARED_ACCOUNTS = frozenset({b"runner", b"runneradmin", b"runner~1", b"admin", b"web_user", b"public", b"me"})
+HOME_DIRECTORY = re.compile(
+    rb"(?:/Users|/home)/([A-Za-z0-9._~-]{1,64})/"
+    rb"|[A-Za-z]:[\\/]{1,2}[Uu][Ss][Ee][Rr][Ss][\\/]{1,2}([A-Za-z0-9._~-][A-Za-z0-9._~ -]{0,63})[\\/]")
+WEB_ADDRESS = re.compile(rb"https?://[^\s\"'<>\x00]*\Z")
+# Longest match plus the text before it that WEB_ADDRESS looks at.
+HOME_CONTEXT = 256
 
 
 def builder_roots(env: Mapping[str, str], darwin_user_dir: str) -> list[str]:
@@ -73,10 +87,17 @@ def usable_needles(needles: list[str], home: str) -> tuple[list[str], list[str]]
     return kept, dropped
 
 
+def personal_homes(data: bytes) -> set[str]:
+    """The home directories in `data` whose name is not a known shared account."""
+    return {match.group().decode() for match in HOME_DIRECTORY.finditer(data)
+            if (match.group(1) or match.group(2)).lower() not in SHARED_ACCOUNTS
+            and not WEB_ADDRESS.search(data, max(0, match.start() - HOME_CONTEXT), match.start())}
+
+
 def scan(archive: Path, needles: list[str]) -> tuple[list[dict[str, str]], int, int]:
     """Hits, and the members and content bytes read."""
     encoded = [(needle, needle.encode()) for needle in needles]
-    overlap = max((len(raw) for _, raw in encoded), default=1) - 1
+    overlap = max([len(raw) for _, raw in encoded] + [2 * HOME_CONTEXT]) - 1
     hits: list[dict[str, str]] = []
     members = scanned = 0
     with tarfile.open(archive, "r:*") as bundle:
@@ -86,6 +107,9 @@ def scan(archive: Path, needles: list[str]) -> tuple[list[dict[str, str]], int, 
             if member.issym() or member.islnk():
                 texts.append(member.linkname.encode())
             for text in texts:
+                # A link target may be the home directory itself, with no slash after it.
+                hits.extend({"member": member.name, "needle": home, "where": "name"}
+                            for home in sorted(personal_homes(text + b"/")))
                 for needle, raw in encoded:
                     if raw in text:
                         hits.append({"member": member.name, "needle": needle, "where": "name"})
@@ -101,7 +125,8 @@ def scan(archive: Path, needles: list[str]) -> tuple[list[dict[str, str]], int, 
                 for needle, raw in encoded:
                     if needle not in found and raw in window:
                         found.add(needle)
-                tail = window[-overlap:] if overlap else b""
+                found |= personal_homes(window)
+                tail = window[-overlap:]
             hits.extend({"member": member.name, "needle": needle, "where": "content"}
                         for needle in sorted(found))
     return hits, members, scanned

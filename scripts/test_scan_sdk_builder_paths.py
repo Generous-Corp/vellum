@@ -61,6 +61,49 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(report["archives"][0]["hits"], [])
 
+    def test_a_personal_name_from_any_machine_fails(self) -> None:
+        samples = {
+            b"\0/Users/jdoe/build/skia/x.cc\0": "/Users/jdoe/",
+            b"-I/home/jdoe/src/include": "/home/jdoe/",
+            b"file:///home/jdoe/x.map": "/home/jdoe/",
+            b"see https://example.com/a /home/jdoe/x": "/home/jdoe/",
+            rb"C:\Users\Jane Doe\src\x.cpp": "C:\\Users\\Jane Doe\\",
+            rb"c:\\users\\jdoe\\src": "c:\\\\users\\\\jdoe\\",
+            b"D:/Users/jdoe/x": "D:/Users/jdoe/",
+            b"x" * (scan.CHUNK - 9) + b"/Users/jdoe/x": "/Users/jdoe/",
+        }
+        for content, expected in samples.items():
+            with self.subTest(expected, size=len(content)):
+                status, report = self.run_main(self.archive({"sdk/lib/libx.dylib": content}))
+                self.assertEqual(status, 1)
+                self.assertEqual(report["archives"][0]["hits"],
+                                 [{"member": "sdk/lib/libx.dylib", "needle": expected, "where": "content"}])
+
+    def test_a_personal_home_as_a_link_target_fails(self) -> None:
+        path = self.root / "home-link.tar.gz"
+        with tarfile.open(path, "w:gz") as bundle:
+            info = tarfile.TarInfo("sdk/x")
+            info.type = tarfile.SYMTYPE
+            info.linkname = "/Users/jdoe"
+            bundle.addfile(info)
+            info = tarfile.TarInfo("sdk/y")
+            info.size = 1
+            bundle.addfile(info, io.BytesIO(b"y"))
+        status, report = self.run_main(path)
+        self.assertEqual(status, 1)
+        self.assertEqual(report["archives"][0]["hits"],
+                         [{"member": "sdk/x", "needle": "/Users/jdoe/", "where": "name"}])
+
+    def test_shared_accounts_and_web_addresses_pass(self) -> None:
+        # What the 0.2.12 archives carry on macOS, Linux and Windows.
+        for content in (b"/home/runner/work/skia-builder/skia-builder/x.cc", b"/home/web_user/x",
+                        rb"C:\Users\Public\\" + b"\0", rb"C:\Users\runneradmin\x", rb"C:\Users\RUNNER~1\x",
+                        b'pick("/Users/me/Presets")', b"/home/and nothing else, so Space",
+                        b"{@link http://www.currency-iso.org/en/home/tables/table-a1.html ISO 4217}"):
+            with self.subTest(content):
+                status, report = self.run_main(self.archive({"sdk/x": content}))
+                self.assertEqual((status, report["archives"][0]["hits"]), (0, []))
+
     def test_each_builder_root_fails(self) -> None:
         samples = {
             RUNNER: b"/Users/admin/actions-runner/_work/vellum/vellum/build-gpu/libx.dylib",

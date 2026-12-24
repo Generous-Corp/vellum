@@ -231,8 +231,10 @@ In every mode, `Scan the SDK archive for the builder's own paths` and the
 matching step for the gpu-runtime and RmlUi archives
 (`scripts/scan_sdk_builder_paths.py`) fail the proof when an archive names
 one of the builder's exact roots (the runner directory, the tool cache, the
-per-user Darwin directory, or the home's `Library/` and dot entries), or when
-the scan read nothing.
+per-user Darwin directory, or the home's `Library/` and dot entries), when it
+holds a home directory with a personal name from any machine (`/Users/<name>/`),
+or when the scan read nothing. Shared accounts such as `runner` are listed in
+the script.
 
 `VELLUM_MACOS_RUNS_ON_JSON` remains the hosted selector used by
 `readme-quick-start.yml` and the hosted portion of `sdk-release.yml`; it is not
