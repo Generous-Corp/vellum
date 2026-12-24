@@ -51,6 +51,12 @@ class ProviderExportDefTest(unittest.TestCase):
             self.assertIn(archive, generated)
         self.assertEqual(generated.count("--reserve 0"), 1)
 
+    def test_the_static_graphics_library_is_exported_with_the_provider(self) -> None:
+        # Its process-wide state must be the provider's copy in every executable.
+        text = (MIRROR / "VellumMirror.cmake").read_text(encoding="utf-8")
+        collect = text.index("vellum_mirror_windows_provider_collect(vellum-graphics)")
+        self.assertLess(collect, text.index("vellum_mirror_windows_provider_export_def(vellum-skia-dawn-provider"))
+
     def test_dawn_is_scanned_only_for_its_c_api_prefix(self) -> None:
         result, generated = configure(
             UNIT_ONE + "vellum_mirror_windows_provider_export_def(provider provider 0 "

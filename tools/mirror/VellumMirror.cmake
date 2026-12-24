@@ -871,6 +871,11 @@ if(WIN32 AND TARGET vellum-skia-dawn-provider)
     # and the rest). The generated list covers only the whole-archived mirror
     # libraries, so CMake's export-all supplies the provider's own symbols.
     set_target_properties(vellum-skia-dawn-provider PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    # Executables link the provider ahead of the static vellum-graphics it
+    # contains. Exporting that library's symbols too makes both use the
+    # provider's copy, and so one MaterialRegistry; otherwise a material an
+    # application registers is unknown to the renderer.
+    vellum_mirror_windows_provider_collect(vellum-graphics)
     # Dawn's wgpu* C entry points live in its own archive, which the provider
     # links but does not whole-archive; export just those names so the harness
     # and GPU tests link against the provider (6 unresolved externals each in
