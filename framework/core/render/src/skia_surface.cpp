@@ -47,6 +47,12 @@
 
 namespace vellum::render {
 
+#if SK_MILESTONE >= 160
+// Defined with the framework's own surface, in gpu_surface_dawn.cpp.
+std::uint64_t rejected_gpu_work(const GpuSurface& surface);
+using gpu_runtime::detail::dawn_surface_rejected;
+#endif
+
 namespace {
 
 // Map the presentable texture's ACTUAL format to the matching SkColorType.
@@ -434,6 +440,9 @@ class SkiaSurfaceImpl : public SkiaSurface {
         // it would fail every captured frame and make the host repaint in full
         // forever. InsertStatus is the documented accepted/rejected signal.
         bool insert_ok = true;
+#if SK_MILESTONE >= 160
+        const auto rejected = dawn_surface_rejected(gpu_);
+#endif
         auto recording = recorder_->snap();
         if (recording) {
             skgpu::graphite::InsertRecordingInfo info;
@@ -470,6 +479,8 @@ class SkiaSurfaceImpl : public SkiaSurface {
             submit_graphite(skgpu::graphite::SyncToCpu::kNo);
         }
         if (submit_interrupted_) return finish_frame(FrameOutcome::recreate);
+        // Dawn drops the work that raised a validation or internal error.
+        if (dawn_surface_rejected(gpu_) != rejected) insert_ok = false;
 #endif
 
         const auto trim_now = trim_clock_now();
@@ -501,9 +512,12 @@ class SkiaSurfaceImpl : public SkiaSurface {
 #if SK_MILESTONE >= 160
     FrameOutcome present_frame(GpuSurface& gpu, FrameOutcome submitted) override {
         const bool ready = frame_reached_output(submitted);
+        const auto rejected = dawn_surface_rejected(gpu);
         const bool presented = gpu_runtime::detail::present_dawn_surface_frame(gpu, ready);
         const bool count_clean = clean_frame_pending_;
         clean_frame_pending_ = false;
+        if (presented && ready && dawn_surface_rejected(gpu) != rejected)
+            return finish_frame(FrameOutcome::failed);
         if (presented && ready && count_clean)
             pressure_.policy.observe(::vellum::detail::GraphiteEvent::clean_frame);
         if (!ready) return finish_frame(submitted);
@@ -608,13 +622,17 @@ class SkiaSurfaceImpl : public SkiaSurface {
             if (recording) {
                 skgpu::graphite::InsertRecordingInfo info;
                 info.fRecording = recording.get();
-                const bool inserted = insert_recording(info);
+#if SK_MILESTONE >= 160
+                const auto rejected = dawn_surface_rejected(gpu_);
+#endif
+                bool inserted = insert_recording(info);
                 submit_graphite(skgpu::graphite::SyncToCpu::kNo);
 #if SK_MILESTONE >= 160
                 if (submit_interrupted_) return false;
+                if (dawn_surface_rejected(gpu_) != rejected) inserted = false;
 #endif
                 if (!inserted) {
-                    runtime::log_error("SkiaSurface: Graphite rejected the recording flushed "
+                    runtime::log_error("SkiaSurface: the GPU rejected the recording flushed "
                                        "for readback; the capture does not hold this frame.");
                     return false;
                 }

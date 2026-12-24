@@ -698,6 +698,8 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     std::unique_ptr<FrameDriver> _driver;
     id _displayLink;
     NSTimer* _frameTimer;
+    double _failedFrameLoggedAt;  // 0 before the first
+    unsigned long _failedFramesNotLogged;
     id _motionObserver;
     std::filesystem::path _persistencePath;
     std::string _focusedInputId;
@@ -912,7 +914,16 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     }
     const auto report = _driver->frame(_rendered.scene, now);
     if (!report.render_ok) {
-        NSLog(@"Vellum frame failed: %s", report.error.c_str());
+        // A frame that keeps failing comes back at every refresh.
+        const double logged = CACurrentMediaTime();
+        if (_failedFrameLoggedAt == 0.0 || logged - _failedFrameLoggedAt >= 10.0) {
+            NSLog(@"Vellum frame failed: %s (%lu more since the last report)", report.error.c_str(),
+                  _failedFramesNotLogged);
+            _failedFrameLoggedAt = logged;
+            _failedFramesNotLogged = 0;
+        } else {
+            ++_failedFramesNotLogged;
+        }
     }
     if (!report.needs_next_frame) [self pauseFrames];
 }
