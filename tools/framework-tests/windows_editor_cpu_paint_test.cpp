@@ -319,7 +319,8 @@ FRAMEWORK_TEST(a_hidden_editor_gives_back_its_gpu_memory) {
         return usage.purgeable == 0 && usage.budgeted < shown.budgeted;
     };
     CHECK(run_until(freed, 5));
-    print("hidden", e.host->gpu_cache_usage());
+    const auto hidden = e.host->gpu_cache_usage();
+    print("hidden", hidden);
     // A picture taken while hidden fills the memory again, but not for long.
     CHECK(e.host->capture_back_buffer_png() == picture);
     print("captured", e.host->gpu_cache_usage());
@@ -335,7 +336,11 @@ FRAMEWORK_TEST(a_hidden_editor_gives_back_its_gpu_memory) {
     CHECK(e.host->present_first_frame());
     e.host->release_gpu_caches();
     print("released", e.host->gpu_cache_usage());
-    CHECK(run_until(freed, 5));
+    // The frame's own memory cannot be freed until the GPU has finished it.
+    const bool all_freed = run_until(
+        [&] { return freed() && e.host->gpu_cache_usage().budgeted <= hidden.budgeted; }, 5);
+    print("later", e.host->gpu_cache_usage());
+    CHECK(all_freed);
     CHECK(IsWindowVisible(e.window()));
     e.root.left = 0x3050F0;
     const auto changed = e.host->capture_back_buffer_png();
