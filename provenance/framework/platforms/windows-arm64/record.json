@@ -2,7 +2,7 @@
   "schema": "vellum.framework-platform-closure.v1",
   "platform": "windows-arm64",
   "pulp_repository": "Generous-Corp/pulp",
-  "pulp_sha": "d20bee087367a464eeda0de2561b3d6c5f902618",
+  "pulp_sha": "e9b2c57acc5d21190b28fb6f4cc9841e48f634bf",
   "tool": {
     "path": "tools/scripts/vellum_closure.py",
     "pulp_blob": "024e8dd5a918807a55b4731e3a071d9d085bff61"
@@ -45,7 +45,7 @@
     {
       "name": "foundation",
       "closure_manifest": "provenance/framework/platforms/windows-arm64/foundation.json",
-      "closure_sha256": "219ea94e3be1ca4652718ded48d0c41080863b1f46734efc4ab100675ac6bc6c"
+      "closure_sha256": "ef1d19925b450f8281b535e3513cb2b6c592445c9f144ce760a29636e263b18e"
     },
     {
       "name": "gpu-device-api",
@@ -60,7 +60,7 @@
     {
       "name": "state-core",
       "closure_manifest": "provenance/framework/platforms/windows-arm64/state-core.json",
-      "closure_sha256": "02ace7851d8caf21072f437c7fee134262470b1e81653ae9e0defab91652befe"
+      "closure_sha256": "221a41147060b1cc99e6d24ade4c741ed1d043e5b4c993e1654cff5c9eb5534f"
     },
     {
       "name": "view-core",
@@ -74,8 +74,8 @@
     }
   ],
   "export": {
-    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/51509733743",
-    "artifact_sha256": "7e0fc48ede541fa76d4ef354cd8e90e613dd53460890e662f9ab217a05612bed",
-    "manifest_sha256": "dfd9de2e697af0c332771f1cf67d7d25d4813eb1e84986e988b737d4570c410f"
+    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/51616031696",
+    "artifact_sha256": "857a44df2a134d2dc615482a83ca9c26be591caed7ef483e045fe7b349b18775",
+    "manifest_sha256": "6d7c7147bc0e8054a614f846214493970609d9d03d43106e64021a6db2620afe"
   }
 }

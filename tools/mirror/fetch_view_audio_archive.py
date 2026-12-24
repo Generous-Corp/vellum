@@ -24,7 +24,9 @@ same for all of them:
     Sigstore bundle) are each pinned by sha256, and the output directory holds
     exactly those six; SHA256SUMS lists the first four and holds;
   * the floor and the gate output match the manifest, the floor is not empty,
-    and the manifest records an identical separate-build-dir rebuild;
+    and the manifest records an identical rebuild: in a separate build
+    directory, or on Windows at the first build's path (MSVC writes each
+    object's absolute path into it, so Pulp rebuilds there);
   * the manifest must name the same platform, commit, archive digest, size and
     run (only a darwin-arm64 manifest may name no platform; Pulp's first
     releases predate the field),
@@ -278,7 +280,7 @@ def check_checksums(paths: dict[str, Path]) -> None:
             raise Mismatch(f"SHA256SUMS does not hold for {paths[key].name}")
 
 
-def check_floor(manifest: dict[str, Any], paths: dict[str, Path]) -> None:
+def check_floor(manifest: dict[str, Any], paths: dict[str, Path], platform: str) -> None:
     """The floor and the gate output are the ones the manifest records."""
     floor = manifest.get("symbol_floor") or {}
     if floor.get("sha256") != sha256_file(paths["symbol_floor"]):
@@ -290,8 +292,9 @@ def check_floor(manifest: dict[str, Any], paths: dict[str, Path]) -> None:
     if gate.get("sha256") != sha256_file(paths["symbol_floor_gate"]):
         raise Mismatch("symbol floor gate output sha256 differs from the manifest")
     rebuild = manifest.get("rebuild") or {}
-    if rebuild.get("kind") != "separate-build-dir" or rebuild.get("identical") is not True:
-        raise Mismatch(f"manifest records no identical separate-build-dir rebuild: {rebuild or None}")
+    kind = "same-path-rebuild" if platform.startswith("windows-") else "separate-build-dir"
+    if rebuild.get("kind") != kind or rebuild.get("identical") is not True:
+        raise Mismatch(f"manifest records no identical {kind.removesuffix('-rebuild')} rebuild: {rebuild or None}")
 
 
 def check_manifest(manifest: Any, descriptor: dict[str, Any], repository: str) -> None:
@@ -389,7 +392,7 @@ def fetch(root: Path, repository: str, output_dir: Path, gh: str,
     check_checksums(paths)
     manifest = load_json(paths["manifest"])
     check_manifest(manifest, descriptor, repository)
-    check_floor(manifest, paths)
+    check_floor(manifest, paths, platform)
     for asset in ATTESTED:
         attest(gh, paths[asset], paths["attestation_bundle"], descriptor, repository)
     return fetch_receipt(descriptor, descriptor_sha256, output_dir)

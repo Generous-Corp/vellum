@@ -530,7 +530,7 @@
         "core/runtime/CMakeLists.txt",
         "core/runtime/include/pulp/runtime/build_info.hpp.in"
       ],
-      "sha256": "a737baadf9df5f26cf48cc51bcf2c20579dfc07b069831cc7edead0716732f4c"
+      "sha256": "aefd5ce8b80e70ed5e4aa035d766cb2e29f703a2b68906445e0c0baac7f8d665"
     }
   ],
   "missing_targets": [],

@@ -548,6 +548,25 @@ class FetchTest(unittest.TestCase):
                 with self.assertRaisesRegex(fva.Mismatch, "identical separate-build-dir rebuild"):
                     self.fetch()
 
+    def test_each_platform_accepts_only_its_own_kind_of_rebuild(self) -> None:
+        # Pulp rebuilds at the first build's path on Windows alone; elsewhere that
+        # would not show the archive is independent of where it was built.
+        paths = {"symbol_floor": Path(self.tmp.name) / "floor", "symbol_floor_gate": Path(self.tmp.name) / "gate"}
+        paths["symbol_floor"].write_bytes(FLOOR)
+        paths["symbol_floor_gate"].write_bytes(GATE)
+        kinds = {"darwin-arm64": "separate-build-dir", "linux-arm64": "separate-build-dir",
+                 "linux-x64": "separate-build-dir", "windows-arm64": "same-path-rebuild",
+                 "windows-x64": "same-path-rebuild"}
+        for platform, accepted in kinds.items():
+            for kind in ("separate-build-dir", "same-path-rebuild"):
+                with self.subTest(platform=platform, kind=kind):
+                    manifest = dict(self.manifest, rebuild={"kind": kind, "identical": True})
+                    if kind == accepted:
+                        fva.check_floor(manifest, paths, platform)
+                    else:
+                        with self.assertRaisesRegex(fva.Mismatch, f"identical {accepted.removesuffix('-rebuild')} rebuild"):
+                            fva.check_floor(manifest, paths, platform)
+
     def test_an_empty_floor_the_manifest_agrees_with_is_still_refused(self) -> None:
         self.floor = b""
         self.manifest["symbol_floor"] = {"name": "pulp-view-audio-symbol-floor.txt",
