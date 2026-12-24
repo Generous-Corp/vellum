@@ -1,8 +1,8 @@
 #include <vellum/view/plugin_view_host.hpp>
 
+#include <vellum/platform/win/text_convert.hpp>
 #include <vellum/render/gpu_proc_installer.hpp>
 #include <vellum/render/gpu_surface.hpp>
-#include <vellum/runtime/log.hpp>
 #include <vellum/render/headless_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include <vellum/runtime/log.hpp>
@@ -11,12 +11,14 @@
 #include <vellum/view/host_window_scale.hpp>
 #include <vellum/view/hover_cursor.hpp>
 #include <vellum/view/platform/win_pointer_input.hpp>
+#include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include "include/core/SkMilestone.h"
 #include <vellum/view/window_host.hpp>
 
 #include "accessibility_win_internal.hpp"
 
+#include <bitset>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -70,7 +72,8 @@ public:
         : root_(root), window_(options.size.width, options.size.height, 1.0f),
           background_rgb_(options.background_rgb),
           use_gpu_(options.use_gpu), present_policy_(options.present_policy),
-          enable_gpu_timing_(options.enable_gpu_timing) {
+          enable_gpu_timing_(options.enable_gpu_timing),
+          shares_keyboard_(options.keyboard == Options::Keyboard::shared_with_host) {
         mark_gpu_surface_pending();
         if (!register_host_class()) {
             publish_gpu_surface(nullptr, GpuSurfaceState::unavailable);
@@ -102,6 +105,7 @@ public:
             SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
         // A control still held would otherwise never hear that its press ended.
         guard_input([this] { lose_pointer(); });
+        if (is_attached() && GetFocus() == hwnd_) return_keyboard();
         invalidate_gpu_surface();
         skia_.reset();
         gpu_.reset();
@@ -139,6 +143,7 @@ public:
         if (!hwnd_) return;
         const auto alive = pointer_.alive_token();
         guard_input([this] { lose_pointer(); });
+        if (*alive) guard_input([this] { release_keyboard(); });
         if (!*alive || !hwnd_) return;
         // Without its parent this is a top-level window: hide it first, or it
         // would stay on the desktop.
@@ -321,6 +326,7 @@ public:
             SetCapture(hwnd_);
         }
         show_input();
+        sync_keyboard();
     }
 
     void handle_button_up(UINT message, WPARAM wparam, LPARAM lparam) {
@@ -337,6 +343,7 @@ public:
             pointer_left();
         else
             show_input();
+        if (*alive) sync_keyboard();
     }
 
     void handle_mouse_move(WPARAM wparam, LPARAM lparam) {
@@ -384,6 +391,102 @@ public:
                             WheelHost{});
         if (*alive) show_input();
     }
+
+    // ── Keyboard ─────────────────────────────────────────────────────────
+    //
+    // plugin_key_routing.hpp decides which keys the editor keeps. The others go
+    // to the parent window as if it had the focus.
+
+    void handle_key(UINT message, WPARAM wparam, LPARAM lparam) {
+        const auto key = static_cast<uint32_t>(wparam) & 0xFF;
+        const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+        // TranslateMessage has already queued this press's characters, so they
+        // arrive before the next key message.
+        ignore_characters_ = down;
+        const auto alive = pointer_.alive_token();
+        const uint16_t modifiers =
+            win_input::without_alt_gr(keyboard_modifiers(), key_down(VK_RMENU));
+        // The input method had this key's press, so nobody else gets its release.
+        const size_t physical = physical_key(lparam);
+        const bool input_method_had_it = !down && input_method_keys_.test(physical);
+        input_method_keys_.reset(physical);
+        if (win_input::is_modifier_key(key)) {
+            const bool delivered = deliver_modifier_keys_changed(root_, modifiers);
+            if (!*alive) return;
+            if (delivered) repaint();
+            if (!input_method_had_it) forward_key(message, wparam, lparam);
+            return;
+        }
+        const bool system = message == WM_SYSKEYDOWN || message == WM_SYSKEYUP;
+        PluginKeyOffer offer;
+        offer.key = {win_input::key_code_from_virtual_key(key), modifiers, down,
+                     (lparam & (LPARAM{1} << 30)) != 0};
+        // A key with no character, such as a function or media key, is never text.
+        offer.is_function_key = MapVirtualKeyW(key, MAPVK_VK_TO_CHAR) == 0;
+        const auto open = [alive]() -> bool { return *alive; };
+        if (!down) {
+            // A release goes where its press went, wherever the focus is now.
+            if (kept_keys_.test(key)) {
+                kept_keys_.reset(key);
+                route_editor_key(root_, offer, open);
+            } else if (!input_method_had_it) {
+                forward_key(message, wparam, lparam);
+            }
+        } else if (system || !needs_keyboard() ||
+                   (offer.key.is_repeat && !kept_keys_.test(key))) {
+            forward_key(message, wparam, lparam);
+        } else {
+            const auto answer = route_editor_key(root_, offer, open, shares_keyboard_);
+            if (!*alive) return;
+            kept_keys_.set(key, answer != PluginKeyDisposition::forward_to_host);
+            ignore_characters_ = answer != PluginKeyDisposition::insert_as_text;
+            if (answer == PluginKeyDisposition::forward_to_host)
+                forward_key(message, wparam, lparam);
+        }
+        if (!*alive) return;
+        show_input();
+        sync_keyboard();
+    }
+
+    // Typed text, and text an input method has committed.
+    void handle_character(WPARAM wparam) {
+        if (ignore_characters_) {
+            characters_.reset();
+            return;
+        }
+        const std::u16string units = characters_.push(static_cast<char16_t>(wparam));
+        if (units.empty() || !text_field_owns_keys(root_)) return;
+        const auto alive = pointer_.alive_token();
+        deliver_text_input(*focused_input_under_root(root_),
+                           {platform::win_text::utf16_to_utf8(units.data(), units.size())});
+        if (!*alive) return;
+        show_input();
+        sync_keyboard();
+    }
+
+    // This key stands for text that comes as characters: an input method is
+    // composing, or a program is typing Unicode text. An input method hides
+    // which key was pressed, but the release names it.
+    void handle_text_key(UINT message, WPARAM wparam, LPARAM lparam) {
+        ignore_characters_ = false;
+        if (wparam == VK_PROCESSKEY)
+            input_method_keys_.set(physical_key(lparam),
+                                   message == WM_KEYDOWN || message == WM_SYSKEYDOWN);
+    }
+
+    // The keyboard went to another window: a text field left open would
+    // otherwise take it straight back.
+    void handle_focus_lost() {
+        kept_keys_.reset();
+        input_method_keys_.reset();
+        characters_.reset();
+        if (std::exchange(returning_keyboard_, false)) return;
+        previous_focus_ = nullptr;
+        const auto alive = pointer_.alive_token();
+        if (end_editor_key_input(root_) && *alive) repaint();
+    }
+
+    bool needs_keyboard() const { return !shares_keyboard_ || editor_needs_keyboard(root_); }
 
     // Windows asks for the cursor again on every move.
     void apply_cursor() const {
@@ -462,6 +565,8 @@ private:
         return window_to_root_point(window_.to_logical(x, y));
     }
 
+    // The scan code and the extended-key bit.
+    static size_t physical_key(LPARAM lparam) { return (lparam >> 16) & 0x1FF; }
     static bool key_down(int key) { return (GetKeyState(key) & 0x8000) != 0; }
     static uint16_t mouse_modifiers(WPARAM wparam) {
         return win_input::mouse_modifiers(static_cast<uint32_t>(wparam), key_down(VK_MENU),
@@ -489,6 +594,49 @@ private:
         const auto alive = pointer_.alive_token();
         root_.simulate_hover({-1, -1});
         if (*alive) repaint();
+    }
+
+    void forward_key(UINT message, WPARAM wparam, LPARAM lparam) {
+        // Posted, so the parent's message loop translates it and applies its
+        // accelerators as it would for a key of its own.
+        if (!shares_keyboard_)
+            DefWindowProcW(hwnd_, message, wparam, lparam);
+        else if (HWND parent = GetParent(hwnd_))
+            PostMessageW(parent, message, wparam, lparam);
+    }
+
+    // Takes the keyboard when the editor needs it and gives it back when it
+    // does not. Moving the focus runs other windows' code, which may close the
+    // editor, so this comes last.
+    void sync_keyboard() {
+        if (!is_attached()) return;
+        const bool holds = GetFocus() == hwnd_;
+        if (needs_keyboard()) {
+            if (holds) return;
+            previous_focus_ = GetFocus();
+            SetFocus(hwnd_);
+        } else if (holds) {
+            return_keyboard();
+        }
+    }
+
+    void return_keyboard() {
+        HWND target = std::exchange(previous_focus_, nullptr);
+        // The window that had it may be gone, or its handle may be another's.
+        if (!target || !IsWindow(target) ||
+            GetAncestor(target, GA_ROOT) != GetAncestor(hwnd_, GA_ROOT))
+            target = GetParent(hwnd_);
+        returning_keyboard_ = true;
+        const auto alive = pointer_.alive_token();
+        SetFocus(target);
+        if (*alive) returning_keyboard_ = false;
+    }
+
+    void release_keyboard() {
+        if (GetFocus() != hwnd_) return;
+        const auto alive = pointer_.alive_token();
+        end_editor_key_input(root_);
+        if (*alive && is_attached()) return_keyboard();
     }
 
     void show_input() {
@@ -589,6 +737,14 @@ private:
     ClickCounter clicks_;
     bool owns_capture_ = false;
     bool tracking_leave_ = false;
+    HWND previous_focus_ = nullptr;
+    bool returning_keyboard_ = false;
+    // Virtual keys whose press the editor kept and whose release is due.
+    std::bitset<256> kept_keys_;
+    // Physical keys whose press an input method took and whose release is due.
+    std::bitset<512> input_method_keys_;
+    win_input::CharacterInput characters_;
+    bool ignore_characters_ = false;
     uint32_t background_rgb_ = kEditorHostClearRgb;
     bool use_gpu_ = false;
     bool gpu_ready_ = false;
@@ -596,6 +752,7 @@ private:
     bool destroying_ = false;
     PresentPolicy present_policy_ = PresentPolicy::nonblocking;
     bool enable_gpu_timing_ = false;
+    bool shares_keyboard_ = true;
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
     bool design_top_align_ = false;
@@ -662,6 +819,30 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         case WM_MOUSEHWHEEL:
             host->guard_input(
                 [&] { host->handle_wheel(wparam, lparam, message == WM_MOUSEHWHEEL); });
+            return 0;
+        case WM_KEYDOWN:
+        case WM_KEYUP:
+        case WM_SYSKEYDOWN:
+        case WM_SYSKEYUP:
+            if (wparam == VK_PROCESSKEY || wparam == VK_PACKET) {
+                host->handle_text_key(message, wparam, lparam);
+                break;
+            }
+            host->guard_input([&] { host->handle_key(message, wparam, lparam); });
+            return 0;
+        case WM_CHAR:
+            host->guard_input([&] { host->handle_character(wparam); });
+            return 0;
+        // The parent gets the key itself and makes its own.
+        case WM_SYSCHAR:
+        case WM_DEADCHAR:
+        case WM_SYSDEADCHAR:
+            return 0;
+        // Keeps a parent that is a dialog from taking Tab, Enter and the arrows.
+        case WM_GETDLGCODE:
+            return host->needs_keyboard() ? DLGC_WANTALLKEYS : 0;
+        case WM_KILLFOCUS:
+            host->guard_input([&] { host->handle_focus_lost(); });
             return 0;
         case WM_SETCURSOR:
             if (LOWORD(lparam) != HTCLIENT || reinterpret_cast<HWND>(wparam) != hwnd) break;
