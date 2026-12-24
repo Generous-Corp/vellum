@@ -45,6 +45,16 @@ class IcuDataStagingTest(unittest.TestCase):
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
+    def test_an_install_puts_the_file_in_the_package_bin_directory(self) -> None:
+        done, work = configure_and_build({"build/share/icudtl.dat": "ICU"})
+        try:
+            self.assertEqual(done.returncode, 0, done.stderr)
+            subprocess.run(["cmake", "--install", str(work / "out"), "--prefix", str(work / "sdk")],
+                           capture_output=True, text=True, check=True)
+            self.assertEqual((work / "sdk" / "bin" / "icudtl.dat").read_text(encoding="utf-8"), "ICU")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
     def test_an_archive_without_the_file_stops_configure(self) -> None:
         done, work = configure_and_build({"build/share/other.dat": "x"})
         try:
