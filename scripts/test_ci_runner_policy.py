@@ -2604,7 +2604,8 @@ class RunnerPolicyTests(unittest.TestCase):
             "runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '[\"ubuntu-24.04-arm\"]') }}",
             job,
         )
-        self.assertIn("continue-on-error: ${{ github.event_name != 'merge_group' }}", job)
+        # Advisory because main does not require it, not because it hides a failure.
+        self.assertNotIn("continue-on-error", job)
         self.assertIn('test "$(uname -m)" = aarch64', job)
         self.assertIn('lock["platforms"]["linux-arm64"]', job)
         self.assertIn('asset != "skia-build-linux-arm64-gpu-release.zip"', job)
@@ -2623,7 +2624,7 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("--platform linux-arm64 ", job[fetch:smoke])
         self.assertIn('"$VELLUM_VIEW_AUDIO_ARCHIVE" <<\'PY\'', job[smoke:])
         self.assertIn("view_audio_archive=Path(sys.argv[5])", job[smoke:])
-        self.assertIn("software Vulkan adapter", job)
+        self.assertIn("frame_readback_has_pixels", job)
         self.assertIn("-L linux-host --no-tests=error", job)
         index = json.loads(
             (ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8")

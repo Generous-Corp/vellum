@@ -141,15 +141,14 @@ class LinuxSuiteWorkflowTest(unittest.TestCase):
                                  "xvfb-run -a dbus-run-session -- python3 -I scripts/run_linux_suite.py "
                                  f"--build-dir {build}{without}")
 
-    def test_a_merge_group_sees_an_arm64_failure(self) -> None:
-        job = self.workflow["jobs"]["linux-arm64"]
-        self.assertEqual(job["continue-on-error"], "${{ github.event_name != 'merge_group' }}")
-        nightly_only = {s["name"] for s in job["steps"] if "if" in s}
-        self.assertEqual(nightly_only, {"Build and validate the installed Linux ARM64 SDK smoke",
-                                        "Test native Vulkan pixel readback"})
-        for step in job["steps"]:
-            if "if" in step:
-                self.assertEqual(step["if"], "github.event_name != 'merge_group'")
+    def test_only_packing_the_sdk_waits_for_the_nightly(self) -> None:
+        conditions = {(job, step["name"]): step["if"] for job, body in self.workflow["jobs"].items()
+                      for step in body.get("steps", []) if "if" in step}
+        self.assertEqual(conditions, {
+            ("linux-arm64", "Build and validate the installed Linux ARM64 SDK smoke"):
+                "github.event_name != 'merge_group'"})
+        for body in self.workflow["jobs"].values():
+            self.assertNotIn("continue-on-error", body)
 
 
 if __name__ == "__main__":
