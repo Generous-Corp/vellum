@@ -1,16 +1,18 @@
 diff --git a/.agents/skills/view-bridge/SKILL.md b/.agents/skills/view-bridge/SKILL.md
-index 1df76838cd..dc1a7729c5 100644
+index 1df76838cd..f4eb634f21 100644
 --- a/.agents/skills/view-bridge/SKILL.md
 +++ b/.agents/skills/view-bridge/SKILL.md
-@@ -58,6 +58,27 @@ settings sections show once its editor comes from a factory: the
+@@ -58,6 +58,29 @@ settings sections show once its editor comes from a factory: the
  `settings_sections()` tabs exist only in the create_view() window. Tests open it
  with `StandaloneApp::set_test_hooks({.open_plugin_settings_frame = N})`; the contract window's test controls live in `detail/standalone_test_hooks.hpp`, never in the public `StandaloneConfig`.
  
 +On Windows and desktop Linux the window is an SDL one
 +(`standalone_contract_editor_sdl_window.cpp`) whose HWND or X11 window is the
 +editor's parent. It has no menu bar: Ctrl+Alt+comma opens the plug-in's settings
-+window. The Audio/MIDI item needs an opener set by the app, because there is no
-+native settings window on these platforms. What to know before changing it:
++window and Ctrl+comma the Audio/MIDI settings. There is no native window for
++the latter on these platforms: a UI package installs a form for it
++(`audio_midi_settings.hpp`), or the app sets an opener, and without either the
++item is absent. What to know before changing it:
 +
 +- SDL measures in pixels on Windows and an editor in logical units, so sizes
 +  and limits go through the window's DPI. Never call `set_scale()` there: a
@@ -31,10 +33,18 @@ index 1df76838cd..dc1a7729c5 100644
  a role) that AppKit and tests both read. `set_test_hooks({.on_app_menu = ...})`
  sees the items in a headless run, which installs no menu, and
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8411500d94..c6c6c906c9 100644
+index 8411500d94..5758034d91 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -699,9 +699,19 @@ else()
+@@ -678,6 +678,7 @@ set(_pulp_standalone_core_sources
+     core/format/src/standalone.cpp
+     core/format/src/standalone_control_host.cpp
+     core/format/src/null_audio_device.cpp
++    core/format/src/standalone_audio_midi_settings.cpp
+     core/format/src/standalone_settings_model.cpp
+     core/format/src/standalone_updater.cpp
+     core/format/src/test_signal.cpp)
+@@ -699,9 +700,19 @@ else()
      list(APPEND _pulp_standalone_core_sources
          core/format/src/standalone_key_driver_stub.cpp
          core/format/src/standalone_settings_window_stub.cpp
@@ -55,7 +65,7 @@ index 8411500d94..c6c6c906c9 100644
  endif()
  set(_pulp_standalone_sources ${_pulp_standalone_core_sources} ${_pulp_standalone_view_sources})
  add_library(pulp-standalone STATIC ${_pulp_standalone_sources})
-@@ -727,6 +737,10 @@ target_include_directories(pulp-standalone-contract PUBLIC
+@@ -727,6 +738,10 @@ target_include_directories(pulp-standalone-contract PUBLIC
      $<INSTALL_INTERFACE:include>)
  target_link_libraries(pulp-standalone-contract PUBLIC pulp::format-core)
  target_compile_definitions(pulp-standalone-contract PRIVATE PULP_ENABLE_INSPECTOR=0)
@@ -66,11 +76,201 @@ index 8411500d94..c6c6c906c9 100644
  if(APPLE AND NOT IOS)
      # The updater reads the app's own code signature (standalone_updater_mac.mm).
      target_link_libraries(pulp-standalone-contract PUBLIC "-framework AppKit" "-framework Security")
+diff --git a/core/format/CMakeLists.txt b/core/format/CMakeLists.txt
+index dd3b0bb11d..c1c3ff84d4 100644
+--- a/core/format/CMakeLists.txt
++++ b/core/format/CMakeLists.txt
+@@ -90,6 +90,7 @@ target_sources(pulp-format-core PRIVATE
+     src/descriptor_validation.cpp
+     src/native_core_processor.cpp
+     src/transport_quantizer.cpp
++    src/audio_midi_settings.cpp
+     src/editor_prewarm.cpp
+     src/standalone_panel.cpp
+     src/standalone_panel_installer.cpp
+diff --git a/core/format/include/pulp/format/audio_midi_settings.hpp b/core/format/include/pulp/format/audio_midi_settings.hpp
+new file mode 100644
+index 0000000000..dcfdbd130b
+--- /dev/null
++++ b/core/format/include/pulp/format/audio_midi_settings.hpp
+@@ -0,0 +1,89 @@
++#pragma once
++
++/// @file audio_midi_settings.hpp
++/// The standalone's Audio/MIDI settings, drawn by a UI integration.
++///
++/// The standalone has a native settings window on macOS only. Elsewhere a UI
++/// integration can supply the form: an `EditorFactory` for
++/// `EditorRole::editor` that the standalone opens in a window of its own. The
++/// form reaches the settings through its `EditorContext`:
++///
++///     auto* settings = audio_midi_settings_of(context);
++///
++/// Every other host answers null, the plug-in's own editors included.
++
++#include <pulp/format/editor_host.hpp>
++
++#include <cstdint>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace pulp::format {
++
++/// `EditorContext::query_extension()` id of `AudioMidiSettings`.
++inline constexpr std::string_view audio_midi_settings_extension_id =
++    "dev.pulp.standalone.audio-midi-settings/1";
++
++/// Values are stable; new ones are only appended.
++enum class AudioMidiSetting : std::uint8_t {
++    output_device = 0,
++    input_device = 1,
++    sample_rate = 2,
++    buffer_size = 3,
++    midi_input = 4,
++};
++
++/// One choice the form offers.
++struct AudioMidiSettingRow {
++    AudioMidiSetting setting = AudioMidiSetting::output_device;
++    std::string label;
++    /// UTF-8. Two entries may read the same, so tell them apart by index.
++    std::vector<std::string> items;
++    int selected = -1; ///< -1 for none
++};
++
++/// Owned by the standalone. Valid until the form is detached or invalidated.
++/// Main thread only.
++class AudioMidiSettings {
++  public:
++    /// The rows to show, in order. A setting this app does not have, such as
++    /// the input of an instrument, has no row.
++    virtual std::vector<AudioMidiSettingRow> rows() const = 0;
++    /// Choose an item. This can change other rows: a device has its own sample
++    /// rates and buffer sizes. Nothing changes in the app until `apply()`.
++    virtual void select(AudioMidiSetting setting, int index) = 0;
++    /// "Latency: 5.3 ms" for the selected buffer size and sample rate.
++    virtual std::string latency_text() const = 0;
++    /// Read the devices and the app's settings again. Drops what was selected
++    /// and not applied.
++    virtual void refresh() = 0;
++    /// Restart audio with the selection and save it. False when it could not
++    /// start that way; the app then went back to its last working settings.
++    /// Either way the rows now show the settings the app has.
++    virtual bool apply() = 0;
++
++  protected:
++    ~AudioMidiSettings() = default;
++};
++
++inline AudioMidiSettings* audio_midi_settings_of(EditorContext& context) {
++    return static_cast<AudioMidiSettings*>(
++        context.query_extension(audio_midi_settings_extension_id));
++}
++
++/// Offer `form` as this app's Audio/MIDI settings form. It must live as long as
++/// the app. Call it from a function announced in the
++/// `PULP_STANDALONE_PANEL_PROVIDERS` list (standalone_panel.hpp), on the main
++/// thread. There is one form: offering the same one again does nothing, and
++/// another one is refused with a log line.
++bool install_audio_midi_settings_form(EditorFactory& form);
++
++namespace detail {
++/// The installed form, or null.
++EditorFactory* audio_midi_settings_form();
++/// Test-only: forget it.
++void reset_audio_midi_settings_form_for_testing();
++} // namespace detail
++
++} // namespace pulp::format
+diff --git a/core/format/include/pulp/format/contract_editor_session.hpp b/core/format/include/pulp/format/contract_editor_session.hpp
+index 6a0abb3064..d7d48170c5 100644
+--- a/core/format/include/pulp/format/contract_editor_session.hpp
++++ b/core/format/include/pulp/format/contract_editor_session.hpp
+@@ -45,6 +45,7 @@
+ #include <functional>
+ #include <memory>
+ #include <mutex>
++#include <string_view>
+ #include <vector>
+ 
+ namespace pulp::state {
+@@ -115,6 +116,9 @@ class ContractEditorSession : public std::enable_shared_from_this<ContractEditor
+         /// The host never shows the editor's window; the context then answers
+         /// `editor_offscreen_extension_id`.
+         bool offscreen = false;
++        /// Answers `query_extension()` ids the session itself does not. Null
++        /// answers null. Not asked once the owner is gone.
++        std::function<void*(std::string_view)> extension;
+     };
+ 
+     /// Who calls `tick()` while attached.
+diff --git a/core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp b/core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp
+new file mode 100644
+index 0000000000..ffe8586694
+--- /dev/null
++++ b/core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp
+@@ -0,0 +1,34 @@
++#pragma once
++
++// The settings a StandaloneApp hands to an Audio/MIDI settings form
++// (audio_midi_settings.hpp), over the same StandaloneSettingsModel as the
++// native macOS window.
++
++#include <pulp/format/audio_midi_settings.hpp>
++#include <pulp/format/standalone_settings_model.hpp>
++
++namespace pulp::format {
++class StandaloneApp;
++}
++
++namespace pulp::format::detail {
++
++class StandaloneAudioMidiSettings final : public AudioMidiSettings {
++  public:
++    /// Reads nothing until `refresh()`. `app` outlives this.
++    explicit StandaloneAudioMidiSettings(StandaloneApp& app) : app_(app) {}
++
++    std::vector<AudioMidiSettingRow> rows() const override;
++    void select(AudioMidiSetting setting, int index) override;
++    std::string latency_text() const override {
++        return model_.latency_text();
++    }
++    void refresh() override;
++    bool apply() override;
++
++  private:
++    StandaloneApp& app_;
++    StandaloneSettingsModel model_;
++};
++
++} // namespace pulp::format::detail
 diff --git a/core/format/include/pulp/format/detail/standalone_contract_editor.hpp b/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
-index 1f1e0c40b9..3ddc453cac 100644
+index 1f1e0c40b9..1ead611313 100644
 --- a/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
 +++ b/core/format/include/pulp/format/detail/standalone_contract_editor.hpp
-@@ -107,8 +107,9 @@ bool standalone_contract_editor_supported();
+@@ -29,6 +29,7 @@ class StateStore;
+ }
+ 
+ namespace pulp::format {
++class AudioMidiSettings;
+ class EditorFactory;
+ class Processor;
+ class StandalonePanel;
+@@ -73,6 +74,12 @@ struct StandaloneContractEditorOptions {
+     /// an editor's `HostAction::open_settings` request is answered by its
+     /// result. Unset: the action is declined and no menu item is added.
+     std::function<bool()> on_open_settings;
++    /// The Audio/MIDI settings form to open in a second window, and the
++    /// settings it gets (audio_midi_settings.hpp). Both or neither. Only the
++    /// Windows and Linux window reads them; there they replace
++    /// `on_open_settings`.
++    EditorFactory* settings_form = nullptr;
++    AudioMidiSettings* settings_form_host = nullptr;
+     /// "Check for Updates…": when set, a non-headless window's app menu gets
+     /// the item, first, which calls it (the standalone passes
+     /// check_for_app_updates() when its updater plan offers the command).
+@@ -107,8 +114,9 @@ bool standalone_contract_editor_supported();
  
  /// True when an editable text field in any of the app's windows has keyboard
  /// focus. A tool window that listens for keys app-wide asks this so typing
@@ -141,6 +341,175 @@ index 0000000000..39b4dd21f2
 +}
 +
 +} // namespace pulp::format
+diff --git a/core/format/include/pulp/format/standalone.hpp b/core/format/include/pulp/format/standalone.hpp
+index d05187ae7e..974520cb28 100644
+--- a/core/format/include/pulp/format/standalone.hpp
++++ b/core/format/include/pulp/format/standalone.hpp
+@@ -247,7 +247,8 @@ public:
+     /// opener `open_settings_window()` calls. The default is the native
+     /// Audio/MIDI window of a standalone without a view layer, built on
+     /// `StandaloneSettingsModel`; it is available on macOS and declines
+-    /// elsewhere. An app with its own settings UI replaces it here, and the
++    /// elsewhere, where the contract editor's window opens an installed
++    /// settings form itself (audio_midi_settings.hpp). An app with its own settings UI replaces it here, and the
+     /// contract editor's "Audio/MIDI Settings…" menu item (Cmd+,) and an
+     /// editor's `HostAction::open_settings` request both reach it.
+     void set_settings_window_opener(SettingsWindowOpener opener) {
+diff --git a/core/format/src/audio_midi_settings.cpp b/core/format/src/audio_midi_settings.cpp
+new file mode 100644
+index 0000000000..27df1fa15c
+--- /dev/null
++++ b/core/format/src/audio_midi_settings.cpp
+@@ -0,0 +1,29 @@
++#include <pulp/format/audio_midi_settings.hpp>
++
++#include <pulp/runtime/log.hpp>
++
++namespace pulp::format {
++namespace {
++EditorFactory* g_form = nullptr; // main thread only
++} // namespace
++
++bool install_audio_midi_settings_form(EditorFactory& form) {
++    if (g_form != nullptr && g_form != &form) {
++        runtime::log_error(
++            "Standalone: a second Audio/MIDI settings form was refused; the first one stays");
++        return false;
++    }
++    g_form = &form;
++    return true;
++}
++
++namespace detail {
++EditorFactory* audio_midi_settings_form() {
++    return g_form;
++}
++void reset_audio_midi_settings_form_for_testing() {
++    g_form = nullptr;
++}
++} // namespace detail
++
++} // namespace pulp::format
+diff --git a/core/format/src/contract_editor_session.cpp b/core/format/src/contract_editor_session.cpp
+index 9e5cf3c64b..08ba69918b 100644
+--- a/core/format/src/contract_editor_session.cpp
++++ b/core/format/src/contract_editor_session.cpp
+@@ -12,8 +12,8 @@
+ 
+ #include <algorithm>
+ #include <atomic>
+-#include <exception>
+ #include <chrono>
++#include <exception>
+ #include <optional>
+ #include <thread>
+ #include <utility>
+@@ -222,11 +222,13 @@ class ContractEditorSession::Context final : public EditorContext {
+     void* query_extension(std::string_view id) override {
+         if (id == native_surface_extension_id)
+             return as_extension(native_surface_);
+-        if (id == editor_keys_after_native_pass_extension_id && hooks_.keys_after_native_pass)
+-            return &hooks_;
+-        if (id == editor_offscreen_extension_id && hooks_.offscreen)
+-            return &hooks_;
+-        return nullptr;
++        if (id == editor_keys_after_native_pass_extension_id)
++            return hooks_.keys_after_native_pass ? &hooks_ : nullptr;
++        if (id == editor_offscreen_extension_id)
++            return hooks_.offscreen ? &hooks_ : nullptr;
++        if (owner_gone_.load() || !hooks_.extension)
++            return nullptr;
++        return hooks_.extension(id);
+     }
+     NativeSurfaceHostState& native_surface() {
+         return native_surface_;
+diff --git a/core/format/src/standalone.cpp b/core/format/src/standalone.cpp
+index f890d7d65a..0188b618e1 100644
+--- a/core/format/src/standalone.cpp
++++ b/core/format/src/standalone.cpp
+@@ -7,6 +7,7 @@
+ #include <pulp/format/detail/standalone_contract_editor.hpp>
+ #include <pulp/format/detail/standalone_updater.hpp>
+ #include <pulp/format/detail/standalone_test_hooks.hpp>
++#include <pulp/format/detail/standalone_audio_midi_settings.hpp>
+ #include <pulp/format/detail/standalone_settings_window.hpp>
+ #include <pulp/format/detail/standalone_key_driver.hpp>
+ #include <pulp/format/detail/standalone_key_sequence.hpp>
+@@ -1057,7 +1058,16 @@ bool StandaloneApp::run_contract_editor(EditorFactory& factory) {
+         test_input_host_.set_playing(playing);
+         config_.transport_playing = playing;
+     };
+-    options.on_open_settings = [this] { return open_settings_window(); };
++    // The app's own settings UI, else the platform's window, else the form a UI
++    // package installed. With none of them the editor's window offers no
++    // settings.
++    detail::StandaloneAudioMidiSettings form_settings(*this);
++    if (settings_window_opener_ || detail::standalone_settings_window_supported()) {
++        options.on_open_settings = [this] { return open_settings_window(); };
++    } else {
++        options.settings_form = detail::audio_midi_settings_form();
++        options.settings_form_host = &form_settings;
++    }
+     // In-app updates, as the view standalone installs them: Sparkle when the
+     // app embeds it, or the development stub. Installed before the editor
+     // opens, so an editor's update bridge reads a live service at once.
+diff --git a/core/format/src/standalone_audio_midi_settings.cpp b/core/format/src/standalone_audio_midi_settings.cpp
+new file mode 100644
+index 0000000000..a43a6fb545
+--- /dev/null
++++ b/core/format/src/standalone_audio_midi_settings.cpp
+@@ -0,0 +1,51 @@
++#include <pulp/format/detail/standalone_audio_midi_settings.hpp>
++
++#include <pulp/format/standalone.hpp>
++
++namespace pulp::format::detail {
++
++std::vector<AudioMidiSettingRow> StandaloneAudioMidiSettings::rows() const {
++    using Setting = AudioMidiSetting;
++    std::vector<AudioMidiSettingRow> rows;
++    rows.push_back(
++        {Setting::output_device, "Output Device", model_.output_items(), model_.output_selected()});
++    if (model_.input_visible())
++        rows.push_back({Setting::input_device, StandaloneSettingsModel::input_label(),
++                        model_.input_items(), model_.input_selected()});
++    rows.push_back({Setting::sample_rate, "Sample Rate", model_.sample_rate_items(),
++                    model_.sample_rate_selected()});
++    rows.push_back({Setting::buffer_size, "Buffer Size", model_.buffer_size_items(),
++                    model_.buffer_size_selected()});
++    rows.push_back(
++        {Setting::midi_input, "MIDI Input", model_.midi_items(), model_.midi_selected()});
++    return rows;
++}
++
++void StandaloneAudioMidiSettings::select(AudioMidiSetting setting, int index) {
++    switch (setting) {
++    case AudioMidiSetting::output_device:
++        return model_.select_output(index);
++    case AudioMidiSetting::input_device:
++        return model_.select_input(index);
++    case AudioMidiSetting::sample_rate:
++        return model_.select_sample_rate(index);
++    case AudioMidiSetting::buffer_size:
++        return model_.select_buffer_size(index);
++    case AudioMidiSetting::midi_input:
++        return model_.select_midi(index);
++    }
++}
++
++void StandaloneAudioMidiSettings::refresh() {
++    // Asked for each time: a restart replaces the app's audio and MIDI systems.
++    model_.set_config(app_.config());
++    model_.refresh(app_.audio_system(), app_.midi_system());
++}
++
++bool StandaloneAudioMidiSettings::apply() {
++    const bool applied = app_.apply_config(model_.config());
++    refresh();
++    return applied;
++}
++
++} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_mac.mm b/core/format/src/standalone_contract_editor_mac.mm
 index 21cfd14092..de722335a1 100644
 --- a/core/format/src/standalone_contract_editor_mac.mm
@@ -361,10 +730,10 @@ index 0000000000..59ea4d9df4
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_events.cpp b/core/format/src/standalone_contract_editor_sdl_events.cpp
 new file mode 100644
-index 0000000000..58c5146c9c
+index 0000000000..25baa563dc
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_events.cpp
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,306 @@
 +#include "standalone_contract_editor_sdl_events.hpp"
 +
 +#include <pulp/format/contract_editor_session.hpp>
@@ -581,10 +950,10 @@ index 0000000000..58c5146c9c
 +    }
 +}
 +
-+bool SdlAppKeys::take(ContractEditorSession& session, const EditorKeyEvent& event, char32_t base,
++bool SdlAppKeys::take(ContractEditorSession* session, const EditorKeyEvent& event, char32_t base,
 +                      bool alt_graph) {
-+    if (event.key == EditorKey::space && event.modifiers == 0) {
-+        if (session.offer_key(event) == KeyDisposition::forward && event.is_down &&
++    if (session != nullptr && event.key == EditorKey::space && event.modifiers == 0) {
++        if (session->offer_key(event) == KeyDisposition::forward && event.is_down &&
 +            !event.is_repeat && on_transport_)
 +            on_transport_();
 +        return true;
@@ -614,11 +983,11 @@ index 0000000000..58c5146c9c
 +            action();
 +}
 +
-+void sdl_window_key(ContractEditorSession& session, SdlAppKeys& keys,
++void sdl_window_key(ContractEditorSession& session, bool main, SdlAppKeys& keys,
 +                    const SDL_KeyboardEvent& key) {
 +    const auto event = sdl_contract_key_event(key);
 +    const char32_t base = is_text(key.key) ? static_cast<char32_t>(key.key) : 0;
-+    if (!keys.take(session, event, base, (key.mod & SDL_KMOD_MODE) != 0))
++    if (!keys.take(main ? &session : nullptr, event, base, (key.mod & SDL_KMOD_MODE) != 0))
 +        session.offer_key(event);
 +}
 +
@@ -630,11 +999,9 @@ index 0000000000..58c5146c9c
 +        if (!down && msg->message != WM_KEYUP && msg->message != WM_SYSKEYUP)
 +            return true;
 +        auto& hook = *static_cast<SdlChildKeyHook*>(self);
-+        if (!IsChild(static_cast<HWND>(hook.window_), msg->hwnd))
-+            return true;
 +        // An input method that is composing text owns the key.
-+        auto* session = msg->wParam == VK_PROCESSKEY ? nullptr : hook.session_();
-+        if (session == nullptr)
++        const auto target = msg->wParam == VK_PROCESSKEY ? Target{} : hook.find_(msg->hwnd);
++        if (target.session == nullptr)
 +            return true;
 +        const auto held = [](int key) { return (GetKeyState(key) & 0x8000) != 0; };
 +        EditorKeyEvent event;
@@ -657,13 +1024,13 @@ index 0000000000..58c5146c9c
 +        event.character = base;
 +        // A Space is dropped even when the editor used it: it has had its one
 +        // look, and the child would offer it again.
-+        return !hook.keys_.take(*session, event, base, held(VK_RMENU));
++        return !hook.keys_.take(target.main ? target.session : nullptr, event, base,
++                                held(VK_RMENU));
 +    }
 +};
 +
-+SdlChildKeyHook::SdlChildKeyHook(void* window, std::function<ContractEditorSession*()> session,
-+                                 SdlAppKeys& keys)
-+    : window_(window), session_(std::move(session)), keys_(keys) {
++SdlChildKeyHook::SdlChildKeyHook(Find find, SdlAppKeys& keys)
++    : find_(std::move(find)), keys_(keys) {
 +    SDL_SetWindowsMessageHook(&Message::seen, this);
 +}
 +
@@ -675,10 +1042,10 @@ index 0000000000..58c5146c9c
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_events.hpp b/core/format/src/standalone_contract_editor_sdl_events.hpp
 new file mode 100644
-index 0000000000..985ba38e65
+index 0000000000..49fed3184b
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_events.hpp
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,132 @@
 +#pragma once
 +
 +// What the contract-editor standalone's SDL loop needs besides a window: the
@@ -754,10 +1121,11 @@ index 0000000000..985ba38e65
 +    SdlAppKeys(std::vector<StandaloneContractMenuItem> items, std::function<void()> on_transport);
 +
 +    /// Act on a key if it is the app's. True when it is: nothing else may act
-+    /// on it. `base` is the character of the key without modifiers, 0 for
-+    /// none. `alt_graph` tells AltGr, which types text, from the Ctrl+Alt some
-+    /// layouts report it as.
-+    bool take(ContractEditorSession& session, const EditorKeyEvent& event, char32_t base,
++    /// on it. `session` is the main window's, or null for a key from another of
++    /// the app's windows, where Space is no transport key. `base` is the
++    /// character of the key without modifiers, 0 for none. `alt_graph` tells
++    /// AltGr, which types text, from the Ctrl+Alt some layouts report it as.
++    bool take(ContractEditorSession* session, const EditorKeyEvent& event, char32_t base,
 +              bool alt_graph);
 +
 +    /// Run the menu items `take()` queued, until one closes the app. They are
@@ -775,29 +1143,36 @@ index 0000000000..985ba38e65
 +    std::vector<std::function<void()>> pending_;
 +};
 +
-+/// A key SDL delivers to the app's own window: on Linux what the editor's child
-+/// window did not use, on Windows only what is typed while that child does not
-+/// have the keyboard.
-+void sdl_window_key(ContractEditorSession& session, SdlAppKeys& keys, const SDL_KeyboardEvent& key);
++/// A key SDL delivers to one of the app's own windows: on Linux what the
++/// editor's child window did not use, on Windows only what is typed while that
++/// child does not have the keyboard. `main` tells the main window from a
++/// settings window.
++void sdl_window_key(ContractEditorSession& session, bool main, SdlAppKeys& keys,
++                    const SDL_KeyboardEvent& key);
 +
 +#if defined(_WIN32)
-+/// Takes the app's keys on their way to the editor's child window, which keeps
++/// Takes the app's keys on their way to an editor's child window, which keeps
 +/// the ones it does not use. It sees each message of this thread before it is
-+/// translated and dispatched. One at a time: SDL has a single hook.
++/// translated and dispatched. One at a time: SDL has a single hook, so this one
++/// serves every window of the app.
 +class SdlChildKeyHook {
 +  public:
-+    /// `window` is the app window's HWND. `session` answers null when there is
-+    /// no editor to ask.
-+    SdlChildKeyHook(void* window, std::function<ContractEditorSession*()> session,
-+                    SdlAppKeys& keys);
++    /// The editor whose child window `child` is, and whether it is the main
++    /// window's. Null for a window that is none of the app's editors'.
++    struct Target {
++        ContractEditorSession* session = nullptr;
++        bool main = false;
++    };
++    using Find = std::function<Target(void* child)>;
++
++    SdlChildKeyHook(Find find, SdlAppKeys& keys);
 +    ~SdlChildKeyHook();
 +    SdlChildKeyHook(const SdlChildKeyHook&) = delete;
 +    SdlChildKeyHook& operator=(const SdlChildKeyHook&) = delete;
 +
 +  private:
 +    struct Message;
-+    void* window_;
-+    std::function<ContractEditorSession*()> session_;
++    Find find_;
 +    SdlAppKeys& keys_;
 +};
 +#endif
@@ -959,16 +1334,17 @@ index 0000000000..4ab6f2a2f9
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_window.cpp b/core/format/src/standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..951f09fd11
+index 0000000000..28dd55300f
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,668 @@
+@@ -0,0 +1,718 @@
 +#include "standalone_contract_editor_sdl_window.hpp"
 +
 +#include "standalone_contract_editor_rules.hpp"
 +#include "standalone_contract_editor_sdl_events.hpp"
 +#include "standalone_contract_editor_sdl_platform.hpp"
 +
++#include <pulp/format/audio_midi_settings.hpp>
 +#include <pulp/format/contract_editor_session.hpp>
 +#include <pulp/format/editor_drop_target.hpp>
 +#include <pulp/format/processor.hpp>
@@ -1305,18 +1681,18 @@ index 0000000000..951f09fd11
 +    bool closing_ = false;
 +};
 +
-+/// The plug-in's own settings (EditorRole::settings) in a second window. The
-+/// app's loop opens, ticks and closes it. Whatever asks for one of these, an
-+/// editor's callback included, only leaves a note for that loop, so no session
-+/// is destroyed inside a call it made.
-+class SdlPluginSettings {
++/// A settings window beside the main one: the plug-in's own settings, or the
++/// app's Audio/MIDI form. The app's loop opens, ticks and closes it. Whatever
++/// asks for one of these, an editor's callback included, only leaves a note for
++/// that loop, so no session is destroyed inside a call it made.
++class SdlSettingsWindow {
 +  public:
-+    using MakeSession = std::function<std::unique_ptr<ContractEditorSession>(
-+        ContractEditorSession::HostHooks, EditorRole)>;
++    using MakeSession =
++        std::function<std::unique_ptr<ContractEditorSession>(ContractEditorSession::HostHooks)>;
 +
-+    /// `hooks` are the main window's; the two that act on a window are
-+    /// replaced with this window's own.
-+    SdlPluginSettings(const SdlStandaloneSeams& seams,
++    /// `hooks` are the main window's, and `make_session` may add to them; the
++    /// two that act on a window are replaced with this window's own.
++    SdlSettingsWindow(const SdlStandaloneSeams& seams,
 +                      const StandaloneContractEditorOptions& options, std::string title,
 +                      ContractEditorSession::HostHooks hooks, MakeSession make_session,
 +                      const bool& app_closed)
@@ -1376,9 +1752,9 @@ index 0000000000..951f09fd11
 +            request_close();
 +            return true;
 +        };
-+        auto session = make_session_(std::move(hooks), EditorRole::settings);
++        auto session = make_session_(std::move(hooks));
 +        if (!session) {
-+            runtime::log_error("Standalone: the editor factory built no settings editor");
++            runtime::log_error("Standalone: no editor was built for \"{}\"", title_);
 +            return false;
 +        }
 +        if (app_closed_ || !window_.open(std::move(session), title_, options_.screen_visible_width,
@@ -1433,8 +1809,9 @@ index 0000000000..951f09fd11
 +} // namespace
 +
 +bool run_sdl_contract_editor(Processor& processor, state::StateStore& store, EditorFactory& factory,
-+                             const StandaloneContractEditorOptions& options,
++                             const StandaloneContractEditorOptions& given,
 +                             const SdlStandaloneSeams& seams) {
++    auto options = given;
 +    if (options.headless && options.screenshot_path.empty() && !options.on_headless_dump) {
 +        runtime::log_error("Standalone: a headless contract editor needs a screenshot path");
 +        return false;
@@ -1485,15 +1862,45 @@ index 0000000000..951f09fd11
 +        return true;
 +    };
 +    // The windows drive the ticks, so there is no second clock to stop.
-+    const auto make_session = [&](ContractEditorSession::HostHooks session_hooks, EditorRole role) {
-+        return ContractEditorSession::create(processor, store, factory, std::move(session_hooks),
++    const auto make_session = [&](EditorFactory& from, EditorRole role,
++                                  ContractEditorSession::HostHooks session_hooks) {
++        return ContractEditorSession::create(processor, store, from, std::move(session_hooks),
 +                                             ContractEditorSession::IdleSource::host_driven, role);
 +    };
-+    std::optional<SdlPluginSettings> settings;
++    std::optional<SdlSettingsWindow> plugin_settings, audio_settings;
 +    if (factory.supports(EditorRole::settings))
-+        settings.emplace(seams, options, processor.descriptor().name + " Settings", hooks,
-+                         make_session, closed);
-+    auto session = make_session(std::move(hooks), EditorRole::editor);
++        plugin_settings.emplace(
++            seams, options, processor.descriptor().name + " Settings", hooks,
++            [&](ContractEditorSession::HostHooks its_hooks) {
++                return make_session(factory, EditorRole::settings, std::move(its_hooks));
++            },
++            closed);
++    if (auto* form = options.settings_form; form && options.settings_form_host) {
++        // The form is given the app's processor because the contract asks for
++        // one. It must not touch it: what it needs is in AudioMidiSettings,
++        // which no other editor gets.
++        audio_settings.emplace(
++            seams, options, "Audio/MIDI Settings", hooks,
++            [&, form,
++             settings = options.settings_form_host](ContractEditorSession::HostHooks its_hooks) {
++                its_hooks.extension = [settings](std::string_view id) -> void* {
++                    return id == audio_midi_settings_extension_id ? settings : nullptr;
++                };
++                settings->refresh();
++                return make_session(*form, EditorRole::editor, std::move(its_hooks));
++            },
++            closed);
++        options.on_open_settings = [&audio_settings] {
++            audio_settings->request_open();
++            return true;
++        };
++    }
++    const auto each_settings = [&](const auto& call) {
++        for (auto* window : {&plugin_settings, &audio_settings})
++            if (*window)
++                call(**window);
++    };
++    auto session = make_session(factory, EditorRole::editor, std::move(hooks));
 +    if (!session) {
 +        runtime::log_error("Standalone: the editor factory built no editor");
 +        return false;
@@ -1501,9 +1908,10 @@ index 0000000000..951f09fd11
 +
 +    // There is no menu bar; the model still names every item and its shortcut.
 +    SdlAppKeys keys(
-+        build_standalone_menu(options, settings.has_value(), processor.descriptor().name,
-+                              {.open_plugin_settings = [&settings] { settings->request_open(); },
-+                               .close_window = [&closed] { closed = true; }}),
++        build_standalone_menu(
++            options, plugin_settings.has_value(), processor.descriptor().name,
++            {.open_plugin_settings = [&plugin_settings] { plugin_settings->request_open(); },
++             .close_window = [&closed] { closed = true; }}),
 +        options.on_transport_key);
 +    if (options.test_on_app_menu)
 +        options.test_on_app_menu(keys.items());
@@ -1513,7 +1921,22 @@ index 0000000000..951f09fd11
 +        return false;
 +    auto* editor = window.session();
 +#if defined(_WIN32)
-+    SdlChildKeyHook key_hook(window.parent().handle, [&window] { return window.session(); }, keys);
++    SdlChildKeyHook key_hook(
++        [&](void* child) {
++            const auto owns = [child](const SdlEditorWindow& w) {
++                return w.window() != nullptr &&
++                       IsChild(static_cast<HWND>(w.parent().handle), static_cast<HWND>(child)) != 0;
++            };
++            SdlChildKeyHook::Target target;
++            if (owns(window))
++                target = {window.session(), true};
++            each_settings([&](SdlSettingsWindow& settings) {
++                if (owns(settings.window()))
++                    target = {settings.window().session(), false};
++            });
++            return target;
++        },
++        keys);
 +#endif
 +    for (auto* panel : options.panels)
 +        panel->set_primary_window(sdl_panel_window(window.parent()));
@@ -1528,26 +1951,30 @@ index 0000000000..951f09fd11
 +    // True only while the loop waits for events: a frame run from inside one of
 +    // the editor's own calls would enter the editor twice.
 +    bool waiting = false;
-+    const auto settings_id = [&]() -> SDL_WindowID {
-+        SDL_Window* w = settings ? settings->window().window() : nullptr;
-+        return w != nullptr ? SDL_GetWindowID(w) : 0;
++    // The open settings window with this id, or null.
++    const auto settings_window = [&](SDL_WindowID id) {
++        SdlSettingsWindow* found = nullptr;
++        each_settings([&](SdlSettingsWindow& settings) {
++            SDL_Window* w = settings.window().window();
++            if (w != nullptr && id != 0 && SDL_GetWindowID(w) == id)
++                found = &settings;
++        });
++        return found;
 +    };
 +    const SdlLiveFrames live_frames([&](SDL_WindowID moved) {
 +        const auto now = Clock::now();
 +        if (!waiting || closed || options.headless || now < frame_end || moved == 0 ||
-+            (moved != SDL_GetWindowID(window.window()) && moved != settings_id()))
++            (moved != SDL_GetWindowID(window.window()) && settings_window(moved) == nullptr))
 +            return;
 +        waiting = false;
 +        frame_end = now + kFrame;
 +        window.follow_window();
-+        if (settings)
-+            settings->window().follow_window();
++        each_settings([](SdlSettingsWindow& settings) { settings.window().follow_window(); });
 +        tasks.run_due();
 +        if (!closed) {
 +            editor->tick();
 +            // No window opens or closes in here: the system is using one.
-+            if (settings)
-+                settings->tick();
++            each_settings([](SdlSettingsWindow& settings) { settings.tick(); });
 +            if (options.on_idle)
 +                options.on_idle();
 +        }
@@ -1562,22 +1989,20 @@ index 0000000000..951f09fd11
 +            closed = true;
 +        else if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
 +            if (event.key.windowID == id)
-+                sdl_window_key(*editor, keys, event.key);
-+            // The app's keys belong to its main window, as Space does on macOS.
-+            else if (event.key.windowID != 0 && event.key.windowID == settings_id())
-+                settings->window().session()->offer_key(sdl_contract_key_event(event.key));
++                sdl_window_key(*editor, true, keys, event.key);
++            // Space plays only from the main window, as on macOS.
++            else if (auto* settings = settings_window(event.key.windowID))
++                sdl_window_key(*settings->window().session(), false, keys, event.key);
 +        } else if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) {
 +            window.handle(event);
-+            if (settings) {
-+                settings->window().handle(event);
-+                if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
-+                    event.window.windowID == settings_id())
-+                    settings->request_close();
-+            }
++            each_settings([&](SdlSettingsWindow& settings) { settings.window().handle(event); });
++            if (auto* settings = settings_window(event.window.windowID);
++                settings != nullptr && event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
++                settings->request_close();
 +        } else if (event.type >= SDL_EVENT_DROP_FILE && event.type <= SDL_EVENT_DROP_POSITION) {
 +            window.handle_drop(event.drop);
-+            if (settings)
-+                settings->window().handle_drop(event.drop);
++            each_settings(
++                [&](SdlSettingsWindow& settings) { settings.window().handle_drop(event.drop); });
 +        }
 +        waiting = true;
 +    };
@@ -1598,11 +2023,12 @@ index 0000000000..951f09fd11
 +        if (closed)
 +            break;
 +        editor->tick();
-+        if (settings && !closed) {
-+            if (frame == options.test_open_plugin_settings_frame)
-+                settings->request_open();
-+            settings->run_frame();
-+        }
++        if (plugin_settings && frame == options.test_open_plugin_settings_frame)
++            plugin_settings->request_open();
++        each_settings([&](SdlSettingsWindow& settings) {
++            if (!closed)
++                settings.run_frame();
++        });
 +        if (options.on_idle)
 +            options.on_idle();
 +        ++frame;
@@ -1619,11 +2045,10 @@ index 0000000000..951f09fd11
 +        break;
 +    }
 +
-+    // The settings editor goes first, while the main editor is still attached.
++    // The settings editors go first, while the main editor is still attached.
 +    // Tool windows are told while the window they sit beside still exists.
 +    closed = true;
-+    if (settings)
-+        settings->close();
++    each_settings([](SdlSettingsWindow& settings) { settings.close(); });
 +    for (auto* panel : options.panels)
 +        panel->set_primary_window(nullptr);
 +    window.close();
@@ -1676,14 +2101,15 @@ index 0000000000..fe503849e6
 +
 +} // namespace pulp::format::detail
 diff --git a/docs/guides/editor-host-contract.md b/docs/guides/editor-host-contract.md
-index d603bdc744..049f774d4c 100644
+index d603bdc744..8a32a9b36d 100644
 --- a/docs/guides/editor-host-contract.md
 +++ b/docs/guides/editor-host-contract.md
-@@ -27,6 +27,7 @@ choose at run time.
+@@ -27,6 +27,8 @@ choose at run time.
  | `VisualPort` | Read access to the lock-free values and meters the audio thread publishes. |
  | `EditorAutomation` | Optional `capture_png` / `inject_input` / `observe` provider, so tooling can see and drive any editor. |
  | `EditorAutomationRequests` | Optional status-reporting form of `observe` and `inject_input` on the same object (`editor_automation_requests.hpp`): each returns an `AutomationResult` with a status, a JSON reply, and a reason. Found with `automation_requests_of()`. |
 +| `EditorDropTarget` | Optional interface on the same object as `Editor` (`editor_drop_target.hpp`) for files and text that a host's own window receives: `drag_moved`, then one `dropped` or `drag_left`. Found with `editor_drop_target_of()`. The standalone's SDL window uses it. |
++| `AudioMidiSettings` | Host extension (`audio_midi_settings.hpp`) that only a standalone's Audio/MIDI settings form gets: the rows to show, the selection, and `apply`. Found with `audio_midi_settings_of()`. |
  
  Roles are `editor`, `inspector` and `settings`; several editors, of one role or
  several, can be alive at once over one processor.
@@ -1707,10 +2133,26 @@ index 5016178628..f534641fdd 100644
  
  ```bash
 diff --git a/docs/status/consumption-profiles.json b/docs/status/consumption-profiles.json
-index 0155179946..9e65edfccf 100644
+index 0155179946..9ef4c65851 100644
 --- a/docs/status/consumption-profiles.json
 +++ b/docs/status/consumption-profiles.json
-@@ -347,6 +347,7 @@
+@@ -288,6 +288,7 @@
+       "pulp/format/au_v2_midi_processor.hpp",
+       "pulp/format/au_v3_entry.hpp",
+       "pulp/format/audio_input_provider.hpp",
++      "pulp/format/audio_midi_settings.hpp",
+       "pulp/format/audio_workgroup_client.hpp",
+       "pulp/format/background_task_lane.hpp",
+       "pulp/format/bus_role.hpp",
+@@ -320,6 +321,7 @@
+       "pulp/format/detail/screenshot_capture.hpp",
+       "pulp/format/detail/standalone_audio_capture_rolling_wav.hpp",
+       "pulp/format/detail/standalone_audio_capture_wav.hpp",
++      "pulp/format/detail/standalone_audio_midi_settings.hpp",
+       "pulp/format/detail/standalone_audio_probe_json.hpp",
+       "pulp/format/detail/standalone_audio_scope_json.hpp",
+       "pulp/format/detail/standalone_contract_editor.hpp",
+@@ -347,6 +349,7 @@
        "pulp/format/editor_automation.hpp",
        "pulp/format/editor_automation_requests.hpp",
        "pulp/format/editor_automation_result.hpp",
@@ -1789,10 +2231,26 @@ index 9761c58edd..710d8bfedf 100644
  pulp_add_test_suite(pulp-test-test-signal GROUP pulp-test-group-core-standalone
      LIBRARIES ${PULP_TEST_STANDALONE})
 diff --git a/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json b/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
-index 96fedc931e..2c93a05f6e 100644
+index 96fedc931e..6f24be5c71 100644
 --- a/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
 +++ b/test/ctest_script_inputs/tests/format-core-public-headers-ui-free-closure.json
-@@ -75,6 +75,7 @@
+@@ -21,6 +21,7 @@
+    "core/format/include/pulp/format/au_v2_midi_processor.hpp",
+    "core/format/include/pulp/format/au_v3_entry.hpp",
+    "core/format/include/pulp/format/audio_input_provider.hpp",
++   "core/format/include/pulp/format/audio_midi_settings.hpp",
+    "core/format/include/pulp/format/audio_workgroup_client.hpp",
+    "core/format/include/pulp/format/background_task_lane.hpp",
+    "core/format/include/pulp/format/bus_role.hpp",
+@@ -52,6 +53,7 @@
+    "core/format/include/pulp/format/detail/screenshot_capture.hpp",
+    "core/format/include/pulp/format/detail/standalone_audio_capture_rolling_wav.hpp",
+    "core/format/include/pulp/format/detail/standalone_audio_capture_wav.hpp",
++   "core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp",
+    "core/format/include/pulp/format/detail/standalone_audio_probe_json.hpp",
+    "core/format/include/pulp/format/detail/standalone_audio_scope_json.hpp",
+    "core/format/include/pulp/format/detail/standalone_contract_editor.hpp",
+@@ -75,6 +77,7 @@
     "core/format/include/pulp/format/editor_automation.hpp",
     "core/format/include/pulp/format/editor_automation_requests.hpp",
     "core/format/include/pulp/format/editor_automation_result.hpp",
@@ -1877,6 +2335,69 @@ index 1fa7b65289..fb3a649bc8 100644
    public:
      explicit RecordingContractEditor(format::EditorContext& context, format::EditorRole role)
          : role_(role), context_(context) {
+diff --git a/test/test_editor_host.cpp b/test/test_editor_host.cpp
+index 688b9f93a4..bf383b25cd 100644
+--- a/test/test_editor_host.cpp
++++ b/test/test_editor_host.cpp
+@@ -25,9 +25,9 @@
+ #include <limits>
+ #include <memory>
+ #include <stdexcept>
+-#include <thread>
+ #include <string>
+ #include <string_view>
++#include <thread>
+ #include <utility>
+ #include <vector>
+ 
+@@ -1342,6 +1342,47 @@ TEST_CASE("the contract session's other extension ids stay null", "[editor-host]
+     REQUIRE(factory.other == nullptr);
+ }
+ 
++TEST_CASE("a contract session asks its host for the extensions it does not have itself",
++          "[editor-host]") {
++    pulp::state::StateStore store;
++    SilentProcessor processor;
++    struct ContextGrab final : public EditorFactory {
++        bool supports(EditorRole role) const override {
++            return role == EditorRole::editor;
++        }
++        std::unique_ptr<Editor> create(Processor&, EditorContext& given, EditorRole) override {
++            context = &given;
++            return std::make_unique<ProbeEditor>(given);
++        }
++        EditorContext* context = nullptr;
++    } factory;
++    int host_object = 0;
++    std::vector<std::string> asked;
++    ContractEditorSession::HostHooks hooks;
++    hooks.extension = [&](std::string_view id) -> void* {
++        asked.emplace_back(id);
++        return id == "dev.pulp.test.example/1" ? &host_object : nullptr;
++    };
++    auto session = ContractEditorSession::create(processor, store, factory, std::move(hooks),
++                                                 ContractEditorSession::IdleSource::host_driven);
++    REQUIRE(session);
++    REQUIRE(factory.context->query_extension("dev.pulp.test.example/1") == &host_object);
++    REQUIRE(factory.context->query_extension("dev.pulp.test.example/2") == nullptr);
++    REQUIRE(asked ==
++            std::vector<std::string>{"dev.pulp.test.example/1", "dev.pulp.test.example/2"});
++
++    // The session's own ids are never the hook's, not even one it declines.
++    REQUIRE(factory.context->query_extension(native_surface_extension_id) != nullptr);
++    REQUIRE(factory.context->query_extension(editor_offscreen_extension_id) == nullptr);
++    REQUIRE(factory.context->query_extension(editor_keys_after_native_pass_extension_id) ==
++            nullptr);
++    REQUIRE(asked.size() == 2);
++
++    session->disconnect_owner();
++    REQUIRE(factory.context->query_extension("dev.pulp.test.example/1") == nullptr);
++    REQUIRE(asked.size() == 2);
++}
++
+ TEST_CASE("a contract session answers the offscreen extension only when its host asks",
+           "[editor-host]") {
+     pulp::state::StateStore store;
 diff --git a/test/test_standalone_contract_editor_rules.cpp b/test/test_standalone_contract_editor_rules.cpp
 new file mode 100644
 index 0000000000..5f50aebaca
@@ -2042,10 +2563,10 @@ index 0000000000..5f50aebaca
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_events.cpp b/test/test_standalone_contract_editor_sdl_events.cpp
 new file mode 100644
-index 0000000000..ba4129cd0b
+index 0000000000..c7d2e8d2ed
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_events.cpp
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,278 @@
 +// test_standalone_contract_editor_sdl_events.cpp: the contract-editor standalone's SDL loop
 +// without a window: its main-thread task queue, SDL keys as contract keys, and
 +// which keys the app acts on itself.
@@ -2216,7 +2737,7 @@ index 0000000000..ba4129cd0b
 +    constexpr auto alt = format::editor_modifier_alt;
 +    constexpr auto shift = format::editor_modifier_shift;
 +    const auto take = [&](format::EditorKeyEvent event, bool alt_graph = false) {
-+        return keys.take(*session, event, event.character, alt_graph);
++        return keys.take(session.get(), event, event.character, alt_graph);
 +    };
 +
 +    // Space: the editor is asked for the press, the repeats and the release,
@@ -2231,6 +2752,9 @@ index 0000000000..ba4129cd0b
 +    CHECK(plays == 1);
 +    CHECK(std::ranges::count(contract_log().calls, "offer:space") == 3);
 +    CHECK_FALSE(take(press(U' ', ctrl)));
++    // From a settings window it is that window's.
++    CHECK_FALSE(keys.take(nullptr, press(U' ', 0), U' ', false));
++    CHECK(plays == 1);
 +
 +    // Not the app's: no modifier, another modifier, AltGr, a release, no
 +    // character, Quit's key.
@@ -2284,10 +2808,10 @@ index 0000000000..ba4129cd0b
 +    SdlAppKeys keys(std::move(items), {});
 +    for (const char32_t letter : U"acvxyz")
 +        if (letter != 0)
-+            CHECK_FALSE(
-+                keys.take(*session, press(letter, format::editor_modifier_control), letter, false));
-+    CHECK(keys.take(*session, press(U'k', format::editor_modifier_control), U'k', false));
-+    CHECK(keys.take(*session,
++            CHECK_FALSE(keys.take(session.get(), press(letter, format::editor_modifier_control),
++                                  letter, false));
++    CHECK(keys.take(session.get(), press(U'k', format::editor_modifier_control), U'k', false));
++    CHECK(keys.take(session.get(),
 +                    press(U'c', format::editor_modifier_control | format::editor_modifier_alt),
 +                    U'c', false));
 +    bool closed = false;
@@ -2323,10 +2847,10 @@ index 0000000000..ba4129cd0b
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_native.cpp b/test/test_standalone_contract_editor_sdl_native.cpp
 new file mode 100644
-index 0000000000..b64d450564
+index 0000000000..b681ff038e
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_native.cpp
-@@ -0,0 +1,466 @@
+@@ -0,0 +1,469 @@
 +// test_standalone_contract_editor_sdl_native.cpp: the contract-editor standalone on
 +// Windows and Linux with a real window and a real child window in it. The
 +// child treats the keyboard as an editor that owns it does: on Linux it takes
@@ -2734,6 +3258,8 @@ index 0000000000..b64d450564
 +        // `plays` is checked at the end.
 +        {"Space reaches the settings", [] { g_open_settings->type(' ', false); },
 +         [] { return g_settings.spaces == 1; }},
++        {"Ctrl+K works from the settings too", [] { g_open_settings->type('k', true); },
++         [&] { return panel.toggles == 2; }},
 +#if defined(_WIN32)
 +        // Xvfb has no window manager to minimize a window.
 +        {"the shortcut brings minimized settings back",
@@ -2789,16 +3315,17 @@ index 0000000000..b64d450564
 +#else
 +    CHECK(g_child.spaces == 1);
 +#endif
-+    CHECK(panel.toggles == 1);
++    CHECK(panel.toggles == 2);
++    CHECK(g_settings.typed.find('k') == std::string::npos);
 +    CHECK(g_child.parent_at_detach);
 +    CHECK(g_settings.parent_at_detach);
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_window.cpp b/test/test_standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..bc15b6aeec
+index 0000000000..5e78f52635
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,767 @@
+@@ -0,0 +1,953 @@
 +// test_standalone_contract_editor_sdl_window.cpp: the contract-editor standalone's SDL window,
 +// on SDL's dummy video driver with a recording editor. No display is needed, so
 +// it runs on every desktop platform, macOS included, where the app itself uses
@@ -2812,6 +3339,7 @@ index 0000000000..bc15b6aeec
 +#include "support/recording_contract_editor.hpp"
 +
 +#include <pulp/events/main_thread_dispatcher.hpp>
++#include <pulp/format/audio_midi_settings.hpp>
 +#include <pulp/format/contract_editor_session.hpp>
 +#include <pulp/format/editor_drop_target.hpp>
 +#include <pulp/state/store.hpp>
@@ -2967,6 +3495,85 @@ index 0000000000..bc15b6aeec
 +                                           format::EditorRole role) override {
 +        return std::make_unique<DropEditor>(context, role);
 +    }
++};
++
++// Audio/MIDI settings that apply or not as told.
++class FakeAudioMidiSettings final : public format::AudioMidiSettings {
++  public:
++    std::vector<format::AudioMidiSettingRow> rows() const override {
++        return {{format::AudioMidiSetting::buffer_size, "Buffer Size", {"256", "512"}, selected}};
++    }
++    void select(format::AudioMidiSetting, int index) override {
++        selected = index;
++    }
++    std::string latency_text() const override {
++        return "Latency: ?";
++    }
++    void refresh() override {
++        ++refreshes;
++        selected = applied;
++    }
++    bool apply() override {
++        if (works)
++            applied = selected;
++        selected = applied;
++        return works;
++    }
++    bool works = true;
++    int selected = -1, applied = 0, refreshes = 0;
++};
++
++// An Audio/MIDI settings form, and the factory a UI package installs for it.
++// What it does goes to the recording editor's log, as "form ...".
++class SettingsForm final : public format::EditorFactory {
++  public:
++    bool supports(format::EditorRole role) const override {
++        return role == format::EditorRole::editor;
++    }
++    std::unique_ptr<format::Editor> create(format::Processor&, format::EditorContext& given,
++                                           format::EditorRole) override {
++        ++created;
++        context = &given;
++        settings = format::audio_midi_settings_of(given);
++        return std::make_unique<View>(*this);
++    }
++    int created = 0;
++    int idles = 0;
++    format::EditorContext* context = nullptr;
++    format::AudioMidiSettings* settings = nullptr;
++
++  private:
++    class View final : public format::Editor {
++      public:
++        explicit View(SettingsForm& form) : form_(form) {}
++        bool supports_parent(format::NativeParentKind) const override {
++            return true;
++        }
++        bool attach(const format::NativeParent&) override {
++            return true;
++        }
++        void detach() override {
++            contract_log().calls.push_back("form detach");
++        }
++        void invalidate() override {}
++        format::EditorSize size() const override {
++            return {300, 200, 1.0};
++        }
++        bool set_size(const format::EditorSize&) override {
++            return true;
++        }
++        void idle() override {
++            ++form_.idles;
++        }
++        format::KeyDisposition offer_key(const format::EditorKeyEvent& event) override {
++            if (event.key == format::EditorKey::space && event.is_down)
++                contract_log().calls.push_back("form space");
++            return format::KeyDisposition::forward;
++        }
++
++      private:
++        SettingsForm& form_;
++    };
 +};
 +
 +#if defined(__APPLE__)
@@ -3390,6 +3997,112 @@ index 0000000000..bc15b6aeec
 +                                           "Plain Settings\xE2\x80\xA6", "Quit Plain"});
 +}
 +
++TEST_CASE("the SDL standalone opens an installed Audio/MIDI settings form",
++          "[standalone][standalone-sdl-window][settings-form]") {
++    Run run;
++    contract_config().factory_supports_settings = true;
++    FakeAudioMidiSettings settings;
++    SettingsForm form;
++    run.options.settings_form = &form;
++    run.options.settings_form_host = &settings;
++    int plays = 0;
++    run.options.on_transport_key = [&] { ++plays; };
++    std::vector<std::string> menu;
++    run.options.test_on_app_menu = [&](const auto& items) {
++        for (const auto& item : items)
++            menu.push_back(item.title);
++    };
++    // The plug-in's own editors get no access to the app's settings.
++    int given_away = 0;
++    contract_config().on_idle = [&](format::EditorRole, format::EditorContext& context) {
++        given_away += format::audio_midi_settings_of(context) != nullptr ? 1 : 0;
++    };
++    constexpr auto ctrl_alt = static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_ALT);
++    SDL_WindowID form_id = 0, plugin_id = 0;
++    int idles = 0;
++    run.on_frame = [&](int frame) {
++        if (frame == 1) {
++            CHECK(form.created == 0);
++            run.key(SDL_SCANCODE_COMMA, SDL_KMOD_CTRL);
++        }
++        if (frame == 5) {
++            form_id = run.id;
++            REQUIRE(form_id != run.main_id);
++            CHECK(std::string(SDL_GetWindowTitle(run.window)) == "Audio/MIDI Settings");
++            CHECK(form.created == 1);
++            CHECK(form.idles > 0);
++            REQUIRE(form.settings == &settings);
++            CHECK(settings.refreshes == 1);
++            // Space is the form's, and the app's shortcuts work from it.
++            run.key(SDL_SCANCODE_SPACE);
++            run.key(SDL_SCANCODE_COMMA, ctrl_alt);
++        }
++        if (frame == 9) {
++            CHECK(count_calls("form space") == 1);
++            CHECK(plays == 0);
++            plugin_id = run.id;
++            REQUIRE(plugin_id != form_id);
++            CHECK(contract_log().settings_created == 1);
++            // With both windows open: one Apply that works and one that does not.
++            form.settings->select(format::AudioMidiSetting::buffer_size, 1);
++            CHECK(form.settings->apply());
++            settings.works = false;
++            form.settings->select(format::AudioMidiSetting::buffer_size, 0);
++            CHECK_FALSE(form.settings->apply());
++            CHECK(form.settings->rows()[0].selected == 1);
++            idles = form.idles;
++            // An editor's request reaches the open form, and opens no other.
++            CHECK(contract_log().context->host_action({format::HostAction::open_settings}));
++        }
++        if (frame == 13) {
++            CHECK(form.idles > idles);
++            CHECK(form.created == 1);
++            CHECK(form.context->host_action({format::HostAction::close_editor}));
++        }
++        if (frame == 16) {
++            CHECK(SDL_GetWindowFromID(form_id) == nullptr);
++            CHECK(SDL_GetWindowFromID(plugin_id) != nullptr);
++            run.id = plugin_id;
++            run.key(SDL_SCANCODE_COMMA, SDL_KMOD_CTRL); // from the other settings window
++        }
++        if (frame == 20) {
++            CHECK(form.created == 2);
++            CHECK(settings.refreshes == 2);
++            run.close_app(); // with both still open
++        }
++    };
++    REQUIRE(run());
++    CHECK(run.frames == 20);
++    CHECK(given_away == 0);
++    CHECK(count_calls("form detach") == 2);
++    // The form went before the main editor did.
++    REQUIRE_FALSE(contract_log().calls.empty());
++    CHECK(contract_log().calls.back() == "destroyed");
++    CHECK(contract_log().detached_roles.back() == format::EditorRole::editor);
++    CHECK(contract_log().live == 0);
++    CHECK(menu == std::vector<std::string>{"Audio/MIDI Settings\xE2\x80\xA6",
++                                           "Plain Settings\xE2\x80\xA6", "Quit Plain"});
++}
++
++TEST_CASE("an SDL standalone without settings of any kind offers none",
++          "[standalone][standalone-sdl-window][settings-form]") {
++    Run run;
++    std::size_t items = 0;
++    run.options.test_on_app_menu = [&](const auto& menu) { items = menu.size(); };
++    run.on_frame = [&](int frame) {
++        if (frame == 1) {
++            run.key(SDL_SCANCODE_COMMA, SDL_KMOD_CTRL);
++            CHECK_FALSE(contract_log().context->host_action({format::HostAction::open_settings}));
++        }
++        if (frame == 4) {
++            CHECK(run.id == run.main_id);
++            run.close();
++        }
++    };
++    REQUIRE(run());
++    CHECK(items == 1); // Quit
++}
++
 +TEST_CASE("an SDL standalone keeps running when its settings editor cannot open",
 +          "[standalone][standalone-sdl-window]") {
 +    Run run;
@@ -3566,3 +4279,161 @@ index 0000000000..bc15b6aeec
 +    CHECK(unattached.frames == 0);
 +    CHECK(contract_log().live == 0);
 +}
+diff --git a/test/test_standalone_settings_model.cpp b/test/test_standalone_settings_model.cpp
+index 84c4e66ab5..579406570a 100644
+--- a/test/test_standalone_settings_model.cpp
++++ b/test/test_standalone_settings_model.cpp
+@@ -4,12 +4,14 @@
+ #include <catch2/catch_test_macros.hpp>
+ 
+ #include <pulp/format/detail/null_audio_device.hpp>
++#include <pulp/format/detail/standalone_audio_midi_settings.hpp>
+ #include <pulp/format/detail/standalone_settings_window.hpp>
+ #include <pulp/format/standalone.hpp>
+ #include <pulp/format/standalone_settings_model.hpp>
+ 
+ #include <algorithm>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ using namespace pulp;
+@@ -548,6 +550,7 @@ namespace {
+ // Wraps the null device so open() can be made to fail on demand.
+ struct OpenGate {
+     bool fail = false;
++    int refused_buffer = 0; // never a real size
+ };
+ 
+ class GatedDevice final : public audio::AudioDevice {
+@@ -555,7 +558,7 @@ class GatedDevice final : public audio::AudioDevice {
+     GatedDevice(std::unique_ptr<audio::AudioDevice> inner, OpenGate& gate)
+         : inner_(std::move(inner)), gate_(gate) {}
+     bool open(const audio::DeviceConfig& c) override {
+-        return !gate_.fail && inner_->open(c);
++        return !gate_.fail && c.buffer_size != gate_.refused_buffer && inner_->open(c);
+     }
+     void close() override {
+         inner_->close();
+@@ -659,6 +662,106 @@ TEST_CASE("after a failed Apply that could not restore, the next valid Apply res
+     app.stop();
+ }
+ 
++TEST_CASE("a settings form selects, applies and sees a failed Apply undone",
++          "[standalone][settings-model][apply][settings-form]") {
++    using format::AudioMidiSetting;
++    OpenGate gate;
++    format::StandaloneApp app(&make_midi_processor);
++    format::StandaloneMidiTestAccess::install(
++        app, [] { return std::make_unique<FakeMidi>(); },
++        [&gate] { return std::make_unique<GatedSystem>(gate); });
++    app.set_config(apply_test_config());
++    REQUIRE(app.start());
++
++    format::detail::StandaloneAudioMidiSettings settings(app);
++    settings.refresh();
++    const auto row = [&](AudioMidiSetting setting) {
++        for (auto& r : settings.rows())
++            if (r.setting == setting)
++                return r;
++        return format::AudioMidiSettingRow{};
++    };
++    const auto choose_buffer = [&](std::string_view frames) {
++        const auto items = row(AudioMidiSetting::buffer_size).items;
++        for (std::size_t i = 0; i < items.size(); ++i)
++            if (items[i].starts_with(frames))
++                settings.select(AudioMidiSetting::buffer_size, static_cast<int>(i));
++    };
++    const auto buffer = [&] {
++        const auto r = row(AudioMidiSetting::buffer_size);
++        return r.selected < 0 ? std::string() : r.items[static_cast<std::size_t>(r.selected)];
++    };
++    REQUIRE(buffer().starts_with("256"));
++    for (const auto& r : settings.rows())
++        CHECK_FALSE(r.label.empty());
++
++    // A selection is only the form's until it is applied.
++    const auto latency = settings.latency_text();
++    choose_buffer("512");
++    CHECK(buffer().starts_with("512"));
++    CHECK(settings.latency_text() != latency);
++    CHECK(app.config().buffer_size == 256);
++    settings.refresh();
++    CHECK(buffer().starts_with("256"));
++
++    choose_buffer("512");
++    REQUIRE(settings.apply());
++    CHECK(app.config().buffer_size == 512);
++    CHECK(buffer().starts_with("512"));
++
++    gate.refused_buffer = 1024;
++    choose_buffer("1024");
++    REQUIRE(buffer().starts_with("1024"));
++    REQUIRE_FALSE(settings.apply());
++    CHECK(app.is_running());
++    CHECK(app.config().buffer_size == 512);
++    CHECK(buffer().starts_with("512"));
++    app.stop();
++}
++
++TEST_CASE("a settings form has no input row for an app without audio input",
++          "[standalone][settings-model][settings-form]") {
++    using format::AudioMidiSetting;
++    format::StandaloneApp app(&make_midi_processor);
++    format::detail::StandaloneAudioMidiSettings settings(app);
++    const auto offered = [&](bool input) {
++        auto config = apply_test_config();
++        config.supports_audio_input = input;
++        app.set_config(config);
++        settings.refresh();
++        std::vector<AudioMidiSetting> kinds;
++        for (const auto& r : settings.rows())
++            kinds.push_back(r.setting);
++        return kinds;
++    };
++    CHECK(offered(true) == std::vector{AudioMidiSetting::output_device,
++                                       AudioMidiSetting::input_device,
++                                       AudioMidiSetting::sample_rate, AudioMidiSetting::buffer_size,
++                                       AudioMidiSetting::midi_input});
++    CHECK(offered(false) ==
++          std::vector{AudioMidiSetting::output_device, AudioMidiSetting::sample_rate,
++                      AudioMidiSetting::buffer_size, AudioMidiSetting::midi_input});
++}
++
++TEST_CASE("one settings form can be installed", "[standalone][settings-form]") {
++    struct Form final : public format::EditorFactory {
++        bool supports(format::EditorRole role) const override {
++            return role == format::EditorRole::editor;
++        }
++        std::unique_ptr<format::Editor> create(format::Processor&, format::EditorContext&,
++                                               format::EditorRole) override {
++            return {};
++        }
++    } first, second;
++    format::detail::reset_audio_midi_settings_form_for_testing();
++    CHECK(format::detail::audio_midi_settings_form() == nullptr);
++    CHECK(format::install_audio_midi_settings_form(first));
++    CHECK(format::install_audio_midi_settings_form(first));
++    CHECK_FALSE(format::install_audio_midi_settings_form(second));
++    CHECK(format::detail::audio_midi_settings_form() == &first);
++    format::detail::reset_audio_midi_settings_form_for_testing();
++}
++
+ TEST_CASE("stop() and destruction close only this app's settings window",
+           "[standalone][settings-model][lifetime]") {
+     int closed_a = 0;
+diff --git a/tools/scripts/skill_path_map.json b/tools/scripts/skill_path_map.json
+index 71d8df31ba..1b5b8b1b04 100644
+--- a/tools/scripts/skill_path_map.json
++++ b/tools/scripts/skill_path_map.json
+@@ -1044,6 +1044,10 @@
+         "core/format/include/pulp/format/detail/standalone_key_driver.hpp",
+         "core/format/include/pulp/format/detail/standalone_key_schedule.hpp",
+         "core/format/include/pulp/format/detail/standalone_key_sequence.hpp",
++        "core/format/include/pulp/format/audio_midi_settings.hpp",
++        "core/format/src/audio_midi_settings.cpp",
++        "core/format/src/standalone_audio_midi_settings.cpp",
++        "core/format/include/pulp/format/detail/standalone_audio_midi_settings.hpp",
+         "core/format/src/standalone_settings_model.cpp",
+         "core/format/src/standalone_settings_window_mac.mm",
+         "core/format/src/standalone_settings_window_stub.cpp",

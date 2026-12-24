@@ -81,10 +81,9 @@ controls)
 consumer)
   # Install the SDK, hide the checkout, and build and run a project outside it.
   if [ "$2" = vellum ]; then
-    skia=linux-x64; [ "${RUNNER_OS:-}" = Windows ] && skia=windows-x64
-    python3 tools/scripts/fetch_skia_for_release.py $skia --dest external/skia-build 2>&1 | tail -5
-    dir=$PWD; [ "${RUNNER_OS:-}" = Windows ] && dir=$(cygpath -m "$PWD")
-    args=(-DPULP_BUILD_TESTS=OFF -DPULP_ENABLE_GPU=ON -DSKIA_DIR="$dir/external/skia-build"
+    # What Vellum's adapter still needs on Linux and is not on main yet.
+    git apply "$here/adapter-1.patch" "$here/adapter-2.patch"
+    args=(-DPULP_BUILD_TESTS=OFF -DPULP_ENABLE_GPU=ON -DVellum_DIR="$VELLUM_DIR"
       -DPULP_ENABLE_PULP_VELLUM=ON -DPULP_ENABLE_PULP_VELLUM_AUDIO=ON -DPULP_ENABLE_PULP_VELLUM_GRAPH=ON
       -DPULP_ENABLE_PULP_VELLUM_COMPONENTS=ON -DPULP_UI_FROM_VELLUM_IN_TREE=ON)
   else args=(-DPULP_BUILD_TESTS=OFF -DPULP_ENABLE_GPU=OFF); fi
@@ -101,7 +100,7 @@ consumer)
   cd "$work"
   mv ../pulp ../pulp-hidden || echo "NOT HIDDEN: the checkout is still in place"
   compilers=(); [ "${RUNNER_OS:-}" = Windows ] && compilers=(-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl)
-  cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$work/sdk" \
+  cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$work/sdk" -DCONSUMER_MODE="$2" \
     ${compilers[@]+"${compilers[@]}"} 2>&1 | tail -30
   cmake --build build 2>&1 | tail -40 | cut -c1-600
   exe=$(find build -type f \( -name "*ConsumerApp*" -o -name "Consumer App*" \) \( -name "*.exe" -o -perm -u+x ! -name "*.*" \) | head -1)
@@ -114,20 +113,24 @@ consumer)
   done
   grep -q "native window: yes, saved value 0.25" run-1.log
   grep -q "native window: yes, saved value 0.75" run-2.log
-  grep -q "detached after" run-2.log ;;
+  grep -q "detached after" run-2.log
+  # The app's own settings form: opened, applied and seen by the app.
+  grep -q "form: 256 to 512 applied: yes" run-1.log
+  grep -q "app: buffer 512" run-1.log
+  if [ "$2" = vellum ]; then "$here/drive.sh" "$(find "$work/build" -type f -name '*VellumApp*' -perm -u+x ! -name '*.*' | head -1)" "$work"; fi ;;
 commits)
   # Each commit below the last one, by itself: it must build and pass.
-  for i in 1 2 3 4 5 6; do
+  for i in 1 2 3 4 5 6 7 8; do
     git reset -q --hard "$base"
     git apply --index "$here/commit-$i.patch"
     test "$(git write-tree)" = "$(tr -d '\r\n' < "$here/commit-$i.tree")"
     targets=(pulp-test-standalone-contract-editor-sdl)
-    [ $i = 3 ] && targets+=(pulp-test-group-core-standalone)
+    { [ $i = 3 ] || [ $i -ge 7 ]; } && targets+=(pulp-test-group-core-standalone)
     cmake --build build --parallel 4 --target "${targets[@]}" -- -k 0 > "commit-$i.log" 2>&1 || {
       grep -nE "error|FAILED|undefined|unresolved" "commit-$i.log" | cut -c1-400 | head -40; exit 1; }
     for t in "${targets[@]}"; do
       exe=$(find build/test \( -name "$t" -o -name "$t.exe" \) -type f | head -1)
-      filter=(); [ "$t" = pulp-test-group-core-standalone ] && filter=('[standalone-editor-rules]')
+      filter=(); [ "$t" = pulp-test-group-core-standalone ] && filter=('[standalone-editor-rules],[settings-form]')
       PULP_TEST_OFFSCREEN=1 "$exe" ${filter[@]+"${filter[@]}"} > "commit-$i-run.log" 2>&1 || { tail -40 "commit-$i-run.log"; exit 1; }
       echo "=== commit $i, $t: $(grep -E '^All tests' "commit-$i-run.log")"
     done

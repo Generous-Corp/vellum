@@ -1,6 +1,7 @@
 #include <pulp/format/processor.hpp>
 #include <pulp/format/standalone.hpp>
 
+#include <cstdio>
 #include <memory>
 
 using namespace pulp;
@@ -9,7 +10,7 @@ class ConsumerProcessor final : public format::Processor {
   public:
     format::PluginDescriptor descriptor() const override {
         format::PluginDescriptor d;
-        d.name = "Pulp Consumer App";
+        d.name = CONSUMER_NAME;
         d.manufacturer = "Pulp";
         d.bundle_id = "dev.pulp.test.consumer-app";
         d.version = "1.0.0";
@@ -28,5 +29,11 @@ class ConsumerProcessor final : public format::Processor {
 int main() {
     format::StandaloneApp app(
         []() -> std::unique_ptr<format::Processor> { return std::make_unique<ConsumerProcessor>(); });
-    return app.run_with_editor(false) ? 0 : 1;
+    format::StandaloneConfig config;
+    config.buffer_size = 256;
+    app.set_config(config);
+    const bool ran = app.run_with_editor(false);
+    std::printf("app: buffer %d, value %.4f, ran %s\n", app.config().buffer_size,
+                static_cast<double>(app.state().get_value(1)), ran ? "yes" : "no");
+    return ran ? 0 : 1;
 }

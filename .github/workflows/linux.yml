@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   GIT_TERMINAL_PROMPT: "0"
@@ -82,7 +83,21 @@ jobs:
             libasound2-dev libdbus-1-dev libdrm-dev libegl1-mesa-dev libfontconfig1-dev libgbm-dev \
             libgl1-mesa-dev libjack-jackd2-dev libwayland-dev libx11-dev libxext-dev libxfixes-dev \
             libxi-dev libxinerama-dev libxkbcommon-dev libxrandr-dev libxrender-dev libxss-dev \
-            libxtst-dev wayland-protocols
+            libxtst-dev wayland-protocols libxcursor-dev libvulkan-dev libvulkan1 mesa-vulkan-drivers \
+            libfreetype-dev libpng-dev libglib2.0-dev dbus-x11 openbox wmctrl xdotool imagemagick x11-utils
+      - name: The Vellum SDK that run 51672426237 built
+        if: matrix.mode == 'vellum'
+        shell: bash
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP" && mkdir sdk prefix
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/17804765285/zip > sdk.zip && unzip -q sdk.zip -d sdk
+          archive=sdk/vellum-sdk-0.2.12-linux-x64.tar.gz
+          echo "97fcb014cd6783f4e0adad8801d50a6cef9243dd1b15ed90ceb3fdd755e5959c  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C prefix
+          config=$(find "$RUNNER_TEMP/prefix" -name VellumConfig.cmake | head -1); test -n "$config"
+          echo "VELLUM_DIR=$(dirname "$config")" | tee -a "$GITHUB_ENV"
       - name: Pulp at its base with the patch
         shell: bash
         working-directory: ${{ runner.temp }}
@@ -91,3 +106,6 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" consumer ${{ matrix.mode }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() && matrix.mode == 'vellum' }}
+        with: {name: standalone-shots, path: "${{ runner.temp }}/outside/shots", retention-days: 3}
