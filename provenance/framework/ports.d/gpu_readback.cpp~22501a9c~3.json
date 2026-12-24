@@ -1,0 +1,23 @@
+{
+  "framework_path": "framework/core/render/src/gpu_readback.cpp",
+  "change": "scoped",
+  "target": "pulp-render",
+  "origin": "pulp",
+  "pulp_path": "core/render/src/gpu_readback.cpp",
+  "pulp_commits": [
+    "9afcaf948342b8705fa53caf9dfe38ea828c3e7c",
+    "31829c27eeafaface56831aa38c9a7b5c62892c9",
+    "2127ecd31b93d0f53785cab60c81b4cd4a28fdf8"
+  ],
+  "framework_blob": null,
+  "reason": "The Skia M161 mobile closures also compile this source.",
+  "platforms": [
+    "ios-device-arm64",
+    "ios-simulator-arm64",
+    "linux-arm64",
+    "linux-x64",
+    "macos-arm64",
+    "windows-arm64",
+    "windows-x64"
+  ]
+}

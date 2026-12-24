@@ -1,0 +1,18 @@
+{
+  "framework_path": "framework/core/render/src/gpu_compute.cpp",
+  "change": "scoped",
+  "target": "pulp-gpu-device",
+  "origin": "pulp",
+  "pulp_path": "core/render/src/gpu_compute.cpp",
+  "pulp_commits": [
+    "d20bee087367a464eeda0de2561b3d6c5f902618"
+  ],
+  "framework_blob": null,
+  "reason": "The Skia M161 mobile closures also compile this source.",
+  "platforms": [
+    "ios-device-arm64",
+    "ios-simulator-arm64",
+    "linux-arm64",
+    "linux-x64"
+  ]
+}
