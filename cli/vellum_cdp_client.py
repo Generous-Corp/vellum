@@ -32,7 +32,7 @@ CAPTURE_STYLE_NAMES = (
     *(f"border-{corner}-radius" for corner in
       ("top-left", "top-right", "bottom-right", "bottom-left")),
     "font-style",
-    "letter-spacing",
+    "letter-spacing", "opacity",
 )
 DEFAULT_TIMEOUT = 15.0
 ALLOWED_COMMANDS = {
@@ -54,6 +54,21 @@ ALLOWED_COMMANDS = {
     "Page.captureScreenshot",
     "Runtime.evaluate",
 }
+DOCUMENT_CANVAS_EXPRESSION = """(() => {
+  const root = document.documentElement;
+  if (!root) return null;
+  const probe = document.createElement('vellum-document-canvas-probe');
+  probe.style.setProperty('display', 'none', 'important');
+  probe.style.setProperty('color-scheme', getComputedStyle(root).colorScheme, 'important');
+  probe.style.setProperty('background-color', 'Canvas', 'important');
+  root.appendChild(probe);
+  try {
+    return getComputedStyle(probe).backgroundColor;
+  } finally {
+    probe.remove();
+  }
+})()"""
+
 # Runtime.evaluate runs only these fixed expressions, never caller code.
 READINESS_EXPRESSION = (
     "document.readyState === 'complete' && "
@@ -198,7 +213,7 @@ AUTHORED_EVENTS_EXPRESSION = r"""(() => {
     });
 })()"""
 FIXED_EXPRESSIONS = {READINESS_EXPRESSION, CANVAS_DATA_URLS_EXPRESSION, IMAGE_DATA_URLS_EXPRESSION,
-                     AUTHORED_EVENTS_EXPRESSION}
+                     AUTHORED_EVENTS_EXPRESSION, DOCUMENT_CANVAS_EXPRESSION}
 MAX_IMAGE_CAPTURE_BYTES = 64 * 1024 * 1024
 
 
@@ -492,6 +507,14 @@ class CdpClient:
 
     def capture_static_svg_data_urls(self) -> list[dict[str, Any] | None]:
         return self._capture_data_urls(STATIC_SVG_EXPRESSION)
+
+    def capture_document_canvas(self) -> str | None:
+        """Read the browser's Canvas system color after all frame captures."""
+        result = self.command("Runtime.evaluate", {
+            "expression": DOCUMENT_CANVAS_EXPRESSION, "returnByValue": True,
+        }).get("result", {})
+        value = result.get("value")
+        return value if isinstance(value, str) and len(value) <= 64 else None
 
     def capture_authored_events(self) -> list[list[Any]] | None:
         """Return one [tag, events] row per element, or None when the page is over the probe bound.
