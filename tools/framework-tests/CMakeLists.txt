@@ -415,6 +415,9 @@ vellum_add_framework_test(host-pointer-session
 vellum_add_framework_test(pointer-input
     SOURCES pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)
+vellum_add_framework_test(wheel-scroll
+    SOURCES wheel_scroll_test.cpp
+    UNITS Vellum::MirrorView_core)
 
 vellum_add_framework_test(widget-bridge
     SOURCES widget_bridge_test.cpp
