@@ -1328,7 +1328,7 @@ vellum_add_framework_test(widget-bridge-param-model
 # that must also pass (an unexported path, and a run with the resize and the
 # click left out).
 set(_vellum_linux_host_sources linux_atspi_tree_test.cpp linux_sdl_window_x11_test.cpp
-    linux_plugin_view_host_x11_test.cpp)
+    linux_plugin_view_host_x11_test.cpp linux_plugin_view_host_x11_pixels_test.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     find_package(X11 REQUIRED COMPONENTS Xtst)
     vellum_add_framework_test(linux-atspi-tree
@@ -1341,6 +1341,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
         SOURCES linux_plugin_view_host_x11_test.cpp
         UNITS Vellum::MirrorView_core)
     target_link_libraries(vellum-framework-linux-plugin-view-host-x11-test PRIVATE X11::X11 X11::Xtst)
+    # Reads the editor back from the DAW's window, so it needs a GPU.
+    vellum_add_framework_test(linux-plugin-view-host-x11-pixels
+        SOURCES linux_plugin_view_host_x11_pixels_test.cpp
+        UNITS Vellum::MirrorView_core)
+    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-pixels-test PRIVATE X11::X11 X11::Xtst)
+    vellum_framework_gpu_probe(linux-plugin-view-host-x11-pixels)
+    set_tests_properties(vellum.framework.linux-plugin-view-host-x11-pixels PROPERTIES
+        LABELS "framework;linux-host" TIMEOUT 120)
     target_link_libraries(vellum-framework-linux-sdl-window-x11-test PRIVATE X11::X11 X11::Xtst)
     add_test(NAME vellum.framework.linux-sdl-window-x11-control
         COMMAND vellum-framework-linux-sdl-window-x11-test --control)

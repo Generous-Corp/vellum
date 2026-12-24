@@ -1,0 +1,216 @@
+// What a DAW's window shows of an X11 plug-in editor: every check reads pixels
+// back from the X server, so it needs a GPU that can present to an X window.
+// Mesa's lavapipe can, under xvfb-run. The executable exits 77 (skipped)
+// without one.
+
+#include "framework_test.hpp"
+#include "gpu_required.hpp"
+
+#include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/view.hpp>
+
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/extensions/XTest.h>
+#include <unistd.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+
+namespace {
+
+using vellum::canvas::Color;
+using vellum::view::PluginViewHost;
+
+constexpr std::uint32_t kDaw = 0x206040;
+constexpr std::uint32_t kEditor = 0x102030;
+constexpr std::uint32_t kRed = 0xE02010;
+constexpr std::uint32_t kBlue = 0x1040F0;
+constexpr std::uint32_t kYellow = 0xF0D020;
+
+struct Quad : vellum::view::View {
+    std::uint32_t color = kRed;
+    void paint(vellum::canvas::Canvas& canvas) override {
+        canvas.set_fill_color(Color::hex(color));
+        canvas.fill_rect(0, 0, bounds().width, bounds().height);
+    }
+};
+
+// A DAW window on this test's own connection, with the editor's parent at
+// (60, 40) in it. The parent is larger than the editor, so a resize has room.
+class Daw {
+public:
+    explicit Daw(Display* display) : display_(display) {
+        window = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, 640, 480, 0, 0,
+                                     kDaw);
+        XMapWindow(display, window);
+        frame = XCreateSimpleWindow(display, window, 60, 40, 560, 420, 0, 0, kDaw);
+        XMapWindow(display, frame);
+        XSync(display, False);
+    }
+    ~Daw() {
+        XDestroyWindow(display_, window);
+        XSync(display_, False);
+    }
+
+    // The colour the DAW's window shows at a point of the editor.
+    std::uint32_t at(int x, int y) const {
+        XImage* image = XGetImage(display_, window, 60 + x, 40 + y, 1, 1, AllPlanes, ZPixmap);
+        if (!image) return 0xFFFFFFFF;
+        const auto pixel = static_cast<std::uint32_t>(XGetPixel(image, 0, 0)) & 0xFFFFFF;
+        XDestroyImage(image);
+        return pixel;
+    }
+
+    // Presenting is asynchronous: wait up to two seconds for the colour.
+    bool shows(int x, int y, std::uint32_t expected) const {
+        std::uint32_t seen = 0;
+        for (int i = 0; i < 200; ++i) {
+            seen = at(x, y);
+            if (near(seen, expected)) return true;
+            usleep(10000);
+        }
+        std::fprintf(stderr, "  at %d,%d: #%06X, expected #%06X\n", x, y, seen, expected);
+        return false;
+    }
+
+    Window window = 0;
+    Window frame = 0;
+
+private:
+    static bool near(std::uint32_t a, std::uint32_t b) {
+        for (int shift = 0; shift < 24; shift += 8)
+            if (std::abs(static_cast<int>((a >> shift) & 0xFF) -
+                         static_cast<int>((b >> shift) & 0xFF)) > 2)
+                return false;
+        return true;
+    }
+    Display* display_;
+};
+
+Display* shared_display = nullptr;
+
+struct Editor {
+    explicit Editor(Display* display) : daw(display) {
+        root.set_bounds({0, 0, 400, 300});
+        quad = add({100, 75, 100, 75}, kRed);
+        PluginViewHost::Options options;
+        options.size = {400, 300};
+        options.background_rgb = kEditor;
+        host = PluginViewHost::create(root, options);
+        host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(daw.frame)));
+        CHECK(host->is_gpu_backed());
+        CHECK(host->present_first_frame());
+    }
+    Quad* add(vellum::view::Rect bounds, std::uint32_t color) {
+        auto view = std::make_unique<Quad>();
+        view->set_bounds(bounds);
+        view->color = color;
+        auto* raw = view.get();
+        root.add_child(std::move(view));
+        return raw;
+    }
+    // One tick of the plug-in's timer.
+    void tick() { host->advance_frame(now += 1.0 / 60.0); }
+
+    Daw daw;
+    vellum::view::View root;
+    Quad* quad = nullptr;
+    std::unique_ptr<PluginViewHost> host;
+    double now = 1.0;
+};
+
+FRAMEWORK_TEST(x11_pixels_the_editor_shows_inside_the_daws_window) {
+    Editor editor(shared_display);
+    const auto& daw = editor.daw;
+    CHECK(daw.shows(150, 110, kRed));
+    // The quad's edges, one pixel to either side.
+    CHECK(daw.shows(100, 75, kRed));
+    CHECK(daw.shows(199, 149, kRed));
+    CHECK(daw.shows(99, 110, kEditor));
+    CHECK(daw.shows(200, 110, kEditor));
+    CHECK(daw.shows(150, 74, kEditor));
+    CHECK(daw.shows(150, 150, kEditor));
+    // The editor ends where its size does; the DAW's own window goes on.
+    CHECK(daw.shows(0, 0, kEditor));
+    CHECK(daw.shows(399, 299, kEditor));
+    CHECK(daw.shows(400, 150, kDaw));
+    CHECK(daw.shows(200, 300, kDaw));
+    CHECK(daw.shows(-1, 150, kDaw));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_click_shows_on_the_next_tick) {
+    Editor editor(shared_display);
+    CHECK(editor.daw.shows(150, 110, kRed));
+    editor.quad->on_click = [&] {
+        editor.quad->color = kBlue;
+        editor.quad->request_repaint();
+    };
+    editor.tick();
+    int x = 0, y = 0;
+    Window child = None;
+    XTranslateCoordinates(shared_display, editor.daw.frame, DefaultRootWindow(shared_display),
+                          150, 110, &x, &y, &child);
+    XTestFakeMotionEvent(shared_display, DefaultScreen(shared_display), x, y, CurrentTime);
+    XTestFakeButtonEvent(shared_display, 1, True, CurrentTime);
+    XTestFakeButtonEvent(shared_display, 1, False, CurrentTime);
+    XSync(shared_display, False);
+    for (int i = 0; i < 20 && editor.quad->color == kRed; ++i) {
+        editor.host->pump_x_events();
+        usleep(4000);
+    }
+    CHECK(editor.quad->color == kBlue);
+    editor.tick();
+    CHECK(editor.daw.shows(150, 110, kBlue));
+    CHECK(editor.daw.shows(99, 110, kEditor));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_larger_editor_fills_its_new_size) {
+    Editor editor(shared_display);
+    editor.add({450, 310, 40, 30}, kYellow);
+    CHECK(editor.daw.shows(150, 110, kRed));
+    CHECK(editor.daw.shows(470, 325, kDaw));
+    editor.host->set_size(500, 350);
+    editor.host->pump_x_events();
+    editor.tick();
+    CHECK(editor.daw.shows(470, 325, kYellow));
+    CHECK(editor.daw.shows(499, 349, kEditor));
+    CHECK(editor.daw.shows(500, 325, kDaw));
+    CHECK(editor.daw.shows(150, 110, kRed));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_design_viewport_is_drawn_at_the_windows_size) {
+    Editor editor(shared_display);
+    editor.quad->set_bounds({50, 50, 50, 25});
+    editor.host->set_design_viewport(200, 150);  // drawn at twice its size
+    editor.host->pump_x_events();
+    editor.tick();
+    CHECK(editor.daw.shows(150, 125, kRed));
+    CHECK(editor.daw.shows(103, 103, kRed));
+    CHECK(editor.daw.shows(196, 146, kRed));
+    CHECK(editor.daw.shows(96, 125, kEditor));
+    CHECK(editor.daw.shows(204, 125, kEditor));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (framework_test::gpu_forced_unavailable())
+        return framework_test::gpu_unavailable("the GPU is off for this control");
+    shared_display = XOpenDisplay(nullptr);
+    if (!shared_display)
+        return framework_test::gpu_unavailable("no X display (run under xvfb-run)");
+    int event = 0, error = 0, major = 0, minor = 0;
+    if (!XTestQueryExtension(shared_display, &event, &error, &major, &minor))
+        return framework_test::gpu_unavailable("the X server has no XTest extension");
+    {
+        vellum::view::View root;
+        PluginViewHost::Options options;
+        options.size = {64, 64};
+        if (!PluginViewHost::create(root, options)->is_gpu_backed())
+            return framework_test::gpu_unavailable("no GPU presents to this X server");
+    }
+    return framework_test::run_all(argc, argv);
+}
