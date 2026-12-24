@@ -116,8 +116,8 @@ class FetchTest(unittest.TestCase):
         descriptor.update(overrides)
         self.write_descriptor(descriptor)
 
-    def write_descriptor(self, descriptor: dict) -> None:
-        (self.root / fva.DESCRIPTOR_PATH).write_text(json.dumps(descriptor), encoding="utf-8")
+    def write_descriptor(self, descriptor: dict, platform: str = "darwin-arm64") -> None:
+        (self.root / fva.descriptor_path(platform)).write_text(json.dumps(descriptor), encoding="utf-8")
 
     def descriptor(self) -> dict:
         return json.loads((self.root / fva.DESCRIPTOR_PATH).read_text(encoding="utf-8"))
@@ -131,6 +131,156 @@ class FetchTest(unittest.TestCase):
 
     def fetch(self) -> dict:
         return fva.fetch(self.root, REPO, self.out, str(self.gh), self.fetcher)
+
+    LINUX = "linux-arm64"
+    # Another commit than the receipt's, so nothing here can pass on the receipt.
+    LINUX_SHA = "b" * 40
+    LINUX_TAG = f"artifact/pulp-view-audio-linux-arm64/{LINUX_SHA}"
+
+    def write_record(self, key: str = LINUX, *, listed: bool = True, **overrides: object) -> Path:
+        records = self.root / "provenance/framework/platforms"
+        (records / key).mkdir(parents=True, exist_ok=True)
+        path = records / key / "record.json"
+        path.write_text(json.dumps({
+            "schema": "vellum.framework-platform-closure.v1", "platform": key,
+            "pulp_repository": REPO, "pulp_sha": self.LINUX_SHA, **overrides}), encoding="utf-8")
+        (records / "index.json").write_text(json.dumps({
+            "schema": "vellum.framework-platform-index.v1",
+            "platforms": {key: f"provenance/framework/platforms/{key}/record.json"} if listed else {},
+        }), encoding="utf-8")
+        return path
+
+    def pin_linux(self, manifest_platform: object = LINUX, **overrides: object) -> None:
+        """Pin the served assets as the Linux ARM64 release, beside the darwin one."""
+        darwin = (self.root / fva.DESCRIPTOR_PATH).read_bytes()
+        self.manifest.pop("platform", None)
+        if manifest_platform is not None:
+            self.manifest["platform"] = manifest_platform
+        self.manifest["source"]["sha"] = self.manifest["workflow"]["workflow_sha"] = self.LINUX_SHA
+        self.publish(**{"platform": self.LINUX, "release_tag": self.LINUX_TAG,
+                        "source_sha": self.LINUX_SHA, "workflow_sha": self.LINUX_SHA,
+                        "platform_record": f"provenance/framework/platforms/{self.LINUX}/record.json",
+                        **overrides})
+        descriptor = self.descriptor()
+        if "export_receipt" not in overrides:
+            del descriptor["export_receipt"]
+        self.write_descriptor(descriptor, self.LINUX)
+        self.write_record()
+        (self.root / fva.DESCRIPTOR_PATH).write_bytes(darwin)
+
+    def fetch_linux(self) -> dict:
+        return fva.fetch(self.root, REPO, self.out, str(self.gh), self.fetcher, platform=self.LINUX)
+
+    def test_each_platform_is_pinned_by_its_own_descriptor(self) -> None:
+        with self.assertRaisesRegex(fva.Unusable, "linux-arm64 archive is not pinned yet"):
+            self.fetch_linux()
+        self.pin_linux()
+        path = self.root / "provenance/mirror/pulp-view-audio-archive-linux-arm64.json"
+        result = self.fetch_linux()
+        self.assertEqual(result["descriptor_sha256"], sha(path.read_bytes()))
+        self.assertTrue(all(url.startswith(f"https://github.com/{REPO}/releases/download/{self.LINUX_TAG}/")
+                            for url in self.urls))
+        self.assertNotEqual(path.read_bytes(), (self.root / fva.DESCRIPTOR_PATH).read_bytes())
+        self.assertEqual(fva.check_descriptor(self.root, REPO)[0]["release_tag"], TAG)
+
+    def assert_linux_refused(self, error: type[Exception], message: str) -> None:
+        with self.assertRaisesRegex(error, message):
+            self.fetch_linux()
+        self.assertEqual(self.urls, [])
+
+    def test_a_platform_without_a_record_is_refused(self) -> None:
+        self.pin_linux()
+        record = self.write_record(listed=False)
+        self.assert_linux_refused(fva.Unusable, "lists no closure record for linux-arm64")
+        (self.root / "provenance/framework/platforms/index.json").unlink()
+        self.assert_linux_refused(fva.Unusable, "lists no closure record for linux-arm64")
+        self.write_record("linux-x64")
+        self.assert_linux_refused(fva.Unusable, "lists no closure record for linux-arm64")
+        self.write_record()
+        record.unlink()
+        self.assert_linux_refused(fva.Unusable, "cannot read .*linux-arm64/record.json")
+
+    def test_the_receipt_never_stands_in_for_a_platform_record(self) -> None:
+        # Everything a receipt-bound descriptor needs, at the receipt's commit.
+        self.pin_linux(source_sha=PULP_SHA, workflow_sha=PULP_SHA, export_receipt=RECEIPT,
+                       release_tag=f"artifact/pulp-view-audio-linux-arm64/{PULP_SHA}")
+        self.assert_linux_refused(fva.Mismatch, f"source_sha {PULP_SHA} != record pulp_sha {self.LINUX_SHA}")
+        self.write_record(listed=False)
+        self.assert_linux_refused(fva.Unusable, "lists no closure record")
+
+    def test_the_archive_commit_must_be_the_records(self) -> None:
+        self.pin_linux()
+        self.write_record(pulp_sha="c" * 40)
+        self.assert_linux_refused(fva.Mismatch, "source_sha b{40} != record pulp_sha c{40}")
+        self.write_record(pulp_sha=None)
+        self.assert_linux_refused(fva.Mismatch, "!= record pulp_sha None")
+
+    def test_the_record_must_be_this_platforms(self) -> None:
+        self.pin_linux()
+        for change, error, message in (
+                ({"platform": "linux-x64"}, fva.Unusable, "records platform 'linux-x64', not 'linux-arm64'"),
+                ({"schema": "vellum.other.v1"}, fva.Unusable, "is not a vellum.framework-platform-closure.v1"),
+                ({"pulp_repository": "someone/pulp"}, fva.Mismatch, "record repository 'someone/pulp'")):
+            with self.subTest(change=change):
+                self.write_record(**change)
+                self.assert_linux_refused(error, message)
+        self.write_record().write_text("[]", encoding="utf-8")
+        self.assert_linux_refused(fva.Unusable, "is not a vellum.framework-platform-closure.v1")
+
+    def test_a_descriptor_must_name_its_own_record(self) -> None:
+        for named in (None, "provenance/framework/platforms/linux-x64/record.json", RECEIPT):
+            with self.subTest(named=named):
+                self.pin_linux(platform_record=named)
+                self.assert_linux_refused(fva.Mismatch, "descriptor names record")
+
+    def test_a_platform_record_does_not_move_the_darwin_pin(self) -> None:
+        self.write_record()
+        self.publish(source_sha=self.LINUX_SHA, workflow_sha=self.LINUX_SHA,
+                     release_tag=f"artifact/pulp-view-audio/{self.LINUX_SHA}")
+        with self.assertRaisesRegex(fva.Mismatch, "receipt pulp_sha"):
+            self.fetch()
+
+    def test_every_recorded_desktop_platform_has_its_own_release_tag(self) -> None:
+        for platform in ("linux-arm64", "linux-x64", "windows-arm64", "windows-x64"):
+            with self.subTest(platform=platform):
+                self.pin_linux(platform=platform,
+                               release_tag=f"artifact/pulp-view-audio-{platform}/{self.LINUX_SHA}",
+                               platform_record=f"provenance/framework/platforms/{platform}/record.json")
+                pinned = json.loads((self.root / fva.descriptor_path(self.LINUX)).read_text(encoding="utf-8"))
+                self.write_descriptor(pinned, platform)
+                self.write_record(platform)
+                self.assertEqual(fva.check_descriptor(self.root, REPO, platform)[0], pinned)
+
+    def test_a_linux_descriptor_cannot_pin_the_darwin_archive(self) -> None:
+        for change in ({"release_tag": TAG}, {"platform": "darwin-arm64"}, {"platform": "linux-x64"}):
+            with self.subTest(change=change):
+                self.pin_linux(**change)
+                with self.assertRaises(fva.Mismatch):
+                    self.fetch_linux()
+        self.assertEqual(self.urls, [])
+        # The darwin descriptor itself, copied under the Linux name.
+        self.write_descriptor(self.descriptor(), self.LINUX)
+        with self.assertRaisesRegex(fva.Mismatch, "pins platform 'darwin-arm64', not 'linux-arm64'"):
+            self.fetch_linux()
+
+    def test_the_attested_manifest_must_name_the_platform(self) -> None:
+        for recorded in (None, "darwin-arm64", "linux-x64"):
+            with self.subTest(recorded=recorded):
+                self.pin_linux(recorded)
+                self.out = Path(self.tmp.name) / f"out-{recorded}"
+                with self.assertRaisesRegex(fva.Mismatch, "manifest platform .* != 'linux-arm64'"):
+                    self.fetch_linux()
+        self.assertFalse(self.gh_log.exists())
+
+    def test_a_darwin_manifest_may_name_its_platform_but_no_other(self) -> None:
+        self.manifest["platform"] = "darwin-arm64"
+        self.publish()
+        self.fetch()
+        self.manifest["platform"] = self.LINUX
+        self.publish()
+        self.out = Path(self.tmp.name) / "other"
+        with self.assertRaisesRegex(fva.Mismatch, "manifest platform 'linux-arm64' != 'darwin-arm64'"):
+            self.fetch()
 
     def test_a_pinned_published_archive_is_verified(self) -> None:
         result = self.fetch()
@@ -231,7 +381,7 @@ class FetchTest(unittest.TestCase):
 
     def test_a_stale_receipt_reference_is_refused(self) -> None:
         self.publish(export_receipt="provenance/mirror/receipts/old.json")
-        with self.assertRaisesRegex(fva.Mismatch, "newest is"):
+        with self.assertRaisesRegex(fva.Mismatch, "names receipt"):
             self.fetch()
 
     def test_another_release_tag_is_refused(self) -> None:
