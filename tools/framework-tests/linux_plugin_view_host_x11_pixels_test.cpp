@@ -183,8 +183,14 @@ FRAMEWORK_TEST(x11_pixels_a_larger_editor_fills_its_new_size) {
 
 FRAMEWORK_TEST(x11_pixels_a_design_viewport_is_drawn_at_the_windows_size) {
     Editor editor(shared_display);
+    // Under a design viewport the host lays the tree out before it paints, so
+    // the quad needs a layout style: bounds alone would be replaced.
+    editor.quad->set_position(vellum::view::View::Position::absolute);
+    editor.quad->set_left(50);
+    editor.quad->set_top(50);
+    editor.quad->flex().preferred_width = 50;
+    editor.quad->flex().preferred_height = 25;
     editor.host->set_design_viewport(200, 150);  // drawn at twice its size
-    editor.quad->set_bounds({50, 50, 50, 25});   // after the layout that call runs
     editor.host->pump_x_events();
     editor.tick();
     CHECK(editor.daw.shows(150, 125, kRed));
