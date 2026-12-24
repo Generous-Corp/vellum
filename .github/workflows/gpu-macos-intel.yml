@@ -26,7 +26,7 @@ env:
 jobs:
   editor-hosts:
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - name: Check out Vellum
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -72,8 +72,9 @@ jobs:
             -DVELLUM_ENABLE_AUTHORING=OFF \
             -DVELLUM_REQUIRE_GPU=ON \
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
+            -DVELLUM_ENABLE_ADDRESS_SANITIZER=ON \
             -DVELLUM_ENABLE_MIRROR=ON
-          names="mac-sdl-window-wheel plugin-view-host-wheel wheel-scroll"
+          names="plugin-view-host-teardown plugin-view-host-reentrant-paint plugin-view-host-pointer-move host-pointer-session design-frame-host-param wheel-scroll plugin-view-host-wheel mac-sdl-window-wheel stop-input plugin-view-host-stop-input plugin-view-host-key-ownership plugin-view-host-modifier-keys plugin-view-host-stationary-hover plugin-view-host-text-input-frameworks mac-window-host-stationary-hover"
           targets=""
           for name in $names; do targets="$targets vellum-framework-$name-test"; done
           cmake --build build --parallel 3 --target $targets
@@ -85,20 +86,89 @@ jobs:
           set -uo pipefail
           regex="^vellum[.]framework[.]($(echo $NAMES | tr ' ' '|'))(-[a-z-]*required-failure)?$"
           ctest --test-dir build -N -R "$regex"
-          ctest --test-dir build -j1 -V --no-tests=error -R "$regex"
+          export ASAN_OPTIONS=detect_leaks=0:detect_container_overflow=0
+          ctest --test-dir build -j1 -V --no-tests=error -R "$regex" | tee "$RUNNER_TEMP/new.log"
+          [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+          for case in a_reload_during_a_press_leaves_the_host_no_old_view \
+                      a_close_after_the_gestures_ended_ends_none_twice_and_writes_nothing \
+                      a_cancel_ends_a_controls_gesture_once_and_writes_nothing \
+                      a_cancelled_drag_does_not_reorder_a_list \
+                      a_wheel_turn_scrolls_the_sdl_window_like_the_editor_window \
+                      each_wheel_event_of_a_burst_keeps_its_own_kind \
+                      a_list_in_a_window_scrolls_with_the_fingers \
+                      no_view_hears_input_after_it_was_stopped \
+                      no_view_in_an_editor_hears_input_after_it_was_stopped \
+                      a_click_that_still_waits_is_dropped; do
+            grep -q "PASS $case" "$RUNNER_TEMP/new.log" || { echo "::error::$case did not pass"; exit 1; }
+          done
 
-      - name: With the old wheel code
+      # Each change is taken back, and its test has to fail for that reason.
+      - name: Without each protection
         shell: bash
         run: |
-          set -uo pipefail
-          
-          cp .proof/old_wheel_host.cpp framework/core/view/src/sdl_window_host.cpp
-          git add framework
-          git -c user.name=proof -c user.email=proof@invalid commit -qm "old wheel"
-          cmake build > "$RUNNER_TEMP/configure.log" 2>&1 || { cat "$RUNNER_TEMP/configure.log"; exit 1; }
-          cmake --build build --parallel 3 --target vellum-framework-mac-sdl-window-wheel-test || exit 1
-          if ctest --test-dir build -V --no-tests=error -R '^vellum[.]framework[.]mac-sdl-window-wheel$' > "$RUNNER_TEMP/old.log" 2>&1; then
-            echo "::error::the test passes on the old wheel code"; exit 1
-          fi
-          cat "$RUNNER_TEMP/old.log"
-          grep -q "FAIL a_wheel_turn_scrolls_the_sdl_window_like_the_editor_window" "$RUNNER_TEMP/old.log" || { echo "::error::failed for another reason"; exit 1; }
+          set +e -uo pipefail
+          export ASAN_OPTIONS=detect_leaks=0:detect_container_overflow=0
+          view=framework/core/view
+          good="$(git rev-parse HEAD)"
+          bad=0
+          build() { # names of tests
+            git add -A framework
+            git -c user.name=proof -c user.email=proof@invalid commit -qm control || exit 1
+            cmake build > "$RUNNER_TEMP/configure.log" 2>&1 || { cat "$RUNNER_TEMP/configure.log"; exit 1; }
+            local targets="" name
+            for name in "$@"; do targets="$targets vellum-framework-$name-test"; done
+            cmake --build build --parallel 3 --target $targets > "$RUNNER_TEMP/build.log" 2>&1 || { tail -40 "$RUNNER_TEMP/build.log"; exit 1; }
+          }
+          fails() { # label test expected-text...
+            local label="$1" target="$2" log="$RUNNER_TEMP/$1.log" code want; shift 2
+            ctest --test-dir build -j1 -V --no-tests=error -R "^vellum[.]framework[.]$target$" > "$log" 2>&1
+            code=$?
+            echo "== $label: ctest exit $code"
+            grep -E "PASS|FAIL|SKIP|CHECK|scene |Exception|SEGFAULT|AddressSanitizer|^[0-9: ]*#[0-9] " "$log" | cut -c1-200 | head -50
+            [ "$code" -ne 0 ] || { echo "::error::$label passes"; bad=1; }
+            for want in "$@"; do
+              grep -q "$want" "$log" || { echo "::error::$label does not fail with: $want"; bad=1; }
+            done
+          }
+          changed() { git diff --quiet -- "$1" && { echo "::error::nothing changed in $1"; exit 1; }; return 0; }
+
+          sed -i '' 's/^    if (!view_) return nullptr;$/    return view_;/' $view/src/view.cpp; changed $view/src/view.cpp
+          cp .proof/reorder_list.cpp $view/src/reorder_list.cpp
+          cp .proof/reorder_list.hpp $view/include/vellum/view/reorder_list.hpp
+          sed -i '' '/emit_element_changed(drag_, 0.0f);/d' $view/src/design_frame_view.cpp; changed $view/src/design_frame_view.cpp
+          cp .proof/old_wheel_host.cpp $view/src/sdl_window_host.cpp
+          m=$view/platform/mac/window_host_mac.mm
+          sed -i '' 's/static_cast<float>(-event.scrollingDeltaX)/static_cast<float>(event.scrollingDeltaX)/' $m; changed $m
+          build plugin-view-host-teardown host-pointer-session design-frame-host-param mac-sdl-window-wheel plugin-view-host-wheel
+          fails no-liveness-check plugin-view-host-teardown "AddressSanitizer: heap-use-after-free"
+          fails reorder-on-cancel host-pointer-session "FAIL a_cancelled_drag_does_not_reorder_a_list"
+          fails no-write-on-cancel design-frame-host-param "FAIL A cancel puts a press-flash"
+          fails old-sdl-wheel mac-sdl-window-wheel "FAIL a_wheel_turn_scrolls_the_sdl_window_like_the_editor_window"
+          fails old-horizontal-sign plugin-view-host-wheel \
+            "FAIL plug_in_host_marks_a_classic_wheel_tick_as_line_based" \
+            "FAIL plug_in_host_marks_trackpad_style_scrolling_as_precise" \
+            "FAIL a_script_gets_wheel_deltas_in_pixels" \
+            "FAIL a_list_in_an_editor_scrolls_with_the_fingers" \
+            "FAIL a_list_in_a_window_scrolls_with_the_fingers"
+          git checkout "$good" -- framework || exit 1
+
+          # stop_input() that nothing asks about.
+          sed -i '' 's/^    if (!plugin_view_host_ .. !plugin_view_host_->input_stopped()) return false;$/    return false;/' $view/src/view.cpp; changed $view/src/view.cpp
+          build stop-input plugin-view-host-stop-input
+          fails stop-ignored stop-input "FAIL no_view_hears_input_after_it_was_stopped" "FAIL a_drop_from_outside_ends_with_the_input" "FAIL an_open_dropdown_is_forgotten"
+          fails stop-ignored-in-editor plugin-view-host-stop-input "FAIL no_view_in_an_editor_hears_input_after_it_was_stopped" "FAIL a_click_that_still_waits_is_dropped" "FAIL a_key_goes_to_the_host_application_at_once"
+          git checkout "$good" -- framework || exit 1
+
+          # Only the shared routing asks, not the AppKit view and not the removal.
+          sed -i '' 's/^    if (!root || !root->drop_stopped_input()) return root;$/    return root;/' $m; changed $m
+          python3 - <<'PY'
+          p = "framework/core/view/src/view.cpp"
+          s = open(p).read()
+          a = "    collect_removed(collect_removed, *child);\n\n    drop_stopped_input();\n"
+          assert s.count(a) == 1
+          open(p, "w").write(s.replace(a, a.replace("    drop_stopped_input();\n", "")))
+          PY
+          build stop-input plugin-view-host-stop-input
+          fails removal-does-not-ask stop-input "FAIL no_view_hears_input_after_it_was_stopped"
+          fails view-does-not-ask plugin-view-host-stop-input "FAIL no_view_in_an_editor_hears_input_after_it_was_stopped"
+          exit "$bad"
