@@ -188,6 +188,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND TARGET vellum-gpu)
     endif()
 
     add_subdirectory(apps/gpu-native)
+endif()
+
+if(CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$" AND TARGET vellum-gpu)
     add_subdirectory(apps/gpu-adapter-probe)
 endif()
 

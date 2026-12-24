@@ -414,6 +414,8 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         install_tree, (images["provider"],)
     ):
         raise ArtifactError("--skia-archive build did not install the GPU renderer")
+    if target.startswith("linux-") and missing_package_files(install_tree, ("bin/vellum-gpu-adapter-probe",)):
+        raise ArtifactError("--skia-archive build did not install bin/vellum-gpu-adapter-probe")
     if profile.application and not (
         installed_cmake_target(install_tree, "Authoring") and
         not missing_package_files(install_tree, NATIVE_HOST_FILES)
