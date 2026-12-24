@@ -4,8 +4,7 @@
 The workflow runs on three operating systems, so the parts that would need a
 different shell command on each are here: selecting the legs, downloading the
 locked renderer, staging the release files, checking the machine type and
-recording which job built the archive. The release decision is not made here;
-sdk_release_matrix.py judges what this produces, from main's checkout.
+recording which job built the archive. No release decision is made here.
 """
 
 from __future__ import annotations
