@@ -3,10 +3,20 @@
 # Download one pinned file, trying again after an HTTP or network error. CMake's
 # file(DOWNLOAD) makes one attempt and leaves an empty file behind when it
 # fails, so one bad answer failed the configure, and the next one in the same
-# directory too. <file> appears only once its SHA-256 matches the pin.
+# directory too. <file> appears only once its SHA-256 matches the pin. A <file>
+# that is already there is kept if it matches and downloaded again if not, so a
+# build directory with that empty file recovers.
 function(vellum_download_pinned _url _file _sha256)
     set(_attempts 5)
     set(_part "${_file}.part")
+    if(EXISTS "${_file}")
+        file(SHA256 "${_file}" _actual)
+        if(_actual STREQUAL _sha256)
+            return()
+        endif()
+        message(STATUS "${_file} does not match its pinned SHA-256; downloading it again")
+        file(REMOVE "${_file}")
+    endif()
     foreach(_attempt RANGE 1 ${_attempts})
         file(DOWNLOAD "${_url}" "${_part}" TLS_VERIFY ON TIMEOUT 60 STATUS _status)
         list(GET _status 0 _code)

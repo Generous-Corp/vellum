@@ -150,7 +150,7 @@ function(vellum_rmlui_fetch_dependencies)
     if(VELLUM_RMLUI_STB_IMAGE_WRITE)
         file(MAKE_DIRECTORY "${_stb_dir}")
         configure_file("${VELLUM_RMLUI_STB_IMAGE_WRITE}" "${_stb_header}" COPYONLY)
-    elseif(NOT EXISTS "${_stb_header}")
+    else()
         vellum_download_pinned(
             "https://raw.githubusercontent.com/nothings/stb/${VELLUM_RMLUI_STB_COMMIT}/stb_image_write.h"
             "${_stb_header}" "${VELLUM_RMLUI_STB_IMAGE_WRITE_SHA256}")
