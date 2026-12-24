@@ -24,10 +24,10 @@ index dd3b0bb11d..c1c3ff84d4 100644
      src/standalone_panel_installer.cpp
 diff --git a/core/format/include/pulp/format/audio_midi_settings.hpp b/core/format/include/pulp/format/audio_midi_settings.hpp
 new file mode 100644
-index 0000000000..dcfdbd130b
+index 0000000000..f4936b4faa
 --- /dev/null
 +++ b/core/format/include/pulp/format/audio_midi_settings.hpp
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,91 @@
 +#pragma once
 +
 +/// @file audio_midi_settings.hpp
@@ -90,7 +90,9 @@ index 0000000000..dcfdbd130b
 +    virtual void refresh() = 0;
 +    /// Restart audio with the selection and save it. False when it could not
 +    /// start that way; the app then went back to its last working settings.
-+    /// Either way the rows now show the settings the app has.
++    /// That can fail too, and audio is then off until an `apply()` works, so a
++    /// form should say when audio is off. Either way the rows now show the
++    /// settings the app has.
 +    virtual bool apply() = 0;
 +
 +  protected:

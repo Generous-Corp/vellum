@@ -106,6 +106,7 @@ consumer)
   exe=$(find build -type f \( -name "*ConsumerApp*" -o -name "Consumer App*" \) \( -name "*.exe" -o -perm -u+x ! -name "*.*" \) | head -1)
   echo "app: $exe"
   export PULP_AUDIO_DEVICE=null
+  unset CI # with it set, the app is a screenshot tool and opens no window
   run=(); [ "${RUNNER_OS:-}" = Linux ] && run=(xvfb-run -a)
   for n in 1 2; do
     timeout 120 ${run[@]+"${run[@]}"} "$exe" > "run-$n.log" 2>&1 || { cat "run-$n.log"; echo "run $n failed"; exit 1; }

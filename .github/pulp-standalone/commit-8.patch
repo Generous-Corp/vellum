@@ -24,10 +24,10 @@ index dd3b0bb11d..c1c3ff84d4 100644
      src/standalone_panel_installer.cpp
 diff --git a/core/format/include/pulp/format/audio_midi_settings.hpp b/core/format/include/pulp/format/audio_midi_settings.hpp
 new file mode 100644
-index 0000000000..dcfdbd130b
+index 0000000000..f4936b4faa
 --- /dev/null
 +++ b/core/format/include/pulp/format/audio_midi_settings.hpp
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,91 @@
 +#pragma once
 +
 +/// @file audio_midi_settings.hpp
@@ -90,7 +90,9 @@ index 0000000000..dcfdbd130b
 +    virtual void refresh() = 0;
 +    /// Restart audio with the selection and save it. False when it could not
 +    /// start that way; the app then went back to its last working settings.
-+    /// Either way the rows now show the settings the app has.
++    /// That can fail too, and audio is then off until an `apply()` works, so a
++    /// form should say when audio is off. Either way the rows now show the
++    /// settings the app has.
 +    virtual bool apply() = 0;
 +
 +  protected:
@@ -276,19 +278,24 @@ index 0000000000..39b4dd21f2
 +
 +} // namespace pulp::format
 diff --git a/core/format/include/pulp/format/standalone.hpp b/core/format/include/pulp/format/standalone.hpp
-index d05187ae7e..974520cb28 100644
+index d05187ae7e..f3bb127ba7 100644
 --- a/core/format/include/pulp/format/standalone.hpp
 +++ b/core/format/include/pulp/format/standalone.hpp
-@@ -247,7 +247,8 @@ public:
+@@ -247,9 +247,11 @@ public:
      /// opener `open_settings_window()` calls. The default is the native
      /// Audio/MIDI window of a standalone without a view layer, built on
      /// `StandaloneSettingsModel`; it is available on macOS and declines
 -    /// elsewhere. An app with its own settings UI replaces it here, and the
+-    /// contract editor's "Audio/MIDI Settings…" menu item (Cmd+,) and an
+-    /// editor's `HostAction::open_settings` request both reach it.
 +    /// elsewhere, where the contract editor's window opens an installed
-+    /// settings form itself (audio_midi_settings.hpp). An app with its own settings UI replaces it here, and the
-     /// contract editor's "Audio/MIDI Settings…" menu item (Cmd+,) and an
-     /// editor's `HostAction::open_settings` request both reach it.
++    /// settings form itself (audio_midi_settings.hpp). An app with its own
++    /// settings UI replaces it here, and the contract editor's "Audio/MIDI
++    /// Settings…" menu item (Cmd+,) and an editor's `HostAction::open_settings`
++    /// request both reach it.
      void set_settings_window_opener(SettingsWindowOpener opener) {
+         settings_window_opener_ = std::move(opener);
+     }
 diff --git a/core/format/src/audio_midi_settings.cpp b/core/format/src/audio_midi_settings.cpp
 new file mode 100644
 index 0000000000..27df1fa15c

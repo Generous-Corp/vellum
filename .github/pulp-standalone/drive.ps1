@@ -2,6 +2,7 @@
 param([string]$App, [string]$Work)
 $ErrorActionPreference = 'Stop'
 $env:PULP_AUDIO_DEVICE = 'null'
+Remove-Item Env:CI -ErrorAction SilentlyContinue
 $out = "$Work\vellum-app.log"; $err = "$Work\vellum-app.err"
 $p = Start-Process -FilePath $App -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
 $null = $p.Handle

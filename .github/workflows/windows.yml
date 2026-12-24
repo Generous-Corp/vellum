@@ -101,14 +101,23 @@ jobs:
             "$url" --output "$archive"
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
-      - name: Vellum's SDK from this branch
+      # Main's Windows record is still for the previous Skia. This is the last
+      # commit whose own Windows build was green, with the record that matches.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.mode == 'vellum'
+        with:
+          persist-credentials: false
+          ref: 11a4030e714165a8c95e2f987c45da62cbe4b11e
+          path: sdk-src
+      - name: Vellum's SDK from the last green Windows build
         if: matrix.mode == 'vellum'
         shell: bash
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/sdk"
-          python scripts/build_sdk_artifact.py --repo "$GITHUB_WORKSPACE" --output-dir "$out" \
-            --source-commit "$GITHUB_SHA" --target windows-x64 \
+          cd sdk-src
+          python scripts/build_sdk_artifact.py --repo "$PWD" --output-dir "$out" \
+            --source-commit "$(git rev-parse HEAD)" --target windows-x64 \
             --skia-archive "$VELLUM_SKIA_ARCHIVE" --graphics on > "$RUNNER_TEMP/sdk-build.log" 2>&1 \
             || { grep -nE "error|Error|FAILED|refus" "$RUNNER_TEMP/sdk-build.log" | cut -c1-300 | head -30; tail -40 "$RUNNER_TEMP/sdk-build.log" | cut -c1-300; exit 1; }
           mkdir "$RUNNER_TEMP/prefix"

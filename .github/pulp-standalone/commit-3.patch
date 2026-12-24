@@ -1859,10 +1859,10 @@ index 0000000000..ba4129cd0b
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_window.cpp b/test/test_standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000..9d7e292ad1
+index 0000000000..efdc2322b0
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,501 @@
+@@ -0,0 +1,502 @@
 +// test_standalone_contract_editor_sdl_window.cpp: the contract-editor standalone's SDL window,
 +// on SDL's dummy video driver with a recording editor. No display is needed, so
 +// it runs on every desktop platform, macOS included, where the app itself uses
@@ -2278,7 +2278,8 @@ index 0000000000..9d7e292ad1
 +    };
 +    REQUIRE(run());
 +    CHECK(run.frames == 7);
-+    CHECK(menu == std::vector<std::string>{"Audio/MIDI Settings\xE2\x80\xA6", "Typing", "Quit Plain"});
++    CHECK(menu ==
++          std::vector<std::string>{"Audio/MIDI Settings\xE2\x80\xA6", "Typing", "Quit Plain"});
 +    CHECK(panel.had_window == std::vector<bool>{true, false});
 +}
 +
