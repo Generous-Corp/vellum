@@ -11,12 +11,12 @@
 #include <vellum/graphics/token_receipts.hpp>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -29,12 +29,10 @@ namespace harness = vellum::graphics::capture_harness;
 namespace hooks = vellum::graphics::testing;
 
 int failures = 0;
-std::string raw_text();
 
 void expect(bool condition, const std::string& what, const std::string& detail = {}) {
     std::cout << (condition ? "PASS " : "FAIL ") << what;
     if (!detail.empty()) std::cout << ": " << detail;
-    std::cout << raw_text();
     std::cout << '\n';
     if (!condition) ++failures;
 }
@@ -940,34 +938,11 @@ Scene plain_scene(float width, float height) {
     return scene;
 }
 
-struct RawRun final {
-    int frames = 0, one_level = 0, more = 0, over = 0;
-    std::size_t most_pixels = 0;
-    int most_levels = 0;
-} raw;
-std::string raw_text() {
-    std::ostringstream out;
-    out << " RAW frames=" << raw.frames << " one_level=" << raw.one_level << " more_levels=" << raw.more
-        << " over=" << raw.over << " most_pixels=" << raw.most_pixels << " most_levels=" << raw.most_levels;
-    raw = {};
-    return out.str();
-}
-
 bool identical(const Capture& expected, SkiaDawnSurface& partial, std::string& message) {
     const auto actual = capture(partial);
     if (!expected.ok || !actual.ok) {
         message = expected.error + actual.error;
         return false;
-    }
-    const auto c = harness::compare_pixels(expected.result.rgba, expected.result.pixel_width,
-        expected.result.pixel_height, actual.result.rgba, actual.result.pixel_width,
-        actual.result.pixel_height);
-    ++raw.frames;
-    if (c.differing_pixels != 0) {
-        ++(c.max_channel_delta > 1 ? raw.more : raw.one_level);
-        if (c.max_channel_delta > 1 || c.differing_pixels > c.pixel_count / 10000U) ++raw.over;
-        raw.most_pixels = std::max(raw.most_pixels, c.differing_pixels);
-        raw.most_levels = std::max(raw.most_levels, c.max_channel_delta);
     }
     const auto verdict = harness::assert_redraw_identical(expected.result, actual.result);
     message = verdict.message;
@@ -2654,16 +2629,151 @@ void faded_group_shadow_tails() {
     }
 }
 
+// ---- throwaway probe ----
+harness::PixelComparison raw(const Capture& a, const Capture& b) {
+    return harness::compare_pixels(a.result.rgba, a.result.pixel_width, a.result.pixel_height,
+                                   b.result.rgba, b.result.pixel_width, b.result.pixel_height);
+}
+std::set<std::size_t> positions(const Capture& a, const Capture& b) {
+    std::set<std::size_t> out;
+    for (std::size_t i = 0; i < a.result.rgba.size() && i < b.result.rgba.size(); ++i)
+        if (a.result.rgba[i] != b.result.rgba[i]) out.insert(i / 4);
+    return out;
+}
+std::string counts(const harness::PixelComparison& c) {
+    return std::to_string(c.differing_pixels) + "px/" + std::to_string(c.max_channel_delta) + "lv";
+}
+void cache_probe() {
+    const FadedShadowShape shapes[]{{"untransformed", 0.0F, 1.0F}, {"rotated", 30.0F, 1.0F},
+                                    {"scaled", 0.0F, 1.7F}, {"rotated and scaled", 20.0F, 1.4F}};
+    for (const float scale : {1.0F, 2.0F}) for (const auto& shape : shapes) {
+        const Scene scene = faded_shadow_scene(shape, 16.0F, false);
+        auto plain = make_surface(220, 170, scale);
+        auto cached = make_surface(220, 170, scale, true);
+        auto swept = make_surface(220, 170, scale, true);
+        std::string error;
+        plain->render(scene, &error);
+        const auto u = capture(*plain);
+        std::ostringstream out;
+        Capture k;
+        for (int i = 0; i < 4; ++i) {
+            cached->render(scene, &error);
+            const auto stats = cached->layer_cache_stats();
+            k = capture(*cached);
+            out << " full#" << i << " hits=" << stats.hits << " builds=" << stats.builds << " vs plain " << counts(raw(u, k));
+        }
+        const auto where = positions(u, k);
+        std::size_t most_plain = 0, most_cached = 0; int same_set = 0, edges = 0, hit_frames = 0;
+        const PixelRect frame = frame_rect(scene, scale);
+        for (const bool vertical : {true, false})
+            for (std::int32_t edge = 1; edge < (vertical ? frame.right : frame.bottom); edge += 5) {
+                DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
+                damage.add(vertical ? PixelRect{edge, 0, frame.right, frame.bottom} : PixelRect{0, edge, frame.right, frame.bottom});
+                swept->render(scene, &error); swept->render(scene, damage, &error);
+                if (swept->layer_cache_stats().hits > 0) ++hit_frames;
+                const auto p = capture(*swept);
+                most_plain = std::max(most_plain, raw(u, p).differing_pixels);
+                most_cached = std::max(most_cached, raw(k, p).differing_pixels);
+                if (positions(u, p) == where) ++same_set;
+                ++edges;
+            }
+        Scene after = scene;
+        node(after, "faded/back").fill = Color::hex(0xF97316);
+        auto after_full = make_surface(220, 170, scale, true);
+        after_full->render(after, &error); after_full->render(after, &error);
+        const auto want = capture(*after_full);
+        auto cut = make_surface(220, 170, scale, true);
+        cut->render(scene, &error); cut->render(scene, &error);
+        DamageRegion small(frame, {.full_repaint_fraction = 2.0}); small.add({0, 0, 8, 8});
+        cut->render(after, small, &error);
+        std::cout << "CACHE @" << scale << " " << shape.name << out.str() << " | partial: vs plain max " << most_plain
+                  << " vs cached full max " << most_cached << " same positions " << same_set << "/" << edges
+                  << " hit frames " << hit_frames << " | small damage vs cached full " << counts(raw(want, capture(*cut)))
+                  << " " << describe(cut->frame_stats()) << "\n";
+    }
+}
+void rename_ids(SceneNode& n, const std::string& prefix) {
+    n.id = prefix + n.id;
+    for (auto& c : n.children) rename_ids(c, prefix);
+}
+Scene tiled(const std::function<Scene(float, float)>& make, int columns) {
+    Scene out = grouped_version(make(400.0F, 300.0F));
+    out.root.children.clear();
+    const float w = 400.0F / static_cast<float>(columns), h = 300.0F / static_cast<float>(columns);
+    for (int i = 0; i < columns * columns; ++i) {
+        Scene one = make(w, h);
+        for (auto& child : one.root.children) {
+            rename_ids(child, "t" + std::to_string(i) + "/");
+            child.bounds.x += w * static_cast<float>(i % columns);
+            child.bounds.y += h * static_cast<float>(i / columns);
+            out.root.children.push_back(child);
+        }
+    }
+    return out;
+}
+void strength(const std::string& name, const Scene& scene, float scale, hooks::PartialRedrawRules off) {
+    auto full = make_surface(400, 300, scale);
+    auto partial = make_surface(400, 300, scale);
+    std::string error;
+    if (!full->render(scene, &error)) { std::cout << "STRENGTH " << name << " " << error << "\n"; return; }
+    const auto expected = capture(*full);
+    const PixelRect frame = frame_rect(scene, scale);
+    std::size_t most[2]{}; int level[2]{}, over[2]{}, edges = 0;
+    const std::size_t cap = expected.result.rgba.size() / 4 / 10000;
+    for (const bool vertical : {true, false})
+        for (std::int32_t edge = 3; edge < (vertical ? frame.right : frame.bottom); edge += 23, ++edges)
+            for (const int cut : {0, 1}) {
+                std::optional<RulesOverride> rules;
+                if (cut) rules.emplace(off);
+                DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
+                damage.add(vertical ? PixelRect{edge, 0, frame.right, frame.bottom} : PixelRect{0, edge, frame.right, frame.bottom});
+                if (!partial->render(scene, &error) || !partial->render(scene, damage, &error)) { std::cout << "STRENGTH " << name << " " << error << "\n"; return; }
+                const auto c = raw(expected, capture(*partial));
+                most[cut] = std::max(most[cut], c.differing_pixels);
+                level[cut] = std::max(level[cut], c.max_channel_delta);
+                if (c.differing_pixels > cap || c.max_channel_delta > 1) ++over[cut];
+            }
+    std::cout << "STRENGTH " << name << " @" << scale << " cap " << cap << ": rules on max " << most[0] << "px/" << level[0]
+              << "lv over " << over[0] << "; cut max " << most[1] << "px/" << level[1] << "lv over " << over[1] << " of " << edges << std::endl;
+}
+void control_probe() {
+    cache_probe();
+    const struct { GradientKind kind; const char* name; } kinds[]{{GradientKind::radial, "radial"}, {GradientKind::two_circle_radial, "two-circle"}, {GradientKind::conic, "conic"}};
+    for (const auto& kind : kinds) {
+        Scene whole = gradient_kind_scene(kind.kind, GradientSpread::pad);
+        whole.root.children.back().bounds = {2.0F, 2.0F, 396.0F, 296.0F};
+        strength(std::string(kind.name) + " whole frame", whole, 2.0F, {.enclose_interpolated_fills = false});
+        Scene stack = whole;
+        for (int i = 0; i < 6; ++i) {
+            SceneNode extra = whole.root.children.back();
+            extra.id = "stack-" + std::to_string(i);
+            extra.fill = Color::rgba(0.0F, 0.0F, 0.0F, 0.0F);
+            for (auto& stop : extra.fill_gradients.front().stops) stop.color.alpha = 0.5F;
+            extra.fill_gradients.front().center_x = 0.1F + 0.15F * static_cast<float>(i);
+            extra.fill_gradients.front().angle_degrees += 31.0F * static_cast<float>(i);
+            stack.root.children.push_back(extra);
+        }
+        strength(std::string(kind.name) + " stack of 7", stack, 2.0F, {.enclose_interpolated_fills = false});
+    }
+    strength("combined scene fills", base_scene(400.0F, 300.0F), 2.0F, {.enclose_interpolated_fills = false});
+    for (const float scale : {1.0F, 2.0F}) for (const int n : {1, 2, 4, 8}) {
+        strength("clips tiled " + std::to_string(n), tiled(harness::fixtures::clip_nested, n), scale, {.enclose_clips = false});
+        if (n < 8) strength("luminance tiled " + std::to_string(n), tiled(harness::fixtures::mask_luminance, n), scale, {.enclose_interpolated_fills = false, .enclose_group_layers = false});
+    }
+    for (const float blur : {10.0F, 40.0F}) {
+        Scene scene = plain_scene(400.0F, 300.0F);
+        scene.root.children.push_back({.id = "layered", .kind = SceneNode::Kind::rectangle, .bounds = {60.0F, 50.0F, 280.0F, 200.0F},
+            .fill = Color::hex(0x38BDF8),
+            .box_shadows = {{.offset_x = 4.0F, .offset_y = 4.0F, .blur_radius = blur, .color = Color::rgba(1.0F, 1.0F, 1.0F, 0.9F)},
+                            {.offset_x = -3.0F, .offset_y = 2.0F, .blur_radius = blur * 1.5F, .color = Color::rgba(1.0F, 0.0F, 0.0F, 0.9F)}},
+            .corner_radius = 60.0F, .opacity = 0.55F});
+        strength("self layer blur " + std::to_string(static_cast<int>(blur)), scene, 2.0F, {.enclose_own_layers = false});
+    }
+}
+
 }  // namespace
 
 int rectangle_batch_checks(bool run_benchmark);
-
-void section(const char* name) {
-    static auto last = std::chrono::steady_clock::now();
-    const auto now = std::chrono::steady_clock::now();
-    std::cout << "SECTION " << std::chrono::duration<double>(now - last).count() << " s " << name << std::endl;
-    last = now;
-}
 
 int main(int argc, char** argv) {
     if (argc > 1 && (std::string(argv[1]) == "--rectangle-batches" ||
@@ -2686,48 +2796,49 @@ int main(int argc, char** argv) {
                               : std::string("every edge"))
                       << '\n';
         }
-        scripted_sequence(400, 300, 1.0F); section("scripted_sequence(400, 300, 1.0F)");
-        scripted_sequence(400, 300, 2.0F); section("scripted_sequence(400, 300, 2.0F)");
-        host_invalidation(); section("host_invalidation()");
-        recreation_and_failure(); section("recreation_and_failure()");
-        explicit_damage(); section("explicit_damage()");
-        capture_after_failure(); section("capture_after_failure()");
-        mismatched_damage_frame(); section("mismatched_damage_frame()");
-        device_loss(); section("device_loss()");
-        command_extents(); section("command_extents()");
-        damage_model_version_gate(); section("damage_model_version_gate()");
-        compositing_sequence(400, 300, 1.0F); section("compositing_sequence(400, 300, 1.0F)");
-        compositing_sequence(400, 300, 2.0F); section("compositing_sequence(400, 300, 2.0F)");
-        cached_compositing_sequence(400, 300, 1.0F); section("cached_compositing_sequence(400, 300, 1.0F)");
-        cached_compositing_sequence(400, 300, 2.0F); section("cached_compositing_sequence(400, 300, 2.0F)");
-        path_scenes(); section("path_scenes()");
-        whole_path_enclosure(); section("whole_path_enclosure()");
-        stroke_outset_negative_control(); section("stroke_outset_negative_control()");
-        oscillating_stroke_damage(); section("oscillating_stroke_damage()");
-        path_corner_enclosure(); section("path_corner_enclosure()");
-        empty_path_extent(); section("empty_path_extent()");
-        self_layer_enclosure(); section("self_layer_enclosure()");
-        interpolated_fill_sweep(); section("interpolated_fill_sweep()");
-        gradient_kind_sweeps(); section("gradient_kind_sweeps()");
-        multisampling_cross_pass(); section("multisampling_cross_pass()");
-        large_path(); section("large_path()");
-        transformed_blur_reach_sweep(); section("transformed_blur_reach_sweep()");
-        grouping_sweeps(); section("grouping_sweeps()");
-        faded_group_shadow_tails(); section("faded_group_shadow_tails()");
+        if (argc > 1 && std::string(argv[1]) == "--control-probe") { control_probe(); return 0; }
+        scripted_sequence(400, 300, 1.0F);
+        scripted_sequence(400, 300, 2.0F);
+        host_invalidation();
+        recreation_and_failure();
+        explicit_damage();
+        capture_after_failure();
+        mismatched_damage_frame();
+        device_loss();
+        command_extents();
+        damage_model_version_gate();
+        compositing_sequence(400, 300, 1.0F);
+        compositing_sequence(400, 300, 2.0F);
+        cached_compositing_sequence(400, 300, 1.0F);
+        cached_compositing_sequence(400, 300, 2.0F);
+        path_scenes();
+        whole_path_enclosure();
+        stroke_outset_negative_control();
+        oscillating_stroke_damage();
+        path_corner_enclosure();
+        empty_path_extent();
+        self_layer_enclosure();
+        interpolated_fill_sweep();
+        gradient_kind_sweeps();
+        multisampling_cross_pass();
+        large_path();
+        transformed_blur_reach_sweep();
+        grouping_sweeps();
+        faded_group_shadow_tails();
         for (const bool cached : {false, true}) {
-            grouping_sequence(1.0F, cached); section("grouping_sequence(1.0F, cached)");
-            grouping_sequence(2.0F, cached); section("grouping_sequence(2.0F, cached)");
+            grouping_sequence(1.0F, cached);
+            grouping_sequence(2.0F, cached);
         }
-        grouping_damage_controls(); section("grouping_damage_controls()");
-        blend_sweeps(); section("blend_sweeps()");
+        grouping_damage_controls();
+        blend_sweeps();
         for (const bool cached : {false, true}) {
-            blend_sequence(1.0F, cached); section("blend_sequence(1.0F, cached)");
-            blend_sequence(2.0F, cached); section("blend_sequence(2.0F, cached)");
+            blend_sequence(1.0F, cached);
+            blend_sequence(2.0F, cached);
         }
-        blend_damage_controls(); section("blend_damage_controls()");
+        blend_damage_controls();
         for (const bool cached : {false, true}) {
-            theme_switch_sequence(1.0F, cached); section("theme_switch_sequence(1.0F, cached)");
-            theme_switch_sequence(2.0F, cached); section("theme_switch_sequence(2.0F, cached)");
+            theme_switch_sequence(1.0F, cached);
+            theme_switch_sequence(2.0F, cached);
         }
     } catch (const std::exception& exception) {
         std::cerr << "FAIL " << exception.what() << '\n';

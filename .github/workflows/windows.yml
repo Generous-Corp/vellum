@@ -56,11 +56,6 @@ jobs:
       matrix:
         include:
           - arch: x64
-            asan: 'ON'
-            runs_on: '["windows-2022"]'
-            renderer_platform: windows-x64
-            mirror_gpu: 'ON'
-          - arch: x64
             asan: 'DIAG'
             runs_on: '["windows-2022"]'
             renderer_platform: windows-x64
@@ -162,9 +157,7 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          targets=(vellum-framework-widget-bridge-test vellum-skia-icu-data)
-          if [ "$ASAN" = ON ]; then targets+=(vellum-framework-scripted-ui-param-model-test)
-          else targets+=(vellum-wgsl-validate vellum-partial-present-test vellum-scene-capture-harness-test); fi
+          targets=(vellum-partial-present-test vellum-skia-icu-data)
           cmake --build build-windows --config Release --parallel 4 --target "${targets[@]}"
 
       - name: Diagnose
@@ -172,24 +165,9 @@ jobs:
         shell: bash
         run: |
           set +e -uo pipefail
-          bin="$PWD/build-windows/bin/Release"; export PATH="$bin:$PATH"; status=0
-          echo "=== provider map, ordinary Release build"
-          cmake "-DMAP=$(cygpath -m "$PWD/build-windows/vellum-skia-dawn-provider-Release.map")" -P gpu-runtime/tests/check_windows_std_exceptions.cmake 2>&1 | cut -c1-300
-          [ "${PIPESTATUS[0]}" = 0 ] && echo "MAP CHECK PASSED" || { status=1; echo "MAP CHECK FAILED"; }
-          bridge="$(find build-windows -name vellum-framework-widget-bridge-test.exe | head -1)"
-          for reserve in off 256 224 192 160 128 96 64 48 32 16; do
-            for c in endless_script_recursion_is_a_script_error a_dispatch_nested_past_the_depth_cap_is_refused_and_reported an_error_hook_that_dispatches_cannot_reenter_the_depth_cap; do
-              VELLUM_QJS_PROBE=$reserve "$bridge" --cases $c > out.txt 2>&1; echo "RESERVE $reserve KB $c exit $?"
-            done
-            VELLUM_QJS_PROBE=$reserve "$bridge" > out.txt 2>&1; echo "RESERVE $reserve KB all exit $? $(tail -1 out.txt)"
-          done
-          echo "=== wgsl"
-          ctest --test-dir build-windows -C Release -V -R 'wgsl-validate' --timeout 120 2>&1 | tail -60 | cut -c1-300
-          echo "=== capture harness"
-          ctest --test-dir build-windows -C Release --output-on-failure -R 'scene-capture-harness|capture-harness' --timeout 300 2>&1 | tail -30 | cut -c1-300
-          ctest --test-dir build-windows -C Release --output-on-failure -R '^vellum[.]gpu[.]partial-present$' --timeout 3000 -V > out.txt 2>&1; echo "partial-present exit $?"
-          grep -aE '(FAIL|SECTION|RAW|control|SWEEPS|NOT TESTED|Passed|Failed|passed|failed)' out.txt | cut -c1-600
-          exit "$status"
+          export PATH="$PWD/build-windows/bin/Release:$PATH"
+          exe="$(find build-windows -name vellum-partial-present-test.exe | head -1)"
+          "$exe" --control-probe 2>&1 | cut -c1-900; exit "${PIPESTATUS[0]}"
 
       - name: Which copies of the standard exceptions the provider holds
         if: matrix.asan == 'ON'
