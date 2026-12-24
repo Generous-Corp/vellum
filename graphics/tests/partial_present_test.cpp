@@ -1369,6 +1369,10 @@ void interpolated_fill_sweep() {
          .needs_partial = false,
          .needs_exact = true},
         sweep);
+    // The rule also redraws meshes whole, but nothing here shows that they need
+    // it: without the rule 0 of 1398 edges differ, on Apple's GPU and on Windows'
+    // software adapter. So this sweep has no proven control and says NOT TESTED.
+    // The rule's part for meshes can go if that stays so.
     Scene meshes = plain_scene(400.0F, 300.0F);
     for (const auto& child : harness::fixtures::combined(400.0F, 300.0F).root.children) {
         if (child.kind == SceneNode::Kind::mesh) meshes.root.children.push_back(child);
