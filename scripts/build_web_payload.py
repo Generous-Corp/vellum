@@ -15,7 +15,7 @@ import tempfile
 from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from install_core import web_view_problem  # noqa: E402
+from install_core import payload_contamination_findings, web_view_problem  # noqa: E402
 
 
 SCHEMA = "vellum.web-payload.v1"
@@ -92,6 +92,9 @@ def stage_view(repo: Path, build_dir: Path, staging: Path, consumer_build: Path)
         raise WebPayloadError(f"the View library names a folder of this build: {leaking[0]}")
     if problem := web_view_problem({path.relative_to(staging).as_posix() for path in paths}):
         raise WebPayloadError(f"the View library has the wrong files: {problem}")
+    for path in sorted(view.rglob("*.cmake")):
+        for found in payload_contamination_findings(f"web/{path.relative_to(staging).as_posix()}", path.read_bytes()):
+            raise WebPayloadError(f"the installer would refuse {path.name}: {found['rule']} ({found['match']})")
     include = view / "include"
     shipped = {path.relative_to(include).as_posix() for path in (include / "vellum").rglob("*") if path.is_file()}
     if differing := sorted(shipped ^ expected_headers(repo)):
