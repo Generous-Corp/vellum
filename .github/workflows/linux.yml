@@ -209,6 +209,23 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The SDK validation proves the mirror's view unit inert against
+          # this archive's symbols, so it has to be the Linux ARM64 build.
+          python3 -I tools/mirror/fetch_view_audio_archive.py \
+            --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp \
+            --platform linux-arm64 \
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" \
+            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
+            "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
+
       - name: Build and validate the installed Linux ARM64 SDK smoke
         env:
           CCACHE_DISABLE: "1"
@@ -228,7 +245,8 @@ jobs:
           python3 scripts/verify_sdk_artifact.py \
             --archive "$archive" --checksums "$sdk_dir/SHA256SUMS" --json \
             > "$RUNNER_TEMP/linux-arm64-sdk-verification.json"
-          python3 - "$archive" "$RUNNER_TEMP/linux-arm64-sdk-verification.json" "$RUNNER_TEMP" "$GITHUB_WORKSPACE" <<'PY'
+          python3 - "$archive" "$RUNNER_TEMP/linux-arm64-sdk-verification.json" "$RUNNER_TEMP" "$GITHUB_WORKSPACE" \
+            "$VELLUM_VIEW_AUDIO_ARCHIVE" <<'PY'
           import json
           import platform
           import sys
@@ -248,7 +266,7 @@ jobs:
           root.mkdir()
           sdk_installed_consumer.validate_gpu_mirror_sdk(
               verification, archive, root, forbid_path=Path(sys.argv[4]),
-              require_release_claims=False,
+              require_release_claims=False, view_audio_archive=Path(sys.argv[5]),
           )
           PY
 
