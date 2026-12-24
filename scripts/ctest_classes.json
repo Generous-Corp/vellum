@@ -186,6 +186,7 @@
       "vellum.framework.windows-accessibility",
       "vellum.framework.windows-bonjour-backend",
       "vellum.framework.windows-bonjour-dnssd",
+      "vellum.framework.windows-editor-frames",
       "vellum.framework.windows-editor-keyboard",
       "vellum.framework.windows-editor-pointer",
       "vellum.framework.x11-resize-echo",

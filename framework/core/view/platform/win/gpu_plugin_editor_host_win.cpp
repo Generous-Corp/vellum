@@ -8,6 +8,8 @@
 #include <vellum/runtime/log.hpp>
 #include <vellum/view/accessibility_provider.hpp>
 #include <vellum/view/click_counter.hpp>
+#include <vellum/view/frame_clock.hpp>
+#include <vellum/view/host_frame_pump.hpp>
 #include <vellum/view/host_window_scale.hpp>
 #include <vellum/view/hover_cursor.hpp>
 #include <vellum/view/platform/win_pointer_input.hpp>
@@ -19,6 +21,7 @@
 #include "accessibility_win_internal.hpp"
 
 #include <bitset>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -106,6 +109,7 @@ public:
         // A control still held would otherwise never hear that its press ended.
         guard_input([this] { lose_pointer(); });
         if (is_attached() && GetFocus() == hwnd_) return_keyboard();
+        guard_input([this] { stop_frames(); });
         invalidate_gpu_surface();
         skia_.reset();
         gpu_.reset();
@@ -131,6 +135,7 @@ public:
         use_window_dpi();
         apply_native_size(SWP_SHOWWINDOW);
         ensure_surface();
+        start_frames();
         repaint();
     }
 
@@ -142,7 +147,8 @@ public:
         cancel_retry();
         if (!hwnd_) return;
         const auto alive = pointer_.alive_token();
-        guard_input([this] { lose_pointer(); });
+        guard_input([this] { stop_frames(); });
+        if (*alive) guard_input([this] { lose_pointer(); });
         if (*alive) guard_input([this] { release_keyboard(); });
         if (!*alive || !hwnd_) return;
         // Without its parent this is a top-level window: hide it first, or it
@@ -154,8 +160,16 @@ public:
                               WS_POPUP);
     }
 
+    // While frames run, the next one paints. A paint message would come before
+    // the frame timer's, so an editor that asks again on every paint would
+    // never see another frame.
     void repaint() override {
-        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+        needs_repaint_ = true;
+        if (hwnd_ && !frames_running_) InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+
+    void set_idle_callback(std::function<void()> callback) override {
+        idle_callback_ = std::move(callback);
     }
 
     void set_size(uint32_t width, uint32_t height) override {
@@ -267,6 +281,7 @@ public:
     }
 
     static constexpr UINT_PTR retry_timer_id = 1;
+    static constexpr UINT_PTR frame_timer_id = 2;
 
     void cancel_retry() {
 #if SK_MILESTONE >= 160
@@ -283,6 +298,69 @@ public:
         KillTimer(hwnd_, retry_timer_id);
         paint();
 #endif
+    }
+
+    void handle_paint_message() {
+        needs_repaint_ = false;
+        paint();
+    }
+
+    // One frame: scripts, hover, the clock and its animations, then a paint if
+    // any of them changed what is shown. Every step may close the editor or
+    // take it off its parent.
+    void handle_frame_timer() {
+        // A callback that runs its own message loop must not start another frame.
+        if (in_frame_ || !frames_running_) return;
+        if (!IsWindowVisible(hwnd_)) {
+            frame_pump_.note_frame_skipped();
+            return;
+        }
+        const auto alive = pointer_.alive_token();
+        in_frame_ = true;
+        guard_input([this] { run_frame(); });
+        if (*alive) in_frame_ = false;
+    }
+
+    void run_frame() {
+        const auto alive = pointer_.alive_token();
+        const auto open = [&] { return *alive && frames_running_; };
+        // A copy, since the callback may replace itself.
+        if (const auto idle = idle_callback_) idle();
+        if (!open()) return;
+        // Content may have moved under a still pointer.
+        const bool owed = settle_stationary_hover_for_frame(root_, needs_repaint_);
+        if (!open()) return;
+        needs_repaint_ = needs_repaint_ || owed;
+        if (hover_cursor_.poll(root_)) apply_cursor();
+        // A drag hears about Shift and the like even while another window has
+        // the keyboard.
+        if (const uint16_t modifiers = keyboard_modifiers();
+            std::exchange(drag_modifiers_, modifiers) != modifiers && pointer_.any_held()) {
+            if (deliver_modifier_keys_changed(root_, modifiers) && *alive) needs_repaint_ = true;
+            if (!open()) return;
+        }
+        const double now = std::chrono::duration<double>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const auto tick = begin_host_frame(&root_, frame_clock_, frame_pump_, now, needs_repaint_);
+        if (!open()) return;
+        if (tick.should_render) {
+            advance_host_frame(&root_, frame_clock_, tick.dt);
+            if (!open()) return;
+        }
+        if (host_frame_composites(tick, needs_repaint_)) {
+            needs_repaint_ = false;
+            paint();
+            if (!open()) return;
+        }
+        // A script may have focused or left a text field. Only the active
+        // window's editor takes the keyboard for one, and an overlay that was
+        // open already does not pull it back from the parent.
+        View* focus = focused_input_under_root(root_);
+        const bool field_needs_keys =
+            focus && (focus->accepts_text_input() || focus->accepts_navigation_input());
+        if (GetFocus() == hwnd_ ||
+            (field_needs_keys && GetActiveWindow() == GetAncestor(hwnd_, GA_ROOT)))
+            sync_keyboard();
     }
 
     void handle_size_message() {
@@ -522,8 +600,11 @@ public:
         owns_capture_ = false;
         hwnd_ = nullptr;
         accessibility_.release();
-        // Last, since a view may close the editor when its press ends.
+        // Last, since views hear that their press is over and the clock is gone,
+        // and may close the editor.
+        const auto alive = pointer_.alive_token();
         guard_input([this] { lose_pointer(); });
+        if (*alive) guard_input([this] { stop_frames(); });
     }
 
     bool is_destroying() const { return destroying_; }
@@ -531,6 +612,22 @@ public:
 private:
     bool has_design_viewport() const {
         return design_width_ > 0.0f && design_height_ > 0.0f;
+    }
+
+    // Just under the 15.6 ms that Windows counts in unless a program asks for
+    // finer timers; 16 would wait for the second count.
+    static constexpr UINT frame_interval_ms = 15;
+
+    void start_frames() {
+        if (frames_running_ || !is_attached()) return;
+        frames_running_ = SetTimer(hwnd_, frame_timer_id, frame_interval_ms, nullptr) != 0;
+        frame_pump_.suspend();
+        if (!root_.frame_clock()) root_.set_frame_clock(&frame_clock_);
+    }
+
+    void stop_frames() {
+        if (std::exchange(frames_running_, false) && hwnd_) KillTimer(hwnd_, frame_timer_id);
+        if (root_.frame_clock() == &frame_clock_) root_.set_frame_clock(nullptr);
     }
 
     // Follows the window's DPI unless the caller set a scale.
@@ -744,6 +841,13 @@ private:
     // Physical keys whose press an input method took and whose release is due.
     std::bitset<512> input_method_keys_;
     win_input::CharacterInput characters_;
+    FrameClock frame_clock_;
+    HostFramePump frame_pump_;
+    std::function<void()> idle_callback_;
+    bool frames_running_ = false;
+    bool in_frame_ = false;
+    bool needs_repaint_ = false;
+    uint16_t drag_modifiers_ = 0;
     bool ignore_characters_ = false;
     uint32_t background_rgb_ = kEditorHostClearRgb;
     bool use_gpu_ = false;
@@ -781,13 +885,17 @@ LRESULT CALLBACK host_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
         case WM_PAINT: {
             PAINTSTRUCT paint{};
             BeginPaint(hwnd, &paint);
-            host->paint();
+            host->handle_paint_message();
             EndPaint(hwnd, &paint);
             return 0;
         }
         case WM_TIMER:
             if (wparam == WinPluginViewHost::retry_timer_id) {
                 host->handle_retry_timer();
+                return 0;
+            }
+            if (wparam == WinPluginViewHost::frame_timer_id) {
+                host->handle_frame_timer();
                 return 0;
             }
             break;
