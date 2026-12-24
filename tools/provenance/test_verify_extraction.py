@@ -19,11 +19,11 @@ from pathlib import Path
 from unittest import mock
 
 try:
-    from .git_test_environment import disable_auto_maintenance
+    from .git_test_environment import disable_auto_maintenance, parallel_unittest_main
 except ImportError:  # Direct script execution.
     import sys
     sys.path.append(str(Path(__file__).resolve().parent))  # -I drops the script dir; append keeps the standard library first
-    from git_test_environment import disable_auto_maintenance
+    from git_test_environment import disable_auto_maintenance, parallel_unittest_main
 
 disable_auto_maintenance()
 
@@ -1026,6 +1026,7 @@ class VerifyExtractionTests(unittest.TestCase):
             "tools/mirror/consumer/direct_gpu_main.cpp",
             "tools/mirror/consumer/direct_main.cpp",
             "tools/mirror/consumer/main.cpp",
+            "tools/mirror/consumer/plugin_view_host_headless_main.cpp",
             "tools/mirror/consumer/plugin_view_host_main.mm",
             "tools/mirror/consumer/native-gpu-editor/editor.cpp",
             "tools/mirror/consumer/native-gpu-editor/gpu_runtime.cpp",
@@ -4953,4 +4954,4 @@ class ReviewGeneratedPathTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    parallel_unittest_main()

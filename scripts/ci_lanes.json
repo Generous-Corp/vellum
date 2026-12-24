@@ -669,6 +669,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_parallel_unittest.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_gates.py",
         "isolated": true
       },

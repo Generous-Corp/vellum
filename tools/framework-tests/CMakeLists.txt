@@ -763,7 +763,7 @@ vellum_add_framework_test(knob-fine-drag
 
 # The view-script unit runs the sealed V8 provider (VELLUM_ENABLE_V8). Without
 # V8 the same test is the control: it must still run to completion and fail
-# exactly its seven V8 cases while its QuickJS case passes, which proves the
+# exactly its eight V8 cases while its QuickJS case passes, which proves the
 # checks see a build that does not link V8.
 vellum_add_framework_test(v8-engine
     SOURCES v8_engine_test.cpp

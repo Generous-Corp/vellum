@@ -1,8 +1,9 @@
-"""Shared Git settings for provenance tests that use temporary repositories."""
+"""Shared Git settings for tests that use temporary repositories, and a parallel runner for the slowest ones."""
 
 from __future__ import annotations
 
 import os
+import sys
 
 
 def disable_auto_maintenance() -> None:
@@ -58,3 +59,73 @@ def run_git(root, *args: str, input=None, text: bool = True):
         stderr = done.stderr if text else done.stderr.decode(errors="replace")
         raise RuntimeError(f"git {' '.join(args)} failed in {root} (exit {done.returncode}): {stderr.strip()}")
     return done.stdout
+
+
+MOST_TEST_WORKERS = 4
+
+
+def worker_count() -> int:
+    wanted = os.environ.get("VELLUM_TEST_WORKERS", "")
+    if wanted and not (wanted.isascii() and wanted.isdigit() and int(wanted) > 0):
+        raise SystemExit("VELLUM_TEST_WORKERS must be a positive whole number")
+    return min(int(wanted or MOST_TEST_WORKERS), os.cpu_count() or 1)
+
+
+def case_names(suite) -> list[str]:
+    """Class.test for every case; loading errors keep unittest's own id, which no worker can load."""
+    import unittest
+    names: list[str] = []
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            names += case_names(item)
+        else:
+            names.append(item.id().removeprefix(f"{type(item).__module__}."))
+    return names
+
+
+def run_case(name: str) -> tuple[str, int, int, bool, str]:
+    """(name, cases run, cases skipped, passed, the report unittest printed) for one case."""
+    import io
+    import unittest
+    module = sys.modules["__mp_main__"]
+    report = io.StringIO()
+    result = unittest.TextTestRunner(stream=report).run(unittest.defaultTestLoader.loadTestsFromName(name, module))
+    return name, result.testsRun, len(result.skipped), result.wasSuccessful(), report.getvalue()
+
+
+def parallel_unittest_main() -> None:
+    """unittest.main() for a script, with its cases spread over a few worker processes.
+
+    Each worker imports the script afresh and runs its cases one at a time, so
+    a case shares no Python state, environment or patched module with one that
+    runs beside it. Cases that share files outside their own temporary
+    directory must not use this. Naming tests or passing any option runs
+    unittest as usual, in one process, and so does VELLUM_TEST_WORKERS=1.
+    """
+    import concurrent.futures
+    import multiprocessing
+    import time
+    import unittest
+    workers = worker_count()
+    names = case_names(unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"]))
+    if len(sys.argv) > 1 or workers == 1 or len(names) < 2:
+        unittest.main()
+    started = time.monotonic()
+    ran = skipped = 0
+    failed: list[str] = []
+    # "spawn" starts a new interpreter with this one's flags, -I included.
+    # A worker that dies raises BrokenProcessPool here, so its cases never pass.
+    with concurrent.futures.ProcessPoolExecutor(workers, multiprocessing.get_context("spawn")) as pool:
+        for name, count, skips, passed, report in pool.map(run_case, names):
+            if passed and count != 1 and not skips:
+                passed, report = False, f"{name}: ran {count} cases, not 1\n"
+            ran, skipped = ran + count, skipped + skips
+            if not passed:
+                failed.append(name)
+                print(report, file=sys.stderr, flush=True)
+    print(f"Ran {ran} tests in {time.monotonic() - started:.3f}s with {workers} workers\n", file=sys.stderr)
+    if failed:
+        print(f"FAILED ({len(failed)} of {len(names)}): {', '.join(failed)}", file=sys.stderr)
+        raise SystemExit(1)
+    print(f"OK (skipped={skipped})" if skipped else "OK", file=sys.stderr)
+    raise SystemExit(0)

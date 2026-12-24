@@ -382,6 +382,10 @@ project(ios_provider NONE)
 # that language initialization would normally provide to the host generator.
 include(CMakeInitializeConfigs)
 cmake_initialize_per_config_variable(CMAKE_SHARED_LINKER_FLAGS "Fixture shared linker flags")
+# Only a macOS host's platform module names a link rule without a language.
+if(NOT DEFINED CMAKE_CXX_CREATE_SHARED_LIBRARY)
+    set(CMAKE_CXX_CREATE_SHARED_LIBRARY "fixture-never-links <TARGET>")
+endif()
 set(CMAKE_INSTALL_FULL_LIBDIR "${CMAKE_INSTALL_PREFIX}/lib")
 set(CMAKE_INSTALL_INCLUDEDIR include)
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")

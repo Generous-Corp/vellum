@@ -488,7 +488,11 @@ class ConsumerProviderPathTest(unittest.TestCase):
             for archs in ("x86_64", "arm64;x86_64"):
                 with self.subTest(archs=archs):
                     build = fixture / archs.replace(";", "-")
+                    # Only Apple targets have architectures. Name an SDK for
+                    # each, which CMake cannot look up on a Linux host.
+                    sysroots = re.sub(r"\w+", "unused-sdk", archs)
                     result = subprocess.run(["cmake", "-S", tmp, "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
+                                             "-DCMAKE_SYSTEM_NAME=Darwin", f"-DCMAKE_APPLE_ARCH_SYSROOTS={sysroots}",
                                              f"-DCMAKE_OSX_ARCHITECTURES={archs}"], capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     paths, options = (build / "maps.txt").read_text().splitlines()
