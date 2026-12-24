@@ -57,9 +57,11 @@ namespace vellum::view {
 // thread that sets it, not the thread's real size. A secondary thread can have
 // far less than that (512KB by default on macOS), so a limit above what the
 // thread has left would turn a JS "stack overflow" error into a real crash.
-// set_quickjs_stack_size therefore never asks for more than three quarters of
-// the stack left below the caller; on platforms where that cannot be read the
-// requested size is used unchanged.
+// set_quickjs_stack_size therefore keeps part of the stack left below the caller
+// for native code: a quarter, up to 128KB (512KB under ASan). QuickJS checks the
+// limit when it enters a function, so a native function called just above it
+// runs in that part. On platforms where the stack cannot be read the requested
+// size is used unchanged.
 #if defined(__SANITIZE_ADDRESS__)
 #define PULP_QUICKJS_UNDER_ASAN 1
 #elif defined(__has_feature)
@@ -118,7 +120,8 @@ static size_t quickjs_stack_limit_for(size_t requested, size_t remaining) noexce
         if (std::string_view(reserve) == "off") return requested;
         return std::min(requested, remaining - static_cast<size_t>(std::atoi(reserve)) * 1024);
     }
-    return std::min(requested, remaining / 4 * 3);
+    constexpr size_t kMostKeptForNativeCode = kQuickJsStackBytes / 8;
+    return std::min(requested, remaining - std::min(remaining / 4, kMostKeptForNativeCode));
 }
 
 static void set_quickjs_stack_size(

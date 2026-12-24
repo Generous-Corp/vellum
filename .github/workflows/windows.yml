@@ -60,11 +60,6 @@ jobs:
             runs_on: '["windows-2022"]'
             renderer_platform: windows-x64
             mirror_gpu: 'ON'
-          - arch: x64
-            asan: 'DIAG'
-            runs_on: '["windows-2022"]'
-            renderer_platform: windows-x64
-            mirror_gpu: 'ON'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 240
     env:
@@ -177,7 +172,14 @@ jobs:
         run: |
           export PATH="$PWD/build-windows/bin/Release:$PATH"
           bridge="$(find build-windows -name vellum-framework-widget-bridge-test.exe | head -1)"
-          VELLUM_QJS_PROBE=off "$bridge" --stack-frames 2>&1 | cut -c1-300
+          set +e
+          VELLUM_QJS_PROBE=off "$bridge" --stack-frames 2>&1 | grep -aE 'STACK|BYFUNCTION|^runs|FRAME' | cut -c1-200
+          echo "=== all cases as shipped"; "$bridge" > all.txt 2>&1; code=$?; echo "ALL CASES exit $code"; grep -a 'failed' all.txt | cut -c1-300; tail -3 all.txt | cut -c1-300
+          depth=a_dispatch_nested_past_the_depth_cap_is_refused_and_reported,an_error_hook_that_dispatches_cannot_reenter_the_depth_cap,a_nested_callback_only_dispatch_past_the_depth_cap_is_refused
+          for keep in 576 512 448 384 320 256 192 128; do
+            VELLUM_QJS_PROBE=$keep "$bridge" --cases "$depth" > r.txt 2>&1; echo "DEPTH CASES keeping $keep KB: exit $?"; grep -a 'failed' r.txt | cut -c1-200
+          done
+          exit "$code"
 
       - name: Diagnose
         if: matrix.asan == 'DIAG'

@@ -1811,6 +1811,51 @@ FRAMEWORK_TEST(a_dispatch_nested_past_the_depth_cap_is_refused_and_reported) {
     CHECK(h.js_string("__pulpDispatchDepth__") == "0");
 }
 
+#if defined(_MSC_VER)
+#define FRAMEWORK_TEST_NOINLINE __declspec(noinline)
+#else
+#define FRAMEWORK_TEST_NOINLINE __attribute__((noinline))
+#endif
+
+// Runs `body` with at least `bytes` of this thread's stack already in use.
+template <typename Body>
+FRAMEWORK_TEST_NOINLINE void with_stack_used(std::size_t bytes, const Body& body) {
+    volatile char used[16 * 1024];
+    used[0] = 1;
+    if (bytes > sizeof(used)) with_stack_used(bytes - sizeof(used), body);
+    else body();
+    used[sizeof(used) - 1] = used[0];
+}
+
+FRAMEWORK_TEST(nested_dispatches_fit_after_the_host_used_part_of_the_stack) {
+    // A plug-in host chooses the thread and calls in from its own frames. A
+    // Windows thread has 1MB by default; a quarter of that is gone here.
+    with_stack_used(256 * 1024, [] {
+        Harness h;
+        h.bridge.load_script(R"(
+            globalThis.runs = 0;
+            globalThis.errors_before = __pulpDispatchErrorCount__;
+            on('w1', 'click', function () {
+                runs += 1;
+                __dispatch__('w1', 'click', {});
+            });
+        )");
+        h.engine.evaluate("__dispatch__('w1', 'click', {})");
+        CHECK(h.js_string("runs") == "32");
+        CHECK(h.js_string("__pulpDispatchErrorCount__ - errors_before") == "1");
+        CHECK(h.js_string("__pulpLastDispatchError__.indexOf('dispatch nested more than') >= 0") ==
+              "true");
+
+        bool threw = false;
+        try {
+            h.engine.evaluate("(function again() { return again() + 1; })()");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
+    });
+}
+
 FRAMEWORK_TEST(a_nested_callback_only_dispatch_past_the_depth_cap_is_refused) {
     Harness h;
     h.bridge.load_script(R"(
