@@ -3440,6 +3440,39 @@ class DependencyPreparationRefusalTest(unittest.TestCase):
                 with self.assertRaisesRegex(mp.PlanError, "does not match the closure digest"):
                     mp.prepare_dependencies({"choc": entry}, deps_dir, None, None)
 
+    def test_a_later_export_is_accepted_at_each_stage_of_the_json_bounds(self) -> None:
+        relative = mp.CHOC_JSON_HEADER
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            header = ChocJsonInputBoundsTest().header(str(source))
+            quickjs = source / mp.CHOC_QUICKJS_HEADER
+            quickjs.parent.mkdir(parents=True)
+            quickjs.touch()
+            stages = {}
+            staged = Path(tmp) / "staged.h"
+            staged.write_bytes(header.read_bytes())
+            mp.apply_choc_closure_edits(staged, relative)
+            stages["today"] = staged.read_bytes()
+            mp.replay_choc_edits(staged, relative, mp.CHOC_JSON_BOUNDED_EDITS)
+            stages["length bound"] = staged.read_bytes()
+            mp.replay_choc_edits(staged, relative, mp.CHOC_JSON_NESTING_EDITS)
+            stages["both bounds"] = staged.read_bytes()
+            self.assertEqual(len(set(stages.values())), 3)
+            self.git(source, "init", "-q")
+            self.git(source, "add", ".")
+            self.git(source, "commit", "-qm", "JSON fixture")
+            entry = {"pin": self.git(source, "rev-parse", "HEAD"), "source": str(source), "files": {}}
+            recipe = {**mp.DEPENDENCIES["choc"], "patches": [], "post_patches": []}
+            with mock.patch.dict(mp.DEPENDENCIES, choc=recipe):
+                for stage, expected in stages.items():
+                    with self.subTest(stage=stage):
+                        entry["files"][relative] = hashlib.sha256(expected).hexdigest()
+                        roots = mp.prepare_dependencies({"choc": entry}, Path(tmp) / "deps", None, None)
+                        self.assertEqual((roots["choc"] / relative).read_bytes(), expected)
+                entry["files"][relative] = "0" * 64
+                with self.assertRaisesRegex(mp.PlanError, "does not match the closure digest"):
+                    mp.prepare_dependencies({"choc": entry}, Path(tmp) / "deps", None, None)
+
     def test_pinned_choc_matches_linux_records_and_darwin_receipt(self) -> None:
         source = os.environ.get("VELLUM_TEST_CHOC_ROOT")
         if not source:
