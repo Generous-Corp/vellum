@@ -31,8 +31,7 @@ CAPTURE_STYLE_NAMES = (
       for field in ("width", "style", "color")),
     *(f"border-{corner}-radius" for corner in
       ("top-left", "top-right", "bottom-right", "bottom-left")),
-    "font-style",
-    "letter-spacing", "opacity",
+    "font-style", "letter-spacing", "opacity", "appearance", "accent-color", "color-scheme",
 )
 DEFAULT_TIMEOUT = 15.0
 ALLOWED_COMMANDS = {
@@ -638,7 +637,7 @@ class CdpClient:
             for fraction in (0.25, 0.5, 0.75, 1.0):
                 self.command("Input.dispatchMouseEvent", {
                     "type": "mouseMoved", "x": x + dx * fraction, "y": y + dy * fraction,
-                    "button": "none", "buttons": 1})
+                    "button": "left", "buttons": 1})
         finally:
             self.command("Input.dispatchMouseEvent", {
                 "type": "mouseReleased", "x": end_x, "y": end_y, "button": "left", "clickCount": 1})

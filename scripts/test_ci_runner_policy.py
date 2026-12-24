@@ -3497,6 +3497,10 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", producer)
         self.assertIn("ANDROID_NDK_VERSION: 30.0.14904198", producer)
         steps = job_step_blocks(producer)
+        # A preview NDK reports Pkg.Revision with a suffix (30.0.14904198-beta1),
+        # and only Pkg.BaseRevision equals the version sdkmanager installs.
+        install = steps["Install the pinned NDK"]
+        self.assertIn('grep -Fx "Pkg.BaseRevision = $ANDROID_NDK_VERSION"', install)
         build = steps["Build both Android SDKs"]
         for required in ("for abi in arm64-v8a x86_64", "--target", "--android-ndk",
                          "build_sdk_artifact.py", "compare_sdk_archives.py",

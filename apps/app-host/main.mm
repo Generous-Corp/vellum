@@ -274,6 +274,7 @@ std::unique_ptr<SkiaDawnSurface> render_offscreen(
 bool capture_frame(const RenderedApplication& rendered,
                    const std::filesystem::path& png_path,
                    std::uint32_t scale, FrameInfo& frame,
+                   std::optional<std::size_t> reference_content,
                    std::string* error) {
     auto surface = render_offscreen(rendered, scale, error);
     if (!surface) return false;
@@ -283,7 +284,7 @@ bool capture_frame(const RenderedApplication& rendered,
     }
     const auto stats = vellum::graphics::analyze_capture_rgba(
         rgba, frame.pixel_width, frame.pixel_height);
-    if (!vellum::graphics::passes_content_floor(stats)) {
+    if (!vellum::graphics::passes_content_floor(stats, reference_content)) {
         if (error) {
             *error = "rendered frame failed content floor: colors=" +
                      std::to_string(stats.unique_colors) + " stddev=" +
@@ -506,7 +507,7 @@ int run_headless(const Options& options, std::string_view bundle,
                     ? std::filesystem::path(".") : options.capture_dir;
                 if (!capture_frame(rendered, directory / (pending_capture + ".png"),
                                    options.capture_scale,
-                                   step_frame, &error)) {
+                                   step_frame, std::nullopt, &error)) {
                     std::cerr << error << '\n';
                     return 1;
                 }
@@ -529,7 +530,8 @@ int run_headless(const Options& options, std::string_view bundle,
             return 1;
         }
         FrameInfo frame;
-        if (!capture_frame(rendered, options.capture, options.capture_scale, frame, &error)) {
+        if (!capture_frame(rendered, options.capture, options.capture_scale, frame,
+                           options.capture_reference_content, &error)) {
             std::cerr << error << '\n';
             return 1;
         }
@@ -696,6 +698,8 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     std::unique_ptr<FrameDriver> _driver;
     id _displayLink;
     NSTimer* _frameTimer;
+    double _failedFrameLoggedAt;  // 0 before the first
+    unsigned long _failedFramesNotLogged;
     id _motionObserver;
     std::filesystem::path _persistencePath;
     std::string _focusedInputId;
@@ -910,7 +914,16 @@ bool drag_node(JsApplication& application, RenderedApplication& rendered,
     }
     const auto report = _driver->frame(_rendered.scene, now);
     if (!report.render_ok) {
-        NSLog(@"Vellum frame failed: %s", report.error.c_str());
+        // A frame that keeps failing comes back at every refresh.
+        const double logged = CACurrentMediaTime();
+        if (_failedFrameLoggedAt == 0.0 || logged - _failedFrameLoggedAt >= 10.0) {
+            NSLog(@"Vellum frame failed: %s (%lu more since the last report)", report.error.c_str(),
+                  _failedFramesNotLogged);
+            _failedFrameLoggedAt = logged;
+            _failedFramesNotLogged = 0;
+        } else {
+            ++_failedFramesNotLogged;
+        }
     }
     if (!report.needs_next_frame) [self pauseFrames];
 }
