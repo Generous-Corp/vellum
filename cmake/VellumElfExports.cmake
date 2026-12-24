@@ -3,7 +3,8 @@
 # plug-ins in one host could share a Dawn proc table, or bind a host's SDL,
 # FreeType or mbedTLS. Each library therefore exports only Vellum's own names,
 # like the Mach-O export lists, and gives them this build's version. A
-# reference recorded against that version does not bind another build's copy.
+# reference recorded against that version does not bind another build's copy, if
+# that build gives its exports a version too.
 
 # The mangled names of everything in a namespace: functions, statics and their
 # guards, type metadata, thunks and thread-local wrappers.
@@ -14,8 +15,9 @@ function(vellum_elf_namespace_patterns out_var)
         set(_scope "${_length}${_namespace}")
         string(APPEND _patterns
             "    _ZN${_scope}*; _ZN[KVRO]${_scope}*; _ZNK[RO]${_scope}*;\n"
-            "    _ZZN${_scope}*; _ZZNK${_scope}*;\n"
-            "    _ZG[VR]N${_scope}*; _ZG[VR]ZN${_scope}*; _ZG[VR]ZNK${_scope}*;\n"
+            "    _ZZN${_scope}*; _ZZN[KVRO]${_scope}*; _ZZNK[RO]${_scope}*;\n"
+            "    _ZG[VR]N${_scope}*; _ZG[VR]ZN${_scope}*;\n"
+            "    _ZG[VR]ZN[KVRO]${_scope}*; _ZG[VR]ZNK[RO]${_scope}*;\n"
             "    _ZT[ISVTHWC]N${_scope}*; _ZT[hvc]*_N${_scope}*; _ZT[hvc]*_NK${_scope}*;\n")
     endforeach()
     set(${out_var} "${_patterns}" PARENT_SCOPE)
@@ -42,6 +44,8 @@ endfunction()
 # namespaces and to its embedded data, and add the test that reads the built
 # libraries back. A new library is covered without being named here.
 function(vellum_limit_elf_exports)
+    # Vellum's own tree, also when another project adds it as a subdirectory.
+    get_filename_component(_vellum_source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
     set(_namespaces vellum gpu_runtime)
     foreach(_binary IN LISTS VELLUM_MIRROR_BINARY_DATA_TARGETS)
         string(MAKE_C_IDENTIFIER "${_binary}" _key)
@@ -69,7 +73,7 @@ ${_patterns}  local:
     *;
 };
 " @ONLY)
-    _vellum_shared_libraries(_libraries "${CMAKE_SOURCE_DIR}")
+    _vellum_shared_libraries(_libraries "${_vellum_source}")
     set(_files)
     foreach(_library IN LISTS _libraries)
         target_link_options("${_library}" PRIVATE "LINKER:--version-script,${_script}")
@@ -85,7 +89,7 @@ ${_patterns}  local:
         return()
     endif()
     set(_check "${Python3_EXECUTABLE}" -I
-        "${CMAKE_SOURCE_DIR}/tools/mirror/check_elf_exports.py" --version "${_version}")
+        "${_vellum_source}/tools/mirror/check_elf_exports.py" --version "${_version}")
     foreach(_namespace IN LISTS _namespaces)
         list(APPEND _check --namespace "${_namespace}")
     endforeach()
@@ -93,4 +97,13 @@ ${_patterns}  local:
     add_test(NAME vellum.linux-library-exports-control COMMAND ${_check} --plant ${_files})
     set_tests_properties(vellum.linux-library-exports-control PROPERTIES
         PASS_REGULAR_EXPRESSION "dawnProcSetProcs: not a Vellum symbol.*5 refused")
+
+    # The newest system library versions a Vellum library may need. They set the
+    # oldest distribution the SDK runs on, so raising one drops a system.
+    set(_versions "${Python3_EXECUTABLE}" -I "${_vellum_source}/tools/mirror/check_elf_versions.py"
+        --max GLIBC_2.38 --max GLIBCXX_3.4.32 --max CXXABI_1.3.13)
+    add_test(NAME vellum.linux-library-versions COMMAND ${_versions} ${_files})
+    add_test(NAME vellum.linux-library-versions-control COMMAND ${_versions} --plant ${_files})
+    set_tests_properties(vellum.linux-library-versions-control PROPERTIES
+        PASS_REGULAR_EXPRESSION "needs GLIBC_999.0, newer than GLIBC_")
 endfunction()
