@@ -4739,7 +4739,9 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
             ("x64", '["windows-2022"]', "windows-x64", "ON"),
             ("ARM64", '["windows-11-arm"]', "windows-arm64", "OFF"),
         ])
-        self.assertIn("        if: matrix.mirror_gpu == 'ON'\n", job)
+        # Both legs test the installed gpu-runtime package with the locked archive.
+        download = job.split("- name: Download and verify the locked Skia and Dawn archive\n", 1)[1]
+        self.assertTrue(download.startswith("        shell: bash\n"))
         self.assertIn("      WINDOWS_MIRROR_GPU: ${{ matrix.mirror_gpu }}\n", job)
         self.assertIn("      WINDOWS_ARCH: ${{ matrix.arch }}\n", job)
         self.assertIn("      WINDOWS_RENDERER_PLATFORM: ${{ matrix.renderer_platform }}\n", job)
