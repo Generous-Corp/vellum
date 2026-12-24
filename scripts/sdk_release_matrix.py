@@ -605,7 +605,6 @@ def view_audio_archive(root: Path) -> str:
 def materialize_release_pin(source: str, pin_root: Path, platforms: Iterable[str] = ()) -> None:
     """Copy the files that pin each platform's view-audio archive out of the release source."""
     from fetch_view_audio_archive import DESCRIPTOR_PATH, INDEX_PATH, descriptor_path, newest_receipt_path
-    from platform_closures import INDEX as RECORDS_INDEX, ROOT as RECORDS_ROOT
 
     if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("SOURCE_COMMIT is not a full commit")
@@ -619,10 +618,13 @@ def materialize_release_pin(source: str, pin_root: Path, platforms: Iterable[str
     copy(INDEX_PATH)
     copy(newest_receipt_path(read_json(pin_root / INDEX_PATH)))
     copy(DESCRIPTOR_PATH)
-    for platform in dict.fromkeys(platforms):
-        if platform not in DESKTOP_RELEASE_LEGS:
-            continue
-        copy(RECORDS_INDEX)
+    desktop = [platform for platform in dict.fromkeys(platforms) if platform in DESKTOP_RELEASE_LEGS]
+    if not desktop:
+        return
+    from platform_closures import INDEX as RECORDS_INDEX, ROOT as RECORDS_ROOT
+
+    copy(RECORDS_INDEX)
+    for platform in desktop:
         record = f"{RECORDS_ROOT}/{platform}/record.json"
         if read_json(pin_root / RECORDS_INDEX).get("platforms", {}).get(platform) != record:
             raise ValueError(f"the release source has no {platform} closure record")
@@ -1206,7 +1208,7 @@ def main() -> int:
                                             "materialize-pin", "download-validation", "select-validation",
                                             "verify-renderer-binding", "download-source",
                                             "desktop-legs", "await-desktop-run", "verify-desktop-run",
-                                            "view-audio-archive"))
+                                            "view-audio-archive", "view-audio-platform"))
     parser.add_argument("--validated", action="store_true")
     parser.add_argument("--platform")
     parser.add_argument("--matrix")
@@ -1245,6 +1247,9 @@ def main() -> int:
                                         Path(os.environ["RUNNER_TEMP"]) / "release-source-pin", pinned)
             except Unusable as error:
                 raise ValueError(str(error)) from error
+            return 0
+        if args.command == "view-audio-platform":
+            sys.stdout.buffer.write(f"{view_audio_platform(os.environ['RELEASE_PLATFORM'])}\n".encode())
             return 0
         if args.command == "view-audio-archive":
             sys.stdout.buffer.write(f"{view_audio_archive(Path(os.environ['RUNNER_TEMP']))}\n".encode())
