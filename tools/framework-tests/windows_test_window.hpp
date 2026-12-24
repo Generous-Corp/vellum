@@ -14,13 +14,17 @@
 
 namespace framework_test {
 
-/// Whether a test may show windows, for one that reads colours back from the
-/// screen or finds a window under a point. Nobody works at a runner that GitHub
-/// hosts; a self-hosted one may be somebody's machine.
-inline bool may_use_the_screen() {
+/// Nobody works at a runner that GitHub hosts; a self-hosted one may be
+/// somebody's machine.
+inline bool on_a_hosted_runner() {
     const char* runner = std::getenv("RUNNER_ENVIRONMENT");
-    return !vellum::platform::test_windows_offscreen() ||
-           (runner && std::string_view(runner) == "github-hosted");
+    return runner && std::string_view(runner) == "github-hosted";
+}
+
+/// Whether a test may show windows, for one that reads colours back from the
+/// screen or finds a window under a point.
+inline bool may_use_the_screen() {
+    return !vellum::platform::test_windows_offscreen() || on_a_hosted_runner();
 }
 
 /// Runs every case, or none on a screen that somebody may be working at.

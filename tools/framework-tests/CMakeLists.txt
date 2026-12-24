@@ -1489,8 +1489,16 @@ if(WIN32)
         UNITS Vellum::MirrorView_core)
     vellum_add_framework_test(windows-sdl-window-offscreen
         SOURCES windows_sdl_window_offscreen_test.cpp
-        UNITS Vellum::MirrorView_core)
+        UNITS Vellum::MirrorView_core
+        ARGS --except an_ordinary_window_is_on_the_screen)
+    # The control: the same window without the setting.
+    add_test(NAME vellum.framework.windows-sdl-window-on-screen
+        COMMAND vellum-framework-windows-sdl-window-offscreen-test
+            --cases an_ordinary_window_is_on_the_screen)
+    set_tests_properties(vellum.framework.windows-sdl-window-on-screen
+        PROPERTIES LABELS framework ENVIRONMENT "VELLUM_TEST_SHOW_WINDOWS=1")
     set_tests_properties(vellum.framework.windows-sdl-window-offscreen
+        vellum.framework.windows-sdl-window-on-screen
         PROPERTIES RESOURCE_LOCK windows-desktop SKIP_RETURN_CODE 77)
 else()
     set_property(GLOBAL APPEND PROPERTY VELLUM_FRAMEWORK_TEST_SOURCES

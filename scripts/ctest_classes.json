@@ -197,6 +197,7 @@
       "vellum.framework.windows-editor-pointer",
       "vellum.framework.windows-editor-stop-input",
       "vellum.framework.windows-sdl-window-offscreen",
+      "vellum.framework.windows-sdl-window-on-screen",
       "vellum.framework.windows-sdl-window-wheel",
       "vellum.framework.x11-resize-echo",
       "vellum.framework.xml-properties-file-backup",
