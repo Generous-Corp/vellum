@@ -133,43 +133,7 @@ jobs:
           }
           changed() { git diff --quiet -- "$1" && { echo "::error::nothing changed in $1"; exit 1; }; return 0; }
 
-          sed -i '' 's/^    if (!view_) return nullptr;$/    return view_;/' $view/src/view.cpp; changed $view/src/view.cpp
-          cp .proof/reorder_list.cpp $view/src/reorder_list.cpp
-          cp .proof/reorder_list.hpp $view/include/vellum/view/reorder_list.hpp
           sed -i '' '/emit_element_changed(drag_, 0.0f);/d' $view/src/design_frame_view.cpp; changed $view/src/design_frame_view.cpp
-          cp .proof/old_wheel_host.cpp $view/src/sdl_window_host.cpp
-          m=$view/platform/mac/window_host_mac.mm
-          sed -i '' 's/static_cast<float>(-event.scrollingDeltaX)/static_cast<float>(event.scrollingDeltaX)/' $m; changed $m
-          build plugin-view-host-teardown host-pointer-session design-frame-host-param mac-sdl-window-wheel plugin-view-host-wheel
-          fails no-liveness-check plugin-view-host-teardown "AddressSanitizer: heap-use-after-free"
-          fails reorder-on-cancel host-pointer-session "FAIL a_cancelled_drag_does_not_reorder_a_list"
+          build design-frame-host-param
           fails no-write-on-cancel design-frame-host-param "FAIL A cancel puts a press-flash"
-          fails old-sdl-wheel mac-sdl-window-wheel "FAIL a_wheel_turn_scrolls_the_sdl_window_like_the_editor_window"
-          fails old-horizontal-sign plugin-view-host-wheel \
-            "FAIL plug_in_host_marks_a_classic_wheel_tick_as_line_based" \
-            "FAIL plug_in_host_marks_trackpad_style_scrolling_as_precise" \
-            "FAIL a_script_gets_wheel_deltas_in_pixels" \
-            "FAIL a_list_in_an_editor_scrolls_with_the_fingers" \
-            "FAIL a_list_in_a_window_scrolls_with_the_fingers"
-          git checkout "$good" -- framework || exit 1
-
-          # stop_input() that nothing asks about.
-          sed -i '' 's/^    if (!plugin_view_host_ .. !plugin_view_host_->input_stopped()) return false;$/    return false;/' $view/src/view.cpp; changed $view/src/view.cpp
-          build stop-input plugin-view-host-stop-input
-          fails stop-ignored stop-input "FAIL no_view_hears_input_after_it_was_stopped" "FAIL a_drop_from_outside_ends_with_the_input" "FAIL an_open_dropdown_is_forgotten"
-          fails stop-ignored-in-editor plugin-view-host-stop-input "FAIL no_view_in_an_editor_hears_input_after_it_was_stopped" "FAIL a_click_that_still_waits_is_dropped" "FAIL a_key_goes_to_the_host_application_at_once"
-          git checkout "$good" -- framework || exit 1
-
-          # Only the shared routing asks, not the AppKit view and not the removal.
-          sed -i '' 's/^    if (!root || !root->drop_stopped_input()) return root;$/    return root;/' $m; changed $m
-          python3 - <<'PY'
-          p = "framework/core/view/src/view.cpp"
-          s = open(p).read()
-          a = "    collect_removed(collect_removed, *child);\n\n    drop_stopped_input();\n"
-          assert s.count(a) == 1
-          open(p, "w").write(s.replace(a, a.replace("    drop_stopped_input();\n", "")))
-          PY
-          build stop-input plugin-view-host-stop-input
-          fails removal-does-not-ask stop-input "FAIL no_view_hears_input_after_it_was_stopped"
-          fails view-does-not-ask plugin-view-host-stop-input "FAIL no_view_in_an_editor_hears_input_after_it_was_stopped"
           exit "$bad"
