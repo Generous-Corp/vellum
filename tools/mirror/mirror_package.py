@@ -360,6 +360,8 @@ BUILD_INFO_INPUTS = {
 PLATFORM_BUILD_INFO_VERSIONS = {
     # Darwin arm64 m161 export: Pulp 1a5a21161cc7 and its 1.305.2 SDK.
     "1a5a21161cc746a9b67f67b3ff438ead0602dbc6": "1.305.2",
+    # The Linux m161 exports and their view-audio archives.
+    "c7de27c5224eaa47fce71ec8cdb49b636b593318": "1.307.0",
     "5634b008db55543aa9a1e6812317198356ed88da": "1.300.0",
     "6b15ff0b5db9c3c38179f0993ecfc6cf025f168d": "1.288.3",
     "f93601aef1049ea1266b91dbfd4fb0b5d7b98df8": "1.294.3",
@@ -367,6 +369,7 @@ PLATFORM_BUILD_INFO_VERSIONS = {
     "988e9e695747c9f73643becae6269f01e02af212": "1.299.0",
     "5f4faf4d03d91e7c6f99989c49330a5f411eb877": "1.299.0",
     "b6e63c404d49778cae843cee5ad4ab2adc3091a4": "1.300.0",
+    "e9b2c57acc5d21190b28fb6f4cc9841e48f634bf": "1.307.0",
 }
 
 # Exports that chose a GPU runtime commit. Pulp writes that commit into two
