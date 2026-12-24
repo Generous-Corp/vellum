@@ -79,6 +79,25 @@ test('materializes imported design with stable ids, tokens, viewport, and behavi
     assert.equal(JSON.parse(bridge.snapshotStateJSON()).state.model.presses, 1);
 });
 
+test('the rendered tree carries settled form state with the control identity', () => {
+    const document = fixture();
+    document.root.children.push({
+        id: 'main/bow-pressure',
+        kind: 'view',
+        properties: { attributes: {
+            type: 'range', value: '15', native_theme: 'native', ua_control: 'range',
+            ua_min: '0', ua_max: '100', ua_value: '65',
+        } },
+        children: [],
+    });
+    const bridge = mount(createApp({ render: () => materializeDesign(document) }));
+    const slider = JSON.parse(bridge.renderJSON()).tree.children[1];
+    assert.equal(slider.id, 'main/bow-pressure');
+    assert.deepEqual(slider.importedFormState, {
+        native_theme: 'native', ua_control: 'range', ua_min: '0', ua_max: '100', ua_value: '65',
+    });
+});
+
 test('Design passes its explicit viewport to the materialized root', () => {
     const document = fixture();
     const viewport = { width: 1280, height: 800 };
