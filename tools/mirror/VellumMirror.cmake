@@ -513,13 +513,16 @@ if(TARGET pulp-platform AND CMAKE_SYSTEM_NAME STREQUAL "Android")
         "${PROJECT_SOURCE_DIR}/framework/core/platform/platform/android/vellum_java_names.cpp")
 endif()
 
-# Android has no editor host. PluginViewHost::create refuses there.
+# Android draws into the app's own surface. It has no editor host, so
+# PluginViewHost::create refuses there.
 if(TARGET pulp-view-core AND CMAKE_SYSTEM_NAME STREQUAL "Android")
     target_sources(pulp-view-core PRIVATE
         "${PROJECT_SOURCE_DIR}/framework/core/view/src/plugin_view_host.cpp"
-        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/android/plugin_view_host_android.cpp")
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/android/plugin_view_host_android.cpp"
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/android/window_host_android.cpp")
     target_include_directories(pulp-view-core PRIVATE
-        "${PROJECT_SOURCE_DIR}/framework/core/view/include")
+        "${PROJECT_SOURCE_DIR}/framework/core/view/include"
+        "${PROJECT_SOURCE_DIR}/gpu-runtime/include")
 endif()
 
 # Windows owns the HWND child editor host. Its Dawn surface is created after
