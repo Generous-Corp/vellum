@@ -141,6 +141,41 @@ def scored(name: str, reference: RgbaImage, actual: RgbaImage) -> tuple[dict, li
     return score, failures
 
 
+def check_group_opacity(host: str, node: str, work: Path) -> None:
+    source = work / "source"
+    source.mkdir(parents=True)
+    # Separate swatches keep this flat-color fixture above the capture guard.
+    swatches = "".join(
+        f'<i style="left:{25 * index}px;background:rgb({16 * index},60,30)"></i>'
+        for index in range(16)
+    )
+    (source / "index.html").write_text("""<!doctype html><style>
+body { margin: 0; background: white; }
+.group { position: absolute; left: 100px; top: 100px; width: 300px; height: 200px; opacity: 0.5; }
+.red, .blue { position: absolute; width: 160px; height: 160px; top: 20px; }
+.red { background: red; left: 20px; }
+.blue { background: blue; left: 80px; }
+i { position: absolute; top: 350px; width: 23px; height: 23px; }
+</style><div class="group"><div class="red"></div><div class="blue"></div></div>""" + swatches,
+        encoding="utf-8")
+    envelope, design = geometry.capture_and_import(source, work / "import", node)
+    reference, viewport, scale = chrome_screenshot(envelope)
+    native = same_size(reference, native_capture(host, node, design, work / "native", viewport, scale),
+                       "group-opacity")
+
+    def sample(frame: RgbaImage, x: int, y: int) -> tuple[int, ...]:
+        offset = (y * scale * frame.width + x * scale) * 4
+        return tuple(frame.pixels[offset:offset + 4])
+
+    for point in ((150, 150), (220, 150), (300, 150), (430, 150)):
+        expected = sample(reference, *point)
+        actual = sample(native, *point)
+        assert max(abs(a - b) for a, b in zip(actual, expected, strict=True)) <= 1, (point, expected, actual)
+    assert sample(reference, 220, 150) == sample(reference, 300, 150), (
+        "overlap must composite at the parent's opacity")
+    print("group opacity: overlap, single-child regions and page agree with Chrome")
+
+
 def main() -> int:
     host = sys.argv[1]
     node = sys.argv[2] if len(sys.argv) > 2 else "node"
@@ -178,6 +213,7 @@ def main() -> int:
         moved, _ = scored("moved", reference, same_size(reference, native_capture(
             host, node, moved_design, work / "moved", viewport, scale), "moved"))
         assert moved["matched_fraction"] < clean["matched_fraction"] - 0.0005, (moved, clean)
+        check_group_opacity(host, node, work / "group-opacity")
     return 0
 
 
