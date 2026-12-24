@@ -1,6 +1,6 @@
 {
   "change": "added",
-  "framework_blob": "cae9fb9c7d94eeff1476586bb60d335010019c2d",
+  "framework_blob": "cec373a2155a53c2702773946cdedd4d4a39c6bf",
   "framework_path": "framework/core/render/src/gpu_compute.cpp",
   "origin": "pulp",
   "platforms": [
