@@ -32,7 +32,7 @@ CAPTURE_STYLE_NAMES = (
     *(f"border-{corner}-radius" for corner in
       ("top-left", "top-right", "bottom-right", "bottom-left")),
     "font-style",
-    "letter-spacing",
+    "letter-spacing", "opacity",
 )
 DEFAULT_TIMEOUT = 15.0
 ALLOWED_COMMANDS = {
