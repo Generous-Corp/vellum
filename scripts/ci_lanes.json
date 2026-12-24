@@ -127,6 +127,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_run_linux_suite.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_ci_lanes.py",
         "isolated": true
       },

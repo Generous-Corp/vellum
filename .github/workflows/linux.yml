@@ -1,12 +1,22 @@
 name: Linux build
 
-# Builds the Linux x64 mirror with pinned Skia/Dawn and tests the X11 host.
+# Builds the Linux mirror with pinned Skia/Dawn and runs its whole test suite
+# (scripts/run_linux_suite.py), on x64 and on ARM64.
 #
-# Advisory: not a required check. It runs nightly and on demand, not on
-# pull requests, pushes or merge groups: the mirror closure does not configure
-# on this platform yet, so a per-change run only reports a
-# failure no change caused. The nightly keeps the signal.
+# Advisory: neither job is a required check, so the merge queue does not wait
+# for them. A pull request runs x64 only, without the one test that compiles
+# the installed package again and takes longer than all others together. The
+# merge group and the nightly run everything on both architectures.
 on:
+  pull_request:
+    branches: [main]
+    # The evidence files scripts/classify_gpu_proof.py excuses as well.
+    paths-ignore:
+      - 'provenance/pulp-observatory/cursor.json'
+      - 'provenance/pulp-observatory/reports/*'
+      - 'provenance/pulp-observatory/events/*.yaml'
+  merge_group:
+    branches: [main]
   schedule:
     - cron: '47 9 * * *'
   workflow_dispatch:
@@ -46,12 +56,13 @@ jobs:
     # headers it names. Not the shared Linux variable: the label must not move
     # without the record (scripts/test_ci_runner_policy.py).
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Install Linux host dependencies
         run: |
@@ -100,6 +111,22 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
+      # The installed-consumer test links this archive, so it is the x64 build.
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/mirror/fetch_view_audio_archive.py \
+            --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp \
+            --platform linux-x64 \
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" \
+            --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
+            "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
+
       - name: Configure
         run: |
           set -euo pipefail
@@ -112,18 +139,18 @@ jobs:
             -DVELLUM_ENABLE_AUTHORING=OFF \
             -DVELLUM_ENABLE_MIRROR=ON \
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
+            -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE" \
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 
       - name: Build
         run: cmake --build build-linux --parallel 4
 
-      # The C++ suites only. The Python contract tests run in the other
-      # workflows (see scripts/ci_lanes.json).
+      # Everything but the linux-host tests, which run below. A skip that
+      # scripts/run_linux_suite.py does not name fails the step.
       - name: Test
-        run: |
-          set -euo pipefail
-          ctest --test-dir build-linux --output-on-failure --no-tests=error \
-            -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets)|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session --
+          python3 -I scripts/run_linux_suite.py --build-dir build-linux ${{ github.event_name == 'pull_request' && '--without vellum.install-consumer-nested-libdir' || '' }}
 
       - name: Test GPU pixel readback
         run: |
@@ -166,15 +193,16 @@ jobs:
   linux-arm64:
     name: Linux build (ARM64 mirror and GPU)
     runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["ubuntu-24.04-arm"]') }}
-    # This native receipt is an advisory signal while the ARM64 lane is being
-    # established. It is not part of branch protection.
-    continue-on-error: true
-    timeout-minutes: 45
+    # Not on a pull request, where the x64 job answers first. Only the nightly
+    # packs the SDK as well.
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 75
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Install Linux host dependencies
         run: |
@@ -223,14 +251,14 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
+      # The SDK validation proves the mirror's view unit inert against this
+      # archive's symbols, so it is the ARM64 build.
       - name: Fetch and verify the pinned Pulp view-audio archive
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The SDK validation proves the mirror's view unit inert against
-          # this archive's symbols, so it has to be the Linux ARM64 build.
           python3 -I tools/mirror/fetch_view_audio_archive.py \
             --root "$GITHUB_WORKSPACE" \
             --repository Generous-Corp/pulp \
@@ -241,6 +269,7 @@ jobs:
             "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
 
       - name: Build and validate the installed Linux ARM64 SDK smoke
+        if: github.event_name != 'merge_group'
         env:
           CCACHE_DISABLE: "1"
         run: |
@@ -296,18 +325,18 @@ jobs:
             -DVELLUM_ENABLE_AUTHORING=OFF \
             -DVELLUM_ENABLE_MIRROR=ON \
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
+            -DVELLUM_VIEW_AUDIO_ARCHIVE="$VELLUM_VIEW_AUDIO_ARCHIVE" \
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 
       - name: Build
         run: cmake --build build-linux-arm64 --parallel 4
 
-      # The C++ suites only. The Python contract tests run in the other
-      # workflows (see scripts/ci_lanes.json).
+      # Everything but the linux-host tests, which run below. A skip that
+      # scripts/run_linux_suite.py does not name fails the step.
       - name: Test
-        run: |
-          set -euo pipefail
-          ctest --test-dir build-linux-arm64 --output-on-failure --no-tests=error \
-            -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets)|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session --
+          python3 -I scripts/run_linux_suite.py --build-dir build-linux-arm64
 
       - name: Test Linux hosts
         run: |
