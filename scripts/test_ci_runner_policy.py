@@ -2089,10 +2089,13 @@ class RunnerPolicyTests(unittest.TestCase):
         assert eligibility is not None
         download = named_step_body(workflow, "Download exact release-shaped artifacts")
         self.assertIn('download-source --validated --platform "$platform"', download)
-        self.assertIn('leg_root="$RUNNER_TEMP/gpu/$platform"', eligibility)
-        self.assertNotIn("gh run download", eligibility)
+        binding = named_step_body(workflow, "Bind each renderer leg to its source job")
+        self.assertIsNotNone(binding)
+        assert binding is not None
+        self.assertIn('leg_root="$RUNNER_TEMP/gpu/$platform"', binding)
+        self.assertNotIn("gh run download", eligibility + binding)
         self.assertIn('sdk_release_matrix.py verify-renderer-binding --legacy-only "$LEGACY_ONLY"',
-                      eligibility)
+                      binding)
         verifier = (ROOT / "scripts/sdk_release_matrix.py").read_text()
         for needle in ("renderer-binding.json", "renderer_lock_sha256",
                        "renderer_archive_sha256", "renderer binding does not match the tagged source"):
@@ -2104,7 +2107,7 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64", eligibility)
         # Negative control: the leg-binding loop is required in addition to the
         # one global renderer attestation, so a global-only verifier fails this test.
-        self.assertEqual(eligibility.count("verify-renderer-binding"), 1)
+        self.assertEqual(binding.count("verify-renderer-binding"), 1)
 
     def test_checkout_ref_policy_rejects_uppercase_hex_mutation(self) -> None:
         with self.assertRaises(AssertionError):
