@@ -370,17 +370,19 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
         "relocatable_cmake_package": True,
         "sterile_consumer_configure": True,
         "sterile_consumer_build": True,
+        "sterile_consumer_test": not cross,
+        "installed_mirror_consumer": mirror["consumer_ran"],
         "installed_mirror_phase6_debts_inert": mirror["inertness"]["inert"],
         "installed_mirror_single_skia_provider": mirror["two_providers_refused"],
     }
     if cross:
+        # Nothing ran, so the receipt carries no run check, not even a false one.
+        del checks["sterile_consumer_test"], checks["installed_mirror_consumer"]
         checks["installed_mirror_consumer_linked"] = True
-    else:
-        checks.update(sterile_consumer_test=True, installed_mirror_consumer=mirror["consumer_ran"])
     if verification["target"] in IOS_PLATFORMS:
         validate_ios_consumers(sdk_prefix, root, verification["target"])
-        checks.update(installed_app_and_extension_linked=True, installed_second_skia_refused=True,
-                      other_ios_sdk_refused=True)
+        checks |= {"installed_app_and_extension_linked": True, "installed_second_skia_refused": True,
+                   "other_ios_sdk_refused": True}
     if intel:
         checks.update(installed_x64_binaries=True, installed_cli_identity=True)
     if not all(passed is True for passed in checks.values()):
