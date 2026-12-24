@@ -110,29 +110,24 @@ jobs:
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 
       - name: Build
-        run: cmake --build build-linux --parallel 4 --target vellum-framework-stop-input-test vellum-framework-design-frame-host-param-test vellum-framework-host-pointer-session-test
+        run: cmake --build build-linux --parallel 4 --target vellum-framework-linux-sdl-window-x11-test vellum-framework-linux-plugin-view-host-x11-test
 
-      - name: With the fix
+      - name: With the change
         shell: bash
         run: |
           set -euo pipefail
-          ctest --test-dir build-linux -V --no-tests=error \
-            -R '^vellum[.]framework[.](stop-input|design-frame-host-param|host-pointer-session)$' | tee "$RUNNER_TEMP/new.log"
-          grep -q "PASS a_dying_view_does_not_ask_a_dead_host" "$RUNNER_TEMP/new.log"
+          xvfb-run -a dbus-run-session -- ctest --test-dir build-linux -V --no-tests=error \
+            -R '^vellum[.]framework[.]linux-(sdl-window-x11|sdl-window-x11-control|plugin-view-host-x11)$' | tee new.log
+          if grep -E "Skipped|Not Run" new.log; then exit 1; fi
 
-      - name: With a view that asks its host while it dies
+      - name: Without the place off the screen
         shell: bash
         run: |
           set +e -uo pipefail
-          sed -i 's/^    drain_retired();$/    drain_retired();\n    if (!parent_) drop_stopped_input();/' framework/core/view/src/view.cpp
-          git diff -- framework
-          git diff --quiet -- framework && { echo "::error::nothing changed"; exit 1; }
-          git add framework
-          git -c user.name=proof -c user.email=proof@invalid commit -qm control
-          cmake build-linux > "$RUNNER_TEMP/configure.log" 2>&1 || { cat "$RUNNER_TEMP/configure.log"; exit 1; }
-          cmake --build build-linux --parallel 4 --target vellum-framework-stop-input-test || exit 1
-          ctest --test-dir build-linux -V --no-tests=error -R '^vellum[.]framework[.]stop-input$' > "$RUNNER_TEMP/old.log" 2>&1
-          code=$?
-          cat "$RUNNER_TEMP/old.log"
-          [ "$code" -ne 0 ] || { echo "::error::the test passes without the fix"; exit 1; }
-          grep -q "FAIL a_dying_view_does_not_ask_a_dead_host" "$RUNNER_TEMP/old.log" || { echo "::error::failed for another reason"; exit 1; }
+          sed -i '/^    void show() {/,/^    }/s/if (platform::test_windows_offscreen()) {/if (false) {/' framework/core/view/src/sdl_window_host.cpp
+          git diff --exit-code -- framework && exit 1
+          git -c user.name=proof -c user.email=proof@invalid commit -qam control
+          cmake build-linux > /dev/null || exit 1
+          cmake --build build-linux --parallel 4 --target vellum-framework-linux-sdl-window-x11-test || exit 1
+          xvfb-run -a dbus-run-session -- ctest --test-dir build-linux -V -R '^vellum[.]framework[.]linux-sdl-window-x11$' | tee old.log
+          grep -q "FAIL a_window_of_a_test_stays_off_the_screen" old.log && grep -q "PASS window_is_created_resized_and_receives_a_server_click" old.log
