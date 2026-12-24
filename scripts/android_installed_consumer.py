@@ -388,6 +388,11 @@ class Session:
                                   f"the app logged: {lines[-10:]}")
             time.sleep(1)
 
+    def newest(self, prefix: str, at_least: int) -> str:
+        """The last line that starts with `prefix`, once `at_least` of them have come."""
+        self.wait(prefix, at_least)
+        return [line for line in self.lines() if line.startswith(prefix + " ")][-1]
+
     def count(self, prefix: str) -> int:
         return sum(line.startswith(prefix + " ") for line in self.lines())
 
@@ -442,9 +447,12 @@ def check_app(session: Session) -> dict[str, object]:
     def settled(number: int, name: str, button: tuple[int, int, int]) -> Layout:
         """A finished burst, an idle loop and the right pixels, after the numberth layout."""
         layout = Layout(session.wait("layout", number))
-        expect_fields(session.wait("burst", number), requested="30", frames="30", presented="1",
+        # The idle line follows the burst of this size. A size that lasted only a moment
+        # may have finished a burst of its own, so only the newest one counts.
+        idle = session.wait("idle", number)
+        expect_fields(session.newest("burst", number), requested="30", frames="30", presented="1",
                       gpu_time="0")
-        expect_fields(session.wait("idle", number), frames="0")
+        expect_fields(idle, frames="0")
         evidence[name] = check_scene(session.shot(name), layout, button)
         return layout
 

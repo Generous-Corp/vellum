@@ -141,6 +141,11 @@ class ParsingTest(unittest.TestCase):
         with self.assertRaisesRegex(aic.CheckFailed, "the burst did not end"):
             session.wait("idle")
 
+    def test_the_newest_line_counts_when_a_passing_size_added_one(self) -> None:
+        session = aic.Session(None, Path("."))
+        session.lines = lambda: ["burst frames=30", "burst frames=30", "burst frames=12"]
+        self.assertEqual(session.newest("burst", 2), "burst frames=12")
+
     def test_a_wrong_or_absent_field_is_refused(self) -> None:
         aic.expect_fields("hooks after data-dir=set", data_dir="set")
         for line in ("hooks after data-dir=empty", "hooks after"):
