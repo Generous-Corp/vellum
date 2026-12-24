@@ -7,7 +7,7 @@
     },
     {
       "file": "provenance/framework/ports.d/accessibility_ios.mm~ae206e93~1.json",
-      "sha256": "4efbd8c6e1ed6053e8705ac773e79cdc547d337dafa58b759fc83772ebeaf888"
+      "sha256": "b9ffe3b2c0de003cd7330d6c88a3dd9ebdc04ec370548e29f4f969e3e3a036cb"
     },
     {
       "file": "provenance/framework/ports.d/accessibility_linux.cpp~5cec21dc~1.json",
@@ -43,7 +43,7 @@
     },
     {
       "file": "provenance/framework/ports.d/clipboard_ios.mm~9eeda9ec~1.json",
-      "sha256": "10afae4b8466b177fb1db782c5963e2bc7edcff1d24e5b700ef8601c63b4bc58"
+      "sha256": "637f2ad8793814f086949e3f702759cf0339cb82a24f0f644b7dbdd9aeab431a"
     },
     {
       "file": "provenance/framework/ports.d/dialog_session.cpp~a3fc8a2e~1.json",
@@ -59,7 +59,7 @@
     },
     {
       "file": "provenance/framework/ports.d/environment_ios.mm~347dfab0~1.json",
-      "sha256": "a6fa376f7ea92c464ac29b0c8c990329dbe185ac349034703da400b080d6d5a0"
+      "sha256": "8cb9cf3c988deda81f9252053f54a524b17366473874559e1a847f57e5c93b5d"
     },
     {
       "file": "provenance/framework/ports.d/file_dialog_async.cpp~541c7795~1.json",
@@ -239,7 +239,7 @@
     },
     {
       "file": "provenance/framework/ports.d/metal_surface_ios.mm~12ba5e9a~1.json",
-      "sha256": "07862ee4fb2e9ff72655f8fc7b715817273d00c07fe5f151ed5b1cdfb1fa7a35"
+      "sha256": "67d1ff5e08b0067be7eb3c722b0ed1885a0ade6f3cbd7bbb02bc8355cdf92853"
     },
     {
       "file": "provenance/framework/ports.d/midi_learn_menu.cpp~5b260a33~1.json",
@@ -287,7 +287,7 @@
     },
     {
       "file": "provenance/framework/ports.d/permissions_ios.mm~92a2c751~1.json",
-      "sha256": "19f36ad660171daa6aef160d8b5a7851dd0fa7938ed6ea2686b9e074440c2590"
+      "sha256": "9fc19ec17e6dbe3c4d9a0ee2d2a3323ea5b2747f9044b71e10c00518012f54d5"
     },
     {
       "file": "provenance/framework/ports.d/platform_dialogs_stub.cpp~821287ef~1.json",
@@ -415,7 +415,7 @@
     },
     {
       "file": "provenance/framework/ports.d/render_loop_apple.mm~729d7ab5~1.json",
-      "sha256": "604e5fa1c3dd4c967f596604c816aff7f94ca878c6259331b5b7db7364fe9cba"
+      "sha256": "bfff2f540b94f26f4292ef82c18703abb49cf1e96a464b59c0bb329808a7c468"
     },
     {
       "file": "provenance/framework/ports.d/screenshot_skia.cpp~b4884005~1.json",
@@ -435,7 +435,7 @@
     },
     {
       "file": "provenance/framework/ports.d/threejs_resources_apple.mm~aebf2103~1.json",
-      "sha256": "866de98d4cb377afd887cb2b07034e176e1de904b2399cc66b656ed66e554f1c"
+      "sha256": "839477aa2fbc2683f250ca0b8e53417d36f7ed3e9edfc0b8826b13cfe62a016f"
     },
     {
       "file": "provenance/framework/ports.d/timeline_editor_test.cpp~c16e23ce~1.json",
@@ -499,7 +499,7 @@
     },
     {
       "file": "provenance/framework/ports.d/window_host_ios.mm~b80bc729~1.json",
-      "sha256": "a6d8847bb566286bc61850f32724f0ab8368d2625508029f8d0c992ff2e085c8"
+      "sha256": "1237261bab3132e586e0d00461d6d2e250b6549f57d5b83a0e147e3a3fb546bb"
     },
     {
       "file": "provenance/framework/ports.d/xml_properties_file.cpp~16980a47~1.json",

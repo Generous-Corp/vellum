@@ -1,14 +1,14 @@
 // iOS window host — UIWindow-based standalone window for Pulp apps
 // Mirrors window_host_mac.mm but uses UIKit instead of AppKit.
 
-#include <pulp/view/window_host.hpp>
-#include <pulp/view/frame_clock.hpp>
-#include <pulp/view/host_frame_pump.hpp>
-#include <pulp/events/main_thread_dispatcher.hpp>
+#include <vellum/view/window_host.hpp>
+#include <vellum/view/frame_clock.hpp>
+#include <vellum/view/host_frame_pump.hpp>
+#include <vellum/events/main_thread_dispatcher.hpp>
 
 #if TARGET_OS_IOS
 
-#include <pulp/canvas/cg_canvas.hpp>
+#include <vellum/canvas/cg_canvas.hpp>
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <atomic>
@@ -19,17 +19,17 @@
 // ── PulpRootView: UIView subclass that paints the View tree ─────────────────
 
 // Forward declaration from accessibility_ios.mm
-namespace pulp::view {
+namespace vellum::view {
 NSArray<UIAccessibilityElement *>* create_accessibility_elements(View& root, UIView* container);
 }
 
-static pulp::events::MainThreadDispatcher::Backend make_uikit_main_thread_backend() {
+static vellum::events::MainThreadDispatcher::Backend make_uikit_main_thread_backend() {
     return {
-        [](pulp::events::Task task) -> bool {
+        [](vellum::events::Task task) -> bool {
             if (!task) return false;
-            auto* heap_task = new pulp::events::Task(std::move(task));
+            auto* heap_task = new vellum::events::Task(std::move(task));
             dispatch_async(dispatch_get_main_queue(), ^{
-                std::unique_ptr<pulp::events::Task> owned(heap_task);
+                std::unique_ptr<vellum::events::Task> owned(heap_task);
                 if (*owned) (*owned)();
             });
             return true;
@@ -46,7 +46,7 @@ static pulp::events::MainThreadDispatcher::Backend make_uikit_main_thread_backen
     NSArray<UIAccessibilityElement *>* _cachedAccessibilityElements;
     CADisplayLink* _gestureDisplayLink;
 }
-@property (nonatomic, assign) pulp::view::View* rootView;
+@property (nonatomic, assign) vellum::view::View* rootView;
 @property (nonatomic, copy) void (^onResize)(float, float);
 @end
 
@@ -97,11 +97,11 @@ static pulp::events::MainThreadDispatcher::Backend make_uikit_main_thread_backen
     CGContextTranslateCTM(ctx, 0, bounds.size.height);
     CGContextScaleCTM(ctx, 1.0, -1.0);
 
-    pulp::canvas::CoreGraphicsCanvas canvas(ctx,
+    vellum::canvas::CoreGraphicsCanvas canvas(ctx,
         static_cast<float>(bounds.size.width),
         static_cast<float>(bounds.size.height));
 
-    canvas.set_fill_color(pulp::canvas::Color::rgba8(30, 30, 46));
+    canvas.set_fill_color(vellum::canvas::Color::rgba8(30, 30, 46));
     canvas.fill_rect(0, 0,
         static_cast<float>(bounds.size.width),
         static_cast<float>(bounds.size.height));
@@ -166,12 +166,12 @@ static pulp::events::MainThreadDispatcher::Backend make_uikit_main_thread_backen
 
 // ── Touch events ────────────────────────────────────────────────────────────
 
-- (pulp::view::MouseEvent)mouseEventFromTouch:(UITouch*)touch isDown:(BOOL)isDown {
+- (vellum::view::MouseEvent)mouseEventFromTouch:(UITouch*)touch isDown:(BOOL)isDown {
     CGPoint loc = [touch locationInView:self];
-    pulp::view::MouseEvent me;
+    vellum::view::MouseEvent me;
     me.position = {static_cast<float>(loc.x), static_cast<float>(loc.y)};
     me.window_position = me.position;
-    me.button = pulp::view::MouseButton::left;
+    me.button = vellum::view::MouseButton::left;
     me.pointer_id = [self stableIdForTouch:touch];
     me.is_down = isDown;
     me.modifiers = 0x8000; // Touch flag
@@ -180,11 +180,11 @@ static pulp::events::MainThreadDispatcher::Backend make_uikit_main_thread_backen
     if (touch.maximumPossibleForce > 0)
         me.pressure = static_cast<float>(touch.force / touch.maximumPossibleForce);
     if (touch.type == UITouchTypePencil) {
-        me.pointer_type = pulp::view::PointerType::pen;
+        me.pointer_type = vellum::view::PointerType::pen;
         me.altitude_angle = static_cast<float>(touch.altitudeAngle);
         me.azimuth_angle = static_cast<float>([touch azimuthAngleInView:self]);
     } else {
-        me.pointer_type = pulp::view::PointerType::touch;
+        me.pointer_type = vellum::view::PointerType::touch;
     }
 
     return me;
@@ -194,7 +194,7 @@ static pulp::events::MainThreadDispatcher::Backend make_uikit_main_thread_backen
     if (!self.rootView) return;
     for (UITouch *touch in touches) {
         auto me = [self mouseEventFromTouch:touch isDown:YES];
-        me.phase = pulp::view::MousePhase::press;
+        me.phase = vellum::view::MousePhase::press;
         if (self.rootView->dispatch_gesture_pointer_event(me)) {
             [self syncGestureDisplayLink];
             [self setNeedsDisplay];
@@ -208,7 +208,7 @@ static pulp::events::MainThreadDispatcher::Backend make_uikit_main_thread_backen
     if (!self.rootView) return;
     for (UITouch *touch in touches) {
         auto me = [self mouseEventFromTouch:touch isDown:YES];
-        me.phase = pulp::view::MousePhase::drag;
+        me.phase = vellum::view::MousePhase::drag;
         if (self.rootView->dispatch_gesture_pointer_event(me)) {
             [self syncGestureDisplayLink];
             [self setNeedsDisplay];
@@ -222,7 +222,7 @@ static pulp::events::MainThreadDispatcher::Backend make_uikit_main_thread_backen
     if (!self.rootView) return;
     for (UITouch *touch in touches) {
         auto me = [self mouseEventFromTouch:touch isDown:NO];
-        me.phase = pulp::view::MousePhase::release;
+        me.phase = vellum::view::MousePhase::release;
         if (self.rootView->dispatch_gesture_pointer_event(me)) {
             [self removeTouchId:touch];
             [self syncGestureDisplayLink];
@@ -239,7 +239,7 @@ static pulp::events::MainThreadDispatcher::Backend make_uikit_main_thread_backen
     for (UITouch *touch in touches) {
         auto me = [self mouseEventFromTouch:touch isDown:NO];
         me.is_cancelled = true;
-        me.phase = pulp::view::MousePhase::release;
+        me.phase = vellum::view::MousePhase::release;
         if (self.rootView->dispatch_gesture_pointer_event(me)) {
             [self removeTouchId:touch];
             [self syncGestureDisplayLink];
@@ -264,7 +264,7 @@ static pulp::events::MainThreadDispatcher::Backend make_uikit_main_thread_backen
 - (void)handleHover:(UIHoverGestureRecognizer *)recognizer API_AVAILABLE(ios(13.0)) {
     if (!self.rootView) return;
     CGPoint loc = [recognizer locationInView:self];
-    pulp::view::Point pt = {static_cast<float>(loc.x), static_cast<float>(loc.y)};
+    vellum::view::Point pt = {static_cast<float>(loc.x), static_cast<float>(loc.y)};
 
     if (recognizer.state == UIGestureRecognizerStateChanged ||
         recognizer.state == UIGestureRecognizerStateBegan) {
@@ -285,7 +285,7 @@ static pulp::events::MainThreadDispatcher::Backend make_uikit_main_thread_backen
 - (NSArray *)accessibilityElements {
     if (!_rootView) return @[];
     // Rebuild on each query — VoiceOver caches this per focus change
-    _cachedAccessibilityElements = pulp::view::create_accessibility_elements(*_rootView, self);
+    _cachedAccessibilityElements = vellum::view::create_accessibility_elements(*_rootView, self);
     return _cachedAccessibilityElements;
 }
 
@@ -307,7 +307,7 @@ static pulp::events::MainThreadDispatcher::Backend make_uikit_main_thread_backen
 
 // ── IOSWindowHost ───────────────────────────────────────────────────────────
 
-namespace pulp::view {
+namespace vellum::view {
 
 class IOSWindowHost : public WindowHost {
 public:
@@ -321,7 +321,7 @@ public:
     ~IOSWindowHost() override {
         if (host_liveness_)
             host_liveness_->store(false, std::memory_order_release);
-        pulp::events::MainThreadDispatcher::unregister_backend(dispatcher_token_);
+        vellum::events::MainThreadDispatcher::unregister_backend(dispatcher_token_);
         @autoreleasepool {
             if (root_view_) {
                 root_view_.onResize = nil;
@@ -386,7 +386,7 @@ public:
 
     void run_event_loop() override {
         @autoreleasepool {
-            pulp::events::MainThreadDispatcher::unregister_backend(dispatcher_token_);
+            vellum::events::MainThreadDispatcher::unregister_backend(dispatcher_token_);
             dispatcher_token_ = 0;
 
             // Create a full-screen window
@@ -423,7 +423,7 @@ public:
             vc.view = root_view_;
             window_.rootViewController = vc;
             [window_ makeKeyAndVisible];
-            dispatcher_token_ = pulp::events::MainThreadDispatcher::register_backend(
+            dispatcher_token_ = vellum::events::MainThreadDispatcher::register_backend(
                 make_uikit_main_thread_backend());
 
             // On iOS, the run loop is managed by UIApplicationMain.
@@ -444,36 +444,36 @@ private:
     ResizeCallback resize_callback_;
     std::shared_ptr<std::atomic<bool>> host_liveness_ =
         std::make_shared<std::atomic<bool>>(true);
-    pulp::events::MainThreadDispatcher::Token dispatcher_token_ = 0;
+    vellum::events::MainThreadDispatcher::Token dispatcher_token_ = 0;
 };
 
 // ── IOSGpuWindowHost (GPU rendering via Dawn/Skia Graphite) ─────────────
 
-// Close the `namespace pulp::view {` opened around IOSWindowHost so the
-// Skia / Dawn / runtime headers below resolve at the global ::pulp::*
+// Close the `namespace vellum::view {` opened around IOSWindowHost so the
+// Skia / Dawn / runtime headers below resolve at the global ::vellum::*
 // scope. When these includes live INSIDE the open namespace, everything
-// is nested as `pulp::view::pulp::render::*`, which makes every later use
+// is nested as `vellum::view::vellum::render::*`, which makes every later use
 // of `render::GpuSurface` fail to resolve (it becomes
-// `pulp::view::render::GpuSurface`, which does not exist). The bug only
+// `vellum::view::render::GpuSurface`, which does not exist). The bug only
 // affects GPU-enabled iOS builds because CPU-only iOS builds never
 // include these headers.
-}  // namespace pulp::view
+}  // namespace vellum::view
 
 #ifdef PULP_HAS_SKIA
-#include <pulp/render/gpu_surface.hpp>
-#include <pulp/render/render_loop.hpp>
-#include <pulp/render/skia_surface.hpp>
-#include <pulp/runtime/log.hpp>
+#include <vellum/render/gpu_surface.hpp>
+#include <vellum/render/render_loop.hpp>
+#include <vellum/render/skia_surface.hpp>
+#include <vellum/runtime/log.hpp>
 
-namespace pulp::view {
+namespace vellum::view {
 
 // Forward decl for the display-link bridge.
 class IOSGpuWindowHost;
 
-}  // namespace pulp::view
+}  // namespace vellum::view
 
 // Metal-backed UIView — file-local class so we don't depend on the
-// private PulpMetalView in metal_surface_ios.mm.
+// private VellumMirrorMetalView in metal_surface_ios.mm.
 @interface PulpMetalWindowView : UIView
 @property (nonatomic, copy) void (^onResize)(float, float);
 @end
@@ -493,11 +493,11 @@ class IOSGpuWindowHost;
 
 // CADisplayLink target — relays the vsync tick to the C++ host.
 @interface PulpIOSDisplayLinkTarget : NSObject
-@property (nonatomic, assign) pulp::view::IOSGpuWindowHost* host;
+@property (nonatomic, assign) vellum::view::IOSGpuWindowHost* host;
 - (void)tick:(CADisplayLink*)link;
 @end
 
-namespace pulp::view {
+namespace vellum::view {
 
 class IOSGpuWindowHost : public WindowHost {
 public:
@@ -515,7 +515,7 @@ public:
         root_.set_frame_clock(nullptr);
         if (host_liveness_)
             host_liveness_->store(false, std::memory_order_release);
-        pulp::events::MainThreadDispatcher::unregister_backend(dispatcher_token_);
+        vellum::events::MainThreadDispatcher::unregister_backend(dispatcher_token_);
         if (metal_view_)
             metal_view_.onResize = nil;
         if (display_link_target_)
@@ -635,7 +635,7 @@ public:
 
     void run_event_loop() override {
         @autoreleasepool {
-            pulp::events::MainThreadDispatcher::unregister_backend(dispatcher_token_);
+            vellum::events::MainThreadDispatcher::unregister_backend(dispatcher_token_);
             dispatcher_token_ = 0;
 
             UIWindowScene *scene = nil;
@@ -708,7 +708,7 @@ public:
             window_.rootViewController = vc;
             [window_ makeKeyAndVisible];
 
-            dispatcher_token_ = pulp::events::MainThreadDispatcher::register_backend(
+            dispatcher_token_ = vellum::events::MainThreadDispatcher::register_backend(
                 make_uikit_main_thread_backend());
             start_display_link();
             needs_repaint_.store(true, std::memory_order_relaxed);
@@ -739,7 +739,7 @@ private:
     CADisplayLink* display_link_ = nil;
     PulpIOSDisplayLinkTarget* display_link_target_ = nil;
     ResizeCallback resize_callback_;
-    pulp::events::MainThreadDispatcher::Token dispatcher_token_ = 0;
+    vellum::events::MainThreadDispatcher::Token dispatcher_token_ = 0;
     float design_viewport_w_ = 0.0f;
     float design_viewport_h_ = 0.0f;
 
@@ -849,7 +849,7 @@ private:
     }
 };
 
-}  // namespace pulp::view
+}  // namespace vellum::view
 
 @implementation PulpIOSDisplayLinkTarget
 - (void)tick:(CADisplayLink*)link {
@@ -867,7 +867,7 @@ private:
 
 #endif // PULP_HAS_SKIA
 
-namespace pulp::view {
+namespace vellum::view {
 
 std::unique_ptr<WindowHost> WindowHost::create(View& root, const WindowOptions& options) {
 #ifdef PULP_HAS_SKIA
@@ -882,6 +882,6 @@ std::unique_ptr<WindowHost> WindowHost::create(View& root, const WindowOptions& 
     return host;
 }
 
-} // namespace pulp::view
+} // namespace vellum::view
 
 #endif // TARGET_OS_IOS
