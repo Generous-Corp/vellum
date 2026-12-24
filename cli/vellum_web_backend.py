@@ -1256,6 +1256,77 @@ def _lower_uniform_dashed_border(node: dict[str, Any]) -> None:
     })
 
 
+def _lower_native_form_state(snapshot: dict[str, Any], nodes: dict[str, Any],
+                             source_nodes: list[dict[str, Any] | None]) -> None:
+    """Retain native form values from the settled browser rather than HTML defaults."""
+    checks = nodes.get("inputChecked", {})
+    values = nodes.get("inputValue", {})
+    if not isinstance(checks, dict) or not isinstance(values, dict):
+        raise BackendFailure("DOMSnapshot form state is malformed", status="test_failed")
+    checked = checks.get("index", [])
+    indices, strings = values.get("index", []), values.get("value", [])
+    if (not isinstance(checked, list) or not isinstance(indices, list) or
+            not isinstance(strings, list) or len(indices) != len(strings) or
+            any(type(index) is not int or not 0 <= index < len(source_nodes)
+                for index in [*checked, *indices])):
+        raise BackendFailure("DOMSnapshot form state is malformed", status="test_failed")
+    checked_nodes = set(checked)
+    value_by_node = dict(zip(indices, strings))
+    forms_by_id = {}
+    form_ancestors = []
+    for index, node in enumerate(source_nodes):
+        parent = nodes["parentIndex"][index]
+        form_ancestors.append(
+            form_ancestors[parent] if type(parent) is int and 0 <= parent < index else None
+        )
+        if node is not None and node["name"] == "form":
+            form_ancestors[index] = index
+            form_id = node["properties"]["attributes"].get("id")
+            if form_id:
+                forms_by_id.setdefault(form_id, index)
+    for index, node in enumerate(source_nodes):
+        if node is None:
+            continue
+        attributes = node["properties"].get("attributes")
+        if attributes is None:
+            continue
+        # These attributes are written by capture, so source markup cannot
+        # override the observed state or turn an arbitrary node into a widget.
+        for field in (
+            "native_theme", "ua_control", "ua_disabled", "ua_accent", "ua_color_scheme",
+            "ua_min", "ua_max", "ua_step", "ua_value", "ua_checked", "ua_radio_group",
+        ):
+            attributes.pop(field, None)
+        if node["name"] != "input":
+            continue
+        kind = attributes.get("type", "").lower()
+        if kind not in {"range", "checkbox", "radio"}:
+            continue
+        styles = node["properties"].get("computedStyles", {})
+        if styles.get("appearance", "auto") == "none":
+            continue
+        attributes.update(native_theme="native", ua_control=kind)
+        if "disabled" in attributes:
+            attributes["ua_disabled"] = ""
+        for css, key in (("accent-color", "ua_accent"), ("color-scheme", "ua_color_scheme")):
+            if styles.get(css) and styles[css] != "auto":
+                attributes[key] = styles[css]
+        if kind == "range":
+            for field in ("min", "max", "step"):
+                if field in attributes:
+                    attributes["ua_" + field] = attributes[field]
+            if index in value_by_node:
+                attributes["ua_value"] = _snapshot_string(snapshot, value_by_node[index], "range input value")
+        else:
+            attributes["ua_checked"] = "1" if index in checked_nodes else "0"
+            if kind == "radio" and attributes.get("name"):
+                owner = (forms_by_id.get(attributes["form"]) if "form" in attributes
+                         else form_ancestors[index])
+                attributes["ua_radio_group"] = json.dumps(
+                    [owner, attributes["name"]], separators=(",", ":")
+                )
+
+
 def lower_dom_snapshot(
     snapshot: dict[str, Any], *, settled_snapshot: dict[str, Any], screenshot: dict[str, Any],
     interaction_evidence: list[dict[str, Any]] | None = None,
@@ -1421,6 +1492,7 @@ def lower_dom_snapshot(
         source_nodes[parent]["children"].append(source_nodes[index])  # type: ignore[index]
         tree_children.setdefault(parent, []).append(index)
     _lower_layout_boxes(source_nodes, tree_children, root_index, boxes)
+    _lower_native_form_state(snapshot, nodes, source_nodes)
     for index in included - inside_image:
         _lower_uniform_dashed_border(source_nodes[index])
     assets = [record["asset"] for record in records.values()]
@@ -1467,6 +1539,7 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
     counts = {"svg": 0, "button": 0}
     lost_box_shadows = 0
     buttons = []
+    controls = []
     pending = [(root, 0, 0)]
     while pending:
         node, parent_x, parent_y = pending.pop()
@@ -1482,7 +1555,14 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
         if layout.get("width", 0) > 0 and layout.get("height", 0) > 0 and shadow != "none":
             lost_box_shadows += len(_css_components(shadow)) - len(
                 properties.get("paint", {}).get("boxShadow", []))
-        role = properties.get("attributes", {}).get("role", "").split()
+        attributes = properties.get("attributes", {})
+        input_type = attributes.get("type", "").lower()
+        if (name == "input" and input_type in {"range", "checkbox", "radio"} and
+                "disabled" not in attributes and
+                styles.get("visibility") not in {"hidden", "collapse"} and
+                layout.get("width", 0) > 0 and layout.get("height", 0) > 0):
+            controls.append({"type": input_type, "domNodeIndex": properties.get("domNodeIndex")})
+        role = attributes.get("role", "").split()
         category = "button" if name == "button" or role[:1] == ["button"] else name
         if category not in counts:
             continue
@@ -1520,6 +1600,14 @@ def browser_capture_loss_diagnostics(root: dict[str, Any]) -> list[dict[str, Any
             "disposition": "web-only",
             "message": f"{counts['button']} visible browser buttons have no imported native button behavior.",
             "detail": buttons,
+        })
+    if controls:
+        losses.append({
+            "code": "browser-form-control-unmaterialized",
+            "severity": "warning",
+            "disposition": "unsupported",
+            "message": f"{len(controls)} browser form controls have no native control semantics.",
+            "detail": controls[:32],
         })
     return losses
 
