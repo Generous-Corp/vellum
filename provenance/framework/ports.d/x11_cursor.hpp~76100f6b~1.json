@@ -1,0 +1,10 @@
+{
+  "framework_path": "framework/core/view/platform/linux/x11_cursor.hpp",
+  "change": "added",
+  "target": null,
+  "origin": "native",
+  "pulp_path": null,
+  "pulp_commits": [],
+  "framework_blob": null,
+  "reason": "The cursor shapes of the X11 editor host. The choice of shapes and the invisible cursor are taken from publish_cursor() in Pulp's legacy Linux host (integrations/legacy-platform-hosts/linux/src/plugin_view_host_linux.cpp); no Pulp file holds them on their own."
+}
