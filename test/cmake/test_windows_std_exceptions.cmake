@@ -5,6 +5,7 @@ object that keeps their exception classes out of the image.
 
   cmake -DWORK_DIR=<scratch> -DPLATFORM=<x64|ARM64>
         (-DSDK_DIR=<installed SDK> | -DPULP_BUILD_DIR=<build> [-DCONFIG=<config>])
+        [-DSDK_COMPILER_VERSION=<MSVC version that built the SDK>]
         -P test_windows_std_exceptions.cmake
 ]]
 cmake_minimum_required(VERSION 3.24)
@@ -32,6 +33,29 @@ if(NOT SDK_DIR)
     _run("${CMAKE_COMMAND}" --install "${PULP_BUILD_DIR}" --config "${CONFIG}" --prefix "${SDK_DIR}")
 endif()
 cmake_path(ABSOLUTE_PATH SDK_DIR NORMALIZE)
+
+# An older compiler, or none, says nothing about the SDK. Say so instead of
+# failing in the link.
+function(_require_compiler)
+    set(_dir "${WORK_DIR}/compiler")
+    file(WRITE "${_dir}/CMakeLists.txt" "cmake_minimum_required(VERSION 3.24)
+project(Compiler LANGUAGES CXX)
+file(WRITE \"\${CMAKE_BINARY_DIR}/version.txt\" \"\${CMAKE_CXX_COMPILER_ID} \${CMAKE_CXX_COMPILER_VERSION}\")
+")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_dir}" -B "${_dir}/build" -A "${PLATFORM}"
+        RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _output)
+    if(NOT _result EQUAL 0)
+        message(FATAL_ERROR "NOT TESTED: this machine has no Visual Studio C++ compiler for ${PLATFORM}, "
+            "so the SDK's exceptions were not checked.\n${_output}")
+    endif()
+    file(READ "${_dir}/build/version.txt" _found)
+    if(NOT _found MATCHES "^MSVC ([0-9.]+)$" OR CMAKE_MATCH_1 VERSION_LESS SDK_COMPILER_VERSION)
+        message(FATAL_ERROR "NOT TESTED: this machine compiles with ${_found}, but the SDK was built with "
+            "MSVC ${SDK_COMPILER_VERSION} and needs that version or a newer one, so the SDK's exceptions "
+            "were not checked.")
+    endif()
+    message(STATUS "Compiler: ${_found}; the SDK needs MSVC ${SDK_COMPILER_VERSION}")
+endfunction()
 
 function(_build name)
     _run("${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../tools/validation/sdk-smoke/windows-std-exceptions"
@@ -69,6 +93,9 @@ function(_failures out_var name)
     set(${out_var} "${_found}" PARENT_SCOPE)
 endfunction()
 
+if(SDK_COMPILER_VERSION)
+    _require_compiler()
+endif()
 _build(protected)
 _failures(_failed protected)
 if(_failed)

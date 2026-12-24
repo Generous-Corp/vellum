@@ -613,7 +613,8 @@ if(EXISTS "${SKIA_LIBRARY}" AND EXISTS "${_skia_include_dir}")
             # linked after the archives would throw with their copies. This
             # object holds the regular ones, and the linker reads objects before
             # any library. The source is the same file as Vellum's
-            # gpu-runtime/src/windows_std_exceptions.cpp; change both together.
+            # gpu-runtime/src/windows_std_exceptions.cpp. Change both together, and
+            # remove both when Generous-Corp/vellum issue 1568 is done.
             if(MSVC)
                 if(NOT TARGET pulp-windows-std-exceptions)
                     add_library(pulp-windows-std-exceptions OBJECT
