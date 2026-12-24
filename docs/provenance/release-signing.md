@@ -168,6 +168,10 @@ failed leg, its step and its run. Then:
   run's own GPU run cannot work, because its tag is already deleted;
 - when the dry run was green and a later job failed, use **Re-run failed jobs**, which keeps the green dry run.
 
+A commit without the `sdk-intel-release` job, or at or before `sdk-release.yml`'s `legacy_boundary`, is refused before
+any run is read. A new release must ship the Intel and universal SDKs; the finalizer's legacy-only path only serves
+tags that already exist, and finalizing one of those does not come through here.
+
 The finalizer run is matched by the GPU run id in the first step name of its `release-platforms` job. A finalizer that
 cannot be matched counts as unfinished, so the tag is refused at the deadline. `clean-dry-run` is not required: it
 only deletes the dry run's draft and tag.

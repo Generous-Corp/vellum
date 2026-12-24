@@ -1379,16 +1379,28 @@ class GreenRehearsal(unittest.TestCase):
     """No release tag without a dry run of the same source that passed every leg."""
 
     SIGNED = "2026-12-24T01:00:00Z"
+    BOUNDARY = dry.LEGACY_BOUNDARY
 
     def setUp(self) -> None:
         import test_release_request as trr  # noqa: PLC0415
         self.history = trr.History(self)
+        self.legacy = self.history.land(self.history.reconcile(self.workflow("  gpu-macos-arm64:\n")))
+        self.workflow("  gpu-macos-arm64:\n  sdk-intel-release:\n")
         self.commit = self.history.land(self.history.reconcile(self.history.bump()))
+        boundary = mock.patch.object(dry, "LEGACY_BOUNDARY", self.legacy)
+        boundary.start()
+        self.addCleanup(boundary.stop)
         self.runs: list[dict] = []
         self.finalizers: list[dict] = []
         self.jobs: dict[int, list[dict]] = {}
         self.slept = 0
         self.sign("completed", "success")
+
+    def workflow(self, jobs: str) -> str:
+        """Land a GPU workflow with these jobs on the scratch main."""
+        self.history.branch(self.history.main)
+        self.history.write(GPU_RUN, f"on:\n  push:\njobs:\n{jobs}")
+        return self.history.land(self.history.commit("workflow"))
 
     def sign(self, status: str, conclusion: str | None) -> None:
         self.jobs[41] = [{"name": "select-release-commit", "status": "in_progress", "conclusion": None},
@@ -1704,6 +1716,58 @@ class GreenRehearsal(unittest.TestCase):
             with self.subTest(name=name, result=result):
                 self.finalized(**{self.key(name): result})
                 self.assertIn(f"{name} concluded {'missing' if result == 'absent' else result}", self.refusal())
+
+    def test_a_legacy_source_is_refused_before_any_run_is_read(self) -> None:
+        # Each has a green dry run, so only the source check can refuse it.
+        dropped = self.workflow("  gpu-macos-arm64:\n  # sdk-intel-release:\n")
+        history = self.history
+        history.branch(history.main)
+        history.git("rm", "-q", GPU_RUN)
+        missing = history.land(history.commit("no workflow"))
+        # One that has the job is still refused at or before the boundary.
+        for commit, boundary, reason in (
+                (self.legacy, self.legacy, f"is {self.legacy} or older"), (history.base, self.legacy, "cannot tell"),
+                (self.commit, self.commit, "or older"), (self.commit, history.main, "or older"),
+                (dropped, self.legacy, "has no sdk-intel-release job"), (missing, self.legacy, "cannot tell"),
+                (self.commit, "f" * 40, "cannot tell"), ("f" * 40, self.legacy, "cannot tell")):
+            self.runs, self.finalizers = [], []
+            self.dry_run(commit=commit)
+            with self.subTest(commit=commit, boundary=boundary, reason=reason), \
+                    mock.patch.object(dry, "LEGACY_BOUNDARY", boundary), \
+                    mock.patch.object(self, "read", side_effect=AssertionError("a run was read")):
+                self.assertIn(reason, self.refusal(commit))
+                self.assertEqual(self.slept, 0)
+        self.runs, self.finalizers = [], []
+        self.dry_run()
+        self.assertEqual(self.require(), DRY_TAG)
+
+    def test_a_legacy_dry_run_source_is_refused_too(self) -> None:
+        # The commit is current, and an equivalent one a dry run could have tagged is not.
+        later = self.history.land(self.history.reconcile(self.commit))
+        self.dry_run()
+        self.assertEqual(self.require(later), DRY_TAG)
+        with mock.patch.object(dry, "LEGACY_BOUNDARY", self.commit), \
+                mock.patch.object(self, "read", side_effect=AssertionError("a run was read")):
+            self.assertIn(f"{self.commit} is {self.commit} or older", self.refusal(later))
+
+    def test_the_selector_cannot_pass_a_legacy_commit(self) -> None:
+        import pretag_checks as pc  # noqa: PLC0415
+        with mock.patch.object(dry, "newest_dry_run", side_effect=AssertionError("a run was read")), \
+                self.assertRaisesRegex(pc.PretagError, "A new release must ship the Intel and universal SDKs"):
+            pc.require_dry_run(self.history.root, "v0.1.10", self.legacy)
+        # The checks that end there are a plain step of the job the signing job needs.
+        select = job_text("release-tag.yml", "select-release-commit")
+        self.assertIn('python3 -I scripts/pretag_checks.py --tag "$TAG" --commit "$GITHUB_SHA"', select)
+        self.assertNotIn("continue-on-error", select)
+        self.assertNotIn("|| true", select)
+        self.assertIn("    needs: [select-release-commit, release-policy-check]\n",
+                      job_text("release-tag.yml", "sign-release-tag"))
+        # Finalizing a tag that already exists never asks for a dry run.
+        for path in WORKFLOWS.glob("*.yml"):
+            if path.name != "release-tag.yml":
+                self.assertNotRegex(path.read_text(), r"python3 .*(pretag_checks|release_request)\.py", path.name)
+        # One boundary, spelled in both files.
+        self.assertIn("legacy_boundary=" + self.BOUNDARY + "\n", (ROOT / dry.FINALIZER_PATH).read_text())
 
     def test_a_release_candidate_always_starts_its_own_dry_run(self) -> None:
         root = self.history.root

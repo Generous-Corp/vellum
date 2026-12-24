@@ -85,10 +85,10 @@ RELEASE_PATHS = (
 )
 # The jobs a dry-run tag's own runs must pass before the release tag is made: a
 # pushed release tag is frozen, so one of these failing on it retires the
-# version. The Intel and universal jobs, here and in FINALIZER_JOBS, are never
-# optional: sdk-release.yml's legacy-only mode, which skips them, takes only an
-# ancestor of the commit pinned there as legacy_boundary. That commit is older
-# than this gate, so no commit the gate judges can be one.
+# version. A new release must ship the Intel and universal SDKs, so their jobs,
+# here and in FINALIZER_JOBS, are never optional. sdk-release.yml's legacy-only
+# mode skips them, for tags made before the Intel job existed;
+# refuse_legacy_source keeps such a commit from getting a new tag.
 GPU_PATH = ".github/workflows/gpu-macos.yml"
 REQUIRED_JOBS = {
     GPU_PATH: (
@@ -107,6 +107,9 @@ FINALIZER_JOBS = (f"{VALIDATE_JOB}darwin-arm64)", f"{VALIDATE_JOB}darwin-x64)", 
 SOURCE_JOB = "release-platforms"
 SOURCE_STEP = "Check out the release matrix controls for source run {}"
 SIGN_JOB = "sign-dry-run-tag"
+INTEL_JOB = "sdk-intel-release"
+# sdk-release.yml's legacy_boundary: the last commit before the Intel job.
+LEGACY_BOUNDARY = "ba6155af35c659356d557b55a5def33d598f64b6"
 # GitHub ends a hosted job at six hours; the content checks before the wait take minutes.
 WAIT_SECONDS = 5 * 3600
 POLL_SECONDS = 300
@@ -368,6 +371,21 @@ def judge(tag: str, runs: list[dict], read: Callable[[str, str], list[dict]]) ->
     return ("pending", f"{tag} has not finished " + ", ".join(waiting)) if waiting else ("passed", tag)
 
 
+def refuse_legacy_source(root: Path, commit: str) -> None:
+    """Refuse a commit that sdk-release.yml could finalize without the Intel and universal SDKs."""
+    try:
+        workflow = rr.git(root, "show", f"{commit}:{GPU_PATH}")
+        old = rr.is_ancestor(root, commit, LEGACY_BOUNDARY)
+    except (OSError, ValueError, subprocess.SubprocessError, rr.ReleaseRequestError) as error:
+        raise DryRunError(f"cannot tell whether {commit} builds the Intel SDK ({type(error).__name__}), "
+                          "so it gets no release tag") from error
+    jobs = workflow.partition("\njobs:\n")[2]
+    if old or not re.search(rf"(?m)^  {INTEL_JOB}:\s*$", jobs):
+        reason = f"is {LEGACY_BOUNDARY} or older" if old else f"has no {INTEL_JOB} job in {GPU_PATH}"
+        raise DryRunError(f"{commit} {reason}. A new release must ship the Intel and universal SDKs; the "
+                          "finalizer's legacy-only path only serves tags that already exist")
+
+
 def require_green(root: Path, commit: str, version: str, run_id: str,
                   read: Callable[[str, str], list[dict]] = gh_rows, clock: Callable[[], float] = time.monotonic,
                   sleep: Callable[[float], None] = time.sleep) -> str:
@@ -377,9 +395,14 @@ def require_green(root: Path, commit: str, version: str, run_id: str,
     waits for the one workflow run `run_id` starts beside this job
     (dry-run-gate, SIGN_JOB), so that run then signs the commit it rehearsed
     and no later reconcile is needed. An answer that cannot be read is asked
-    for again until the deadline and never counts as green.
+    for again until the deadline and never counts as green. A legacy source,
+    whether the commit itself or one a dry run could have tagged, is refused
+    before any run is read.
     """
+    refuse_legacy_source(root, commit)
     commits, deadline = equivalent_commits(root, commit), clock() + WAIT_SECONDS
+    for source in commits:
+        refuse_legacy_source(root, source)
     while True:
         try:
             tag, runs = newest_dry_run(commits, version, read)
