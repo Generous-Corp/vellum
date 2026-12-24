@@ -12,16 +12,20 @@ and uniqueness only); every case here must be refused by the evidence check.
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
 import hashlib
+import http.client
 import io
 import json
+import os
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import patch
 import zipfile
 from pathlib import Path
@@ -990,6 +994,85 @@ class IosEvidenceTests(unittest.TestCase):
                           side_effect=ios.verifier.VerificationError("invalid signature")):
             with self.assertRaisesRegex(evidence.DeriveError, "invalid signature"):
                 evidence.derive(fake.repository, fake.release, fake, fake.keys)
+class FetchTest(unittest.TestCase):
+    API = "https://api.github.com/repos/danielraffel/skia-builder/releases/tags/chrome/m161-attested.3"
+    TOKEN = "ghs_planted"
+
+    def fetch(self, answers: list, url: str = API, **env: str) -> tuple[object, list, list, str]:
+        """The result or the error, each request, each wait, and what was printed."""
+        requests, waits, log = [], [], io.StringIO()
+
+        def urlopen(request, timeout):
+            requests.append(request)
+            answer = answers[len(requests) - 1]
+            if isinstance(answer, int):
+                raise urllib.error.HTTPError(request.full_url, answer, "refused", {}, None)
+            if isinstance(answer, Exception):
+                raise answer
+            return io.BytesIO(answer)
+
+        with patch.object(evidence.urllib.request, "urlopen", urlopen), patch.dict(os.environ, env, clear=True), \
+                contextlib.redirect_stderr(log), contextlib.redirect_stdout(log):
+            try:
+                result: object = evidence.open_with_retry(url, 60, sleep=waits.append)
+            except OSError as error:
+                result = error
+        self.assertNotIn(self.TOKEN, f"{log.getvalue()}{result}")
+        return result, requests, waits, log.getvalue()
+
+    def test_only_the_api_gets_the_token_and_no_redirect_does(self) -> None:
+        download = "https://github.com/danielraffel/skia-builder/releases/download/chrome/m161-attested.3/x.zip"
+        for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+            for url, sent in ((self.API, True), (download, False), ("https://api.github.com.example/x", False)):
+                with self.subTest(name=name, url=url):
+                    result, (request,), _, _ = self.fetch([b"{}"], url, **{name: self.TOKEN})
+                    self.assertEqual(result, b"{}")
+                    # urllib copies `headers` to a redirect's target and leaves these behind.
+                    self.assertEqual(request.unredirected_hdrs.get("Authorization"),
+                                     f"Bearer {self.TOKEN}" if sent else None)
+                    self.assertEqual(request.headers, {})
+        self.assertIsNone(self.fetch([b"{}"])[1][0].get_header("Authorization"))
+
+    def test_a_token_with_a_newline_is_cleaned_or_refused_and_never_shown(self) -> None:
+        for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+            with self.subTest(name=name):
+                result, (request,), _, _ = self.fetch([b"{}"], **{name: f"{self.TOKEN}\n"})
+                self.assertEqual(result, b"{}")
+                self.assertEqual(request.unredirected_hdrs["Authorization"], f"Bearer {self.TOKEN}")
+        _, (request,), _, _ = self.fetch([b"{}"], GH_TOKEN="\n", GITHUB_TOKEN=self.TOKEN)
+        self.assertEqual(request.unredirected_hdrs["Authorization"], f"Bearer {self.TOKEN}")
+        # The real client must not see these: it quotes a refused header in its error.
+        for token in ("ghs_planted\nsecond", "ghs_planted\r\nsecond", "ghs_planted second", "ghs_planted\u2028second"):
+            with self.subTest(token=token):
+                output = io.StringIO()
+                with patch.dict(os.environ, {"GH_TOKEN": token}, clear=True), \
+                        contextlib.redirect_stderr(output), contextlib.redirect_stdout(output):
+                    with self.assertRaises(OSError) as raised:
+                        evidence.open_with_retry(self.API, 60)
+                    self.assertEqual(evidence.main(["verify", "--release", RELEASE, "--platform", "linux-x64"]), 2)
+                self.assertEqual(str(raised.exception), "the GitHub token has whitespace or unprintable characters in it")
+                self.assertIsNone(raised.exception.__context__)
+                self.assertIn("the GitHub token has whitespace", output.getvalue())
+                for part in ("ghs_planted", "second", "Bearer"):
+                    self.assertNotIn(part, f"{raised.exception!r}{output.getvalue()}")
+
+    def test_a_transient_failure_is_retried_a_bounded_number_of_times(self) -> None:
+        for failure in (403, 429, 500, 503, urllib.error.URLError("reset"), TimeoutError("slow"),
+                        http.client.IncompleteRead(b"", 5)):
+            with self.subTest(failure=repr(failure)):
+                result, requests, waits, log = self.fetch([failure, b"ok"], GH_TOKEN=self.TOKEN)
+                self.assertEqual((result, len(requests), waits), (b"ok", 2, [2]))
+                self.assertIn("retrying in 2s", log)
+                result, requests, waits, _ = self.fetch([failure] * 9, GH_TOKEN=self.TOKEN)
+                self.assertIsInstance(result, OSError)
+                self.assertEqual((len(requests), waits), (4, [2, 8, 30]))
+
+    def test_a_definite_refusal_is_not_retried(self) -> None:
+        for code in (401, 404):
+            result, requests, waits, _ = self.fetch([code, b"ok"], GH_TOKEN=self.TOKEN)
+            self.assertEqual((result.code, len(requests), waits), (code, 1, []))
+
+
 class SignedSubjectsTest(unittest.TestCase):
     """verify runs Sigstore on each platform's own attestation, for its ZIP and manifest."""
 
