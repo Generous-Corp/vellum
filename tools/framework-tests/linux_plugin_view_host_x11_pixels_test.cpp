@@ -5,6 +5,7 @@
 
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
+#include "x11_display.hpp"
 
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -270,7 +271,7 @@ FRAMEWORK_TEST(x11_pixels_a_gpu_lost_again_and_again_is_given_up_until_a_resize)
 int main(int argc, char** argv) {
     if (framework_test::gpu_forced_unavailable())
         return framework_test::gpu_unavailable("the GPU is off for this control");
-    shared_display = XOpenDisplay(nullptr);
+    shared_display = framework_test::open_x_display();
     if (!shared_display)
         return framework_test::gpu_unavailable("no X display (run under xvfb-run)");
     int event = 0, error = 0, major = 0, minor = 0;
