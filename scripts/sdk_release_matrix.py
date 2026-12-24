@@ -166,8 +166,9 @@ def desktop_legs_from_table(text: str) -> list[tuple[str, str]]:
 def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]:
     """The desktop legs the release source enables.
 
-    A source from before the producer workflow existed has none. Any other
-    source must carry both the workflow and a readable table.
+    A source from before the producer workflow existed has none, which its own
+    history must show. Any other source must carry both the workflow and a
+    readable table, so deleting the workflow cannot drop the legs unnoticed.
     """
     if not re.fullmatch(r"(?:[0-9a-f]{64}|[0-9a-f]{40})", source):
         raise ValueError("the release source is not a full commit")
@@ -182,6 +183,13 @@ def desktop_legs(source: str, root: Path | None = None) -> list[tuple[str, str]]
     if DESKTOP_WORKFLOW not in present:
         if declares and desktop_legs_from_table(text):
             raise ValueError(f"the release source enables desktop legs without {DESKTOP_WORKFLOW}")
+        if subprocess.check_output(["git", "rev-parse", "--is-shallow-repository"], cwd=root, text=True).strip() != "false":
+            raise ValueError(f"a shallow clone cannot show whether the release source predates {DESKTOP_WORKFLOW}")
+        # Every parent is followed, so a merge that dropped the file is found too.
+        added = subprocess.check_output(["git", "log", "--full-history", "--diff-filter=A", "--format=%H", source, "--",
+                                         DESKTOP_WORKFLOW], cwd=root, text=True).split()
+        if added:
+            raise ValueError(f"the release source removed {DESKTOP_WORKFLOW}, which {added[0]} added")
         return []
     if not declares:
         raise ValueError(f"the release source has {DESKTOP_WORKFLOW} but no desktop release table")
