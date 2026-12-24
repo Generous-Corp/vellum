@@ -1345,7 +1345,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     # Reads the editor back from the DAW's window, so it needs a GPU.
     vellum_add_framework_test(linux-plugin-view-host-x11-pixels
         SOURCES linux_plugin_view_host_x11_pixels_test.cpp
-        UNITS Vellum::MirrorView_core)
+        UNITS Vellum::MirrorView_core Vellum::DawnHeaders)
     target_link_libraries(vellum-framework-linux-plugin-view-host-x11-pixels-test PRIVATE X11::X11 X11::Xtst)
     vellum_framework_gpu_probe(linux-plugin-view-host-x11-pixels)
     set_tests_properties(vellum.framework.linux-plugin-view-host-x11-pixels PROPERTIES

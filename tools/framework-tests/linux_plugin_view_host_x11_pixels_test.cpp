@@ -6,6 +6,7 @@
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
 
+#include <vellum/render/gpu_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
 
@@ -14,10 +15,13 @@
 #include <X11/extensions/XTest.h>
 #include <unistd.h>
 
+#include "webgpu/webgpu_cpp.h"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <vector>
 
 namespace {
 
@@ -198,6 +202,67 @@ FRAMEWORK_TEST(x11_pixels_a_design_viewport_is_drawn_at_the_windows_size) {
     CHECK(editor.daw.shows(196, 146, kRed));
     CHECK(editor.daw.shows(96, 125, kEditor));
     CHECK(editor.daw.shows(204, 125, kEditor));
+}
+
+using State = PluginViewHost::GpuSurfaceState;
+
+// As after a driver reset or update.
+void lose_gpu(PluginViewHost& host) {
+    auto* gpu = host.gpu_surface();
+    CHECK(gpu != nullptr);
+    if (gpu)
+        static_cast<wgpu::Device*>(gpu->dawn_device_handle())
+            ->ForceLoss(wgpu::DeviceLostReason::Unknown, "a test lost it");
+}
+
+template <class Done> bool tick_until(Editor& editor, Done done) {
+    for (int i = 0; i < 1000; ++i) {
+        if (done()) return true;
+        editor.tick();
+        usleep(5000);
+    }
+    return done();
+}
+
+FRAMEWORK_TEST(x11_pixels_a_lost_gpu_is_replaced_while_nothing_new_is_shown) {
+    Editor editor(shared_display);
+    CHECK(editor.daw.shows(150, 110, kRed));
+    std::vector<State> states;
+    const auto subscription = editor.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) { states.push_back(status.state); });
+    states.clear();
+    lose_gpu(*editor.host);
+    CHECK(tick_until(editor, [&] { return states.size() >= 2; }));
+    CHECK((states == std::vector<State>{State::pending, State::ready}));
+    CHECK(editor.daw.shows(150, 110, kRed));
+    editor.quad->color = kBlue;
+    editor.quad->request_repaint();
+    editor.tick();
+    CHECK(editor.daw.shows(150, 110, kBlue));
+    CHECK(editor.daw.shows(99, 110, kEditor));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_gpu_lost_again_and_again_is_given_up_until_a_resize) {
+    Editor editor(shared_display);
+    int made = 0;
+    const auto subscription = editor.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) {
+            made += status.state == State::ready;
+        });
+    made = 0;
+    CHECK(tick_until(editor, [&] {
+        if (editor.host->is_gpu_backed()) lose_gpu(*editor.host);
+        return editor.host->gpu_surface_state() == State::unavailable;
+    }));
+    CHECK(made == 3);
+    for (int i = 0; i < 20; ++i) editor.tick();
+    CHECK(made == 3);
+    editor.add({450, 310, 40, 30}, kYellow);
+    editor.host->set_size(500, 350);
+    CHECK(made == 4);
+    editor.tick();
+    CHECK(editor.daw.shows(470, 325, kYellow));
+    CHECK(editor.daw.shows(150, 110, kRed));
 }
 
 }  // namespace
