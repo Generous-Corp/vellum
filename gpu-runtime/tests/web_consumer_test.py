@@ -4,7 +4,8 @@
 The page convolves blocks on WebGPU and compares every sample. A second run drops
 the page's GPU commands, and must report that every sample is zero: that is what a
 command buffer the browser rejects looks like. Exits 77 where Chrome has no WebGPU
-adapter, unless GPU_RUNTIME_REQUIRE_ADAPTER=1.
+adapter, unless GPU_RUNTIME_REQUIRE_ADAPTER=1, which also requires the adapter to
+time its passes: an untimed pass never uses the timestamp slots.
 """
 
 from __future__ import annotations
@@ -73,6 +74,7 @@ def main() -> int:
     for name in ("build", "cmake", "toolchain", "generator", "version"):
         parser.add_argument(f"--{name}", required=True)
     args = parser.parse_args()
+    required = os.environ.get("GPU_RUNTIME_REQUIRE_ADAPTER") == "1"
     with tempfile.TemporaryDirectory(prefix="gpu-runtime-web-consumer-") as temporary:
         prefix, consumer = Path(temporary, "prefix"), Path(temporary, "consumer")
         subprocess.run([args.cmake, "--install", args.build, "--prefix", str(prefix)],
@@ -86,11 +88,14 @@ def main() -> int:
         shutil.copy2(SOURCE / "web-consumer/index.html", consumer)
         computed = visit(consumer, "index.html")
         print(f"computed: {computed}")
-        if computed["verdict"] == "no adapter" and os.environ.get("GPU_RUNTIME_REQUIRE_ADAPTER") != "1":
+        if computed["verdict"] == "no adapter" and not required:
             return 77
         dropped = visit(consumer, "index.html?drop-commands")
         print(f"control, commands dropped: {dropped}")
     passed = computed["verdict"] == "passed" and not computed["errors"]
+    if required and computed.get("timed") is not True:
+        print("the adapter has no timestamp-query, so no timed pass ran")
+        passed = False
     return 0 if passed and dropped["verdict"] == "every sample is zero" else 1
 
 
