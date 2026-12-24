@@ -5,8 +5,7 @@
 // Android headers, so it is tested on any host.
 //
 // A press is offered, in order, to an open dropdown, to an open overlay, to a
-// gesture recognizer, and to the view under it, as HostPointerSession does for
-// a mouse.
+// gesture recognizer, and to the view under it.
 
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
@@ -65,8 +64,8 @@ public:
         const auto overlay = route_press_to_active_overlay(root, point.position);
         if (!*alive) return false;
         if (overlay.consume_press || !find(point.id)) return true;
-        View* target = overlay.routing == OverlayPressRouting::routed
-                           ? overlay.target : root.hit_test(point.position);
+        const bool in_overlay = overlay.routing == OverlayPressRouting::routed;
+        View* target = in_overlay ? overlay.target : root.hit_test(point.position);
         if (!*alive) return false;
         Press* press = find(point.id);
         if (!target || !press) return true;
@@ -83,6 +82,9 @@ public:
             press->target.reset();
             return true;
         }
+        // Recognizers are found by the ordinary hit test, which can reach a view
+        // behind the overlay, so a press inside the overlay skips them.
+        if (in_overlay) return deliver_down(point, modifiers);
         press->gestures = true;
         const bool claimed =
             should_yield_to_gesture(root, event(point, modifiers, MousePhase::press));

@@ -163,6 +163,21 @@ FRAMEWORK_TEST(a_gesture_that_claims_a_touch_ends_the_press_without_a_click) {
     CHECK(!has_press_record(s.root));
 }
 
+// The later sibling is in front in the plain tree, but the popover is drawn above it.
+FRAMEWORK_TEST(a_recognizer_behind_an_open_popover_cannot_take_its_touch) {
+    Scene s;
+    auto* behind = add(s.root, {0, 0, 200, 100});
+    auto& gesture = behind->add_gesture_recognizer(std::make_unique<ClaimOnMove>());
+    s.a->claim_overlay();
+    CHECK(s.router->down(finger(0, 10, 10), 0));
+    CHECK(s.router->move(finger(0, 60, 10), 0));
+    CHECK(gesture.state() == GestureState::possible);
+    CHECK(s.router->up(finger(0, 60, 10), 0, false));
+    CHECK(s.a->presses == 1 && s.a->drags == 1 && s.a->releases == 1);
+    CHECK(behind->presses == 0 && behind->releases == 0);
+    CHECK(!has_press_record(s.root));
+}
+
 FRAMEWORK_TEST(a_view_removed_under_a_finger_leaves_no_press) {
     Scene s;
     CHECK(s.router->down(finger(0, 10, 10), 0));
