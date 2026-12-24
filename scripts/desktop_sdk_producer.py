@@ -4,7 +4,8 @@
 The workflow runs on three operating systems, so the parts that would need a
 different shell command on each are here: selecting the legs, downloading the
 locked renderer, staging the release files, checking the machine type and
-recording which job built the archive. No release decision is made here.
+recording which job built the archive. The release decision is not made here;
+sdk_release_matrix.py judges what this produces, from main's checkout.
 """
 
 from __future__ import annotations
@@ -163,7 +164,7 @@ def check_machine(platform: str) -> None:
 def validate_installed(platform: str, directory: Path, view_audio_receipt: Path, consumer: Path) -> None:
     """Install the SDK and build and run its consumer, as the release does for a tagged build.
 
-    A manual run has no release to validate it, so it does this itself.
+    Every producer run does this, so a dry run or a manual run shows it too.
     """
     import sdk_installed_consumer
 
