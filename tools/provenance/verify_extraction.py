@@ -151,6 +151,9 @@ RENAMED_MIRROR_EXEMPT_PREFIXES: tuple[str, ...] = (
     # The RmlUi PluginView entry point wraps the mirrored view unit, so it
     # names that unit's headers and namespace.
     "rmlui/plugin_view/",
+    # The browser host implements framework classes (the frame loop, the
+    # clipboard), so it opens their namespaces.
+    "web/host/",
 )
 # The framework units' behavior tests include and call the units by their
 # names, so the renamed-mirror rule does not read them. A test only consumes:

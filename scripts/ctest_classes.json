@@ -307,15 +307,18 @@
       "vellum.web.dist-imports",
       "vellum.web.dist-imports-unit",
       "vellum.web.editor-gesture",
+      "vellum.web.input-router",
       "vellum.web.layout-contract",
       "vellum.web.make-native-reference",
       "vellum.web.no-engine",
       "vellum.web.no-engine-negative-control",
+      "vellum.web.page-services",
       "vellum.web.perceptual-gate",
       "vellum.web.superconvolver-field",
       "vellum.web.superconvolver-negative-control-status",
       "vellum.web.superconvolver-view-layout",
-      "vellum.web.vector-canvas-builder"
+      "vellum.web.vector-canvas-builder",
+      "vellum.web.view-tree"
     ],
     "gpu": [
       "gpu-runtime.blob-cache",
@@ -504,11 +507,14 @@
       "vellum.web.browser-smoke",
       "vellum.web.editor-session",
       "vellum.web.editor-session-negative-control",
+      "vellum.web.input-web",
       "vellum.web.phase3-exact-browser",
+      "vellum.web.skia-surface",
       "vellum.web.superconvolver-view",
       "vellum.web.superconvolver-view-move-control",
       "vellum.web.superconvolver-view-swap-control",
-      "vellum.web.text-ime-accessibility"
+      "vellum.web.text-ime-accessibility",
+      "vellum.web.window-host"
     ]
   },
   "cheap-lane-extra": [
@@ -1234,8 +1240,21 @@
     "vellum.web.editor-session-negative-control": [
       "web/tests/run_editor_session_browser.py"
     ],
+    "vellum.web.input-web": [
+      "web/host/src/input_web.cpp",
+      "web/host/tests/input_web_test.cpp",
+      "web/host/tests/input_web_test.html",
+      "web/host/tests/input_web_test.py",
+      "web/host/tests/page_driver.py"
+    ],
     "vellum.web.phase3-exact-browser": [
       "web/tests/run_text_semantics_browser.py"
+    ],
+    "vellum.web.skia-surface": [
+      "web/host/src/skia_surface_web.cpp",
+      "web/host/tests/run_browser_test.py",
+      "web/host/tests/skia_surface_test.cpp",
+      "web/host/tests/skia_surface_test.html"
     ],
     "vellum.web.superconvolver-view": [
       "web/tests/run_superconvolver_view_browser.py"
@@ -1269,6 +1288,13 @@
       "graphics/tests/vector_asset_gpu_test.cpp",
       "web/shell/**",
       "web/tests/run_vector_canvas_oracle.py"
+    ],
+    "vellum.web.window-host": [
+      "web/host/include/vellum/web/browser_window_host.hpp",
+      "web/host/src/window_host_web.cpp",
+      "web/host/tests/window_host_test.cpp",
+      "web/host/tests/window_host_test.html",
+      "web/host/tests/window_host_test.py"
     ]
   },
   "own-source-unresolved": {

@@ -42,15 +42,17 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from install_core import (  # noqa: E402
-    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST,
-    declared_runtime_images, runtime_images,
+    InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST, WEB_VIEW_REQUIRED,
+    declared_runtime_images, runtime_images, web_view_problem,
 )
-from sdk_target_profile import (  # noqa: E402
-    ArtifactError, SdkProfile, sdk_profile, signed_vendor_binaries, universal_leg_profile,
+from sdk_target_profile import (  # noqa: E402,F401  (re-exported for the tests)
+    WEBASSEMBLY_RENDERERS, ArtifactError, SdkProfile, require_sdk_archive_target, sdk_profile, signed_vendor_binaries,
+    universal_leg_profile,
 )
 from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests)
     MACHO_TEMP_ROOT, canonicalize_macho_temp_root, clear_macho_signature_padding, native_identity, normalize_elf_binary,
     normalize_native_binaries, normalize_pe_binary, pe_checksum, target_architecture,
+    check_web_payload_file,
 )
 
 
@@ -446,17 +448,36 @@ def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
         manifest.get("source_commit") != commit or not isinstance(manifest.get("files"), dict)
     ):
         raise ArtifactError("web payload does not match the SDK source commit")
-    expected = manifest["files"]
+    view = manifest.get("view", {})
+    if not isinstance(view, dict) or any(not name.startswith("view/") for name in view):
+        raise ArtifactError("invalid web payload manifest: view must list files under view/")
+    if nested := sorted(path.name for path in source.iterdir() if path.is_symlink() or not (
+            path.is_file() or (path.name == "view" and path.is_dir()))):
+        raise ArtifactError("web payload carries more than regular files: " + ", ".join(nested))
+    view_paths = list((source / "view").rglob("*"))
+    if irregular := sorted(path.relative_to(source).as_posix() for path in view_paths
+                           if path.is_symlink() or not (path.is_file() or path.is_dir())):
+        raise ArtifactError("web payload carries more than regular files: " + ", ".join(irregular))
     actual_names = {path.name for path in source.iterdir() if path.is_file() and path.name != "manifest.json"}
-    if actual_names != set(expected):
+    view_names = {path.relative_to(source).as_posix() for path in view_paths if path.is_file()}
+    if actual_names != set(manifest["files"]) or view_names != set(view) or (
+            (source / "view").exists() and not view_names):
         raise ArtifactError("web payload files do not match its manifest")
-    for name, record in expected.items():
+    if problem := web_view_problem(view_names):
+        raise ArtifactError(f"web payload View library: {problem}")
+    lock = json.loads((REPO / "gpu-runtime/renderer-lock.json").read_text(encoding="utf-8"))
+    skia = lock["platforms"]["wasm32"]["archives"] if view else {}
+    for name, digest in skia.items():
+        if sha256(source / "view/lib" / name) != digest:
+            raise ArtifactError(f"web payload Skia archive differs from the renderer lock: {name}")
+    for name, record in {**manifest["files"], **view}.items():
         path = source / name
         if (
             not isinstance(record, dict) or record.get("sha256") != sha256(path) or
             record.get("size") != path.stat().st_size
         ):
             raise ArtifactError(f"web payload hash or size mismatch: {name}")
+        check_web_payload_file(path, archive=name in WEB_VIEW_REQUIRED and path.suffix == ".a")
     shutil.copytree(source, destination)
 
 
@@ -1156,6 +1177,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     verify_cli_identity(repo)
     commit, source_tree_clean = source_identity(repo, args.source_commit, args.allow_dirty)
     target = args.target or target_name()
+    require_sdk_archive_target(target)
     android_options = android_toolchain_options(target, getattr(args, "android_ndk", None))
     skia_archive = args.skia_archive.resolve() if args.skia_archive else None
     profile = sdk_profile(target) if skia_archive else None
@@ -1363,8 +1385,8 @@ def parser() -> argparse.ArgumentParser:
         "--skia-archive",
         type=Path,
         help="compose the target's pinned-Skia profile: on darwin-arm64 the native GPU host, Authoring, "
-             "@vellum/ui and CLI payload (needs --node-binary); on darwin-x64, linux-x64, linux-arm64 and windows-x64 the GPU "
-             "renderer and mirror units only, without Node, including ios-device-arm64 and ios-simulator-arm64",
+             "@vellum/ui and CLI payload (needs --node-binary); on darwin-x64, linux-x64, linux-arm64, windows-x64 "
+             "and windows-arm64 the GPU renderer and mirror units only, without Node, including ios-device-arm64 and ios-simulator-arm64",
     )
     value.add_argument(
         "--web-payload", type=Path,

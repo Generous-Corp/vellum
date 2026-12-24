@@ -1,0 +1,10 @@
+# Vellum's View tree and browser host for WebAssembly, as Vellum::WebView.
+
+if(NOT EMSCRIPTEN_VERSION VERSION_EQUAL "@VELLUM_WEB_EMSCRIPTEN_VERSION@")
+    set(VellumWebView_FOUND FALSE)
+    set(VellumWebView_NOT_FOUND_MESSAGE
+        "its libraries need Emscripten @VELLUM_WEB_EMSCRIPTEN_VERSION@, not '${EMSCRIPTEN_VERSION}'")
+    return()
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/VellumWebViewTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/VellumWebViewEditor.cmake")

@@ -228,7 +228,7 @@ python3 scripts/build_sdk_artifact.py \
   --output-dir dist --json
 ```
 
-On `linux-x64` and `windows-x64` the same option composes the GPU + mirror SDK:
+On `linux-x64`, `windows-x64` and `windows-arm64` the same option composes the GPU + mirror SDK:
 `Vellum::Gpu`, the Skia/Dawn provider and the mirror's units for CMake consumers,
 installed where `share/vellum/runtime-images.json` names them (`lib/` on Linux;
 `bin/` on Windows, with their import libraries in `lib/`). It carries no
@@ -238,6 +238,18 @@ with the command above, without the `--node-*` options, on a host of that
 target: `--skia-archive` names the verified pinned Skia/Dawn archive built for
 that target (`scripts/fetch_pinned_renderer.py` fetches the macOS one), and
 `VELLUM_MIRROR_DEPS_DIR` may name the mirror's prebuilt dependencies.
+
+A `windows-arm64` archive holds only ARM64 images and libraries. The builder
+refuses x64, ARM64EC and ARM64X ones. No SDK archive exists for `wasm32`, whose
+pinned renderer has no Dawn. The browser runtime is the `--web-payload` of a host
+SDK.
+
+The payload's top level is a fixed list of files. It may also hold `web/view/`,
+the View library for WebAssembly, which is all or nothing: every archive and
+CMake file it must have is named in `scripts/install_core.py`, headers may sit
+only in its named include folders, and anything else is refused. Its Skia
+archives must be the ones `gpu-runtime/renderer-lock.json` pins for `wasm32`,
+and every member of an archive must be a WebAssembly object.
 
 `node-provenance.json` uses `vellum.node-runtime-provenance.v1` and contains
 exactly `schema`, `name` (`Node.js`), `version`, SDK `target`, HTTPS

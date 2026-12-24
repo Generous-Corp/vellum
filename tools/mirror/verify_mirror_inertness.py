@@ -525,7 +525,7 @@ def resolved(path: str, base: Path) -> Path:
 
 
 def windows_images(images: list[Path], consumer_build: Path, depfiles: dict[str, list[str]],
-                   archive: Path | None) -> tuple[dict[str, list[str]], dict[str, list[str]], ViewAudioFloor | None]:
+                   archive: Path | None, target: str) -> tuple[dict[str, list[str]], dict[str, list[str]], ViewAudioFloor | None]:
     dumpbin = shutil.which("dumpbin")
     if not dumpbin:
         raise EvidenceError("dumpbin from the MSVC toolchain is required")
@@ -533,7 +533,7 @@ def windows_images(images: list[Path], consumer_build: Path, depfiles: dict[str,
         parsed = {}
         for path in images:
             try:
-                parsed[path] = pe_symbols.PEImage(path.read_bytes())
+                parsed[path] = pe_symbols.PEImage(path.read_bytes(), target)
             except pe_symbols.WindowsSymbolError as error:
                 raise EvidenceError(f"{path}: {error}") from error
         consumer, *libraries = images
@@ -605,11 +605,11 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise EvidenceError(f"invalid SDK runtime image manifest: {error}") from error
     windows_manifest = provider_path is not None and Path(provider_path).suffix.lower() == ".dll"
-    windows = target == "windows-x64" if target is not None else windows_manifest
+    windows = target in pe_symbols.MACHINES if target is not None else windows_manifest
     if target is not None and not (windows or target.partition("-")[0] in {"darwin", "linux"}):
         raise EvidenceError(f"unknown SDK target {target!r}")
     if windows != windows_manifest:
-        raise EvidenceError("SDK target and runtime image manifest disagree on the Windows x64 layout")
+        raise EvidenceError("SDK target and runtime image manifest disagree on the Windows layout")
 
     commands_path = consumer_build / "compile_commands.json"
     try:
@@ -663,7 +663,8 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     if len(set(basenames)) != len(images):
         raise EvidenceError("SDK mirror inspection has duplicate image basenames")
     if windows:
-        symbols, defined_symbols, floor = windows_images(images, consumer_build, depfiles, view_audio_archive)
+        symbols, defined_symbols, floor = windows_images(
+            images, consumer_build, depfiles, view_audio_archive, target or "windows-x64")
     else:
         symbols = {path.name: image_symbols(path) for path in images}
         defined_symbols = {path.name: image_defined_symbols(path) for path in libraries}
@@ -768,7 +769,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--consumer-build", type=Path)
     parser.add_argument("--image", type=Path, help="the linked consumer executable")
     parser.add_argument("--view-audio-archive", type=Path,
-                        help="Pulp's view-audio archive (MSVC x64 .lib on Windows); required with view source")
+                        help="Pulp's view-audio archive (the target's MSVC .lib on Windows); required with view source")
     parser.add_argument("--install-libdir", default="lib",
                         help="library directory relative to the installed prefix (default: lib)")
     parser.add_argument("--output", type=Path)

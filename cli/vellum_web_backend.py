@@ -311,11 +311,12 @@ def validate_web_payload(sdk: Path) -> dict[str, Any]:
     metadata = load_json(sdk / "metadata.json", "vellum.sdk-artifact.v1", "sdk_metadata")
     if manifest.get("source_commit") != metadata.get("source_commit"):
         raise BackendFailure("Installed web payload provenance differs from the SDK", status="invalid_sdk")
-    actual_names = {path.name for path in web.iterdir() if path.is_file()}
-    if actual_names != set(manifest.get("files", {})) | {"manifest.json"}:
+    records = {**manifest.get("files", {}), **manifest.get("view", {})}
+    actual_names = {path.relative_to(web).as_posix() for path in web.rglob("*") if not path.is_dir()}
+    if actual_names != set(records) | {"manifest.json"}:
         raise BackendFailure("Installed web payload inventory differs from its manifest", status="invalid_sdk")
     import hashlib
-    for name, record in manifest.get("files", {}).items():
+    for name, record in records.items():
         path = web / name
         if not path.is_file() or not isinstance(record, dict) or \
                 record.get("size") != path.stat().st_size or \

@@ -12,7 +12,8 @@ artifacts can now expose this as an installed static application target.
 
 Prerequisites are CMake, Ninja, Python 3.9 or newer, an activated Emscripten SDK,
 and Google Chrome for the executable browser test. The known proof environment
-uses Emscripten 6.0.2.
+uses Emscripten 7.0.0,
+the version the locked wasm Skia archives are built with.
 
 ```sh
 source /path/to/emsdk/emsdk_env.sh
@@ -39,6 +40,122 @@ a nontrivial PNG data result. `vellum.web.no-engine` scans the produced `.wasm`
 for known embedded-engine markers. Its negative control proves the detector can
 fail when a JavaScriptCore marker is present.
 
+## View tree library
+
+`web/host` builds the framework View tree, its Skia canvas and the browser frame
+loop and clipboard as one WebAssembly static library, `vellum-web-view`. It has
+no script engine, threads or Dawn. It needs the exact Emscripten release named
+above and a local copy of the `wasm32` archive in
+`gpu-runtime/renderer-lock.json`; configure refuses anything else.
+
+```sh
+emcmake cmake -S . -B build-web-view -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DVELLUM_ENABLE_WEB=ON \
+  -DVELLUM_ENABLE_WEB_VIEW=ON \
+  -DVELLUM_SKIA_ARCHIVE=/path/to/skia-build-wasm-wasm32-gpu-release.zip \
+  -DVELLUM_ENABLE_GPU=OFF \
+  -DVELLUM_ENABLE_AUTHORING=OFF \
+  -DVELLUM_BUILD_SMOKE_NATIVE=OFF
+cmake --build build-web-view --target vellum-web-view-tests
+ctest --test-dir build-web-view -R 'vellum\.web\.(page-services|input-router|view-tree)$'
+```
+
+These tests run in Node. `vellum.web.input-router` sends pointers, touches and
+keys into a View tree as the page listeners do. `vellum.web.view-tree` lays out
+and paints with Skia's CPU surface, so it says nothing about WebGL. It also
+links every object of the library, which fails if a listed source needs one that
+is not. The archive carries its own ICU data, so no `icudtl.dat` is shipped or
+loaded.
+
+Three more run in headless Chrome:
+
+- `vellum.web.skia-surface` draws through Skia on WebGL2, and covers resizing,
+  two canvases on a page, and context loss and recovery.
+- `vellum.web.input-web` sends real input to the page listeners, along with
+  compositions, pastes and changes of focus, size and pixel ratio.
+- `vellum.web.window-host` runs an editor through `WindowHost` and checks what
+  the page shows, when it asks for frames, and what closing it leaves behind.
+
+The last two take the browser from `VELLUM_CHROME_PATH` and skip without it.
+
+### Comparing the scalar and SIMD archives
+
+`gpu-runtime/renderer-lock.json` also pins a SIMD build of Skia, which SDKs do
+not carry. `raster_benchmark.py` checks that both paint the same pixels, and
+prints how long module startup and CPU painting take with each. Startup times are
+rough: they include the browser's own loading and caching. It is not part of
+ctest. Configure one more build with `-DVELLUM_WEB_SKIA_SIMD=ON` and the
+archive that `scripts/fetch_pinned_renderer.py --platform wasm32-simd` fetches,
+then build `vellum-web-raster-benchmark` in both:
+
+```sh
+VELLUM_CHROME_PATH=/path/to/chrome python3 web/host/tests/raster_benchmark.py \
+  build-web-view/web/host/tests/raster build-web-view-simd/web/host/tests/raster
+```
+
+### What the window host does
+
+`install_browser_window_host("#canvas")` makes `WindowHost::create()` open its
+window in that canvas. The page sizes the canvas in CSS and the tree follows.
+Frames are requested only while something needs one. `run_event_loop()` returns
+at once, because the page owns the event loop.
+
+Known limits:
+
+- Tested in Chrome on macOS only. Safari, Firefox, Windows and the keyboards of
+  phones and tablets are untested.
+- An Android keyboard deletes text without sending a key, which is not handled.
+- Files and text cannot be dropped on the canvas.
+- A page can read the system clipboard only during a paste. A paste the program
+  starts itself, such as from a menu it draws, gets the text last copied or
+  pasted in the page.
+- The tree is not exposed to screen readers.
+
+### Using it from an SDK
+
+An SDK with the web payload carries the library in `web/view/`, with its
+headers, the Skia, Yoga and font archives it links, and a CMake package. Point
+CMake at the folder:
+
+```cmake
+find_package(VellumWebView CONFIG REQUIRED
+    PATHS "/path/to/sdk/web/view" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+vellum_add_web_editor(editor
+    SOURCES editor.cpp
+    EXPORTED_FUNCTIONS editor_open
+    ASSETS impulse.wav)
+```
+
+This builds `editor.js`, `editor.wasm` and `editor.data`. The page imports the
+first, and calls the functions named, which must be `extern "C"`:
+
+```js
+const { default: create } = await import("./editor.js");
+const editor = await create();
+editor.ccall("editor_open", null, ["string"], ["#canvas"]);
+```
+
+The three files must stay in one folder, which need not be the page's. A page
+that keeps them apart passes its own `locateFile` to `create`.
+
+Each asset opens as `/<file name>`. An editor is single-threaded. SDKs carry only
+Skia's scalar build, so an editor cannot be built against its SIMD one. To link the
+library into some other kind of target, use `Vellum::WebView` directly.
+
+`web/host/tests/consumer` is a complete example. `scripts/build_web_payload.py`
+builds it against the folder it is about to ship and runs it, so a missing
+header or symbol fails the payload. The package refuses other Emscripten
+releases.
+
+Not in the folder: headers of the Dawn device (`render/gpu_surface.hpp`,
+`render/skia_surface.hpp` and those around them), the script engine's headers (`js_engine.hpp`,
+`js_engine_recommend.hpp`, `script_engine.hpp`, `scripted_ui.hpp`,
+`widget_bridge.hpp`, `hot_reload.hpp`), `parameter_binding.hpp`,
+`param_json.hpp`, the two `value_channel_json.hpp` files, and two headers for
+iOS and Android. Some shipped headers declare services a page does not have, such as
+sockets and child processes; using one is a link error.
+
 ## Installed application lane
 
 Release assembly is deliberately split into two toolchains. First build a
@@ -46,7 +163,8 @@ source-commit-bound Wasm payload with an activated Emscripten SDK. Then compose
 that payload and an explicit pinned Node executable into the host SDK artifact:
 
 ```sh
-python3 scripts/build_web_payload.py \
+web_skia="$(python3 scripts/fetch_pinned_renderer.py --platform wasm32)" &&
+python3 scripts/build_web_payload.py --skia-archive "$web_skia" \
   --output /tmp/vellum-web-payload --source-commit "$(git rev-parse HEAD)"
 python3 scripts/build_sdk_artifact.py \
   --web-payload /tmp/vellum-web-payload \

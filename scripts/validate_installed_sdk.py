@@ -30,6 +30,7 @@ from sdk_target_profile import PROFILES
 from verify_sdk_artifact import (
     payload_contamination_findings,
     should_scan_payload_content,
+    web_view_twin,
 )
 
 
@@ -599,6 +600,10 @@ def installed_contamination_findings(prefix: Path) -> list[dict[str, str]]:
         relative = path.relative_to(prefix).as_posix()
         name = installed_payload_name(relative)
         content = path.read_bytes() if should_scan_payload_content(name) else b""
+        if twin := web_view_twin(name):
+            copy = prefix / (relative[:len(relative) - len(name)] + twin)
+            if copy.is_file() and copy.read_bytes() == content:
+                continue
         for finding in payload_contamination_findings(name, content):
             findings.append({**finding, "path": relative})
     return findings

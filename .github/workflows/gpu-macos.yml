@@ -1127,10 +1127,10 @@ jobs:
           git init "$emsdk"
           git -C "$emsdk" remote add origin https://github.com/emscripten-core/emsdk.git
           git -C "$emsdk" fetch --depth=1 origin \
-            7f06d88dc04b71a08d0c275df9cb68337e7128fd
+            1693ce7359fc9694f198694f902a2cc061239b86
           git -C "$emsdk" checkout --detach FETCH_HEAD
-          "$emsdk/emsdk" install 6.0.2
-          "$emsdk/emsdk" activate 6.0.2
+          "$emsdk/emsdk" install 7.0.0
+          "$emsdk/emsdk" activate 7.0.0
           printf 'VELLUM_EMSDK=%s\n' "$emsdk" >> "$GITHUB_ENV"
 
       - name: Install the pinned Chrome browser
@@ -1175,8 +1175,11 @@ jobs:
           set -euo pipefail
           export EMSDK_QUIET=1
           source "$VELLUM_EMSDK/emsdk_env.sh"
+          web_skia="$(python3 scripts/fetch_pinned_renderer.py --platform wasm32)"
           python3 scripts/build_web_payload.py \
             --source-commit "$GITHUB_SHA" \
+            --skia-archive "$web_skia" \
+            --build-dir "$RUNNER_TEMP/web-build" \
             --output "$RUNNER_TEMP/web-payload" \
             --json > "$RUNNER_TEMP/web-payload.json"
           python3 web/tests/run_text_semantics_browser.py \
@@ -1184,6 +1187,24 @@ jobs:
             --source-root "$GITHUB_WORKSPACE" \
             --fixture phase3 \
             > "$RUNNER_TEMP/phase3-browser-evidence.json"
+
+      - name: Test the browser View library
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          export EMSDK_QUIET=1
+          source "$VELLUM_EMSDK/emsdk_env.sh"
+          cmake -S . -B "$RUNNER_TEMP/web-build" -DVELLUM_BUILD_TESTS=ON
+          cmake --build "$RUNNER_TEMP/web-build" --target vellum-web-view-tests
+          ctest --test-dir "$RUNNER_TEMP/web-build/web/host" --output-on-failure --no-tests=error \
+            | tee "$RUNNER_TEMP/web-view-tests.txt"
+          # ctest passes a skipped test, such as a page test without a browser.
+          if grep -F '***Skipped' "$RUNNER_TEMP/web-view-tests.txt"; then
+            echo "::error::a browser View library test was skipped"
+            exit 1
+          fi
 
       - name: Verify the exact release source contract
         if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == ''

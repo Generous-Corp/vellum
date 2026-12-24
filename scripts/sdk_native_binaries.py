@@ -16,6 +16,7 @@ import hashlib
 from pathlib import Path
 import re
 import struct
+from typing import Iterator
 
 from sdk_target_profile import ArtifactError
 
@@ -245,9 +246,87 @@ def pe_checksum(data: bytes, checksum_offset: int) -> int:
     return (total + len(data)) & 0xFFFFFFFF
 
 
+def pe_file_offset(data: bytes, path: Path, sections: list[tuple[int, int, int, int]],
+                   rva: int, size: int) -> int:
+    """The file offset of size bytes at an image address, which one section must hold."""
+
+    for virtual_size, address, raw_size, raw_offset in sections:
+        if address <= rva and rva + size <= address + max(virtual_size, raw_size):
+            offset = raw_offset + rva - address
+            if offset + size <= raw_offset + raw_size and offset + size <= len(data):
+                return offset
+    raise ArtifactError(f"installed PE file has a directory outside its sections: {path}")
+
+
+# CHPEMetadataPointer in IMAGE_LOAD_CONFIG_DIRECTORY64. The linker sets it only
+# in an image that holds ARM64EC code.
+PE_LOAD_CONFIG_DIRECTORY = 10
+PE_CHPE_METADATA_OFFSET = 0xC8
+
+
+def refuse_arm64ec_image(data: bytes, path: Path, target: str, optional: int, directory_count: int,
+                         sections: list[tuple[int, int, int, int]]) -> None:
+    """Refuse an ARM64EC or ARM64X image, which the COFF machine alone does not reveal.
+
+    An ARM64EC image names the x64 machine and an ARM64X image the ARM64 one.
+    """
+
+    if directory_count <= PE_LOAD_CONFIG_DIRECTORY:
+        return
+    rva, size = struct.unpack_from("<II", data, optional + 112 + PE_LOAD_CONFIG_DIRECTORY * 8)
+    if not rva and not size:
+        return
+    # The structure states its own size, which older linkers did not repeat in
+    # the directory entry.
+    base = pe_file_offset(data, path, sections, rva, 4)
+    declared, = struct.unpack_from("<I", data, base)
+    if declared < PE_CHPE_METADATA_OFFSET + 8:
+        return
+    base = pe_file_offset(data, path, sections, rva, PE_CHPE_METADATA_OFFSET + 8)
+    if struct.unpack_from("<Q", data, base + PE_CHPE_METADATA_OFFSET)[0]:
+        raise ArtifactError(f"installed PE file holds ARM64EC code and is not built for {target}: {path}")
+
+
+def archive_members(data: bytes, path: Path) -> Iterator[bytes]:
+    """The objects of a static or import library, without the linker's tables."""
+
+    if not data.startswith(b"!<arch>\n"):
+        raise ArtifactError(f"installed library is not an archive: {path}")
+    offset = 8
+    while offset < len(data):
+        header = data[offset:offset + 60]
+        if len(header) < 60 or header[58:] != b"`\n" or not header[48:58].strip().isdigit():
+            raise ArtifactError(f"installed library has a malformed member header: {path}")
+        name = header[:16].decode("ascii", "replace").rstrip()
+        size = int(header[48:58])
+        member = data[offset + 60:offset + 60 + size]
+        if len(member) != size:
+            raise ArtifactError(f"installed library has a truncated member: {path}")
+        offset += 60 + size + size % 2
+        # "/", "//" and "/<...>/" are the linker's tables; "/123" is an object
+        # whose long name lives in one of them.
+        if name.startswith("/") and not name[1:].isdigit():
+            continue
+        yield member
+
+
+def check_coff_archive(data: bytes, path: Path, target: str) -> None:
+    """Refuse a static or import library with a member built for another machine.
+
+    A short import and an extended object start with 0x0000 0xFFFF and carry
+    the machine at offset 6; a plain object starts with it.
+    """
+
+    expected = PE_MACHINES[target_architecture(target)]
+    for member in archive_members(data, path):
+        at = 6 if member[:4] == b"\0\0\xff\xff" else 0
+        if len(member) < at + 2 or struct.unpack_from("<H", member, at)[0] != expected:
+            raise ArtifactError(f"installed library has a member not built for {target}: {path}")
+
+
 def check_pe_image(data: bytes, path: Path,
                    target: str) -> tuple[int, int, int, int, list[tuple[int, int, int, int]]]:
-    """The headers of an image that is PE32+ for the target's machine.
+    """The headers of an image that is PE32+ for the target's machine, without ARM64EC code.
 
     Returns the PE header offset, the optional header's offset and size, the
     data directory count and each section's (virtual size, address, raw
@@ -275,6 +354,7 @@ def check_pe_image(data: bytes, path: Path,
         raise ArtifactError(f"installed PE file has a malformed section table: {path}")
     sections = [struct.unpack_from("<IIII", data, section_table + index * 40 + 8)
                 for index in range(section_count)]
+    refuse_arm64ec_image(data, path, target, optional, directory_count, sections)
     return header, optional, optional_size, directory_count, sections
 
 
@@ -296,14 +376,6 @@ def normalize_pe_binary(path: Path, relative: str, commit: str, target: str) -> 
         # its Authenticode signature.
         raise ArtifactError(f"installed PE file carries a signature and is not Vellum's to rewrite: {path}")
 
-    def file_offset(rva: int, size: int) -> int:
-        for virtual_size, address, raw_size, raw_offset in sections:
-            if address <= rva and rva + size <= address + max(virtual_size, raw_size):
-                offset = raw_offset + rva - address
-                if offset + size <= raw_offset + raw_size and offset + size <= len(data):
-                    return offset
-        raise ArtifactError(f"installed PE file has a directory outside its sections: {path}")
-
     def directory(index: int) -> tuple[int, int]:
         if index >= directory_count:
             return 0, 0
@@ -314,13 +386,13 @@ def normalize_pe_binary(path: Path, relative: str, commit: str, target: str) -> 
     data[header + 8:header + 12] = stamp
     export_rva, export_size = directory(0)
     if export_rva and export_size:
-        offset = file_offset(export_rva, 40)
+        offset = pe_file_offset(data, path, sections, export_rva, 40)
         data[offset + 4:offset + 8] = stamp
     debug_rva, debug_size = directory(6)
     if debug_rva and debug_size:
         if debug_size % 28:
             raise ArtifactError(f"installed PE file has a malformed debug directory: {path}")
-        base = file_offset(debug_rva, debug_size)
+        base = pe_file_offset(data, path, sections, debug_rva, debug_size)
         for entry in range(base, base + debug_size, 28):
             data[entry + 4:entry + 8] = stamp
             kind, size, _, pointer = struct.unpack_from("<IIII", data, entry + 12)
@@ -331,6 +403,34 @@ def normalize_pe_binary(path: Path, relative: str, commit: str, target: str) -> 
     checksum_offset = optional + 64
     struct.pack_into("<I", data, checksum_offset, pe_checksum(data, checksum_offset))
     path.write_bytes(data)
+
+
+WEBASSEMBLY_MODULE = b"\0asm\x01\0\0\0"
+# ELF, PE, ar, thin and universal Mach-O.
+NATIVE_LEADING_BYTES = (
+    b"\x7fELF", b"MZ", b"!<arch>\n", b"!<thin>\n", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf",
+)
+
+
+def check_web_payload_file(path: Path, *, archive: bool = False) -> None:
+    """Refuse a native image or library in the browser payload, and a .wasm file that is no module.
+
+    With `archive`, the file is a declared static library, and each member must
+    be a WebAssembly object.
+    """
+
+    if archive:
+        members = list(archive_members(path.read_bytes(), path))
+        if not members or any(not member.startswith(WEBASSEMBLY_MODULE) for member in members):
+            raise ArtifactError(f"web payload library has a member that is not WebAssembly: {path.name}")
+        return
+    with path.open("rb") as handle:
+        leading = handle.read(8)
+    if leading.startswith(NATIVE_LEADING_BYTES):
+        raise ArtifactError(f"web payload carries a native binary: {path.name}")
+    if path.suffix == ".wasm" and leading != WEBASSEMBLY_MODULE:
+        raise ArtifactError(f"web payload file is not a WebAssembly module: {path.name}")
 
 
 # The image format each operating system's install tree carries: its name,
@@ -368,7 +468,8 @@ def normalize_native_binaries(install_tree: Path, commit: str, target: str,
     no PE file and a Windows tree no ELF file. A signed vendor binary (install
     path to SHA-256, from signed_vendor_binaries) passes the same format and
     machine checks and must match its digest; only then is it kept verbatim
-    instead of normalized. Returns the normalized paths.
+    instead of normalized. A windows-arm64 tree's static and import libraries
+    must also hold only ARM64 members. Returns the normalized paths.
     """
 
     operating_system = target.partition("-")[0]
@@ -391,7 +492,10 @@ def normalize_native_binaries(install_tree: Path, commit: str, target: str,
         if not path.is_file():
             continue
         with path.open("rb") as handle:
-            magic = handle.read(4)
+            magic = handle.read(8)
+        if target == "windows-arm64" and magic == b"!<arch>\n":
+            check_coff_archive(path.read_bytes(), path, target)
+            continue
         found = next((system for system, (_, leading, _, _) in NATIVE_FORMATS.items()
                       if magic.startswith(leading)), None)
         if found is None:

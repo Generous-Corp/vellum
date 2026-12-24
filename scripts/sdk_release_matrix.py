@@ -594,6 +594,7 @@ APPLICATION_PROFILES = {
     "linux-x64": False,
     "linux-arm64": False,
     "windows-x64": False,
+    "windows-arm64": False,
     "ios-device-arm64": False,
     "ios-simulator-arm64": False,
     "android-arm64-v8a": False,
@@ -603,7 +604,7 @@ APPLICATION_PROFILES = {
 
 IOS_PLATFORMS = ("ios-device-arm64", "ios-simulator-arm64")
 ANDROID_PLATFORMS = ("android-arm64-v8a", "android-x86_64")
-PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, "linux-arm64"))
+PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, "linux-arm64", "windows-arm64"))
 
 
 def validate_platform_pair(platforms: list[str]) -> None:
@@ -623,12 +624,12 @@ def application_profile(platform: str) -> bool:
 def publication_contract(platform: str) -> dict[str, bool]:
     """Return the companion assets and web evidence this target publishes.
 
-    Intel macOS, Linux ARM64 and iOS publish only the SDK. Other targets keep the full
+    Intel macOS, Linux ARM64, Windows ARM64 and iOS publish only the SDK. Other targets keep the full
     asset set, whether or not they have a pinned-Skia build profile yet.
     """
     if platform == UNIVERSAL_PLATFORM:
         return {"companions": False, "web_payload": False}
-    sdk_only = platform in {"darwin-x64", "linux-arm64"} or platform in IOS_PLATFORMS
+    sdk_only = platform in {"darwin-x64", "linux-arm64", "windows-arm64"} or platform in IOS_PLATFORMS
     return {"companions": not sdk_only, "web_payload": not sdk_only}
 
 
@@ -750,7 +751,7 @@ def check_mirror_install(mirror: dict, archive: tarfile.TarFile, export_path: Pa
     images = {PurePosixPath("sdk") / name for name in runtime_images(manifest, platform).values()}
     libraries = {path for path in installed_paths if path.parent == mirror / "lib"
                  and any(path.match(pattern) for pattern in LIBRARY_GLOBS)}
-    windows = platform == "windows-x64"
+    windows = platform.startswith("windows-")
     if windows:
         libraries.update(path for path in installed_paths if path.parent == mirror / "bin"
                          and path.suffix.lower() == ".dll")
@@ -825,8 +826,10 @@ def verify_sdk(root: Path, version: str, platform: str, commit: str) -> None:
     evidence = None
     if publication_contract(platform)["web_payload"]:
         evidence = read_json(gpu / "web-payload.json")
-        if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "output"}:
+        if set(evidence) != {"schema", "source_commit", "compiler", "backend", "files", "view", "output"}:
             raise ValueError("web payload evidence fields differ")
+        if not isinstance(evidence["view"], dict) or not evidence["view"]:
+            raise ValueError("web payload evidence has no View library")
         if evidence["source_commit"] != commit or not isinstance(evidence["output"], str):
             raise ValueError("web payload evidence source differs")
     with tarfile.open(archive, "r:gz") as handle:

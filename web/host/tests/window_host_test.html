@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Browser window host</title>
+<style>
+body { margin: 0; }
+canvas { position: absolute; left: 0; }
+#canvas { top: 0; width: 300px; height: 200px; }
+#unsized { top: 300px; }
+</style>
+<canvas id="canvas"></canvas>
+<canvas id="unsized" width="120" height="60"></canvas>
+<script>
+// Before the module loads, so that every frame it asks for is counted.
+let frames = 0;
+const nextFrame = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = (callback) => { ++frames; return nextFrame(callback); };
+</script>
+<script type="module">
+const errors = [];
+addEventListener('error', (event) => errors.push(String(event.message)));
+addEventListener('unhandledrejection', (event) => errors.push(String(event.reason)));
+const canvas = document.getElementById('canvas');
+const after = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const { default: create } = await import('./editor/vellum-web-window-host-test.js');
+const module = await create({ printErr: () => {} });
+const call = (name, result, ...args) => module.ccall(name, result, args.map((a) => typeof a), args);
+let loss;
+
+window.__editorFixture = {
+  booted: true,
+  errors,
+  call,
+  // Frames asked for in a while, once what came before has settled.
+  framesIn: async (ms) => { await after(300); const from = frames; await after(ms); return frames - from; },
+  pixel: async (x, y, id = 'canvas') => {
+    await after(100);
+    const from = document.getElementById(id);
+    const copy = document.createElement('canvas');
+    copy.width = from.width;
+    copy.height = from.height;
+    const context = copy.getContext('2d');
+    context.drawImage(from, 0, 0);
+    return [...context.getImageData(x, y, 1, 1).data].slice(0, 3);
+  },
+  buffer: async (id = 'canvas') => { await after(100); const c = document.getElementById(id); return [c.width, c.height]; },
+  laidOut: (id) => { const c = document.getElementById(id); return [c.clientWidth, c.clientHeight]; },
+  style: (name, value) => { canvas.style[name] = value; },
+  shown: () => canvas.style.display,
+  lose: async () => { loss = canvas.getContext('webgl2').getExtension('WEBGL_lose_context'); loss.loseContext(); await after(200); },
+  restore: async () => { loss.restoreContext(); await after(300); },
+  fields: () => document.querySelectorAll('textarea').length,
+  // The task the module runs in must end before anything posted can run.
+  posted: async (name, delay, wait) => { const taken = call('host_post', 'number', name, delay); const at = call('host_seen', 'string'); await after(wait); return [taken, at, call('host_seen', 'string')]; },
+};
+</script>
