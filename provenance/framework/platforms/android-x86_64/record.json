@@ -16,7 +16,7 @@
       "system": "Android",
       "text_shaping": true
     },
-    "options_sha256": "39300023cf4e4f0f12e60ecd475334e18648e24e6c42fcc36835b23b6ee6dbb5"
+    "options_sha256": "c19f57a67d06a36ba828e082847378456211ad46dc2999285c6d68e7f5b75d54"
   },
   "runner_image": {
     "name": "ubuntu-26.04",
@@ -30,52 +30,52 @@
     {
       "name": "canvas",
       "closure_manifest": "provenance/framework/platforms/android-x86_64/canvas.json",
-      "closure_sha256": "9974a1be8ea930e2d72ffd42080694a5bfb264d3670a052c47758a82cbada9e0"
+      "closure_sha256": "fff5fda26fa942fc1204edd4cbcde5943b90271d049f396d220cb441381dceae"
     },
     {
       "name": "dataplane",
       "closure_manifest": "provenance/framework/platforms/android-x86_64/dataplane.json",
-      "closure_sha256": "e1e7ec3993ad3f25e22a22ee317144ba91c7d0f09de411ec4c7a389c1edd6757"
+      "closure_sha256": "9ebcdaf675c89c9c890be559e20b0f38cf2b547eb7a20be19f3648456b2abc2a"
     },
     {
       "name": "design-import",
       "closure_manifest": "provenance/framework/platforms/android-x86_64/design-import.json",
-      "closure_sha256": "52be6370864e1df99735d2f62314d62807f3442e695b3b7fbb3badcd4db72fac"
+      "closure_sha256": "fe7aace284da3edc6916a1359703e75f23df81c53ea3526490bf7728c27648f7"
     },
     {
       "name": "foundation",
       "closure_manifest": "provenance/framework/platforms/android-x86_64/foundation.json",
-      "closure_sha256": "6e466ff46d66d38260d23bc6c9948dd145b3af4039f99d3f415e44330ed33a26"
+      "closure_sha256": "a811277c7afe20b03596853118350ed75256e3d68850707387ef61d77eef8224"
     },
     {
       "name": "gpu-device-api",
       "closure_manifest": "provenance/framework/platforms/android-x86_64/gpu-device-api.json",
-      "closure_sha256": "66e96de469a38e259f8bbfa71d1bf75b369a3a39700408b7b586e5fe0ed9fe93"
+      "closure_sha256": "ad1f76f7e6432e6960fdddbb7b4a96edfa60480ae504b862cefead4b261434db"
     },
     {
       "name": "render-2d",
       "closure_manifest": "provenance/framework/platforms/android-x86_64/render-2d.json",
-      "closure_sha256": "35a393264a14ffd7111a679c459ff1f677f60dc9628e2115bc3068793c0dafca"
+      "closure_sha256": "e750847bd20bdcd067b5b37556502916d1f66c3f3070838c926bc9826df3ed07"
     },
     {
       "name": "state-core",
       "closure_manifest": "provenance/framework/platforms/android-x86_64/state-core.json",
-      "closure_sha256": "d9f67bae62bed0bbe9bec89fc91b6dce6ab7bb3d33376d5afa852072a307a95f"
+      "closure_sha256": "379c0d842c756695d6c8f4dabe3fcada34a39954d9e05e76f21978c66ad12fe0"
     },
     {
       "name": "view-core",
       "closure_manifest": "provenance/framework/platforms/android-x86_64/view-core.json",
-      "closure_sha256": "1157ef1daf538a0f97c77d4f694c44a291e45c3e7556f40bd86cd638cc5de8da"
+      "closure_sha256": "aff63fb53f0b8a968aa00f413d33e606a49651d8582a4d0f8262495598c07100"
     },
     {
       "name": "view-script",
       "closure_manifest": "provenance/framework/platforms/android-x86_64/view-script.json",
-      "closure_sha256": "fdec7597ad9bd9daff7b30e6dc2db0f95dcedfde1dbf762c0d31004731a7d635"
+      "closure_sha256": "d14458efe91ae5e11f107b0f556607a7cd24d1727a8065f89ea51961f6fdf1e7"
     }
   ],
   "export": {
-    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/51519644800",
-    "artifact_sha256": "84fd1c3c8dc89b80e47caa93a7818bb832f12bdb3f986860848eee9e5e6032d0",
-    "manifest_sha256": "75f96b8a82a44dbc181c95428490783f79f37ac3ea1367c5e56fb1b3b051965a"
+    "run_url": "https://github.com/Generous-Corp/pulp/actions/runs/51526065122",
+    "artifact_sha256": "aa3af5f5d12d7bd46db0512c221e3ecf65ab4171954deeb3934b6fe710e21c75",
+    "manifest_sha256": "355ba076333e93dfb7eb6282824f6464bc736ce20d8c76bff08596d0ee5b915d"
   }
 }

@@ -37,7 +37,7 @@
       "PULP_BUILD_PYTHON": "OFF",
       "PULP_BUILD_TESTS": "OFF",
       "PULP_BUILD_WEBVIEW": "OFF",
-      "PULP_BUNDLE_NOTO_COLOR_EMOJI": "ON",
+      "PULP_BUNDLE_NOTO_COLOR_EMOJI": "OFF",
       "PULP_CHANGED_SURFACE_INVENTORY_TARGET": "OFF",
       "PULP_CONFIGURE_CHECK_CACHE": "OFF",
       "PULP_DAWN_PROCS_HOST_OWNED": "OFF",
@@ -123,7 +123,7 @@
       "PULP_VELLUM_REFRESH": "OFF",
       "PULP_VIEW_JS_DIR": "core/view/js"
     },
-    "options_sha256": "00b86e09890c41c29e45be73e6baef2f40f9acd7b9239ca742b42ce11a9494f8"
+    "options_sha256": "24c9c9daa7e4f83951d10a3977b5aecf32d3d2d0dbaaf7999e6cab89f387c542"
   },
   "external_inputs": [
     {
