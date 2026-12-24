@@ -7,7 +7,9 @@
 #include "gpu_required.hpp"
 
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/render/headless_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/screenshot_compare.hpp>
 #include <vellum/view/view.hpp>
 
 #include "webgpu/webgpu_cpp.h"  // before Xlib, whose macros break its names
@@ -340,6 +342,33 @@ FRAMEWORK_TEST(x11_pixels_releasing_the_caches_of_a_lost_gpu_does_not_stop_its_r
     editor.quad->color = kBlue;
     editor.quad->request_repaint();
     CHECK(tick_until(editor, [&] { return editor.daw.shows(150, 110, kBlue); }));
+}
+
+FRAMEWORK_TEST(x11_pixels_a_capture_holds_the_current_frame) {
+    Editor editor(shared_display);
+    CHECK(editor.daw.shows(150, 110, kRed));
+    editor.quad->color = kBlue;  // not painted yet
+    const auto png = editor.host->capture_back_buffer_png();
+
+    vellum::render::HeadlessSurface::Rgba expected{{}, 400, 300};
+    for (int y = 0; y < 300; ++y)
+        for (int x = 0; x < 400; ++x) {
+            const bool quad = x >= 100 && x < 200 && y >= 75 && y < 150;
+            const std::uint32_t color = quad ? kBlue : kEditor;
+            for (const int shift : {16, 8, 0})
+                expected.pixels.push_back(static_cast<std::uint8_t>(color >> shift));
+            expected.pixels.push_back(255);
+        }
+    const auto result = vellum::view::compare_screenshots(
+        png, vellum::render::HeadlessSurface::encode_png(expected), 2);
+    CHECK(result.valid);
+    CHECK(result.similarity == 1.0f);
+    // The capture shows the frame that it returns.
+    CHECK(editor.daw.shows(150, 110, kBlue));
+
+    lose_gpu(*editor.host);
+    editor.host->capture_back_buffer_png();
+    CHECK(tick_until(editor, [&] { return !editor.host->capture_back_buffer_png().empty(); }));
 }
 
 FRAMEWORK_TEST(x11_pixels_a_lost_gpu_is_replaced_while_nothing_new_is_shown) {
