@@ -27,7 +27,9 @@ jobs:
       matrix: ${{ steps.platforms.outputs.matrix }}
       legacy-only: ${{ steps.platforms.outputs.legacy-only }}
     steps:
-      - name: Check out the release matrix controls
+      # release_dry_run.require_green finds a dry run's finalizer by this step
+      # name: GitHub's API does not say which run started a workflow_run run.
+      - name: Check out the release matrix controls for source run ${{ github.event.workflow_run.id }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
