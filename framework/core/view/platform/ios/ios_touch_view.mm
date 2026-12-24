@@ -83,6 +83,11 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
     return newId;
 }
 - (void)removeTouchId:(UITouch*)touch {
+    // The finger is up. After a recognizer took the touch, no release was delivered
+    // that would end the press.
+    if (self.rootView)
+        vellum::view::end_pointer_press(*self.rootView, vellum::view::MouseButton::left,
+                                        {.pointer_id = [self stableIdForTouch:touch]});
     _touchIdMap.erase((__bridge void*)touch);
     if (_touchIdMap.empty()) _nextTouchId = 0;
 }

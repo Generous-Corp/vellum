@@ -196,6 +196,7 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [self waitFor:kGrey at:kSlider zoom:1 name:@"held-before"];
     [[self coordinate:kSlider zoom:1] pressForDuration:1.5];
     [self waitFor:kOrange at:kSlider zoom:1 name:@"held-after"];
+    [self waitFor:kCyan at:kButton zoom:1 name:@"held-press-ended"];
 }
 
 // UIKit cancels the touch while the finger is still down. That is not a click.
@@ -254,26 +255,38 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
 // The open list covers the button. A tap on a row must choose it and not press the button.
 - (void)testDropdownCoversTheViewUnderIt {
     [self launch:@"dropdown"];
-    const CGPoint field = {0, -45}, row = {60, 11};
+    const CGPoint field = {0, -45}, second = {60, 11}, third = {60, 35};
     [self waitFor:kGrey at:kButton zoom:1 name:@"dropdown-before"];
-    for (int round = 0; round < 2; ++round) {
-        [[self coordinate:field zoom:1] tap];
-        [self waitUntilCovered:kButton name:@"dropdown-open"];
-        // The second time, a tap outside only closes the list.
-        [[self coordinate:round ? kStrip : row zoom:1] tap];
-        [self waitFor:kGrey at:kButton zoom:1 name:@"dropdown-closed"];
-        [self waitFor:kCyan at:kSlider zoom:1 name:@"dropdown-chosen"];
-    }
+    [[self coordinate:field zoom:1] tap];
+    [self waitUntilCovered:kButton name:@"dropdown-open"];
+    [[self coordinate:second zoom:1] tap];
+    [self waitFor:kCyan at:kSlider zoom:1 name:@"dropdown-second"];
+    [self waitFor:kGrey at:kButton zoom:1 name:@"dropdown-closed"];
+
+    // A tap outside only closes the list.
+    [[self coordinate:field zoom:1] tap];
+    [self waitUntilCovered:kButton name:@"dropdown-open"];
+    [[self coordinate:kStrip zoom:1] tap];
+    [self waitFor:kGrey at:kButton zoom:1 name:@"dropdown-closed"];
+    XCTAssertTrue(matches([self pixel:kSlider in:[self shot:nil] zoom:1], kCyan), @"the tap outside chose a row");
+
+    [[self coordinate:field zoom:1] tap];
+    [self waitUntilCovered:kButton name:@"dropdown-open"];
+    [[self coordinate:third zoom:1] tap];
+    [self waitFor:kOrange at:kSlider zoom:1 name:@"dropdown-third"];
 }
 
-// The popover must get the press, and the button behind it must not.
+// The popover must get the press. The button behind it and that button's long-press
+// recognizer must not.
 - (void)testPopoverCoversTheViewUnderIt {
     [self launch:@"popover"];
     [self waitFor:kOrange at:kButton zoom:1 name:@"popover-open"];
-    [[self coordinate:kButton zoom:1] tap];
-    [self waitFor:kCyan at:kSlider zoom:1 name:@"popover-tapped"];
+    [[self coordinate:kButton zoom:1] pressForDuration:1.5];
+    [self waitFor:kCyan at:kSlider zoom:1 name:@"popover-held"];
     [[self coordinate:kStrip zoom:1] tap];
     [self waitFor:kGrey at:kButton zoom:1 name:@"popover-dismissed"];
+    [[self coordinate:kButton zoom:1] pressForDuration:1.5];
+    [self waitFor:kOrange at:kSlider zoom:1 name:@"popover-closed-held"];
 }
 
 // A drag handler closes the window and destroys its views while the finger is still down.
