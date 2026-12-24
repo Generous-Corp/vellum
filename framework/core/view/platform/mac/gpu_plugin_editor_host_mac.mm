@@ -862,9 +862,16 @@ public:
         return paint();
     }
     std::size_t presented_frame_count() const override { return presented_frame_count_; }
+    // As in paint(): a view may close the editor while it is captured, and no
+    // paint runs inside another.
     std::vector<uint8_t> capture_back_buffer_png() override {
+        if (painting_) return {};
+        const auto alive = alive_;
+#if !__has_feature(objc_arc)
+        [[view_ retain] autorelease];
+#endif
+        const PaintScope scope(*this, alive);
         if (cpu_paint_) {
-            const auto alive = alive_;
             layout_scene();
             if (!alive->load(std::memory_order_acquire)) return {};
             CpuEditorFrame frame;
@@ -877,18 +884,21 @@ public:
         // apply it, so the capture is at the editor's current size. Nothing
         // is presented.
         if (surfaces_stale_) resize_surfaces();
-        if (!gpu_->begin_frame()) return {};
-        auto* c = skia_->begin_frame();
+        const auto gpu = gpu_;
+        const auto skia = skia_;
+        if (!gpu->begin_frame()) return {};
+        auto* c = skia->begin_frame();
         // No drawable to wrap: settle the frame through the surface, so the
         // acquired drawable is not presented as ready and a retry is queued.
-        const auto submitted = c ? (paint_scene(*c), skia_->end_frame())
-                                 : skia_->last_frame_outcome();
+        const auto submitted = c ? (paint_scene(*c), skia->end_frame())
+                                 : skia->last_frame_outcome();
+        if (!alive->load(std::memory_order_acquire)) return {};
         std::vector<uint8_t> px;
         uint32_t w = 0, h = 0;
-        const bool ok = skia_->read_current_rgba(px, w, h);
+        const bool ok = skia->read_current_rgba(px, w, h);
         // Present through the surface, so a failed native present is
         // reported and recovered like any other frame.
-        const auto presented = skia_->present_frame(*gpu_, submitted);
+        const auto presented = skia->present_frame(*gpu, submitted);
         if (render::settle_frame(presented).request_repaint) queue_paint();
         if (!ok) return {};
         render::HeadlessSurface::Rgba rgba{std::move(px),w,h};
@@ -1026,18 +1036,22 @@ public:
             return reached;
         }
         if (surfaces_stale_) resize_surfaces();
-        decltype(skia_->begin_frame()) c = nullptr;
+        // Kept until this paint is over, since a view may destroy this host
+        // from its own paint. The Skia surface goes first.
+        const auto gpu = gpu_;
+        const auto skia = skia_;
+        canvas::Canvas* c = nullptr;
         {
             VELLUM_TRACE_SPAN("render", "drawable_acquire");
-            if (!gpu_ready_ || !gpu_->begin_frame()) {
+            if (!gpu_ready_ || !gpu->begin_frame()) {
                 restore_queued_paint();
                 return false;
             }
-            c = skia_->begin_frame();
+            c = skia->begin_frame();
             if (!c) {
                 // Settle through the surface so the unwrapped drawable is
                 // discarded and recovered, not presented as ready.
-                skia_->present_frame(*gpu_, skia_->last_frame_outcome());
+                skia->present_frame(*gpu, skia->last_frame_outcome());
                 restore_queued_paint();
                 return false;
             }
@@ -1052,15 +1066,16 @@ public:
                                     "width", static_cast<int64_t>(size_.width),
                                     "height", static_cast<int64_t>(size_.height));
         paint_scene(*c);
-        auto outcome = skia_->end_frame();
+        auto outcome = skia->end_frame();
+        if (!alive->load(std::memory_order_acquire)) return false;
         if (with_transaction) {
-            skia_->wait_for_submitted_work();
+            skia->wait_for_submitted_work();
 #if SK_MILESTONE >= 160
-            outcome = skia_->last_frame_outcome();
+            outcome = skia->last_frame_outcome();
 #endif
             layer.presentsWithTransaction = YES;
         }
-        outcome = skia_->present_frame(*gpu_, outcome);
+        outcome = skia->present_frame(*gpu, outcome);
         if (with_transaction) {
             [CATransaction flush];
             layer.presentsWithTransaction = NO;
@@ -1724,7 +1739,8 @@ private:
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
     bool design_top_align_ = false;
-    std::unique_ptr<render::GpuSurface> gpu_; std::unique_ptr<render::SkiaSurface> skia_;
+    // Shared with a paint in progress, which may outlive this host.
+    std::shared_ptr<render::GpuSurface> gpu_; std::shared_ptr<render::SkiaSurface> skia_;
     std::size_t presented_frame_count_ = 0;
     double graphite_surface_creation_ms_ = -1.0;
     double first_gpu_paint_to_present_ms_ = -1.0;
