@@ -349,13 +349,15 @@ queue runs failed. The issue closes when the alarms clear. Both live in
 
 A third job, `main-proof-watch`, watches the full proof of `main` that runs on
 a schedule: the nightly run, and any periodic run this repository's own
-workflows dispatch. When the latest one failed, was cancelled or timed out, or
-when none started in the last 30 hours, it opens or updates one issue titled
+workflows dispatch. When the latest one failed, was cancelled or timed out,
+when none that reached a verdict or is still running started in the last 30
+hours, or when none passed in the last 60, it opens or updates one issue titled
 "Main GPU proof: failed or missing". The issue links the failing runs and the
-range from the last green sha to the first bad one, and closes when a later run
-passes. It runs after each such proof, after every queue run and push to
-`main`, and every six hours. A scheduled run GitHub never started fires no
-event of its own, and GitHub delays this repository's scheduled runs by hours.
+range from the last green sha to the first bad one, and closes when a run newer
+than the one it reported passes, or that failed run is re-run to green. It runs
+after each such proof, after every queue run and push to `main`, and every six
+hours. A scheduled run GitHub never started fires no event of its own, and
+GitHub delays this repository's scheduled runs by hours.
 
 ### Organization settings required before enablement
 

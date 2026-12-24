@@ -272,7 +272,9 @@ MAIN_PROOF_ISSUE_TITLE = "Main GPU proof: failed or missing"
 # not the backstop).
 BOT_LOGIN = "github-actions[bot]"
 BAD_CONCLUSIONS = frozenset({"failure", "cancelled", "timed_out", "startup_failure", "stale"})
-RUN_MARKER = re.compile(r"<!-- main-proof-run: (\d+) -->")
+RUN_MARKER = re.compile(r"<!-- main-proof-run: (\d+)( failed)? -->")
+# How many gaps may pass with no green proof, while others start or run.
+GREEN_LIMIT_GAPS = 2
 STREAK_LINKS = 10
 
 
@@ -296,15 +298,18 @@ def nightly_verdict(jobs: list[dict[str, Any]]) -> str | None:
     """What a failed nightly says about the proof when release-watchdog.yml's own issue reports the failure.
 
     The nightly also builds the release legs and builds the SDK twice. When
-    only a release leg failed, the proof passed: `success`. When the SDK was
+    only release legs failed, the proof passed: `success`. When the SDK was
     not reproducible, the tests after it never ran, so there is no verdict:
-    `neutral`. Anything else is a failed proof: None.
+    `neutral`. Anything else, such as a job neither of these names, is a
+    failed proof: None.
     """
     bad = [job for job in jobs if job.get("conclusion") not in ("success", "skipped", "neutral", None)]
     legs = [job for job in bad if str(job.get("name")).startswith(RELEASE_LEG)]
     proof = [job for job in bad if job.get("name") in PROOF_JOBS]
     passed = {job.get("name") for job in jobs if job.get("conclusion") == "success"}
-    if legs and PROOF_JOBS <= passed:
+    if len(legs) + len(proof) != len(bad):
+        return None
+    if legs and not proof and PROOF_JOBS <= passed:
         return "success"
     steps = [next((step.get("name") for step in job.get("steps") or []
                    if step.get("conclusion") not in ("success", "skipped", None)), None) for job in proof]
@@ -317,9 +322,9 @@ def settle_nightlies(runs: list[dict[str, Any]], api: Api, repository: str) -> N
         if run.get("event") == "schedule" and run.get("conclusion") in ("failure", "timed_out"):
             try:
                 jobs = api(f"repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
-            except Exception:  # unreadable: it stays a failure
+                run["conclusion"] = nightly_verdict(jobs) or run["conclusion"]
+            except Exception:  # unreadable or malformed: it stays a failure
                 continue
-            run["conclusion"] = nightly_verdict(jobs) or run["conclusion"]
         if run.get("conclusion") == "success":
             return
 
@@ -348,10 +353,18 @@ def evaluate_main_proof(runs: list[dict[str, Any]], *, repository: str, now: dat
         latest = streak[0]
         alarms.append(f"the latest full proof of main concluded {latest.get('conclusion')}: "
                       f"{latest.get('html_url')} at {latest.get('head_sha')}")
-    newest = _parse_time(mine[0]["created_at"]) if mine else None
+    # A run that finished without a verdict proves nothing, so the gap runs on.
+    counted = [run for run in mine if run.get("status") != "completed" or run in completed]
+    newest = _parse_time(counted[0]["created_at"]) if counted else None
     if newest is None or now - newest > timedelta(hours=max_gap_hours):
         since = f"since {newest:%Y-%m-%d %H:%M} UTC" if newest else "in the runs read"
-        alarms.append(f"no full proof of main started {since} (expected one every {max_gap_hours:g} hours)")
+        alarms.append(f"no full proof of main started {since} and reached a verdict or is still running "
+                      f"(expected one every {max_gap_hours:g} hours)")
+    # Runs that keep starting hide that gap, so the last green one has a limit too.
+    limit = GREEN_LIMIT_GAPS * max_gap_hours
+    oldest = last_green or (mine[-1] if mine else None)
+    if not alarms and oldest and now - _parse_time(oldest["created_at"]) > timedelta(hours=limit):
+        alarms.append(f"no full proof of main has passed in the last {limit:g} hours")
     first_bad = streak[-1] if streak else None
     compare = None
     if first_bad and last_green and last_green.get("head_sha") != first_bad.get("head_sha"):
@@ -367,6 +380,7 @@ def evaluate_main_proof(runs: list[dict[str, Any]], *, repository: str, now: dat
                         "url": last_green.get("html_url")} if last_green else None),
         "first_bad_sha": first_bad.get("head_sha") if first_bad else None,
         "bad_range": compare,
+        "latest_failed": bool(streak),
         "newest_started": f"{newest:%Y-%m-%dT%H:%M:%SZ}" if newest else None,
     }
 
@@ -396,7 +410,8 @@ def main_proof_body(report: dict[str, Any]) -> str:
         lines += [f"First bad commit range: {report['bad_range']}"]
     lines += ["", "Re-run the failed run once before bisecting: about 4-5% of full proofs fail on timing flakes.",
               "_This issue closes when a later full proof of main passes._", "",
-              f"<!-- main-proof-run: {report.get('latest_run') or 0} -->"]
+              f"<!-- main-proof-run: {report.get('latest_run') or 0}"
+              f"{' failed' if report.get('latest_failed') else ''} -->"]
     return "\n".join(lines) + "\n"
 
 
@@ -414,6 +429,11 @@ def sync_main_proof_issue(repository: str, report: dict[str, Any], api: Api, pos
         if issue is None:
             return "main proof healthy"
         green = report.get("last_green") or {}
+        # Only a green run newer than the one the issue reported answers it, or that failed run re-run to green.
+        reported = RUN_MARKER.search(issue.get("body") or "")
+        number, failed = (int(reported[1]), bool(reported[2])) if reported else (0, False)
+        if not (green.get("id") or 0) >= number + (0 if failed else 1):
+            return f"no alarm, but no newer green proof either; issue {issue['number']} stays open"
         post(f"repos/{repository}/issues/{issue['number']}/comments",
              {"body": f"The full proof of main passed again: {green.get('url')} at `{green.get('sha')}`. Closing."})
         patch(f"repos/{repository}/issues/{issue['number']}", {"state": "closed", "state_reason": "completed"})

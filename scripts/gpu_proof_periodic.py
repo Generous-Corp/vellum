@@ -114,15 +114,18 @@ def nightly_verdict(jobs: list[dict[str, Any]]) -> str | None:
     """What a failed nightly says about the proof when release-watchdog.yml's own issue reports the failure.
 
     The nightly also builds the release legs and builds the SDK twice. When
-    only a release leg failed, the proof passed: `success`. When the SDK was
+    only release legs failed, the proof passed: `success`. When the SDK was
     not reproducible, the tests after it never ran, so there is no verdict:
-    `neutral`. Anything else is a failed proof: None.
+    `neutral`. Anything else, such as a job neither of these names, is a
+    failed proof: None.
     """
     bad = [job for job in jobs if job.get("conclusion") not in ("success", "skipped", "neutral", None)]
     legs = [job for job in bad if str(job.get("name")).startswith(RELEASE_LEG)]
     proof = [job for job in bad if job.get("name") in PROOF_JOBS]
     passed = {job.get("name") for job in jobs if job.get("conclusion") == "success"}
-    if legs and PROOF_JOBS <= passed:
+    if len(legs) + len(proof) != len(bad):
+        return None
+    if legs and not proof and PROOF_JOBS <= passed:
         return "success"
     steps = [next((step.get("name") for step in job.get("steps") or []
                    if step.get("conclusion") not in ("success", "skipped", None)), None) for job in proof]
@@ -135,9 +138,9 @@ def settle_nightlies(runs: list[dict[str, Any]], api: Api, repository: str) -> N
         if run.get("event") == "schedule" and run.get("conclusion") in ("failure", "timed_out"):
             try:
                 jobs = api(f"repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
-            except Exception:  # unreadable: it stays a failure
+                run["conclusion"] = nightly_verdict(jobs) or run["conclusion"]
+            except Exception:  # unreadable or malformed: it stays a failure
                 continue
-            run["conclusion"] = nightly_verdict(jobs) or run["conclusion"]
         if run.get("conclusion") == "success":
             return
 
