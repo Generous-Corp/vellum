@@ -36,6 +36,11 @@ public:
     }
 
     bool attach(const AndroidSurface& surface) {
+        if (drawing_) {
+            runtime::log_error("Android window host: a surface cannot be attached while the tree "
+                               "is being drawn; attach it again after the frame");
+            return false;
+        }
         if (!surface.window || surface.width == 0 || surface.height == 0 ||
             !std::isfinite(surface.density) || surface.density <= 0.0f) {
             runtime::log_error("Android window host: a surface needs a window, a size and a density");
@@ -117,7 +122,9 @@ public:
         std::vector<uint8_t> pixels;
         std::uint32_t width = 0, height = 0;
         bool captured = false;
-        draw([&] { captured = skia_->read_current_rgba(pixels, width, height); });
+        draw([&](render::SkiaSurface& skia) {
+            captured = skia.read_current_rgba(pixels, width, height);
+        });
         if (!captured) return {};
         return render::HeadlessSurface::encode_png({std::move(pixels), width, height});
     }
@@ -213,7 +220,8 @@ private:
         // A failed frame is tried again after a delay, a few times, not at every vsync.
         if (retry_.pending() ? retry_.take_due(now) : needs_repaint_ || tick.animating) {
             needs_repaint_ = false;
-            draw([] {});
+            draw([](render::SkiaSurface&) {});
+            if (!*alive) return;
             retry_.finish(last_outcome_, now);
             if (render::frame_reached_output(last_outcome_)) {
                 failure_logged_ = false;
@@ -231,12 +239,24 @@ private:
 
     template <typename Capture> void draw(Capture capture) {
         last_outcome_ = render::FrameOutcome::failed;
-        if (!skia_ || !gpu_->begin_frame()) return;
-        auto* canvas = skia_->begin_frame();
-        if (canvas) paint(*canvas);
-        const auto submitted = canvas ? skia_->end_frame() : skia_->last_frame_outcome();
-        if (canvas) capture();
-        last_outcome_ = skia_->present_frame(*gpu_, submitted);
+        if (drawing_ || !skia_) return;
+        // A View may detach the surface or destroy the host while it paints. The
+        // frame is then dropped: nothing is submitted, and these release the GPU.
+        const auto alive = alive_;
+        const auto gpu = gpu_;
+        const auto skia = skia_;
+        if (!gpu->begin_frame()) return;
+        auto* canvas = skia->begin_frame();
+        if (canvas) {
+            drawing_ = true;
+            paint(*canvas);
+            if (!*alive) return;
+            drawing_ = false;
+            if (skia_ != skia) return;
+        }
+        const auto submitted = canvas ? skia->end_frame() : skia->last_frame_outcome();
+        if (canvas) capture(*skia);
+        last_outcome_ = skia->present_frame(*gpu, submitted);
         if (render::settle_frame(last_outcome_).retire_damage) clear_pending_dirty();
     }
 
@@ -251,8 +271,9 @@ private:
             canvas.translate(tx, ty);
             canvas.scale(sx, sy);
         }
-        root_.paint_all(canvas);
-        View::paint_overlays(canvas, &root_);
+        View& root = root_;  // painting may destroy this host
+        root.paint_all(canvas);
+        View::paint_overlays(canvas, &root);
         canvas.restore_to_count(saved);
     }
 
@@ -261,14 +282,15 @@ private:
     AndroidSurface surface_;
     bool visible_ = false;
     bool needs_repaint_ = true;
+    bool drawing_ = false;
     bool failure_logged_ = false;
     float design_width_ = 0.0f;
     float design_height_ = 0.0f;
     FrameClock frame_clock_;
     HostFramePump frame_pump_;
     std::unique_ptr<render::RenderLoop> loop_ = render::RenderLoop::create();
-    std::unique_ptr<render::GpuSurface> gpu_;
-    std::unique_ptr<render::SkiaSurface> skia_;
+    std::shared_ptr<render::GpuSurface> gpu_;
+    std::shared_ptr<render::SkiaSurface> skia_;
     render::FrameRetry retry_;
     render::FrameOutcome last_outcome_ = render::FrameOutcome::failed;
     ResizeCallback resize_callback_;
