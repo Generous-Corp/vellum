@@ -1251,17 +1251,22 @@ SweepCount sweep_damage_edges(const Scene& scene, float scale, const SweepOption
     if (!full->render(scene, &error)) return {.differing = -1, .first = error};
     const auto expected = capture(*full);
     const PixelRect frame = frame_rect(scene, scale);
+    // After an exact frame the surface already holds the whole scene.
+    bool holds_scene = false;
     for (const auto& edge :
          swept_edges(scene, scale, {{true, 1, frame.right}, {false, 1, frame.bottom}}, options)) {
         DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
         damage.add(edge.vertical ? PixelRect{edge.at, 0, frame.right, frame.bottom}
                                  : PixelRect{0, edge.at, frame.right, frame.bottom});
-        Scene before = scene;
-        if (options.stale == edge) before = harness::whited_out(scene);
-        if (!partial->render(before, &error) || !partial->render(scene, damage, &error)) {
+        const bool stale = options.stale == edge;
+        if (((stale || !holds_scene) &&
+             !partial->render(stale ? harness::whited_out(scene) : scene, &error)) ||
+            !partial->render(scene, damage, &error)) {
             return {.differing = -1, .first = error};
         }
+        const int inexact = count.differing + count.rounded;
         if (!count_frame(count, options, expected, *partial, edge)) return count;
+        holds_scene = count.differing + count.rounded == inexact;
     }
     return count;
 }

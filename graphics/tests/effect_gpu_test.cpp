@@ -80,8 +80,7 @@ Capture capture(SkiaDawnSurface& surface) {
     return out;
 }
 
-bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
-    const auto left = capture(a);
+bool identical(const Capture& left, SkiaDawnSurface& b, std::string& message) {
     const auto right = capture(b);
     if (!left.ok || !right.ok) {
         message = left.error + right.error;
@@ -90,6 +89,10 @@ bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
     const auto verdict = harness::assert_identical(left.result, right.result);
     message = verdict.message;
     return static_cast<bool>(verdict);
+}
+
+bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
+    return identical(capture(a), b, message);
 }
 
 struct RulesOverride final {
@@ -263,8 +266,11 @@ SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache,
     if (!full || !partial) return {.differing = -1};
     std::string error;
     if (!full->render(scene, &error)) return {.differing = -1, .first = error};
+    const auto expected = capture(*full);
     const PixelRect frame = frame_rect(scene, scale);
     const bool software = harness::is_software_adapter(full->evidence().adapter);
+    // After an identical frame the surface already holds the whole scene.
+    bool holds_scene = false;
     for (const bool vertical : {true, false}) {
         const std::int32_t extent = vertical ? frame.right : frame.bottom;
         for (const auto& [_, edge] :
@@ -272,15 +278,17 @@ SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache,
             DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
             damage.add(vertical ? PixelRect{edge, 0, frame.right, frame.bottom}
                                 : PixelRect{0, edge, frame.right, frame.bottom});
-            Scene before = scene;
-            if (stale == harness::Edge{vertical, edge}) before = harness::whited_out(scene);
-            if (!partial->render(before, &error) || !partial->render(scene, damage, &error)) {
+            const bool is_stale = stale == harness::Edge{vertical, edge};
+            if (((is_stale || !holds_scene) &&
+                 !partial->render(is_stale ? harness::whited_out(scene) : scene, &error)) ||
+                !partial->render(scene, damage, &error)) {
                 return {.differing = -1, .first = error};
             }
             ++count.edges;
             if (!partial->frame_stats().full_repaint) ++count.partial;
             std::string message;
-            if (!identical(*full, *partial, message)) {
+            holds_scene = identical(expected, *partial, message);
+            if (!holds_scene) {
                 if (count.differing == 0) {
                     count.first = std::string(vertical ? "x=" : "y=") + std::to_string(edge) +
                                   ": " + message;
