@@ -1,7 +1,9 @@
 #include "../src/damage_testing.hpp"
 #include "../src/skia_dawn_surface_test_access.hpp"
 #include "../src/skia_dawn_surface_testing.hpp"
+#include "support/damage_edges.hpp"
 #include "support/scene_capture_harness.hpp"
+#include "support/software_adapter.hpp"
 
 #include <vellum/graphics/damage.hpp>
 #include <vellum/graphics/effect.hpp>
@@ -16,6 +18,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -77,8 +80,7 @@ Capture capture(SkiaDawnSurface& surface) {
     return out;
 }
 
-bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
-    const auto left = capture(a);
+bool identical(const Capture& left, SkiaDawnSurface& b, std::string& message) {
     const auto right = capture(b);
     if (!left.ok || !right.ok) {
         message = left.error + right.error;
@@ -87,6 +89,10 @@ bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
     const auto verdict = harness::assert_identical(left.result, right.result);
     message = verdict.message;
     return static_cast<bool>(verdict);
+}
+
+bool identical(SkiaDawnSurface& a, SkiaDawnSurface& b, std::string& message) {
+    return identical(capture(a), b, message);
 }
 
 struct RulesOverride final {
@@ -248,29 +254,41 @@ struct SweepCount final {
 };
 
 // Cuts `scene` with a damage rectangle whose left edge, then top edge, steps
-// across the frame one device pixel at a time, comparing each frame with a
-// full redraw.
-SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache) {
+// across the positions of `checked_edges`, comparing each frame with a full
+// redraw.
+// At the edge `stale`, the frame before is white all over, so the pixels
+// outside the damage are wrong there.
+SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache,
+                              std::optional<harness::Edge> stale = {}) {
     SweepCount count;
     auto full = make_surface(scale);
     auto partial = make_surface(scale, layer_cache);
     if (!full || !partial) return {.differing = -1};
     std::string error;
     if (!full->render(scene, &error)) return {.differing = -1, .first = error};
+    const auto expected = capture(*full);
     const PixelRect frame = frame_rect(scene, scale);
+    const bool software = harness::is_software_adapter(full->evidence().adapter);
+    // After an identical frame the surface already holds the whole scene.
+    bool holds_scene = false;
     for (const bool vertical : {true, false}) {
         const std::int32_t extent = vertical ? frame.right : frame.bottom;
-        for (std::int32_t edge = 1; edge < extent; ++edge) {
+        for (const auto& [_, edge] :
+             harness::checked_edges(scene, scale, vertical, 1, extent, software)) {
             DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
             damage.add(vertical ? PixelRect{edge, 0, frame.right, frame.bottom}
                                 : PixelRect{0, edge, frame.right, frame.bottom});
-            if (!partial->render(scene, &error) || !partial->render(scene, damage, &error)) {
+            const bool is_stale = stale == harness::Edge{vertical, edge};
+            if (((is_stale || !holds_scene) &&
+                 !partial->render(is_stale ? harness::whited_out(scene) : scene, &error)) ||
+                !partial->render(scene, damage, &error)) {
                 return {.differing = -1, .first = error};
             }
             ++count.edges;
             if (!partial->frame_stats().full_repaint) ++count.partial;
             std::string message;
-            if (!identical(*full, *partial, message)) {
+            holds_scene = identical(expected, *partial, message);
+            if (!holds_scene) {
                 if (count.differing == 0) {
                     count.first = std::string(vertical ? "x=" : "y=") + std::to_string(edge) +
                                   ": " + message;
@@ -295,6 +313,10 @@ void sweeps() {
     const auto bare = sweep_damage_edges(control, 2.0F, false);
     expect(bare.differing == 0 && bare.partial > 0,
            "control: the stripes and the front node sweep byte-identical", sweep_detail(bare));
+    const auto stale = sweep_damage_edges(control, 2.0F, false, harness::Edge{true, 1});
+    expect(stale.differing == 1 && stale.partial > 0 && stale.first.starts_with("x=1:"),
+           "negative control: one stale column at one edge fails that edge alone",
+           sweep_detail(stale));
     for (const auto& sweep : effect_scenes()) {
         for (const float scale : {1.0F, 2.0F}) {
             for (const bool cached : {false, true}) {
@@ -436,10 +458,19 @@ struct DamageRulesOverride final {
 struct Coverage final {
     std::int64_t changed = 0;
     std::int64_t missed = 0;
+    int largest_missed = 0;
+    std::size_t image_pixels = 0;
+    std::string adapter;
+
+    // A moved member shifts a filter's drawn area, and a software adapter then
+    // rounds pixels the edit does not reach.
+    bool within(const harness::RoundingAllowance& allowance) const {
+        return missed >= 0 && allowance.covers(largest_missed, static_cast<std::size_t>(missed));
+    }
 };
 
 // How many pixels differ between full renders of `before` and `after`, and
-// how many of those the modelled damage misses.
+// how many of those, by how much, the modelled damage misses.
 Coverage damage_coverage(const Scene& before, const Scene& after, float scale) {
     const auto first = [&] {
         auto surface = make_surface(scale);
@@ -458,21 +489,27 @@ Coverage damage_coverage(const Scene& before, const Scene& after, float scale) {
         coverage.missed = -1;
         return coverage;
     }
+    coverage.adapter = first.result.evidence.adapter;
+    coverage.image_pixels = first.result.rgba.size() / 4U;
     const auto damage = compute_scene_damage(before, after, scale, {.full_repaint_fraction = 2.0});
     const auto width = first.result.pixel_width;
     for (std::uint32_t y = 0; y < first.result.pixel_height; ++y) {
         for (std::uint32_t x = 0; x < width; ++x) {
             const auto offset = (static_cast<std::size_t>(y) * width + x) * 4U;
-            if (std::equal(first.result.rgba.begin() + static_cast<std::ptrdiff_t>(offset),
-                           first.result.rgba.begin() + static_cast<std::ptrdiff_t>(offset + 4U),
-                           second.result.rgba.begin() + static_cast<std::ptrdiff_t>(offset))) {
-                continue;
+            int difference = 0;
+            for (std::size_t channel = 0; channel < 4U; ++channel) {
+                difference = std::max(difference,
+                                      std::abs(int{first.result.rgba[offset + channel]} -
+                                               int{second.result.rgba[offset + channel]}));
             }
+            if (difference == 0) continue;
             ++coverage.changed;
             const PixelRect pixel{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
                                   static_cast<std::int32_t>(x) + 1,
                                   static_cast<std::int32_t>(y) + 1};
-            if (!damage.intersects(pixel)) ++coverage.missed;
+            if (damage.intersects(pixel)) continue;
+            ++coverage.missed;
+            coverage.largest_missed = std::max(coverage.largest_missed, difference);
         }
     }
     return coverage;
@@ -480,7 +517,9 @@ Coverage damage_coverage(const Scene& before, const Scene& after, float scale) {
 
 std::string coverage_detail(const Coverage& coverage) {
     return std::to_string(coverage.missed) + " of " + std::to_string(coverage.changed) +
-           " changed pixels outside the damage";
+           " changed pixels outside the damage, by at most " +
+           std::to_string(coverage.largest_missed) + ", of " +
+           std::to_string(coverage.image_pixels) + " on " + coverage.adapter;
 }
 
 // Each effect rule of the damage model, proved on the GPU: the modelled
@@ -532,12 +571,17 @@ void damage_rule_controls() {
     }
     for (const auto& item : cases) {
         const auto covered = damage_coverage(item.before, item.after, scale);
-        expect(covered.changed > 0 && covered.missed == 0,
+        expect(covered.changed > 0 &&
+                   covered.within(harness::rounding_allowance(covered.adapter,
+                                                              covered.image_pixels)),
                "the damage of " + item.what + " covers every changed pixel",
                coverage_detail(covered));
         DamageRulesOverride off(item.off);
+        // Damage that is too small has to fail with the software adapters'
+        // allowance too, on every adapter.
         const auto missed = damage_coverage(item.before, item.after, scale);
-        expect(missed.missed > 0,
+        expect(missed.missed > 0 &&
+                   !missed.within(harness::software_rounding(missed.image_pixels)),
                "negative control: without its damage rule " + item.what +
                    " leaves changed pixels outside the damage",
                coverage_detail(missed));
@@ -1076,6 +1120,15 @@ int main() {
             std::cerr << "FAIL device bootstrap: " << error << '\n';
             return 1;
         }
+        if (const auto surface = make_surface(1.0F)) {
+            const auto& adapter = surface->evidence().adapter;
+            std::cout << "SWEEPS on " << adapter << ": "
+                      << (harness::is_software_adapter(adapter)
+                              ? "every " + std::to_string(harness::kSoftwareEdgeStep) +
+                                    "th edge and those beside drawn bounds (software adapter)"
+                              : std::string("every edge"))
+                      << '\n';
+        }
         pass_captures();
         budget_fallback();
         cached_layers();
@@ -1091,6 +1144,7 @@ int main() {
         std::cerr << "FAIL " << exception.what() << '\n';
         return 1;
     }
+    std::cout << harness::describe_edge_totals() << '\n';
     std::cout << "effects on the GPU " << (failures == 0 ? "passed" : "failed") << '\n';
     return failures == 0 ? 0 : 1;
 }
