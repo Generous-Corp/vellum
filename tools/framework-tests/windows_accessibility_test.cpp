@@ -16,6 +16,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -182,6 +184,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 constexpr UINT run_on_window_thread = WM_APP + 1;
 constexpr UINT client_finished = WM_APP + 2;
+constexpr wchar_t window_class[] = L"VellumUiaClientTest";
 using WindowAction = std::function<void()>;
 
 LRESULT CALLBACK test_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -201,7 +204,6 @@ void with_uia_client(View& root, Test test, UiaTransformSource transform = {}) {
     UiaDisconnectProbe probe;
     CHECK(SUCCEEDED(probe.com_result));
     if (FAILED(probe.com_result)) return;
-    constexpr wchar_t window_class[] = L"VellumUiaClientTest";
     const auto instance = GetModuleHandleW(nullptr);
     WNDCLASSW window{};
     window.lpfnWndProc = test_window_proc;
@@ -376,9 +378,25 @@ private:
     unsigned seen_ = 0;
 };
 
-} // namespace
+// What the editor finds at a point of the screen: "Target", "another" control
+// or "nothing". Asked of the editor itself, whatever window is in front.
+std::string control_at(void* handle, HWND hwnd, POINT point) {
+    std::string found = "nothing";
+    on_window_thread(hwnd, [&] {
+        ComPtr<IRawElementProviderFragment> fragment;
+        CHECK(SUCCEEDED(static_cast<UiaSession*>(handle)->host_provider.load()
+                            ->ElementProviderFromPoint(point.x, point.y, fragment.GetAddressOf())));
+        ComPtr<IRawElementProviderSimple> control;
+        if (!fragment || FAILED(fragment.As(&control))) return;
+        VARIANT name{};
+        CHECK(SUCCEEDED(control->GetPropertyValue(UIA_NamePropertyId, &name)));
+        found = name.vt == VT_BSTR && is_string(name.bstrVal, L"Target") ? "Target" : "another";
+        VariantClear(&name);
+    });
+    return found;
+}
 
-FRAMEWORK_TEST(windows_uia_bounds_and_hit_testing_use_the_live_viewport) {
+void check_bounds_and_hit_testing(bool behind_another_window) {
     View root;
     root.set_bounds({0, 0, 100, 100});
     auto child = std::make_unique<View>();
@@ -388,7 +406,7 @@ FRAMEWORK_TEST(windows_uia_bounds_and_hit_testing_use_the_live_viewport) {
     root.add_child(std::move(child));
 
     double dpi = 1.0;
-    with_uia_client(root, [&](IUIAutomation& client, HWND hwnd, void*) {
+    with_uia_client(root, [&](IUIAutomation& client, HWND hwnd, void* handle) {
         auto window = window_element(client, hwnd);
         if (!window) return;
         auto target = find_element(client, *window.Get(), UIA_NamePropertyId, L"Target");
@@ -396,6 +414,15 @@ FRAMEWORK_TEST(windows_uia_bounds_and_hit_testing_use_the_live_viewport) {
         if (!target) return;
         POINT origin{};
         CHECK(ClientToScreen(hwnd, &origin));
+        HWND cover = nullptr;
+        if (behind_another_window) {
+            on_window_thread(hwnd, [&] {
+                cover = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, window_class, L"in front",
+                                        WS_POPUP | WS_VISIBLE, origin.x, origin.y, 400, 300,
+                                        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            });
+            CHECK(cover != nullptr);
+        }
         for (const double scale : {1.0, 1.5, 2.0}) {
             on_window_thread(hwnd, [&] { dpi = scale; });
             RECT bounds{};
@@ -406,12 +433,43 @@ FRAMEWORK_TEST(windows_uia_bounds_and_hit_testing_use_the_live_viewport) {
             CHECK(bounds.bottom - bounds.top == 8 * scale);
             const POINT hit{origin.x + static_cast<LONG>(56 * scale),
                             origin.y + static_cast<LONG>(54 * scale)};
+            CHECK(control_at(handle, hwnd, hit) == "Target");
+            const LONG left = static_cast<LONG>(bounds.left), top = static_cast<LONG>(bounds.top);
+            CHECK(control_at(handle, hwnd, {left, top}) == "Target");
+            CHECK(control_at(handle, hwnd, {left - 1, top}) != "Target");
+            CHECK(control_at(handle, hwnd, {left, top - 1}) != "Target");
+            CHECK(control_at(handle, hwnd, {bounds.right, top}) != "Target");
+            CHECK(control_at(handle, hwnd, {left, bounds.bottom}) != "Target");
+
+            // Windows asks the window in front, which can be one of the system:
+            // a runner may still show its setup screen.
+            const HWND front = WindowFromPoint(hit);
+            CHECK(!behind_another_window || front != hwnd);
+            if (front != hwnd) {
+                wchar_t kind[64] = {}, title[64] = {};
+                GetClassNameW(front, kind, 64);
+                GetWindowTextW(front, title, 64);
+                std::printf("  not checked: the element under a point, behind \"%ls\" (%ls)\n",
+                            title, kind);
+                continue;
+            }
             ComPtr<IUIAutomationElement> from_point;
             CHECK(SUCCEEDED(client.ElementFromPoint(hit, from_point.GetAddressOf())));
             CHECK(from_point != nullptr);
             if (from_point) check_name(*from_point.Get(), L"Target");
         }
+        if (cover) on_window_thread(hwnd, [&] { DestroyWindow(cover); });
     }, [&] { return UiaClientTransform{dpi, dpi, 30 * dpi, 20 * dpi}; });
+}
+
+} // namespace
+
+FRAMEWORK_TEST(windows_uia_bounds_and_hit_testing_use_the_live_viewport) {
+    check_bounds_and_hit_testing(false);
+}
+
+FRAMEWORK_TEST(windows_uia_hit_testing_works_behind_another_window) {
+    check_bounds_and_hit_testing(true);
 }
 
 FRAMEWORK_TEST(windows_text_registration_replaces_and_unregisters_the_node) {
