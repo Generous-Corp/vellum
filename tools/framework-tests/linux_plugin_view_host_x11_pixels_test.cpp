@@ -69,7 +69,7 @@ public:
         std::uint32_t seen = 0;
         for (int i = 0; i < 200; ++i) {
             seen = at(x, y);
-            if (near(seen, expected)) return true;
+            if (similar(seen, expected)) return true;
             usleep(10000);
         }
         std::fprintf(stderr, "  at %d,%d: #%06X, expected #%06X\n", x, y, seen, expected);
@@ -80,7 +80,7 @@ public:
     Window frame = 0;
 
 private:
-    static bool near(std::uint32_t a, std::uint32_t b) {
+    static bool similar(std::uint32_t a, std::uint32_t b) {
         for (int shift = 0; shift < 24; shift += 8)
             if (std::abs(static_cast<int>((a >> shift) & 0xFF) -
                          static_cast<int>((b >> shift) & 0xFF)) > 2)
