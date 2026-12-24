@@ -320,9 +320,14 @@ _build_consumer("consumer" "${_mirror_tools}/consumer" "${_work}/consumer"
     "-DVELLUM_MIRROR_DEBT_PROBE=${_work}/debt_probe.cpp")
 set(_consumer_image "${_work}/consumer/bin/vellum-mirror-consumer${_exe}")
 _run("consumer run" "${_consumer_image}" "${VELLUM_MIRROR_ORIGIN}")
+# The proof reads the images of one machine type, x64 unless told otherwise.
+set(_target_args)
+if(NOT _elf AND VELLUM_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64)$")
+    set(_target_args --target windows-arm64)
+endif()
 _run("mirror inertness" "${Python3_EXECUTABLE}" "${_mirror_tools}/verify_mirror_inertness.py"
     --prefix "${_prefix}" --install-libdir "${VELLUM_INSTALL_LIBDIR}" ${_view_audio_args}
-    --consumer-build "${_work}/consumer" --image "${_consumer_image}"
+    --consumer-build "${_work}/consumer" --image "${_consumer_image}" ${_target_args}
     --output "${_work}/inertness.json")
 
 if(_elf)
