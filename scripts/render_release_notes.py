@@ -9,10 +9,15 @@ VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 RUN = r"[1-9][0-9]*-[1-9][0-9]*"
 MACOS_SDK_MINIMUM = "13.3"
 MACOS_CLI_MINIMUM = "15"
+# What the shipped libraries need, checked by vellum.linux-library-versions with
+# the same limits (cmake/VellumElfExports.cmake). GCC 13.2 ships GLIBCXX_3.4.32.
+LINUX_GLIBC_MINIMUM = "2.38"
+LINUX_LIBSTDCXX_MINIMUM = "3.4.32"
 PLATFORM_MINIMUMS = {
     "macOS": f"{MACOS_SDK_MINIMUM}+ for SDK libraries, {MACOS_CLI_MINIMUM}+ for CLI and native app bundles",
     "Windows": "Windows 10+",
-    "Linux": "Linux toolchain floor not declared",
+    "Linux": (f"glibc {LINUX_GLIBC_MINIMUM}+ and libstdc++ with GLIBCXX_{LINUX_LIBSTDCXX_MINIMUM} (GCC 13.2+), "
+              "such as Ubuntu 24.04"),
     "iOS device": "iOS 16+",
     "iOS simulator": "iOS 16+",
     "Android": "API 26+",

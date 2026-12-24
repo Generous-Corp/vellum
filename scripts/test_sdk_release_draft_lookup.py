@@ -531,6 +531,19 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertEqual(row.count(self.DOWNLOAD_BASE), 3)
         self.assertIn("Windows 10+", row)
 
+    def test_linux_rows_state_the_versions_the_library_check_allows(self) -> None:
+        cmake = (ROOT / "cmake/VellumElfExports.cmake").read_text(encoding="utf-8")
+        limits = dict(re.findall(r"--max ([A-Z]+)_([0-9.]+)", cmake))
+        self.assertEqual(limits["GLIBC"], release_notes.LINUX_GLIBC_MINIMUM)
+        self.assertEqual(limits["GLIBCXX"], release_notes.LINUX_LIBSTDCXX_MINIMUM)
+        assets = {f"vellum-sdk-0.2.8-linux-{arch}.tar.gz" for arch in ("x64", "arm64")}
+        notes = release_notes.render(self.REPOSITORY, "v0.2.8", assets)
+        rows = [line for line in notes.splitlines() if line.startswith("| Linux |")]
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertIn(f"glibc {limits['GLIBC']}+", row)
+            self.assertIn(f"GLIBCXX_{limits['GLIBCXX']}", row)
+
     def test_unknown_archive_stops_rendering(self) -> None:
         for name in (
             "vellum-sdk-0.2.8-unknown.tar.gz",

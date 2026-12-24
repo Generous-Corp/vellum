@@ -207,6 +207,8 @@
       "vellum.limits-production-drift",
       "vellum.linux-library-exports",
       "vellum.linux-library-exports-control",
+      "vellum.linux-library-versions",
+      "vellum.linux-library-versions-control",
       "vellum.mirror-export-targets",
       "vellum.mirror-export-unit",
       "vellum.mirror-js-bytecode-collision",
