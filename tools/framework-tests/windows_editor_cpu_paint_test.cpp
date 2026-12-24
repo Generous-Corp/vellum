@@ -1,13 +1,17 @@
-// A Windows editor window without a GPU: one that asked for none, one whose GPU
-// fails to start, and one that loses it later. The colours are read back from
+// What a Windows editor window shows without a GPU: one that asked for none, one
+// whose GPU fails to start, and one that loses it later. Also what it shows
+// before it may present. The colours are read back from
 // the screen, because drawing that the window accepts can still stay invisible.
 
-#include "framework_test.hpp"
+#include "windows_test_window.hpp"
 
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/platform/win32_sane.hpp>
+#include <vellum/render/gpu_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
+
+#include "webgpu/webgpu_cpp.h"
 
 #include <chrono>
 #include <cstdint>
@@ -55,10 +59,12 @@ struct Scene : View {
     uint32_t right = 0x20A060;
     std::function<void()> next_paint;  // runs once, before anything is drawn
     std::function<void()> next_resize;
+    int paints = 0;
     void on_resized() override {
         if (const auto call = std::exchange(next_resize, nullptr)) call();
     }
     void paint(vellum::canvas::Canvas& canvas) override {
+        ++paints;
         if (const auto call = std::exchange(next_paint, nullptr)) call();
         canvas.set_fill_color(vellum::canvas::Color::hex(left));
         canvas.fill_rect(0, 0, 200, 300);
@@ -81,11 +87,11 @@ struct Editor {
     std::unique_ptr<PluginViewHost> host;
     float scale;
 
-    explicit Editor(bool use_gpu, float with_scale = 1.0f, bool needs_gpu = false)
+    explicit Editor(bool use_gpu, float with_scale = 1.0f, bool needs_gpu = false,
+                    PluginViewHost::Options options = {})
         : scale(with_scale) {
         root.set_bounds({0, 0, 400, 300});
         root.set_requires_gpu_host(needs_gpu);
-        PluginViewHost::Options options;
         options.size = {400, 300};
         options.use_gpu = use_gpu;
         host = PluginViewHost::create(root, options);
@@ -112,7 +118,8 @@ struct Editor {
         return static_cast<uint32_t>(GetRValue(colour)) << 16 |
                static_cast<uint32_t>(GetGValue(colour)) << 8 | GetBValue(colour);
     }
-    bool shows_scene(double seconds = 5) const {
+    bool shows_scene() const { return shows(root.left, root.right); }
+    bool shows(uint32_t left, uint32_t right) const {
         const auto close = [](uint32_t a, uint32_t b) {
             for (int shift = 0; shift < 24; shift += 8)
                 if (std::abs(static_cast<int>(a >> shift & 255) -
@@ -121,14 +128,14 @@ struct Editor {
             return true;
         };
         const bool shown = run_until([&] {
-            return close(screen(10, 200), root.left) && close(screen(390, 290), root.right) &&
-                   close(screen(190, 200), root.left) && close(screen(210, 200), root.right);
-        }, seconds);
+            return close(screen(10, 200), left) && close(screen(390, 290), right) &&
+                   close(screen(190, 200), left) && close(screen(210, 200), right);
+        }, 5);
         if (!shown)
             std::printf("  screen %06x %06x, expected %06x %06x\n",
                         static_cast<unsigned>(screen(10, 200)),
                         static_cast<unsigned>(screen(390, 290)),
-                        static_cast<unsigned>(root.left), static_cast<unsigned>(root.right));
+                        static_cast<unsigned>(left), static_cast<unsigned>(right));
         return shown;
     }
     void recolour(uint32_t left, uint32_t right) {
@@ -253,6 +260,132 @@ FRAMEWORK_TEST(an_editor_that_loses_its_gpu_is_painted_and_gets_it_back) {
     CHECK(e.shows_scene());
     CHECK((states == std::vector<State>{State::pending, State::ready, State::unavailable,
                                         State::pending, State::ready}));
+}
+
+// A caller that defers the first frame gets the background and no view, while
+// scripts already run.
+FRAMEWORK_TEST(a_deferred_editor_shows_its_background_until_it_may_present) {
+    const Environment allow(allow_software, "1");
+    constexpr uint32_t background = 0x405060;
+    for (const bool use_gpu : {false, true}) {
+        PluginViewHost::Options options;
+        options.defer_presentation = true;
+        options.background_rgb = background;
+        Editor e(use_gpu, 1.0f, false, options);
+        int polls = 0;
+        e.host->set_idle_callback([&] { ++polls; });
+        e.host->attach_to_parent(e.parent);
+        if (use_gpu && !has_gpu(e)) return;
+        CHECK(e.host->present_first_frame());
+        CHECK(e.shows(background, background));
+        // A view that changes does not end the wait either.
+        e.recolour(0x3050F0, 0xF0E020);
+        const int before = polls;
+        CHECK(run_until([&] { return polls > before + 5; }, 5));
+        CHECK(e.shows(background, background));
+        CHECK(e.root.paints == 0);
+        e.host->resume_presentation();
+        CHECK(e.shows_scene());
+        CHECK(e.root.paints > 0);
+    }
+}
+
+// A program may keep many editors open and show one. A hidden one gives back the
+// GPU memory it keeps between frames, and paints the same when it is shown.
+FRAMEWORK_TEST(a_hidden_editor_gives_back_its_gpu_memory) {
+    const Environment allow(allow_software, "1");
+    Editor e(true);
+    // A blur draws in a target of its own, which is kept for the next frame.
+    auto blurred = std::make_unique<View>();
+    blurred->set_bounds({100, 20, 200, 100});
+    blurred->set_background_color(vellum::canvas::Color::hex(0xF0E020));
+    blurred->set_filter_blur(6);
+    e.root.add_child(std::move(blurred));
+    e.host->attach_to_parent(e.parent);
+    if (!has_gpu(e)) return;
+    CHECK(e.shows_scene());
+    const auto print = [](const char* when, const PluginViewHost::GpuCacheUsage& usage) {
+        std::printf("  %s: %zu bytes, %zu of them can be freed\n", when, usage.budgeted,
+                    usage.purgeable);
+    };
+    const auto picture = e.host->capture_back_buffer_png();
+    CHECK(!picture.empty());
+    const auto shown = e.host->gpu_cache_usage();
+    print("shown", shown);
+    CHECK(shown.purgeable > 0);
+    ShowWindow(e.parent, SW_HIDE);
+    const auto freed = [&] {
+        const auto usage = e.host->gpu_cache_usage();
+        return usage.purgeable == 0 && usage.budgeted < shown.budgeted;
+    };
+    CHECK(run_until(freed, 5));
+    print("hidden", e.host->gpu_cache_usage());
+    // A picture taken while hidden fills the memory again, but not for long.
+    CHECK(e.host->capture_back_buffer_png() == picture);
+    print("captured", e.host->gpu_cache_usage());
+    CHECK(run_until(freed, 5));
+    ShowWindow(e.parent, SW_SHOWNOACTIVATE);
+    e.host->repaint();
+    CHECK(e.shows_scene());
+    CHECK(e.host->capture_back_buffer_png() == picture);
+    print("shown again", e.host->gpu_cache_usage());
+}
+
+// As after a driver reset or update.
+void lose_gpu(PluginViewHost& host) {
+    auto* gpu = host.gpu_surface();
+    CHECK(gpu != nullptr);
+    if (gpu)
+        static_cast<wgpu::Device*>(gpu->dawn_device_handle())
+            ->ForceLoss(wgpu::DeviceLostReason::Unknown, "a test lost it");
+}
+
+FRAMEWORK_TEST(a_lost_gpu_is_replaced_while_nothing_new_is_shown) {
+    const Environment allow(allow_software, "1");
+    Editor e(true);
+    std::vector<State> states;
+    const auto subscription = e.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) { states.push_back(status.state); });
+    e.host->attach_to_parent(e.parent);
+    if (!has_gpu(e)) return;
+    CHECK(e.shows_scene());
+    states.clear();
+    lose_gpu(*e.host);
+    CHECK(run_until([&] { return states.size() >= 2; }, 10));
+    CHECK((states == std::vector<State>{State::pending, State::ready}));
+    CHECK(e.host->is_gpu_backed());
+    CHECK(e.shows_scene());
+    e.recolour(0x3050F0, 0xF0E020);
+    CHECK(e.shows_scene());
+    CHECK(!e.host->capture_back_buffer_png().empty());
+}
+
+FRAMEWORK_TEST(a_gpu_that_is_lost_again_and_again_is_given_up) {
+    const Environment allow(allow_software, "1");
+    Editor e(true);
+    e.host->attach_to_parent(e.parent);
+    if (!has_gpu(e)) return;
+    int made = 0;
+    const auto subscription =
+        e.host->observe_gpu_surface([&](const PluginViewHost::GpuSurfaceStatus& status) {
+            made += status.state == State::ready;
+        });
+    made = 0;
+    CHECK(run_until([&] {
+        if (e.host->is_gpu_backed()) lose_gpu(*e.host);
+        return e.host->gpu_surface_state() == State::unavailable;
+    }, 20));
+    CHECK(made == 3);
+    CHECK(e.shows_scene());
+    e.recolour(0x3050F0, 0xF0E020);
+    CHECK(e.shows_scene());
+    // Another parent starts over.
+    HWND second = make_parent();
+    e.host->attach_to_parent(second);
+    CHECK(e.host->is_gpu_backed());
+    CHECK(e.shows_scene());
+    e.host->detach();
+    DestroyWindow(second);
 }
 
 FRAMEWORK_TEST(another_parent_gets_a_new_gpu_surface) {
@@ -392,4 +525,4 @@ FRAMEWORK_TEST(layout_may_move_the_editor_to_another_window) {
 
 }  // namespace
 
-int main() { return framework_test::run_all(); }
+int main() { return framework_test::run_all_on_the_screen(); }

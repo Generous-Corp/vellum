@@ -4,7 +4,7 @@
 // their own message times; the rest is sent, so a pointer that happens to be
 // elsewhere on the test machine's desktop cannot interleave.
 
-#include "framework_test.hpp"
+#include "windows_test_window.hpp"
 #include "held_press_scenes.hpp"
 
 #include <vellum/platform/win32_sane.hpp>
@@ -13,6 +13,7 @@
 #include <vellum/view/view.hpp>
 
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -26,7 +27,10 @@ constexpr float kScales[] = {1.0f, 1.5f};
 
 class Pad : public View {
 public:
-    void on_mouse_event(const MouseEvent& event) override { events.push_back(event); }
+    void on_mouse_event(const MouseEvent& event) override {
+        events.push_back(event);
+        if (const auto call = heard) call(event);
+    }
     void on_mouse_cancel(Point) override { ++cancels; }
     int count(MousePhase phase) const {
         int found = 0;
@@ -34,6 +38,7 @@ public:
         return found;
     }
     std::vector<MouseEvent> events;
+    std::function<void(const MouseEvent&)> heard;
     int cancels = 0;
 };
 
@@ -57,9 +62,7 @@ struct Editor {
     float scale = 1.0f;
 
     explicit Editor(float editor_scale) : scale(editor_scale) {
-        parent = CreateWindowExW(0, L"STATIC", L"editor parent", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                                 40, 40, 900, 700, nullptr, nullptr, GetModuleHandleW(nullptr),
-                                 nullptr);
+        parent = framework_test::open_parent_window(L"STATIC", 900, 700);
         root.set_bounds({0, 0, 400, 300});
         pad = add<Pad>(root, {100, 50, 50, 50});
         PluginViewHost::Options options;
@@ -383,6 +386,24 @@ FRAMEWORK_TEST(a_click_may_close_the_editor) {
     CHECK(!IsWindow(e.child));
 }
 
+FRAMEWORK_TEST(a_press_a_drag_or_a_release_may_close_the_editor) {
+    for (const MousePhase phase : {MousePhase::press, MousePhase::drag, MousePhase::release}) {
+        Editor e(1.0f);
+        int calls = 0;
+        e.pad->heard = [&](const MouseEvent& event) {
+            if (event.phase != phase) return;
+            ++calls;
+            e.host.reset();
+        };
+        // Windows ignores a message to a window that is gone.
+        e.send(WM_LBUTTONDOWN, MK_LBUTTON, 120, 70);
+        e.send(WM_MOUSEMOVE, MK_LBUTTON, 120, 80);
+        e.send(WM_LBUTTONUP, 0, 120, 80);
+        CHECK(calls == 1);
+        CHECK(!IsWindow(e.child));
+    }
+}
+
 FRAMEWORK_TEST(an_exception_from_a_control_ends_only_its_press) {
     Editor e(1.0f);
     int clicks = 0;
@@ -399,9 +420,7 @@ FRAMEWORK_TEST(an_exception_from_a_control_ends_only_its_press) {
 // Opens an editor on `root` and sends it the pointer as Windows does.
 void drive_editor(View& root,
                   const std::function<void(framework_test::HeldPressDriver&)>& steps) {
-    HWND parent = CreateWindowExW(0, L"STATIC", L"editor parent", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                                  40, 40, 400, 300, nullptr, nullptr, GetModuleHandleW(nullptr),
-                                  nullptr);
+    HWND parent = framework_test::open_parent_window(L"STATIC", 400, 300);
     PluginViewHost::Options options;
     options.size = {120, 80};
     auto host = PluginViewHost::create(root, options);

@@ -1,7 +1,7 @@
 // The Windows editor window's frame timer: scripts are polled, the frame clock
 // runs at wall-clock speed, and everything stops with the attachment.
 
-#include "framework_test.hpp"
+#include "windows_test_window.hpp"
 
 #include <vellum/platform/win32_sane.hpp>
 #include <vellum/view/frame_clock.hpp>
@@ -53,9 +53,7 @@ struct Editor {
     std::unique_ptr<PluginViewHost> host;
 
     Editor() {
-        parent = CreateWindowExW(0, L"STATIC", L"editor parent", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                                 40, 40, 900, 700, nullptr, nullptr, GetModuleHandleW(nullptr),
-                                 nullptr);
+        parent = framework_test::open_parent_window(L"STATIC", 900, 700);
         root.set_bounds({0, 0, 400, 300});
         auto mover = std::make_unique<Mover>();
         pad = mover.get();

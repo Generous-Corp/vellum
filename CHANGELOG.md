@@ -4,7 +4,9 @@
 
 - Plug-in editors on Windows now take mouse, wheel, keyboard and file drop
   input, run animations, follow the display scale, and are painted by the CPU
-  when the GPU does not start. GPU painting in these editors was tested on
+  when the GPU does not start. When a driver reset or update takes the GPU away
+  while an editor is open, the editor starts it again. An editor that the
+  program hides gives back the GPU memory it keeps between frames. GPU painting in these editors was tested on
   Microsoft's software D3D12 adapter only, not on a hardware GPU. Not supported
   yet: embedded web views, and inline text from an input method.
 - In windows and plug-in editors on macOS, and in plug-in editors on Windows, a
@@ -33,6 +35,8 @@
   automation gesture. The call can come from inside the `PluginViewHost`
   destructor, so the view tree, and whatever `on_mouse_cancel()` uses, must
   outlive the host: destroy the host first.
+- On macOS, a view may close its plug-in editor from a mouse release, a gesture
+  or a key. The editor's window code used the closed editor afterwards.
 - New: `PluginViewHost::stop_input()` ends all input to an editor's views, from
   any thread and without waiting. It is for a plug-in whose processor goes away
   while its editor is still open. No view hears of the input that this cuts off,
