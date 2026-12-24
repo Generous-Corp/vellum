@@ -349,13 +349,15 @@ queue runs failed. The issue closes when the alarms clear. Both live in
 
 A third job, `main-proof-watch`, watches the full proof of `main` that runs on
 a schedule: the nightly run, and any periodic run this repository's own
-workflows dispatch. When the latest one failed, was cancelled or timed out, or
-when none started in the last 30 hours, it opens or updates one issue titled
+workflows dispatch. When the latest one failed, was cancelled or timed out,
+when none that reached a verdict or is still running started in the last 30
+hours, or when none passed in the last 60, it opens or updates one issue titled
 "Main GPU proof: failed or missing". The issue links the failing runs and the
-range from the last green sha to the first bad one, and closes when a later run
-passes. It runs after each such proof, after every queue run and push to
-`main`, and every six hours. A scheduled run GitHub never started fires no
-event of its own, and GitHub delays this repository's scheduled runs by hours.
+range from the last green sha to the first bad one, and closes when a run newer
+than the one it reported passes, or that failed run is re-run to green. It runs
+after each such proof, after every queue run and push to `main`, and every six
+hours. A scheduled run GitHub never started fires no event of its own, and
+GitHub delays this repository's scheduled runs by hours.
 
 ### Organization settings required before enablement
 
@@ -390,10 +392,12 @@ merges between the last green full proof of main and the failing sha. It marks
 each merge whose exact commit already passed the full proof in the queue, ranks
 the rest by the base's GPU classifier, and gives the order in which to prove
 them. The report goes to the job summary and, once, to the "Main GPU proof:
-failed or missing" issue when it is open. It starts no proof and reverts
-nothing. `python3 scripts/gpu_proof_periodic.py report --repository
-Generous-Corp/vellum` prints the periodic runs of the last week with their red
-rate.
+failed or missing" issue when it is open. Neither job counts a nightly in which
+only a release leg or the SDK reproducibility step failed:
+`release-watchdog.yml` reports those as "Nightly release legs failed". It
+starts no proof and reverts nothing. `python3 scripts/gpu_proof_periodic.py
+report --repository Generous-Corp/vellum` prints the periodic runs of the last
+week with their red rate.
 
 It gates nothing and is no required check. Set the repository variable
 `VELLUM_GPU_PERIODIC_PROOF` to `off` to stop it.
