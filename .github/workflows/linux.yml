@@ -134,5 +134,7 @@ jobs:
           for f in $(find build-asan -name "libvellum*.so*" -type f); do echo "$f $(nm -D "$f" | grep -c __asan_report || true)"; done
           echo 'int main(){int*p=new int[4];delete[] p;return p[1];}' > "$RUNNER_TEMP/c.cpp"
           g++ -fsanitize=address "$RUNNER_TEMP/c.cpp" -o "$RUNNER_TEMP/c" && { "$RUNNER_TEMP/c" 2>&1 || true; } | grep "SUMMARY.*heap-use-after-free"
-          ASAN_OPTIONS=detect_leaks=0 "$exe" > "$RUNNER_TEMP/test.txt" 2>&1 && rc=0 || rc=$?
+          ASAN_OPTIONS=detect_leaks=0 stdbuf -oL "$exe" > "$RUNNER_TEMP/test.txt" 2>&1 && rc=0 || rc=$?
+          echo "leak check, for information only"
+          { ASAN_OPTIONS=detect_leaks=1 "$exe" 2>&1 || true; } | grep -E "SUMMARY|cases," | cut -c1-300 || true
           cut -c1-500 "$RUNNER_TEMP/test.txt"; echo "test exit $rc"; exit "$rc"

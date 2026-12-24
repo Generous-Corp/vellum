@@ -12,9 +12,11 @@
 namespace vellum::view {
 
 class FrameClock {
-public:
+  public:
     /// Advance the clock by dt seconds. Called once per frame by the host.
-    void tick(float dt);
+    /// False when a subscriber destroyed this clock, by closing the editor that
+    /// owns it: the caller must then touch neither the clock nor its owner.
+    bool tick(float dt);
 
     /// Current elapsed time (seconds since first tick).
     float time() const { return time_; }
@@ -62,8 +64,8 @@ public:
     /// Fire every activity probe with dt. Call once per host tick, on the UI
     /// thread, BEFORE the host's repaint decision. Never advances the render
     /// clock (time/dt/frame) and never fires render subscribers — an idle frame
-    /// calls this but skips tick().
-    void pump_activity(float dt);
+    /// calls this but skips tick(). False as for tick().
+    bool pump_activity(float dt);
 
     /// Reset all state (for testing).
     void reset();
