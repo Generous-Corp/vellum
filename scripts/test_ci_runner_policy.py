@@ -4675,7 +4675,8 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                 cmake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
                 cmake.chmod(0o755)
                 env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", WINDOWS_ARCH=arch,
-                           WINDOWS_MIRROR_GPU=enabled, VELLUM_SKIA_ARCHIVE=archive)
+                           WINDOWS_MIRROR_GPU=enabled, VELLUM_SKIA_ARCHIVE=archive,
+                           VELLUM_VIEW_AUDIO_ARCHIVE="D:/view audio.lib" if enabled == "ON" else "")
                 result = subprocess.run(["bash", "-c", configure], cwd=root, env=env,
                                         capture_output=True, text=True, check=True)
                 args = result.stdout.splitlines()
@@ -4686,8 +4687,16 @@ class WindowsMirrorWorkflowTests(unittest.TestCase):
                 if enabled == "ON":
                     self.assertIn(f"-DVELLUM_SKIA_ARCHIVE={archive}", args)
                     self.assertIn("-DCMAKE_BUILD_TYPE=Release", args)
+                    # The installed package test cannot prove the mirror inert without it.
+                    self.assertIn("-DVELLUM_VIEW_AUDIO_ARCHIVE=D:/view audio.lib", args)
+                    missing = subprocess.run(["bash", "-c", configure], cwd=root, check=False,
+                                             env=dict(env, VELLUM_VIEW_AUDIO_ARCHIVE=""),
+                                             capture_output=True, text=True)
+                    self.assertNotEqual(missing.returncode, 0)
+                    self.assertIn("missing pinned view-audio archive", missing.stderr)
                 else:
-                    self.assertFalse(any(arg.startswith("-DVELLUM_SKIA_ARCHIVE=") for arg in args))
+                    self.assertFalse(any(arg.startswith(("-DVELLUM_SKIA_ARCHIVE=", "-DVELLUM_VIEW_AUDIO_ARCHIVE="))
+                                         for arg in args))
 
                 build = root / "build-windows"
                 build.mkdir()
