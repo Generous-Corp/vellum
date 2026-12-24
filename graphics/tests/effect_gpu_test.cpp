@@ -10,6 +10,7 @@
 #include <vellum/graphics/skia_dawn_surface.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <array>
 #include <cstdlib>
 #include <cstdlib>
@@ -71,7 +72,10 @@ struct Capture final {
     harness::CaptureResult result;
 };
 
+double t_read = 0;
+struct ReadTimer { std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); ~ReadTimer() { t_read += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); } };
 Capture capture(SkiaDawnSurface& surface) {
+    ReadTimer timer;
     Capture out;
     out.result.evidence = surface.evidence();
     out.ok = surface.capture_rgba(out.result.rgba, out.result.pixel_width,
@@ -1129,21 +1133,22 @@ int main() {
                               : std::string("every edge"))
                       << '\n';
         }
-        pass_captures();
-        budget_fallback();
-        cached_layers();
-        extension_material_renders_without_it();
-        offscreen_filter_inputs();
-        material_group_opacity();
-        nested_effects();
-        cross_feature_effects();
-        damage_rule_controls();
-        edit_sequences();
-        sweeps();
+        { const auto t0 = std::chrono::steady_clock::now(); pass_captures(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " pass_captures()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); budget_fallback(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " budget_fallback()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); cached_layers(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " cached_layers()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); extension_material_renders_without_it(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " extension_material_renders_without_it()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); offscreen_filter_inputs(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " offscreen_filter_inputs()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); material_group_opacity(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " material_group_opacity()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); nested_effects(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " nested_effects()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); cross_feature_effects(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " cross_feature_effects()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); damage_rule_controls(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " damage_rule_controls()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); edit_sequences(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " edit_sequences()" << std::endl; }
+        { const auto t0 = std::chrono::steady_clock::now(); sweeps(); std::cout << "TIME " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " sweeps()" << std::endl; }
     } catch (const std::exception& exception) {
         std::cerr << "FAIL " << exception.what() << '\n';
         return 1;
     }
+    std::cout << "TIME all readbacks " << t_read << std::endl;
     std::cout << harness::describe_edge_totals() << '\n';
     std::cout << "effects on the GPU " << (failures == 0 ? "passed" : "failed") << '\n';
     return failures == 0 ? 0 : 1;
