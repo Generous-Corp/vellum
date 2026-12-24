@@ -292,6 +292,9 @@
         "script": "scripts/test_compare_sdk_archives.py"
       },
       {
+        "script": "scripts/test_sdk_platform_differences.py"
+      },
+      {
         "script": "scripts/test_assemble_universal_sdk.py"
       },
       {
