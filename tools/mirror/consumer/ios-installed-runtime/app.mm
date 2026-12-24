@@ -1,4 +1,5 @@
-// The app under test in ui_tests.m. It includes only headers from the installed SDK.
+// The app under test in ui_tests.m. It includes only headers from the installed SDK, with
+// one exception that is explained below.
 // The first launch argument picks what fills the window:
 //   window        a Vellum View tree in the GPU window host
 //   wrong-colour  the same with a cyan top-left corner, which the test must reject
@@ -10,6 +11,7 @@
 //   still         the same without a frame loop; the slider changes colour in the background
 //   editor        the same page in the plug-in editor host, as an AUv3 shows it
 //   still-editor  that editor without a frame loop, told that its extension became active
+//   lost, lost-editor  the window or editor, which loses its GPU at every tap on the button
 //   scene         a graphics scene on SkiaDawnSurface, without the window host
 //   uikit         plain UIViews, to show that the test reads a screenshot correctly
 // A second argument, "cpu", draws a window or editor without the GPU.
@@ -24,6 +26,12 @@
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/widgets.hpp>
 #include <vellum/view/window_host.hpp>
+
+#include <webgpu/webgpu_cpp.h>
+
+// The SDK keeps this header to itself. Only lose_gpu() needs it, and the shipped
+// library must not offer a way to lose the GPU.
+#include "../../../../framework/core/render/include/vellum/render/gpu_surface.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -93,6 +101,7 @@ struct Page {
     bool pressed = false;
     bool ended = false;
     int ticks = 0;
+    std::function<void()> on_press;
 
     explicit Page(const std::string& mode) {
         const std::uint32_t colours[] = {mode == "wrong-colour" ? 0x00FFFFU : 0xFF0000U, 0x00FF00U,
@@ -126,6 +135,7 @@ struct Page {
         button->on_click = [this] {
             pressed = !pressed;
             std::fprintf(stderr, "%.2f click\n", CACurrentMediaTime());
+            if (on_press) on_press();
             recolour(*button, pressed ? 0xFF00FF : 0x808080);
         };
         // Under the popover, so it must not hear touches there.
@@ -176,6 +186,15 @@ struct Page {
         }
     }
 };
+
+// As when iOS takes the GPU away.
+template <class Host> void lose_gpu(Host& host) {
+    auto* gpu = host.gpu_surface();
+    std::fprintf(stderr, "%.2f %s\n", CACurrentMediaTime(), gpu ? "lose the GPU" : "no GPU to lose");
+    if (gpu)
+        static_cast<wgpu::Device*>(gpu->dawn_device_handle())
+            ->ForceLoss(wgpu::DeviceLostReason::Unknown, "a test lost it");
+}
 
 // Keeps a page in memory of its own that becomes unreadable once the page is destroyed,
 // so any later use of its tree is a crash and not a silent read of old memory.
@@ -263,6 +282,8 @@ struct GuardedPage {
             }];
         else
             _host->set_idle_callback([page] { page->tick(); });
+        if ([argument(1) isEqualToString:@"lost-editor"])
+            _page->on_press = [host = _host.get()] { lose_gpu(*host); };
         _host->attach_to_parent(self);
     } else {
         _host->set_size(width, height);
@@ -319,7 +340,7 @@ struct GuardedPage {
         std::fprintf(stderr, "error bootstrap: %s\n", error.c_str());
     NSDictionary<NSString*, Class>* views =
         @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class], @"editor" : [EditorView class],
-          @"still-editor" : [EditorView class]};
+          @"still-editor" : [EditorView class], @"lost-editor" : [EditorView class]};
     if (Class view = views[mode]) {
         [self show:view in:(UIWindowScene*)scene];
         return;
@@ -331,6 +352,7 @@ struct GuardedPage {
     if ([mode isEqualToString:@"viewport"]) _host->set_design_viewport(kDesign, kDesign);
     auto* page = _page.get();
     if (![mode isEqualToString:@"still"]) _host->set_idle_callback([page] { page->tick(); });
+    if ([mode isEqualToString:@"lost"]) _page->on_press = [host = _host.get()] { lose_gpu(*host); };
     _host->run_event_loop();
     if ([mode isEqualToString:@"close"]) {
         // The root hears a drag last, after the slider and the card.

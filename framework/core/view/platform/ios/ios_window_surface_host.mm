@@ -332,6 +332,8 @@ private:
 
 #ifdef VELLUM_HAS_SKIA
 #include "ios_frame_request.hpp"
+#include <vellum/render/gpu_loss.hpp>
+#include <vellum/render/gpu_pass.hpp>
 #include <vellum/render/gpu_start.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/render_loop.hpp>
@@ -403,12 +405,12 @@ public:
         if (display_link_target_)
             display_link_target_.host = nullptr;
         stop_display_link();
-        skia_surface_.reset();
-        gpu_surface_.reset();
+        release_gpu();
         root_.set_window_host(nullptr);
     }
 
     void show() override {
+        gpu_loss_.reset();
         if (metal_view_ && !skia_surface_) gpu_start_.allow_retries(render::GpuStart::Clock::now());
         restart_frames(needs_repaint_, retry_);
     }
@@ -487,6 +489,7 @@ public:
             needs_repaint_.store(true, std::memory_order_relaxed);
         }
         const auto now = render::FrameRetry::Clock::now();
+        if (gpu_lost()) replace_lost_gpu(now);
         if (gpu_start_.take_due(now) && gpu_start_.attempt(now, [this] { return start_gpu(); }))
             restart_frames(needs_repaint_, retry_);
         const bool draw = take_frame_request(needs_repaint_, retry_, now);
@@ -595,6 +598,8 @@ private:
     // Redraws a failed frame after a delay, a limited number of times.
     render::FrameRetry retry_;
     render::GpuStart gpu_start_;
+    render::GpuDevice gpu_device_;  // gpu_surface_'s, to ask whether it was lost
+    render::GpuLossRecovery gpu_loss_;
     // Requests the panel maximum frame rate while frames are drawn.
     render::DisplayRateBoost rate_boost_;
     std::shared_ptr<std::atomic<bool>> host_liveness_ =
@@ -663,14 +668,42 @@ private:
             skia_config.height = static_cast<uint32_t>(bounds.height);
             skia_config.scale_factor = static_cast<float>(scale);
             skia_surface_ = render::SkiaSurface::create(*gpu_surface_, skia_config);
-            if (skia_surface_ && skia_surface_->is_available()) return true;
+            if (skia_surface_ && skia_surface_->is_available() && watch_gpu()) return true;
             runtime::log_error("iOS GPU: Skia could not draw on the surface");
         } else {
             runtime::log_error("iOS GPU: GpuSurface init failed");
         }
+        release_gpu();
+        return false;
+    }
+
+    bool gpu_lost() const { return gpu_surface_ && gpu_device_.is_lost(); }
+
+    // Keeps the new surface's device, to notice when it is lost.
+    bool watch_gpu() {
+        auto device = render::GpuDevice::from_surface(*gpu_surface_);
+        if (!device) return false;
+        gpu_device_ = std::move(device).value();
+        return true;
+    }
+
+    void release_gpu() {
+        gpu_device_ = {};
         skia_surface_.reset();
         gpu_surface_.reset();
-        return false;
+    }
+
+    // The layer takes one surface at a time, so the old one goes first.
+    void replace_lost_gpu(render::GpuStart::Clock::time_point now) {
+        release_gpu();
+        if (!gpu_loss_.may_restart()) {
+            runtime::log_error("iOS GPU: lost again and again; the window tries once more when "
+                               "the app becomes active");
+            return;
+        }
+        runtime::log_warn("iOS GPU: lost, starting it again");
+        if (gpu_start_.attempt(now, [this] { return start_gpu(); }))
+            restart_frames(needs_repaint_, retry_);
     }
 
     render::FrameOutcome render_frame() {
@@ -717,7 +750,11 @@ private:
 
         const auto submitted =
             canvas ? skia_surface_->end_frame() : skia_surface_->last_frame_outcome();
-        return skia_surface_->present_frame(*gpu_surface_, submitted);
+        const auto outcome = skia_surface_->present_frame(*gpu_surface_, submitted);
+        // Dawn takes work for a lost GPU without an error, and shows nothing.
+        if (gpu_lost()) return render::FrameOutcome::failed;
+        gpu_loss_.frame_shown();
+        return outcome;
     }
 
     void handle_resize(float width, float height) {
