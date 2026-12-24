@@ -1,6 +1,7 @@
+#include "loaded_images.hpp"
+
 #include <dlfcn.h>
 #include <cstring>
-#include <mach-o/dyld.h>
 #include <string>
 #include <string_view>
 
@@ -99,17 +100,16 @@ int main(int argc, char** argv) {
 
     using FromHsv = units::canvas::Color (*)(units::canvas::Color::HSV, float);
     constexpr char symbol[] = VELLUM_MIRROR_FROM_HSV_SYMBOL;
-    const char* provider_path = nullptr;
-    for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
-        const char* const image = _dyld_get_image_name(i);
-        if (image != nullptr &&
-            std::strstr(image, argv[2]) != nullptr) {
-            provider_path = image;
+    std::string provider_image;
+    for (const std::string& image : loaded_images()) {
+        if (image.find(argv[2]) != std::string::npos) {
+            provider_image = image;
             break;
         }
     }
-    if (provider_path == nullptr)
+    if (provider_image.empty())
         return 3;
+    const char* const provider_path = provider_image.c_str();
 
     void* const provider = dlopen(provider_path, RTLD_NOLOAD | RTLD_GLOBAL);
     if (provider == nullptr)
