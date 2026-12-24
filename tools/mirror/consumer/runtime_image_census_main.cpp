@@ -1,12 +1,12 @@
 // Enumerate the images the loader actually mapped after loading installed
 // frontends through their raw/intermediate dylib paths.
 
+#include "loaded_images.hpp"
+
 #include <dlfcn.h>
-#include <mach-o/dyld.h>
 
 #include <cstddef>
 #include <cstdio>
-#include <cstring>
 
 namespace {
 
@@ -29,14 +29,12 @@ int main(int argc, char** argv) {
     }
 
     std::size_t provider_count = 0;
-    const char* provider_image = nullptr;
-    for (uint32_t index = 0; index < _dyld_image_count(); ++index) {
-        const char* const image = _dyld_get_image_name(index);
-        if (image == nullptr) continue;
-        if (std::strstr(image, "libvellum-") != nullptr) {
-            std::printf("runtime image: %s\n", image);
+    std::string provider_image;
+    for (const std::string& image : loaded_images()) {
+        if (image.find("libvellum-") != std::string::npos) {
+            std::printf("runtime image: %s\n", image.c_str());
         }
-        if (std::strstr(image, "libvellum-skia-dawn-provider") != nullptr) {
+        if (image.find("libvellum-skia-dawn-provider") != std::string::npos) {
             ++provider_count;
             provider_image = image;
         }
@@ -47,12 +45,12 @@ int main(int argc, char** argv) {
                      provider_count);
         return 1;
     }
-    if (std::strcmp(provider_image, argv[1]) != 0) {
+    if (provider_image != argv[1]) {
         std::fprintf(stderr,
                      "runtime image census: provider image was %s, expected %s\n",
-                     provider_image, argv[1]);
+                     provider_image.c_str(), argv[1]);
         return 1;
     }
-    std::printf("runtime image census: one provider image: %s\n", provider_image);
+    std::printf("runtime image census: one provider image: %s\n", provider_image.c_str());
     return 0;
 }

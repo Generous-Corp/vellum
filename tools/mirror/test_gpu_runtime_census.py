@@ -42,6 +42,16 @@ class GpuRuntimeCensusTest(unittest.TestCase):
         findings = self.run_census({"provider.dylib": PROVIDER, "unit.dylib": second})
         self.assertTrue(any("Dawn proc table is defined by 2 images" in f for f in findings), findings)
 
+    def test_elf_names_count_the_same(self) -> None:
+        # ELF names carry no added underscore.
+        elf = {name: listing.replace("__ZN", "_ZN").replace("\n_dawn", "\ndawn")
+               for name, listing in (("provider.so", PROVIDER), ("unit.so", UNIT))}
+        self.assertEqual(self.run_census(elf), [])
+        elf["unit.so"] += f"{COORDINATOR[1:]} t 40 10\n"
+        findings = self.run_census(elf)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("gpu-runtime coordinator is defined by 2 images", findings[0])
+
     def test_no_owner_fails_so_a_wrong_image_list_is_visible(self) -> None:
         findings = self.run_census({"unit.dylib": UNIT})
         self.assertEqual(len(findings), 2)
