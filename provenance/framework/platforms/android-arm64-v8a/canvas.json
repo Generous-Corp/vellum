@@ -2,7 +2,6 @@
   "build_dir": null,
   "compile_definitions": [
     "PULP_ANDROID_TARGET=1",
-    "PULP_BUNDLE_NOTO_COLOR_EMOJI=1",
     "PULP_ENABLE_TEST_SEAMS=0",
     "PULP_HAS_SHEENBIDI=1",
     "PULP_HAS_SKIA=1",
@@ -46,7 +45,7 @@
       "PULP_BUILD_PYTHON": "OFF",
       "PULP_BUILD_TESTS": "OFF",
       "PULP_BUILD_WEBVIEW": "OFF",
-      "PULP_BUNDLE_NOTO_COLOR_EMOJI": "ON",
+      "PULP_BUNDLE_NOTO_COLOR_EMOJI": "OFF",
       "PULP_CHANGED_SURFACE_INVENTORY_TARGET": "OFF",
       "PULP_CONFIGURE_CHECK_CACHE": "OFF",
       "PULP_DAWN_PROCS_HOST_OWNED": "OFF",
@@ -132,7 +131,7 @@
       "PULP_VELLUM_REFRESH": "OFF",
       "PULP_VIEW_JS_DIR": "core/view/js"
     },
-    "options_sha256": "00b86e09890c41c29e45be73e6baef2f40f9acd7b9239ca742b42ce11a9494f8"
+    "options_sha256": "24c9c9daa7e4f83951d10a3977b5aecf32d3d2d0dbaaf7999e6cab89f387c542"
   },
   "external_inputs": [
     {
@@ -2028,7 +2027,7 @@
     "core/canvas/src/msdf_atlas.cpp",
     "core/canvas/src/named_shader_effects.cpp",
     "core/canvas/src/named_shader_effects.hpp",
-    "core/canvas/src/noto_color_emoji.cpp",
+    "core/canvas/src/noto_color_emoji_stub.cpp",
     "core/canvas/src/path.cpp",
     "core/canvas/src/path_measure.cpp",
     "core/canvas/src/path_to_sdf.cpp",
@@ -2069,7 +2068,6 @@
     "external/fonts/Jost-Medium.ttf",
     "external/fonts/Jost-Regular.ttf",
     "external/fonts/Jost-SemiBold.ttf",
-    "external/fonts/NotoColorEmoji.ttf",
     "external/nanosvg/nanosvg.h",
     "external/nanosvg/nanosvgrast.h",
     "tools/cmake/PulpEmbedData.cmake",
@@ -2180,26 +2178,6 @@
         "tools/cmake/scripts/encode_binary_data.py"
       ],
       "sha256": "7e17bd53fd424d7ab015f993bb8f42cdfce6a6e424be08f69f736e2c99c300a0"
-    },
-    {
-      "path": "@build/core/canvas/pulp-bundled-noto-color-emoji_data.hpp",
-      "producer_paths": [
-        "core/canvas/CMakeLists.txt",
-        "external/fonts/NotoColorEmoji.ttf",
-        "tools/cmake/PulpEmbedData.cmake",
-        "tools/cmake/scripts/encode_binary_data.py"
-      ],
-      "sha256": "9879f2c682a83870ea7a488fe4c965ed997b251c26478b22f98bb37e3cfa80b7"
-    },
-    {
-      "path": "@build/core/canvas/pulp-bundled-noto-color-emoji_data_NotoColorEmoji_ttf.cpp",
-      "producer_paths": [
-        "core/canvas/CMakeLists.txt",
-        "external/fonts/NotoColorEmoji.ttf",
-        "tools/cmake/PulpEmbedData.cmake",
-        "tools/cmake/scripts/encode_binary_data.py"
-      ],
-      "sha256": "cd3b1b8cf48c7393a715b0846497dea6e2615104bc3eef03dbe9689cda6daee8"
     }
   ],
   "missing_targets": [],
@@ -2226,8 +2204,7 @@
     "external/fonts/Jost-Bold.ttf",
     "external/fonts/Jost-Medium.ttf",
     "external/fonts/Jost-Regular.ttf",
-    "external/fonts/Jost-SemiBold.ttf",
-    "external/fonts/NotoColorEmoji.ttf"
+    "external/fonts/Jost-SemiBold.ttf"
   ],
   "schema": "pulp.vellum.closure.v1",
   "source_root": null,
@@ -2243,7 +2220,6 @@
     {
       "compile_definitions": [
         "PULP_ANDROID_TARGET=1",
-        "PULP_BUNDLE_NOTO_COLOR_EMOJI=1",
         "PULP_ENABLE_TEST_SEAMS=0",
         "PULP_HAS_SHEENBIDI=1",
         "PULP_HAS_SKIA=1",
@@ -2295,7 +2271,6 @@
         "mbedx509",
         "p256m",
         "pulp-bundled-fonts",
-        "pulp-bundled-noto-color-emoji",
         "pulp-platform",
         "pulp-runtime",
         "pulp-simd"
@@ -2382,7 +2357,7 @@
         "core/canvas/src/lottie_animation.cpp",
         "core/canvas/src/msdf_atlas.cpp",
         "core/canvas/src/named_shader_effects.cpp",
-        "core/canvas/src/noto_color_emoji.cpp",
+        "core/canvas/src/noto_color_emoji_stub.cpp",
         "core/canvas/src/path.cpp",
         "core/canvas/src/path_measure.cpp",
         "core/canvas/src/path_to_sdf.cpp",
@@ -2423,20 +2398,6 @@
       "name": "pulp-bundled-fonts",
       "sources": [],
       "type": "STATIC_LIBRARY"
-    },
-    {
-      "compile_definitions": [
-        "PULP_ANDROID_TARGET=1",
-        "PULP_ENABLE_TEST_SEAMS=0"
-      ],
-      "external_link_inputs": [],
-      "include_dirs": [
-        "@build/core/canvas"
-      ],
-      "link_targets": [],
-      "name": "pulp-bundled-noto-color-emoji",
-      "sources": [],
-      "type": "STATIC_LIBRARY"
     }
   ],
   "transitive_link_targets": [
@@ -2448,7 +2409,6 @@
     "mbedx509",
     "p256m",
     "pulp-bundled-fonts",
-    "pulp-bundled-noto-color-emoji",
     "pulp-platform",
     "pulp-runtime",
     "pulp-simd"

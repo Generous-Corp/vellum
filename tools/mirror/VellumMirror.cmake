@@ -405,6 +405,12 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
                 "${PROJECT_SOURCE_DIR}/framework/core/render/include"
                 "${PROJECT_SOURCE_DIR}/framework/core/runtime/include")
         endif()
+        # Vellum's Android GPU surface sits on gpu-runtime's device interface,
+        # which Pulp's Android closures do not name.
+        if(_vellum_mirror_target STREQUAL "pulp-render" AND
+           CMAKE_SYSTEM_NAME STREQUAL "Android")
+            target_link_libraries("${_vellum_mirror_target}" PRIVATE gpu-runtime-device-api)
+        endif()
         # Logging reaches the runtime library's one registry
         # (<vellum/runtime/log.hpp>); the unit libraries pass this on to every
         # target that links them.
@@ -872,6 +878,10 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
             target_sources("${_library}" PRIVATE
                 "${VELLUM_MIRROR_SOURCE_DIR}/external/pugixml/pugixml.cpp")
             target_compile_features("${_library}" PRIVATE cxx_std_20)
+        endif()
+        if(CMAKE_SYSTEM_NAME STREQUAL "Android")
+            # The platform sources call the NDK's log and asset manager.
+            target_link_libraries("${_library}" PRIVATE android log)
         endif()
         if(WIN32)
             vellum_mirror_windows_export_def("${_image}"
