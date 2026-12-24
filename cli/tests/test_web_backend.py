@@ -390,6 +390,55 @@ class BrowserCaptureLoweringTests(unittest.TestCase):
             }],
         }
 
+    @staticmethod
+    def form_snapshot() -> dict:
+        return {
+            "strings": [
+                "#document", "HTML", "INPUT", "type", "range", "value", "15",
+                "65", "checkbox", "checked", "radio", "name", "voice",
+            ],
+            "documents": [{
+                "nodes": {
+                    "nodeType": [9, 1, 1, 1, 1],
+                    "nodeName": [0, 1, 2, 2, 2],
+                    "nodeValue": [-1] * 5,
+                    "parentIndex": [-1, 0, 1, 1, 1],
+                    "attributes": [[], [], [3, 4, 5, 6], [3, 8, 9, -1], [3, 10, 11, 12]],
+                    "inputValue": {"index": [2], "value": [7]},
+                    "inputChecked": {"index": [4]},
+                },
+                "layout": {
+                    "nodeIndex": [0, 1, 2, 3, 4],
+                    "styles": [[] for _ in range(5)],
+                    "bounds": [[0, 0, 100, 100], [0, 0, 100, 100], [10, 10, 60, 20],
+                               [10, 40, 14, 14], [10, 60, 14, 14]],
+                },
+            }],
+        }
+
+    def test_native_controls_keep_settled_values_when_authored_defaults_differ(self) -> None:
+        snapshot = self.form_snapshot()
+        root, _, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+        slider, checkbox, radio = [node["properties"]["attributes"] for node in root["children"][0]["children"]]
+        self.assertEqual((slider["value"], slider["ua_value"]), ("15", "65"))
+        self.assertIn("checked", checkbox)
+        self.assertEqual(checkbox["ua_checked"], "0")
+        self.assertEqual((radio["ua_checked"], radio["ua_radio_group"]), ("1", "voice"))
+
+    def test_malformed_sparse_form_state_fails_as_a_capture_error(self) -> None:
+        for field, state in (
+            ("inputChecked", None),
+            ("inputChecked", {"index": [True]}),
+            ("inputValue", {"index": [2], "value": []}),
+            ("inputValue", {"index": [2], "value": [100]}),
+        ):
+            with self.subTest(field=field, state=state):
+                snapshot = self.form_snapshot()
+                snapshot["documents"][0]["nodes"][field] = state
+                with self.assertRaises(BackendFailure) as raised:
+                    lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+                self.assertEqual(raised.exception.status, "test_failed")
+
     def test_canvas_capture_becomes_a_hash_named_image_without_fallback_children(self) -> None:
         snapshot = self.canvas_snapshot()
         root, assets, _evidence = lower_dom_snapshot(

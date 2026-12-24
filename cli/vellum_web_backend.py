@@ -1238,6 +1238,50 @@ def _lower_uniform_dashed_border(node: dict[str, Any]) -> None:
     })
 
 
+def _lower_native_form_state(snapshot: dict[str, Any], nodes: dict[str, Any],
+                             source_nodes: list[dict[str, Any] | None]) -> None:
+    """Retain native form values from the settled browser rather than HTML defaults."""
+    checks = nodes.get("inputChecked", {})
+    values = nodes.get("inputValue", {})
+    if not isinstance(checks, dict) or not isinstance(values, dict):
+        raise BackendFailure("DOMSnapshot form state is malformed", status="test_failed")
+    checked = checks.get("index", [])
+    indices, strings = values.get("index", []), values.get("value", [])
+    if (not isinstance(checked, list) or not isinstance(indices, list) or
+            not isinstance(strings, list) or len(indices) != len(strings) or
+            any(type(index) is not int or not 0 <= index < len(source_nodes)
+                for index in [*checked, *indices])):
+        raise BackendFailure("DOMSnapshot form state is malformed", status="test_failed")
+    checked_nodes = set(checked)
+    value_by_node = dict(zip(indices, strings))
+    for index, node in enumerate(source_nodes):
+        if node is None or node["name"] != "input":
+            continue
+        attributes = node["properties"]["attributes"]
+        kind = attributes.get("type", "").lower()
+        if kind not in {"range", "checkbox", "radio"}:
+            continue
+        styles = node["properties"].get("computedStyles", {})
+        if styles.get("appearance", "auto") == "none":
+            continue
+        attributes.update(native_theme="native", ua_control=kind)
+        if "disabled" in attributes:
+            attributes["ua_disabled"] = ""
+        for css, key in (("accent-color", "ua_accent"), ("color-scheme", "ua_color_scheme")):
+            if styles.get(css) and styles[css] != "auto":
+                attributes[key] = styles[css]
+        if kind == "range":
+            for field in ("min", "max", "step"):
+                if field in attributes:
+                    attributes["ua_" + field] = attributes[field]
+            if index in value_by_node:
+                attributes["ua_value"] = _snapshot_string(snapshot, value_by_node[index], "range input value")
+        else:
+            attributes["ua_checked"] = "1" if index in checked_nodes else "0"
+            if kind == "radio" and attributes.get("name"):
+                attributes["ua_radio_group"] = attributes["name"]
+
+
 def lower_dom_snapshot(
     snapshot: dict[str, Any], *, settled_snapshot: dict[str, Any], screenshot: dict[str, Any],
     interaction_evidence: list[dict[str, Any]] | None = None,
@@ -1402,6 +1446,7 @@ def lower_dom_snapshot(
         source_nodes[parent]["children"].append(source_nodes[index])  # type: ignore[index]
         tree_children.setdefault(parent, []).append(index)
     _lower_layout_boxes(source_nodes, tree_children, root_index, boxes)
+    _lower_native_form_state(snapshot, nodes, source_nodes)
     for index in included - inside_image:
         _lower_uniform_dashed_border(source_nodes[index])
     assets = [record["asset"] for record in records.values()]
