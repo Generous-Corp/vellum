@@ -456,6 +456,7 @@ private:
         frame_pump_.suspend();
         ticked_ = false;
         keyboard_borrowed_ = false;
+        keys_selected_ = false;
         text_input_.close();
         forget_keys();
 #if SK_MILESTONE >= 160
@@ -538,7 +539,7 @@ private:
     }
 
     void take_keyboard(Time time) {
-        if (keyboard_borrowed_) return;
+        if (keyboard_borrowed_ || !window_) return;
         XGetInputFocus(display_, &previous_focus_, &previous_revert_);
         if (previous_focus_ == window_) return;
         select_events(true);
