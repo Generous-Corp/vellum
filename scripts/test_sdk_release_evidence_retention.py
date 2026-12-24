@@ -445,6 +445,7 @@ class RendererBindingTest(unittest.TestCase):
             ):
                 with self.subTest(legacy=legacy, platform=platform):
                     env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
+                           "jobs": str(root / "source-run-jobs.json"),
                            "RUNNER_TEMP": str(root), "platform": platform,
                            "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42",
                            "LEGACY_ONLY": legacy}
@@ -489,6 +490,7 @@ class RendererBindingTest(unittest.TestCase):
                            "renderer_lock_sha256": lock_digest,
                            "renderer_archive_sha256": digest}
                 env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
+                           "jobs": str(root / "source-run-jobs.json"),
                        "RUNNER_TEMP": str(root), "platform": platform,
                        "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42", "LEGACY_ONLY": "false"}
                 for supplied in (digest, "0" * 64, "g" * 64, None):
@@ -598,6 +600,7 @@ class RendererBindingTest(unittest.TestCase):
             (root / "renderer-archive").write_bytes(b"renderer")
             (root / "source-run-jobs.json").write_text(json.dumps([{"jobs":[{"name":"gpu-macos-arm64"}]}]))
             env = {**os.environ, "leg_root": str(root), "lock_root": str(root),
+                           "jobs": str(root / "source-run-jobs.json"),
                    "RUNNER_TEMP": str(root), "platform": "darwin-arm64",
                    "SOURCE_COMMIT": "a" * 40, "SOURCE_RUN_ID": "42", "LEGACY_ONLY": "false"}
             done = subprocess.run(["bash", "-euo", "pipefail", "-c", command], env=env,

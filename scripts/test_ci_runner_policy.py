@@ -1054,6 +1054,9 @@ INTEL_CONDITIONAL_RUNS_ON = {
     ("sdk-release.yml", "validate-sdk-artifacts"):
         "${{ fromJSON(startsWith(matrix.platform, 'android-') && '[\"ubuntu-latest\"]' || "
         "matrix.platform == 'darwin-x64' && '[\"macos-15-intel\"]' || "
+        "matrix.platform == 'linux-x64' && '[\"ubuntu-24.04\"]' || "
+        "matrix.platform == 'linux-arm64' && '[\"ubuntu-24.04-arm\"]' || "
+        "matrix.platform == 'windows-x64' && '[\"windows-2022\"]' || "
         "vars.VELLUM_MACOS_RUNS_ON_JSON || '[\"macos-15\"]') }}",
 }
 
@@ -3577,7 +3580,8 @@ class RunnerPolicyTests(unittest.TestCase):
             output = root / "output"
             output.write_text("")
             subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                           env={**os.environ, "SOURCE_COMMIT": boundary, "GITHUB_OUTPUT": str(output)})
+                           env={**os.environ, "SOURCE_COMMIT": boundary, "GITHUB_OUTPUT": str(output),
+                                "GITHUB_WORKSPACE": str(ROOT)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs["legacy-only"], "true")
             self.assertEqual([leg["platform"] for leg in json.loads(outputs["matrix"])["include"]],
@@ -3589,7 +3593,8 @@ class RunnerPolicyTests(unittest.TestCase):
 
             output.write_text("")
             subprocess.run(["bash", "-c", selector], cwd=root, check=True,
-                           env={**os.environ, "SOURCE_COMMIT": new, "GITHUB_OUTPUT": str(output)})
+                           env={**os.environ, "SOURCE_COMMIT": new, "GITHUB_OUTPUT": str(output),
+                                "GITHUB_WORKSPACE": str(ROOT)})
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(outputs["legacy-only"], "false")
             matrix = json.loads(outputs["matrix"])
@@ -3630,13 +3635,15 @@ class RunnerPolicyTests(unittest.TestCase):
             missing_intel = git("rev-parse", "HEAD")
             output.write_text("")
             result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True, text=True,
-                                    env={**os.environ, "SOURCE_COMMIT": missing_intel, "GITHUB_OUTPUT": str(output)})
+                                    env={**os.environ, "SOURCE_COMMIT": missing_intel, "GITHUB_OUTPUT": str(output),
+                                "GITHUB_WORKSPACE": str(ROOT)})
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("outside the pinned legacy history", result.stderr)
             self.assertEqual(output.read_text(), "")
             output.write_text("")
             result = subprocess.run(["bash", "-c", selector], cwd=root, capture_output=True,
-                                    env={**os.environ, "SOURCE_COMMIT": "0" * 40, "GITHUB_OUTPUT": str(output)})
+                                    env={**os.environ, "SOURCE_COMMIT": "0" * 40, "GITHUB_OUTPUT": str(output),
+                                "GITHUB_WORKSPACE": str(ROOT)})
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(output.read_text(), "")
 

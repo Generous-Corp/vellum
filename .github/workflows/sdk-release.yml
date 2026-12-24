@@ -26,6 +26,7 @@ jobs:
     outputs:
       matrix: ${{ steps.platforms.outputs.matrix }}
       legacy-only: ${{ steps.platforms.outputs.legacy-only }}
+      desktop-run-id: ${{ steps.desktop-run.outputs.run-id }}
     steps:
       - name: Check out the release matrix controls
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -182,7 +183,15 @@ jobs:
             abort "iOS release jobs must be declared together" if present.length == 1
             puts present.length == names.length ? "both" : "none"
           ')"
-          matrix="$(INTEL_LEG="$intel" ANDROID_LEG="$android" IOS_LEG="$ios_jobs" python3 - <<'PY'
+          # The Linux and Windows legs come from their own workflow, by the
+          # table in the tagged source. A source with neither file predates them.
+          desktop='[]'
+          desktop_sources="$(git ls-tree --name-only "$SOURCE_COMMIT" -- \
+            .github/workflows/sdk-desktop-release.yml scripts/sdk_target_profile.py)"
+          if [[ -n "$desktop_sources" ]]; then
+            desktop="$(python3 -I "$GITHUB_WORKSPACE/scripts/sdk_release_matrix.py" desktop-legs --source "$SOURCE_COMMIT")"
+          fi
+          matrix="$(INTEL_LEG="$intel" ANDROID_LEG="$android" IOS_LEG="$ios_jobs" DESKTOP_LEGS="$desktop" python3 - <<'PY'
           import json
           import os
 
@@ -201,6 +210,7 @@ jobs:
                   {"platform": "ios-device-arm64", "source_artifact": "vellum-gpu-ios-device-arm64-evidence"},
                   {"platform": "ios-simulator-arm64", "source_artifact": "vellum-gpu-ios-simulator-arm64-evidence"},
               ])
+          entries.extend(json.loads(os.environ["DESKTOP_LEGS"]))
           print(json.dumps({"include": entries}, separators=(",", ":")))
           PY
           )"
@@ -210,19 +220,43 @@ jobs:
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
           printf 'legacy-only=%s\n' "$legacy_only" >> "$GITHUB_OUTPUT"
 
+      # The tag push starts the desktop producer beside the GPU proof, so it may
+      # still be running here. The wait is bounded; a producer run that is
+      # absent, failed or late fails the release. No desktop leg, no wait.
+      - name: Locate the desktop SDK producer run
+        id: desktop-run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MATRIX: ${{ steps.platforms.outputs.matrix }}
+          RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
+          SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          run_id="$(python3 -I scripts/sdk_release_matrix.py await-desktop-run)"
+          printf 'run-id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
+
   validate-sdk-artifacts:
     name: validate-sdk-artifacts (${{ matrix.platform }})
     needs: release-platforms
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}
-    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-latest"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(startsWith(matrix.platform, 'android-') && '["ubuntu-latest"]' || matrix.platform == 'darwin-x64' && '["macos-15-intel"]' || matrix.platform == 'linux-x64' && '["ubuntu-24.04"]' || matrix.platform == 'linux-arm64' && '["ubuntu-24.04-arm"]' || matrix.platform == 'windows-x64' && '["windows-2022"]' || vars.VELLUM_MACOS_RUNS_ON_JSON || '["macos-15"]') }}
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
       SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
       RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
       SOURCE_COMMIT: ${{ github.event.workflow_run.head_sha }}
     steps:
+      - name: Keep line endings as committed
+        if: matrix.platform == 'windows-x64'
+        shell: bash
+        run: |
+          # The Windows image checks files out with CRLF, which would change the
+          # validators' bytes and so the sterile bundle they are compared by.
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
       - name: Check out trusted artifact validators
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -231,7 +265,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Select a Python with the release scripts' features
+        if: matrix.platform == 'windows-x64'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          # hashlib.file_digest needs 3.11; the image's default may be older.
+          python-version: '3.14'
+
       - name: Derive the release archive from the tag
+        shell: bash
         run: |
           set -euo pipefail
           # A release tag is v<version>; a dry-run tag rehearses v<version>.
@@ -248,14 +290,14 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Install the pinned Chrome browser
-        if: matrix.platform != 'darwin-x64'
+        if: matrix.platform != 'darwin-x64' && !startsWith(matrix.platform, 'linux-') && matrix.platform != 'windows-x64'
         id: setup-chrome
         uses: browser-actions/setup-chrome@2e1d749697dd1612b833dba4a722266286fbefcd
         with:
           chrome-version: 151.0.7922.47
 
       - name: Export the pinned Chrome browser path
-        if: matrix.platform != 'darwin-x64'
+        if: matrix.platform != 'darwin-x64' && !startsWith(matrix.platform, 'linux-') && matrix.platform != 'windows-x64'
         env:
           CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: |
@@ -264,6 +306,7 @@ jobs:
           printf 'VELLUM_CHROME_PATH=%s\n' "$CHROME_PATH" >> "$GITHUB_ENV"
 
       - name: Bind the artifact run to an owner-signed tag before execution
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -332,20 +375,26 @@ jobs:
           }
           Path(os.environ["RUNNER_TEMP"]).joinpath(
               "trusted-release-source.json"
-          ).write_text(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
+          ).write_bytes((json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode())
           PY
 
+      # A Linux or Windows SDK comes from the desktop producer's run, which is
+      # held to the same tag and commit before anything is downloaded from it.
       - name: Download the exact source-run GPU artifact
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_MATRIX: ${{ needs.release-platforms.outputs.matrix }}
+          DESKTOP_RUN_ID: ${{ needs.release-platforms.outputs.desktop-run-id }}
         run: |
           set -euo pipefail
+          python3 -I scripts/sdk_release_matrix.py verify-desktop-run --platform "$RELEASE_PLATFORM"
           python3 -I scripts/sdk_release_matrix.py download-source --platform "$RELEASE_PLATFORM"
 
       # The pinned verifier reads the tagged commit's view-audio pin because
       # that pin was used to build the SDK archive.
       - name: Materialize the release source's view-audio pin
+        shell: bash
         run: |
           set -euo pipefail
           python3 -I scripts/sdk_release_matrix.py materialize-pin
@@ -364,17 +413,37 @@ jobs:
           printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
             "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
 
+      - name: Prepare the Linux SDK check
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: bash scripts/install_linux_sdk_deps.sh "$RELEASE_PLATFORM" --validate
+
+      - name: Prepare the Windows SDK check
+        if: matrix.platform == 'windows-x64'
+        shell: bash
+        run: python3 -I scripts/desktop_sdk_producer.py export-msvc
+
+      - name: Check the machine type of a desktop SDK
+        if: startsWith(matrix.platform, 'linux-') || matrix.platform == 'windows-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I scripts/desktop_sdk_producer.py check-architecture \
+            --platform "$RELEASE_PLATFORM" --directory "$RUNNER_TEMP/gpu"
+
       - name: Rebuild trusted controls and run the complete installed journey
+        shell: bash
         run: |
           set -euo pipefail
           [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::SOURCE_RUN_ID has an unexpected form"; exit 1; }
           [[ "$RELEASE_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|dry-run/v[0-9]+\.[0-9]+\.[0-9]+/[1-9][0-9]*-[1-9][0-9]*)$ ]] || { echo "::error::RELEASE_TAG has an unexpected form"; exit 1; }
           [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || { echo "::error::SOURCE_COMMIT has an unexpected form"; exit 1; }
-          if [ "$RELEASE_PLATFORM" = darwin-x64 ]; then
-            test "$(uname -m)" = x86_64
-          else
-            test -x "$VELLUM_CHROME_PATH"
-          fi
+          # A GPU + mirror SDK runs no browser; its check must run on its own machine type.
+          case "$RELEASE_PLATFORM" in
+            darwin-x64|linux-x64|windows-x64) test "$(uname -m)" = x86_64 ;;
+            linux-arm64) test "$(uname -m)" = aarch64 ;;
+            *) test -x "$VELLUM_CHROME_PATH" ;;
+          esac
           input="$RUNNER_TEMP/gpu"
           python3 scripts/verify_sdk_artifact.py \
             --archive "$input/$RELEASE_ARCHIVE" \
@@ -402,8 +471,9 @@ jobs:
             exit 1
           fi
           mkdir "$RUNNER_TEMP/trusted-sterile"
-          tar -xzf "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz" \
-            -C "$RUNNER_TEMP/trusted-sterile"
+          # Read from stdin: GNU tar takes a Windows drive letter for a host name.
+          tar -xzf - -C "$RUNNER_TEMP/trusted-sterile" \
+            < "$RUNNER_TEMP/trusted-sterile-acceptance.tar.gz"
           view_audio="$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a"
           test "$VELLUM_VIEW_AUDIO_ARCHIVE" = "$view_audio"
           if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" = true ]; then
@@ -447,6 +517,7 @@ jobs:
           PY
 
       - name: Validate provider debug symbols against the trusted SDK
+        shell: bash
         run: |
           python3 - <<'PYTHON'
           import json, os, sys
@@ -461,6 +532,7 @@ jobs:
           PYTHON
 
       - name: Hold the gpu-runtime archive to the release source
+        shell: bash
         run: |
           set -euo pipefail
           if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then
@@ -481,6 +553,7 @@ jobs:
           git worktree remove --force "$source_root"
 
       - name: Hold the RmlUi SDK archive to the release source
+        shell: bash
         run: |
           set -euo pipefail
           if [ "$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then
@@ -733,6 +806,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.finalizer-token.outputs.token }}
           RELEASE_MATRIX: ${{ needs.release-platforms.outputs.matrix }}
+          DESKTOP_RUN_ID: ${{ needs.release-platforms.outputs.desktop-run-id }}
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = Generous-Corp/vellum
@@ -795,6 +869,8 @@ jobs:
               if type(intel.get("id")) is not int or intel["id"] <= 0 or intel.get("head_sha") != expected["head_sha"]:
                   raise SystemExit("Intel source job is not bound to the tagged head")
           PY
+          # Hold every Linux and Windows leg to its own producer run and job.
+          python3 -I scripts/sdk_release_matrix.py verify-desktop-run
           remote_row="$(
             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" \
               --jq '[.object.type, .object.sha] | @tsv'
@@ -827,6 +903,7 @@ jobs:
       - name: Download exact release-shaped artifacts
         env:
           GH_TOKEN: ${{ steps.finalizer-token.outputs.token }}
+          DESKTOP_RUN_ID: ${{ needs.release-platforms.outputs.desktop-run-id }}
         run: |
           set -euo pipefail
           git show "$SOURCE_COMMIT:scripts/install.sh" \
@@ -995,8 +1072,9 @@ jobs:
             fi
             proof+=("--$flag" "$lock_root/renderer-$flag")
           done < "$lock_root/renderer-assets.tsv"
-          # Verify each selected iOS archive against its Sigstore bundle and each
-          # Android archive and legal manifest against the shared Sigstore bundle.
+          # Verify each selected iOS archive against its Sigstore bundle, and each
+          # Android, Linux and Windows archive and legal manifest against the
+          # shared Sigstore bundle.
           # Read both release and digest from the same source lock row consumed by
           # the binding verifier, so the signed archive cannot drift from the
           # digest accepted below. The matrix is read before the loop, where a
@@ -1004,7 +1082,7 @@ jobs:
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
             case "$platform" in
-              ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64)
+              ios-device-arm64|ios-simulator-arm64|android-arm64-v8a|android-x86_64|linux-x64|linux-arm64|windows-x64)
                 IFS=$'\t' read -r platform_release platform_digest < <(python3 -I - "$lock_root/renderer-lock.json" "$platform" <<'PY'
           import json, re, sys
           lock = json.load(open(sys.argv[1]))
@@ -1036,17 +1114,24 @@ jobs:
       # Kept apart from the content checks above: these bindings come from the
       # tag's own GPU run, so pretag_checks.py cannot rehearse them.
       - name: Bind each renderer leg to its source job
+        env:
+          DESKTOP_RUN_ID: ${{ needs.release-platforms.outputs.desktop-run-id }}
         run: |
           set -euo pipefail
           lock_root="$RUNNER_TEMP/release-source-renderer-lock"
           # Each selected leg must carry a renderer binding produced by its
           # successful source job. The binding ties the renderer archive and
-          # tagged lock digest to that leg's build evidence. iOS bindings use
-          # their platform's locked digest; desktop bindings use the archive below.
+          # tagged lock digest to that leg's build evidence. macOS bindings use
+          # the archive below; every other platform uses its own locked digest.
+          # A Linux or Windows leg was built by the desktop producer's run.
           legs="$(python3 -I scripts/sdk_release_matrix.py legs)"
           while read -r platform _; do
             leg_root="$RUNNER_TEMP/gpu/$platform"
-            python3 -I scripts/sdk_release_matrix.py verify-renderer-binding --legacy-only "$LEGACY_ONLY" --binding-root "$leg_root" --platform "$platform" --source "$SOURCE_COMMIT" --lock "$lock_root/renderer-lock.json" --jobs "$RUNNER_TEMP/source-run-jobs.json" --archive "$lock_root/renderer-archive"
+            case "$platform" in
+              linux-*|windows-*) jobs="$RUNNER_TEMP/desktop-run-jobs.json" ;;
+              *) jobs="$RUNNER_TEMP/source-run-jobs.json" ;;
+            esac
+            python3 -I scripts/sdk_release_matrix.py verify-renderer-binding --legacy-only "$LEGACY_ONLY" --binding-root "$leg_root" --platform "$platform" --source "$SOURCE_COMMIT" --lock "$lock_root/renderer-lock.json" --jobs "$jobs" --archive "$lock_root/renderer-archive"
           done <<< "$legs"
 
       - name: Publish only through live no-bypass controls
@@ -1497,6 +1582,8 @@ jobs:
           path: |
             ${{ runner.temp }}/source-run.json
             ${{ runner.temp }}/source-run-jobs.json
+            ${{ runner.temp }}/desktop-run.json
+            ${{ runner.temp }}/desktop-run-jobs.json
             ${{ runner.temp }}/release-trust.json
             ${{ runner.temp }}/immutable-release-preflight.json
             ${{ runner.temp }}/release-tag-protection.json
