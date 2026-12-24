@@ -33,7 +33,7 @@ MouseEvent wheel(float dx, float dy, bool precise, std::uint16_t modifiers = 0) 
     return event;
 }
 
-bool near(float a, float b) { return std::abs(a - b) < 0.01f; }
+bool close_to(float a, float b) { return std::abs(a - b) < 0.01f; }
 
 // `offset` is the view's vertical scroll offset, 0 at the start. Every view
 // here can scroll by more than 1200 pixels; it is 200 or, for the menu, 400 high.
@@ -43,8 +43,8 @@ void check_scrolls(const char* name, View& view, const std::function<float()>& o
         const float before = offset();
         view.on_mouse_event(wheel(0, delta, precise, modifiers));
         const float moved = offset() - before;
-        if (!near(moved, pixels)) std::printf("%s: %g moved %g, not %g\n", name, delta, moved, pixels);
-        CHECK(near(moved, pixels));
+        if (!close_to(moved, pixels)) std::printf("%s: %g moved %g, not %g\n", name, delta, moved, pixels);
+        CHECK(close_to(moved, pixels));
     };
     CHECK(offset() == 0.0f);
     moves(1.0f, false, 40.0f);
@@ -90,9 +90,9 @@ FRAMEWORK_TEST(scroll_view_scrolls_by_lines_or_pixels_on_both_axes) {
     view.set_content_size({9000, 9000});
     check_scrolls("ScrollView", view, [&] { return view.scroll_y(); });
     view.on_mouse_event(wheel(2.0f, 0, false));
-    CHECK(near(view.scroll_x(), 80.0f));
+    CHECK(close_to(view.scroll_x(), 80.0f));
     view.on_mouse_event(wheel(2.0f, 0, true));
-    CHECK(near(view.scroll_x(), 82.0f));
+    CHECK(close_to(view.scroll_x(), 82.0f));
 }
 
 FRAMEWORK_TEST(overflow_scroll_scrolls_by_lines_or_pixels_on_both_axes) {
@@ -105,9 +105,9 @@ FRAMEWORK_TEST(overflow_scroll_scrolls_by_lines_or_pixels_on_both_axes) {
     view.add_child(wide_content());
     check_scrolls("overflow: scroll", view, [&] { return view.scroll_offset_y(); });
     view.on_mouse_event(wheel(2.0f, 0, false));
-    CHECK(near(view.scroll_offset_x(), 80.0f));
+    CHECK(close_to(view.scroll_offset_x(), 80.0f));
     view.on_mouse_event(wheel(2.0f, 0, true));
-    CHECK(near(view.scroll_offset_x(), 82.0f));
+    CHECK(close_to(view.scroll_offset_x(), 82.0f));
 }
 
 FRAMEWORK_TEST(virtual_list_scrolls_by_lines_or_pixels) {
