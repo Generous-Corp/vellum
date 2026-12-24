@@ -47,10 +47,9 @@ class RowManifestTest(unittest.TestCase):
             fp.write_row_manifest(repo)
             manifest = repo / "provenance/framework/ports.d-manifest.json"
             before = manifest.read_bytes()
-            self.assertEqual(json.loads(before)["rows"], [{
-                "file": path.relative_to(repo).as_posix(),
-                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            }])
+            self.assertEqual(json.loads(before)["rows"], {
+                path.relative_to(repo).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest(),
+            })
             path.write_text("{}")
             with self.assertRaises(ValueError):
                 fp.write_row_manifest(repo)
