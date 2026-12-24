@@ -16,10 +16,12 @@
 #import <AppKit/AppKit.h>
 
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace {
@@ -63,16 +65,19 @@ NSWindow* sdl_window(NSString* title) {
 // Runs the SDL window's loop until it has handled `events`, and returns what
 // the views heard.
 std::vector<MouseEvent> through_sdl(NSArray<NSEvent*>* events) {
+    // AppKit may still list the window of an earlier call.
+    static int calls = 0;
+    const std::string title = "vellum-sdl-wheel-test-" + std::to_string(++calls);
     Scene scene;
     SdlWindowHost::Options options;
-    options.title = "vellum-sdl-wheel-test";
+    options.title = title;
     options.width = 240;
     options.height = 160;
     options.visible = false;
     auto host = SdlWindowHost::create(scene.root, options);
     CHECK(host != nullptr);
     if (!host) return {};
-    NSWindow* window = sdl_window(@"vellum-sdl-wheel-test");
+    NSWindow* window = sdl_window(@(title.c_str()));
     CHECK(window != nil);
     if (window == nil) return {};
     // The window server gives a scroll event the window under the pointer. A
@@ -89,6 +94,10 @@ std::vector<MouseEvent> through_sdl(NSArray<NSEvent*>* events) {
         if (ticks == 2)
             for (NSEvent* event in events) [NSApp postEvent:event atStart:NO];
         if (ticks >= 6) [window.delegate windowShouldClose:window];
+        if (ticks == 600) {
+            std::fprintf(stderr, "the SDL loop does not end\n");
+            std::_Exit(1);
+        }
     });
     host->run_event_loop();
     CHECK(ticks >= 6);
@@ -106,7 +115,12 @@ std::optional<MouseEvent> through_the_editor(NSEvent* event) {
     auto host = PluginViewHost::create(scene.root, options);
     CHECK(host != nullptr);
     if (!host) return std::nullopt;
-    [(__bridge NSView*)host->native_handle() scrollWheel:event];
+    // An event without a window has its position in screen coordinates, and the
+    // view is in no window either.
+    CGEventRef cg = CGEventCreateCopy(event.CGEvent);
+    CGEventSetLocation(cg, CGPointMake(120, NSScreen.screens.firstObject.frame.size.height - 80));
+    [(__bridge NSView*)host->native_handle() scrollWheel:[NSEvent eventWithCGEvent:cg]];
+    CFRelease(cg);
     host.reset();
     CHECK(scene.heard.size() == 1);
     return scene.heard.empty() ? std::nullopt : std::optional(scene.heard.front());
