@@ -490,12 +490,11 @@ void ContextMenu::paint(canvas::Canvas& canvas) {
 void ContextMenu::on_mouse_event(const MouseEvent& event) {
     if (closed_ || items_.empty()) return;
     if (event.is_wheel) {
-        // Matches the text-editor idiom: the host's delta is already pixels.
         const MenuLayout lay = layout();
         if (lay.max_scroll <= 0.0f)
             return;
         const float before = scroll_;
-        scroll_ = std::clamp(scroll_ + event.scroll_delta_y, 0.0f, lay.max_scroll);
+        scroll_ = std::clamp(scroll_ + event.scroll_pixels_y(), 0.0f, lay.max_scroll);
         if (scroll_ != before)
             request_repaint();
         return;
