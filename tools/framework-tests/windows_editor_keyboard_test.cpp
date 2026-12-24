@@ -2,7 +2,7 @@
 // whichever window has the focus, through a loop that translates them as a host
 // application's does.
 
-#include "framework_test.hpp"
+#include "windows_test_window.hpp"
 
 #include <vellum/platform/win32_sane.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -89,9 +89,7 @@ struct Editor {
             return RegisterClassW(&wc);
         }();
         (void)atom;
-        parent = CreateWindowExW(0, L"VellumEditorKeyboardTestParent", L"editor parent",
-                                 WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 900, 700, nullptr,
-                                 nullptr, GetModuleHandleW(nullptr), nullptr);
+        parent = framework_test::open_parent_window(L"VellumEditorKeyboardTestParent", 900, 700);
         sibling = CreateWindowExW(0, L"BUTTON", L"transport", WS_CHILD | WS_VISIBLE, 500, 400, 80,
                                   24, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
         root.set_bounds({0, 0, 400, 300});

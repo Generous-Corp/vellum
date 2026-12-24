@@ -4,7 +4,6 @@
 // makes of the window, and from the screen too unless another window covers it,
 // because drawing that the window accepts can still stay invisible.
 
-#include "framework_test.hpp"
 #include "windows_test_window.hpp"
 
 #include <vellum/canvas/canvas.hpp>
@@ -565,4 +564,4 @@ FRAMEWORK_TEST(layout_may_move_the_editor_to_another_window) {
 
 }  // namespace
 
-int main() { return framework_test::run_all(); }
+int main() { return framework_test::run_all_on_the_screen(); }

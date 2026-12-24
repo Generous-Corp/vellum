@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/events/main_thread_dispatcher.hpp>
+#include <vellum/platform/test_visibility.hpp>
 #include <vellum/runtime/trace.hpp>
 #include <vellum/view/accessibility_provider.hpp>
 #include <vellum/view/drag_drop.hpp>
@@ -86,7 +87,9 @@ class SdlWindowHostImpl : public SdlWindowHost {
             static_cast<int>(options_.width),
             static_cast<int>(options_.height),
             (options_.resizable ? SDL_WINDOW_RESIZABLE : 0) |
-                (options_.visible ? 0 : SDL_WINDOW_HIDDEN) | SDL_WINDOW_HIGH_PIXEL_DENSITY
+                // show() shows a test's window, once it is off the screen.
+                (options_.visible && !platform::test_windows_offscreen() ? 0 : SDL_WINDOW_HIDDEN) |
+                SDL_WINDOW_HIGH_PIXEL_DENSITY
         );
 
         if (!window_) {
@@ -128,6 +131,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
             return UiaClientTransform{viewport.sx, viewport.sy, viewport.tx, viewport.ty};
         });
 #endif
+        if (platform::test_windows_offscreen()) show();
     }
 
     ~SdlWindowHostImpl() {
@@ -149,7 +153,15 @@ class SdlWindowHostImpl : public SdlWindowHost {
     }
 
     void show() {
-        if (window_ && options_.visible) SDL_ShowWindow(window_);
+        if (!window_ || !options_.visible) return;
+        // A test's window is shown beside every display, transparent and not
+        // activated. Wayland offers neither the place nor the transparency.
+        if (platform::test_windows_offscreen()) {
+            SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+            SDL_SetWindowPosition(window_, -32000, -32000);
+            SDL_SetWindowOpacity(window_, 0.0f);
+        }
+        SDL_ShowWindow(window_);
     }
 
     void hide() {
