@@ -132,6 +132,18 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
             "The CLI packages static web output separately for hosting and use in a browser."
         )
 
+    # gpu-runtime/src/windows_std_exceptions.cpp has the details. Remove this once
+    # the Windows Skia and Dawn archives are built with exceptions.
+    if any(name.startswith(tuple(f"{prefix}-{tag[1:]}-windows-" for prefix in
+                                 ("vellum-sdk", "vellum-gpu-runtime"))) for name in linked_archives):
+        sections.append(
+            "Known limits on Windows, because Skia and Dawn are built without C++ exceptions there:\n\n"
+            "- After certain faults inside Skia or Dawn, an exception can pass through their code without cleaning up. "
+            "If you catch it, do not go on using Skia or Dawn: they can hang or give wrong results. "
+            "If nobody catches it, the process ends.\n"
+            "- A C++ stream set to throw on errors, with `exceptions()`, can end the process instead."
+        )
+
     installer = []
     if "install.sh" in assets:
         installer.append(
