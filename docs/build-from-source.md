@@ -105,8 +105,13 @@ The host must register a Dawn bootstrap before it creates a GPU surface. See
 [GPU boundary](architecture/gpu-boundary.md) and the minimal consumer in
 [`apps/minimal-scene`](../apps/minimal-scene/CMakeLists.txt).
 
-A GPU plug-in editor on macOS, Windows or Linux is the exception: it registers
-the native bootstrap itself when nobody has, so a plug-in needs no code for it.
+An app that opens a GPU window, on iOS as on the desktop, must call
+`vellum::app_host::register_native_dawn_bootstrap()` before it creates the
+window, or the window stays blank.
+
+A GPU plug-in editor on macOS, iOS, Windows or Linux is the exception: it
+registers the native bootstrap itself when nobody has, so a plug-in needs no
+code for it.
 A host that owns Dawn's proc table registers its bootstrap or calls
 `set_dawn_proc_installer()` before its first editor opens. A bootstrap that was
 refused stays refused until one succeeds. When an editor cannot start the GPU
