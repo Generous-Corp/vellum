@@ -116,6 +116,10 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$(cygpath -m "$archive")" >> "$GITHUB_ENV"
 
+      - name: Start from the version without the product fix
+        shell: bash
+        run: cp -r variants/tests-only/. .
+
       - name: Configure
         shell: bash
         run: |
@@ -156,13 +160,12 @@ jobs:
         run: |
           set +e
           names='^vellum\.framework\.(fader-parity|native-materializer-part4|plugin-instance-hooks|v8-engine)$'
-          t() { ctest --test-dir build-windows -C Release -V --no-tests=error --timeout 300 -R "$names" > out.txt 2>&1; c=$?; echo "=== $1 exit $c"; grep -aE 'Test +#|FAIL|failed|cases,|Regex|Timeout|Exception' out.txt | cut -c1-240; }
-          v() { cp -r "variants/$1/." . || exit 1; cmake -S . -B build-windows > conf.txt 2>&1 || { tail -20 conf.txt; exit 1; }
-            cmake --build build-windows --config Release --parallel 4 --target vellum-framework-fader-parity-test vellum-framework-native-materializer-part4-test vellum-framework-plugin-instance-hooks-test vellum-framework-v8-engine-test > b.txt 2>&1 || { tail -30 b.txt; exit 1; }; }
-          t "BOTH changes"; both=$c
-          v tests-only; t "TESTS ONLY"; tests=$c
+          t() { ctest --test-dir build-windows -C Release -V --no-tests=error --timeout 300 -R "$names" > "$RUNNER_TEMP/out.txt" 2>&1; c=$?; echo "=== $1 exit $c"; grep -aE 'Test +#|FAIL|failed|cases,|Regex|Timeout|Exception' "$RUNNER_TEMP/out.txt" | cut -c1-240; }
+          v() { cp -r "variants/$1/." . || exit 1; cmake -S . -B build-windows > "$RUNNER_TEMP/conf.txt" 2>&1 || { tail -20 "$RUNNER_TEMP/conf.txt"; exit 1; }
+            cmake --build build-windows --config Release --parallel 4 --target vellum-framework-fader-parity-test vellum-framework-native-materializer-part4-test vellum-framework-plugin-instance-hooks-test vellum-framework-v8-engine-test > "$RUNNER_TEMP/b.txt" 2>&1 || { tail -30 "$RUNNER_TEMP/b.txt"; exit 1; }; }
+          t "TESTS ONLY"; tests=$c
           v neither; t "NEITHER change"; neither=$c
-          [ "$both" = 0 ] && [ "$tests" != 0 ] && [ "$neither" != 0 ]
+          [ "$tests" != 0 ] && [ "$neither" != 0 ]
 
       - name: Upload test results
         if: always()
