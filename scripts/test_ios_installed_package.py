@@ -54,12 +54,45 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
 
+    def duplicate_policy(self, *options, system="iOS"):
+        """(link options of the provider, configure output) for a consumer of the package config."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            text = (ROOT / "cmake/VellumConfig.cmake.in").read_text()
+            start = text.index("option(Vellum_ALLOW_DUPLICATE_SYMBOLS")
+            end = text.index('include("${CMAKE_CURRENT_LIST_DIR}/web-compat')
+            (root / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.24)\nproject(Probe LANGUAGES NONE)\n"
+                f"set(CMAKE_SYSTEM_NAME {system})\n"
+                "add_library(Vellum::SkiaDawnProvider STATIC IMPORTED)\n" + text[start:end]
+                + "get_target_property(options Vellum::SkiaDawnProvider INTERFACE_LINK_OPTIONS)\n"
+                + 'message(STATUS "OPTIONS=${options}")\n')
+            result = subprocess.run(["cmake", "-S", str(root), "-B", str(root / "build"), *options],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout, " ".join(result.stderr.split())
+
+    def test_a_duplicate_symbol_is_an_error_unless_the_app_opts_out(self):
+        accepts = "-DVELLUM_LINKER_REFUSES_DUPLICATES=ON"
+        output, warnings = self.duplicate_policy(accepts)
+        self.assertIn("OPTIONS=LINKER:-duplicate_symbols,error", output)
+        self.assertNotIn("Skia", warnings)
+        output, warnings = self.duplicate_policy(accepts, "-DVellum_ALLOW_DUPLICATE_SYMBOLS=ON")
+        self.assertNotIn("-duplicate_symbols", output)
+        self.assertIn("a second Skia or Dawn in this app will go unnoticed", warnings)
+        output, warnings = self.duplicate_policy("-DVELLUM_LINKER_REFUSES_DUPLICATES=OFF")
+        self.assertNotIn("-duplicate_symbols", output)
+        self.assertIn("this linker cannot refuse duplicate symbols", warnings)
+        output, warnings = self.duplicate_policy(accepts, system="Darwin")
+        self.assertNotIn("-duplicate_symbols", output)
+        self.assertNotIn("Skia", warnings)
+
     def test_staged_consumer_has_no_library_sources(self):
         with tempfile.TemporaryDirectory() as directory:
             staged = Path(directory) / "consumer"
             consumer.stage_consumer(staged)
             self.assertEqual({p.name for p in staged.iterdir()}, {
-                "CMakeLists.txt", "ios_au_editor_controller_test.mm", "run_ios_sim.sh"})
+                *consumer.CONSUMER_FILES, *consumer.FRAMEWORK_SOURCES, "run_ios_sim.sh"})
             cmake = (staged / "CMakeLists.txt").read_text()
             self.assertIn("Vellum::IOSAUv3", cmake)
             for forbidden in ("VELLUM_MIRROR_BUILD", "add_subdirectory", str(ROOT),
@@ -95,6 +128,40 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
         ):
             self.assertEqual(consumer.device_refused(
                 subprocess.CompletedProcess([], status, "", text)), expected)
+
+    def test_only_a_skia_collision_with_the_provider_is_a_valid_second_skia_control(self):
+        collision = ("duplicate symbol 'SkCanvas::~SkCanvas()' in:\n  a/libother-skia.a[2](other_skia.o)\n"
+                     "  sdk/lib/libvellum-skia-dawn-provider-ab12.a[2](vellum_skia_dawn_provider.o)\n")
+        for status, text, expected in (
+            (1, collision, True),
+            (0, collision, False),
+            (1, collision.replace("SkCanvas", "deflate"), False),
+            (1, collision.replace("libother-skia.a", "libthird.a"), False),
+            (1, "Undefined symbols for architecture arm64: SkCanvas", False),
+        ):
+            with self.subTest(status=status, text=text):
+                self.assertEqual(consumer.second_skia_refused(
+                    subprocess.CompletedProcess([], status, "", text)), expected)
+
+    def test_a_consumer_may_load_only_ios_libraries(self):
+        system = "/b/App:\n\t/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)\n"
+        self.assertTrue(consumer.self_contained(system))
+        self.assertFalse(consumer.self_contained(system + "\t@rpath/libvellum-gpu.dylib (compatibility version 0)\n"))
+        self.assertFalse(consumer.self_contained("/b/App:\n"))
+
+    def test_the_extension_names_its_controller_only_in_its_plist(self):
+        directory = ROOT / "tools/mirror/consumer/ios-installed"
+        code = [line for line in (directory / "extension_main.mm").read_text().splitlines()
+                if not line.startswith("//")]
+        self.assertNotIn("VellumAUv3EditorController", "\n".join(code))
+        self.assertIn("<string>VellumAUv3EditorController</string>",
+                      (directory / "ExtensionInfo.plist.in").read_text())
+
+    def test_consumers_use_the_sdks_minimum_ios(self):
+        minimum = f'set(VELLUM_IOS_DEPLOYMENT_TARGET "{consumer.MINIMUM_IOS}")'
+        self.assertIn(minimum, (ROOT / "CMakeLists.txt").read_text())
+        self.assertIn(f"-DCMAKE_OSX_DEPLOYMENT_TARGET={consumer.MINIMUM_IOS}",
+                      consumer.configure_command(Path("s"), Path("b"), Path("p")))
 
     def test_matching_families_pass(self):
         for sdk in ("iphoneos", "iphonesimulator"):

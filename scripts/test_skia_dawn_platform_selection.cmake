@@ -458,7 +458,7 @@ endforeach()
 ]=])
         execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_ios}/device" -B "${_ios}/device-build"
             -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator
-            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.3
             -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
             RESULT_VARIABLE _device_result OUTPUT_VARIABLE _device_output ERROR_VARIABLE _device_error)
         if(NOT _device_result EQUAL 0)

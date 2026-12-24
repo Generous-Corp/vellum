@@ -99,6 +99,8 @@ class SdkArtifactTests(unittest.TestCase):
             "windows-x64": ("bin/vellum-skia-dawn-provider-a1b2c3d4.dll", "mirror/bin/vellum-mirror-{}-a1b2c3d4.dll"),
             "darwin-arm64": ("lib/libvellum-skia-dawn-provider-a1b2c3d4.dylib",
                              "mirror/lib/libvellum-mirror-{}-a1b2c3d4.dylib"),
+            "ios-device-arm64": ("lib/libvellum-skia-dawn-provider-a1b2c3d4.a",
+                                 "mirror/lib/libvellum-mirror-{}-a1b2c3d4.a"),
         }
         manifests = {
             target: {"provider": provider, **{unit: units.format(unit)
@@ -106,9 +108,10 @@ class SdkArtifactTests(unittest.TestCase):
                      "compile_definitions": ["VELLUM_RUNTIME_LOG_SHARED_STATE=1"]}
             for target, (provider, units) in layouts.items()
         }
+        manifests["ios-device-arm64"]["linkage"] = "static"
         for target, manifest in manifests.items():
             with self.subTest(target=target):
-                images = {name: path for name, path in manifest.items() if name != "compile_definitions"}
+                images = {name: path for name, path in manifest.items() if name not in ("compile_definitions", "linkage")}
                 self.assertEqual(module["runtime_images"](json.dumps(manifest).encode(), target), images)
             for other, foreign in manifests.items():
                 if other != target:
@@ -120,11 +123,36 @@ class SdkArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):
             module["runtime_images"](json.dumps(in_lib).encode(), "windows-x64")
 
+    def test_an_ios_manifest_declares_static_archives(self) -> None:
+        module = runpy.run_path(str(REPO / "scripts/install_core.py"))
+        images = {"provider": "lib/libvellum-skia-dawn-provider-a1b2c3d4.a",
+                  **{unit: f"mirror/lib/libvellum-mirror-{unit}-a1b2c3d4.a"
+                     for unit in ("canvas", "foundation", "state-core")}}
+        manifest = {**images, "linkage": "static",
+                    "compile_definitions": ["VELLUM_RUNTIME_LOG_SHARED_STATE=1"]}
+
+        def read(value, target):
+            return module["runtime_images"](json.dumps(value).encode(), target)
+
+        self.assertEqual(read(manifest, "ios-simulator-arm64"), images)
+        undeclared = {name: value for name, value in manifest.items() if name != "linkage"}
+        shared = {**manifest, "canvas": "mirror/lib/libvellum-mirror-canvas-a1b2c3d4.dylib"}
+        for value in (undeclared, {**manifest, "linkage": "shared"}, shared):
+            with self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):
+                read(value, "ios-simulator-arm64")
+        # Only the static layout has the field.
+        darwin = {name: path.replace(".a", ".dylib") if name in images else path
+                  for name, path in manifest.items()}
+        with self.assertRaisesRegex(module["InstallError"], "invalid SDK runtime image paths"):
+            read(darwin, "darwin-arm64")
+        del darwin["linkage"]
+        read(darwin, "darwin-arm64")
+
     def test_only_a_macos_sdk_may_omit_its_runtime_image_manifest(self) -> None:
         module = runpy.run_path(str(REPO / "scripts/install_core.py"))
         self.assertEqual(module["runtime_images"](None, "darwin-arm64")["provider"],
                          "lib/libvellum-skia-dawn-provider.dylib")
-        for target in ("linux-x64", "windows-x64"):
+        for target in ("linux-x64", "windows-x64", "ios-device-arm64"):
             with self.subTest(target=target), \
                     self.assertRaisesRegex(module["InstallError"], "must carry its runtime image manifest"):
                 module["runtime_images"](None, target)
@@ -135,7 +163,7 @@ class SdkArtifactTests(unittest.TestCase):
         def declared(manifest, target):
             return module["declared_runtime_images"](manifest, target, gpu_renderer=False,
                                                      present=lambda path: True)
-        for target in ("linux-x64", "windows-x64", "test"):
+        for target in ("linux-x64", "windows-x64", "ios-device-arm64", "test"):
             with self.subTest(target=target):
                 self.assertIsNone(declared(None, target))
         self.assertEqual(declared(None, "darwin-arm64")["provider"], "lib/libvellum-skia-dawn-provider.dylib")
@@ -152,7 +180,7 @@ class SdkArtifactTests(unittest.TestCase):
                 name: native for name in ("build", "run", "test", "capture", "package")}}}}
 
         self.assertEqual(refused("darwin-arm64", claims(True, True)), [])
-        for target in ("darwin-x64", "linux-x64", "windows-x64"):
+        for target in ("darwin-x64", "ios-device-arm64", "ios-simulator-arm64", "linux-x64", "windows-x64"):
             with self.subTest(target=target):
                 self.assertEqual(refused(target, claims(True, False)), [])
                 self.assertEqual(refused(target, claims(True, True)), ["native_application"])
