@@ -132,6 +132,15 @@ class ParsingTest(unittest.TestCase):
         with self.assertRaisesRegex(aic.CheckFailed, "restarted the activity"):
             session.wait("burst")
 
+    def test_a_wait_ends_and_names_what_never_came(self) -> None:
+        session = aic.Session(None, Path("."))
+        session.lines = lambda: ["libraries loaded=true", "layout x=0"]
+        with self.assertRaisesRegex(aic.CheckFailed, "no 'burst' line number 1 in 0 seconds.*layout x=0"):
+            session.wait("burst", seconds=0)
+        session.lines = lambda: ["layout x=0", "error the burst did not end in 30 seconds"]
+        with self.assertRaisesRegex(aic.CheckFailed, "the burst did not end"):
+            session.wait("idle")
+
     def test_a_wrong_or_absent_field_is_refused(self) -> None:
         aic.expect_fields("hooks after data-dir=set", data_dir="set")
         for line in ("hooks after data-dir=empty", "hooks after"):

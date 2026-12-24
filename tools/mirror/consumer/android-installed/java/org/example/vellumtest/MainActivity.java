@@ -5,6 +5,7 @@ import android.graphics.PixelFormat;
 import android.hardware.HardwareBuffer;
 import android.media.ImageReader;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -17,6 +18,7 @@ import com.vellum.render.VellumGpuSurface;
 /** Shows one Vellum scene. The runner reads the log lines and the screen. */
 public final class MainActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "VellumTest";
+    private static final long BURST_LIMIT_MS = 30000;
     private SurfaceView view;
     private int sizes;
 
@@ -81,15 +83,19 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             view.getLocationOnScreen(origin);
             Log.i(TAG, "layout x=" + origin[0] + " y=" + origin[1] + " width=" + width
                 + " height=" + height + " density=" + density());
-            checkIdle(size);
+            checkIdle(size, SystemClock.uptimeMillis() + BURST_LIMIT_MS);
         }, 1000);
     }
 
     /** Once the burst has ended, however slow the GPU is, the loop must stay silent. */
-    private void checkIdle(int size) {
+    private void checkIdle(int size, long deadline) {
         if (size != sizes) return;
         if (nativeInBurst()) {
-            view.postDelayed(() -> checkIdle(size), 250);
+            if (SystemClock.uptimeMillis() > deadline) {
+                Log.i(TAG, "error the burst did not end in " + BURST_LIMIT_MS / 1000 + " seconds");
+                return;
+            }
+            view.postDelayed(() -> checkIdle(size, deadline), 250);
             return;
         }
         view.postDelayed(() -> {
