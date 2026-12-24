@@ -252,6 +252,7 @@ if(GPU_RUNTIME_BUILD_TESTS)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
     add_executable(gpu-runtime-bootstrap-test tests/bootstrap_test.cpp)
     target_link_libraries(gpu-runtime-bootstrap-test PRIVATE VellumGpuRuntime::Bootstrap)
+    target_include_directories(gpu-runtime-bootstrap-test PRIVATE src)
     target_compile_definitions(gpu-runtime-bootstrap-test PRIVATE
         GPU_RUNTIME_EXPECTED_VERSION="${PROJECT_VERSION}")
     add_test(NAME gpu-runtime.bootstrap COMMAND gpu-runtime-bootstrap-test)
