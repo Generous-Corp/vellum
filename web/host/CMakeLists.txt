@@ -156,6 +156,7 @@ set(_vellum_web_view_sources
     view/src/motion_preferences.cpp
     view/src/native_view_host.cpp
     view/src/overlay_dismissal.cpp
+    view/src/plugin_key_routing.cpp
     view/src/pointer_dispatch.cpp
     view/src/press_reach.cpp
     view/src/repaint_damage.cpp
@@ -200,6 +201,7 @@ set_source_files_properties("${_vellum_web_framework}/core/canvas/src/css_weight
 add_library(vellum-web-view STATIC
     ${_vellum_web_view_sources}
     src/clipboard_web.cpp
+    src/input_router.cpp
     src/render_loop_web.cpp
     src/skia_surface_web.cpp)
 foreach(_unit IN ITEMS platform runtime events simd state dataplane canvas render view)

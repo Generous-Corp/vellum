@@ -307,6 +307,7 @@
       "vellum.web.dist-imports",
       "vellum.web.dist-imports-unit",
       "vellum.web.editor-gesture",
+      "vellum.web.input-router",
       "vellum.web.layout-contract",
       "vellum.web.make-native-reference",
       "vellum.web.no-engine",
