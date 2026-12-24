@@ -1,0 +1,12 @@
+diff --git a/framework/core/view/platform/win/gpu_plugin_editor_host_win.cpp b/framework/core/view/platform/win/gpu_plugin_editor_host_win.cpp
+index 0530d4db4..69fafd73c 100644
+--- a/framework/core/view/platform/win/gpu_plugin_editor_host_win.cpp
++++ b/framework/core/view/platform/win/gpu_plugin_editor_host_win.cpp
+@@ -972,6 +972,7 @@ private:
+             win_render::prefer_raster(gpu_->adapter_info(),
+                                       environment_is("VELLUM_WINDOWS_ALLOW_SOFTWARE_GPU", "1"))) {
+             runtime::log_info("[plugin-gpu-host] software adapter painting=cpu");
++            use_gpu_ = false;
+             return false;
+         }
+         render::SkiaSurface::Config skia_config;
