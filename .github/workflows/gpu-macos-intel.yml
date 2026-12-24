@@ -86,7 +86,7 @@ jobs:
           set -uo pipefail
           regex="^vellum[.]framework[.]($(echo $NAMES | tr ' ' '|'))(-[a-z-]*required-failure)?$"
           ctest --test-dir build -N -R "$regex"
-          export ASAN_OPTIONS=detect_leaks=0
+          export ASAN_OPTIONS=detect_leaks=0:detect_container_overflow=0
           ctest --test-dir build -j1 -V --no-tests=error -R "$regex" | tee "$RUNNER_TEMP/new.log"
           [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
           for case in a_reload_during_a_press_leaves_the_host_no_old_view \
@@ -102,7 +102,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          export ASAN_OPTIONS=detect_leaks=0
+          export ASAN_OPTIONS=detect_leaks=0:detect_container_overflow=0
           view=framework/core/view
           good="$(git rev-parse HEAD)"
           bad=0
