@@ -1299,12 +1299,14 @@ void expect_sweep(const ControlledSweep& test,
 }
 
 // A sweep that has no control of its own.
-void expect_identical_sweep(const std::string& what, const SweepCount& count) {
+void expect_identical_sweep(const std::string& what, const SweepCount& count,
+                            bool needs_partial = true) {
     if (count.differing == 0 && count.rounded > 0) {
         not_tested(what, sweep_detail(count));
         return;
     }
-    expect(count.differing == 0 && count.partial > 0, what, sweep_detail(count));
+    expect(count.differing == 0 && (!needs_partial || count.partial > 0), what,
+           sweep_detail(count));
 }
 
 void interpolated_fill_sweep() {
@@ -2022,21 +2024,28 @@ void blend_sweeps() {
                 };
                 const std::string what = prefix + "a damage edge swept across a " + name +
                                          " group leaves every frame byte-identical";
+                // A group that empties its backdrop has a rule of its own. At 2x
+                // that rule alone shows its fault; at 1x the group rule hides
+                // it, so both are off.
+                const bool clears = blend_mode_clears_backdrop(mode);
                 if (!cached || mode == BlendMode::multiply) {
                     expect_sweep({.what = what,
                                   .control = prefix + "negative control: without its enclosure "
                                                       "rule a swept edge cuts a " + name +
                                              " group visibly",
-                                  .off = {.enclose_group_layers = false}},
+                                  .off = {.enclose_group_layers = clears && scale == 2.0F,
+                                          .enclose_clearing_groups = !clears},
+                                  .needs_partial = !clears},
                                  sweep);
                 } else {
-                    expect_identical_sweep(what, sweep({}));
+                    expect_identical_sweep(what, sweep({}), !clears);
                 }
                 expect_identical_sweep(
                     prefix + "a damage edge swept across a " + name +
                         " group over varied backdrops leaves every frame byte-identical",
                     sweep_damage_edges(blend_scene(400.0F, 300.0F, mode), scale,
-                                       {.layer_cache = cached}));
+                                       {.layer_cache = cached}),
+                    !clears);
             }
         }
         Scene fading = solid_backdrops();
@@ -2050,6 +2059,49 @@ void blend_sweeps() {
                          return sweep_damage_edges(fading, scale, options);
                      });
     }
+}
+
+// Only a visible group that empties its backdrop costs partial redraw.
+void clearing_group_redraw() {
+    const auto build = [](BlendMode mode, float opacity, bool blurred, Color nudge_fill) {
+        Scene scene = blend_control_scene(mode);
+        auto& group = node(scene, "blend");
+        group.opacity = opacity;
+        if (blurred) group.effects = {{.kind = EffectKind::blur, .sigma = 2.0F}};
+        scene.root.children.push_back({.id = "nudge", .kind = SceneNode::Kind::rectangle,
+                                       .bounds = {6.0F, 6.0F, 12.0F, 10.0F},
+                                       .fill = nudge_fill});
+        return scene;
+    };
+    const auto edit = [&](BlendMode mode, float opacity = 1.0F, bool blurred = false) {
+        return redraw_edit(build(mode, opacity, blurred, Color::hex(0xF59E0B)),
+                           build(mode, opacity, blurred, Color::hex(0x10B981)), 2.0F);
+    };
+    const auto partly = [](const EditOutcome& outcome) {
+        return outcome.rendered && !outcome.stats.full_repaint && outcome.identical &&
+               outcome.stats.damage_area_pixels == outcome.modelled;
+    };
+    const auto whole = [](const EditOutcome& outcome) {
+        return outcome.rendered && outcome.stats.full_repaint && outcome.identical &&
+               outcome.stats.full_repaint_reason == FullRepaintReason::full_damage;
+    };
+    const auto ordinary = edit(BlendMode::multiply);
+    expect(partly(ordinary), "an edit beside a multiply group redraws only the edit",
+           outcome_detail(ordinary));
+    const auto hidden = edit(BlendMode::destination_in, 0.0F);
+    expect(partly(hidden), "an edit beside a hidden destination_in group redraws only the edit",
+           outcome_detail(hidden));
+    const auto visible = edit(BlendMode::destination_in);
+    expect(whole(visible), "an edit beside a visible destination_in group redraws the frame",
+           outcome_detail(visible));
+    const auto blurred = edit(BlendMode::destination_in, 1.0F, true);
+    expect(whole(blurred), "an edit beside a blurred destination_in group redraws the frame",
+           outcome_detail(blurred));
+    RulesOverride off({.enclose_clearing_groups = false});
+    const auto unruled = edit(BlendMode::destination_in);
+    expect(unruled.rendered && !unruled.stats.full_repaint,
+           "negative control: without its rule the frame is redrawn in part",
+           outcome_detail(unruled));
 }
 
 std::vector<Step> blend_steps() {
@@ -2952,6 +3004,7 @@ int main(int argc, char** argv) {
             grouping_sequence(2.0F, cached);
         }
         grouping_damage_controls();
+        clearing_group_redraw();
         blend_sweeps();
         for (const bool cached : {false, true}) {
             blend_sequence(1.0F, cached);
