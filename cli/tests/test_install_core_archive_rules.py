@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -19,12 +21,15 @@ from test_installer import (  # noqa: E402
 )
 sys.path.pop(0)
 
+FAT_MAGIC = b"\xca\xfe\xba\xbe"
 SHARED_LOG = "VELLUM_RUNTIME_LOG_SHARED_STATE=1"
 LAYOUTS = {
     "linux-x64": ("lib/libvellum-skia-dawn-provider-a1b2.so", "mirror/lib/libvellum-mirror-{}-a1b2.so"),
     "windows-x64": ("bin/vellum-skia-dawn-provider-a1b2.dll", "mirror/bin/vellum-mirror-{}-a1b2.dll"),
     "ios-device-arm64": ("lib/libvellum-skia-dawn-provider-a1b2.a", "mirror/lib/libvellum-mirror-{}-a1b2.a"),
 }
+# A legacy layout, so the manifest rules tested for LAYOUTS do not hold for it.
+UNIVERSAL = ("lib/libvellum-skia-dawn-provider-a1b2.dylib", "mirror/lib/libvellum-mirror-{}-a1b2.dylib")
 
 
 def core() -> dict:
@@ -71,7 +76,7 @@ def gpu_archive(root: Path, target: str, *, drop: str | None = None, manifest: b
                 with_manifest: bool = True, files: dict[str, bytes] | None = None) -> Path:
     """A GPU + mirror archive of the target: CMake package, runtime manifest and images."""
     payload, archive = fixture(root, target)
-    provider, unit = LAYOUTS[target]
+    provider, unit = LAYOUTS.get(target, UNIVERSAL)
     images = {"provider": provider, **{name: unit.format(name)
                                        for name in ("canvas", "foundation", "state-core")}}
     cmake = payload / "sdk/lib/cmake/Vellum"
@@ -168,6 +173,26 @@ class GpuMirrorArchivesCarryTheirRuntimePayload(unittest.TestCase):
                 archive = gpu_archive(Path(temporary), "ios-device-arm64",
                                       files={"sdk/" + unit.format("canvas"): content})
                 self.assert_refused(archive, "is not a static archive")
+
+    @unittest.skipUnless(shutil.which("lipo"), "lipo and clang for macOS")
+    def test_a_universal_macos_sdk_may_hold_fat_archives(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "code.c").write_text("int vellum_gpu_version(void) { return 1; }\n")
+            for arch in ("arm64", "x86_64"):
+                subprocess.run(["xcrun", "clang", "-c", "-arch", arch, "-o", root / f"{arch}.o", root / "code.c"],
+                               check=True)
+                subprocess.run(["xcrun", "libtool", "-static", "-o", root / f"{arch}.a", root / f"{arch}.o"],
+                               check=True, capture_output=True)
+            subprocess.run(["xcrun", "lipo", "-create", root / "arm64.a", root / "x86_64.a",
+                            "-output", root / "fat.a"], check=True)
+            fat = (root / "fat.a").read_bytes()
+            self.assertTrue(fat.startswith(FAT_MAGIC))
+            files = {"sdk/lib/libvellum-gpu.a": fat}
+            self.verify(gpu_archive(root, "darwin-universal", files=files))
+            (root / "ios").mkdir()
+            self.assert_refused(gpu_archive(root / "ios", "ios-device-arm64", files=files),
+                                "is not a static archive")
 
     def test_a_gpu_claim_needs_the_runtime_image_manifest(self):
         for target in LAYOUTS:
