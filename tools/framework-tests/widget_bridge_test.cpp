@@ -2092,7 +2092,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "--stack-frames") {
         Harness h;
         h.engine.register_function("measureStack", view::NativeFunction(
-            [](const auto&) { print_stack_frames(); return choc::value::Value(); }));
+            [](const choc::value::Value*, std::size_t) { print_stack_frames(); return choc::value::Value(); }));
         h.bridge.load_script("globalThis.runs = 0; on('w1', 'click', function () { runs += 1; if (runs == 32) measureStack(); else __dispatch__('w1', 'click', {}); });");
         h.engine.evaluate("__dispatch__('w1', 'click', {})");
         std::cout << "runs " << h.js_string("runs") << " last error " << h.js_string("__pulpLastDispatchError__") << "\n";
