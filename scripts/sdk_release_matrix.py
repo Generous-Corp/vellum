@@ -15,8 +15,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from typing import Iterable
 import unicodedata
+from urllib.parse import quote
 from zipfile import BadZipFile, ZipFile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -53,6 +55,11 @@ DESKTOP_RELEASE_LEGS = {
 }
 DESKTOP_WORKFLOW = ".github/workflows/sdk-desktop-release.yml"
 DESKTOP_WORKFLOW_NAME = "Desktop SDK producer"
+# How long the release waits for the producer run its tag started, and how long
+# that run may take to appear in the runs list.
+DESKTOP_RUN_TIMEOUT = 3 * 60 * 60
+DESKTOP_RUN_GRACE = 10 * 60
+DESKTOP_RUN_INTERVAL = 60
 
 
 def reject_duplicates(pairs: list[tuple[str, object]]) -> dict:
@@ -125,6 +132,48 @@ def desktop_job(platform: str) -> str:
 
 def gh_json(*args: str) -> object:
     return json.loads(subprocess.check_output(["gh", "api", *args]), object_pairs_hook=reject_duplicates)
+
+
+def find_desktop_run(repository: str, tag: str, source: str) -> dict | None:
+    """The one producer run a push of this tag started, or None before GitHub lists it."""
+    pages = gh_json("--paginate", "--slurp",
+                    f"repos/{repository}/actions/workflows/{DESKTOP_WORKFLOW.rsplit('/', 1)[1]}/runs"
+                    f"?event=push&head_sha={source}&branch={quote(tag, safe='')}&per_page=100")
+    if not isinstance(pages, list) or not all(
+            isinstance(page, dict) and isinstance(page.get("workflow_runs"), list) for page in pages):
+        raise ValueError("invalid desktop producer run listing")
+    rows = [row for page in pages for row in page["workflow_runs"]
+            if isinstance(row, dict) and row.get("head_branch") == tag and row.get("head_sha") == source]
+    if len(rows) > 1:
+        raise ValueError(f"more than one desktop producer run exists for {tag}")
+    return rows[0] if rows else None
+
+
+def await_desktop_run(repository: str, tag: str, source: str, *, clock=time.monotonic, sleep=time.sleep) -> int:
+    """Wait, for a bounded time, until the tag's producer run succeeded, and return its ID."""
+    start = clock()
+    while True:
+        elapsed = clock() - start
+        state = "unreadable"
+        try:
+            run = find_desktop_run(repository, tag, source)
+        except (subprocess.CalledProcessError, json.JSONDecodeError):
+            pass  # An API failure is retried until the deadline.
+        else:
+            if run is None:
+                if elapsed >= DESKTOP_RUN_GRACE:
+                    raise ValueError(f"no desktop producer run started for {tag}")
+                state = "not listed"
+            else:
+                state = str(run.get("status"))
+                if state == "completed":
+                    if run.get("conclusion") != "success" or not positive_count(run.get("id")):
+                        raise ValueError(f"the desktop producer run for {tag} ended as {run.get('conclusion')}")
+                    return run["id"]
+        if elapsed >= DESKTOP_RUN_TIMEOUT:
+            raise ValueError(f"the desktop producer run for {tag} did not finish in time (last state: {state})")
+        print(f"desktop producer run for {tag}: {state}; waiting", file=sys.stderr)
+        sleep(DESKTOP_RUN_INTERVAL)
 
 
 def trusted_leg(root: Path, platform: str) -> Path:
