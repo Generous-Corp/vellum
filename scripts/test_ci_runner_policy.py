@@ -3500,7 +3500,8 @@ class RunnerPolicyTests(unittest.TestCase):
         build = steps["Build both Android SDKs"]
         for required in ("for abi in arm64-v8a x86_64", "--target", "--android-ndk",
                          "build_sdk_artifact.py", "compare_sdk_archives.py",
-                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py"):
+                         "scan_sdk_builder_paths.py", "build_sterile_acceptance_bundle.py",
+                         'test -s "$second/$symbols"', 'shasum -a 256 "$archive" "$symbols" install.sh'):
             self.assertIn(required, build)
         binding = steps["Bind renderer evidence to the Android build"]
         self.assertIn("len(jobs) != 1", binding)
