@@ -2140,7 +2140,7 @@ jobs:
 
       # The tag object this run checked; release_dry_run.require_green reads it here.
       - name: Signed tag object ${{ env.VELLUM_TAG_OBJECT_SHA }}
-        if: startsWith(github.ref, 'refs/tags/dry-run/')
+        if: steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap != 'true' && steps.reuse.outputs.run_id == '' && startsWith(github.ref, 'refs/tags/dry-run/')
         run: |
           true
 
