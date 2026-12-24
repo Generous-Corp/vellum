@@ -394,11 +394,11 @@ Verdict assert_identical(const CaptureResult& expected, const CaptureResult& act
 PixelComparison compare_redraw(const CaptureResult& expected, const CaptureResult& actual) {
     auto comparison = compare_pixels(expected.rgba, expected.pixel_width, expected.pixel_height,
                                      actual.rgba, actual.pixel_width, actual.pixel_height);
-    if (comparison.differing_pixels == 0U || comparison.max_channel_delta > 1 ||
+    if (comparison.differing_pixels == 0U ||
         comparison.differing_pixels > kSoftwareRoundingPixels ||
-        comparison.differing_pixels * 10000U > comparison.pixel_count ||
-        !is_software_adapter(expected.evidence.adapter) ||
-        !is_software_adapter(actual.evidence.adapter)) {
+        expected.evidence.adapter != actual.evidence.adapter ||
+        !rounding_allowance(expected.evidence.adapter, comparison.pixel_count)
+             .covers(comparison.max_channel_delta, comparison.differing_pixels)) {
         return comparison;
     }
     std::cout << "NOTE software adapter tolerance used on " << expected.evidence.adapter << ": "
