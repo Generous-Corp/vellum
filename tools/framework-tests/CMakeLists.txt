@@ -1410,6 +1410,9 @@ vellum_add_framework_test(host-window-input
     SOURCES host_window_input_test.cpp
     UNITS Vellum::MirrorView_core)
 
+vellum_add_framework_test(editor-keyboard
+    SOURCES editor_keyboard_test.cpp
+    UNITS Vellum::MirrorView_core)
 vellum_add_framework_test(win-pointer-input
     SOURCES win_pointer_input_test.cpp
     UNITS Vellum::MirrorView_core)
