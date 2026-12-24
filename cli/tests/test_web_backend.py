@@ -425,6 +425,26 @@ class BrowserCaptureLoweringTests(unittest.TestCase):
         self.assertEqual(checkbox["ua_checked"], "0")
         self.assertEqual((radio["ua_checked"], radio["ua_radio_group"]), ("1", "voice"))
 
+    def test_authored_attributes_cannot_override_captured_native_control_metadata(self) -> None:
+        snapshot = self.form_snapshot()
+        strings = snapshot["strings"]
+        nodes = snapshot["documents"][0]["nodes"]
+        for index, name, value in (
+            (1, "native_theme", "native"),
+            (1, "ua_control", "range"),
+            (2, "ua_disabled", "1"),
+            (2, "ua_value", "99"),
+        ):
+            nodes["attributes"][index].extend((len(strings), len(strings) + 1))
+            strings.extend((name, value))
+        root, _, _ = lower_dom_snapshot(snapshot, settled_snapshot=snapshot, screenshot={})
+        html = root["children"][0]
+        self.assertNotIn("native_theme", html["properties"]["attributes"])
+        self.assertNotIn("ua_control", html["properties"]["attributes"])
+        slider = html["children"][0]["properties"]["attributes"]
+        self.assertNotIn("ua_disabled", slider)
+        self.assertEqual(slider["ua_value"], "65")
+
     def test_malformed_sparse_form_state_fails_as_a_capture_error(self) -> None:
         for field, state in (
             ("inputChecked", None),

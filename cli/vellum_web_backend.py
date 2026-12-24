@@ -1255,9 +1255,20 @@ def _lower_native_form_state(snapshot: dict[str, Any], nodes: dict[str, Any],
     checked_nodes = set(checked)
     value_by_node = dict(zip(indices, strings))
     for index, node in enumerate(source_nodes):
-        if node is None or node["name"] != "input":
+        if node is None:
             continue
-        attributes = node["properties"]["attributes"]
+        attributes = node["properties"].get("attributes")
+        if attributes is None:
+            continue
+        # These attributes are written by capture, so source markup cannot
+        # override the observed state or turn an arbitrary node into a widget.
+        for field in (
+            "native_theme", "ua_control", "ua_disabled", "ua_accent", "ua_color_scheme",
+            "ua_min", "ua_max", "ua_step", "ua_value", "ua_checked", "ua_radio_group",
+        ):
+            attributes.pop(field, None)
+        if node["name"] != "input":
+            continue
         kind = attributes.get("type", "").lower()
         if kind not in {"range", "checkbox", "radio"}:
             continue
