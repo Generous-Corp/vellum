@@ -11,9 +11,9 @@ name: Mobile SDK qualification
 #      sources that carry the platform's port.
 #   2. sdk_release_matrix.py accepts every file the job uploads, including
 #      pulp-view-audio-archive.json, which sdk-android-release does not write yet.
-#   3. validate_installed_sdk.py passes on the archive. Today it configures and
-#      runs its consumers with the host toolchain, and verify_mirror_inertness.py
-#      refuses iOS and Android targets.
+#   3. validate_installed_sdk.py passes on the archive. It links the iOS
+#      consumers with the iOS toolchain and runs none of them. It still
+#      configures and runs the Android ones with the host toolchain.
 
 on:
   workflow_dispatch:
