@@ -4,7 +4,7 @@
 // their own message times; the rest is sent, so a pointer that happens to be
 // elsewhere on the test machine's desktop cannot interleave.
 
-#include "framework_test.hpp"
+#include "windows_test_window.hpp"
 #include "held_press_scenes.hpp"
 
 #include <vellum/platform/win32_sane.hpp>
@@ -62,9 +62,7 @@ struct Editor {
     float scale = 1.0f;
 
     explicit Editor(float editor_scale) : scale(editor_scale) {
-        parent = CreateWindowExW(0, L"STATIC", L"editor parent", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                                 40, 40, 900, 700, nullptr, nullptr, GetModuleHandleW(nullptr),
-                                 nullptr);
+        parent = framework_test::open_parent_window(L"STATIC", 900, 700);
         root.set_bounds({0, 0, 400, 300});
         pad = add<Pad>(root, {100, 50, 50, 50});
         PluginViewHost::Options options;
@@ -422,9 +420,7 @@ FRAMEWORK_TEST(an_exception_from_a_control_ends_only_its_press) {
 // Opens an editor on `root` and sends it the pointer as Windows does.
 void drive_editor(View& root,
                   const std::function<void(framework_test::HeldPressDriver&)>& steps) {
-    HWND parent = CreateWindowExW(0, L"STATIC", L"editor parent", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                                  40, 40, 400, 300, nullptr, nullptr, GetModuleHandleW(nullptr),
-                                  nullptr);
+    HWND parent = framework_test::open_parent_window(L"STATIC", 400, 300);
     PluginViewHost::Options options;
     options.size = {120, 80};
     auto host = PluginViewHost::create(root, options);
