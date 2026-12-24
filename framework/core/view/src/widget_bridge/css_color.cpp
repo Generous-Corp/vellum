@@ -3,11 +3,41 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <sstream>
 #include <string>
 #include <unordered_map>
 
 namespace vellum::view {
+
+namespace {
+
+// Reads up to four numbers from the parentheses of an rgb() or hsl() color. A
+// trailing '%' is dropped. Returns false for a component that is not a finite
+// number, so the caller can use its fallback color.
+bool read_color_numbers(const std::string& str, float (&vals)[4]) {
+    auto inner = str.substr(str.find('(') + 1);
+    inner = inner.substr(0, inner.find(')'));
+    int n = 0;
+    std::istringstream ss(inner);
+    std::string tok;
+    while (std::getline(ss, tok, ',') && n < 4) {
+        while (!tok.empty() && tok[0] == ' ')
+            tok.erase(0, 1);
+        if (!tok.empty() && tok.back() == '%')
+            tok.pop_back();
+        try {
+            vals[n] = std::stof(tok);
+        } catch (const std::exception&) {
+            return false;
+        }
+        if (!std::isfinite(vals[n++]))
+            return false;
+    }
+    return true;
+}
+
+} // namespace
 
 canvas::Color parse_bridge_css_color(std::string_view input) {
     const std::string str(input);
@@ -19,32 +49,30 @@ canvas::Color parse_bridge_css_color(std::string_view input) {
 
     // Hex: #RGB, #RRGGBB, #RRGGBBAA
     if (str[0] == '#') {
-        if (str.size() == 4) {  // #RGB → #RRGGBB
-            c.r = static_cast<float>(std::stoul(std::string(2, str[1]), nullptr, 16)) / 255.0f;
-            c.g = static_cast<float>(std::stoul(std::string(2, str[2]), nullptr, 16)) / 255.0f;
-            c.b = static_cast<float>(std::stoul(std::string(2, str[3]), nullptr, 16)) / 255.0f;
-        } else if (str.size() >= 7) {
-            c.r = static_cast<float>(std::stoul(str.substr(1,2), nullptr, 16)) / 255.0f;
-            c.g = static_cast<float>(std::stoul(str.substr(3,2), nullptr, 16)) / 255.0f;
-            c.b = static_cast<float>(std::stoul(str.substr(5,2), nullptr, 16)) / 255.0f;
-            if (str.size() >= 9)
-                c.a = static_cast<float>(std::stoul(str.substr(7,2), nullptr, 16)) / 255.0f;
+        const auto channel = [](const std::string& hex) {
+            return static_cast<float>(std::stoul(hex, nullptr, 16)) / 255.0f;
+        };
+        try {
+            if (str.size() == 4) { // #RGB → #RRGGBB
+                return canvas::Color::rgba(channel(std::string(2, str[1])), channel(std::string(2, str[2])),
+                                           channel(std::string(2, str[3])), 1.0f);
+            }
+            if (str.size() >= 7) {
+                return canvas::Color::rgba(channel(str.substr(1, 2)), channel(str.substr(3, 2)),
+                                           channel(str.substr(5, 2)),
+                                           str.size() >= 9 ? channel(str.substr(7, 2)) : 1.0f);
+            }
+        } catch (const std::exception&) {
+            // Not hex: use the default color.
         }
         return c;
     }
 
     // rgb(r, g, b) / rgba(r, g, b, a)
     if (str.substr(0, 4) == "rgb(" || str.substr(0, 5) == "rgba(") {
-        auto inner = str.substr(str.find('(') + 1);
-        inner = inner.substr(0, inner.find(')'));
         float vals[4] = {0, 0, 0, 1};
-        int n = 0;
-        std::istringstream ss(inner);
-        std::string tok;
-        while (std::getline(ss, tok, ',') && n < 4) {
-            while (!tok.empty() && tok[0] == ' ') tok.erase(0, 1);
-            vals[n++] = std::stof(tok);
-        }
+        if (!read_color_numbers(str, vals))
+            return c;
         c.r = std::clamp(vals[0] / 255.0f, 0.0f, 1.0f);
         c.g = std::clamp(vals[1] / 255.0f, 0.0f, 1.0f);
         c.b = std::clamp(vals[2] / 255.0f, 0.0f, 1.0f);
@@ -54,17 +82,9 @@ canvas::Color parse_bridge_css_color(std::string_view input) {
 
     // hsl(h, s%, l%) / hsla(h, s%, l%, a)
     if (str.substr(0, 4) == "hsl(" || str.substr(0, 5) == "hsla(") {
-        auto inner = str.substr(str.find('(') + 1);
-        inner = inner.substr(0, inner.find(')'));
         float vals[4] = {0, 0, 0, 1};
-        int n = 0;
-        std::istringstream ss(inner);
-        std::string tok;
-        while (std::getline(ss, tok, ',') && n < 4) {
-            while (!tok.empty() && tok[0] == ' ') tok.erase(0, 1);
-            if (tok.back() == '%') tok.pop_back();
-            vals[n++] = std::stof(tok);
-        }
+        if (!read_color_numbers(str, vals))
+            return c;
         float h = std::fmod(vals[0], 360.0f) / 360.0f;
         float s = vals[1] / 100.0f;
         float l = vals[2] / 100.0f;

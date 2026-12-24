@@ -260,6 +260,45 @@ FRAMEWORK_TEST(a_gradient_stroked_svg_path_paints_the_gradient_not_the_solid) {
     CHECK(off.b < 0.25f);
 }
 
+// A malformed number in a filter or mask gives the parser's fallback: a black
+// shadow, or no mask.
+FRAMEWORK_TEST(malformed_filter_and_mask_numbers_use_the_fallback) {
+    for (const char* color :
+         {"rgb(x,0,0)", "rgb(255,,0)", "rgb(nan,0,0)", "hsl(x,100%,50%)", "hsl(0,,50%)", "hsl(0,%,50%)"}) {
+        const std::string filter = std::string("drop-shadow(16px 0px 0px ") + color + ")";
+        const auto shadow = render_and_sample(
+            48, 48,
+            [&](Canvas& c) {
+                c.set_fill_color(rgb(1, 1, 1));
+                c.fill_rect(0, 0, 48, 48);
+                c.set_filter(filter);
+                c.set_fill_color(rgb(1, 0, 0));
+                c.fill_rect(8, 8, 16, 16);
+            },
+            32, 16);
+        if (shadow.r > 0.1f || shadow.g > 0.1f || shadow.b > 0.1f)
+            std::fprintf(stderr, "  %s: %.2f %.2f %.2f\n", color, shadow.r, shadow.g, shadow.b);
+        CHECK(shadow.r < 0.1f && shadow.g < 0.1f && shadow.b < 0.1f);
+    }
+
+    // The control masks away the sampled pixel, so a painted one means no mask.
+    const auto masked = [](const char* mask) {
+        return render_and_sample(
+            48, 48,
+            [&](Canvas& c) {
+                c.save_layer_with_mask(0, 0, 48, 48, 1.0f, mask, "");
+                c.set_fill_color(rgb(0, 1, 0));
+                c.fill_rect(0, 0, 48, 48);
+                c.restore();
+            },
+            24, 24);
+    };
+    CHECK(masked("linear-gradient(90deg, rgba(0,0,0,0), rgba(0,0,0,0))").g < 0.1f);
+    CHECK(masked("linear-gradient(90deg, rgba(.,0,0,0), rgba(0,0,0,0))").g > 0.9f);
+    CHECK(masked("linear-gradient(90deg, rgba(0,0,0,-), rgba(0,0,0,0))").g > 0.9f);
+    CHECK(masked("linear-gradient(-deg, rgba(0,0,0,0), rgba(0,0,0,0))").g > 0.9f);
+}
+
 } // namespace
 
 // A retained layer is allocated at device size, so an extent past the limit

@@ -340,6 +340,30 @@ FRAMEWORK_TEST(script_creates_a_label_and_sets_its_text) {
     CHECK(h.js_string("getText('title')") == "hello");
 }
 
+// The bridge uses its default color, white, for a color it cannot read.
+FRAMEWORK_TEST(malformed_script_colors_use_the_default) {
+    for (const char* color : {"#zzzzzz", "#zzz", "#112233zz", "rgb(x,0,0)", "rgb(1,,3)", "hsl(x,100%,50%)", "hsl(0,,50%)"}) {
+        Harness h;
+        bool threw = false;
+        try {
+            h.bridge.load_script(std::string("createPanel('panel', ''); setBackground('panel', '") + color +
+                                 "'); createLabel('after', 0, 0, 10, 10);");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        if (threw)
+            std::fprintf(stderr, "  %s threw\n", color);
+        CHECK(!threw);
+        CHECK(h.bridge.widget("after") != nullptr);
+        auto* panel = h.bridge.widget("panel");
+        CHECK(panel != nullptr);
+        if (panel) {
+            const auto background = panel->background_color();
+            CHECK(background.r == 1.0f && background.g == 1.0f && background.b == 1.0f && background.a == 1.0f);
+        }
+    }
+}
+
 FRAMEWORK_TEST(sealed_font_api_is_available_without_filesystem) {
     Harness h(view::CapabilitySet{});
     h.bridge.load_script("globalThis.embeddedType = typeof registerEmbeddedFont; globalThis.pathType = typeof registerFont;");
