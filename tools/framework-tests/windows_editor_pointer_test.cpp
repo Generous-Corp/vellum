@@ -13,6 +13,7 @@
 #include <vellum/view/view.hpp>
 
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -26,7 +27,10 @@ constexpr float kScales[] = {1.0f, 1.5f};
 
 class Pad : public View {
 public:
-    void on_mouse_event(const MouseEvent& event) override { events.push_back(event); }
+    void on_mouse_event(const MouseEvent& event) override {
+        events.push_back(event);
+        if (const auto call = heard) call(event);
+    }
     void on_mouse_cancel(Point) override { ++cancels; }
     int count(MousePhase phase) const {
         int found = 0;
@@ -34,6 +38,7 @@ public:
         return found;
     }
     std::vector<MouseEvent> events;
+    std::function<void(const MouseEvent&)> heard;
     int cancels = 0;
 };
 
@@ -387,7 +392,7 @@ FRAMEWORK_TEST(a_press_a_drag_or_a_release_may_close_the_editor) {
     for (const MousePhase phase : {MousePhase::press, MousePhase::drag, MousePhase::release}) {
         Editor e(1.0f);
         int calls = 0;
-        e.pad->on_pointer_event = [&](const MouseEvent& event) {
+        e.pad->heard = [&](const MouseEvent& event) {
             if (event.phase != phase) return;
             ++calls;
             e.host.reset();
