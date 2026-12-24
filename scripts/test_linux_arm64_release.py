@@ -25,8 +25,7 @@ import select_sdk_release_platforms as select
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
-REQUIRED = ["darwin-arm64", "darwin-x64", "android-arm64-v8a", "android-x86_64",
-            "ios-device-arm64", "ios-simulator-arm64"]
+REQUIRED = ["darwin-arm64", "darwin-x64"]
 # Fields retained from the hosted Linux ARM64 job in run 51120122810, attempt 1.
 LIVE_JOB = {
     "name": "Linux build (ARM64 mirror and GPU)",
@@ -82,6 +81,13 @@ class PlatformSelection(unittest.TestCase):
         required, legacy = select.required_legs(jobs, LIVE_JOB["head_sha"])
         self.assertEqual([key for key, _ in required], REQUIRED)
         self.assertFalse(legacy)
+        mobile = select.workflow_jobs((WORKFLOWS / "sdk-mobile-qualification.yml").read_text())
+        required, _ = select.required_legs({**jobs, **mobile}, LIVE_JOB["head_sha"])
+        self.assertEqual([key for key, _ in required], REQUIRED + [
+            "android-arm64-v8a", "android-x86_64", "ios-device-arm64", "ios-simulator-arm64"])
+        del mobile["sdk-ios-simulator-release"]
+        with self.assertRaisesRegex(ValueError, "declared together"):
+            select.required_legs({**jobs, **mobile}, LIVE_JOB["head_sha"])
 
     def test_failed_jobs_api_preserves_required_matrix_and_records_omission(self):
         jobs = select.workflow_jobs((WORKFLOWS / "gpu-macos.yml").read_text())
