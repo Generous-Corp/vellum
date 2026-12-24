@@ -27,6 +27,7 @@
 #include <vellum/view/widgets.hpp>
 #include <vellum/render/frame_trace_adapter.hpp>
 #include <vellum/runtime/trace.hpp>
+#include "host_test_faults.hpp"
 #include "mac_gpu_host_config.h"
 #include "window_host_mac_internal.hpp"
 #include "window_host_mac_metal_view.h"
@@ -732,7 +733,7 @@ public:
         // frame on the main run loop (see queue_paint()).
         view_.repaintBlock = ^{ this->queue_paint(); };
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
-        if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create) {
+        if (wants_gpu && !test_faults::editor_gpu_fails_before_device()) {
             std::string proc_error;
             if (gpu_runtime::ensure_editor_dawn_procs(&proc_error))
                 gpu_ = render::GpuSurface::create_dawn();
@@ -751,7 +752,7 @@ public:
                 o.offscreen ? nullptr : (__bridge void*)view_.metalLayer;
             const bool initialized = gpu_->initialize(c);
             const bool fail_after_surface =
-                initialized && gpu_init_failure_for_testing() == GpuInitFailure::after_surface;
+                initialized && test_faults::editor_gpu_fails_after_surface();
             if (fail_after_surface)
                 runtime::log_info("[plugin-gpu-host] test fault reached=after-surface");
             if (initialized && !fail_after_surface) {
@@ -781,18 +782,6 @@ public:
             // However it got here, a root that needs the GPU says it has none.
             if (root_.requires_gpu_host()) show_gpu_unavailable_notice();
         }
-    }
-    // VELLUM_TEST_PLUGIN_GPU_INIT_FAILS makes GPU initialization fail, so a
-    // test can drive the CPU fallback on a machine that has a GPU: `1` before
-    // the device is created, `after-surface` once Dawn has configured the
-    // layer's surface (Graphite then fails).
-    enum class GpuInitFailure { none, create, after_surface };
-    static GpuInitFailure gpu_init_failure_for_testing() {
-        const char* v = std::getenv("VELLUM_TEST_PLUGIN_GPU_INIT_FAILS");
-        if (!v) return GpuInitFailure::none;
-        if (std::string(v) == "1") return GpuInitFailure::create;
-        if (std::string(v) == "after-surface") return GpuInitFailure::after_surface;
-        return GpuInitFailure::none;
     }
     // A view that needs the GPU says so in its own tree when it does not get
     // one: a label, which accessibility reads like any other.
@@ -1820,9 +1809,7 @@ private:
     // view's insertion and its first contents reach the window server
     // together without any wait.
     bool present_cpu_frame() {
-        // VELLUM_TEST_CPU_FRAME_FAILS=1 makes a CPU frame miss output, for tests.
-        if (const char* v = std::getenv("VELLUM_TEST_CPU_FRAME_FAILS"); v && v[0] == '1')
-            return false;
+        if (test_faults::cpu_frame_fails()) return false;
         auto pixels = std::make_unique<std::vector<uint8_t>>();
         uint32_t w = 0, h = 0;
         if (!rasterize_scene(kBGRA_8888_SkColorType, *pixels, w, h)) return false;

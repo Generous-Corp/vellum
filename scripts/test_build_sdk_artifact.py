@@ -1025,6 +1025,29 @@ class MirrorTargets(unittest.TestCase):
         self.assertIn("MirrorView_core", builder.MIRROR_REQUIRED_TARGETS)
 
 
+class ShippedTestSettings(unittest.TestCase):
+    def check(self, *names: bytes) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            library = Path(temporary) / "lib" / "libexample.a"
+            library.parent.mkdir()
+            library.write_bytes(b"\x00\xff" + b"\x00".join(names) + b"\x00")
+            builder.check_test_settings(Path(temporary))
+
+    def test_the_two_window_settings_may_ship(self) -> None:
+        self.check(b"VELLUM_TEST_OFFSCREEN", b"VELLUM_TEST_SHOW_WINDOWS")
+
+    def test_every_other_setting_is_refused(self) -> None:
+        for name in (b"VELLUM_TEST_GPU_STARTS_FAIL", b"VELLUM_TEST_OFFSCREEN_2", b"VELLUM_TEST_"):
+            with self.subTest(name=name), self.assertRaisesRegex(
+                    builder.ArtifactError, f"{name.decode()} in lib/libexample.a"):
+                self.check(b"VELLUM_TEST_OFFSCREEN", name)
+
+    def test_the_build_checks_the_payload_before_it_is_archived(self) -> None:
+        source = inspect.getsource(builder.build)
+        self.assertLess(source.index("copy_payload("), source.index("check_test_settings(payload)"))
+        self.assertLess(source.index("check_test_settings(payload)"), source.index("write_archive(payload"))
+
+
 class UpstreamLeaks(unittest.TestCase):
     def test_rmlui_headers_and_archives_are_leaks(self):
         with tempfile.TemporaryDirectory() as text:

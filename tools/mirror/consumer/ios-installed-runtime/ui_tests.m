@@ -41,7 +41,7 @@ static const CGPoint kEmoji = {-55, -65}, kUnassigned = {55, -65};
 - (void)launch:(NSString *)mode failedGpuStarts:(NSString *)count {
     self.app = [[XCUIApplication alloc] initWithBundleIdentifier:@"org.vellum.installed-ios-runtime"];
     self.app.launchArguments = [mode componentsSeparatedByString:@" "];
-    self.app.launchEnvironment = @{@"VELLUM_TEST_GPU_STARTS_FAIL" : count};
+    self.app.launchEnvironment = @{@"APP_GPU_STARTS_FAIL" : count};
     [self.app launch];
 }
 
@@ -232,7 +232,7 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     [self waitFor:kCyan at:kButton zoom:1 name:@"held-press-ended"];
 }
 
-// VELLUM_TEST_GPU_STARTS_FAIL makes a window's first GPU starts fail. One failure must not
+// The app makes its first GPU starts fail, see app.mm. One failure must not
 // leave it blank. With more failures than tries it stays blank, so the setting does work.
 - (void)testWindowDrawsAfterAFailedGpuStart {
     [self launch:@"window" failedGpuStarts:@"99"];

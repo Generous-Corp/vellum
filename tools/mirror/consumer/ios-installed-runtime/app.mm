@@ -16,8 +16,11 @@
 //   scene         a graphics scene on SkiaDawnSurface, without the window host
 //   uikit         plain UIViews, to show that the test reads a screenshot correctly
 // A second argument, "cpu", draws a window or editor without the GPU.
+// APP_GPU_STARTS_FAIL=N in the environment makes the first N GPU starts fail.
+#import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#include <objc/runtime.h>
 #include <sys/mman.h>
 
 #include <vellum/graphics/dawn_native_bootstrap.hpp>
@@ -189,6 +192,28 @@ struct Page {
         if (on_tick) on_tick();
     }
 };
+
+unsigned long gpu_starts_to_fail() {
+    const char* count = std::getenv("APP_GPU_STARTS_FAIL");
+    return count ? std::strtoul(count, nullptr, 10) : 0;
+}
+
+// Dawn cannot start without a Metal command queue, so the first ones are refused here. The
+// SDK itself has no setting for this.
+void fail_gpu_starts(unsigned long starts) {
+    if (starts == 0) return;
+    id<MTLDevice> device = [MTLCreateSystemDefaultDevice() autorelease];
+    Method method = class_getInstanceMethod([device class], @selector(newCommandQueue));
+    using NewQueue = id (*)(id, SEL);
+    static NewQueue original = nullptr;
+    original = reinterpret_cast<NewQueue>(method_getImplementation(method));
+    method_setImplementation(method, imp_implementationWithBlock(^id(id receiver) {
+        static unsigned long refused = 0;
+        if (refused >= starts) return original(receiver, @selector(newCommandQueue));
+        std::fprintf(stderr, "%.2f refused Metal queue %lu\n", CACurrentMediaTime(), ++refused);
+        return nil;
+    }));
+}
 
 // As when iOS takes the GPU away.
 template <class Host> void lose_gpu(Host& host) {
@@ -376,6 +401,10 @@ struct GuardedPage {
     vv::WindowOptions window;
     window.use_gpu = uses_gpu();
     _host = vv::WindowHost::create(_page->root, window);
+    if (gpu_starts_to_fail() > 0 && _host->gpu_surface()) {
+        std::fprintf(stderr, "error: the first GPU start did not fail\n");
+        std::abort();
+    }
     if ([mode isEqualToString:@"viewport"]) _host->set_design_viewport(kDesign, kDesign);
     auto* page = _page.get();
     if (![mode isEqualToString:@"still"]) _host->set_idle_callback([page] { page->tick(); });
@@ -427,6 +456,7 @@ int main(int argc, char* argv[]) {
         std::freopen(log.c_str(), "a", stderr);
         std::setvbuf(stderr, nullptr, _IOLBF, 0);
         std::fprintf(stderr, "== %s\n", argc > 1 ? argv[1] : "window");
+        fail_gpu_starts(gpu_starts_to_fail());
         return UIApplicationMain(argc, argv, NSStringFromClass([RuntimeApplication class]),
                                  NSStringFromClass([RuntimeAppDelegate class]));
     }

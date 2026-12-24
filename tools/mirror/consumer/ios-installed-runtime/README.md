@@ -23,7 +23,7 @@ frame that never reached the screen.
 | `testCpuEditorRunsItsIdleCallback` | the editor that draws with the CPU keeps calling its idle callback, which runs scripts and timers |
 | `testStillWindowRedrawsWhenActive` | a window that asks for no frames is redrawn when the app returns |
 | `testStillEditorRedrawsWhenItsHostIsActive` | an editor does the same when the app that hosts its extension becomes active. The notification is posted by hand |
-| `testWindowDrawsAfterAFailedGpuStart` | a window whose first GPU start fails draws after a later one. Control: it stays blank when every start fails |
+| `testWindowDrawsAfterAFailedGpuStart` | a window whose first GPU start fails draws after a later one. Control: it stays blank when every start fails. The app refuses Dawn its Metal queue; the SDK has no setting for it |
 | `testWindowReplacesALostGpu`, `testEditorReplacesALostGpu` | after a forced loss of the GPU the next change is drawn, three times in a row. When every new GPU is lost too, the host gives up and the next change is not drawn |
 | `testRotation` | correct corners and touches in landscape, and after turning back |
 | `testBackgroundAndForeground` | three trips to the home screen, each followed by a touch and new frames |
