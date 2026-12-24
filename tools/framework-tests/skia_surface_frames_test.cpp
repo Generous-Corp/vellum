@@ -13,6 +13,7 @@
 #include <gpu_runtime/dawn_native_bootstrap.hpp>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/canvas/skia_canvas.hpp>
+#include <vellum/render/gpu_diagnostics.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 
@@ -355,6 +356,89 @@ FRAMEWORK_TEST(readback_fails_when_graphite_rejects_the_flushed_recording) {
     REQUIRE(skia->end_frame() == vellum::render::FrameOutcome::offscreen);
     gpu->end_frame();
 }
+
+#if SK_MILESTONE >= 160
+// Dawn drops the work that raised a validation error, so a frame that raises
+// one while it is submitted, or while a capture flushes it, did not draw.
+FRAMEWORK_TEST(a_frame_whose_submission_dawn_rejects_is_failed_and_the_device_is_kept) {
+    using vellum::render::FrameOutcome;
+    auto gpu = GpuSurface::create_dawn();
+    REQUIRE(gpu && gpu->initialize({.width = 64, .height = 64}));
+    auto skia = SkiaSurface::create(*gpu, {.width = 64, .height = 64});
+    REQUIRE(skia && skia->is_available());
+    const auto device = *static_cast<wgpu::Device*>(gpu->dawn_device_handle());
+
+    // Writes past the end of a buffer, which Dawn refuses.
+    static wgpu::Queue queue;
+    static wgpu::Buffer buffer;
+    struct Rejection {
+        explicit Rejection(const wgpu::Device& device) {
+            wgpu::BufferDescriptor small{};
+            small.size = 4;
+            small.usage = wgpu::BufferUsage::CopyDst;
+            buffer = device.CreateBuffer(&small);
+            queue = device.GetQueue();
+            SkiaSurface::set_insert_outcome_hook_for_testing(write_past_end);
+        }
+        static bool write_past_end(bool accepted) {
+            const std::uint32_t value = 0;
+            queue.WriteBuffer(buffer, 64, &value, sizeof(value));
+            return accepted;
+        }
+        ~Rejection() {
+            SkiaSurface::set_insert_outcome_hook_for_testing(nullptr);
+            buffer = nullptr;
+            queue = nullptr;
+        }
+    };
+    const auto draw = [&] {
+        REQUIRE(gpu->begin_frame());
+        auto* canvas = skia->begin_frame();
+        REQUIRE(canvas != nullptr);
+        canvas->set_fill_color(vellum::canvas::Color::rgba8(255, 0, 0));
+        canvas->fill_rect(0, 0, 64, 64);
+    };
+    std::vector<std::uint8_t> pixels;
+    std::uint32_t width = 0, height = 0;
+
+    draw();
+    CHECK(skia->end_frame() == FrameOutcome::offscreen);
+    gpu->end_frame();
+    {
+        Rejection rejection(device);
+        draw();
+        CHECK(skia->end_frame() == FrameOutcome::failed);
+        CHECK(skia->last_frame_outcome() == FrameOutcome::failed);
+        gpu->end_frame();
+
+        draw();
+        CHECK_FALSE(skia->read_current_rgba(pixels, width, height));
+        CHECK(skia->end_frame() == FrameOutcome::failed);
+        gpu->end_frame();
+    }
+    draw();
+    REQUIRE(skia->read_current_rgba(pixels, width, height));
+    CHECK(pixel_is(pixels, width, 32, 32, 255, 0, 0));
+    CHECK(skia->end_frame() == FrameOutcome::offscreen);
+    gpu->end_frame();
+    CHECK(static_cast<wgpu::Device*>(gpu->dawn_device_handle())->Get() == device.Get());
+}
+
+// The rule above needs Dawn to report during the call that raised the error.
+FRAMEWORK_TEST(dawn_reports_a_validation_error_before_the_call_returns) {
+    auto gpu = GpuSurface::create_dawn();
+    REQUIRE(gpu && gpu->initialize({.width = 16, .height = 16}));
+    const auto device = *static_cast<wgpu::Device*>(gpu->dawn_device_handle());
+    wgpu::BufferDescriptor small{};
+    small.size = 4;
+    small.usage = wgpu::BufferUsage::CopyDst;
+    const auto buffer = device.CreateBuffer(&small);
+    const auto before = vellum::render::gpu_diagnostics_stats().emitted;
+    const std::uint32_t value = 0;
+    device.GetQueue().WriteBuffer(buffer, 64, &value, sizeof(value));
+    CHECK(vellum::render::gpu_diagnostics_stats().emitted == before + 1);
+}
+#endif
 
 FRAMEWORK_TEST(the_persistent_scene_blit_presents_each_frames_own_scene) {
     constexpr uint32_t kSize = 64;
