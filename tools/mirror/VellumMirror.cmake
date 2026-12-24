@@ -514,6 +514,8 @@ endif()
 
 # Lets Vellum's own tests force GPU and frame failures; never in a released SDK.
 if(TARGET pulp-view-core AND VELLUM_BUILD_TESTS)
+    target_sources(pulp-view-core PRIVATE
+        "${PROJECT_SOURCE_DIR}/framework/core/view/platform/host_test_faults.hpp")
     target_compile_definitions(pulp-view-core PRIVATE VELLUM_HOST_TEST_FAULTS=1)
 endif()
 
