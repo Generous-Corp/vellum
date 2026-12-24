@@ -286,6 +286,10 @@
       "sha256": "7a2d9e58386364c2f4b90ab046a225236146558143a7b00e3f1bc397c5e66826"
     },
     {
+      "file": "provenance/framework/ports.d/permissions_detail.hpp~89e430e5~1.json",
+      "sha256": "dffe167c0c4e48910d157a28bb909b20f259613606f1ef901c6864b4dba3b4ad"
+    },
+    {
       "file": "provenance/framework/ports.d/permissions_ios.mm~92a2c751~1.json",
       "sha256": "9fc19ec17e6dbe3c4d9a0ee2d2a3323ea5b2747f9044b71e10c00518012f54d5"
     },
