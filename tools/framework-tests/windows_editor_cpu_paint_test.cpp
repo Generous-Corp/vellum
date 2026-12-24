@@ -9,8 +9,11 @@
 
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/platform/win32_sane.hpp>
+#include <vellum/render/gpu_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
 #include <vellum/view/view.hpp>
+
+#include "webgpu/webgpu_cpp.h"
 
 #include <chrono>
 #include <cstdint>
@@ -270,6 +273,63 @@ FRAMEWORK_TEST(an_editor_that_loses_its_gpu_is_painted_and_gets_it_back) {
     CHECK(e.shows_scene());
     CHECK((states == std::vector<State>{State::pending, State::ready, State::unavailable,
                                         State::pending, State::ready}));
+}
+
+// As after a driver reset or update.
+void lose_gpu(PluginViewHost& host) {
+    auto* gpu = host.gpu_surface();
+    CHECK(gpu != nullptr);
+    if (gpu)
+        static_cast<wgpu::Device*>(gpu->dawn_device_handle())
+            ->ForceLoss(wgpu::DeviceLostReason::Unknown, "a test lost it");
+}
+
+FRAMEWORK_TEST(a_lost_gpu_is_replaced_while_nothing_new_is_shown) {
+    const Environment allow(allow_software, "1");
+    Editor e(true);
+    std::vector<State> states;
+    const auto subscription = e.host->observe_gpu_surface(
+        [&](const PluginViewHost::GpuSurfaceStatus& status) { states.push_back(status.state); });
+    e.host->attach_to_parent(e.parent);
+    if (!has_gpu(e)) return;
+    CHECK(e.shows_scene());
+    states.clear();
+    lose_gpu(*e.host);
+    CHECK(run_until([&] { return states.size() >= 2; }, 10));
+    CHECK((states == std::vector<State>{State::pending, State::ready}));
+    CHECK(e.host->is_gpu_backed());
+    CHECK(e.shows_scene());
+    e.recolour(0x3050F0, 0xF0E020);
+    CHECK(e.shows_scene());
+    CHECK(!e.host->capture_back_buffer_png().empty());
+}
+
+FRAMEWORK_TEST(a_gpu_that_is_lost_again_and_again_is_given_up) {
+    const Environment allow(allow_software, "1");
+    Editor e(true);
+    e.host->attach_to_parent(e.parent);
+    if (!has_gpu(e)) return;
+    int made = 0;
+    const auto subscription =
+        e.host->observe_gpu_surface([&](const PluginViewHost::GpuSurfaceStatus& status) {
+            made += status.state == State::ready;
+        });
+    made = 0;
+    CHECK(run_until([&] {
+        if (e.host->is_gpu_backed()) lose_gpu(*e.host);
+        return e.host->gpu_surface_state() == State::unavailable;
+    }, 20));
+    CHECK(made == 3);
+    CHECK(e.shows_scene());
+    e.recolour(0x3050F0, 0xF0E020);
+    CHECK(e.shows_scene());
+    // Another parent starts over.
+    HWND second = make_parent();
+    e.host->attach_to_parent(second);
+    CHECK(e.host->is_gpu_backed());
+    CHECK(e.shows_scene());
+    e.host->detach();
+    DestroyWindow(second);
 }
 
 FRAMEWORK_TEST(another_parent_gets_a_new_gpu_surface) {
