@@ -79,7 +79,7 @@ void print_usage() {
                  "[--service-capabilities JSON] "
                  "[--manual-clock] [--advance MS] [--capture-step NAME] [--capture-dir DIR] [--dump-tree JSON] "
                  "[--component ID=DYLIB] [--state-file FILE] "
-                 "[--expect-width N --expect-height N] [--capture PNG] [--capture-scale 1|2]\n";
+                 "[--expect-width N --expect-height N] [--capture PNG] [--capture-scale 1|2] [--capture-reference-content N]\n";
 }
 
 std::optional<Options> parse_options(int argc, const char* argv[]) {
@@ -107,6 +107,14 @@ std::optional<Options> parse_options(int argc, const char* argv[]) {
             const std::string_view scale = argv[index];
             if (scale != "1" && scale != "2") return std::nullopt;
             options.capture_scale = scale == "2" ? 2U : 1U;
+        } else if (argument == "--capture-reference-content") {
+            if (++index >= argc) return std::nullopt;
+            const std::string_view value = argv[index];
+            std::size_t pixels = 0;
+            const auto parsed = std::from_chars(value.data(), value.data() + value.size(), pixels);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
+                pixels < 256U || options.capture_reference_content) return std::nullopt;
+            options.capture_reference_content = pixels;
         } else if (argument == "--capture-dir") {
             if (++index >= argc || argv[index][0] == '\0') return std::nullopt;
             options.capture_dir = argv[index];
