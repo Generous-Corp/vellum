@@ -27,7 +27,7 @@
 #include <vellum/view/widgets.hpp>
 #include <vellum/render/frame_trace_adapter.hpp>
 #include <vellum/runtime/trace.hpp>
-#include "host_test_faults.hpp"
+#include "../host_test_faults.hpp"
 #include "mac_gpu_host_config.h"
 #include "window_host_mac_internal.hpp"
 #include "window_host_mac_metal_view.h"
