@@ -13,7 +13,8 @@ import re
 import shutil
 import subprocess
 
-ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT = SCRIPT_DIR / "sterile-support" if (SCRIPT_DIR / "sterile-support").is_dir() else SCRIPT_DIR.parent
 MINIMUM_IOS = "16.3"
 CONSUMER_FILES = ("CMakeLists.txt", "ExtensionInfo.plist.in", "extension_main.mm",
                   "other_skia.cpp", "other_skia.hpp", "second_skia_main.mm")
@@ -47,7 +48,7 @@ def configure_command(source: Path, build: Path, prefix: Path, sdk: str = "iphon
             f"-DVELLUM_SDK_PREFIX={prefix}"]
 
 
-def device_refused(result: subprocess.CompletedProcess[str]) -> bool:
+def family_refused(result: subprocess.CompletedProcess[str]) -> bool:
     return result.returncode != 0 and "iOS SDK family mismatch" in result.stdout + result.stderr
 
 
@@ -90,6 +91,19 @@ def link_consumers(source: Path, build: Path, prefix: Path, sdk: str) -> Path:
     return products
 
 
+def validate_sdk(source: Path, work: Path, prefix: Path, sdk: str) -> Path:
+    """Require the other iOS SDK to be refused, then link the consumers. Returns the products directory."""
+    work.mkdir()
+    other = "iphoneos" if sdk == "iphonesimulator" else "iphonesimulator"
+    # Only a family refusal counts. Missing packages or toolchains are failures.
+    negative = subprocess.run(configure_command(source, work / "refusal", prefix, other),
+                              capture_output=True, text=True, check=False)
+    (work / "refusal.log").write_text(negative.stdout + negative.stderr)
+    if not family_refused(negative):
+        raise RuntimeError(f"the {sdk} package was not refused by an {other} build")
+    return link_consumers(source, work / "build", prefix, sdk)
+
+
 def run(command: list[str]) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(command, capture_output=True, text=True, check=True)
     print(result.stdout, end="")
@@ -119,20 +133,14 @@ def main() -> None:
         if not (path / "lib/cmake/Vellum/VellumConfig.cmake").is_file():
             parser.error(f"missing installed Vellum package in {path}")
     work.mkdir(parents=True, exist_ok=False)
-    source, build = work / "consumer", work / "build"
+    source = work / "consumer"
     stage_consumer(source)
     if args.stage_only:
         shutil.copyfile(__file__, work / "ios_installed_consumer.py")
         return
-    # Only a family refusal counts. Missing packages or toolchains are failures.
-    negative = subprocess.run(configure_command(source, work / "device-refusal", device),
-                              capture_output=True, text=True, check=False)
-    (work / "device-refusal.log").write_text(negative.stdout + negative.stderr)
-    if not device_refused(negative):
-        raise RuntimeError("the iPhoneOS package was not refused for an iOS SDK family mismatch")
-    products = link_consumers(source, build, prefix, "iphonesimulator")
-    link_consumers(source, work / "build-device", device, "iphoneos")
-    receipt = {"device_archive_refused": True, "installed_consumer_compiled": True,
+    products = validate_sdk(source, work / "simulator", prefix, "iphonesimulator")
+    validate_sdk(source, work / "device", device, "iphoneos")
+    receipt = {"other_sdk_refused": True, "installed_consumer_compiled": True,
                "app_and_extension_linked": ["iphonesimulator", "iphoneos"], "second_skia_refused": True,
                "simulator_runtime": "not-run", "signed_device_runtime": "not-run"}
     if args.run_runtime:

@@ -162,7 +162,7 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
             (1, "missing Vellum package", False),
             (1, "iOS SDK family mismatch", True),
         ):
-            self.assertEqual(consumer.device_refused(
+            self.assertEqual(consumer.family_refused(
                 subprocess.CompletedProcess([], status, "", text)), expected)
 
     def test_only_a_skia_collision_with_the_provider_is_a_valid_second_skia_control(self):

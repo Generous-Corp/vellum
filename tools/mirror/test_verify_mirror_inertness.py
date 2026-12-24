@@ -1026,5 +1026,129 @@ class WindowsInertnessTest(unittest.TestCase):
         with self.assertRaisesRegex(vi.EvidenceError, "truncated PE section"):
             self.run_verify()
 
+class InstalledIOSPackage(unittest.TestCase):
+    """An iOS SDK is static archives, each inspected and each built for the target's SDK."""
+
+    CLEAN = "__ZN6vellum6canvas6Canvas4saveEv"
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.prefix, self.build = root / "sdk", root / "build"
+        self.build.mkdir()
+        (self.build / "compile_commands.json").write_text(json.dumps([{"file": "a.cpp", "command": "c++ -c a.cpp"}]))
+        (self.build / "a.cpp.o.d").write_text("a.cpp.o: sdk/mirror/include/vellum/canvas/canvas.hpp\n")
+        (self.prefix / "mirror/lib/cmake/VellumMirror").mkdir(parents=True)
+        (self.prefix / "mirror/share/provenance").mkdir(parents=True)
+        (self.prefix / "mirror/share/provenance/export.json").write_text(json.dumps({
+            "units": [{"name": "view-core"}], "files": [{"pulp_path": "core/view/src/widgets.cpp"}]}))
+        self.manifest = self.prefix / "share/vellum/runtime-images.json"
+        self.manifest.parent.mkdir(parents=True)
+        self.manifest.write_text(json.dumps({"linkage": "static", "provider": "lib/provider.a"}))
+        self.consumer = self.build / "vellum-mirror-consumer"
+        # Archive members, as (defined names, undefined names); the consumer is one object.
+        self.objects = {"provider.a": [([self.CLEAN], []), (["__ZN6vellum4view4View6layoutEv"], [self.CLEAN])],
+                        "canvas.a": [([self.CLEAN], [])], "auv3.a": [([self.CLEAN], [])],
+                        "vellum-mirror-consumer": [([self.CLEAN], [])]}
+        self.platforms = {}
+        self.floor = {"pulp::audio::Engine::start(long, std::__1::vector<int>)"}
+        for path in ("lib/provider.a", "lib/auv3.a", "mirror/lib/canvas.a"):
+            (self.prefix / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.prefix / path).write_bytes(b"!<arch>\n")
+        self.consumer.write_bytes(b"")
+
+    def run_verify(self, target: str = "ios-device-arm64"):
+        def run(arguments, **_):
+            path, tool = Path(arguments[-1]), arguments[0]
+            text = []
+            for index, (defined, undefined) in enumerate(self.objects[path.name]):
+                if path.suffix == ".a":
+                    text.append(f"{path}(member{index}.o):")
+                if tool == "otool":
+                    platform = self.platforms.get((path.name, index), "2")
+                    text += ["Load command 1", "      cmd LC_BUILD_VERSION", f" platform {platform}"]
+                else:
+                    text += defined if "--defined-only" in arguments else undefined if "-u" in arguments \
+                        else defined + undefined
+            return subprocess.CompletedProcess(arguments, 0, "\n".join(text) + "\n", "")
+
+        with mock.patch.object(vi.shutil, "which", side_effect=lambda name: name), \
+                mock.patch.object(vi.subprocess, "run", side_effect=run), \
+                mock.patch.object(vi, "view_audio_floor", return_value=vi.ViewAudioFloor(self.floor)), \
+                mock.patch.object(vi, "demangle", side_effect=lambda names: [NAMES.get(n, n) for n in names]):
+            return vi.verify(self.prefix, self.build, self.consumer, Path("floor.a"), target=target)
+
+    def test_every_archive_is_inspected_without_its_member_headers(self) -> None:
+        proof = self.run_verify()
+        self.assertEqual(proof["evidence"]["images"],
+                         {"provider.a": 3, "canvas.a": 1, "auv3.a": 1, "vellum-mirror-consumer": 1})
+        self.assertTrue(proof["checks"]["no-audio-symbols"])
+        self.objects["canvas.a"] = [([], [])]
+        with self.assertRaisesRegex(vi.EvidenceError, "canvas.a lists no symbols"):
+            self.run_verify()
+
+    def test_view_audio_code_in_any_archive_is_found(self) -> None:
+        for archive in ("provider.a", "canvas.a", "auv3.a"):
+            with self.subTest(archive=archive):
+                original = self.objects[archive]
+                self.objects[archive] = [*original, (["planted"], [])]
+                proof = self.run_verify()
+                self.objects[archive] = original
+                self.assertFalse(proof["checks"]["no-audio-symbols"])
+                self.assertEqual(proof["findings"]["no-audio-symbols"], [f"{archive}: {NAMES['planted']}"])
+
+    def test_a_definition_another_member_references_still_counts(self) -> None:
+        with mock.patch.object(vi, "PLUGIN_VIEW_HOST_EXPORTS", (r"^vellum::canvas::Canvas::save\(",)):
+            self.assertTrue(self.run_verify()["checks"]["plugin-view-host-exports"])
+
+    def test_an_image_for_the_other_ios_sdk_is_refused(self) -> None:
+        with self.assertRaisesRegex(vi.EvidenceError, "not built for ios-simulator-arm64"):
+            self.run_verify("ios-simulator-arm64")
+        for image, index in (("provider.a", 1), ("auv3.a", 0), ("vellum-mirror-consumer", 0)):
+            with self.subTest(image=image):
+                self.platforms = {(image, index): "7"}
+                with self.assertRaisesRegex(vi.EvidenceError, f"{image} is not built for ios-device-arm64"):
+                    self.run_verify()
+
+    def test_the_target_and_the_static_layout_must_agree(self) -> None:
+        for target in ("darwin-arm64", "linux-x64", "android-arm64-v8a", None):
+            with self.subTest(target=target), self.assertRaisesRegex(vi.EvidenceError, "static iOS layout"):
+                self.run_verify(target)
+        for manifest in ({"provider": "lib/provider.a"}, {"linkage": "static", "provider": "lib/provider.dylib"}):
+            self.manifest.write_text(json.dumps(manifest))
+            with self.subTest(manifest=manifest), self.assertRaisesRegex(vi.EvidenceError, "static iOS layout"):
+                self.run_verify()
+        with self.assertRaisesRegex(vi.EvidenceError, "unknown SDK target"):
+            self.run_verify("ios-device-x86_64")
+
+
+NAMES = {InstalledIOSPackage.CLEAN: "vellum::canvas::Canvas::save()",
+         "__ZN6vellum4view4View6layoutEv": "vellum::view::View::layout()",
+         "planted": "vellum::audio::Engine::start(long long, std::__1::vector<int>)"}
+
+
+class PlatformSpelling(unittest.TestCase):
+    def test_one_declaration_is_a_floor_hit_as_each_platform_spells_it(self) -> None:
+        floor = vi.ViewAudioFloor({vi.platform_neutral(
+            "pulp::audio::Engine::start(long long, unsigned long long, std::__1::string)")})
+        for name in ("vellum::audio::Engine::start(long long, unsigned long long, std::__1::string)",
+                     "vellum::audio::Engine::start(long, unsigned long, std::__ndk1::string)",
+                     "vellum::audio::Engine::start[abi:ne190000](long, unsigned long, std::__ndk1::string)"):
+            with self.subTest(name=name):
+                self.assertTrue(vi.floor_hit(name, floor))
+        self.assertFalse(vi.floor_hit("vellum::audio::Engine::start(int, unsigned long, std::__ndk1::string)", floor))
+
+    def test_an_android_image_must_be_built_for_its_machine(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            image = Path(temporary) / "library.so"
+            for machine, target in ((183, "android-arm64-v8a"), (62, "android-x86_64")):
+                image.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + machine.to_bytes(2, "little"))
+                vi.check_image_target(image, target)
+                other = next(name for name in vi.ANDROID_MACHINES if name != target)
+                with self.subTest(target=target), self.assertRaisesRegex(vi.EvidenceError, f"not built for {other}"):
+                    vi.check_image_target(image, other)
+
+
 if __name__ == "__main__":
     unittest.main()

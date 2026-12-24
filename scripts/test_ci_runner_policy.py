@@ -5628,7 +5628,7 @@ class ReleaseShapeTests(unittest.TestCase):
                                                  "compiled_by": []}}
                 changed = {**mirror, "debt_probe_includes": [h for h in shipped if h not in omitted],
                            "inertness": {**proof, "debts": debts}}
-                matrix.check_mirror(changed)  # internally consistent, so only the archive can refuse it
+                matrix.check_mirror(changed, "darwin-arm64")  # internally consistent, so only the archive can refuse it
                 for directory in (trusted, validation):
                     (directory / name).write_text(json.dumps({**original, "mirror": changed}))
                 message = "debt probe includes differ"

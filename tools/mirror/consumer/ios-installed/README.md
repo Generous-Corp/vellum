@@ -14,8 +14,9 @@ compile no Vellum implementation source and set no mirror build macro.
   `SkCanvas`. The link must fail with a duplicate symbol.
 
 The runner links all of them for the device and the simulator, and checks that no
-binary loads a library that iOS does not provide. The package rejects an iPhoneOS
-archive when the consumer targets the simulator, even when both are arm64.
+binary loads a library that iOS does not provide. Each package must refuse a build for
+the other iOS SDK, even though both are arm64. `scripts/validate_installed_sdk.py` makes
+the same checks on one release archive and records them as linked, not run.
 
 An app that links Vellum needs iOS 16.3 or later and must not link its own Skia or
 Dawn. CMake looks for iOS packages only inside Apple's SDK, so pass `Vellum_DIR` or
