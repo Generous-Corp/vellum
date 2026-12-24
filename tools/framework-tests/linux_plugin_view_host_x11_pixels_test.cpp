@@ -224,6 +224,39 @@ template <class Done> bool tick_until(Editor& editor, Done done) {
     return done();
 }
 
+// Draws through a blurred layer, whose target the GPU cache keeps between frames.
+struct Glow : vellum::view::View {
+    void paint(vellum::canvas::Canvas& canvas) override {
+        canvas.save_layer(0, 0, bounds().width, bounds().height, 1.0f, 8.0f);
+        canvas.set_fill_color(Color::hex(kYellow));
+        canvas.fill_rect(0, 0, bounds().width, bounds().height);
+        canvas.restore();
+    }
+};
+
+FRAMEWORK_TEST(x11_pixels_a_hidden_editor_gives_its_gpu_caches_back) {
+    Editor editor(shared_display);
+    auto glow = std::make_unique<Glow>();
+    glow->set_bounds({250, 150, 120, 120});
+    editor.root.add_child(std::move(glow));
+    editor.root.request_repaint();
+    editor.tick();
+    CHECK(editor.daw.shows(310, 210, kYellow));  // so the GPU has finished the frame
+    const auto shown = editor.host->gpu_cache_usage();
+    CHECK(shown.purgeable > 0);  // otherwise there is nothing to give back
+    editor.host->release_gpu_caches();
+    const auto hidden = editor.host->gpu_cache_usage();
+    CHECK(hidden.purgeable == 0);
+    CHECK(hidden.budgeted < shown.budgeted);
+
+    // Shown again, it draws from its kept surfaces.
+    editor.quad->color = kBlue;
+    editor.quad->request_repaint();
+    editor.tick();
+    CHECK(editor.daw.shows(150, 110, kBlue));
+    CHECK(editor.daw.shows(310, 210, kYellow));
+}
+
 FRAMEWORK_TEST(x11_pixels_a_lost_gpu_is_replaced_while_nothing_new_is_shown) {
     Editor editor(shared_display);
     CHECK(editor.daw.shows(150, 110, kRed));

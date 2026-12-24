@@ -274,6 +274,16 @@ public:
     render::GpuSurface* gpu_surface() const override { return gpu_.get(); }
     bool present_first_frame() override { return paint(); }
 
+    GpuCacheUsage gpu_cache_usage() const override {
+        if (!skia_) return {};
+        const auto bytes = skia_->gpu_cache_bytes();
+        return {bytes.budgeted, bytes.purgeable};
+    }
+
+    void release_gpu_caches() override {
+        if (skia_) skia_->trim_gpu_resources(render::SkiaSurface::TrimLevel::everything());
+    }
+
     void set_scale_factor(float scale) override {
         if (scale <= 0.0f) return;
         const IgnoreXErrors ignore(display_);
