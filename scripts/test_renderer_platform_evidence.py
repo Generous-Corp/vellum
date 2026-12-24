@@ -1218,8 +1218,19 @@ class SharedSignedSubjectsTest(unittest.TestCase):
         self.assertEqual(len(self.verify(self.runner())), 6)
         self.assertEqual(len(self.calls), 6)
 
-    def test_linux_selection_cannot_report_zero_verified_subjects(self) -> None:
-        key = "linux-arm64"
+    def test_each_desktop_platform_verifies_its_archive_and_manifest(self) -> None:
+        for key in ("linux-x64", "linux-arm64", "windows-x64"):
+            with self.subTest(platform=key):
+                self.fake = FakeRelease({key: evidence.PLATFORM_ASSETS[key]})
+                self.derived = evidence.derive(self.fake.repository, self.fake.release, self.fake, self.fake.keys)
+                self.assertEqual(len(self.verify(self.runner())), 2)
+
+    def test_a_platform_selection_cannot_report_zero_verified_subjects(self) -> None:
+        for key in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64"):
+            with self.subTest(platform=key):
+                self.check_zero_subjects(key)
+
+    def check_zero_subjects(self, key: str) -> None:
         fake = FakeRelease({key: evidence.PLATFORM_ASSETS[key]})
         derived = evidence.derive(fake.repository, fake.release, fake, fake.keys)
         with tempfile.TemporaryDirectory() as temporary:
