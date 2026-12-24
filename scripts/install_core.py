@@ -641,15 +641,18 @@ RUNTIME_COMPILE_DEFINITIONS = frozenset({RUNTIME_LOG_SHARED_STATE})
 # named: a Windows DLL is a RUNTIME artifact installed beside the binaries
 # that load it (bin/), without the lib prefix; elsewhere a shared library
 # lives in lib/. tools/mirror/VellumMirror.cmake installs to the same places.
+# An iOS SDK installs static archives, and its manifest says so.
 # A legacy layout (macOS) keeps the allowances of SDKs built before the
 # manifest and its compile definitions existed: it may omit either, and its
 # GPU claim is judged by its CMake package alone.
 RUNTIME_IMAGE_LAYOUTS = {
     "darwin": ("lib", "lib", ".dylib", True),
-    "ios": ("lib", "lib", ".dylib", True),
+    "ios": ("lib", "lib", ".a", False),
     "linux": ("lib", "lib", ".so", False),
     "windows": ("bin", "", ".dll", False),
 }
+STATIC_ARCHIVE_SUFFIX = ".a"
+STATIC_ARCHIVE_MAGIC = b"!<arch>\n"
 RUNTIME_IMAGE_UNITS = ("canvas", "foundation", "state-core")
 
 
@@ -687,10 +690,12 @@ def runtime_images(manifest: bytes | None, target: str) -> dict[str, str]:
         images = json.loads(manifest, object_pairs_hook=unique_json_object)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise InstallError("malformed SDK runtime image manifest") from error
-    allowed_keys = set(stems) | {"compile_definitions"}
+    static = suffix == STATIC_ARCHIVE_SUFFIX
+    allowed_keys = set(stems) | {"compile_definitions"} | ({"linkage"} if static else set())
     if (
         not isinstance(images, dict)
         or set(images) - allowed_keys
+        or (static and images.get("linkage") != "static")
         or any(name not in images for name in stems)
         or not isinstance(images.get("compile_definitions", []), list)
         or any(not isinstance(definition, str) or definition not in RUNTIME_COMPILE_DEFINITIONS
@@ -1120,6 +1125,11 @@ def inspect_open_archive(
         stream = handle.extractfile(member)
         if stream is None:
             raise InstallError(f"artifact member cannot be read: {row['path']}")
+        if (
+            row["path"].endswith(STATIC_ARCHIVE_SUFFIX)
+            and not stream.peek(len(STATIC_ARCHIVE_MAGIC)).startswith(STATIC_ARCHIVE_MAGIC)
+        ):
+            raise InstallError(f"artifact library is not a static archive: {row['path']}")
         retain = retained_contract_path(row["path"])
         if retain:
             if member.size > MAX_RETAINED_FILE_BYTES:
@@ -1218,13 +1228,15 @@ def inspect_open_archive(
 
 # What an archive may claim on each target. The native application (the app
 # host, the authoring runtime and the commands built on them) ships only for
-# darwin-arm64; Intel macOS, Linux and Windows archives carry the GPU renderer
+# darwin-arm64; Intel macOS, iOS, Linux and Windows archives carry the GPU renderer
 # and the mirror for CMake consumers. A target outside the table may claim
 # neither.
 TARGET_CAPABILITIES = {
     "darwin-arm64": frozenset({"gpu_renderer", "native_application"}),
     "darwin-x64": frozenset({"gpu_renderer"}),
     "darwin-universal": frozenset({"gpu_renderer", "native_application"}),
+    "ios-device-arm64": frozenset({"gpu_renderer"}),
+    "ios-simulator-arm64": frozenset({"gpu_renderer"}),
     "linux-x64": frozenset({"gpu_renderer"}),
     "windows-x64": frozenset({"gpu_renderer"}),
 }

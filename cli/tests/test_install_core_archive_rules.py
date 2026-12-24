@@ -23,6 +23,7 @@ SHARED_LOG = "VELLUM_RUNTIME_LOG_SHARED_STATE=1"
 LAYOUTS = {
     "linux-x64": ("lib/libvellum-skia-dawn-provider-a1b2.so", "mirror/lib/libvellum-mirror-{}-a1b2.so"),
     "windows-x64": ("bin/vellum-skia-dawn-provider-a1b2.dll", "mirror/bin/vellum-mirror-{}-a1b2.dll"),
+    "ios-device-arm64": ("lib/libvellum-skia-dawn-provider-a1b2.a", "mirror/lib/libvellum-mirror-{}-a1b2.a"),
 }
 
 
@@ -78,13 +79,14 @@ def gpu_archive(root: Path, target: str, *, drop: str | None = None, manifest: b
     (cmake / "VellumConfig.cmake").write_text("# Vellum::Gpu\n", encoding="utf-8")
     if with_manifest:
         text = manifest if manifest is not None else json.dumps(
-            {**images, "compile_definitions": [SHARED_LOG]}).encode()
+            {**images, **({"linkage": "static"} if target.startswith("ios-") else {}),
+             "compile_definitions": [SHARED_LOG]}).encode()
         (payload / "sdk/share/vellum").mkdir(parents=True)
         (payload / "sdk/share/vellum/runtime-images.json").write_bytes(text)
     for name, relative in images.items():
         if name != drop:
             (payload / "sdk" / relative).parent.mkdir(parents=True, exist_ok=True)
-            (payload / "sdk" / relative).write_bytes(b"image\n")
+            (payload / "sdk" / relative).write_bytes(b"!<arch>\n" if relative.endswith(".a") else b"image\n")
     metadata = json.loads((payload / "metadata.json").read_text(encoding="utf-8"))
     metadata["capabilities"].update(cmake_sdk=True, gpu_renderer=True)
     (payload / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
@@ -158,6 +160,14 @@ class GpuMirrorArchivesCarryTheirRuntimePayload(unittest.TestCase):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
                 result = self.verify(gpu_archive(Path(temporary), target))
                 self.assertTrue(result["claims"]["gpu_renderer"])
+
+    def test_an_ios_runtime_image_must_be_a_static_archive(self):
+        _provider, unit = LAYOUTS["ios-device-arm64"]
+        for content in (b"", b"\xcf\xfa\xed\xfe", b"!<thin>\n"):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as temporary:
+                archive = gpu_archive(Path(temporary), "ios-device-arm64",
+                                      files={"sdk/" + unit.format("canvas"): content})
+                self.assert_refused(archive, "is not a static archive")
 
     def test_a_gpu_claim_needs_the_runtime_image_manifest(self):
         for target in LAYOUTS:
