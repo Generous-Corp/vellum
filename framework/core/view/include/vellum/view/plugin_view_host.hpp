@@ -624,7 +624,8 @@ public:
     // Per-vsync idle pump. GPU hosts invoke this callback once per display
     // link tick (before rendering) so a scripted UI's `ScriptedUiSession::poll()`
     // — async results, timers, requestAnimationFrame — keeps running while
-    // the editor is embedded. CPU hosts ignore it. Default no-op.
+    // the editor is embedded. The iOS CPU host does the same; other CPU hosts
+    // ignore it. Default no-op.
     virtual void set_idle_callback(std::function<void()> callback) {
         (void) callback;
     }
