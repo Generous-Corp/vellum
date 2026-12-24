@@ -249,6 +249,9 @@ bool platform_font_db_usable() {
         sk_sp<SkFontMgr> mgr = platform_font_manager();
         if (!mgr) return false;
         sk_sp<SkTypeface> def = mgr->matchFamilyStyle(nullptr, SkFontStyle::Normal());
+        // Android's manager matches no face without a family name, and gives its
+        // default face only through this call.
+        if (!def) def = mgr->legacyMakeTypeface(nullptr, SkFontStyle::Normal());
         if (!def) return false;
         return def->unicharToGlyph('A') != 0;
     }();

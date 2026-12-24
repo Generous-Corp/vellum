@@ -93,8 +93,8 @@ struct FrameStats final {
     double cpu_milliseconds = 0.0;
     /// CPU time spent waiting for the native swapchain texture.
     double present_wait_milliseconds = 0.0;
-    /// GPU execution time of the frame's command buffer, once it has finished
-    /// and when the device supports timestamp queries.
+    /// GPU execution time of the frame's command buffer, once it has finished.
+    /// Measured on Metal hardware only; elsewhere this stays unavailable.
     bool gpu_time_available = false;
     double gpu_milliseconds = 0.0;
     /// Device losses this surface has seen since it was created, one per lost
