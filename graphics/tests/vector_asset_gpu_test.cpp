@@ -96,6 +96,9 @@ Pixels capture(SkiaDawnSurface& surface) {
     std::string error;
     expect(surface.capture_rgba(pixels.rgba, pixels.width, pixels.height, &error),
            "the frame is captured", error);
+    expect(std::any_of(pixels.rgba.begin(), pixels.rgba.end(),
+                       [](std::uint8_t byte) { return byte != 0U; }),
+           "the captured frame has pixels");
     return pixels;
 }
 

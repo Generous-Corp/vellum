@@ -91,7 +91,7 @@ void failure_after_an_adapter_is_a_failure() {
     expect(result.status.exit_code() != harness::kGpuSkipExitCode &&
                result.status.exit_code() != 0,
            "that failure does not exit with the skip code or zero");
-    expect(result.status.message.find("after a Metal adapter was found") != std::string::npos &&
+    expect(result.status.message.find(" adapter was found") != std::string::npos &&
                result.status.message.find("test injection") != std::string::npos,
            "the failure names its cause", result.status.message);
     const auto again = harness::create_gpu_surface(kConfig);

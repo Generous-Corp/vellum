@@ -36,6 +36,11 @@ bool capture(const Scene& scene, std::vector<std::uint8_t>& rgba,
         std::cerr << error << '\n';
         return false;
     }
+    // Two dropped frames are equal, so a blank one may not reach a comparison.
+    if (std::all_of(rgba.begin(), rgba.end(), [](std::uint8_t byte) { return byte == 0U; })) {
+        std::cerr << "the captured frame is blank\n";
+        return false;
+    }
     return true;
 }
 
