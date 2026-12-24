@@ -21,6 +21,7 @@
 #include <vellum/view/window_host.hpp>
 
 #include "../cpu_editor_frame.hpp"
+#include "../host_test_faults.hpp"
 #include "accessibility_win_internal.hpp"
 #include "editor_drop_target.hpp"
 #include "software_adapter_policy.hpp"
@@ -417,9 +418,7 @@ public:
             clear_pending_dirty();
             return true;
         }
-        // VELLUM_TEST_PLUGIN_GPU_FRAMES_FAIL=1 makes GPU frames fail, for tests.
-        if (!gpu_ready_ || environment_is("VELLUM_TEST_PLUGIN_GPU_FRAMES_FAIL", "1") ||
-            !scope.gpu().begin_frame())
+        if (!gpu_ready_ || test_faults::editor_gpu_frame_fails() || !scope.gpu().begin_frame())
             return false;
         gpu_drew_in_window_ = true;
         auto& gpu = scope.gpu();
@@ -998,10 +997,7 @@ private:
     }
 
     bool create_surface() {
-        // VELLUM_TEST_PLUGIN_GPU_INIT_FAILS makes the GPU fail to start, for
-        // tests: `1` before there is a device, `after-surface` once it has one.
-        constexpr const char* init_fails = "VELLUM_TEST_PLUGIN_GPU_INIT_FAILS";
-        if (environment_is(init_fails, "1")) return false;
+        if (test_faults::editor_gpu_fails_before_device()) return false;
         std::string proc_error;
         if (!render::ensure_editor_dawn_procs(&proc_error)) {
             report_gpu_failure("Dawn is not available: " + proc_error);
@@ -1020,7 +1016,7 @@ private:
         config.backend_preference =
             render::GpuSurface::AdapterBackendPreference::d3d12;
         config.native_surface_handle = hwnd_;
-        if (!gpu_->initialize(config) || environment_is(init_fails, "after-surface")) {
+        if (!gpu_->initialize(config) || test_faults::editor_gpu_fails_after_surface()) {
             report_gpu_failure("the D3D12 surface did not initialize");
             return false;
         }

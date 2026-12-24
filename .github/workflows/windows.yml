@@ -182,6 +182,35 @@ jobs:
             grep -q "PASS $case" new.log || { echo "::error::$case did not pass"; exit 1; }
           done
 
+      - name: No test setting in an installed build
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Configured as scripts/build_sdk_artifact.py does for a release.
+          sdk() { # directory
+            cmake -S . -B build-sdk -A "$WINDOWS_ARCH" -DCMAKE_BUILD_TYPE=Release \
+              -DVELLUM_BUILD_TESTS=OFF -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
+              -DVELLUM_ENABLE_MIRROR=ON -DVELLUM_ENABLE_GPU=ON \
+              "-DVELLUM_SKIA_ARCHIVE=$VELLUM_SKIA_ARCHIVE" > sdk.log 2>&1 || { tail -40 sdk.log; exit 1; }
+            cmake --build build-sdk --config Release --parallel 4 > sdk.log 2>&1 \
+              || { grep -E "error|Error" sdk.log | head -40; exit 1; }
+            cmake --install build-sdk --config Release --prefix "$1" > sdk.log 2>&1 || { tail -40 sdk.log; exit 1; }
+          }
+          sdk "$RUNNER_TEMP/sdk"
+          python .proof/check_names.py "$RUNNER_TEMP/sdk"
+          # The control reads the settings in every build.
+          sed -i "s/^if(TARGET pulp-view-core AND VELLUM_BUILD_TESTS)/if(TARGET pulp-view-core)/" tools/mirror/VellumMirror.cmake
+          git diff --quiet -- tools/mirror/VellumMirror.cmake && { echo "::error::nothing changed"; exit 1; }
+          sdk "$RUNNER_TEMP/sdk-control"
+          git checkout -- tools/mirror/VellumMirror.cmake
+          if python .proof/check_names.py "$RUNNER_TEMP/sdk-control" > control.log 2>&1; then
+            cat control.log; echo "::error::the control passes"; exit 1
+          fi
+          cat control.log
+          grep -q VELLUM_TEST_PLUGIN_GPU_INIT_FAILS control.log
+          grep -q VELLUM_TEST_PLUGIN_GPU_FRAMES_FAIL control.log
+
       # Each case must fail without its fix.
       - name: Without each fix
         if: (success() || failure()) && steps.build.outcome == 'success'
