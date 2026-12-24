@@ -5,7 +5,6 @@
 
 #include "framework_test.hpp"
 #include "gpu_required.hpp"
-#include "x11_display.hpp"
 
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -13,6 +12,7 @@
 
 #include "webgpu/webgpu_cpp.h"  // before Xlib, whose macros break its names
 
+#include "x11_display.hpp"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XTest.h>
