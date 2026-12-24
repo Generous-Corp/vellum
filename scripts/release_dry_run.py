@@ -28,7 +28,11 @@ is the one the next release of that version would carry. The release identity
             release-path file (RELEASE_PATHS), so the dry run tags a commit
             that contains the change; and never while a release tag's GPU
             proof or provenance run, or any SDK finalizer run, is waiting,
-            queued or in progress.
+            queued or in progress. A push whose commit release-tag.yml would
+            tag always starts one, because require_green holds that tag for it.
+
+pretag_checks.py calls require_green before release-tag.yml may sign a release
+tag: a dry run of equivalent source must have passed every job in REQUIRED_JOBS.
 """
 
 from __future__ import annotations
@@ -41,6 +45,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -76,6 +82,20 @@ RELEASE_PATHS = (
     "scripts/verify_release_tag_ruleset.py",
     "scripts/version_at_land.py",
 )
+# The jobs a dry-run tag's own runs must pass before the release tag is made: a
+# pushed release tag is frozen, so one of these failing on it retires the
+# version. The SDK finalizer is not here: it runs main's code, so it can be
+# fixed and re-run after the tag exists.
+REQUIRED_JOBS = {
+    ".github/workflows/gpu-macos.yml": (
+        "gpu-macos-arm64", "sterile-consumer", "sdk-intel-release", "sdk-ios-device-release",
+        "sdk-ios-simulator-release", "sdk-android-release"),
+    ".github/workflows/provenance.yml": ("forbidden-deps", "observatory-verify", "provenance-verify"),
+}
+SIGN_JOB = "sign-dry-run-tag"
+# GitHub ends a hosted job at six hours; the content checks before the wait take minutes.
+WAIT_SECONDS = 5 * 3600
+POLL_SECONDS = 300
 # Run states GitHub reports before a run completes; dry-run-gate reads each.
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")
 # Runs of these, on a release tag (or any finalizer run, whose branch is main),
@@ -179,8 +199,22 @@ def busy(runs: object) -> list[str]:
     return found
 
 
-def gate(root: Path, event: str, before: str, after: str, runs: object) -> tuple[bool, str]:
-    """Whether this release-tag.yml run starts a dry run, and why."""
+def waiting_release(root: Path, commit: str) -> str | None:
+    """The tag release-tag.yml's select step would give `commit`, or None."""
+    version = val.project_version(rr.git(root, "show", f"{commit}:{rr.CMAKELISTS}"))
+    tags = val.remote_release_tags(root, "origin")
+    return rr.select(root, commit, f"v{version}" in tags, list(tags), tags).tag
+
+
+def gate(root: Path, event: str, before: str, after: str, runs: object,
+         release_tag: str | None = None) -> tuple[bool, str]:
+    """Whether this release-tag.yml run starts a dry run, and why.
+
+    `release_tag` is the tag this push's commit would get. require_green waits
+    for this run's dry run before that tag is made, so it always starts.
+    """
+    if release_tag:
+        return True, f"{release_tag} is waiting for a green dry run of {after}"
     in_flight = busy(runs)
     if in_flight:
         return False, "a release run may be in flight: " + "; ".join(in_flight)
@@ -215,6 +249,112 @@ def gate(root: Path, event: str, before: str, after: str, runs: object) -> tuple
     return True, f"the reconciled range {old[:12]}..{new[:12]} changes " + ", ".join(touched)
 
 
+def equivalent(root: Path, older: str, newer: str) -> bool:
+    """Whether two commits hold the same release source: the same tree but for observatory evidence.
+
+    Evidence is exactly what the receiver's reconcile commit may change
+    (release_request.require_evidence_tail). Every other file counts,
+    including the policy files beside the evidence.
+    """
+    fields = rr.git(root, "diff-tree", "-r", "-z", "--no-renames", "--name-status", older, newer).split("\0")
+    for status, path in zip(fields[0::2], fields[1::2]):
+        event = path[len(rr.EVENTS_PREFIX):] if path.startswith(rr.EVENTS_PREFIX) else ""
+        if not ((status == "M" and path in rr.EVIDENCE_MODIFIED)
+                or (status == "A" and event.endswith(".yaml") and "/" not in event)):
+            return False
+    return True
+
+
+def equivalent_commits(root: Path, commit: str) -> list[str]:
+    """`commit` and the first-parent commits before it that hold the same release source."""
+    found = []
+    for candidate in rr.git(root, "rev-list", "--first-parent", f"--max-count={SEARCH_LIMIT}", commit).split():
+        if not equivalent(root, candidate, commit):
+            break
+        found.append(candidate)
+    return found
+
+
+def gh_rows(path: str, key: str) -> list[dict]:
+    """Every `key` row of a paginated GitHub API listing."""
+    done = subprocess.run(["gh", "api", "--method", "GET", "--paginate", "--slurp",
+                           f"repos/{rr.REPOSITORY}/actions/{path}"],
+                          check=True, capture_output=True, text=True, timeout=120)
+    return [row for page in json.loads(done.stdout) for row in page[key]]
+
+
+def newest_dry_run(commits: list[str], version: str, read: Callable[[str, str], list[dict]]) -> tuple[str, list[dict]]:
+    """The newest dry-run tag of `version` on any of `commits`, and its workflow runs."""
+    found: dict[tuple[int, int], tuple[str, list[dict]]] = {}
+    for commit in commits:
+        for run in read(f"runs?head_sha={commit}&event=push&per_page=100", "workflow_runs"):
+            tag = str(run["head_branch"])
+            match = DRY_RUN_TAG.fullmatch(tag)
+            if match and match["version"] == version and run["path"] in REQUIRED_JOBS:
+                number, attempt = tag.rsplit("/", 1)[1].split("-")
+                found.setdefault((int(number), int(attempt)), (tag, []))[1].append(run)
+    return found[max(found)] if found else ("", [])
+
+
+def judge(tag: str, runs: list[dict], read: Callable[[str, str], list[dict]]) -> tuple[str, str]:
+    """`passed`, `failed` or `pending` for one dry run, and the jobs that decided it."""
+    waiting, failed = [], []
+    for path, required in REQUIRED_JOBS.items():
+        run = max((row for row in runs if row["path"] == path), key=lambda row: row["id"], default=None)
+        if run is None:
+            waiting.append(path)
+            continue
+        jobs = {row["name"]: row for row in read(f"runs/{run['id']}/jobs?per_page=100", "jobs")}
+        for name in required:
+            job = jobs.get(name, {"status": "missing", "conclusion": "missing"})
+            if job["status"] == "completed" and job["conclusion"] == "success":
+                continue
+            if job["status"] == "completed" or run["status"] == "completed":
+                step = next((f" at step {row['name']!r}" for row in job.get("steps") or []
+                             if row.get("conclusion") not in ("success", "skipped", None)), "")
+                failed.append(f"{name} concluded {job['conclusion']}{step}: {run['html_url']}")
+            else:
+                waiting.append(name)
+    if failed:
+        return "failed", f"{tag}: " + "; ".join(failed)
+    return ("pending", f"{tag} has not finished " + ", ".join(waiting)) if waiting else ("passed", tag)
+
+
+def require_green(root: Path, commit: str, version: str, run_id: str,
+                  read: Callable[[str, str], list[dict]] = gh_rows, clock: Callable[[], float] = time.monotonic,
+                  sleep: Callable[[float], None] = time.sleep) -> str:
+    """The green dry run that lets `version` be tagged on `commit`; raises DryRunError without one.
+
+    The newest dry run of equivalent source decides. Until one is green, this
+    waits for the one workflow run `run_id` starts beside this job
+    (dry-run-gate, SIGN_JOB), so that run then signs the commit it rehearsed
+    and no later reconcile is needed. An answer that cannot be read is asked
+    for again until the deadline and never counts as green.
+    """
+    commits, deadline = equivalent_commits(root, commit), clock() + WAIT_SECONDS
+    while True:
+        try:
+            tag, runs = newest_dry_run(commits, version, read)
+            state, reason = judge(tag, runs, read) if runs else ("missing", "no dry run of equivalent source exists")
+            if state == "passed":
+                return tag
+            sign = next((row for row in read(f"runs/{run_id}/jobs?per_page=100", "jobs") if row["name"] == SIGN_JOB),
+                        {"status": "missing"})
+            if sign["status"] == "completed" and sign["conclusion"] != "success" and state != "pending":
+                raise DryRunError(f"{reason}; this run started no dry run ({SIGN_JOB}: {sign['conclusion']}): "
+                                  f"https://github.com/{rr.REPOSITORY}/actions/runs/{run_id}")
+            # A dry run older than this run's own signing job is one this run is replacing.
+            if (state == "failed" and sign["status"] == "completed"
+                    and max(row["created_at"] for row in runs) >= sign["started_at"]):
+                raise DryRunError(reason)
+        except (subprocess.SubprocessError, KeyError, TypeError, ValueError) as error:
+            reason = f"GitHub's answer could not be read ({type(error).__name__})"
+        if clock() >= deadline:
+            raise DryRunError(f"no green dry run in {WAIT_SECONDS // 3600} hours; last seen: {reason}")
+        print(f"waiting for a green dry run of v{version}: {rr.one_line(reason)}", flush=True)
+        sleep(POLL_SECONDS)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -232,9 +372,9 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "gate":
-            import json  # noqa: PLC0415
             run, reason = gate(ROOT, args.event, args.before, args.after,
-                               json.loads(args.runs.read_text(encoding="utf-8")))
+                               json.loads(args.runs.read_text(encoding="utf-8")),
+                               waiting_release(ROOT, args.after) if args.event == "push" else None)
             print(f"run={'true' if run else 'false'}")
             print(reason, file=sys.stderr)
             return 0
