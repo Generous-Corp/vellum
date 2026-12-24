@@ -154,8 +154,16 @@ class UniversalAssemblyTest(unittest.TestCase):
         files[root + "package.json"] = json.dumps(package).encode()
         files[root + "README.md"] = cpu.encode()
         files[root + "bin/esbuild"] = b"\xcf\xfa\xed\xfe esbuild" + cpu.encode()
+        typescript = f"ui/node_modules/@typescript/typescript-darwin-{cpu}/"
+        files[typescript + "package.json"] = json.dumps({
+            "name": "@typescript/typescript-darwin-" + cpu, "cpu": [cpu], "os": ["darwin"], "version": "7.0.2",
+            "description": "TypeScript is a language for application scale JavaScript development"}).encode()
+        files[typescript + "README.md"] = cpu.encode()
+        files[typescript + "lib/lib.d.ts"] = b"declare const shared: number;"
+        files[typescript + "lib/tsc"] = b"\xcf\xfa\xed\xfe tsc" + cpu.encode()
         files["ui/node_modules/.package-lock.json"] = json.dumps({"lockfileVersion": 3, "packages": {
             "node_modules/@esbuild/darwin-" + cpu: {"version": "0.24.0", "cpu": [cpu], "os": ["darwin"]},
+            "node_modules/@typescript/typescript-darwin-" + cpu: {"version": "7.0.2", "cpu": [cpu], "os": ["darwin"]},
             "node_modules/esbuild": {"version": "0.24.0"}}}).encode()
         files["node/provenance.json"] = json.dumps({
             "schema": "vellum.node-runtime-provenance.v1", "name": "Node.js", "version": "20.19.0",
@@ -192,9 +200,31 @@ class UniversalAssemblyTest(unittest.TestCase):
             {name: data for name, (data, _) in files.items()},
             {row["path"]: row for row in metadata["files"]}, "darwin-universal"))
         for cpu in ("arm64", "x64"):
-            data = files[f"ui/node_modules/@esbuild/darwin-{cpu}/bin/esbuild"][0]
-            self.assertIn(b"arm64", data)
-            self.assertIn(b"x64", data)
+            for path in (f"@esbuild/darwin-{cpu}/bin/esbuild", f"@typescript/typescript-darwin-{cpu}/lib/tsc"):
+                data = files["ui/node_modules/" + path][0]
+                self.assertIn(b"arm64", data)
+                self.assertIn(b"x64", data)
+            package = json.loads(files[f"ui/node_modules/@typescript/typescript-darwin-{cpu}/package.json"][0])
+            self.assertEqual(package["cpu"], [cpu])
+        lock = json.loads(files["ui/node_modules/.package-lock.json"][0])["packages"]
+        self.assertEqual({name for name in lock if "darwin" in name}, {
+            f"node_modules/{stem}{cpu}" for stem in ("@esbuild/darwin-", "@typescript/typescript-darwin-")
+            for cpu in ("arm64", "x64")})
+
+    def test_an_unexpected_npm_package_difference_is_refused(self):
+        root = "ui/node_modules/@typescript/typescript-darwin-x64/"
+        package = json.loads(self.native_payload("darwin-x64")[root + "package.json"])
+        for name, data, message in (
+                ("lib/lib.d.ts", b"declare const other: number;", "file differs between architectures"),
+                ("lib/extra.d.ts", b"", "incomplete typescript package"),
+                ("package.json", json.dumps({**package, "version": "7.0.3"}).encode(), "versions or metadata differ"),
+                ("package.json", json.dumps({**package, "cpu": ["arm64"]}).encode(), "architecture differs")):
+            with self.subTest(name=name, message=message):
+                arm, intel = [{key: (value, 0o644) for key, value in self.native_payload(target).items()}
+                              for target in ("darwin-arm64", "darwin-x64")]
+                intel[root + name] = (data, 0o644)
+                with self.assertRaisesRegex(ValueError, message):
+                    assembler.reconcile_npm_binaries(arm, intel, set(), set())
 
     def test_profile_differing_payload_is_refused(self):
         arm, intel = self.native_payload("darwin-arm64"), self.native_payload("darwin-x64")

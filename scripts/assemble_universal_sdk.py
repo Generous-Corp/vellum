@@ -132,48 +132,66 @@ def merge_node_provenance(arm: bytes, intel: bytes, combined: dict) -> bytes:
     return contents["node/provenance.json"]
 
 
-def reconcile_esbuild(arm: dict, intel: dict, arm_dirs: set, intel_dirs: set) -> None:
+# npm packages that carry one architecture's executable. The files each may
+# hold are listed for esbuild; TypeScript's many declaration files must match
+# between the two packages instead.
+NPM_BINARIES = (
+    ("esbuild", "@esbuild/darwin-", "bin/esbuild", {"package.json", "README.md", "bin/esbuild"}),
+    ("typescript", "@typescript/typescript-darwin-", "lib/tsc", None),
+)
+
+
+def reconcile_npm_binaries(arm: dict, intel: dict, arm_dirs: set, intel_dirs: set) -> None:
     """Retain both npm package identities, with a universal executable at each path."""
-    prefix = "ui/node_modules/@esbuild/"
-    roots = [prefix + "darwin-arm64/", prefix + "darwin-x64/"]
-    expected = {"package.json", "README.md", "bin/esbuild"}
-    packages = []
-    for files, root, cpu in zip((arm, intel), roots, ("arm64", "x64")):
-        paths = {name[len(root):] for name in files if name.startswith(root)}
-        if paths != expected:
-            raise ValueError("universal application leg has incomplete esbuild package")
-        package = json.loads(files[root + "package.json"][0], object_pairs_hook=reject_duplicates)
-        if package.get("name") != "@esbuild/darwin-" + cpu or package.get("cpu") != [cpu] or package.get("os") != ["darwin"]:
-            raise ValueError("esbuild package architecture differs")
-        packages.append(package)
-    for package, cpu in zip(packages, ("arm64", "x64")):
-        if package.get("description") != f"The darwin-{cpu} binary for esbuild, a JavaScript bundler.":
-            raise ValueError("esbuild package description differs")
-    if {k: v for k, v in packages[0].items() if k not in ("name", "cpu", "description")} != {
-            k: v for k, v in packages[1].items() if k not in ("name", "cpu", "description")}:
-        raise ValueError("esbuild package versions or metadata differ")
-    for relative in expected:
-        left, right = arm[roots[0] + relative], intel[roots[1] + relative]
-        if relative == "bin/esbuild":
-            arm[roots[1] + relative] = left
-            intel[roots[0] + relative] = right
-        else:
-            arm[roots[1] + relative] = right
-            intel[roots[0] + relative] = left
-    for root in roots:
-        for directory in (root.rstrip("/"), root + "bin"):
-            arm_dirs.add(directory)
-            intel_dirs.add(directory)
     lock_path = "ui/node_modules/.package-lock.json"
     locks = [json.loads(files[lock_path][0], object_pairs_hook=reject_duplicates) for files in (arm, intel)]
-    package_keys = ["node_modules/@esbuild/darwin-arm64", "node_modules/@esbuild/darwin-x64"]
-    entries = [lock["packages"].pop(key) for lock, key in zip(locks, package_keys)]
+    combined = {}
+    for label, stem, binary, expected in NPM_BINARIES:
+        roots = [f"ui/node_modules/{stem}{cpu}/" for cpu in ("arm64", "x64")]
+        paths = [{name[len(root):] for name in files if name.startswith(root)}
+                 for files, root in zip((arm, intel), roots)]
+        if paths[0] != paths[1] or not paths[0] >= {"package.json", "README.md", binary} or (
+                expected and paths[0] != expected):
+            raise ValueError(f"universal application leg has incomplete {label} package")
+        packages = []
+        for files, root, cpu in zip((arm, intel), roots, ("arm64", "x64")):
+            package = json.loads(files[root + "package.json"][0], object_pairs_hook=reject_duplicates)
+            if package.get("name") != stem + cpu or package.get("cpu") != [cpu] or package.get("os") != ["darwin"]:
+                raise ValueError(f"{label} package architecture differs")
+            packages.append(package)
+        varying = {"name", "cpu"}
+        if label == "esbuild":
+            varying.add("description")
+            for package, cpu in zip(packages, ("arm64", "x64")):
+                if package.get("description") != f"The darwin-{cpu} binary for esbuild, a JavaScript bundler.":
+                    raise ValueError("esbuild package description differs")
+        if {k: v for k, v in packages[0].items() if k not in varying} != {
+                k: v for k, v in packages[1].items() if k not in varying}:
+            raise ValueError(f"{label} package versions or metadata differ")
+        for relative in sorted(paths[0]):
+            left, right = arm[roots[0] + relative], intel[roots[1] + relative]
+            if relative == binary:
+                arm[roots[1] + relative] = left
+                intel[roots[0] + relative] = right
+                continue
+            if relative not in ("package.json", "README.md") and left != right:
+                raise ValueError(f"{label} package file differs between architectures: {relative}")
+            arm[roots[1] + relative] = right
+            intel[roots[0] + relative] = left
+        for root in roots:
+            for relative in paths[0]:
+                for directory in Path(root + relative).parents:
+                    if str(directory).startswith(root.rstrip("/")):
+                        arm_dirs.add(str(directory))
+                        intel_dirs.add(str(directory))
+        for lock, package, cpu in zip(locks, packages, ("arm64", "x64")):
+            entry = lock["packages"].pop(f"node_modules/{stem}{cpu}")
+            if entry.get("version") != package["version"] or entry.get("cpu") != package["cpu"] or entry.get("os") != ["darwin"]:
+                raise ValueError(f"npm {label} lock differs from package")
+            combined[f"node_modules/{stem}{cpu}"] = entry
     if locks[0] != locks[1] or arm[lock_path][1] != intel[lock_path][1]:
-        raise ValueError("npm installed lock differs outside esbuild architecture packages")
-    for key, entry, package in zip(package_keys, entries, packages):
-        if entry.get("version") != package["version"] or entry.get("cpu") != package["cpu"] or entry.get("os") != ["darwin"]:
-            raise ValueError("npm esbuild lock differs from package")
-        locks[0]["packages"][key] = entry
+        raise ValueError("npm installed lock differs outside the architecture packages")
+    locks[0]["packages"].update(combined)
     arm[lock_path] = intel[lock_path] = (json_bytes(locks[0]), arm[lock_path][1])
 
 
@@ -222,7 +240,7 @@ def combine_archive(arm: Path, intel: Path, output: Path) -> dict[str, object]:
         if metadata != {key: value for key, value in intel_metadata.items() if key not in ("files", "target")}:
             raise ValueError("SDK profile or source metadata differs between universal legs")
         special = {"metadata.json", "node/provenance.json"}
-        reconcile_esbuild(arm_files, intel_files, arm_dirs, intel_dirs)
+        reconcile_npm_binaries(arm_files, intel_files, arm_dirs, intel_dirs)
     if set(arm_files) != set(intel_files) or arm_dirs != intel_dirs:
         missing_arm = sorted(set(intel_files) - set(arm_files))
         missing_intel = sorted(set(arm_files) - set(intel_files))
