@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import http.server
 import io
 import json
 import os
@@ -19,6 +20,7 @@ from pathlib import Path
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -318,6 +320,115 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
             builder.check_payload(files | {"lib/cmake/RmlUi/RmlUiConfig.cmake"})
         with self.assertRaises(ArtifactError):
             builder.check_payload(files | {"include/RmlUi/Core/Other.txt"})
+
+
+class PinnedDownloadTest(unittest.TestCase):
+    """Runs rmlui/cmake/VellumDownloadPinned.cmake against a local server."""
+
+    MODULE = (Path(__file__).resolve().parent.parent / "rmlui" / "cmake"
+              / "VellumDownloadPinned.cmake")
+    BODY = b"pinned header\n"
+
+    def download(self, answers: list[tuple[int, bytes]], existing: bytes | None = None,
+                 call: str | None = None):
+        """Serve `answers` in order, repeating the last one. `call` replaces the
+        direct call to the helper; it may use @URL@, @FILE@, @DIR@ and @SHA256@."""
+        requests = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                status, body = answers[min(len(requests), len(answers) - 1)]
+                requests.append(self.path)
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                target = root / "out" / "header.h"
+                if existing is not None:
+                    target.parent.mkdir()
+                    target.write_bytes(existing)
+                script = root / "run.cmake"
+                text = call or 'vellum_download_pinned("@URL@/header.h" "@FILE@" "@SHA256@")\n'
+                for name, value in {
+                        "@URL@": f"http://127.0.0.1:{server.server_port}",
+                        "@FILE@": target.as_posix(),
+                        "@DIR@": target.parent.as_posix(),
+                        "@SHA256@": hashlib.sha256(self.BODY).hexdigest()}.items():
+                    text = text.replace(name, value)
+                script.write_text(f'include("{self.MODULE.as_posix()}")\n{text}', encoding="utf-8")
+                environment = os.environ | {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}
+                result = subprocess.run(
+                    ["cmake", "-DVELLUM_DOWNLOAD_RETRY_SECONDS=0", "-P", str(script)],
+                    env=environment, capture_output=True, text=True, timeout=120)
+                left = {path.name: path.read_bytes()
+                        for path in (root / "out").glob("*")}
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+        return result, left, len(requests)
+
+    def test_a_failed_attempt_is_tried_again(self) -> None:
+        result, left, requests = self.download(
+            [(503, b"busy"), (429, b"slow down"), (200, self.BODY)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(left, {"header.h": self.BODY})
+        self.assertEqual(requests, 3)
+
+    def test_a_file_left_by_a_failed_download_is_replaced(self) -> None:
+        for stale in (b"", b"404: Not Found"):
+            with self.subTest(stale=stale):
+                result, left, requests = self.download([(200, self.BODY)], existing=stale)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(left, {"header.h": self.BODY})
+                self.assertEqual(requests, 1)
+
+    def test_a_matching_file_is_not_downloaded_again(self) -> None:
+        result, left, requests = self.download([(503, b"busy")], existing=self.BODY)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(left, {"header.h": self.BODY})
+        self.assertEqual(requests, 0)
+
+    def test_the_rmlui_configure_replaces_a_stale_header(self) -> None:
+        """Runs the real stb block, which must not skip the helper for a file that exists."""
+        source = (self.MODULE.parent / "VellumRmlUiDependencies.cmake").read_text(encoding="utf-8")
+        block = source[source.index("    # stb_image_write, used only"):
+                       source.index("    set(VELLUM_RMLUI_STB_INCLUDE_DIR ")]
+        directory = 'set(_stb_dir "${CMAKE_CURRENT_BINARY_DIR}/_deps/vellum_rmlui_stb")'
+        url = "https://raw.githubusercontent.com/nothings/stb/${VELLUM_RMLUI_STB_COMMIT}"
+        self.assertEqual((block.count(directory), block.count(url)), (1, 1))
+        block = block.replace(directory, 'set(_stb_dir "@DIR@")').replace(url, "@URL@")
+        block = block.replace("stb_image_write.h", "header.h")
+        result, left, requests = self.download(
+            [(200, self.BODY)], existing=b"",
+            call='set(VELLUM_RMLUI_STB_IMAGE_WRITE_SHA256 "@SHA256@")\n' + block)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(left, {"header.h": self.BODY})
+        self.assertEqual(requests, 1)
+
+    def test_giving_up_leaves_no_file(self) -> None:
+        result, left, requests = self.download([(503, b"busy")])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("in 5 attempts", " ".join(result.stderr.split()))
+        self.assertEqual(left, {})
+        self.assertEqual(requests, 5)
+
+    def test_wrong_bytes_are_refused_at_once(self) -> None:
+        result, left, requests = self.download([(200, b"something else\n")])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match its pinned SHA-256", " ".join(result.stderr.split()))
+        self.assertEqual(left, {})
+        self.assertEqual(requests, 1)
 
 
 if __name__ == "__main__":
