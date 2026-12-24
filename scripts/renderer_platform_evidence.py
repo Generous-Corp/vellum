@@ -273,8 +273,11 @@ def open_with_retry(url: str, timeout: float, *, sleep: Callable[[float], None] 
     redirects and other hosts, and no message here includes it.
     """
     request = urllib.request.Request(url)
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    token = os.environ.get("GH_TOKEN", "").strip() or os.environ.get("GITHUB_TOKEN", "").strip()
     if token and url.startswith(API_HOST):
+        if not re.fullmatch(r"[!-~]+", token):
+            # The HTTP client refuses such a header with an error that quotes it.
+            raise OSError("the GitHub token has whitespace or unprintable characters in it")
         request.add_unredirected_header("Authorization", f"Bearer {token}")
     for delay in (*RETRY_DELAYS, None):
         try:

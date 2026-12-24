@@ -1033,6 +1033,29 @@ class FetchTest(unittest.TestCase):
                     self.assertEqual(request.headers, {})
         self.assertIsNone(self.fetch([b"{}"])[1][0].get_header("Authorization"))
 
+    def test_a_token_with_a_newline_is_cleaned_or_refused_and_never_shown(self) -> None:
+        for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+            with self.subTest(name=name):
+                result, (request,), _, _ = self.fetch([b"{}"], **{name: f"{self.TOKEN}\n"})
+                self.assertEqual(result, b"{}")
+                self.assertEqual(request.unredirected_hdrs["Authorization"], f"Bearer {self.TOKEN}")
+        _, (request,), _, _ = self.fetch([b"{}"], GH_TOKEN="\n", GITHUB_TOKEN=self.TOKEN)
+        self.assertEqual(request.unredirected_hdrs["Authorization"], f"Bearer {self.TOKEN}")
+        # The real client must not see these: it quotes a refused header in its error.
+        for token in ("ghs_planted\nsecond", "ghs_planted\r\nsecond", "ghs_planted second", "ghs_planted\u2028second"):
+            with self.subTest(token=token):
+                output = io.StringIO()
+                with patch.dict(os.environ, {"GH_TOKEN": token}, clear=True), \
+                        contextlib.redirect_stderr(output), contextlib.redirect_stdout(output):
+                    with self.assertRaises(OSError) as raised:
+                        evidence.open_with_retry(self.API, 60)
+                    self.assertEqual(evidence.main(["verify", "--release", RELEASE, "--platform", "linux-x64"]), 2)
+                self.assertEqual(str(raised.exception), "the GitHub token has whitespace or unprintable characters in it")
+                self.assertIsNone(raised.exception.__context__)
+                self.assertIn("the GitHub token has whitespace", output.getvalue())
+                for part in ("ghs_planted", "second", "Bearer"):
+                    self.assertNotIn(part, f"{raised.exception!r}{output.getvalue()}")
+
     def test_a_transient_failure_is_retried_a_bounded_number_of_times(self) -> None:
         for failure in (403, 429, 500, 503, urllib.error.URLError("reset"), TimeoutError("slow"),
                         http.client.IncompleteRead(b"", 5)):
