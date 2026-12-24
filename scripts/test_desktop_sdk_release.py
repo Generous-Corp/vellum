@@ -613,6 +613,14 @@ class SourcePin(unittest.TestCase):
             with self.subTest(listed=listed):
                 self.assertIn("no linux-x64 closure record", self.materialize("linux-x64").stderr)
 
+    def test_each_desktop_leg_fetches_its_own_archive_and_the_others_the_mac_one(self) -> None:
+        wanted = {**{name: name for name in PLATFORMS}, "darwin-arm64": "darwin-arm64", "darwin-x64": "darwin-arm64",
+                  "android-arm64": "darwin-arm64"}
+        for platform, archive in wanted.items():
+            done = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/sdk_release_matrix.py"), "view-audio-platform"],
+                                  env={**os.environ, "RELEASE_PLATFORM": platform}, capture_output=True, text=True, check=True)
+            self.assertEqual(done.stdout, f"{archive}\n")
+
     def test_the_archive_path_comes_from_this_jobs_receipt(self) -> None:
         fetched = self.root / "pulp-view-audio"
         fetched.mkdir()

@@ -375,6 +375,8 @@ class Runner:
             # Job-level env of the jobs these steps belong to, as a tag push sets it.
             "VELLUM_TARGET_SHA": commit, "VELLUM_GIT_BASE": ZERO,
             "RELEASE_TAG": tag, "SOURCE_COMMIT": commit,
+            # The replay runs on a Mac, so it takes the place of that leg of the SDK checks.
+            "RELEASE_PLATFORM": "darwin-arm64",
         }
 
     def run(self, check: Check, workflow: str) -> bool:

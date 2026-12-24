@@ -500,13 +500,13 @@ PULP_VIEW_AUDIO_RELEASE_FETCH = """      - name: Fetch and verify the pinned Pul
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VIEW_AUDIO_PLATFORM: ${{ (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'windows-')) && matrix.platform || 'darwin-arm64' }}
         run: |
           set -euo pipefail
+          platform="$(python3 -I scripts/sdk_release_matrix.py view-audio-platform)"
           python3 tools/mirror/fetch_view_audio_archive.py \\
             --root "$RUNNER_TEMP/release-source-pin" \\
             --repository Generous-Corp/pulp \\
-            --platform "$VIEW_AUDIO_PLATFORM" \\
+            --platform "$platform" \\
             --output-dir "$RUNNER_TEMP/pulp-view-audio" \\
             --json > "$RUNNER_TEMP/pulp-view-audio-archive.json"
           view_audio="$(python3 -I scripts/sdk_release_matrix.py view-audio-archive)"
