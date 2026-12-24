@@ -184,6 +184,35 @@ void end_press_and_repaint(VellumMirrorView* view, vellum::view::MouseButton but
         _deferredClickAlive->store(false);
 }
 
+- (void)cancelHeldPress {
+    const ScopedKeepAlive keep_alive(self);
+    vellum::view::View* root = self.rootView;
+    if (!root) return;
+    vellum::view::View* target = _dragTargetCapture.live_in(*root);
+    _dragTargetCapture.reset();
+    _pointerCoalescer.reset();
+    // A press that a gesture recognizer took has no target, but the recognizer
+    // still has to hear that it ended.
+    const auto& presses = root->tree_interaction().pressed_targets;
+    const bool left_down = std::any_of(presses.begin(), presses.end(), [](const auto& press) {
+        return press.button == vellum::view::MouseButton::left;
+    });
+    if (!target && presses.empty()) return;
+    auto point = _relativeMouseWindowPoint;
+    if (self.pointTransform) point = self.pointTransform(point);
+    try {
+        vellum::view::cancel_host_press(*root, point,
+                                        modifiers_from_ns_flags(NSEvent.modifierFlags), target,
+                                        target || left_down ? vellum::view::MouseButton::left
+                                                            : vellum::view::MouseButton::none,
+                                        1, /*buttons_lost=*/true);
+    } catch (const std::exception& e) {
+        std::cerr << "MacWindowHost press cancel error: " << e.what() << "\n";
+    } catch (...) {
+        std::cerr << "MacWindowHost press cancel error: unknown exception\n";
+    }
+}
+
 - (void)setRelativeMouseMode:(BOOL)enabled {
     _relativeMouseMode = enabled;
 }
