@@ -112,6 +112,12 @@ class GpuMirrorValidation(unittest.TestCase):
                 toolchain = FakeToolchain()
                 toolchain.install(consumer["validate_installed_mirror"].__globals__)
                 (root / "work").mkdir()
+                if target.startswith("android-"):
+                    # It has no installed consumer yet, so nothing may vouch for it.
+                    with self.assertRaisesRegex(consumer["ValidationError"], "no installed-consumer toolchain"):
+                        consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
+                    self.assertFalse(toolchain.mentions("--consumer-build"))
+                    continue
                 evidence = consumer["validate_gpu_mirror_sdk"](verification_of(archive), archive, root / "work")
                 self.assertTrue(all(evidence["checks"].values()), evidence["checks"])
                 self.assertEqual((evidence["target"], evidence["mirror"]["origin_commit"]), (target, ORIGIN))
