@@ -1,4 +1,4 @@
-#include <pulp/render/gpu_compute.hpp>
+#include <vellum/render/gpu_compute.hpp>
 
 // This file contains no Skia. It needs Dawn (webgpu_cpp.h) and nothing else.
 // Dawn happens to be *delivered* by the Skia prebuilt slice on native, which is
@@ -8,8 +8,8 @@
 #ifdef GPU_HAS_DAWN
 
 #include "webgpu/webgpu_cpp.h"
-#include <pulp/render/gpu_diagnostics.hpp>
-#include <pulp/runtime/log.hpp>
+#include <vellum/render/gpu_diagnostics.hpp>
+#include <vellum/runtime/log.hpp>
 
 // Dawn's *native* instance factory, and the seam that installs Dawn's
 // process-global proc table before it is used. emdawnwebgpu implements webgpu.h
@@ -17,7 +17,7 @@
 // for the two-arm seam.
 #if !defined(__EMSCRIPTEN__)
 #include "dawn/native/DawnNative.h"
-#include <pulp/render/gpu_proc_installer.hpp>
+#include <vellum/render/gpu_proc_installer.hpp>
 #endif
 
 #include "gpu_compute_pool.hpp"
@@ -42,10 +42,10 @@
 #include <vector>
 
 #ifdef GPU_BENCHMARK
-#include <pulp/render/bench/perf_counters.hpp>
+#include <vellum/render/bench/perf_counters.hpp>
 #endif
 
-namespace pulp::render {
+namespace vellum::render {
 
 // ── WGSL Compute Shaders ────────────────────────────────────────────────────
 
@@ -4950,17 +4950,17 @@ std::unique_ptr<GpuCompute> GpuCompute::create() {
     return std::make_unique<DawnGpuCompute>();
 }
 
-} // namespace pulp::render
+} // namespace vellum::render
 
 #else // !GPU_HAS_DAWN
 
-namespace pulp::render {
+namespace vellum::render {
 
 // Stub when Dawn/Skia not available
 std::unique_ptr<GpuCompute> GpuCompute::create() {
     return nullptr;
 }
 
-} // namespace pulp::render
+} // namespace vellum::render
 
 #endif
