@@ -92,7 +92,7 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
             staged = Path(directory) / "consumer"
             consumer.stage_consumer(staged)
             self.assertEqual({p.name for p in staged.iterdir()}, {
-                *consumer.CONSUMER_FILES, "ios_au_editor_controller_test.mm", "run_ios_sim.sh"})
+                *consumer.CONSUMER_FILES, *consumer.FRAMEWORK_SOURCES, "run_ios_sim.sh"})
             cmake = (staged / "CMakeLists.txt").read_text()
             self.assertIn("Vellum::IOSAUv3", cmake)
             for forbidden in ("VELLUM_MIRROR_BUILD", "add_subdirectory", str(ROOT),

@@ -40,7 +40,7 @@ vellum_ios_consumer(vellum-installed-ios-auv3 ios_au_editor_controller_test.mm)
 target_link_libraries(vellum-installed-ios-auv3 PRIVATE Vellum::IOSAUv3)
 
 # An app that opens a Vellum window and renders text through the GPU library.
-vellum_ios_consumer(vellum-installed-ios-app app_main.mm)
+vellum_ios_consumer(vellum-installed-ios-app ios_installed_app_test.mm)
 target_link_libraries(vellum-installed-ios-app PRIVATE
     Vellum::MirrorView_core Vellum::Gpu Vellum::DawnHeaders)
 
