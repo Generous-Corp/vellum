@@ -345,6 +345,19 @@ FRAMEWORK_TEST(a_hidden_editor_gives_back_its_gpu_memory) {
     CHECK(e.host->capture_back_buffer_png() == picture);
     CHECK(e.shows_scene());
     print("shown again", e.host->gpu_cache_usage());
+    // CLAP tells the plug-in that it is hidden and may leave the window as it
+    // is. The call right after a frame has to free that frame's memory too.
+    run_until([] { return false; }, 0.2);
+    CHECK(e.host->present_first_frame());
+    e.host->release_gpu_caches();
+    print("released", e.host->gpu_cache_usage());
+    CHECK(run_until(freed, 5));
+    CHECK(IsWindowVisible(e.window()));
+    e.root.left = 0x3050F0;
+    const auto changed = e.host->capture_back_buffer_png();
+    CHECK(!changed.empty() && changed != picture);
+    CHECK(e.shows_scene());
+    e.root.left = 0xC02040;
     // Without a parent there is no GPU surface, and so no memory.
     e.host->detach();
     CHECK(e.host->gpu_cache_usage().budgeted == 0);
