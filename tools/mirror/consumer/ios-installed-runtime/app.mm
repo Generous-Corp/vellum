@@ -4,6 +4,8 @@
 //   wrong-colour  the same with a cyan top-left corner, which the test must reject
 //   viewport      the same, letterboxed by a design viewport
 //   cancel        the same, with a UIKit recognizer that takes over touches held for a second
+//   dropdown      the same, with a dropdown whose open list covers the button
+//   popover       the same, with an open popover that covers the button
 //   editor        the same page in the plug-in editor host, as an AUv3 shows it
 //   scene         a graphics scene on SkiaDawnSurface, without the window host
 //   uikit         plain UIViews, to show that the test reads a screenshot correctly
@@ -14,6 +16,7 @@
 #include <vellum/graphics/skia_dawn_surface.hpp>
 #include <vellum/view/gesture.hpp>
 #include <vellum/view/plugin_view_host.hpp>
+#include <vellum/view/ui_components.hpp>
 #include <vellum/view/widgets.hpp>
 #include <vellum/view/window_host.hpp>
 
@@ -53,6 +56,11 @@ struct Slider : vv::View {
     bool held = false;
 };
 
+struct Popover : vv::View {
+    std::function<void()> pressed;
+    void on_mouse_down(vv::Point) override { pressed(); }
+};
+
 // Four different corners, so a flip, a rotation or swapped channels all show. The
 // white card holds an emoji, a code point no font has, a button, a slider and a
 // strip that changes colour for as long as frames are drawn.
@@ -66,17 +74,37 @@ struct Page {
     vv::View* corners[4] = {};
     vv::View* card = nullptr;
     vv::View* strip = nullptr;
+    Slider* slider = nullptr;
     bool pressed = false;
     int ticks = 0;
 
-    explicit Page(bool wrong_colour) {
-        const std::uint32_t colours[] = {wrong_colour ? 0x00FFFFU : 0xFF0000U, 0x00FF00U,
+    explicit Page(const std::string& mode) {
+        const std::uint32_t colours[] = {mode == "wrong-colour" ? 0x00FFFFU : 0xFF0000U, 0x00FF00U,
                                          0x0000FFU, 0xFFFF00U};
         for (int i = 0; i < 4; ++i) corners[i] = add(root, std::make_unique<vv::View>(), colours[i]);
         card = add(root, std::make_unique<Fixed>(), 0xFFFFFF);
         root.place = [this] { place(root.bounds().width / 2, root.bounds().height / 2); };
         label("\xF0\x9F\x8C\x88", 20);  // U+1F308 rainbow
         label("\xCD\xB8", 130);         // U+0378, unassigned
+        // Behind the button in the tree, so only overlay routing puts them in front.
+        Popover* popover = nullptr;
+        if (mode == "dropdown") {
+            auto child = std::make_unique<vv::ComboBox>();
+            child->set_items({"One", "Two", "Three"});
+            child->on_change = [this](int index) { if (index == 1) recolour(*slider, 0x00FFFF); };
+            child->set_bounds({20, 60, 200, 40});
+            card->add_child(std::move(child));
+        } else if (mode == "popover") {
+            auto child = std::make_unique<Popover>();
+            popover = child.get();
+            add(*card, std::move(child), 0xFF8000);
+            popover->set_bounds({15, 105, 210, 50});
+            popover->pressed = [this] { recolour(*slider, 0x00FFFF); };
+            popover->on_overlay_dismissed = [this, popover] {
+                popover->set_visible(false);
+                root.request_repaint();
+            };
+        }
         auto* button = add(*card, std::make_unique<vv::View>(), 0x808080);
         button->set_bounds({20, 110, 200, 40});
         button->on_click = [this, button] {
@@ -86,13 +114,14 @@ struct Page {
         };
         // A recognizer that has not claimed the touch must not stop the drag.
         auto child = std::make_unique<Slider>();
-        auto* slider = child.get();
+        slider = child.get();
         add(*card, std::move(child), 0x808080);
         slider->set_bounds({20, 160, 200, 40});
         slider->add_gesture_recognizer(std::make_unique<vv::LongPressRecognizer>())
-            .on_began = [slider](vv::GestureRecognizer&) { slider->held = true; };
+            .on_began = [this](vv::GestureRecognizer&) { slider->held = true; };
         strip = add(*card, std::make_unique<vv::View>(), 0x000000);
         strip->set_bounds({20, 210, 200, 20});
+        if (popover) popover->claim_overlay();
     }
 
     static vv::View* add(vv::View& parent, std::unique_ptr<vv::View> child, std::uint32_t rgb) {
@@ -180,7 +209,7 @@ struct Page {
     const auto width = static_cast<std::uint32_t>(self.bounds.size.width);
     const auto height = static_cast<std::uint32_t>(self.bounds.size.height);
     if (!_host) {
-        _page = std::make_unique<Page>(false);
+        _page = std::make_unique<Page>("editor");
         vv::PluginViewHost::Options options;
         options.size = {width, height};
         options.use_gpu = true;
@@ -239,7 +268,7 @@ struct Page {
         [self.window makeKeyAndVisible];
         return;
     }
-    _page = std::make_unique<Page>([mode isEqualToString:@"wrong-colour"]);
+    _page = std::make_unique<Page>(mode.UTF8String);
     vv::WindowOptions window;
     window.use_gpu = true;
     _host = vv::WindowHost::create(_page->root, window);

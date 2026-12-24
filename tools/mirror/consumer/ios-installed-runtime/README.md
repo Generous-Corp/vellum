@@ -16,6 +16,8 @@ frame that never reached the screen.
 | `testTouchReachesTheViewUnderTheFinger` | a tap and a drag each reach only their own view |
 | `testRecognizerTakesOverAHeldTouch` | a gesture recognizer claims a held touch, and the view under it is told |
 | `testCancelledTouch` | a touch UIKit cancels is not a click, and the next tap still works |
+| `testDropdownCoversTheViewUnderIt` | a tap on an open dropdown's row does not press the button behind it; a tap outside closes it |
+| `testPopoverCoversTheViewUnderIt` | an open popover gets the press, not the button behind it; a tap outside closes it |
 | `testRotation` | correct corners and touches in landscape, and after turning back |
 | `testBackgroundAndForeground` | three trips to the home screen, each followed by a touch and new frames |
 | `testDesignViewportMapsTouches` | a letterboxed page, with touches mapped into it |

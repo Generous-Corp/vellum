@@ -9,7 +9,10 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <vellum/view/overlay_dismissal.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
+#include <vellum/view/ui_components.hpp>
 
 namespace {
 
@@ -55,6 +58,9 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
     // to the gesture owner (mirrors the mac plugin host's _dragTarget, but
     // per-pointer for multi-touch).
     std::unordered_map<int, vellum::view::ViewCapture> _dragTargets;
+    // Pointers whose press was offered to the gesture recognizers. An open dropdown
+    // or overlay keeps its touches from recognizers on the views underneath.
+    std::unordered_set<int> _gesturePointers;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -96,6 +102,26 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
              .altitude_angle = event.altitude_angle, .azimuth_angle = event.azimuth_angle});
 }
 
+// What an open dropdown or overlay does with a press. Both paint above the tree, so
+// hit_test alone would find the view underneath. Sets `target` when one takes it.
+// Returns NO when the press must go no further.
+- (BOOL)routeToOverlay:(vellum::view::Point)point target:(vellum::view::View**)target {
+    vellum::view::View* root = self.rootView;
+    if (auto* combo = vellum::view::enabled_open_popup_in(*root)) {
+        float x = 0, y = 0, w = 0, h = 0;
+        if (combo->dropdown_window_rect(x, y, w, h) &&
+            vellum::view::Rect{x, y, w, h}.contains(point)) {
+            *target = combo;
+            return YES;
+        }
+    }
+    // This can dismiss an overlay, and the app may close the editor in response.
+    const auto overlay = vellum::view::route_press_to_active_overlay(*root, point);
+    if (!self.rootView || overlay.consume_press) return NO;
+    if (overlay.routing == vellum::view::OverlayPressRouting::routed) *target = overlay.target;
+    return YES;
+}
+
 // ── Touch → Vellum View hit_test + JS pointer/mouse dispatch ──────────────────
 // Mirrors the mac editor host's pointer handlers: hit_test on
 // down, capture a per-pointer drag target, fire on_mouse_event (→ JS
@@ -112,11 +138,21 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
         auto me = ios_mouse_event_from_touch(self, touch, pid, /*is_down=*/true,
                                              self.pointTransform);
         me.phase = vellum::view::MousePhase::press;
-        if (vellum::view::should_yield_to_gesture(*root, me)) continue;
-        vellum::view::View* target = root->hit_test(me.window_position);
+        vellum::view::View* target = nullptr;
+        if (![self routeToOverlay:me.window_position target:&target]) continue;
+        if (!target) {
+            _gesturePointers.insert(pid);
+            if (vellum::view::should_yield_to_gesture(*root, me)) continue;
+            target = root->hit_test(me.window_position);
+        }
         if (!target) continue;
         auto& capture = _dragTargets[pid];
         capture.set(target);
+        // Closes an open dropdown that this press is outside of.
+        vellum::view::ComboBox::notify_global_click(target);
+        if (!self.rootView) return;
+        target = capture.live_in(*root);
+        if (!target) { _dragTargets.erase(pid); continue; }
         if (target->focusable()) target->claim_input_focus();
         target = capture.live_in(*root);
         if (!target) { _dragTargets.erase(pid); continue; }
@@ -150,7 +186,7 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
         auto me = ios_mouse_event_from_touch(self, touch, pid, /*is_down=*/true,
                                              self.pointTransform);
         me.phase = vellum::view::MousePhase::drag;
-        if (vellum::view::should_yield_to_gesture(*root, me)) {
+        if (_gesturePointers.count(pid) && vellum::view::should_yield_to_gesture(*root, me)) {
             [self handOffTouch:pid at:me];
             continue;
         }
@@ -201,7 +237,7 @@ vellum::view::MouseEvent ios_mouse_event_from_touch(
         };
         vellum::view::View* target =
             (root && it != _dragTargets.end()) ? live_target() : nullptr;
-        if (root) {
+        if (root && _gesturePointers.erase(pid)) {
             auto gesture_me = ios_mouse_event_from_touch(self, touch, pid, /*is_down=*/false,
                                                         self.pointTransform);
             gesture_me.is_cancelled = cancelled;
