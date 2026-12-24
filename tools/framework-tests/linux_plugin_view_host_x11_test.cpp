@@ -537,9 +537,9 @@ FRAMEWORK_TEST(x11_a_press_a_drag_a_release_or_a_key_may_destroy_the_editor) {
         Display* display = open_input_display();
         if (!display) return;
         Editor editor(display);
-        auto* probe = editor.add<Probe>({0, 0, 400, 300});
+        auto* pad = editor.add<vellum::view::View>({0, 0, 400, 300});
         int calls = 0;
-        probe->on_pointer_event = [&](const vellum::view::MouseEvent& event) {
+        pad->on_pointer_event = [&](const vellum::view::MouseEvent& event) {
             if (event.phase != phase) return;
             ++calls;
             editor.host.reset();

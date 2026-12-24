@@ -745,6 +745,9 @@ private:
         const auto alive = pointer_.alive_token();
         gpu_given_up_ = false;
         gpu_loss_.reset();
+#if SK_MILESTONE >= 160
+        retry_.cancel();  // the next frame need not wait for the last one's retry
+#endif
         start_gpu();
         return *alive;
     }
