@@ -1254,6 +1254,27 @@ class WindowsInertnessTest(unittest.TestCase):
         with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinal 2"):
             self.run_verify()
 
+    def test_a_windows_dll_may_be_imported_by_number(self):
+        def consume(*libraries):
+            self.canvas.write_bytes(pe_fixture(exports=(self.canvas_export,), imports=tuple(
+                (library, (412,)) for library in libraries)))
+        consume(b"COMCTL32.dll", b"OLEAUT32.dll", b"SHELL32.dll", b"WS2_32.dll")
+        proof = self.run_verify()
+        self.assertTrue(all(proof["checks"].values()), proof["checks"])
+        # Control: the same number from any other DLL could be a hidden symbol.
+        for other in (b"pulp.dll", b"comctl32.dll.dll", b"user32.dll"):
+            with self.subTest(other):
+                consume(b"COMCTL32.dll", other)
+                with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinal 412"):
+                    self.run_verify()
+
+    def test_a_packaged_dll_named_like_a_windows_one_still_needs_the_name(self):
+        packaged = self.canvas.with_name("comctl32.dll")
+        packaged.write_bytes(pe_fixture(exports=(self.canvas_export,)))
+        self.consumer.write_bytes(pe_fixture(dll=False, imports=((b"comctl32.dll", (412,)),)))
+        with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinal 412"):
+            self.run_verify()
+
     def test_malformed_pe_is_unusable(self):
         self.canvas.write_bytes(self.canvas.read_bytes()[:0x220])
         with self.assertRaisesRegex(vi.EvidenceError, "truncated PE section"):
