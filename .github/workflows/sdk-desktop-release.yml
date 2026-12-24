@@ -2,11 +2,13 @@ name: Desktop SDK producer
 
 # Builds the Linux and Windows SDKs a release publishes. A release tag, or a
 # release dry-run tag, builds every leg that DESKTOP_RELEASE_LEGS in
-# scripts/sdk_target_profile.py enables at that commit. Every
-# leg is disabled today, and sdk-release.yml does not read this run yet.
+# scripts/sdk_target_profile.py enables at that commit. sdk-release.yml reads
+# the same table from the tag, waits for this run, and refuses the release when
+# an enabled leg failed or is missing.
 #
 # A manual run builds one leg of a commit on main, enabled or not, and checks the
-# installed SDK itself. The release does that for a tagged build.
+# installed SDK itself. The release does that for a tagged build. It cannot
+# supply a release: sdk-release.yml accepts only a run a push of the tag started.
 on:
   push:
     tags: ['v[0-9]*', 'dry-run/**']
@@ -68,7 +70,7 @@ jobs:
           printf 'platforms=%s\n' "$platforms" | tee -a "$GITHUB_OUTPUT"
 
   build:
-    # The renderer binding records this job name.
+    # sdk-release.yml finds each leg's job by this name.
     name: sdk-${{ matrix.platform }}-release
     needs: select
     if: needs.select.outputs.platforms != '[]'
@@ -123,7 +125,8 @@ jobs:
         run: bash scripts/verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json "$SDK_PLATFORM"
 
       # Each platform is held to its own archive, whose name differs on Windows, so
-      # later steps read the path from the receipt.
+      # later steps read the path from the receipt. The release compares this receipt
+      # with the one its own fetch writes.
       - name: Fetch and verify the pinned Pulp view-audio archive
         shell: bash
         env:
