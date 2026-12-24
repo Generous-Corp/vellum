@@ -150,7 +150,6 @@ class LinuxStaging(unittest.TestCase):
             "GITHUB_REPOSITORY": "Generous-Corp/vellum",
             "SOURCE_COMMIT": self.row["head_sha"],
             "SOURCE_RUN_ID": str(self.row["run_id"]),
-            "DESKTOP_RUN_ID": str(self.row["run_id"]),
             "SOURCE_RUN_ATTEMPT": str(self.row["run_attempt"]),
             "RELEASE_VERSION": "0.2.12",
             "GITHUB_RUN_ID": "42",
