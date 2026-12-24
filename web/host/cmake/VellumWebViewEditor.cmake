@@ -61,7 +61,9 @@ function(vellum_add_web_editor name)
     if(_exported)
         string(PREPEND _exported ",")
     endif()
-    target_link_options(${name} PRIVATE
+    # Emscripten's 64 KB stack overflows on a JSON document 512 levels deep, which
+    # choc's parser accepts. A wasm stack cannot grow.
+    target_link_options(${name} PRIVATE "-sSTACK_SIZE=524288"
         "-sENVIRONMENT=web" "-sMODULARIZE=1" "-sEXPORT_ES6=1" "-sALLOW_MEMORY_GROWTH=1" "--no-entry"
         "-sEXPORTED_FUNCTIONS=_malloc,_free${_exported}"
         "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,UTF8ToString,stringToNewUTF8,HEAPU8,HEAP32,HEAPF32"

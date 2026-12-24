@@ -15,6 +15,7 @@ def verify(page: Page) -> None:
     size = Path(__file__).with_name("window_host_test.html").stat().st_size
     page.expect("call('host_asset_bytes', 'number', '/window@host.html')", size, "the editor opens its asset")
     page.expect("call('host_asset_bytes', 'number', '/absent')", -1, "and no other")
+    page.expect("call('host_stack_bytes', 'number')", 512 * 1024, "the editor has the helper's stack")
     page.expect("call('host_open', 'number', '#absent')", 0, "a missing canvas opens no window")
     page.fixture("style('display', 'block')")
     page.expect("call('host_open', 'number', '#canvas')", 1, "a window opens")

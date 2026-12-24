@@ -139,7 +139,8 @@ editor.ccall("editor_open", null, ["string"], ["#canvas"]);
 The three files must stay in one folder, which need not be the page's. A page
 that keeps them apart passes its own `locateFile` to `create`.
 
-Each asset opens as `/<file name>`. An editor is single-threaded. SDKs carry only
+Each asset opens as `/<file name>`. An editor is single-threaded, with a 512 KB stack
+that `-sSTACK_SIZE` in its own link options changes. SDKs carry only
 Skia's scalar build, so an editor cannot be built against its SIMD one. To link the
 library into some other kind of target, use `Vellum::WebView` directly.
 

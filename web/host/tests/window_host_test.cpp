@@ -8,6 +8,7 @@
 #include <vellum/view/window_host.hpp>
 
 #include <emscripten/emscripten.h>
+#include <emscripten/stack.h>
 
 #include <cstdio>
 #include <memory>
@@ -74,6 +75,10 @@ int host_asset_bytes(const char* path) {
     const long size = std::ftell(file);
     std::fclose(file);
     return static_cast<int>(size);
+}
+
+EMSCRIPTEN_KEEPALIVE int host_stack_bytes() {
+    return static_cast<int>(emscripten_stack_get_base() - emscripten_stack_get_end());
 }
 
 EMSCRIPTEN_KEEPALIVE int host_open(const char* selector) {
