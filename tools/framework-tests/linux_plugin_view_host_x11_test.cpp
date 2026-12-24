@@ -452,8 +452,6 @@ FRAMEWORK_TEST(x11_the_plugin_timer_drives_the_clock_and_the_idle_work) {
     if (!display) return;
     Editor editor(display);
     auto* view = editor.add<Painted>({0, 0, 400, 300});
-    // The attach may have painted already, before this view was there.
-    view->request_repaint();
     CHECK(editor.root.frame_clock() != nullptr);
     if (editor.root.frame_clock() == nullptr) return;
     auto& clock = *editor.root.frame_clock();
@@ -461,7 +459,13 @@ FRAMEWORK_TEST(x11_the_plugin_timer_drives_the_clock_and_the_idle_work) {
 
     std::vector<float> steps;
     int left = 3;
-    clock.subscribe([&](float dt) { steps.push_back(dt); return --left > 0; });
+    clock.subscribe([&](float dt) {
+        steps.push_back(dt);
+        // The attach may have painted already, before this view was there. A
+        // request before the first tick would come back as a later Expose.
+        if (steps.size() == 1) view->request_repaint();
+        return --left > 0;
+    });
     editor.host->advance_frame(10.0);
     const int first_paints = view->paints;
     editor.host->advance_frame(10.1);
