@@ -1045,6 +1045,7 @@ class VerifyExtractionTests(unittest.TestCase):
             "tools/mirror/verify_mirror_inertness.py",
             "tools/mirror/test_verify_mirror_inertness.py",
             "tools/mirror/test_rename_mirror_namespace.py",
+            "tools/mirror/test_gpu_proc_installer_port.py",
         })
         self.assertEqual(verify_extraction.RENAMED_MIRROR_SCAN_ROOTS,
                          verify_extraction.EXPECTED_ACTIVE_ROOTS + ("components", "product", "tools", "web"))
