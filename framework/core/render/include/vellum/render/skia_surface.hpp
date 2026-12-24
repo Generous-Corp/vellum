@@ -40,7 +40,10 @@ enum class FrameOutcome {
     /// The native drawable could not be wrapped or blitted. Its contents are
     /// undefined; the surface should be recreated before the next attempt.
     recreate,
-    /// Submission failed. The surface is still usable — retry the frame.
+    /// Submission failed, or Dawn reported a validation or internal error during
+    /// it and so dropped its work. The surface is still usable — retry the frame.
+    /// Dawn reports these errors during the call. One that arrives later is
+    /// logged, and fails the frame being submitted when it arrives, if any.
     failed,
 };
 

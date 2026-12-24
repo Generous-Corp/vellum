@@ -38,7 +38,7 @@ Counters, once per drawn frame. Perfetto names each one `<counter> value`.
 | `graphics.damage_pixels`, `graphics.damage_rects` | Device pixels and rectangles repainted. A full repaint is the whole surface and one rectangle. |
 | `graphics.paint_commands_recorded`, `graphics.paint_commands_total` | Commands drawn this frame against all commands in the scene. |
 | `graphics.cpu_ms`, `graphics.present_wait_ms` | CPU time for the frame, and the part spent waiting for the swapchain. |
-| `graphics.gpu_ms` | GPU execution time, reported when the frame has finished: with the next frame or `finish()`. Absent on a device without timestamp queries. |
+| `graphics.gpu_ms` | GPU execution time, reported when the frame has finished: with the next frame or `finish()`. Metal hardware only; absent on other devices. |
 | `graphics.layer_count` | Offscreen layers opened by the frame. |
 | `graphics.cache.paragraphs.bytes`, `.gradients.bytes`, `.textures.bytes` | Bytes each cache holds after the frame. |
 | `graphics.cache.paragraphs.hit_rate`, `.gradients.hit_rate`, `.textures.hit_rate` | Hits over lookups in this frame, zero when there were none. |
