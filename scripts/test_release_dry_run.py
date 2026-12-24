@@ -1393,6 +1393,8 @@ class Gate(unittest.TestCase):
         gate = job_text("release-tag.yml", "dry-run-gate")
         self.assertNotIn("environment", gate)
         self.assertNotIn("secrets.", gate)
+        # Without the token no dry run is known to be green, and every push repeats one.
+        self.assertIn("        id: gate\n        env:\n          GH_TOKEN: ${{ github.token }}\n", gate)
         for status in dry.ACTIVE:
             self.assertIn(status, gate)
 
@@ -1904,6 +1906,38 @@ class GreenRehearsal(unittest.TestCase):
         self.assertIn("v0.1.10 is waiting for a green dry run", reason)
         self.history.git("tag", "v0.1.10", self.commit)
         self.assertIsNone(dry.waiting_release(root, self.commit))
+
+    def green(self, commit: str | None = None) -> str | None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return dry.already_green(self.history.root, commit or self.commit, "0.1.10", self.read)
+
+    def test_a_green_dry_run_of_the_same_source_is_not_repeated(self) -> None:
+        self.assertIsNone(self.green())
+        self.dry_run()
+        later = self.history.land(self.history.reconcile(self.commit))
+        for commit in (self.commit, later):
+            self.assertEqual(self.green(commit), DRY_TAG)
+        run, reason = dry.gate(self.history.root, "push", self.commit, later, [], "v0.1.10", DRY_TAG)
+        self.assertFalse(run)
+        self.assertIn(f"{DRY_TAG} already passed", reason)
+
+    def test_a_dry_run_starts_unless_the_newest_one_is_known_to_be_green(self) -> None:
+        self.dry_run("dry-run/v0.1.10/9-1")
+        self.dry_run("dry-run/v0.1.10/41-1", sdk_intel_release="failure")
+        self.assertIsNone(self.green())
+        self.finalized(finalize_sdk_release="failure")
+        self.assertIsNone(self.green())
+        self.finalized("in_progress", finalize_sdk_release=None)
+        self.assertIsNone(self.green())
+        self.finalized()
+        self.assertEqual(self.green(), DRY_TAG)
+        changed = self.history.land(self.history.reconcile(self.history.change("other source\n")))
+        self.assertIsNone(self.green(changed))
+        for error in (subprocess.CalledProcessError(4, "gh"), subprocess.TimeoutExpired("gh", 120),
+                      FileNotFoundError("gh"), KeyError("jobs"), ValueError("not JSON")):
+            with self.subTest(error=error), mock.patch.object(self, "read", side_effect=error):
+                self.assertIsNone(self.green())
+        self.assertTrue(dry.gate(self.history.root, "push", self.commit, self.commit, [], "v0.1.10", None)[0])
 
     def test_the_selector_job_can_read_runs_and_does_not_block_its_dry_run(self) -> None:
         select = job_text("release-tag.yml", "select-release-commit")

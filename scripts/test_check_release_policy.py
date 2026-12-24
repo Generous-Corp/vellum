@@ -1620,6 +1620,57 @@ class RunAllowlist(unittest.TestCase):
         missing = {key: value for key, value in policy.RUN_ALLOWLIST.items() if key != (name, "sign-release-tag")}
         self.assert_unsupported(policy.run_body_problems(name, text, missing))
 
+    def test_only_the_two_api_steps_of_the_dry_run_gate_hold_the_read_only_token(self) -> None:
+        name, job = policy.SIGNING_WORKFLOW, "dry-run-gate"
+        text = self.workflows[name]
+        start = text.index(f"\n  {job}:\n")
+        end = text.index("\n  dry-run-policy-check:\n")
+
+        def edit(old: str, new: str, source: str = text) -> list[str]:
+            body = source[start:end + len(source) - len(text)]
+            self.assertEqual(body.count(old), 1, old)
+            return policy.run_body_problems(name, source.replace(body, body.replace(old, new)))
+
+        gate = "          EVENT: ${{ github.event_name }}\n"
+        token = "          GH_TOKEN: ${{ github.token }}\n"
+        self.assertEqual(text[start:end].count(token + gate), 1)
+        without = text[:start] + text[start:end].replace(token + gate, gate) + text[end:]
+        # Only the committed shape passes.
+        only, = policy.RUN_ALLOWLIST[(name, job)]
+        self.assertEqual(only, policy.allowlist_entries(name, text)[job])
+        self.assertEqual([entry.get("env", {}).get("GH_TOKEN") for entry in only],
+                         [None, None, "${{ github.token }}", "${{ github.token }}"])
+        self.assertEqual(only[0]["job"]["permissions"], {"actions": "read", "contents": "read"})
+        refused = {
+            "the shape without the token": policy.run_body_problems(name, without),
+            "token on the checkout": edit("          persist-credentials: false\n",
+                                          "          persist-credentials: false\n        env:\n" + token),
+            "token on the job": edit("    runs-on: ubuntu-latest\n",
+                                     "    runs-on: ubuntu-latest\n    env:\n      GH_TOKEN: ${{ github.token }}\n"),
+            "token on a new step": edit("      - name: Decide whether", "      - name: Extra\n        env:\n" + token
+                                        + "        run: echo hi\n\n      - name: Decide whether"),
+            "another name": edit(gate, token.replace("GH_TOKEN", "GITHUB_TOKEN") + gate, without),
+            "a second token": edit(gate, "          OTHER: ${{ github.token }}\n" + gate),
+        }
+        for value in ("${{ secrets.GITHUB_TOKEN }}", "${{ secrets.OTHER }}", "${{ steps.app-token.outputs.token }}",
+                      "${{ github.token || secrets.OTHER }}", "${{github.token}}", "literal"):
+            refused[value] = edit(gate, token.replace("${{ github.token }}", value) + gate, without)
+        for old, new in (("      actions: read\n", "      actions: write\n"),
+                         ("      contents: read\n", "      contents: write\n"),
+                         ("      contents: read\n", "      contents: read\n      checks: read\n"),
+                         ("      contents: read\n", "      contents: read\n      issues: write\n")):
+            refused[new] = edit(old, new)
+        for case, problems in refused.items():
+            with self.subTest(case=case):
+                self.assert_unsupported(problems)
+        # No other job of the workflow may add the token to a step.
+        for other in ("select-release-commit", "release-policy-check", "sign-release-tag", "dry-run-policy-check",
+                      "sign-dry-run-tag"):
+            at = text.index("          persist-credentials: false\n", text.index(f"\n  {other}:\n"))
+            at += len("          persist-credentials: false\n")
+            with self.subTest(job=other):
+                self.assert_unsupported(policy.run_body_problems(name, text[:at] + "        env:\n" + token + text[at:]))
+
     def test_a_checkout_that_persists_credentials_makes_the_job_reviewed(self) -> None:
         # The HOLD at 5f84d49dd: actions/checkout leaves the Actions token in
         # Git's config unless persist-credentials is false.
