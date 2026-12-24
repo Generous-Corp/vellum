@@ -205,7 +205,7 @@ jobs:
           changed() { git diff --quiet -- "$1" && { echo "::error::nothing changed in $1"; exit 1; }; return 0; }
           build() {
             git add -A framework
-            git -c user.name=proof -c user.email=proof@invalid commit -qm control || exit 1
+            git -c user.name=proof -c user.email=proof@invalid commit -q --allow-empty -m control || exit 1
             cmake build-windows > "$RUNNER_TEMP/configure.log" 2>&1 || { cat "$RUNNER_TEMP/configure.log"; exit 1; }
             local targets=() name
             for name in "$@"; do targets+=("vellum-framework-$name-test"); done
@@ -229,6 +229,33 @@ jobs:
           fails without-lost-gpu windows-editor-cpu-paint a_lost_gpu_is_replaced_while_nothing_new_is_shown a_gpu_that_is_lost_again_and_again_is_given_up
           git checkout "$good" -- framework || exit 1
 
+          # Page heap puts each allocation at the end of a page and unmaps freed
+          # ones, so any use of a closed editor stops the process.
+          exe=vellum-framework-windows-editor-pointer-test.exe
+          key="HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\$exe"
+          export MSYS_NO_PATHCONV=1
+          reg add "$key" /v GlobalFlag /t REG_SZ /d 0x02000000 /f || exit 1
+          reg add "$key" /v PageHeapFlags /t REG_SZ /d 0x3 /f || exit 1
+          unset MSYS_NO_PATHCONV
+          paged() { # label, wanted exit
+            local log="$RUNNER_TEMP/$1.log" code
+            ctest --test-dir build-windows -C Release --verbose --no-tests=error --timeout 300 \
+              -R '^vellum\.framework\.windows-editor-pointer$' > "$log" 2>&1
+            code=$?
+            echo "== $1: ctest exit $code"
+            grep -E "PASS|FAIL|CHECK|cases,|Exception|SEGFAULT|Exit code|Failed" "$log" | cut -c1-200 | tail -30
+            if [ "$2" = pass ]; then [ "$code" -eq 0 ] || { echo "::error::$1 fails"; bad=1; }
+            else [ "$code" -ne 0 ] && ! grep -q "PASS a_press_a_drag_or_a_release_may_close_the_editor" "$log" || { echo "::error::$1 does not fail"; bad=1; }; fi
+          }
+          build windows-editor-pointer
+          paged close-with-page-heap pass
+          h=$view/platform/win/gpu_plugin_editor_host_win.cpp
+          for f in handle_button_down handle_button_up handle_mouse_move; do
+            sed -i "/^    void $f(/,/^    }/s/^        if (!\*alive) return;\$//" $h; changed $h
+          done
+          git diff --stat; git diff -U0 -- $h | grep "^[-+]"
+          build windows-editor-pointer
+          paged close-without-checks fail
           exit "$bad"
 
       - name: Upload test results
