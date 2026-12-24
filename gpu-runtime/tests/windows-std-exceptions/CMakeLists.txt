@@ -40,3 +40,10 @@ target_sources(thrower-last PRIVATE use_dawn.cpp)
 add_program(unprotected VellumGpuRuntime::DeviceApi
     "${_device}" "${_bootstrap}" "${_dawn}" ${_unprotected_links} thrower)
 target_sources(unprotected PRIVATE use_dawn.cpp)
+
+# What an archive does instead of throwing.
+add_library(raiser STATIC raise.cpp)
+target_compile_definitions(raiser PRIVATE _HAS_EXCEPTIONS=0)
+add_executable(raise use_dawn.cpp)
+target_link_libraries(raise PRIVATE VellumGpuRuntime::Device raiser)
+target_link_options(raise PRIVATE "LINKER:/MAP:${CMAKE_BINARY_DIR}/raise.map" /SUBSYSTEM:CONSOLE)

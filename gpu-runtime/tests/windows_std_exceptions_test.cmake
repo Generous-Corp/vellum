@@ -43,4 +43,17 @@ if(_result EQUAL 0)
 elseif(NOT _result EQUAL 3)
     message(FATAL_ERROR "the control ended with ${_result}:\n${_output}")
 endif()
+
+# Code built without exceptions calls _Raise where it would throw. That must end
+# the process at once: 0xc0000409 is the status of __fastfail.
+execute_process(COMMAND "${_consumer}/${CONFIG}/raise.exe" TIMEOUT 60
+    RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _output)
+if(NOT _result MATCHES "[cC]0000409" OR NOT _output MATCHES "raising" OR _output MATCHES "ran on")
+    message(FATAL_ERROR "_Raise ended with ${_result}:\n${_output}")
+endif()
+file(STRINGS "${_consumer}/raise.map" _raise REGEX "[?]_Raise@exception@stdext@@")
+if(NOT _raise MATCHES "windows_std_exceptions[.]obj")
+    message(FATAL_ERROR "raise.exe does not use the package's _Raise:\n${_raise}")
+endif()
+message(STATUS "_Raise ended the process: ${_result}")
 message(STATUS "gpu-runtime Windows exceptions: ok")
