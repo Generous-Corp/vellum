@@ -927,7 +927,8 @@
     ],
     "vellum.gpu.effects": [
       "graphics/tests/effect_gpu_test.cpp",
-      "graphics/tests/support/scene_capture_harness.hpp"
+      "graphics/tests/support/scene_capture_harness.hpp",
+      "graphics/tests/support/software_adapter.hpp"
     ],
     "vellum.gpu.faded_command_layers": [
       "graphics/tests/gpu_style_test.cpp"
@@ -1038,7 +1039,8 @@
     ],
     "vellum.gpu.test-environment": [
       "graphics/tests/gpu_test_environment_test.cpp",
-      "graphics/tests/support/gpu_test_environment.hpp"
+      "graphics/tests/support/gpu_test_environment.hpp",
+      "graphics/tests/support/software_adapter.hpp"
     ],
     "vellum.gpu.text-layout": [
       "graphics/tests/support/gpu_test_environment.hpp",

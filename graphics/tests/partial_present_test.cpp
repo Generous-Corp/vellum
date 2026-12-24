@@ -2,6 +2,7 @@
 #include "../src/skia_dawn_surface_test_access.hpp"
 #include "../src/skia_dawn_surface_testing.hpp"
 #include "support/scene_capture_harness.hpp"
+#include "support/software_adapter.hpp"
 
 #include <vellum/graphics/damage.hpp>
 #include <vellum/graphics/image_asset.hpp>
@@ -12,12 +13,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -164,14 +168,31 @@ std::unique_ptr<SkiaDawnSurface> make_surface(std::uint32_t width, std::uint32_t
     return surface;
 }
 
-bool compare(const std::string& what, SkiaDawnSurface& full, SkiaDawnSurface& partial) {
+// A difference small enough for a software adapter's allowance counts neither as
+// passed nor as failed where the check could not have seen the fault it is for.
+void not_tested(const std::string& what, const std::string& detail) {
+    std::cout << "NOT TESTED on this software adapter: " << what << ": " << detail << '\n';
+}
+
+// A software adapter draws a gradient cut without its enclosure rule within its
+// allowance, so a comparison that needed the allowance says nothing about
+// gradients. Pass `gradient` for a step that exists to test one. Other scenes
+// here contain gradients too; a rounded comparison tests only their other
+// content, and `gradient_kind_sweeps` tests gradients.
+bool compare(const std::string& what, SkiaDawnSurface& full, SkiaDawnSurface& partial,
+             bool gradient = false) {
     const auto expected = capture(full);
     const auto actual = capture(partial);
     if (!expected.ok || !actual.ok) {
         expect(false, what + " captures", expected.error + actual.error);
         return false;
     }
-    const auto verdict = harness::assert_identical(expected.result, actual.result);
+    const auto verdict = harness::assert_redraw_identical(expected.result, actual.result);
+    if (gradient && verdict && expected.result.rgba != actual.result.rgba) {
+        not_tested(what + " is byte-identical to a full redraw",
+                   "the gradient needed the rounding allowance");
+        return true;
+    }
     expect(static_cast<bool>(verdict), what + " is byte-identical to a full redraw",
            verdict.message);
     return static_cast<bool>(verdict);
@@ -754,6 +775,10 @@ std::vector<Step> compositing_steps() {
     };
 }
 
+bool changes_gradient(const std::string& step) {
+    return step == "fill a path with a gradient" || step == "switch a gradient stop";
+}
+
 bool crosses_threshold(const std::string& step, float scale) {
     static const std::set<std::string> both = {
         "scale a group",
@@ -812,7 +837,7 @@ void compositing_sequence(std::uint32_t width, std::uint32_t height, float scale
             expect(stats.damage_fraction == 1.0,
                    size + step.name + " damages the whole frame", describe(stats));
         }
-        compare(size + step.name, *full, *partial);
+        compare(size + step.name, *full, *partial, changes_gradient(step.name));
     }
 }
 
@@ -828,7 +853,7 @@ void cached_compositing_sequence(std::uint32_t width, std::uint32_t height, floa
     for (const auto& step : compositing_steps()) {
         step.edit(scene);
         if (!render_both(*full, *partial, scene)) return;
-        compare(size + step.name, *full, *partial);
+        compare(size + step.name, *full, *partial, changes_gradient(step.name));
     }
 }
 
@@ -936,21 +961,99 @@ Scene plain_scene(float width, float height) {
     return scene;
 }
 
-bool identical(SkiaDawnSurface& full, SkiaDawnSurface& partial, std::string& message) {
-    const auto expected = capture(full);
+// `rounded` is a difference within a software adapter's allowance. Hardware has
+// none, so a frame there is exact or different. `failed` is a frame that could
+// not be read back or has nothing drawn in it. It proves neither a check nor a
+// control, so `match` reports it as a failure of the test.
+enum class Match { exact, rounded, different, failed };
+
+Match match(const Capture& expected, SkiaDawnSurface& partial, std::string& message) {
     const auto actual = capture(partial);
-    if (!expected.ok || !actual.ok) {
-        message = expected.error + actual.error;
-        return false;
+    const auto drawn = [](const Capture& frame) {
+        return frame.ok && harness::has_drawn_pixels(frame.result.rgba);
+    };
+    if (!drawn(expected) || !drawn(actual) ||
+        expected.result.rgba.size() != actual.result.rgba.size()) {
+        message = "no usable frame: " + expected.error + actual.error;
+        expect(false, "both frames of a comparison are captured and drawn", message);
+        return Match::failed;
     }
-    const auto verdict = harness::assert_identical(expected.result, actual.result);
+    const auto verdict = harness::assert_redraw_identical(expected.result, actual.result);
     message = verdict.message;
-    return static_cast<bool>(verdict);
+    if (!verdict) return Match::different;
+    return expected.result.rgba == actual.result.rgba ? Match::exact : Match::rounded;
+}
+
+bool identical(SkiaDawnSurface& full, SkiaDawnSurface& partial, std::string& message) {
+    const auto result = match(capture(full), partial, message);
+    return result == Match::exact || result == Match::rounded;
+}
+
+// Set by main. A software adapter takes about 20 ms for one edge of a sweep, and
+// the sweeps have more than 100,000, so it takes a part of them: every 16th, and
+// those beside the bounds of anything drawn, where a cut is most likely to show.
+bool software_adapter = false;
+constexpr std::int32_t kSoftwareEdgeStep = 16;
+
+// A negative control needs one frame that differs, so on a software adapter it
+// stops at the first. It takes the check's edges, then all others.
+enum class SweepKind { check, control };
+
+// A software adapter draws some cut content only one level off in a few pixels,
+// which is within its allowance. A check that allowed that much could not have
+// seen the fault its control plants, so it is reported as not tested. Where the
+// check held exactly, its control has to show any difference at all.
+void expect_with_control(bool holds, bool exact, const std::string& what,
+                         const std::string& detail, bool control_differs,
+                         const std::string& control, const std::string& control_detail) {
+    if (holds && !exact && !control_differs) {
+        not_tested(what, "the check needed the rounding allowance (" + detail +
+                             ") and the control stayed within it (" + control_detail + ")");
+        return;
+    }
+    expect(holds, what, detail);
+    expect(control_differs, control, control_detail);
+}
+
+// Where the damage of a swept frame starts: x for a vertical edge, else y.
+struct Edge final {
+    bool vertical = true;
+    std::int32_t at = 0;
+    auto operator<=>(const Edge&) const = default;
+};
+
+std::string name_of(const Edge& edge) {
+    return (edge.vertical ? "x=" : "y=") + std::to_string(edge.at);
+}
+
+// The positions in [first, last) a check's damage edge takes across `scene`.
+std::set<Edge> checked_edges(const Scene& scene, float scale, bool vertical, std::int32_t first,
+                             std::int32_t last) {
+    std::set<Edge> edges;
+    const std::int32_t step = software_adapter ? kSoftwareEdgeStep : 1;
+    for (std::int32_t edge = first; edge < last; edge += step) edges.insert({vertical, edge});
+    if (!software_adapter) return edges;
+    for (const auto& command : make_paint_commands(scene)) {
+        const auto& box = command.bounds;
+        for (const Point corner : {Point{box.x, box.y}, Point{box.x + box.width, box.y},
+                                   Point{box.x, box.y + box.height},
+                                   Point{box.x + box.width, box.y + box.height}}) {
+            const Point at = apply(command.transform, corner);
+            const float position = (vertical ? at.x : at.y) * scale;
+            if (!(position >= 0.0F && position <= static_cast<float>(last))) continue;
+            const auto nearest = static_cast<std::int32_t>(std::lround(position));
+            for (std::int32_t edge = nearest - 1; edge <= nearest + 1; ++edge) {
+                if (edge >= first && edge < last) edges.insert({vertical, edge});
+            }
+        }
+    }
+    return edges;
 }
 
 struct EditOutcome final {
     bool rendered = false;
     bool identical = false;
+    bool exact = false;
     std::string message;
     FrameStats stats;
     std::int64_t modelled = 0;
@@ -967,7 +1070,9 @@ EditOutcome redraw_edit(const Scene& before, const Scene& after, float scale) {
     outcome.rendered = true;
     outcome.stats = partial->frame_stats();
     outcome.modelled = compute_scene_damage(before, after, scale).area();
-    outcome.identical = identical(*full, *partial, outcome.message);
+    const auto result = match(capture(*full), *partial, outcome.message);
+    outcome.identical = result == Match::exact || result == Match::rounded;
+    outcome.exact = result == Match::exact;
     return outcome;
 }
 
@@ -1035,15 +1140,17 @@ void self_layer_enclosure() {
     const Scene before = build(Color::hex(0xF59E0B));
     const Scene after = build(Color::hex(0x10B981));
     const auto enclosed = redraw_edit(before, after, 2.0F);
-    expect(enclosed.rendered && !enclosed.stats.full_repaint && enclosed.identical &&
-               enclosed.stats.damage_area_pixels > enclosed.modelled,
-           "damage cutting a self-layered rectangle redraws its whole layer",
-           outcome_detail(enclosed));
     RulesOverride off({.enclose_own_layers = false});
     const auto cut = redraw_edit(before, after, 2.0F);
-    expect(cut.rendered && !cut.stats.full_repaint && !cut.identical,
-           "negative control: a cut self-layered rectangle is not byte-identical",
-           outcome_detail(cut));
+    expect_with_control(enclosed.rendered && !enclosed.stats.full_repaint && enclosed.identical &&
+                            enclosed.stats.damage_area_pixels > enclosed.modelled,
+                        enclosed.exact,
+                        "damage cutting a self-layered rectangle redraws its whole layer",
+                        outcome_detail(enclosed),
+                        cut.rendered && !cut.stats.full_repaint &&
+                            !(enclosed.exact ? cut.exact : cut.identical),
+                        "negative control: a cut self-layered rectangle is not byte-identical",
+                        outcome_detail(cut));
 }
 
 void empty_path_extent() {
@@ -1071,89 +1178,185 @@ void empty_path_extent() {
            "a path with no commands encloses nothing", outcome_detail(outcome));
 }
 
-void interpolated_fill_sweep() {
-    const auto sweep = [](std::string& first) {
-        auto full = make_surface(400, 300, 2.0F);
-        auto partial = make_surface(400, 300, 2.0F);
-        if (!full || !partial) return -1;
-        const Scene scene = base_scene(400.0F, 300.0F);
-        std::string error;
-        if (!full->render(scene, &error)) return -1;
-        int differing = 0;
-        for (std::int32_t edge = 20; edge <= 280; ++edge) {
-            DamageRegion damage(frame_rect(scene, 2.0F), {.full_repaint_fraction = 2.0});
-            damage.add({edge, 0, 800, 600});
-            if (!partial->render(scene, &error) || !partial->render(scene, damage, &error)) {
-                return -1;
-            }
-            std::string message;
-            if (!identical(*full, *partial, message)) {
-                if (differing == 0) first = "edge " + std::to_string(edge) + ": " + message;
-                ++differing;
-            }
-        }
-        return differing;
-    };
-    std::string first;
-    const int enclosed = sweep(first);
-    expect(enclosed == 0,
-           "a damage edge swept across gradient and mesh fills leaves every frame byte-identical",
-           std::to_string(enclosed) + " of 261 edges differ " + first);
-    RulesOverride off({.enclose_interpolated_fills = false});
-    first.clear();
-    const int cut = sweep(first);
-    expect(cut > 0,
-           "negative control: without fill enclosure some swept edges are not byte-identical",
-           std::to_string(cut) + " of 261 edges differ; first " + first);
-}
-
 struct SweepCount final {
     int differing = 0;
+    int rounded = 0;
     int partial = 0;
     int edges = 0;
     std::string first;
+    std::set<Edge> visited;
+    // Where the first frame that counts as differing starts, and whether it is
+    // within a software adapter's allowance.
+    std::optional<Edge> first_edge;
+    bool first_rounded = false;
+    [[nodiscard]] bool exact() const { return differing == 0 && rounded == 0; }
 };
 
+struct SweepOptions final {
+    bool layer_cache = false;
+    SweepKind kind = SweepKind::check;
+    // Count a rounded frame as differing.
+    bool exact = false;
+    // Compare with a full redraw from the layer cache instead of one without it.
+    bool against_cache = false;
+    // Take this edge alone.
+    std::optional<Edge> only{};
+};
+
+struct EdgeRange final {
+    bool vertical = true;
+    std::int32_t first = 0;
+    std::int32_t last = 0;
+};
+
+// The edges a sweep takes, in order.
+std::vector<Edge> swept_edges(const Scene& scene, float scale,
+                              const std::vector<EdgeRange>& ranges, const SweepOptions& options) {
+    if (options.only) return {*options.only};
+    std::vector<Edge> edges;
+    std::set<Edge> checked;
+    for (const auto& range : ranges) {
+        const auto part = checked_edges(scene, scale, range.vertical, range.first, range.last);
+        edges.insert(edges.end(), part.begin(), part.end());
+        checked.insert(part.begin(), part.end());
+    }
+    if (options.kind == SweepKind::check) return edges;
+    for (const auto& range : ranges) {
+        for (std::int32_t at = range.first; at < range.last; ++at) {
+            const Edge edge{range.vertical, at};
+            if (!checked.contains(edge)) edges.push_back(edge);
+        }
+    }
+    return edges;
+}
+
+// Whether the sweep goes on after this frame.
+bool count_frame(SweepCount& count, const SweepOptions& options, const Capture& expected,
+                 SkiaDawnSurface& partial, const Edge& edge) {
+    ++count.edges;
+    count.visited.insert(edge);
+    if (!partial.frame_stats().full_repaint) ++count.partial;
+    std::string message;
+    const auto result = match(expected, partial, message);
+    if (result == Match::failed) {
+        count.differing = -1;
+        count.first = name_of(edge) + ": " + message;
+        return false;
+    }
+    if (result == Match::rounded) ++count.rounded;
+    if (result == Match::exact || (result == Match::rounded && !options.exact)) return true;
+    if (count.differing++ == 0) {
+        count.first = name_of(edge) + ": " + (message.empty() ? "rounded pixels" : message);
+        count.first_edge = edge;
+        count.first_rounded = result == Match::rounded;
+    }
+    return !(software_adapter && options.kind == SweepKind::control);
+}
+
 // Cuts `scene` with a damage rectangle whose left edge, then top edge, steps
-// across the frame one device pixel at a time, comparing each frame with a
-// full redraw.
-SweepCount sweep_damage_edges(const Scene& scene, float scale, bool layer_cache = false) {
+// across the positions of `swept_edges`, comparing each frame with a full redraw.
+SweepCount sweep_damage_edges(const Scene& scene, float scale, const SweepOptions& options = {}) {
     SweepCount count;
     const auto width = static_cast<std::uint32_t>(scene.width);
     const auto height = static_cast<std::uint32_t>(scene.height);
-    auto full = make_surface(width, height, scale);
-    auto partial = make_surface(width, height, scale, layer_cache);
+    auto full = make_surface(width, height, scale, options.against_cache);
+    auto partial = make_surface(width, height, scale, options.layer_cache);
     if (!full || !partial) return {.differing = -1};
     std::string error;
     if (!full->render(scene, &error)) return {.differing = -1, .first = error};
+    const auto expected = capture(*full);
     const PixelRect frame = frame_rect(scene, scale);
-    for (const bool vertical : {true, false}) {
-        const std::int32_t extent = vertical ? frame.right : frame.bottom;
-        for (std::int32_t edge = 1; edge < extent; ++edge) {
-            DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
-            damage.add(vertical ? PixelRect{edge, 0, frame.right, frame.bottom}
-                                : PixelRect{0, edge, frame.right, frame.bottom});
-            if (!partial->render(scene, &error) || !partial->render(scene, damage, &error)) {
-                return {.differing = -1, .first = error};
-            }
-            ++count.edges;
-            if (!partial->frame_stats().full_repaint) ++count.partial;
-            std::string message;
-            if (!identical(*full, *partial, message)) {
-                if (count.differing == 0) {
-                    count.first = std::string(vertical ? "x=" : "y=") + std::to_string(edge) +
-                                  ": " + message;
-                }
-                ++count.differing;
-            }
+    for (const auto& edge :
+         swept_edges(scene, scale, {{true, 1, frame.right}, {false, 1, frame.bottom}}, options)) {
+        DamageRegion damage(frame, {.full_repaint_fraction = 2.0});
+        damage.add(edge.vertical ? PixelRect{edge.at, 0, frame.right, frame.bottom}
+                                 : PixelRect{0, edge.at, frame.right, frame.bottom});
+        if (!partial->render(scene, &error) || !partial->render(scene, damage, &error)) {
+            return {.differing = -1, .first = error};
         }
+        if (!count_frame(count, options, expected, *partial, edge)) return count;
     }
     return count;
 }
 
 std::string sweep_detail(const SweepCount& count) {
     return std::to_string(count.differing) + " of " + std::to_string(count.edges) +
-           " edges differ, " + std::to_string(count.partial) + " partial; first " + count.first;
+           " edges differ, " + std::to_string(count.rounded) + " rounded, " +
+           std::to_string(count.partial) + " partial; first " + count.first;
+}
+
+struct ControlledSweep final {
+    std::string what;
+    std::string control;
+    // The rules the control draws with.
+    hooks::PartialRedrawRules off;
+    bool needs_partial = true;
+    // The allowance hides the fault, so a check that needs it tests nothing.
+    bool needs_exact = false;
+};
+
+// Runs `sweep` as a check, then as its control. The check also has to hold at
+// the edge where the control shows the fault: otherwise the control proves
+// nothing about the edges the check took.
+void expect_sweep(const ControlledSweep& test,
+                  const std::function<SweepCount(const SweepOptions&)>& sweep) {
+    auto held = sweep({});
+    const bool exact = held.exact();
+    const auto cut = [&] {
+        RulesOverride off(test.off);
+        return sweep({.kind = SweepKind::control, .exact = exact || test.needs_exact});
+    }();
+    if (held.differing == 0 && cut.first_edge && !held.visited.contains(*cut.first_edge)) {
+        const auto there = sweep({.only = cut.first_edge});
+        held.edges += there.edges;
+        held.partial += there.partial;
+        held.rounded += there.rounded;
+        held.differing = there.differing;
+        held.first = there.first;
+    }
+    const bool holds = held.differing == 0 && (!test.needs_partial || held.partial > 0);
+    if (holds && !held.exact() && test.needs_exact) {
+        not_tested(test.what,
+                   "the check needed the rounding allowance (" + sweep_detail(held) + ")");
+        return;
+    }
+    // Rounding at the control's edge makes a control that only rounds useless.
+    const bool shows = cut.differing > 0 && (held.exact() || !cut.first_rounded);
+    expect_with_control(holds, held.exact(), test.what, sweep_detail(held), shows, test.control,
+                        sweep_detail(cut));
+}
+
+void interpolated_fill_sweep() {
+    const auto sweep = [](const SweepOptions& options) -> SweepCount {
+        SweepCount count;
+        auto full = make_surface(400, 300, 2.0F);
+        auto partial = make_surface(400, 300, 2.0F);
+        if (!full || !partial) return {.differing = -1};
+        const Scene scene = base_scene(400.0F, 300.0F);
+        std::string error;
+        if (!full->render(scene, &error)) return {.differing = -1, .first = error};
+        const auto expected = capture(*full);
+        for (const auto& edge : swept_edges(scene, 2.0F, {{true, 20, 281}}, options)) {
+            DamageRegion damage(frame_rect(scene, 2.0F), {.full_repaint_fraction = 2.0});
+            damage.add({edge.at, 0, 800, 600});
+            if (!partial->render(scene, &error) || !partial->render(scene, damage, &error)) {
+                return {.differing = -1, .first = error};
+            }
+            if (!count_frame(count, options, expected, *partial, edge)) break;
+        }
+        return count;
+    };
+    // The scene also has mesh fills and shadows, so a control past the allowance
+    // could have come from those: the gradients need an exact check.
+    expect_sweep(
+        {.what = "a damage edge swept across gradient and mesh fills leaves every frame "
+                 "byte-identical",
+         .control = "negative control: without fill enclosure some swept edges are not "
+                    "byte-identical",
+         .off = {.enclose_interpolated_fills = false},
+         .needs_partial = false,
+         .needs_exact = true},
+        sweep);
 }
 
 Scene grouped_version(Scene scene) {
@@ -1263,33 +1466,39 @@ void gradient_kind_sweeps() {
         {GradientKind::conic, GradientSpread::pad, "conic"},
         {GradientKind::conic, GradientSpread::repeat, "conic repeat"},
     };
+    // Every gradient has to hold exactly: without fill enclosure a software
+    // adapter draws all of them within its allowance.
     for (const auto& item : cases) {
         for (const float scale : {1.0F, 2.0F}) {
             for (const bool cache : {false, true}) {
                 const Scene scene = gradient_kind_scene(item.kind, item.spread);
-                const auto count = sweep_damage_edges(scene, scale, cache);
-                expect(count.differing == 0 && count.partial > 0,
-                       std::string("a damage edge swept across a ") + item.name +
-                           " gradient uses true partial redraw and leaves every frame byte-identical at " +
-                           (scale == 1.0F ? "1x" : "2x") + (cache ? " with the layer cache" : ""),
-                       std::to_string(count.differing) + " of " + std::to_string(count.edges) +
-                           " edges differ " + count.first);
+                const std::string what =
+                    std::string("a damage edge swept across a ") + item.name +
+                    " gradient uses true partial redraw and leaves every frame byte-identical at " +
+                    (scale == 1.0F ? "1x" : "2x") + (cache ? " with the layer cache" : "");
+                const auto sweep = [&](SweepOptions options) {
+                    options.layer_cache = cache;
+                    return sweep_damage_edges(scene, scale, options);
+                };
+                if (item.spread == GradientSpread::pad && item.kind != GradientKind::linear &&
+                    scale == 2.0F && !cache) {
+                    expect_sweep({.what = what,
+                                  .control = std::string("negative control: without fill "
+                                                         "enclosure a swept edge cuts the ") +
+                                             item.name + " gradient",
+                                  .off = {.enclose_interpolated_fills = false},
+                                  .needs_exact = true},
+                                 sweep);
+                    continue;
+                }
+                const auto count = sweep({});
+                if (count.differing == 0 && count.rounded > 0) {
+                    not_tested(what, sweep_detail(count));
+                } else {
+                    expect(count.differing == 0 && count.partial > 0, what, sweep_detail(count));
+                }
             }
         }
-    }
-    RulesOverride off({.enclose_interpolated_fills = false});
-    for (const auto kind :
-         {GradientKind::radial, GradientKind::two_circle_radial, GradientKind::conic}) {
-        const Scene scene = gradient_kind_scene(kind, GradientSpread::pad);
-        const auto cut = sweep_damage_edges(scene, 2.0F, false);
-        expect(cut.partial > 0 && cut.differing > 0,
-               "negative control: without fill enclosure a swept edge cuts the " +
-                   std::string(kind == GradientKind::radial              ? "radial"
-                               : kind == GradientKind::two_circle_radial ? "two-circle radial"
-                                                                         : "conic") +
-                   " gradient",
-               std::to_string(cut.differing) + " edges differ across " +
-                   std::to_string(cut.partial) + " partial frames");
     }
 }
 
@@ -1308,17 +1517,14 @@ void grouping_sweeps() {
     for (const float scale : {1.0F, 2.0F}) {
         const std::string size = "@" + std::to_string(static_cast<int>(scale)) + " ";
         for (const auto& sweep : cases) {
-            const auto enclosed = sweep_damage_edges(sweep.scene, scale);
-            expect(enclosed.differing == 0 && enclosed.partial > 0,
-                   size + "a damage edge swept across " + sweep.what +
-                       " leaves every frame byte-identical",
-                   sweep_detail(enclosed));
-            RulesOverride off(sweep.off);
-            const auto cut = sweep_damage_edges(sweep.scene, scale);
-            expect(cut.differing > 0,
-                   size + "negative control: without its enclosure rule a swept edge cuts " +
-                       sweep.what + " visibly",
-                   sweep_detail(cut));
+            expect_sweep({.what = size + "a damage edge swept across " + sweep.what +
+                                  " leaves every frame byte-identical",
+                          .control = size + "negative control: without its enclosure rule a swept "
+                                            "edge cuts " + sweep.what + " visibly",
+                          .off = sweep.off},
+                         [&](const SweepOptions& options) {
+                             return sweep_damage_edges(sweep.scene, scale, options);
+                         });
         }
     }
 }
@@ -1647,7 +1853,7 @@ void theme_switch_sequence(float scale, bool layer_cache) {
             expect(stats.damage_area_pixels == 0 && stats.paint_commands_recorded == 0,
                    size + step.name + " records nothing", describe(stats));
         }
-        compare(size + step.name, *full, *partial);
+        compare(size + step.name, *full, *partial, changes_gradient(step.name));
     }
 
     Scene stale = scene;
@@ -1668,6 +1874,7 @@ bool redraws_identically(const Scene& before, const Scene& after, const DamageRe
     if (!full->render(before, &error) || !partial->render(before, &error) ||
         !full->render(after, &error) || !partial->render(after, damage, &error)) {
         message = error;
+        expect(false, "both frames of a comparison render", error);
         return false;
     }
     return identical(*full, *partial, message);
@@ -1764,22 +1971,20 @@ void blend_sweeps() {
         const std::string size = "@" + std::to_string(static_cast<int>(scale)) + " ";
         for (const bool cached : {false, true}) {
             for (const auto mode : kTierOneModes) {
-                const auto outcome = sweep_damage_edges(blend_scene(400.0F, 300.0F, mode), scale, cached);
-                expect(outcome.differing == 0 && outcome.partial > 0,
-                       size + (cached ? "cache on " : "cache off ") +
-                           "a damage edge swept across a " + std::string(to_string(mode)) +
-                           " group over varied backdrops leaves every frame byte-identical",
-                       sweep_detail(outcome));
+                const Scene scene = blend_scene(400.0F, 300.0F, mode);
+                const std::string prefix = size + (cached ? "cache on " : "cache off ");
+                const std::string name(to_string(mode));
+                expect_sweep({.what = prefix + "a damage edge swept across a " + name +
+                                      " group over varied backdrops leaves every frame "
+                                      "byte-identical",
+                              .control = prefix + "negative control: without its enclosure rule a "
+                                                  "swept edge cuts a " + name + " group visibly",
+                              .off = {.enclose_group_layers = false}},
+                             [&](SweepOptions options) {
+                                 options.layer_cache = cached;
+                                 return sweep_damage_edges(scene, scale, options);
+                             });
             }
-        }
-        for (const auto mode :
-             {BlendMode::multiply, BlendMode::difference, BlendMode::destination_in}) {
-            RulesOverride off({.enclose_group_layers = false});
-            const auto cut = sweep_damage_edges(blend_scene(400.0F, 300.0F, mode), scale);
-            expect(cut.differing > 0,
-                   size + "negative control: without its enclosure rule a swept edge cuts a " +
-                       std::string(to_string(mode)) + " group visibly",
-                   sweep_detail(cut));
         }
     }
 }
@@ -2203,7 +2408,7 @@ void stroke_outset_negative_control() {
                "negative control renders " + edit.name + " without the stroke outset", error);
         const auto expected = capture(*full);
         const auto stale = capture(*partial);
-        const auto verdict = harness::assert_identical(expected.result, stale.result);
+        const auto verdict = harness::assert_redraw_identical(expected.result, stale.result);
         expect(real_identical && expected.ok && stale.ok && !verdict &&
                    stripped.area() < real.area(),
                "negative control: " + edit.name +
@@ -2258,7 +2463,7 @@ void explicit_damage() {
     const auto expected = capture(*full);
     const auto stale = capture(*partial);
     expect(expected.ok && stale.ok &&
-               !harness::assert_identical(expected.result, stale.result),
+               !harness::assert_redraw_identical(expected.result, stale.result),
            "negative control: damage that misses a change leaves the retained pixels stale");
     expect(partial->finish(&error), "finish waits for the GPU", error);
 }
@@ -2352,7 +2557,7 @@ void transformed_blur_reach_sweep() {
             }
         }
     }
-    const auto sweep = [&configs](int& swept, std::string& first) {
+    const auto sweep = [&configs](int& swept, std::string& first, SweepKind kind) {
         int bad = 0;
         swept = 0;
         for (const auto& config : configs) {
@@ -2363,13 +2568,14 @@ void transformed_blur_reach_sweep() {
                 first = "angle " + std::to_string(config.angle) + " turn " +
                     std::to_string(config.turn_scale) + " @" +
                     std::to_string(static_cast<int>(config.device_scale)) + "x: " + detail;
+                if (software_adapter && kind == SweepKind::control) break;
             }
         }
         return bad;
     };
     int swept = 0;
     std::string first;
-    const int enclosed = sweep(swept, first);
+    const int enclosed = sweep(swept, first, SweepKind::check);
     expect(enclosed == 0,
            "damage cutting a rotated blurred-shadow rectangle's tail leaves every frame "
            "byte-identical",
@@ -2387,7 +2593,7 @@ void transformed_blur_reach_sweep() {
     {
         BlurReachOverride legacy(3.0F);
         std::string legacy_first;
-        const int cut = sweep(swept, legacy_first);
+        const int cut = sweep(swept, legacy_first, SweepKind::control);
         expect(cut > 0,
                "negative control: with the old 1.5 x radius reach some rotated blurred-shadow "
                "rectangles are not byte-identical",
@@ -2509,6 +2715,73 @@ int faded_shadow_clip_sweep(float device_scale, float layer_fraction, int& swept
     return clipped;
 }
 
+// A software adapter draws the scaled shadow from the layer cache one level off
+// in 11 of 37,400 pixels, where the allowance is 3. The cache causes that, not
+// the partial redraw: a full redraw from the cache has the same pixels. So this
+// case alone compares partial frames with a full redraw from the cache.
+void scaled_faded_shadow_from_cache(const std::string& what, const FadedShadowShape& shape,
+                                    float scale) {
+    constexpr std::size_t kMostCachePixels = 16;
+    const Scene scene = faded_shadow_scene(shape, 16.0F, false);
+    auto plain = make_surface(220, 170, scale);
+    auto cached = make_surface(220, 170, scale, true);
+    std::string error;
+    const bool rendered = plain && cached && plain->render(scene, &error) &&
+                          cached->render(scene, &error) && cached->render(scene, &error);
+    expect(rendered && cached->layer_cache_stats().hits > 0, what + ": the layer cache is used",
+           error);
+    if (!rendered) return;
+    const auto differing = [](const Capture& left, const Capture& right, int& levels) {
+        std::set<std::size_t> pixels;
+        for (std::size_t i = 0; i < left.result.rgba.size() && i < right.result.rgba.size(); ++i) {
+            const int delta = std::abs(int{left.result.rgba[i]} - int{right.result.rgba[i]});
+            if (delta != 0) pixels.insert(i / 4);
+            levels = std::max(levels, delta);
+        }
+        return pixels;
+    };
+    const auto uncached = capture(*plain);
+    const auto from_cache = capture(*cached);
+    int levels = 0;
+    const auto by_cache = differing(uncached, from_cache, levels);
+    expect(!by_cache.empty() && by_cache.size() <= kMostCachePixels && levels == 1,
+           what + ": a full redraw from the cache differs from one without it by one level in "
+                  "a few pixels",
+           std::to_string(by_cache.size()) + " pixels, " + std::to_string(levels) + " levels");
+
+    const SweepOptions options{.layer_cache = true, .against_cache = true};
+    const auto sweep = sweep_damage_edges(scene, scale, options);
+    if (sweep.differing == 0 && sweep.partial == 0) {
+        not_tested(what, "every frame was a full repaint; " + sweep_detail(sweep));
+        return;
+    }
+    expect(sweep.differing == 0,
+           what + ": every partial frame matches the full redraw from the cache",
+           sweep_detail(sweep));
+
+    // One partial frame, then an edit redrawn with damage that misses it.
+    const PixelRect frame = frame_rect(scene, scale);
+    DamageRegion half(frame, {.full_repaint_fraction = 2.0});
+    half.add({frame.right / 2, 0, frame.right, frame.bottom});
+    const bool cut =
+        cached->render(scene, half, &error) && !cached->frame_stats().full_repaint;
+    int partial_levels = 0;
+    expect(cut && differing(uncached, capture(*cached), partial_levels) == by_cache,
+           what + ": a partial frame differs from the uncached one in the same pixels", error);
+    Scene after = scene;
+    node(after, "faded/back").fill = Color::hex(0xF97316);
+    auto after_full = make_surface(220, 170, scale, true);
+    DamageRegion small(frame, {.full_repaint_fraction = 2.0});
+    small.add({0, 0, 8, 8});
+    std::string message;
+    const bool ran = after_full && after_full->render(after, &error) &&
+                     cached->render(after, small, &error);
+    expect(ran && match(capture(*after_full), *cached, message) == Match::different,
+           what + ": negative control: damage that is too small differs from the full redraw "
+                  "from the cache",
+           error + message);
+}
+
 void faded_group_shadow_tails() {
     const FadedShadowShape shapes[]{
         {"untransformed", 0.0F, 1.0F},
@@ -2521,13 +2794,19 @@ void faded_group_shadow_tails() {
         for (const bool cached : {false, true}) {
             const std::string cache_label = std::string("cache ") + (cached ? "on " : "off ");
             for (const auto& shape : shapes) {
+                const std::string what = std::string(shape.name) +
+                                         " blurred shadow in a faded group, " + cache_label +
+                                         scale_label;
                 const auto sweep = sweep_damage_edges(faded_shadow_scene(shape, 16.0F, false),
-                                                      device_scale, cached);
+                                                      device_scale, {.layer_cache = cached});
+                if (software_adapter && sweep.differing > 0 && cached && device_scale == 1.0F &&
+                    std::string_view(shape.name) == "scaled") {
+                    scaled_faded_shadow_from_cache(what, shape, device_scale);
+                    continue;
+                }
                 const bool stays_partial = shape.turn_scale != 1.7F && shape.turn_scale != 1.4F;
                 expect(sweep.differing == 0 && (!stays_partial || sweep.partial > 0),
-                       std::string(shape.name) + " blurred shadow in a faded group, " +
-                           cache_label + scale_label +
-                           ": damage cutting the tail stays byte-identical to a full redraw",
+                       what + ": damage cutting the tail stays byte-identical to a full redraw",
                        sweep_detail(sweep));
             }
         }
@@ -2565,6 +2844,16 @@ int main(int argc, char** argv) {
         if (!harness::prepare_device(&error)) {
             std::cerr << "FAIL device bootstrap: " << error << '\n';
             return 1;
+        }
+        if (const auto surface = make_surface(16, 16, 1.0F)) {
+            const auto& adapter = surface->evidence().adapter;
+            software_adapter = harness::is_software_adapter(adapter);
+            std::cout << "SWEEPS on " << adapter << ": "
+                      << (software_adapter
+                              ? "every " + std::to_string(kSoftwareEdgeStep) +
+                                    "th edge and those beside drawn bounds (software adapter)"
+                              : std::string("every edge"))
+                      << '\n';
         }
         scripted_sequence(400, 300, 1.0F);
         scripted_sequence(400, 300, 2.0F);

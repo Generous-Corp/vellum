@@ -100,6 +100,15 @@ struct PixelComparison final {
 [[nodiscard]] Verdict assert_identical(
     const CaptureResult& expected, const CaptureResult& actual);
 
+/// Compares exactly, except for what `rounding_allowance` grants a software
+/// adapter. That difference is left out of the result and printed as a NOTE.
+[[nodiscard]] PixelComparison compare_redraw(
+    const CaptureResult& expected, const CaptureResult& actual);
+
+/// `assert_identical`, with the allowance of `compare_redraw`.
+[[nodiscard]] Verdict assert_redraw_identical(
+    const CaptureResult& expected, const CaptureResult& actual);
+
 /// Renders `scene` twice on fresh surfaces and requires byte-identical
 /// RGBA. The captures are returned through the optional out parameters.
 [[nodiscard]] Verdict assert_deterministic(

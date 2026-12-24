@@ -1,4 +1,5 @@
 #include "support/scene_capture_harness.hpp"
+#include "support/software_adapter.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -100,6 +101,32 @@ void negative_controls(const harness::CaptureResult& empty) {
            "two captures with nothing drawn are not a match", blank.message);
     expect(static_cast<bool>(harness::assert_identical(empty, empty)),
            "control: a background-only capture matches itself");
+}
+
+// The allowance for software adapters, on captures changed by hand.
+void software_rounding() {
+    constexpr const char* kSoftware = "Microsoft Basic Render Driver";
+    const auto matches = [](const char* adapter, std::size_t pixels, int levels,
+                            std::uint32_t side = 200U) {
+        harness::CaptureResult expected;
+        expected.ok = true;
+        expected.pixel_width = side;
+        expected.pixel_height = side;
+        expected.rgba.assign(static_cast<std::size_t>(side) * side * 4U, std::uint8_t{100});
+        expected.evidence.adapter = adapter;
+        auto actual = expected;
+        for (std::size_t pixel = 0; pixel < pixels; ++pixel) {
+            actual.rgba[pixel * 4U] = static_cast<std::uint8_t>(100 + levels);
+        }
+        return static_cast<bool>(harness::assert_redraw_identical(expected, actual));
+    };
+    const auto most = harness::software_rounding(200U * 200U).pixels;
+    expect(matches(kSoftware, most, 1), "a software adapter may round a few pixels by one level");
+    expect(!matches(kSoftware, 1U, 2), "a two-level difference fails on a software adapter");
+    expect(!matches(kSoftware, most + 1U, 1), "one pixel too many fails on a software adapter");
+    expect(!matches(kSoftware, 1U, 1, 50U), "a small image allows no pixel");
+    expect(!matches("Apple M1 Ultra", 1U, 1), "a hardware adapter must match exactly");
+    expect(matches("Apple M1 Ultra", 0U, 0), "control: equal captures match on hardware");
 }
 
 void determinism(const harness::CaptureResult& text, const harness::CaptureResult& mesh) {
@@ -292,6 +319,7 @@ int run_checks(const std::filesystem::path& helper_goldens,
     expect(empty.ok, "empty scene captures", empty.error);
     if (!empty.ok) return 1;
     negative_controls(empty);
+    software_rounding();
 
     harness::CaptureResult text;
     harness::CaptureResult mesh;
