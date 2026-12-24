@@ -155,18 +155,40 @@ int paints_during(double seconds, WindowHost& host, const Animator& root) {
     return root.paints - before;
 }
 
-// Writes past the end of a buffer with every submission, which Dawn refuses.
+// Makes Dawn reject the next `rejections_left` frames, by writing past the end
+// of a buffer with each submission.
 wgpu::Queue rejecting_queue;
 wgpu::Buffer rejecting_buffer;
+int rejections_left = 0;
 bool write_past_end(bool accepted) {
+    if (rejections_left == 0) return accepted;
+    --rejections_left;
     const std::uint32_t value = 0;
     rejecting_queue.WriteBuffer(rejecting_buffer, 64, &value, sizeof(value));
     return accepted;
 }
 
+constexpr int always = 1000000;
+
+void start_rejecting(WindowHost& host) {
+    const auto& device = *static_cast<wgpu::Device*>(host.gpu_surface()->dawn_device_handle());
+    wgpu::BufferDescriptor small{};
+    small.size = 4;
+    small.usage = wgpu::BufferUsage::CopyDst;
+    rejecting_buffer = device.CreateBuffer(&small);
+    rejecting_queue = device.GetQueue();
+    rejections_left = always;
+    vellum::render::SkiaSurface::set_insert_outcome_hook_for_testing(write_past_end);
+}
+
+void stop_rejecting() {
+    vellum::render::SkiaSurface::set_insert_outcome_hook_for_testing(nullptr);
+    rejecting_queue = nullptr;
+    rejecting_buffer = nullptr;
+}
+
 FRAMEWORK_TEST(a_frame_that_is_always_rejected_is_tried_a_few_times_only) {
     using vellum::render::FrameRetry;
-    using vellum::render::SkiaSurface;
     [NSApplication sharedApplication];
     Animator root;
     auto host = make_hidden_host(root);
@@ -177,20 +199,12 @@ FRAMEWORK_TEST(a_frame_that_is_always_rejected_is_tried_a_few_times_only) {
     CHECK(paints_during(0.5, *host, root) >= 1);
     CHECK(host->last_frame_gpu_submission_observed());
 
-    const auto& device = *static_cast<wgpu::Device*>(host->gpu_surface()->dawn_device_handle());
-    wgpu::BufferDescriptor small{};
-    small.size = 4;
-    small.usage = wgpu::BufferUsage::CopyDst;
-    rejecting_buffer = device.CreateBuffer(&small);
-    rejecting_queue = device.GetQueue();
-    SkiaSurface::set_insert_outcome_hook_for_testing(write_past_end);
+    start_rejecting(*host);
     host->repaint();
     const int tries = paints_during(2.0, *host, root);
     CHECK(!host->last_frame_gpu_submission_observed());
     const int later = paints_during(1.0, *host, root);
-    SkiaSurface::set_insert_outcome_hook_for_testing(nullptr);
-    rejecting_queue = nullptr;
-    rejecting_buffer = nullptr;
+    stop_rejecting();
     std::printf("rejected: %d paint(s), then %d\n", tries, later);
     CHECK(tries == 1 + static_cast<int>(FrameRetry::limit));
     CHECK(later == 0);
@@ -199,6 +213,43 @@ FRAMEWORK_TEST(a_frame_that_is_always_rejected_is_tried_a_few_times_only) {
     host->repaint();
     CHECK(paints_during(0.5, *host, root) == 1);
     CHECK(host->last_frame_gpu_submission_observed());
+    host.reset();
+}
+
+FRAMEWORK_TEST(a_resize_gets_its_own_retries) {
+    [NSApplication sharedApplication];
+    Animator root;
+    auto host = make_hidden_host(root);
+    CHECK(host != nullptr && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    start_rejecting(*host);
+    host->repaint();
+    paints_during(2.0, *host, root);
+    CHECK(paints_during(0.5, *host, root) == 0);  // the retries are used up
+
+    rejections_left = 1;
+    host->request_content_size(240, 120);
+    CHECK(rejections_left == 0);  // the resize drew at once, and that frame was rejected
+    CHECK(!host->last_frame_gpu_submission_observed());
+    CHECK(paints_during(1.0, *host, root) >= 1);
+    CHECK(host->last_frame_gpu_submission_observed());
+    stop_rejecting();
+    host.reset();
+}
+
+FRAMEWORK_TEST(a_capture_of_a_rejected_frame_is_empty) {
+    [NSApplication sharedApplication];
+    Animator root;
+    auto host = make_hidden_host(root);
+    CHECK(host != nullptr && host->is_gpu_backed());
+    if (!host || !host->is_gpu_backed()) return;
+    root.set_bounds({0, 0, 200, 100});
+    CHECK(!host->capture_back_buffer_png().empty());
+    start_rejecting(*host);
+    CHECK(host->capture_back_buffer_png().empty());
+    stop_rejecting();
+    CHECK(!host->capture_back_buffer_png().empty());
     host.reset();
 }
 

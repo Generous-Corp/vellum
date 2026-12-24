@@ -1980,6 +1980,7 @@ public:
         // no-ops (logged) and we just order front as before — no worse than the
         // old behavior. Skip for an initially-hidden window (nothing to show).
         if (!options_initially_hidden_ && gpu_surface_ && skia_surface_) {
+            retry_.cancel();
             needs_repaint_.store(true, std::memory_order_relaxed);
             tracker_.invalidate_all();
             render_frame();
@@ -2696,6 +2697,7 @@ private:
             if (!alive_token || !alive_token->load(std::memory_order_acquire))
                 return;
         }
+        retry_.cancel();  // a new size gets its own retries
         needs_repaint_ = true;
         tracker_.set_viewport(width, height);
         tracker_.invalidate_all();
@@ -2736,6 +2738,7 @@ private:
         configured_scale_ = scale;
         tracker_.set_viewport(width_, height_);
         tracker_.invalidate_all();          // first frame after the DPI change is full
+        retry_.cancel();
         needs_repaint_.store(true, std::memory_order_relaxed);  // next vsync renders it
     }
 
@@ -2992,7 +2995,9 @@ private:
             tracker_.invalidate_all();  // whichever frame comes next draws everything
         }
         settle_retry(outcome);
-        return captured;  // the READBACK result; the present outcome is handled above
+        // The pixels of a rejected frame are blank or an earlier frame's. A frame that
+        // only missed the drawable was still drawn, so its readback stands.
+        return captured && outcome != render::FrameOutcome::failed;
     }
 
     // A frame that did not reach the drawable is drawn again after a delay, a few
