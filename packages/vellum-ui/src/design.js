@@ -577,6 +577,17 @@ function materializeNode(node, context, depth, root = false) {
             .filter((child) => child?.properties?.layout?.display !== 'none')
             .map((child) => materializeNode(child, context, depth + 1)),
     };
+    const attributes = node.properties?.attributes;
+    if (node.kind === 'view' && attributes?.native_theme === 'native' &&
+        ['range', 'checkbox', 'radio'].includes(attributes.ua_control)) {
+        const fields = [
+            'native_theme', 'ua_control', 'ua_min', 'ua_max', 'ua_step', 'ua_value',
+            'ua_checked', 'ua_radio_group', 'ua_disabled', 'ua_color_scheme', 'ua_accent',
+        ];
+        properties.importedFormState = Object.fromEntries(fields
+            .filter((field) => typeof attributes[field] === 'string')
+            .map((field) => [field, attributes[field]]));
+    }
     if (node.kind === 'path') Object.assign(properties, pathPaint(context, node, refs));
     if (Object.keys(refs).length > 0) properties.tokenRefs = { ...refs };
     if (typeof node.text === 'string') properties.text = node.text;
