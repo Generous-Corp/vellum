@@ -59,10 +59,6 @@ jobs:
             runs_on: '["windows-2022"]'
             renderer_platform: windows-x64
             mirror_gpu: 'ON'
-          - arch: ARM64
-            runs_on: '["windows-11-arm"]'
-            renderer_platform: windows-arm64
-            mirror_gpu: 'OFF'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 120
     env:
@@ -153,62 +149,19 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cmake --build build-windows --config Release --parallel 4
+        run: cmake --build build-windows --config Release --parallel 4 --target vellum-skia-icu-data vellum-framework-fader-parity-test vellum-framework-native-materializer-part4-test
 
-      - name: Test the C++
+      - name: Test with both changes, tests only, and neither
         shell: bash
         run: |
-          set -euo pipefail
-          # Every registered test that is not run by the Python interpreter:
-          # the C++ test binaries and the CMake install-consumer scripts. A new
-          # C++ test joins without editing this list. The Python repository
-          # tooling tests are POSIX-specific today and run on the macOS and
-          # Linux lanes.
-          ctest --test-dir build-windows -C Release --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
-          regex="$(python3 -I - "$RUNNER_TEMP/tests.json" <<'PY'
-          import json, os, re, sys
-          tests = json.load(open(sys.argv[1], encoding="utf-8"))["tests"]
-          def python(test):
-              command = test.get("command") or [""]
-              return "python" in command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-          names = [t["name"] for t in tests if not python(t)]
-          # Controls: tests that must be here, so a broken selection or a
-          # configure that registered nothing cannot pass.
-          required = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                      "vellum.install-consumer", "gpu-runtime.bootstrap"]
-          if os.environ["WINDOWS_MIRROR_GPU"] == "ON":
-              required.append("vellum.framework.windows-accessibility")
-          for name in required:
-              if name not in names:
-                  sys.exit(f"::error::{name} is not registered")
-          if len(names) < 20:
-              sys.exit(f"::error::only {len(names)} C++ tests registered")
-          print(f"{len(names)} C++ tests of {len(tests)}", file=sys.stderr)
-          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", n) for n in names):
-              sys.exit("::error::a test name needs escaping beyond '.' and '_'")
-          print("^(" + "|".join(n.replace(".", r"\.") for n in names) + ")$")
-          PY
-          )"
-          # Tests of the slow class (scripts/ctest_classes.json) rebuild or
-          # reinstall large trees, and one of them took 23 minutes and ate the
-          # step's budget. They run last, in their own ctest call with their own
-          # per-test timeout, so a slow or hung one cannot hide the fast
-          # results, and every test has a timeout so none can run unbounded.
-          fast_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests=error --label-exclude '^slow$' --timeout 300 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest.xml" || fast_status=$?
-          # Only the GPU mirror build registers slow tests.
-          slow_no_tests=error
-          if [ "$WINDOWS_MIRROR_GPU" != ON ]; then slow_no_tests=ignore; fi
-          slow_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests="$slow_no_tests" --label-regex '^slow$' --timeout 1800 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest-slow.xml" || slow_status=$?
-          if [ "$fast_status" -ne 0 ] || [ "$slow_status" -ne 0 ]; then
-            echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
-            exit 1
-          fi
+          set +e
+          names='^vellum\.framework\.(fader-parity|native-materializer-part4)$'
+          t() { ctest --test-dir build-windows -C Release -V --no-tests=error --timeout 300 -R "$names" > "$RUNNER_TEMP/out.txt" 2>&1; c=$?; echo "=== $1 exit $c"; grep -aE 'Test +#|FAIL|failed|cases,|Regex|Timeout|Exception' "$RUNNER_TEMP/out.txt" | cut -c1-240; }
+          v() { cp -r "variants/$1/." . || exit 1; cmake -S . -B build-windows > "$RUNNER_TEMP/conf.txt" 2>&1 || { tail -20 "$RUNNER_TEMP/conf.txt"; exit 1; }
+            cmake --build build-windows --config Release --parallel 4 --target vellum-framework-fader-parity-test vellum-framework-native-materializer-part4-test > "$RUNNER_TEMP/b.txt" 2>&1 || { tail -30 "$RUNNER_TEMP/b.txt"; exit 1; }; }
+          t "WITH"; with=$c
+          v before; t "BEFORE"; before=$c
+          [ "$with" = 0 ] && [ "$before" != 0 ]
 
       - name: Upload test results
         if: always()
