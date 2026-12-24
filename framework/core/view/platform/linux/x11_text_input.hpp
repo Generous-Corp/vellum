@@ -76,8 +76,9 @@ public:
         if (char* unfinished = Xutf8ResetIC(context_)) XFree(unfinished);
     }
 
-    /// The events the input method asks the window to select.
-    long event_mask() const { return event_mask_; }
+    /// The events the input method asks the window to select. They can include
+    /// key presses, which are the DAW's while nobody types here.
+    long event_mask() const { return active_ ? event_mask_ : NoEventMask; }
 
     /// The UTF-8 text of a key press the input method let through.
     std::string text(XKeyEvent& event) {
