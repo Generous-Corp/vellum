@@ -12,6 +12,7 @@
 #include <vellum/render/gpu_pass.hpp>
 #include <vellum/render/gpu_proc_installer.hpp>
 #include <vellum/render/gpu_surface.hpp>
+#include <vellum/render/headless_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
 #include "include/core/SkMilestone.h"
 
@@ -29,6 +30,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace vellum::view::detail {
 namespace {
@@ -277,6 +279,18 @@ public:
     bool is_gpu_backed() const override { return gpu_ready_; }
     render::GpuSurface* gpu_surface() const override { return gpu_.get(); }
     bool present_first_frame() override { return paint(); }
+
+    // Paints a frame, and so shows it as well.
+    std::vector<uint8_t> capture_back_buffer_png() override {
+        const auto alive = pointer_.alive_token();
+        render::HeadlessSurface::Rgba frame;
+        readback_ = &frame;
+        paint();
+        if (!*alive) return {};
+        readback_ = nullptr;
+        if (frame.empty()) return {};
+        return render::HeadlessSurface::encode_png(frame);
+    }
 
     GpuCacheUsage gpu_cache_usage() const override {
         if (!skia_) return {};
@@ -705,7 +719,12 @@ private:
                 root_.paint_all(*canvas);
             }
         }
-        auto outcome = skia_->present_frame(*gpu_, skia_->end_frame());
+        const auto submitted = skia_->end_frame();
+        if (readback_ && (!render::frame_reached_output(submitted) ||
+                          !skia_->read_current_rgba(readback_->pixels, readback_->width,
+                                                    readback_->height)))
+            *readback_ = {};
+        auto outcome = skia_->present_frame(*gpu_, submitted);
         // Dawn takes work for a lost GPU without an error, and shows nothing.
         if (gpu_lost()) outcome = render::FrameOutcome::failed;
         else gpu_loss_.frame_shown();
@@ -846,6 +865,7 @@ private:
     std::function<void(uint32_t, uint32_t)> resize_callback_;
     std::unique_ptr<render::GpuSurface> gpu_;
     std::unique_ptr<render::SkiaSurface> skia_;
+    render::HeadlessSurface::Rgba* readback_ = nullptr;  // set during a capture
     render::GpuDevice gpu_device_;  // gpu_'s, to ask whether it was lost
     bool gpu_given_up_ = false;
     render::GpuLossRecovery gpu_loss_;
