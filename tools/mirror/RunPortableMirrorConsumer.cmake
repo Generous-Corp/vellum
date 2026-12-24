@@ -3,7 +3,8 @@
 # and runs consumers against the installed package alone, and proves that the
 # mirror's known leftovers run no code there. A check that reads images runs on ELF; where
 # another platform has no reader for it, the run names what it did not check.
-cmake_minimum_required(VERSION 3.24)
+# 3.25 is the first version whose `cmake -E env` takes --modify and --.
+cmake_minimum_required(VERSION 3.25)
 
 foreach(_required VELLUM_SOURCE_DIR VELLUM_BUILD_DIR VELLUM_MIRROR_DEPS_DIR VELLUM_MIRROR_ORIGIN VELLUM_INSTALL_LIBDIR VELLUM_INSTALL_BINDIR Python3_EXECUTABLE VELLUM_TARGET_SYSTEM_NAME)
     if(NOT DEFINED ${_required})

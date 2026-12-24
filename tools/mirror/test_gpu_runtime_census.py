@@ -87,6 +87,11 @@ class GpuRuntimeCensusTest(unittest.TestCase):
         script = (HERE / "RunMirrorConsumer.cmake").read_text()
         self.assertIn('list(APPEND _gpu_census_args "--provider-map=${_map}")', script)
 
+    def test_the_linux_consumer_runs_the_census_over_the_installed_libraries(self) -> None:
+        script = (HERE / "RunPortableMirrorConsumer.cmake").read_text()
+        self.assertRegex(script, r'gpu_runtime_census\.py" \$\{_libraries\}\)')
+        self.assertIn("NOT CHECKED on Windows: gpu-runtime census", script)
+
     def test_undefined_references_do_not_count(self) -> None:
         self.assertEqual(census.defined_symbols("_a U\n_b u\n_c w\n_d T 0 1\n"), {"_d"})
 
