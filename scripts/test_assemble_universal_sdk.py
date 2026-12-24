@@ -146,17 +146,28 @@ class UniversalAssemblyTest(unittest.TestCase):
             "sdk/lib/libvellum-gpu.dylib": b"\xcf\xfa\xed\xfe" + cpu.encode(),
             "sdk/lib/libconsumer.a": b"!<arch>\n" + cpu.encode(),
             "sdk/include/application.h": b"application API",
+            "sdk/lib/cmake/Vellum/VellumConfig.cmake":
+                f'set(_vellum_package_architectures "{"arm64" if cpu == "arm64" else "x86_64"}")\n'.encode(),
             "node/bin/node": b"\xcf\xfa\xed\xfe node" + cpu.encode(),
             "node/LICENSE": b"Node license " * 20,
         }
         root = f"ui/node_modules/@esbuild/darwin-{cpu}/"
         package = {"name": "@esbuild/darwin-" + cpu, "cpu": [cpu], "os": ["darwin"],
-                   "version": "0.24.0", "description": f"The darwin-{cpu} binary for esbuild, a JavaScript bundler."}
+                   "version": "0.24.0", "description": "The macOS ARM 64-bit binary for esbuild, a JavaScript bundler."
+                   if cpu == "arm64" else "The macOS 64-bit binary for esbuild, a JavaScript bundler."}
         files[root + "package.json"] = json.dumps(package).encode()
         files[root + "README.md"] = cpu.encode()
         files[root + "bin/esbuild"] = b"\xcf\xfa\xed\xfe esbuild" + cpu.encode()
+        typescript = f"ui/node_modules/@typescript/typescript-darwin-{cpu}/"
+        files[typescript + "package.json"] = json.dumps({
+            "name": "@typescript/typescript-darwin-" + cpu, "cpu": [cpu], "os": ["darwin"], "version": "7.0.2",
+            "description": "TypeScript is a language for application scale JavaScript development"}).encode()
+        files[typescript + "README.md"] = cpu.encode()
+        files[typescript + "lib/lib.d.ts"] = b"declare const shared: number;"
+        files[typescript + "lib/tsc"] = b"\xcf\xfa\xed\xfe tsc" + cpu.encode()
         files["ui/node_modules/.package-lock.json"] = json.dumps({"lockfileVersion": 3, "packages": {
             "node_modules/@esbuild/darwin-" + cpu: {"version": "0.24.0", "cpu": [cpu], "os": ["darwin"]},
+            "node_modules/@typescript/typescript-darwin-" + cpu: {"version": "7.0.2", "cpu": [cpu], "os": ["darwin"]},
             "node_modules/esbuild": {"version": "0.24.0"}}}).encode()
         files["node/provenance.json"] = json.dumps({
             "schema": "vellum.node-runtime-provenance.v1", "name": "Node.js", "version": "20.19.0",
@@ -193,9 +204,39 @@ class UniversalAssemblyTest(unittest.TestCase):
             {name: data for name, (data, _) in files.items()},
             {row["path"]: row for row in metadata["files"]}, "darwin-universal"))
         for cpu in ("arm64", "x64"):
-            data = files[f"ui/node_modules/@esbuild/darwin-{cpu}/bin/esbuild"][0]
-            self.assertIn(b"arm64", data)
-            self.assertIn(b"x64", data)
+            for path in (f"@esbuild/darwin-{cpu}/bin/esbuild", f"@typescript/typescript-darwin-{cpu}/lib/tsc"):
+                data = files["ui/node_modules/" + path][0]
+                self.assertIn(b"arm64", data)
+                self.assertIn(b"x64", data)
+            package = json.loads(files[f"ui/node_modules/@typescript/typescript-darwin-{cpu}/package.json"][0])
+            self.assertEqual(package["cpu"], [cpu])
+        self.assertEqual(files["sdk/lib/cmake/Vellum/VellumConfig.cmake"][0],
+                         b'set(_vellum_package_architectures "arm64;x86_64")\n')
+        lock = json.loads(files["ui/node_modules/.package-lock.json"][0])["packages"]
+        self.assertEqual({name for name in lock if "darwin" in name}, {
+            f"node_modules/{stem}{cpu}" for stem in ("@esbuild/darwin-", "@typescript/typescript-darwin-")
+            for cpu in ("arm64", "x64")})
+
+    def test_a_package_config_for_the_wrong_architecture_is_refused(self):
+        arm, intel = self.native_payload("darwin-arm64"), self.native_payload("darwin-x64")
+        name = "sdk/lib/cmake/Vellum/VellumConfig.cmake"
+        with self.assertRaisesRegex(ValueError, "does not declare exactly x86_64"):
+            assembler.reconcile_package_config({name: (arm[name], 0o644)}, {name: (arm[name], 0o644)})
+
+    def test_an_unexpected_npm_package_difference_is_refused(self):
+        root = "ui/node_modules/@typescript/typescript-darwin-x64/"
+        package = json.loads(self.native_payload("darwin-x64")[root + "package.json"])
+        for name, data, message in (
+                ("lib/lib.d.ts", b"declare const other: number;", "file differs between architectures"),
+                ("lib/extra.d.ts", b"", "incomplete typescript package"),
+                ("package.json", json.dumps({**package, "version": "7.0.3"}).encode(), "versions or metadata differ"),
+                ("package.json", json.dumps({**package, "cpu": ["arm64"]}).encode(), "architecture differs")):
+            with self.subTest(name=name, message=message):
+                arm, intel = [{key: (value, 0o644) for key, value in self.native_payload(target).items()}
+                              for target in ("darwin-arm64", "darwin-x64")]
+                intel[root + name] = (data, 0o644)
+                with self.assertRaisesRegex(ValueError, message):
+                    assembler.reconcile_npm_binaries(arm, intel, set(), set())
 
     def test_profile_differing_payload_is_refused(self):
         arm, intel = self.native_payload("darwin-arm64"), self.native_payload("darwin-x64")
@@ -226,6 +267,41 @@ class UniversalAssemblyTest(unittest.TestCase):
         self.write_inputs({"include/a.h": b"arm"}, {"include/a.h": b"intel"})
         with self.assertRaisesRegex(ValueError, "non-Mach-O file differs"):
             assembler.assemble(self.arm, self.intel, self.out, "1.2.3")
+
+    TARGETS = "sdk/lib/cmake/Vellum/VellumTargets.cmake"
+
+    def join_exports(self, arm: bytes, intel: bytes, name: str = TARGETS) -> bytes:
+        self.write_inputs({name: arm}, {name: intel})
+        assembler.assemble(self.arm, self.intel, self.out, "1.2.3")
+        return assembler.read_archive(self.out / "vellum-sdk-1.2.3-darwin-universal.tar.gz")[0][name][0]
+
+    def test_legs_built_by_different_cmake_versions_keep_the_older_policy_ceiling(self):
+        exports = "cmake_policy(PUSH)\ncmake_policy(VERSION {})\nadd_library(Vellum::gpu SHARED IMPORTED)\n"
+        # The first two are the lines the fleet's builder (CMake 4.1) and
+        # GitHub's Intel runner (4.2) write.
+        for arm, intel, kept in (("3.0.0...4.1", "3.0.0...4.2", "3.0.0...4.1"),
+                                 ("2.8.12...4.1", "2.8.12...4.2", "2.8.12...4.1"),
+                                 ("3.0.0...4.3", "3.0.0...4.2", "3.0.0...4.2"),
+                                 ("3.0.0...4.10", "3.0.0...4.9", "3.0.0...4.9"),
+                                 ("3.0.0...4.2", "3.0.0...4.2", "3.0.0...4.2")):
+            with self.subTest(arm=arm, intel=intel):
+                self.assertEqual(self.join_exports(exports.format(arm).encode(), exports.format(intel).encode()),
+                                 exports.format(kept).encode())
+
+    def test_any_other_exported_targets_difference_is_refused(self):
+        arm_line = b"cmake_policy(VERSION 3.0.0...4.1)\n"
+        intel_line = b"cmake_policy(VERSION 3.0.0...4.2)\n"
+        for label, arm, intel, name in (
+                ("a second line", arm_line + b"set(a 1)\n", intel_line + b"set(a 2)\n", self.TARGETS),
+                ("the policy floor", arm_line, b"cmake_policy(VERSION 3.5.0...4.2)\n", self.TARGETS),
+                ("two ranges", arm_line * 2, intel_line * 2, self.TARGETS),
+                ("no range", arm_line, b"\n", self.TARGETS),
+                ("an unparsed range", arm_line, b"cmake_policy(VERSION 3.0.0...4.x)\n", self.TARGETS),
+                ("trailing text", arm_line, intel_line.replace(b")\n", b") # note\n"), self.TARGETS),
+                ("not a targets file", arm_line, intel_line, "sdk/lib/cmake/Vellum/VellumConfig.cmake"),
+                ("outside the SDK", arm_line, intel_line, "ui/VellumTargets.cmake")):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "non-Mach-O file differs between slices"):
+                self.join_exports(arm, intel, name)
 
     @unittest.skipUnless(shutil.which("clang") and shutil.which("lipo") and shutil.which("ar"), "requires Apple object tools")
     def test_real_object_and_static_archive_have_both_slices(self):
@@ -331,7 +407,8 @@ class UniversalAssemblyTest(unittest.TestCase):
         for target in ("darwin-arm64", "darwin-x64"):
             path = self.root / f"vellum-sdk-1.2.3-{target}-provider.dSYM.zip"
             with ZipFile(path, "w") as bundle:
-                for name, data in {"Contents/Info.plist": b"same", dwarf: b"\xcf\xfa\xed\xfe" + target.encode()}.items():
+                for name, data in {"Contents/Info.plist": b"com.apple.xcode.dsym." + path.name.removesuffix(".dSYM.zip").encode(),
+                                   dwarf: b"\xcf\xfa\xed\xfe" + target.encode()}.items():
                     info = ZipInfo(path.name.removesuffix(".zip") + "/" + name)
                     info.external_attr = (stat.S_IFREG | 0o644) << 16
                     bundle.writestr(info, data)
@@ -343,6 +420,8 @@ class UniversalAssemblyTest(unittest.TestCase):
             data = bundle.read(output.name.removesuffix(".zip") + "/" + dwarf)
             self.assertIn(b"darwin-arm64", data)
             self.assertIn(b"darwin-x64", data)
+            self.assertEqual(bundle.read(output.name.removesuffix(".zip") + "/Contents/Info.plist"),
+                             b"com.apple.xcode.dsym.vellum-sdk-1.2.3-darwin-universal-provider")
             self.assertEqual(len(bundle.namelist()), 2)
 
     def test_universal_node_rejects_changed_binary_and_source_version(self):
@@ -413,7 +492,7 @@ class UniversalAssemblyTest(unittest.TestCase):
             subprocess.run(["dsymutil", "--flat", str(provider), "-o", str(dwarf)], check=True)
             sidecar = prefix / f"vellum-sdk-1.2.3-{target}-provider.dSYM.zip"
             with ZipFile(sidecar, "w") as bundle:
-                for name, data in {"Contents/Info.plist": b"<plist><dict/></plist>",
+                for name, data in {"Contents/Info.plist": b"com.apple.xcode.dsym." + sidecar.name.removesuffix(".dSYM.zip").encode(),
                                    "Contents/Resources/DWARF/" + provider.name: dwarf.read_bytes()}.items():
                     info = ZipInfo(sidecar.name.removesuffix(".zip") + "/" + name)
                     info.external_attr = (stat.S_IFREG | 0o644) << 16

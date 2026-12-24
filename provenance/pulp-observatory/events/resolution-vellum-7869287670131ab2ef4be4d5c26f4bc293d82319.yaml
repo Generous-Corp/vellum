@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-7869287670131ab2ef4be4d5c26f4bc293d82319",
+  "kind": "resolution",
+  "created_at": "2026-12-24T08:37:31Z",
+  "resolves": "vellum-7869287670131ab2ef4be4d5c26f4bc293d82319",
+  "disposition": "framework-only",
+  "rationale": "Vellum build configuration only. The mapped paths are authoring/design_pipeline/CMakeLists.txt and its design_debug/CMakeLists.txt: the design pipeline's targets follow VELLUM_TARGET_ARCHITECTURE instead of a fixed arm64, so the Intel half of the universal SDK can be built. No API or schema changes. Evidence, frozen Pulp aa630815630ca259b743651dacdc335f3d94a39a: `git grep -l -F` finds no file with VELLUM_TARGET_ARCHITECTURE, design_pipeline or vellum-design-tool, and Pulp has no authoring/ tree. Control: the same search finds OSX_ARCHITECTURES in 55 files.",
+  "owner": "@claude-observatory-agent",
+  "linked_commits": [
+    "7869287670131ab2ef4be4d5c26f4bc293d82319"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum-ui",
+    "vellum.authoring"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 0
+}
