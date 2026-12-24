@@ -24,6 +24,7 @@
 
 #include "x11_cursor.hpp"
 #include "x11_resize_echo.hpp"
+#include "x11_screen_reader.hpp"
 #include "x11_text_input.hpp"
 
 #include <algorithm>
@@ -147,7 +148,7 @@ public:
     }
 
     ~X11PluginViewHost() override {
-        accessibility_.release();
+        screen_reader_.close();
         if (root_.frame_clock() == &frame_clock_) root_.set_frame_clock(nullptr);
 #if SK_MILESTONE >= 160
         retry_.cancel();
@@ -204,7 +205,7 @@ public:
 #endif
         if (!display_ || !window_ || !attached_) return;
         const IgnoreXErrors ignore(display_);
-        accessibility_.release();
+        screen_reader_.close();
         if (!release_key_focus() || !abandon_input()) return;
         return_keyboard();
         XUnmapWindow(display_, window_);
@@ -465,7 +466,7 @@ private:
 
     // The DAW destroyed its window, and this one with it, before the editor.
     void window_destroyed() {
-        accessibility_.release();
+        screen_reader_.close();
         window_ = None;
         attached_ = false;
         frame_pump_.suspend();
@@ -737,22 +738,14 @@ private:
                frame_clock_.has_activity_subscribers();
     }
 
-    // Answers the calls of a screen reader, for an application's editor. A
-    // plug-in's has none: connecting waits for other processes, seconds at
-    // worst, and must not hold up the DAW. It connects on the first tick, not
-    // when attached, because the content may be added in between and the
-    // exported tree is the one of that moment.
+    // Only an application's editor answers screen readers. It connects on a
+    // tick, not when attached, because the content may be added in between and
+    // the exported tree is the one of that moment.
     void serve_screen_reader() {
         if (!owns_keyboard_) return;
         const auto alive = pointer_.alive_token();
-        // A value set by the screen reader runs view code, which may close the
-        // editor. The provider is still inside that call, so it is held here.
-        AccessibilityRegistration provider = std::move(accessibility_);
-        if (!provider.get())
-            provider = AccessibilityRegistration(init_accessibility(root_, nullptr));
-        report_place(provider.get());
-        accessibility_pump(provider.get());
-        if (*alive && attached_) accessibility_ = std::move(provider);
+        screen_reader_.serve(root_, [&] { return *alive && attached_; },
+                             [this](void* provider) { report_place(provider); });
     }
 
     // The window gets no event when the one around it moves, so this asks.
@@ -945,7 +938,7 @@ private:
     HostPointerSession pointer_{root_};
     HoverCursorTracker hover_cursor_;
     X11Cursor cursor_;
-    AccessibilityRegistration accessibility_;
+    X11ScreenReader screen_reader_;
     ClickCounter clicks_;
     const bool owns_keyboard_;
     bool keyboard_borrowed_ = false;

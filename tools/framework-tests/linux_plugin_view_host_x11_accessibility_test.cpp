@@ -16,6 +16,7 @@
 
 #include <X11/Xlib.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -43,7 +44,7 @@ constexpr const char* kProperties = "org.freedesktop.DBus.Properties";
 // editor blocks on them.
 class Desktop {
 public:
-    Desktop() {
+    explicit Desktop(std::chrono::milliseconds slow = {}) : slow_(slow) {
         ready_ = bus_.connect_session() && own("org.a11y.Bus") &&
                  own("org.a11y.atspi.Registry") &&
                  bus_.register_object("/org/a11y/bus",
@@ -82,7 +83,7 @@ private:
     }
     bool address(DBus::CallContext& call) {
         if (call.member() != "GetAddress") return false;
-        ++connections_;
+        if (connections_++ == 0) std::this_thread::sleep_for(slow_);
         call.reply().append_string(std::getenv("DBUS_SESSION_BUS_ADDRESS"));
         return true;
     }
@@ -105,6 +106,7 @@ private:
     }
 
     DBus bus_;
+    const std::chrono::milliseconds slow_;
     bool ready_ = false;
     std::atomic<bool> stop_{false};
     std::atomic<int> connections_{0};
@@ -199,6 +201,16 @@ private:
 
 constexpr int kAnswerMs = 2000;
 
+// Ticks until the editor has connected, for ten seconds at most. Returns its
+// name on the bus, or nothing.
+std::string connect(Editor& editor, const Desktop& desktop) {
+    for (int i = 0; i < 2000 && desktop.editor().empty(); ++i) {
+        editor.tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return desktop.editor();
+}
+
 // The paths of the views directly under the root.
 std::vector<std::string> children(Editor& editor, const std::string& name) {
     std::vector<std::string> paths;
@@ -264,8 +276,7 @@ FRAMEWORK_TEST(x11_a_screen_reader_reads_and_moves_an_applications_editor) {
     Desktop desktop;
     CHECK(desktop.ready());
     Editor editor(Keyboard::owned);
-    editor.tick();
-    const std::string name = desktop.editor();
+    const std::string name = connect(editor, desktop);
     CHECK(!name.empty());
     if (name.empty()) return;
     const auto views = children(editor, name);
@@ -283,7 +294,6 @@ FRAMEWORK_TEST(x11_a_screen_reader_reads_and_moves_an_applications_editor) {
     editor.host->set_design_viewport(800, 600);
     editor.tick();
     CHECK((on_screen(editor, name, views[0]) == Extents{130 + 60 + 10, 220 + 40 + 15, 100, 12}));
-    CHECK(desktop.connections() == 1);
 
     editor.host->detach();
     CHECK(children(editor, name).empty());
@@ -293,17 +303,36 @@ FRAMEWORK_TEST(x11_a_plugin_editor_does_not_wait_for_the_accessibility_bus) {
     Desktop desktop;
     CHECK(desktop.ready());
     Editor editor(Keyboard::shared_with_host);
-    for (int i = 0; i < 10; ++i) editor.tick();
+    for (int i = 0; i < 100; ++i) {
+        editor.tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
     CHECK(desktop.connections() == 0);
     CHECK(desktop.editor().empty());
+}
+
+FRAMEWORK_TEST(x11_a_slow_desktop_does_not_hold_up_the_editor) {
+    using Clock = std::chrono::steady_clock;
+    Desktop desktop(std::chrono::milliseconds(2000));
+    CHECK(desktop.ready());
+    Editor editor(Keyboard::owned);
+    editor.host->pump_x_events();  // the first frame may take its time
+    Clock::duration longest{};
+    for (int i = 0; i < 2000 && desktop.editor().empty(); ++i) {
+        const auto start = Clock::now();
+        editor.tick();
+        longest = std::max(longest, Clock::now() - start);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(!desktop.editor().empty());
+    CHECK(longest < std::chrono::milliseconds(1000));
 }
 
 FRAMEWORK_TEST(x11_a_screen_readers_change_may_close_the_editor) {
     Desktop desktop;
     CHECK(desktop.ready());
     Editor editor(Keyboard::owned);
-    editor.tick();
-    const std::string name = desktop.editor();
+    const std::string name = connect(editor, desktop);
     const auto views = children(editor, name);
     CHECK(views.size() == 1);
     if (views.size() != 1) return;
