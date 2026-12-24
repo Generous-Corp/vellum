@@ -4585,6 +4585,8 @@ void lose_device_during_frames(std::uint32_t count) noexcept { losing_frames = c
 
 void invalidate_submits(std::uint32_t count) noexcept { invalid_submits = count; }
 
+const void* renderer_material_registry() noexcept { return &MaterialRegistry::shared(); }
+
 UncapturedErrors uncaptured_errors_reported() {
     const std::lock_guard lock(uncaptured_errors_mutex);
     return uncaptured_errors;

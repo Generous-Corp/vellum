@@ -91,6 +91,10 @@ struct UncapturedErrors final {
 };
 [[nodiscard]] UncapturedErrors uncaptured_errors_reported();
 
+/// The address of the material registry the renderer reads, to compare with
+/// `&MaterialRegistry::shared()` in the caller's own module.
+[[nodiscard]] const void* renderer_material_registry() noexcept;
+
 /// Applies the surface's rule that a layer holding a plot is unbounded below
 /// scale 0.25, to commands lowered without a scale.
 void unbound_plot_layers_for_scale(std::vector<PaintCommand>& commands, float scale);
