@@ -64,6 +64,7 @@
       "vellum.framework.accessibility-geometry",
       "vellum.framework.accessibility-provider",
       "vellum.framework.accessibility-tree",
+      "vellum.framework.android-touch-router",
       "vellum.framework.atspi-mapping",
       "vellum.framework.binary-unique-name",
       "vellum.framework.canvas-raster-parity",
