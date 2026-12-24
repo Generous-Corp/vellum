@@ -354,6 +354,8 @@
       "vellum.framework.gpu-window-host-stationary-hover-required-failure",
       "vellum.framework.headless-surface-gpu",
       "vellum.framework.headless-surface-gpu-required-failure",
+      "vellum.framework.linux-plugin-view-host-x11-pixels",
+      "vellum.framework.linux-plugin-view-host-x11-pixels-required-failure",
       "vellum.framework.native-trace",
       "vellum.framework.paragraph-cache-sizes",
       "vellum.framework.paragraph-cache-sizes-required-failure",
@@ -672,6 +674,16 @@
       "cmake/CheckRequiredGpuFailure.cmake",
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/headless_surface_gpu_test.cpp"
+    ],
+    "vellum.framework.linux-plugin-view-host-x11-pixels": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
+      "tools/framework-tests/linux_plugin_view_host_x11_pixels_test.cpp"
+    ],
+    "vellum.framework.linux-plugin-view-host-x11-pixels-required-failure": [
+      "tools/framework-tests/framework_test.hpp",
+      "tools/framework-tests/gpu_required.hpp",
+      "tools/framework-tests/linux_plugin_view_host_x11_pixels_test.cpp"
     ],
     "vellum.framework.native-trace": [
       "tools/framework-tests/native_trace_test.cpp",
