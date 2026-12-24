@@ -74,10 +74,11 @@ controls)
     if ctest --test-dir build-noxtst -R sdl-native-needs-libxtst --no-tests=error > noxtst.log 2>&1; then exit 1; fi
     cat noxtst.log
     grep -q "tests failed out of" noxtst.log
+    sudo apt-get install -y -qq libxtst-dev > /dev/null
   fi ;;
 commits)
   # Each commit below the last one, by itself: it must build and pass.
-  for i in 1 2 3; do
+  for i in 1 2 3 4; do
     git reset -q --hard "$base"
     git apply --index "$here/commit-$i.patch"
     test "$(git write-tree)" = "$(tr -d '\r\n' < "$here/commit-$i.tree")"
