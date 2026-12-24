@@ -20,6 +20,7 @@ struct PartialRedrawRules final {
     bool enclose_vector_assets = true;
     bool enclose_effects = true;
     bool enclose_backdrops = true;
+    bool enclose_clearing_groups = true;
 };
 
 /// Sets the rules for every surface in the process.

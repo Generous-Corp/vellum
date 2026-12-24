@@ -499,14 +499,20 @@ DesignIR ir_with_face(std::string family, std::string path, int weight, int weig
 
 
 FRAMEWORK_TEST(generated_js_registers_a_captured_face_with_its_declared_weight_range) {
+    // An absolute path on this platform: without a drive, Windows reads one as
+    // relative to the current drive, and codegen emits no call for it.
+#ifdef _WIN32
+    const std::string face = "C:/fonts/Jost.ttf";
+#else
+    const std::string face = "/fonts/Jost.ttf";
+#endif
+    const std::string call = "typeof registerFont === 'function') registerFont('Probe', '" + face;
     CodeGenOptions opts;
     opts.mode = CodeGenMode::bridge_native_js;
-    const auto range = generate_pulp_js(ir_with_face("Probe", "/fonts/Jost.ttf", 400, 700), opts);
-    CHECK(range.find("typeof registerFont === 'function') registerFont('Probe', '/fonts/Jost.ttf', "
-                     "400, 700);") != std::string::npos);
-    const auto single = generate_pulp_js(ir_with_face("Probe", "/fonts/Jost.ttf", 400, 0), opts);
-    CHECK(single.find("typeof registerFont === 'function') registerFont('Probe', "
-                      "'/fonts/Jost.ttf', 400, 400);") != std::string::npos);
+    const auto range = generate_pulp_js(ir_with_face("Probe", face, 400, 700), opts);
+    CHECK(range.find(call + "', 400, 700);") != std::string::npos);
+    const auto single = generate_pulp_js(ir_with_face("Probe", face, 400, 0), opts);
+    CHECK(single.find(call + "', 400, 400);") != std::string::npos);
 }
 
 
@@ -597,6 +603,20 @@ FRAMEWORK_TEST(captured_knob_art_inside_the_design_loads_as_bytes_read_once) {
         CHECK(knob_holds_bytes(knob, file_bytes(disc)));
     }
 }
+
+#ifdef _WIN32
+// `C:art\disc.png` depends on that drive's current directory. Appended to the
+// design's directory it would name a real file, so only the refusal keeps it out.
+FRAMEWORK_TEST(captured_knob_art_named_relative_to_a_drive_is_never_read) {
+    ContainmentFixture fixture;
+    const auto disc = write_asset_file(fixture.design / "art" / "disc.png");
+    std::unique_ptr<View> root;
+    auto* knob = materialized_knob(
+        root, captured_knob(disc.root_name().string() + "art\\disc.png"), fixture.design);
+    require(knob != nullptr);
+    CHECK(!knob->sprite_strip());
+}
+#endif
 
 #ifndef _WIN32  // drives the cache location through HOME via setenv
 FRAMEWORK_TEST(captured_knob_art_in_the_host_cache_loads_only_under_its_digest) {

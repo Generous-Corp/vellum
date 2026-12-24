@@ -32,6 +32,8 @@
 #include <cstdint>
 #if defined(__APPLE__) || defined(__linux__)
 #include <pthread.h>
+#elif defined(_WIN32)
+#include <vellum/platform/win32_sane.hpp>
 #endif
 #include <cmath>
 #include <stdexcept>
@@ -53,9 +55,12 @@ namespace vellum::view {
 // thread that sets it, not the thread's real size. A secondary thread can have
 // far less than that (512KB by default on macOS), so a limit above what the
 // thread has left would turn a JS "stack overflow" error into a real crash.
-// set_quickjs_stack_size therefore never asks for more than three quarters of
-// the stack left below the caller; on platforms where that cannot be read the
-// requested size is used unchanged.
+// set_quickjs_stack_size therefore keeps part of the stack left below the caller
+// for native code: a quarter, but at least 64KB and at most 128KB (four times
+// that under ASan). QuickJS checks the limit when it enters a function, so a
+// native function called just above it runs in that part. A thread with less
+// than that left gets a script error from every call. On platforms where the
+// stack cannot be read the requested size is used unchanged.
 #if defined(__SANITIZE_ADDRESS__)
 #define PULP_QUICKJS_UNDER_ASAN 1
 #elif defined(__has_feature)
@@ -94,6 +99,12 @@ static size_t current_thread_stack_remaining() noexcept {
     if (!ok)
         return 0;
     low = reinterpret_cast<std::uintptr_t>(addr);
+#elif defined(_WIN32)
+    // 1MB by default, no more than the limit asked for above.
+    ULONG_PTR bottom = 0;
+    ULONG_PTR top = 0;
+    GetCurrentThreadStackLimits(&bottom, &top);
+    low = bottom;
 #else
     return 0;
 #endif
@@ -103,7 +114,10 @@ static size_t current_thread_stack_remaining() noexcept {
 static size_t quickjs_stack_limit_for(size_t requested, size_t remaining) noexcept {
     if (remaining == 0)
         return requested;
-    return std::min(requested, remaining / 4 * 3);
+    constexpr size_t kMostKept = kQuickJsStackBytes / 8;
+    const size_t kept = std::clamp(remaining / 4, kMostKept / 2, kMostKept);
+    // QuickJS takes a limit of 0 as no limit.
+    return remaining > kept ? std::min(requested, remaining - kept) : 1;
 }
 
 static void set_quickjs_stack_size(

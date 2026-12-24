@@ -119,7 +119,7 @@ function __pulpDispatchCallbackOnlyUnbatched__(id, eventName) {
         // kill requestAnimationFrame's self-rescheduling chain. Surface the
         // error via __dispatchError__ if defined so handlers can throw without
         // halting the frame loop.
-        try { level = __pulpPropagationLevel__(cb.apply(null, args)); }
+        try { level = __pulpPropagationLevel__(cb(...args)); }
         catch (e) {
             __pulpReportDispatchError__(id, eventName, e);
         }
@@ -129,7 +129,7 @@ function __pulpDispatchCallbackOnlyUnbatched__(id, eventName) {
 }
 function __pulpDispatchUnbatched__(id, eventName) {
     var args = Array.prototype.slice.call(arguments, 2);
-    var callbackPropagation = __pulpDispatchCallbackOnlyUnbatched__.apply(null, arguments);
+    var callbackPropagation = __pulpDispatchCallbackOnlyUnbatched__(...arguments);
     if (id === '__global__' && typeof window !== 'undefined' && window._listeners) {
         var list = window._listeners[eventName];
         if (list && list.length) {
@@ -311,9 +311,9 @@ function __pulpRunDispatchBatch__(body, args) {
     ++__pulpDispatchDepth__;
     try {
         if (outermost && typeof __pulpRunHostCallback__ === 'function')
-            __pulpRunHostCallback__(function() { result = body.apply(null, args); });
+            __pulpRunHostCallback__(function() { result = body(...args); });
         else
-            result = body.apply(null, args);
+            result = body(...args);
     } catch (e) {
         // The batch commits as the hook returns, outside the handlers' own
         // try/catch, so an error raised while committing surfaces here.
@@ -354,11 +354,16 @@ function __pulpDispatchTooDeep__(id, eventName) {
 // that clicks, a click that focuses) then costs one frame instead of three,
 // which matters under QuickJS's stack limit. Depth and error containment are
 // the same as the batched path.
+//
+// The dispatch spreads its arguments, f(...args), and never uses f.apply():
+// QuickJS runs apply() as a native call with an interpreter frame of its own.
+// An MSVC build uses about 4KB for each of those, so 32 nested dispatches took
+// 940KB of a Windows thread's 1MB.
 function __dispatchCallbackOnly__(id, eventName) {
     if (__pulpDispatchDepth__ > 0) {
         if (__pulpDispatchTooDeep__(id, eventName)) return 0;
         ++__pulpDispatchDepth__;
-        try { return __pulpDispatchCallbackOnlyUnbatched__.apply(null, arguments) || 0; }
+        try { return __pulpDispatchCallbackOnlyUnbatched__(...arguments) || 0; }
         catch (e) { __pulpReportDispatchError__(id, eventName, e); return 0; }
         finally { --__pulpDispatchDepth__; }
     }
@@ -368,7 +373,7 @@ function __dispatch__(id, eventName) {
     if (__pulpDispatchDepth__ > 0) {
         if (__pulpDispatchTooDeep__(id, eventName)) return undefined;
         ++__pulpDispatchDepth__;
-        try { return __pulpDispatchUnbatched__.apply(null, arguments); }
+        try { return __pulpDispatchUnbatched__(...arguments); }
         catch (e) { __pulpReportDispatchError__(id, eventName, e); return undefined; }
         finally { --__pulpDispatchDepth__; }
     }
