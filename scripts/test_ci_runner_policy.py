@@ -1859,13 +1859,19 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         legacy = {f"{self.records.ROOT}/{key}" for key in ("linux-x64", "windows-x64")}
         platform_dirs = {f"{self.records.ROOT}/{key}" for key in self.records.IDENTITIES
                          if key != self.records.RECEIPT_PLATFORM}
-        self.assertEqual(set(dirs), platform_dirs - legacy)
+        # Ledger rows are declared only to be counted: a new row file must not read as a planted one.
+        ledger = "provenance/framework/ports.d"
+        self.assertEqual(set(dirs), (platform_dirs - legacy) | {ledger})
+        self.assertEqual(dirs[ledger]["exclude"], ["*"])
         self.assertEqual({str(Path(entry["path"]).parent) for entry in paths}, legacy)
-        self.assertEqual(self.review["generated_index_inputs"], [self.records.INDEX])
+        self.assertEqual(self.review["generated_index_inputs"],
+                         [self.records.INDEX, "provenance/framework/ports.d-manifest.json"])
         reference = {name: paths[0][name] for name in ("proof_check", "proof_step", "proof_inputs")}
         for entry in self.declared:
             with self.subTest(entry=entry.get("dir", entry.get("path"))):
                 self.assertEqual({name: entry[name] for name in reference}, reference)
+                if entry.get("dir") == ledger:
+                    continue
                 if "dir" in entry:
                     self.assertEqual(entry["exclude"], ["record.json"])
                 elif entry in paths:
@@ -1966,9 +1972,8 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
             row.parent.mkdir(parents=True)
             row.write_bytes(b"{}\n")
             manifest.write_text(json.dumps({
-                "schema": "vellum.framework-ports-d-manifest.v1",
-                "rows": [{"file": row.relative_to(root).as_posix(),
-                          "sha256": hashlib.sha256(row.read_bytes()).hexdigest()}],
+                "schema": "vellum.framework-ports-d-manifest.v2",
+                "rows": {row.relative_to(root).as_posix(): hashlib.sha256(row.read_bytes()).hexdigest()},
             }), encoding="utf-8")
             row.write_bytes(row.read_bytes() + b"\n")
             errors = verifier.ports_manifest_errors(root)

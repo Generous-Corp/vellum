@@ -151,6 +151,34 @@ run, is not finished. Push runs keep one concurrency group, so a release's selec
 scheduled and manual dry runs queue in their own group and never displace a pending release run. The reconciled range
 is compared tree to tree, so a release file changed and changed back within it does not start a dry run.
 
+### A release tag needs a green dry run
+
+`release-tag.yml` makes a release tag only when a dry run of equivalent source passed every job a pushed tag's own GPU
+and provenance runs need (`release_dry_run.REQUIRED_JOBS`), and the SDK finalizer run it started passed every job in
+`FINALIZER_JOBS`: each platform's installed SDK, the universal SDK and the draft release. Two commits are equivalent when their trees differ only by
+what an observatory reconcile may change: the cursor, the two reports and new event files.
+
+A push whose commit would be tagged always starts a dry run of that commit, and `select-release-commit` waits for it
+after the content checks pass, up to five hours. When it is green, the same workflow run signs that commit in the
+`release` environment, so no later reconcile is needed. When a leg fails, no tag is made, and the error names each
+failed leg, its step and its run. Then:
+
+- to fix the cause, land the fix; the reconcile that covers it starts the next dry run by itself;
+- to retry an infrastructure failure, use **Re-run all jobs** on that `Sign the release tag` run. Re-running the dry
+  run's own GPU run cannot work, because its tag is already deleted;
+- when the dry run was green and a later job failed, use **Re-run failed jobs**, which keeps the green dry run.
+
+A commit at or before `sdk-release.yml`'s `legacy_boundary`, or one for which that workflow's own platform selection
+step does not pick the Intel SDK, is refused before any run is read. A new release must ship the Intel and universal SDKs; the finalizer's legacy-only path only serves
+tags that already exist, and finalizing one of those does not come through here.
+
+The finalizer run is matched by the GPU run id and attempt in the first step name of its `release-platforms` job, so
+an earlier attempt's finalizer never counts. The GPU run, the provenance run and the finalizer each check the tag's
+signature and then run a step named `Signed tag object <sha>`, which stays readable after the tag is deleted. All
+three must name the same object, on the same commit. Evidence that is missing or does not match counts as unfinished,
+so the tag is refused at the deadline. `clean-dry-run` is not required: it
+only deletes the dry run's draft and tag.
+
 1. `sign-dry-run-tag`, in the `release` environment, picks the newest observatory-reconciled commit on `main`
    (`scripts/release_dry_run.py plan`) and signs `dry-run/v<version>/<run>-<attempt>` on it with the release key. The
    tag message is the promotion attestation of `v<version>`, the release it rehearses. No freeze is created.
