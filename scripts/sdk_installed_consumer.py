@@ -98,7 +98,7 @@ def validate_diagnose_gpu(launcher: Path, probe: Path, env: dict[str, str]) -> b
     """
     expected = probe.resolve()
     if not expected.is_file():
-        raise ValidationError("the installed SDK has no sdk/bin/vellum-gpu-adapter-probe")
+        raise ValidationError(f"the installed SDK has no sdk/bin/{probe.name}")
 
     def diagnose(*extra: str) -> dict:
         completed = subprocess.run([str(launcher), "--json", "diagnose-gpu", *extra],
@@ -345,10 +345,14 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
             # -verify_arch as an architecture, the path included.
             run(["lipo", str(image), "-verify_arch", "x86_64"], cwd=root)
         validate_sdk_launcher(sdk_prefix)
-    linux = verification["target"].startswith("linux-")
-    if linux:
+    windows = verification["target"].startswith("windows-")
+    probed = windows or verification["target"].startswith("linux-")
+    if probed:
+        # The PATH is left as it is: the probe must find its own libraries.
         env = {name: value for name, value in os.environ.items() if not name.startswith("VELLUM_")}
-        validate_diagnose_gpu(sdk_prefix / "bin/vellum", sdk_prefix / "bin/vellum-gpu-adapter-probe",
+        launcher, probe = ("vellum.cmd", "vellum-gpu-adapter-probe.exe") if windows else (
+            "vellum", "vellum-gpu-adapter-probe")
+        validate_diagnose_gpu(sdk_prefix / "bin" / launcher, sdk_prefix / "bin" / probe,
                               {**env, "VELLUM_SDK_ROOT": str(extracted)})
     consumer_source, consumer_build = root / "consumer-source", root / "consumer-build"
     shutil.copytree(SUPPORT_ROOT / "apps/minimal-scene", consumer_source)
@@ -375,7 +379,7 @@ def validate_gpu_mirror_sdk(verification: dict, archive: Path, root: Path,
     }
     if intel:
         checks.update(installed_x64_binaries=True, installed_cli_identity=True)
-    if linux:
+    if probed:
         checks["installed_diagnose_gpu"] = True
     if not all(passed is True for passed in checks.values()):
         failed = sorted(name for name, passed in checks.items() if passed is not True)

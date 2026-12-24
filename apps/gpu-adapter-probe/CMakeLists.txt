@@ -26,6 +26,12 @@ endif()
 
 install(TARGETS vellum-gpu-adapter-probe
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+# Windows has no rpath: every DLL the probe loads is installed beside it, the
+# mirror's too, so it runs from the SDK as it is.
+if(WIN32)
+    install(FILES "$<TARGET_RUNTIME_DLLS:vellum-gpu-adapter-probe>"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
 
 if(VELLUM_BUILD_TESTS)
     add_executable(vellum-gpu-adapter-probe-rules-test tests/adapter_probe_test.cpp)
