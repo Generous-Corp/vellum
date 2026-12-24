@@ -12,6 +12,7 @@
 #include "ios_touch_view.hpp"
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <vellum/canvas/cg_canvas.hpp>
 #include <vellum/view/drag_drop.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
@@ -183,9 +184,49 @@
 // ── VellumPluginUIView: UIView subclass for DAW embedding on iOS ──────────────
 
 @interface VellumPluginUIView : VellumCpuTouchView
+// Runs once per display refresh while the view is in a window.
+@property (nonatomic, copy) void (^onIdle)(void);
 @end
 
-@implementation VellumPluginUIView
+@implementation VellumPluginUIView {
+    CADisplayLink* _idleLink;  // retains this view, so it lives only while the view has a window
+}
+
+- (void)dealloc {
+    [_onIdle release];
+    [super dealloc];
+}
+
+- (void)setOnIdle:(void (^)(void))onIdle {
+    if (onIdle != _onIdle) {
+        [_onIdle release];
+        _onIdle = [onIdle copy];
+    }
+    [self updateIdleLink];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    [self updateIdleLink];
+}
+
+- (void)updateIdleLink {
+    const BOOL wanted = self.window && _onIdle;
+    if (wanted == (_idleLink != nil)) return;
+    if (wanted) {
+        _idleLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(idleTick:)];
+        [_idleLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    } else {
+        [_idleLink invalidate];
+        _idleLink = nil;
+    }
+}
+
+- (void)idleTick:(CADisplayLink*)link {
+    // The callback may close the editor, which clears the block, or replace it.
+    void (^idle)(void) = [[_onIdle retain] autorelease];
+    if (idle) idle();
+}
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -374,6 +415,7 @@ public:
     ~IOSPluginViewHost() override {
         root_.set_plugin_view_host(nullptr);
         view_.rootView = nullptr;  // UIKit may keep the view after this host
+        view_.onIdle = nil;
         [drag_drop_ invalidate];
         detach();
     }
@@ -425,6 +467,15 @@ public:
             view_.frame = CGRectMake(0, 0, width, height);
             [view_ setNeedsDisplay];
         }
+    }
+
+    // This host has no frame loop. A scripted editor's timers and async results
+    // still need their pump, also when it only draws here because its GPU failed.
+    void set_idle_callback(std::function<void()> callback) override {
+        if (callback)
+            view_.onIdle = ^{ callback(); };
+        else
+            view_.onIdle = nil;
     }
 
     Size get_size() const override {

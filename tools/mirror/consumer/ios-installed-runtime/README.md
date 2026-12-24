@@ -20,6 +20,7 @@ frame that never reached the screen.
 | `testPopoverCoversTheViewUnderIt` | an open popover gets the press, not the button behind it or its gesture recognizer; a tap outside closes it |
 | `testDragHandlerClosesTheWindow` | a drag handler can close the window and destroy its views |
 | `testCpuWindowTouches`, `testCpuEditorTouches`, `testCpuDropdownCoversTheViewUnderIt` | the same touch and dropdown checks in the hosts that draw with the CPU |
+| `testCpuEditorRunsItsIdleCallback` | the editor that draws with the CPU keeps calling its idle callback, which runs scripts and timers |
 | `testStillWindowRedrawsWhenActive` | a window that asks for no frames is redrawn when the app returns |
 | `testStillEditorRedrawsWhenItsHostIsActive` | an editor does the same when the app that hosts its extension becomes active. The notification is posted by hand |
 | `testWindowDrawsAfterAFailedGpuStart` | a window whose first GPU start fails draws after a later one. Control: it stays blank when every start fails |
