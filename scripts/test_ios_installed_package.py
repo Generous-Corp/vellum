@@ -30,6 +30,16 @@ class RuntimeRunnerTests(unittest.TestCase):
         self.assertEqual(self.runtime.unmet(["testA", "testB", "testC", "testD"], output),
                          ["testB", "testC", "testD"])
 
+    def test_a_runner_that_never_started_is_not_a_failed_test(self):
+        refused = ('Failed to initialize for UI testing: Error Domain=x Code=10300 "Failed to background '
+                   'test runner within 30.0s." UserInfo={screenshot-data={length = 1}}\n')
+        self.assertEqual(self.runtime.start_failure(refused),
+                         'Failed to initialize for UI testing: Error Domain=x Code=10300 "Failed to '
+                         'background test runner within 30.0s."')
+        self.assertTrue(self.runtime.start_failure(""))
+        # Once a test began, a crash is a failure and is never tried again.
+        self.assertIsNone(self.runtime.start_failure("Test Case '-[RuntimeTests testA]' started.\n" + refused))
+
     def test_every_ui_test_is_expected(self):
         source = (self.runtime.SOURCES / "ui_tests.m").read_text()
         names = self.runtime.test_names(source)

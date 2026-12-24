@@ -22,6 +22,11 @@ APP = "org.vellum.installed-ios-runtime"
 RUNNER = f"{APP}.tests.xctrunner"
 DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType."
 TIMEOUT = 1800
+START_ATTEMPTS = 3
+
+
+class RunnerDidNotStart(Exception):
+    """No test ran, so nothing is known about the app."""
 
 
 def run(command: list[str], **options) -> str:
@@ -51,6 +56,14 @@ def unmet(expected: list[str], output: str) -> list[str]:
             if not re.search(rf"Test Case '-\[RuntimeTests {name}\]' passed", output)]
 
 
+def start_failure(output: str) -> str | None:
+    """Why XCTest began no test at all, or None once one began."""
+    if re.search(r"Test Case '-\[RuntimeTests \w+\]' started", output):
+        return None
+    reason = re.search(r"Failed to initialize for UI testing: .*?(?= UserInfo=|$)", output, re.MULTILINE)
+    return reason.group(0) if reason else "it ended without a reason"
+
+
 def build(prefix: Path, work: Path) -> Path:
     directory = work / "build"
     run(["cmake", "-S", str(SOURCES), "-B", str(directory), "-G", "Xcode", "-DCMAKE_SYSTEM_NAME=iOS",
@@ -72,9 +85,22 @@ def drive(device: str, products: Path, evidence: Path) -> str:
         SIMCTL_CHILD_DYLD_FRAMEWORK_PATH=f"{platform}/Library/Frameworks:{platform}/Library/PrivateFrameworks",
         SIMCTL_CHILD_DYLD_LIBRARY_PATH=f"{platform}/usr/lib")
     log = evidence / "tests.log"
-    with log.open("w") as output:
-        subprocess.run(["xcrun", "simctl", "launch", "--console-pty", device, RUNNER], stdout=output,
-                       stderr=subprocess.STDOUT, env=environment, timeout=TIMEOUT, check=False)
+    # A new simulator can be too busy to start the runner. Only that is tried again: once
+    # a test has begun, its result stands.
+    for attempt in range(1, START_ATTEMPTS + 1):
+        with log.open("w") as output:
+            subprocess.run(["xcrun", "simctl", "launch", "--console-pty", "--terminate-running-process",
+                            device, RUNNER], stdout=output, stderr=subprocess.STDOUT, env=environment,
+                           timeout=TIMEOUT, check=False)
+        failure = start_failure(log.read_text(errors="replace"))
+        if not failure:
+            break
+        print(f"attempt {attempt} of {START_ATTEMPTS}: the test runner did not start: {failure}", flush=True)
+        subprocess.run(["xcrun", "simctl", "io", device, "screenshot", str(evidence / f"start-{attempt}.png")],
+                       capture_output=True, check=False)
+        shutil.copyfile(log, evidence / f"start-{attempt}.log")
+    else:
+        raise RunnerDidNotStart(failure)
     # Simulator processes cannot open files on every host volume, so each app writes in
     # its own container.
     for bundle in (APP, RUNNER):
@@ -100,6 +126,7 @@ def main() -> None:
     runtime = newest_ios_runtime(run(["xcrun", "simctl", "list", "runtimes", "-j"]))
     expected = test_names((SOURCES / "ui_tests.m").read_text())
     failures = {}
+    unstarted = {}
     for model in args.device_type or ["iPhone-17", "iPad-A16"]:
         evidence = work / model
         evidence.mkdir()
@@ -107,14 +134,22 @@ def main() -> None:
                       DEVICE_TYPE + model, runtime]).split()[-1]
         try:
             missing = unmet(expected, drive(device, products, evidence))
+        except RunnerDidNotStart as error:
+            print(f"{model}: no test ran, evidence in {evidence}")
+            unstarted[model] = str(error)
+            continue
         finally:
             subprocess.run(["xcrun", "simctl", "shutdown", device], capture_output=True, check=False)
             subprocess.run(["xcrun", "simctl", "delete", device], capture_output=True, check=False)
         print(f"{model}: {len(expected) - len(missing)} of {len(expected)} tests passed, evidence in {evidence}")
         if missing:
             failures[model] = missing
+    errors = [f"error: {model}: the simulator's test runner did not start, so no test ran: {reason}"
+              for model, reason in unstarted.items()]
     if failures:
-        raise SystemExit(f"error: not passed: {json.dumps(failures)}")
+        errors.append(f"error: not passed: {json.dumps(failures)}")
+    if errors:
+        raise SystemExit("\n".join(errors))
 
 
 if __name__ == "__main__":
