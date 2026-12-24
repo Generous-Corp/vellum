@@ -45,6 +45,29 @@ def pressure_references_outside_renderer(path: str, source: str) -> bool:
     return path not in PRESSURE_OWNERS and PRESSURE_REFERENCES.search(source) is not None
 
 
+DETAIL_INCLUDE = re.compile(r'#include "([^"]*)"')
+
+
+def public_gpu_runtime_includes(path: Path) -> list[str]:
+    """Which gpu-runtime internals `path` includes that need its public headers.
+
+    Windows and Linux compile Vellum's own device layer without gpu-runtime's
+    include directory, so an internal header it shares must not use one.
+    """
+    found, seen, queue = [], {path.resolve()}, [path.resolve()]
+    while queue:
+        current = queue.pop()
+        source = current.read_text(encoding="utf-8")
+        if current != path.resolve() and "#include <gpu_runtime/" in source:
+            found.append(current.name)
+        for name in DETAIL_INCLUDE.findall(source):
+            header = (current.parent / name).resolve()
+            if header not in seen and "detail" in header.parts and header.is_file():
+                seen.add(header)
+                queue.append(header)
+    return sorted(found)
+
+
 HOSTS = (
     "framework/core/view/platform/win/gpu_plugin_editor_host_win.cpp",
     "framework/core/view/platform/linux/gpu_plugin_editor_host_x11.cpp",
@@ -110,6 +133,18 @@ def capture_errors(source: str) -> list[str]:
 
 
 class GraphitePressureBoundary(unittest.TestCase):
+    def test_the_framework_device_layer_needs_no_gpu_runtime_include_path(self) -> None:
+        render = ROOT / "framework" / "core" / "render" / "src"
+        for source in sorted(render.glob("*.cpp")):
+            if source.name == "gpu_runtime_hooks.cpp":
+                continue  # Compiled only where the device layer is gpu-runtime's.
+            with self.subTest(source=source.name):
+                self.assertEqual(public_gpu_runtime_includes(source), [])
+        # The check sees a header that does need it.
+        self.assertEqual(
+            public_gpu_runtime_includes(ROOT / "gpu-runtime" / "src" / "gpu_surface_dawn.cpp"),
+            ["dawn_errors.hpp", "log.hpp"])
+
     def test_editor_retries_use_current_status_and_a_delayed_ui_wake(self):
         for name in HOSTS:
             with self.subTest(name=name):
