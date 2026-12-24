@@ -144,7 +144,8 @@ this job's identity check both moved to that App. That is an owner-run change to
 ## Release dry run
 
 A release cannot be undone, so the whole path is rehearsed on GitHub first. A dry run starts by itself when an observatory
-reconcile on `main` covers a change to a release-path file (`release_dry_run.RELEASE_PATHS`), so the commit it
+reconcile on `main` covers a change to a release-path file (`release_dry_run.RELEASE_PATHS`: the release workflows and
+scripts, the renderer lock and the SDK packaging), so the commit it
 tags contains the change; every Monday as a canary; and optionally by hand (Actions > Sign the release tag > Run
 workflow). `dry-run-gate` decides, and refuses while a release tag's GPU proof or provenance run, or any finalizer
 run, is not finished. Push runs keep one concurrency group, so a release's select and sign stay together;
@@ -167,6 +168,12 @@ failed leg, its step and its run. Then:
 - to retry an infrastructure failure, use **Re-run all jobs** on that `Sign the release tag` run. Re-running the dry
   run's own GPU run cannot work, because its tag is already deleted;
 - when the dry run was green and a later job failed, use **Re-run failed jobs**, which keeps the green dry run.
+
+A dry run can only tag a reconciled commit on `main`: the release key signs nothing else, and a tag runs the workflows
+of the commit it names, so signing a branch would run unreviewed code under a release-key signature. To rehearse a
+change before it lands, run `gpu-macos.yml` by hand on its branch with `release_legs` on. It builds the same legs with no
+tag, key or draft. It does not count as the green dry run; the push that would sign the release starts that itself.
+Every release leg also builds nightly on `main`.
 
 The finalizer run is matched by the GPU run id in the first step name of its `release-platforms` job. A finalizer that
 cannot be matched counts as unfinished, so the tag is refused at the deadline. `clean-dry-run` is not required: it
@@ -192,7 +199,10 @@ Two workflows make a missing release loud instead of silent:
 
 - `release-watchdog.yml` opens one issue per workflow (`Release pipeline failed: <name>`) when `version-at-land.yml`
   or `release-tag.yml` fails on `main`, or when the GPU proof, provenance or SDK finalizer fails for a release tag,
-  and closes it on the next successful run.
+  and closes it on the next successful run. A failed dry run has its own issue (`Release rehearsal failed: <name>`),
+  and so has the nightly GPU proof when a release leg or the reproducibility check fails
+  (`Nightly release legs failed`). The issue names each failed job, its step, its first error and an owner (the
+  `VELLUM_PIPELINE_OWNER` repository variable), and every further failure adds a comment.
 - `release-cadence-check.yml` runs every hour and judges the outcome (`scripts/release_cadence.py`): a version on
   `main` with no tag six hours after it landed, a newest unretired tag with no published release six hours after it
   was tagged, a version on `main` that is retired, or one older than the newest tag. It keeps one issue
