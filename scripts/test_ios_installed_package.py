@@ -54,6 +54,39 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
 
+    def duplicate_policy(self, *options, system="iOS"):
+        """(link options of the provider, configure output) for a consumer of the package config."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            text = (ROOT / "cmake/VellumConfig.cmake.in").read_text()
+            start = text.index("option(Vellum_ALLOW_DUPLICATE_SYMBOLS")
+            end = text.index('include("${CMAKE_CURRENT_LIST_DIR}/web-compat')
+            (root / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.24)\nproject(Probe LANGUAGES NONE)\n"
+                f"set(CMAKE_SYSTEM_NAME {system})\n"
+                "add_library(Vellum::SkiaDawnProvider STATIC IMPORTED)\n" + text[start:end]
+                + "get_target_property(options Vellum::SkiaDawnProvider INTERFACE_LINK_OPTIONS)\n"
+                + 'message(STATUS "OPTIONS=${options}")\n')
+            result = subprocess.run(["cmake", "-S", str(root), "-B", str(root / "build"), *options],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout, " ".join(result.stderr.split())
+
+    def test_a_duplicate_symbol_is_an_error_unless_the_app_opts_out(self):
+        accepts = "-DVELLUM_LINKER_REFUSES_DUPLICATES=ON"
+        output, warnings = self.duplicate_policy(accepts)
+        self.assertIn("OPTIONS=LINKER:-duplicate_symbols,error", output)
+        self.assertNotIn("Skia", warnings)
+        output, warnings = self.duplicate_policy(accepts, "-DVellum_ALLOW_DUPLICATE_SYMBOLS=ON")
+        self.assertNotIn("-duplicate_symbols", output)
+        self.assertIn("a second Skia or Dawn in this app will go unnoticed", warnings)
+        output, warnings = self.duplicate_policy("-DVELLUM_LINKER_REFUSES_DUPLICATES=OFF")
+        self.assertNotIn("-duplicate_symbols", output)
+        self.assertIn("this linker cannot refuse duplicate symbols", warnings)
+        output, warnings = self.duplicate_policy(accepts, system="Darwin")
+        self.assertNotIn("-duplicate_symbols", output)
+        self.assertNotIn("Skia", warnings)
+
     def test_staged_consumer_has_no_library_sources(self):
         with tempfile.TemporaryDirectory() as directory:
             staged = Path(directory) / "consumer"

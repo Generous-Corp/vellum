@@ -24,6 +24,19 @@ by path instead must list those frameworks itself and pass
 `-Wl,-duplicate_symbols,error`: without it a Release link accepts a second Skia and
 mixes the two copies. An extension must also pass `-Wl,-u,_vellum_ios_auv3_anchor`.
 
+## `ld: N duplicate symbols`
+
+The package passes that linker option for the app's whole link. Read the two files the
+linker prints under each `duplicate symbol` line:
+
+- One is `libvellum-skia-dawn-provider-*.a`: the app carries another Skia or Dawn.
+  Remove it, or build it into a separate dynamic library that hides its symbols.
+- Neither is a Vellum archive: the app defines that symbol twice by itself. A Debug
+  link of the same app usually fails too. Remove one copy if you can.
+
+If you cannot, configure with `-DVellum_ALLOW_DUPLICATE_SYMBOLS=ON`. The app then
+links with whichever copy comes first, and nothing reports a second Skia.
+
 Use verified, published device and simulator SDKs from the same release. Set
 `SIMULATOR_SDK` and `DEVICE_SDK` to their extracted `sdk` directories. The runner
 requires a new `IOS_CONSUMER_WORK` directory outside the source checkout and both
