@@ -6,6 +6,10 @@
 
 #include <vellum/platform/special_dir.hpp>
 
+#if defined(__ANDROID__)
+#include "../../../../gpu-runtime/src/detail/android_log.hpp"
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -42,6 +46,26 @@ bool& in_log_sink_dispatch() {
     static thread_local bool flag = false;
     return flag;
 }
+
+#if defined(__ANDROID__)
+void write_logcat(LogLevel level, std::string_view message) {
+    auto priority = ANDROID_LOG_INFO;
+    switch (level) {
+    case LogLevel::Debug:
+        priority = ANDROID_LOG_DEBUG;
+        break;
+    case LogLevel::Info:
+        break;
+    case LogLevel::Warning:
+        priority = ANDROID_LOG_WARN;
+        break;
+    case LogLevel::Error:
+        priority = ANDROID_LOG_ERROR;
+        break;
+    }
+    gpu_runtime::detail::write_android_log(priority, message);
+}
+#endif
 
 } // namespace log_detail
 VELLUM_RUNTIME_LOG_STATE_END

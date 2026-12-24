@@ -2,11 +2,15 @@
 // failure and re-entry recovery, and the per-bundle sharing rules. The state is
 // process-global, so the cases run in order against one coordinator.
 
+#include "detail/android_log.hpp"
+
 #include <gpu_runtime/dawn_bootstrap.hpp>
 
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace {
 
@@ -67,9 +71,34 @@ DawnBundleIdentity bundle(const char* name, const char* version) {
     return {.bundle = name, .runtime_version = version};
 }
 
+// The pieces of a long message, which together are the message.
+std::vector<std::string> pieces(std::string_view message, std::size_t limit) {
+    std::vector<std::string> out;
+    do {
+        out.emplace_back(detail::next_log_piece(message, limit));
+    } while (!message.empty());
+    return out;
+}
+
+void check_android_log_pieces() {
+    using Pieces = std::vector<std::string>;
+    check(pieces("", 8) == Pieces{""}, "an empty message is not one line");
+    check(pieces("12345678", 8) == Pieces{"12345678"}, "a message at the limit was split");
+    check(pieces("123456789", 8) == Pieces{"12345678", "9"}, "the end of a message was lost");
+    check(pieces("one\ntwo\nthree", 8) == Pieces{"one\ntwo", "three"},
+          "a long message was not split at a line break");
+    check(pieces("\n123456789", 8) == Pieces{"\n1234567", "89"},
+          "a leading line break stopped the split");
+    // Seven bytes, then a four-byte character that would straddle the limit.
+    check(pieces("1234567\xF0\x9F\x8E\xB9!", 8) == Pieces{"1234567", "\xF0\x9F\x8E\xB9!"},
+          "a character was cut in half");
+}
+
 }  // namespace
 
 int main() {
+    check_android_log_pieces();
+
     Host host;
     const DawnBootstrap contract{
         .abi_version = kDawnBootstrapAbiVersion, .callback = &bootstrap, .context = &host};
