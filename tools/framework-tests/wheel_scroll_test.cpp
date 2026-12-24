@@ -68,11 +68,11 @@ void check_scrolls(const char* name, View& view, const std::function<float()>& o
         view.on_mouse_event(event);
         return offset() - before;
     };
-    CHECK(near(notch(1.0f, false, 100.0f, false), 100.0f));
-    CHECK(near(notch(-0.5f, false, 100.0f, false), -50.0f));
-    CHECK(near(notch(1.0f, false, 0.0f, false), 0.0f));
-    CHECK(near(notch(1.0f, true, 100.0f, true), 1.0f));
-    CHECK(near(notch(1.0f, false, 0.0f, true), page * 0.875f));
+    CHECK(close_to(notch(1.0f, false, 100.0f, false), 100.0f));
+    CHECK(close_to(notch(-0.5f, false, 100.0f, false), -50.0f));
+    CHECK(close_to(notch(1.0f, false, 0.0f, false), 0.0f));
+    CHECK(close_to(notch(1.0f, true, 100.0f, true), 1.0f));
+    CHECK(close_to(notch(1.0f, false, 0.0f, true), page * 0.875f));
 }
 
 std::vector<std::string> many_items() { return std::vector<std::string>(500, "item"); }
