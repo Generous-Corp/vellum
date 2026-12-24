@@ -211,6 +211,20 @@ jobs:
           done
           exit "$status"
 
+      - name: Test the installed gpu-runtime package
+        if: ${{ !cancelled() && env.VELLUM_SKIA_ARCHIVE != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S gpu-runtime -B build-gpu-runtime -A "$WINDOWS_ARCH" \
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" \
+            "-DGPU_RUNTIME_RENDERER_ARCHIVE=$VELLUM_SKIA_ARCHIVE" \
+            -DGPU_RUNTIME_REQUIRE_DEVICE=ON -DGPU_RUNTIME_BUILD_TESTS=ON
+          cmake --build build-gpu-runtime --config Release --parallel 4 --target \
+            gpu-runtime-device gpu-runtime-skia-log-bridge
+          ctest --test-dir build-gpu-runtime -C Release -V \
+            --no-tests=error --timeout 600 -R '^gpu-runtime\.windows-std-exceptions$'
+
       - name: Test the C++
         if: matrix.asan != 'ON'
         shell: bash
