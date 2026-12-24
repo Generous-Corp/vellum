@@ -42,6 +42,9 @@
 // so none of them can run a `std::function` (`on_click` / `on_global_click`)
 // whose closure references freed bridge/engine state.
 - (void)prepareForTeardown;
+/// Tells a control that is still pressed that its press is over and no release
+/// will come. Call it before -prepareForTeardown, which forgets the press.
+- (void)cancelHeldPress;
 - (void)setRelativeMouseMode:(BOOL)enabled;
 /// Opt IN to per-frame drag coalescing. Default NO, and that default is
 /// deliberate: a host that does not drive `flushCoalescedPointerInput` every

@@ -802,12 +802,14 @@
     "vellum.framework.plugin-view-host-teardown": [
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
-      "tools/framework-tests/plugin_view_host_teardown_test.mm"
+      "tools/framework-tests/plugin_view_host_teardown_test.mm",
+      "tools/framework-tests/test_layout.hpp"
     ],
     "vellum.framework.plugin-view-host-teardown-required-failure": [
       "tools/framework-tests/framework_test.hpp",
       "tools/framework-tests/gpu_required.hpp",
-      "tools/framework-tests/plugin_view_host_teardown_test.mm"
+      "tools/framework-tests/plugin_view_host_teardown_test.mm",
+      "tools/framework-tests/test_layout.hpp"
     ],
     "vellum.framework.runtime-effect-names-gpu": [
       "tools/framework-tests/framework_test.hpp",
