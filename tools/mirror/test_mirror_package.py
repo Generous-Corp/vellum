@@ -4348,6 +4348,40 @@ class LfWritesOnWindowsTest(unittest.TestCase):
             self.assertNotIn(b"\r", header.read_bytes())
 
 
+class ChocJsonInputBoundsTest(unittest.TestCase):
+    """The JSON parser bounds, on the exact text the closure edits and post-patch rewrite."""
+
+    def header(self, temporary: str) -> Path:
+        header = Path(temporary) / mp.CHOC_JSON_HEADER
+        header.parent.mkdir(parents=True)
+        pieces = [before for before, _ in mp.CHOC_CLOSURE_EDITS[mp.CHOC_JSON_HEADER]]
+        pieces += [b"    if (auto error = text::findInvalidUTF8Data (text, numbytes))\n"
+                   b"        throwParseError (\"Illegal UTF8 data\", text::UTF8Pointer (text), text::UTF8Pointer (error));\n"
+                   b"\n"
+                   b"    return parse (text::UTF8Pointer (text), parseBareValue);"]
+        pieces += [before for before, _ in mp.CHOC_JSON_NESTING_EDITS if b"NumberTokenParser" not in before]
+        header.write_bytes(b"\n\n".join(pieces))
+        return header
+
+    def test_the_post_patch_bounds_length_and_depth(self) -> None:
+        self.assertIn("json-input-bounds", mp.DEPENDENCIES["choc"]["post_patches"])
+        with tempfile.TemporaryDirectory() as temporary:
+            header = self.header(temporary)
+            mp.apply_patch("choc", "json-input-bounds", Path(temporary))
+            patched = header.read_bytes()
+            for _, after in (*mp.CHOC_JSON_BOUNDED_EDITS, *mp.CHOC_JSON_NESTING_EDITS):
+                self.assertIn(after, patched)
+            mp.apply_patch("choc", "json-input-bounds", Path(temporary))
+            self.assertEqual(header.read_bytes(), patched)
+
+    def test_a_drifted_parser_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            header = self.header(temporary)
+            header.write_bytes(header.read_bytes().replace(b"parseArray()", b"parseList()"))
+            with self.assertRaises(mp.PlanError):
+                mp.apply_patch("choc", "json-input-bounds", Path(temporary))
+
+
 class CmakePathTest(unittest.TestCase):
     def test_windows_paths_use_forward_slashes_in_any_shape(self) -> None:
         with mock.patch.object(mp, "HOST_IS_WINDOWS", True):
