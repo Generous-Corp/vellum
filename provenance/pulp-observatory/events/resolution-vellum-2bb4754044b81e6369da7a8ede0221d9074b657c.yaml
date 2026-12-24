@@ -1,0 +1,21 @@
+{
+  "contract_tests": [
+    "vellum.capture-stats",
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "created_at": "2026-12-24T21:54:57Z",
+  "disposition": "not-applicable",
+  "effort_minutes": 5,
+  "event_id": "resolution-vellum-2bb4754044b81e6369da7a8ede0221d9074b657c",
+  "kind": "resolution",
+  "linked_commits": [
+    "2bb4754044b81e6369da7a8ede0221d9074b657c"
+  ],
+  "linked_pull_requests": [],
+  "owner": "@vellum-lead",
+  "rationale": "Classified by the Vellum lead under the delegation of 2026-12-18: \"can you let yourself handle both of those and not require me\". The change limits what the Windows Skia/Dawn provider exports to names Vellum owns; it is Vellum's export code. Searched Pulp at ab99588a75c76d390d4e1952c631beb8cdeeea3c (git grep -lwF over core tools test examples apple ship inspect) for 28 identifiers the commit adds: 25 have no hit. YGNodeNew (1 file, test/test_yoga_layout_bench.cpp), filter_args (2 files under tools/scripts) and inputs_file (2 files, audio tools) do occur in Pulp but are unrelated: Yoga's own function and ordinary variable names. Control GpuSurface on the same search matches 122 files. No schema or API delta. Any later resolution overrides it.",
+  "resolves": "vellum-2bb4754044b81e6369da7a8ede0221d9074b657c",
+  "schema_version": 1,
+  "shared_contract_release_blocker": false
+}
