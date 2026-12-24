@@ -305,6 +305,17 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no pinned-Skia SDK profile"):
             matrix["installed_receipt_schema"]("freebsd-x64")
 
+    def test_the_release_policy_copy_of_the_desktop_table_equals_the_profile_table(self):
+        matrix = runpy.run_path(str(MATRIX))
+        profile = runpy.run_path(str(REPO / "scripts/sdk_target_profile.py"))
+        legs = profile["DESKTOP_RELEASE_LEGS"]
+        self.assertEqual(matrix["DESKTOP_RELEASE_LEGS"], legs)
+        self.assertEqual(list(matrix["DESKTOP_RELEASE_LEGS"]), list(legs))
+        for platform in legs:
+            with self.subTest(platform=platform):
+                self.assertFalse(profile["PROFILES"][platform].application)
+                self.assertEqual(matrix["publication_contract"](platform), {"companions": False, "web_payload": False})
+
     def test_the_release_verifier_refuses_a_receipt_outside_the_gpu_mirror_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
             for receipt, verify, _ in self.produce(Path(temporary), "linux-x64"):

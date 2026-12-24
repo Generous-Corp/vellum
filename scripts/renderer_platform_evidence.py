@@ -88,7 +88,8 @@ TOOLCHAIN_PLATFORMS = WASM_PLATFORMS
 
 # A release may carry a separate iOS statement. All other platforms share one.
 SEPARATE_ATTESTATION_PLATFORMS = frozenset({"ios-device-arm64", "ios-simulator-arm64"})
-SHARED_ATTESTATION_PLATFORMS = frozenset({"android-arm64-v8a", "android-x86_64", "linux-arm64"}) | WASM_PLATFORMS
+SHARED_ATTESTATION_PLATFORMS = frozenset({
+    "android-arm64-v8a", "android-x86_64", "linux-arm64", "linux-x64", "windows-x64"}) | WASM_PLATFORMS
 
 
 def platform_keys(root: Path) -> set[str]:
@@ -410,7 +411,7 @@ def verify_signed_subjects(repository: str, release: str, derived: dict, fetcher
                            selected: set[str] | None = None) -> list[str]:
     """Sigstore-verify selected platform bundles against their ZIP and legal manifest.
 
-    iOS has per-platform bundles. Android, Linux ARM64 and WASM use the
+    iOS has per-platform bundles. Android, Linux, Windows x64 and WASM use the
     release's shared bundle. WASM also verifies its emsdk receipt. With no
     platform selection, verify iOS and WASM.
     """
@@ -542,7 +543,7 @@ def main(argv: list[str] | None = None, fetcher: Fetcher | None = None,
     except (DeriveError, OSError, ValueError, KeyError) as error:
         print(f"renderer platform evidence: {error}", file=sys.stderr)
         return 2
-    if args.platform and set(args.platform) & (SEPARATE_ATTESTATION_PLATFORMS | SHARED_ATTESTATION_PLATFORMS) and not verified:
+    if args.platform and not verified:
         print("renderer platform evidence: no requested subjects were verified", file=sys.stderr)
         return 1
     print(f"renderer platform evidence: {path} matches {args.release}; Sigstore verified "
