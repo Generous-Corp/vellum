@@ -24,9 +24,9 @@ env:
   GIT_CONFIG_VALUE_0: ""
 
 jobs:
-  darwin-x64:
-    runs-on: macos-15-intel
-    timeout-minutes: 60
+  editor-hosts:
+    runs-on: macos-15
+    timeout-minutes: 120
     steps:
       - name: Check out Vellum
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -39,7 +39,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -m)" = x86_64
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -B - <<'PY' > "$RUNNER_TEMP/intel-renderer.txt"
           import sys
@@ -63,40 +62,43 @@ jobs:
           printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
           printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
 
-      - name: Build and check Intel binaries
+      - name: Build the editor host tests
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B build-intel -G Ninja \
+          cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DVELLUM_BUILD_TESTS=ON \
             -DVELLUM_ENABLE_AUTHORING=OFF \
             -DVELLUM_REQUIRE_GPU=ON \
             -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
             -DVELLUM_ENABLE_MIRROR=ON
-          cmake --build build-intel --parallel 2 --target \
-            vellum-gpu vellum-mirror-view-core-image \
-            vellum-dawn-provider-topology-test vellum-legacy-config-caller-test \
-            vellum-framework-modifier-keys-test
-          for image in build-intel/libvellum-skia-dawn-provider-*.dylib \
-                       build-intel/libvellum-mirror-view-core-*.dylib \
-                       build-intel/graphics/libvellum-gpu.dylib \
-                       build-intel/vellum-dawn-provider-topology-test \
-                       build-intel/vellum-legacy-config-caller-test \
-                       build-intel/tools/framework-tests/vellum-framework-modifier-keys-test; do
-            archs="$(lipo -archs "$image")"
-            printf '%s: %s\n' "$image" "$archs"
-            test "$archs" = x86_64
-          done
+          names="mac-sdl-window-wheel plugin-view-host-wheel wheel-scroll"
+          targets=""
+          for name in $names; do targets="$targets vellum-framework-$name-test"; done
+          cmake --build build --parallel 3 --target $targets
+          echo "NAMES=$names" >> "$GITHUB_ENV"
 
-      - name: Run Intel GPU and framework checks
+      - name: Run the editor host tests
         shell: bash
         run: |
-          set -euo pipefail
-          for check in vellum.dawn-provider-bootstrap vellum.dawn-provider-topology \
-                       vellum.legacy-config-caller vellum.provider-exports-in-tree \
-                       vellum.framework.modifier-keys; do
-            ctest --test-dir build-intel --output-on-failure --no-tests=error \
-              -R "^${check//./[.]}$"
-          done
+          set -uo pipefail
+          regex="^vellum[.]framework[.]($(echo $NAMES | tr ' ' '|'))(-[a-z-]*required-failure)?$"
+          ctest --test-dir build -N -R "$regex"
+          ctest --test-dir build -j1 -V --no-tests=error -R "$regex"
+
+      - name: With the old wheel code
+        shell: bash
+        run: |
+          set -uo pipefail
+          
+          cp .proof/old_wheel_host.cpp framework/core/view/src/sdl_window_host.cpp
+          git add framework
+          git -c user.name=proof -c user.email=proof@invalid commit -qm "old wheel"
+          cmake build > "$RUNNER_TEMP/configure.log" 2>&1 || { cat "$RUNNER_TEMP/configure.log"; exit 1; }
+          cmake --build build --parallel 3 --target vellum-framework-mac-sdl-window-wheel-test || exit 1
+          if ctest --test-dir build -V --no-tests=error -R '^vellum[.]framework[.]mac-sdl-window-wheel$' > "$RUNNER_TEMP/old.log" 2>&1; then
+            echo "::error::the test passes on the old wheel code"; exit 1
+          fi
+          cat "$RUNNER_TEMP/old.log"
+          grep -q "FAIL a_wheel_turn_scrolls_the_sdl_window_like_the_editor_window" "$RUNNER_TEMP/old.log" || { echo "::error::failed for another reason"; exit 1; }

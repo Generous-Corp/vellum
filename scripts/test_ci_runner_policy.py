@@ -1916,10 +1916,10 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
                 template["unit"] = path.stem
                 if key == "windows-arm64":
                     template["configure"]["identity"] = {
-                        **template["configure"]["identity"], "processor": "ARM64", "system": "Windows"
+                        **template["configure"]["identity"], "processor": "arm64", "system": "Windows"
                     }
                     template["configure"]["options"]["CMAKE_SYSTEM_NAME"] = "Windows"
-                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "ARM64"
+                    template["configure"]["options"]["CMAKE_SYSTEM_PROCESSOR"] = "arm64"
                 path.write_text(json.dumps(template))
                 self.assertIn(f"{path.relative_to(root)}: no indexed Pulp export covers this manifest",
                               self.proof_errors(root))

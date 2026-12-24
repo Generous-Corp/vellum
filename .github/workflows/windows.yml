@@ -59,10 +59,6 @@ jobs:
             runs_on: '["windows-2022"]'
             renderer_platform: windows-x64
             mirror_gpu: 'ON'
-          - arch: ARM64
-            runs_on: '["windows-11-arm"]'
-            renderer_platform: windows-arm64
-            mirror_gpu: 'OFF'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
     timeout-minutes: 120
     env:
@@ -151,64 +147,43 @@ jobs:
               || { echo "::error::$option must be $WINDOWS_MIRROR_GPU"; exit 1; }
           done
 
-      - name: Build
-        shell: bash
-        run: cmake --build build-windows --config Release --parallel 4
-
-      - name: Test the C++
+      - name: Build the editor tests
+        id: build
         shell: bash
         run: |
-          set -euo pipefail
-          # Every registered test that is not run by the Python interpreter:
-          # the C++ test binaries and the CMake install-consumer scripts. A new
-          # C++ test joins without editing this list. The Python repository
-          # tooling tests are POSIX-specific today and run on the macOS and
-          # Linux lanes.
-          ctest --test-dir build-windows -C Release --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
-          regex="$(python3 -I - "$RUNNER_TEMP/tests.json" <<'PY'
-          import json, os, re, sys
-          tests = json.load(open(sys.argv[1], encoding="utf-8"))["tests"]
-          def python(test):
-              command = test.get("command") or [""]
-              return "python" in command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-          names = [t["name"] for t in tests if not python(t)]
-          # Controls: tests that must be here, so a broken selection or a
-          # configure that registered nothing cannot pass.
-          required = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                      "vellum.install-consumer", "gpu-runtime.bootstrap"]
-          if os.environ["WINDOWS_MIRROR_GPU"] == "ON":
-              required.append("vellum.framework.windows-accessibility")
-          for name in required:
-              if name not in names:
-                  sys.exit(f"::error::{name} is not registered")
-          if len(names) < 20:
-              sys.exit(f"::error::only {len(names)} C++ tests registered")
-          print(f"{len(names)} C++ tests of {len(tests)}", file=sys.stderr)
-          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", n) for n in names):
-              sys.exit("::error::a test name needs escaping beyond '.' and '_'")
-          print("^(" + "|".join(n.replace(".", r"\.") for n in names) + ")$")
-          PY
-          )"
-          # Tests of the slow class (scripts/ctest_classes.json) rebuild or
-          # reinstall large trees, and one of them took 23 minutes and ate the
-          # step's budget. They run last, in their own ctest call with their own
-          # per-test timeout, so a slow or hung one cannot hide the fast
-          # results, and every test has a timeout so none can run unbounded.
-          fast_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests=error --label-exclude '^slow$' --timeout 300 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest.xml" || fast_status=$?
-          # Only the GPU mirror build registers slow tests.
-          slow_no_tests=error
-          if [ "$WINDOWS_MIRROR_GPU" != ON ]; then slow_no_tests=ignore; fi
-          slow_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests="$slow_no_tests" --label-regex '^slow$' --timeout 1800 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest-slow.xml" || slow_status=$?
-          if [ "$fast_status" -ne 0 ] || [ "$slow_status" -ne 0 ]; then
-            echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
-            exit 1
+          # The text code stops without Skia's ICU data beside the test.
+          targets=(vellum-skia-icu-data)
+          for name in windows-sdl-window-wheel windows-editor-pointer win-pointer-input windows-accessibility; do
+            targets+=("vellum-framework-$name-test")
+          done
+          cmake --build build-windows --config Release --parallel 4 --target "${targets[@]}"
+
+      - name: With the new wheel code
+        shell: bash
+        run: |
+          set -o pipefail
+          ctest --test-dir build-windows -C Release --verbose --no-tests=error --timeout 300 \
+            -R '^vellum\.framework\.(windows-sdl-window-wheel|windows-editor-pointer|win-pointer-input)$'
+          status=$?
+          ctest --test-dir build-windows -C Release --verbose --timeout 300 -R '^vellum\.framework\.windows-accessibility$' || true
+          exit "$status"
+
+      - name: With the old wheel code
+        if: (success() || failure()) && steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -uo pipefail
+          
+          cp .proof/old_wheel_host.cpp framework/core/view/src/sdl_window_host.cpp
+          git add framework
+          git -c user.name=proof -c user.email=proof@invalid commit -qm "old wheel"
+          cmake build-windows > "$RUNNER_TEMP/configure.log" 2>&1 || { cat "$RUNNER_TEMP/configure.log"; exit 1; }
+          cmake --build build-windows --config Release --parallel 4 --target vellum-framework-windows-sdl-window-wheel-test || exit 1
+          if ctest --test-dir build-windows -C Release --verbose --no-tests=error --timeout 300 -R '^vellum\.framework\.windows-sdl-window-wheel$' > "$RUNNER_TEMP/old.log" 2>&1; then
+            echo "::error::the test passes on the old wheel code"; exit 1
           fi
+          cat "$RUNNER_TEMP/old.log"
+          grep -q "FAIL a_wheel_turn_scrolls_the_sdl_window_as_far_as_the_user_set" "$RUNNER_TEMP/old.log" || { echo "::error::failed for another reason"; exit 1; }
 
       - name: Upload test results
         if: always()

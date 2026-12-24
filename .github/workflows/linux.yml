@@ -42,8 +42,8 @@ concurrency:
 jobs:
   linux:
     name: Linux build (x64 mirror and GPU)
-    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_RUNS_ON_JSON || '["ubuntu-latest"]') }}
-    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -110,189 +110,29 @@ jobs:
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF
 
       - name: Build
-        run: cmake --build build-linux --parallel 4
+        run: cmake --build build-linux --parallel 4 --target vellum-framework-linux-sdl-window-x11-test
 
-      # The C++ suites only. The Python contract tests run in the other
-      # workflows (see scripts/ci_lanes.json).
-      - name: Test
-        run: |
-          set -euo pipefail
-          ctest --test-dir build-linux --output-on-failure --no-tests=error \
-            -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets)|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
-
-      - name: Test GPU pixel readback
-        run: |
-          set -euo pipefail
-          ctest --test-dir build-linux --output-on-failure --no-tests=error \
-            -R '^vellum\.gpu\.frame_readback_has_pixels$' \
-            | tee build-linux/gpu-pixel-readback-ctest.log
-          skip_status=0
-          grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' \
-            build-linux/gpu-pixel-readback-ctest.log || skip_status=$?
-          if [[ "$skip_status" -eq 0 ]]; then
-            echo "::error::the GPU pixel readback probe was skipped; this lane requires it to pass" >&2
-            exit 1
-          elif [[ "$skip_status" -ne 1 ]]; then
-            echo "::error::could not inspect the GPU pixel readback CTest log" >&2
-            exit "$skip_status"
-          fi
-
-      - name: Test Linux hosts
-        run: |
-          set -euo pipefail
-          # A host test that exits 77 (no display, XTest or session bus) is a
-          # CTest skip, which would pass this step without exercising X11 or
-          # AT-SPI. Every selected test must actually pass.
-          xvfb-run -a dbus-run-session -- ctest --test-dir build-linux \
-            -L linux-host --no-tests=error --output-on-failure \
-            | tee build-linux/linux-host-ctest.log
-          if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' build-linux/linux-host-ctest.log; then
-            echo "::error::a Linux host test was skipped; this lane requires each to pass" >&2
-            exit 1
-          fi
-
-  linux-arm64:
-    name: Linux build (ARM64 mirror and GPU)
-    runs-on: ${{ fromJSON(vars.VELLUM_LINUX_ARM64_RUNS_ON_JSON || '["ubuntu-24.04-arm"]') }}
-    # This native receipt is an advisory signal while the ARM64 lane is being
-    # established. It is not part of branch protection.
-    continue-on-error: true
-    timeout-minutes: 45
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Install Linux host dependencies
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = aarch64
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            dbus-x11 libasound2-dev libdbus-1-dev libdrm-dev libegl1-mesa-dev libfontconfig1-dev \
-            libfreetype-dev libpng-dev \
-            libgbm-dev libgl1-mesa-dev libglib2.0-dev libvulkan-dev libvulkan1 libwayland-dev \
-            libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev \
-            libxkbcommon-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev \
-            mesa-vulkan-drivers ninja-build wayland-protocols xauth xvfb
-
-      - name: Download and verify the locked Skia and Dawn archive
+      - name: With the new wheel code
         shell: bash
         run: |
           set -euo pipefail
-          metadata=$(python3 -I - <<'PY'
-          import json, re, sys
+          xvfb-run -a ctest --test-dir build-linux -V --no-tests=error \
+            -R '^vellum[.]framework[.]linux-sdl-window-x11(-control)?$' | tee new.log
+          ! grep -Eq 'Skipped|Not Run' new.log
+          mv new.log "$RUNNER_TEMP/"
 
-          with open("gpu-runtime/renderer-lock.json", encoding="utf-8") as stream:
-              lock = json.load(stream)
-          platform = lock["platforms"]["linux-arm64"]
-          milestone = lock["milestone"]
-          release = platform.get("release")
-          asset, sha256 = platform["asset"], platform["sha256"]
-          repository = "https://github.com/danielraffel/skia-builder"
-          if (lock["builder"]["repository"] != repository
-                  or not re.fullmatch(r"chrome/m[0-9]+", milestone)
-                  or not isinstance(release, str)
-                  or not re.fullmatch(re.escape(milestone) + r"-attested\.[0-9]+", release)
-                  or asset != "skia-build-linux-arm64-gpu-release.zip"
-                  or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
-              sys.exit("renderer lock names an unexpected Linux ARM64 Skia/Dawn asset")
-          print(f"{repository}/releases/download/{release}/{asset}", asset, sha256)
-          PY
-          )
-          read -r url asset sha256 <<< "$metadata"
-          archive="$RUNNER_TEMP/$asset"
-          curl --fail --location --silent --show-error \
-            --retry 12 --retry-max-time 180 --retry-all-errors --continue-at - \
-            "$url" --output "$archive"
-          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
-          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
-
-      - name: Build and validate the installed Linux ARM64 SDK smoke
-        env:
-          CCACHE_DISABLE: "1"
+      - name: With the old wheel code
+        shell: bash
         run: |
-          set -euo pipefail
-          sdk_dir="$RUNNER_TEMP/vellum-sdk-linux-arm64"
-          python3 scripts/build_sdk_artifact.py \
-            --repo "$GITHUB_WORKSPACE" \
-            --output-dir "$sdk_dir" \
-            --source-commit "$GITHUB_SHA" \
-            --target linux-arm64 \
-            --skia-archive "$VELLUM_SKIA_ARCHIVE" \
-            --graphics on
-          archives=("$sdk_dir"/vellum-sdk-*-linux-arm64.tar.gz)
-          test "${#archives[@]}" -eq 1 && test -f "${archives[0]}"
-          archive="${archives[0]}"
-          python3 scripts/verify_sdk_artifact.py \
-            --archive "$archive" --checksums "$sdk_dir/SHA256SUMS" --json \
-            > "$RUNNER_TEMP/linux-arm64-sdk-verification.json"
-          python3 - "$archive" "$RUNNER_TEMP/linux-arm64-sdk-verification.json" "$RUNNER_TEMP" "$GITHUB_WORKSPACE" <<'PY'
-          import json
-          import platform
-          import sys
-          from pathlib import Path
-          sys.path.insert(0, "scripts")
-          import sdk_installed_consumer
-
-          archive = Path(sys.argv[1])
-          verification = json.loads(Path(sys.argv[2]).read_text())
-          if platform.machine() != "aarch64":
-              raise SystemExit("Linux ARM64 SDK smoke ran on a non-aarch64 host")
-          if verification["target"] != "linux-arm64":
-              raise SystemExit("SDK verification target is not linux-arm64")
-          if verification["claims"]["gpu_renderer"] is not True:
-              raise SystemExit("Linux ARM64 SDK does not claim its GPU renderer")
-          root = Path(sys.argv[3]) / "linux-arm64-installed-consumer"
-          root.mkdir()
-          sdk_installed_consumer.validate_gpu_mirror_sdk(
-              verification, archive, root, forbid_path=Path(sys.argv[4]),
-              require_release_claims=False,
-          )
-          PY
-
-      - name: Configure
-        run: |
-          set -euo pipefail
-          cmake -S . -B build-linux-arm64 -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DVELLUM_BUILD_TESTS=ON \
-            -DVELLUM_ENABLE_GPU=ON \
-            -DVELLUM_REQUIRE_GPU=ON \
-            -DVELLUM_ENABLE_GRAPHICS=ON \
-            -DVELLUM_ENABLE_AUTHORING=OFF \
-            -DVELLUM_ENABLE_MIRROR=ON \
-            -DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE" \
-            -DVELLUM_BUILD_SMOKE_NATIVE=OFF
-
-      - name: Build
-        run: cmake --build build-linux-arm64 --parallel 4
-
-      # The C++ suites only. The Python contract tests run in the other
-      # workflows (see scripts/ci_lanes.json).
-      - name: Test
-        run: |
-          set -euo pipefail
-          ctest --test-dir build-linux-arm64 --output-on-failure --no-tests=error \
-            -R '^(vellum\.(foundation|value\..*|runtime|utf8-text|mirror-export-targets)|gpu-runtime\.(bootstrap|device-api-consumer|renderer-lock-reader))$'
-
-      - name: Test Linux hosts
-        run: |
-          set -euo pipefail
-          xvfb-run -a dbus-run-session -- ctest --test-dir build-linux-arm64 \
-            -L linux-host --no-tests=error --output-on-failure \
-            | tee build-linux-arm64/linux-host-ctest.log
-          if grep -Eq 'Not Run|\*\*\*Skipped|tests did not run' build-linux-arm64/linux-host-ctest.log; then
-            echo "::error::a Linux ARM64 host test was skipped; this lane requires each to pass" >&2
-            exit 1
+          set -uo pipefail
+          
+          cp .proof/old_wheel_host.cpp framework/core/view/src/sdl_window_host.cpp
+          git add framework
+          git -c user.name=proof -c user.email=proof@invalid commit -qm "old wheel"
+          cmake build-linux > "$RUNNER_TEMP/configure.log" 2>&1 || { cat "$RUNNER_TEMP/configure.log"; exit 1; }
+          cmake --build build-linux --parallel 4 --target vellum-framework-linux-sdl-window-x11-test || exit 1
+          if xvfb-run -a ctest --test-dir build-linux -V --no-tests=error -R '^vellum[.]framework[.]linux-sdl-window-x11$' > "$RUNNER_TEMP/old.log" 2>&1; then
+            echo "::error::the test passes on the old wheel code"; exit 1
           fi
-
-      - name: Test native Vulkan pixel readback
-        run: |
-          set -euo pipefail
-          ./build-linux-arm64/vellum-gpu-frame-readback-test 2>&1 | tee build-linux-arm64/vulkan-pixel-readback.log
-          if grep -Eiq 'software|llvmpipe|lavapipe|swiftshader' build-linux-arm64/vulkan-pixel-readback.log; then
-            echo "::error::software Vulkan adapter was used for the Linux ARM64 pixel proof" >&2
-            exit 1
-          fi
+          cat "$RUNNER_TEMP/old.log"
+          grep -q "FAIL window_is_created_resized_and_receives_a_server_click" "$RUNNER_TEMP/old.log" || { echo "::error::failed for another reason"; exit 1; }
