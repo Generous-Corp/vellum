@@ -194,6 +194,8 @@ int main(int argc, char** argv) {
         std::printf("SKIP no X display (run under xvfb-run)\n");
         return 77;
     }
+    // The X server can only click in a window that is on the screen.
+    setenv("VELLUM_TEST_SHOW_WINDOWS", "1", 1);
     Display* probe = XOpenDisplay(nullptr);
     if (!probe) {
         std::printf("SKIP the X display cannot be opened\n");

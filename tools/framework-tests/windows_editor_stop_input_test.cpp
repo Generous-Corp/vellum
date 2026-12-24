@@ -5,6 +5,7 @@
 #include <vellum/platform/win32_sane.hpp>
 
 #include "stopped_input_scenes.hpp"
+#include "windows_test_window.hpp"
 
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/widgets.hpp>
@@ -55,9 +56,7 @@ void open_editor(View& root, const std::function<void(InputDriver&)>& steps) {
         return RegisterClassW(&wc);
     }();
     (void)atom;
-    HWND parent = CreateWindowExW(0, L"VellumStopInputTestParent", L"editor parent",
-                                  WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 400, 300, nullptr,
-                                  nullptr, GetModuleHandleW(nullptr), nullptr);
+    HWND parent = framework_test::open_parent_window(L"VellumStopInputTestParent", 400, 300);
     PluginViewHost::Options options;
     options.size = {120, 80};
     auto host = PluginViewHost::create(root, options);
