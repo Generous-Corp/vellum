@@ -85,10 +85,10 @@ def job_text(workflow: str, job: str) -> str:
 
 # A stateful stand-in for `gh`: releases, assets and tags live in a JSON file,
 # and every call is logged. It answers exactly the calls the workflow scripts
-# make and fails on anything else.
-FAKE_GH = r'''#!/usr/bin/env python3
-import hashlib, json, os, sys
-from urllib.parse import quote
+# make and fails on anything else. One publication starts it and mktemp more
+# than a hundred times, so both skip `env` and `site`, and import less.
+PYTHON = f"#!{sys.executable} -IS\n"
+FAKE_GH = PYTHON + r'''import json, os, sys
 from pathlib import Path
 state_path = Path(os.environ["FAKE_GH_STATE"])
 state = json.loads(state_path.read_text())
@@ -114,6 +114,7 @@ if args[:2] == ["release", "create"]:
                               "assets": []})
     save(); sys.exit(0)
 if args[:2] == ["release", "upload"]:
+    import hashlib
     tag, path = args[2], Path(args[3])
     release = next(r for r in state["releases"] if r["tag_name"] == tag)
     data = path.read_bytes()
@@ -125,6 +126,7 @@ if args[:2] == ["release", "verify"]:
     tag = args[2]
     release = next(r for r in state["releases"] if r["tag_name"] == tag)
     if "--format" in args:
+        from urllib.parse import quote
         print(json.dumps({"verificationResult": {"statement": {
             "predicate": {"repository": repo, "tag": tag},
             "subject": [{"uri": f"pkg:github/{repo}@{quote(tag, safe='')}",
@@ -227,21 +229,24 @@ sys.exit("fake gh: unexpected api " + " ".join(args))
 '''
 
 
-MKTEMP = r'''#!/usr/bin/env python3
-import os, re, sys, tempfile
+MKTEMP = PYTHON + r'''import os, sys
 args = sys.argv[1:]
 directory = "-d" in args
 template = next((a for a in args if a != "-d"), None)
 if template is None:
-    path = tempfile.mkdtemp() if directory else tempfile.mkstemp()[1]
-else:
-    match = re.fullmatch(r"(.*?)(X{3,})(.*)", template)
-    folder, name = os.path.split(match[1])
-    if directory:
-        path = tempfile.mkdtemp(prefix=name, suffix=match[3], dir=folder or None)
-    else:
-        handle, path = tempfile.mkstemp(prefix=name, suffix=match[3], dir=folder or None)
-        os.close(handle)
+    template = os.path.join(os.environ.get("TMPDIR", "/tmp"), "tmp.XXXXXX")
+start = template.index("XXX")
+prefix, suffix = template[:start], template[start:].lstrip("X")
+while True:
+    path = prefix + os.urandom(6).hex() + suffix
+    try:
+        if directory:
+            os.mkdir(path, 0o700)
+        else:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+        break
+    except FileExistsError:
+        pass
 print(path)
 '''
 
@@ -1506,8 +1511,7 @@ class Wiring(unittest.TestCase):
                                 "SOURCE_COMMIT": source}, check=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(json.loads(outputs["matrix"]),
-                             json.loads(release_matrix("darwin-arm64", "darwin-x64",
-                                                        *matrix.ANDROID_PLATFORMS, *matrix.IOS_PLATFORMS)))
+                             json.loads(release_matrix("darwin-arm64", "darwin-x64")))
             self.assertEqual(outputs["legacy-only"], "false")
         validation = job_text("sdk-release.yml", "validate-sdk-artifacts")
         self.assertIn("matrix: ${{ fromJSON(needs.release-platforms.outputs.matrix) }}", validation)
@@ -1633,7 +1637,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                         verify()
 
     def test_ios_renderer_downloads_use_target_specific_lock_entries(self) -> None:
-        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+        workflow = (WORKFLOWS / "sdk-mobile-qualification.yml").read_text()
         reader = step_script("gpu-macos.yml", "Download and verify the locked Skia and Dawn archive")
         self.assertIn("platform_name = os.environ.get(\"VELLUM_RENDERER_PLATFORM\", \"macos-arm64\")", reader)
         self.assertIn("platform = lock[\"platforms\"][platform_name]", reader)
@@ -1741,7 +1745,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                     pass
                 for name in ("SHA256SUMS", "provider.dSYM.zip", "sdk-builder-paths.json"):
                     (gpu / name).write_text("unrelated output\n")
-                script = step_script("gpu-macos.yml", f"Build the {family} SDK release artifact")
+                script = step_script("sdk-mobile-qualification.yml", f"Build the {family} SDK release artifact")
                 checksum = next(line for line in script.splitlines()
                                 if "sort > SHA256SUMS" in line)
                 subprocess.run(["bash", "-euo", "pipefail", "-c", checksum], check=True,
@@ -1764,8 +1768,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "both iOS SDK legs"):
             matrix.legs(missing)
 
-    def test_tagged_source_selects_both_ios_legs(self) -> None:
-        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+    def test_the_selector_reads_the_ios_legs_the_qualification_builds(self) -> None:
+        workflow = (WORKFLOWS / "sdk-mobile-qualification.yml").read_text()
         self.assertIn("sdk-ios-device-release:", workflow)
         self.assertIn("sdk-ios-simulator-release:", workflow)
         self.assertIn("vellum-gpu-ios-device-arm64-evidence", workflow)
@@ -1787,7 +1791,7 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 fake_python.chmod(0o755)
                 job = f"sdk-ios-{family}-release"
                 section = re.split(r"\n  [A-Za-z0-9_-]+:\n",
-                                   (WORKFLOWS / "gpu-macos.yml").read_text().split(f"  {job}:\n", 1)[1],
+                                   (WORKFLOWS / "sdk-mobile-qualification.yml").read_text().split(f"  {job}:\n", 1)[1],
                                    maxsplit=1)[0]
                 lines = section.splitlines()
                 start = next(i for i, line in enumerate(lines)
@@ -1807,8 +1811,8 @@ class IOSSdkReleaseContract(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertTrue((root / f"sdk-ios-{family}" / "pulp-view-audio-archive.json").is_file())
 
-    def test_ios_release_legs_retain_complete_release_evidence(self) -> None:
-        workflow = (WORKFLOWS / "gpu-macos.yml").read_text()
+    def test_ios_sdk_legs_retain_complete_release_evidence(self) -> None:
+        workflow = (WORKFLOWS / "sdk-mobile-qualification.yml").read_text()
         for job, platform, label in (("sdk-ios-device-release", "ios-device-arm64", "iOS device"),
                                      ("sdk-ios-simulator-release", "ios-simulator-arm64", "iOS simulator")):
             with self.subTest(job=job):
@@ -1901,4 +1905,6 @@ class IOSSdkReleaseContract(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    sys.path.append(str(ROOT / "tools/provenance"))
+    from git_test_environment import parallel_unittest_main
+    parallel_unittest_main()
