@@ -67,6 +67,7 @@ struct ScopedKeepAlive {
 
 #ifdef PULP_HAS_SKIA
 #include <vellum/render/dirty_tracker.hpp>
+#include <vellum/render/gpu_start.hpp>
 #include <vellum/render/gpu_startup_report.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/render/skia_surface.hpp>
@@ -1903,10 +1904,9 @@ public:
             if (!options.secondary_window)
                 render::install_skia_log_bridge_if_enabled();
             const NSSize content = metal_view_.bounds.size;
-            init_gpu(content.width > 0.0 ? static_cast<float>(content.width)
-                                         : options.width,
-                     content.height > 0.0 ? static_cast<float>(content.height)
-                                          : options.height);
+            width_ = content.width > 0.0 ? static_cast<float>(content.width) : options.width;
+            height_ = content.height > 0.0 ? static_cast<float>(content.height) : options.height;
+            try_gpu_start();
         }
     }
 
@@ -1964,6 +1964,10 @@ public:
 
     void show() override {
         if (close_state_.reopen()) render_dispatch_queued_.store(false, std::memory_order_release);
+        if (!skia_surface_) {
+            gpu_start_.allow_retries(render::GpuStart::Clock::now());
+            schedule_gpu_start();
+        }
         // A standalone shows its window before entering the event loop, so the
         // application object may not exist yet. Establish the foreground role
         // first so this is the only time the window becomes visible.
@@ -2444,6 +2448,8 @@ private:
     std::atomic<bool> needs_repaint_{true};
     render::FrameRetry retry_;      // main thread, as is retry_scheduled_
     bool retry_scheduled_ = false;
+    render::GpuStart gpu_start_;    // main thread, as is gpu_start_scheduled_
+    bool gpu_start_scheduled_ = false;
     // Whether the last frame rendered by render_frame() reached its intended
     // output. Written on the main thread by render_frame() and read by the
     // inspector's frame-evidence producer, also on the main thread; atomic so
@@ -2607,19 +2613,46 @@ private:
     // shared vellum::view::needs_continuous_frames() / advance_host_frame() —
     // driven from the display-link tick above via begin_host_frame().
 
-    void init_gpu(float width, float height) {
-        width_ = width;
-        height_ = height;
+    // Starts the GPU, and tries again later when that fails. The window has no CPU
+    // painting to fall back to, so without a GPU it stays blank.
+    void try_gpu_start() {
+        if (gpu_start_.attempt(render::GpuStart::Clock::now(), [this] { return start_gpu(); })) {
+            tracker_.invalidate_all();
+            needs_repaint_.store(true, std::memory_order_relaxed);
+        } else {
+            runtime::log_error("GPU window: the GPU did not start{}",
+                               gpu_start_.pending() ? ", trying again" : ", so the window stays blank");
+            schedule_gpu_start();
+        }
+    }
+
+    void schedule_gpu_start() {
+        if (!gpu_start_.pending() || gpu_start_scheduled_) return;
+        gpu_start_scheduled_ = true;
+        const auto alive = render_dispatch_alive_;
+        const auto delay = std::chrono::nanoseconds(render::FrameRetry::delay).count();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
+            if (!alive->load(std::memory_order_acquire)) return;
+            gpu_start_scheduled_ = false;
+            if (gpu_start_.take_due(render::GpuStart::Clock::now()))
+                try_gpu_start();
+            else
+                schedule_gpu_start();  // tries were allowed again since, and are not due yet
+        });
+    }
+
+    // Creates the surfaces at the window's present size. False leaves neither.
+    bool start_gpu() {
         gpu_bringup_start_ = vellum::view::HostClock::now();
 
         gpu_surface_ = render::GpuSurface::create_dawn();
-        if (!gpu_surface_) return;
+        if (!gpu_surface_) return false;
 
         // Configure GpuSurface at PHYSICAL pixel dimensions to match
         // the CAMetalLayer's drawableSize (which is logical * scale)
         CGFloat scale = metal_view_.metalLayer.contentsScale;
-        uint32_t phys_w = static_cast<uint32_t>(width * scale);
-        uint32_t phys_h = static_cast<uint32_t>(height * scale);
+        uint32_t phys_w = static_cast<uint32_t>(width_ * scale);
+        uint32_t phys_h = static_cast<uint32_t>(height_ * scale);
 
         render::GpuSurface::Config gpu_config{};
         gpu_config.width = phys_w;
@@ -2632,30 +2665,36 @@ private:
 
         if (!gpu_surface_->initialize(gpu_config)) {
             gpu_surface_.reset();
-            return;
+            return false;
         }
 
         // SkiaSurface uses logical dimensions + scale factor.
         // The scale transform maps logical coordinates (800x550) to
         // physical pixels (1600x1100) in the GPU texture.
         render::SkiaSurface::Config skia_config{};
-        skia_config.width = static_cast<uint32_t>(width);
-        skia_config.height = static_cast<uint32_t>(height);
+        skia_config.width = static_cast<uint32_t>(width_);
+        skia_config.height = static_cast<uint32_t>(height_);
         skia_config.scale_factor = static_cast<float>(scale);
 
         const auto graphite_start = vellum::view::HostClock::now();
         skia_surface_ = render::SkiaSurface::create(*gpu_surface_, skia_config);
         startup_report_.graphite_ms = vellum::view::host_elapsed_ms(graphite_start);
+        if (!skia_surface_ || !skia_surface_->is_available()) {
+            skia_surface_.reset();
+            gpu_surface_.reset();
+            return false;
+        }
         configured_scale_ = static_cast<float>(scale);
 
         // Put the surface in persistent-scene mode when partial repaint is
         // enabled, so a clipped repaint is correct on the non-preserving Dawn
         // swapchain. If the backend can't retain a scene, disable partial
         // repaint entirely — we must never clip a non-preserving surface.
-        if (skia_surface_ && partial_repaint_enabled_ &&
+        if (partial_repaint_enabled_ &&
             !skia_surface_->set_persistent_scene(true)) {
             partial_repaint_enabled_ = false;
         }
+        return true;
     }
 
     void handle_resize(float width, float height) {
