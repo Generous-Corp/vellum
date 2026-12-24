@@ -4314,6 +4314,8 @@ private:
         while (!state->finished.load(std::memory_order_acquire) &&
                std::chrono::steady_clock::now() < deadline) {
             context_->checkAsyncWorkCompletion();
+            // The submit above waited for the GPU, so this check mostly ends it.
+            if (state->finished.load(std::memory_order_acquire)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         if (!state->finished.load(std::memory_order_acquire)) {
