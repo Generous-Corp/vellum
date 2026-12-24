@@ -264,11 +264,20 @@ FRAMEWORK_TEST(x11_pixels_a_hidden_editor_gives_its_gpu_caches_back) {
 }
 
 // The GPU may still be drawing the last frame, so this can take some ticks.
-bool gives_caches_back(Editor& editor, const PluginViewHost::GpuCacheUsage& shown) {
-    return tick_until(editor, [&] {
+void check_caches_come_back(Editor& editor, const PluginViewHost::GpuCacheUsage& shown) {
+    CHECK(tick_until(editor, [&] {
         const auto usage = editor.host->gpu_cache_usage();
         return usage.purgeable == 0 && usage.budgeted < shown.budgeted;
-    });
+    }));
+    for (int i = 0; i < 40; ++i) {
+        editor.tick();
+        usleep(5000);
+    }
+    // By now the last frame is done, and nothing of it may be left to free.
+    const auto left = editor.host->gpu_cache_usage();
+    editor.host->release_gpu_caches();
+    CHECK(left.purgeable == 0);
+    CHECK(editor.host->gpu_cache_usage().budgeted == left.budgeted);
 }
 
 void hide_and_show(Editor& editor, Window hidden) {
@@ -281,7 +290,7 @@ void hide_and_show(Editor& editor, Window hidden) {
         editor.quad->request_repaint();
         editor.tick();
     }
-    CHECK(gives_caches_back(editor, shown));
+    check_caches_come_back(editor, shown);
 
     editor.quad->color = kBlue;
     editor.quad->request_repaint();
@@ -308,9 +317,11 @@ FRAMEWORK_TEST(x11_pixels_a_detached_editor_gives_its_gpu_caches_back) {
     Editor editor(shared_display);
     const auto shown = fill_caches(editor);
     editor.host->detach();
-    CHECK(gives_caches_back(editor, shown));
+    check_caches_come_back(editor, shown);
+    editor.quad->color = kBlue;
     editor.host->attach_to_parent(reinterpret_cast<void*>(static_cast<uintptr_t>(editor.daw.frame)));
     editor.tick();
+    CHECK(editor.daw.shows(150, 110, kBlue));
     CHECK(editor.daw.shows(310, 210, kYellow));
 }
 
