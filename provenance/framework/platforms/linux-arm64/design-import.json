@@ -1,6 +1,11 @@
 {
   "build_dir": null,
   "compile_definitions": [
+    "GPU_HAS_DAWN=1",
+    "GPU_HAS_SKIA=1",
+    "GPU_HAS_WEBGPU=1",
+    "GPU_LOG_BRIDGE_ENV=\"PULP_GPU_LOG_BRIDGE\"",
+    "GPU_SOFTWARE_ADAPTER_ENV=\"PULP_GPU_SOFTWARE_ADAPTER\"",
     "PULP_ENABLE_JS=1",
     "PULP_ENABLE_TEST_SEAMS=0",
     "PULP_HAS_DAWN=1",
@@ -33,6 +38,7 @@
       "CMAKE_SYSTEM_NAME": "Linux",
       "CMAKE_SYSTEM_PROCESSOR": "aarch64",
       "MSVC": "0",
+      "PULP_ANDROID_UI": "ON",
       "PULP_AUDIO_QUALITY_LAB_GATE": "OFF",
       "PULP_AUV3_DISABLE_LIBRARY_VALIDATION": "OFF",
       "PULP_BENCHMARK": "OFF",
@@ -118,7 +124,7 @@
       "PULP_RUST_CLI_TARGET": "",
       "PULP_SANITIZER": "",
       "PULP_SIMD_BACKEND": "auto",
-      "PULP_SKIA_AUTOFETCH": "ON",
+      "PULP_SKIA_AUTOFETCH": "OFF",
       "PULP_STRICT_PLUGIN_IDENTITY": "OFF",
       "PULP_SYSTEM_ICU": "OFF",
       "PULP_TEST_PCH": "OFF",
@@ -140,7 +146,7 @@
       "PULP_VIEW_JS_DIR": "core/view/js",
       "PULP_VULKAN_AVAILABLE": "OFF"
     },
-    "options_sha256": "1b3c1485027cd0ee358573b658137d5479b2cc8c73c846fcb1bbb3639c2c9485"
+    "options_sha256": "b67167a1eca5dbf8af1ccad6c7bed634e6a6d836f4924dd0338d392edd829833"
   },
   "external_inputs": [
     {
@@ -336,311 +342,311 @@
       "source": "https://github.com/jbeder/yaml-cpp.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/config/SkUserConfig.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
-      "sha256": "1e6567ccbb1a2e8c41e07ff16eedd245a36c7c5cdd1834dc6e823ec9cc7687f8",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/config/SkUserConfig.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
+      "sha256": "ed20bb786bf5e6bd4c8f93dfa571484a61815955d579ade892a3b8cb2e857398",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkAlphaType.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkAlphaType.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "4e1a8e75b069e79199e3a0b4229ffb3903ff17d3cae7fcdbbb3f60ef2548473e",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkColor.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkColor.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "26a733272e91935424758f838b6b094a2c258fe4f08ba35f53d162e2a14b0cc6",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkFont.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkFont.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "927ef264c87d89c99d3990dfd007867648772d20db0d6b2c49326d6a404d36bc",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkFontArguments.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkFontArguments.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "049928d8024b45b8185224d895057ca30e2a2058d98d324e30b58fca94a3a38f",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkFontParameters.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkFontParameters.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "e0e44227883cf121849863b7ad94113f09d4f0e1ec2d20ae58026d87f166bfc0",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkFontStyle.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkFontStyle.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "8409ce9d54e3b65b2b2f94b72adc503e680632c4adba940945aa10c154167c24",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkFontTypes.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkFontTypes.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "df383f8c6d3ba2b2f1ac016a9838e083f2ca52f2ccf65cd515266a7fa4cb1639",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkFourByteTag.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkFourByteTag.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "7fe02015178519760ab209c7851a9b344ab5da950f6b7c415df196f1b4155a41",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkMatrix.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
-      "sha256": "adf13a462ef5530825ccd277a0f35d7a5cd1d4bdb2e50297c97d2ebb25d3f08a",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkMatrix.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
+      "sha256": "83fad0ea5b1884a3219fa824eadf616ccd90a557491ea0162ddaa6b8bc909314",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkPath.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
-      "sha256": "4e1fb5241775704c2bc2f2fd608d33b25caac006ccfb040884ae4e142efe708d",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkPath.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
+      "sha256": "8823a146d79dc54bf01216a668c8e1e0a8452cb7de0e1ef9fc97c659c013caa8",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkPathIter.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkPathIter.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "857992982ac6a6f54f0816b8d3c432dfaa120953a1d44dc43eb1201af25280d3",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkPathTypes.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkPathTypes.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "53a8e4cb554ba0d72d85099897b4ad826155899ae4e34216fdf61f73753866c5",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkPoint.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkPoint.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "5738cc23ce836e68be3a674cacec66147b8aa8975bcd2ae293f2fe14932551c9",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkPoint3.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkPoint3.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "f240e9c3195ec8e77917ecaf4918cc4f0d1cf6ba6858af2454461c8c06b857c4",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkRect.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
-      "sha256": "03e5fb31037aa3a40191c92189da435c92062f3f3ad90be044a0df9b4692ac86",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkRect.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
+      "sha256": "84783669ef50f447b80b3643f2c040e7e475d05a1c6994793bc8e83a62ce97aa",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkRefCnt.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkRefCnt.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "39f7cd9cd3806be6eef0533ec9bf13e0cdfcfc2ee2883e50ca8d36b9c86da85b",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkScalar.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkScalar.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "dd0f81cdf750725537baa134ec2343098f60a9515ad9a4b048f5d3b1c9dc4a18",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkSize.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkSize.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "28b191c992ad0124fd5b63733516fa45b07dd27351574d6d9a58e63fbe22d676",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkSpan.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
-      "sha256": "46ee18609d9fbfd91472ed7f973a45ea4f970601a063ad27758b4c08e1a49c59",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkSpan.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
+      "sha256": "badd83b96bbf52b1482809cfe502a6344d731e2b6272a52adb8511330c9dafeb",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkString.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkString.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "64a2c6f91a03496c7de5c73a26922db03ee32ac4d7294976d3f75a492b77d830",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkTypeface.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
-      "sha256": "6c95b9701536e5fa5cc65f9f93b85b75c4d8b6ff76acede091f2d50ca2705575",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkTypeface.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
+      "sha256": "c2fc31d7b5f6f86d6de618a6643b7e6844ef6f5bac6d6f137352d0dfd2da5e64",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/core/SkTypes.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/core/SkTypes.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "617107436969cdd06f50891b90163d4ce089ecfafabdef9179a1c1f8be645656",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkAPI.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkAPI.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "7fff0712d60946b882b0aa7a00185b4baf31b2659b65d67d92152b2218ae101f",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkAssert.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkAssert.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "1bf3b0f45731d1f38bc447407d845bb031dd4f372614c3ffddee07cf67750da8",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkAttributes.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
-      "sha256": "44baf23428b7e9eada7ca63913f90994d27ca34c414b362b75b97fc5968f6db6",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkAttributes.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
+      "sha256": "c1537e97c27724ff02e2086ca43616c7aceebcf1cd5969eea9c6cf79d95a1d30",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkCPUTypes.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkCPUTypes.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "3b4b118465517b61823aac8495909c1e2738f76aba9dba9a51f2caac35a3c92b",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkDebug.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkDebug.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "e7425b888837a560cd005f2ce752979c0d646c663aef92c977d8aabaf676eb34",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkFeatures.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkFeatures.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "d20d246f13400fe5a0e9f335611d825f936fa469e043e967849db673476196d1",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkFloatingPoint.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkFloatingPoint.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "5ec4fc13cf8a4830392fc33d9e85d642f055a1de4cc30195ca6bd60da8dc9c2f",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkLoadUserConfig.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkLoadUserConfig.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "eb0fae79a274c5a8d089f7e14b0414fb6f2b55276f7f3ef9ce529a786acf8450",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkLog.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkLog.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "7bdfc059f62ce5072db54f3c85a09cc5a149b240752dfa9053515fe25d32900d",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkLogPriority.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkLogPriority.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "6fcd70ad1a6228067396542a99000d32bc4ea1cc0b50d26694e07e36ffa60bfc",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkMacros.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkMacros.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "42adcd76b5ffcbb99059022037c103a4716553bdd9b5f301dc86690b309fed01",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkMath.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkMath.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "b27297f80ea13e15ade6c8416ad58701496ce958ad767759f445824e18c82086",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkOnce.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkOnce.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "7d63310c9c5839059a6e77b53f2363c6d7150564e3b4a20c10e3bc0c310256b0",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkSafe32.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkSafe32.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "ee0ca55b299c5e9a7ee28531355b8f1c1ba8a1dd56c22bafc493641209d97275",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkTFitsIn.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkTFitsIn.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "57a03bcd04f7f3cb237623ef94ad785c5d397ce968b232398d2c3e6fa34f276f",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkTPin.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkTPin.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "6a37dcfe77a2c5b2482fa2340db3771b681b6ea87596704a35fa29923e9ee611",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkThreadAnnotations.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkThreadAnnotations.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "db04b25f616b86886b76d4223f650ccdd97482c167cd5dfc89db617923dec9e8",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkTo.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkTo.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "a7c7ba4c6510010ca4fc94b9dff3d2a15a45228c428612b6e6c33d64f7a0c3cb",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkTypeTraits.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkTypeTraits.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "005a25b3dd5ed6d1ec06580be30c693db869ebe76c395d9822ddf8247dc05863",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/include/private/SkWeakRefCnt.h",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/include/private/SkWeakRefCnt.h",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
       "sha256": "a4ea1a122d1b2167230ec1d04ed462e48d619a88aa91e6bd009d6b341ae1fb0e",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
-      "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
-      "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/linux-gpu/lib/Release/libskia.a",
-      "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
-      "sha256": "a209c57c1966a1d3380730d5f29a9f29c92067e2221ec0e959194f0da4b06328",
+      "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
+      "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/linux-gpu/lib/Release/libskia.a",
+      "pin": "140960a2cd66c39054175e602f777a818bc24432",
+      "sha256": "d595a089acda815258d22027c46605edeaa50afdeb13d99ce4bd017195893179",
       "source": "https://skia.googlesource.com/skia.git"
     },
     {
@@ -1061,9 +1067,9 @@
   "public_include_dirs": [
     "@build/core/runtime/generated/Release",
     "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-1b50003b8c40f6a0",
-    "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build",
-    "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include",
-    "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/third_party/externals/dawn/include",
+    "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build",
+    "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include",
+    "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/third_party/externals/dawn/include",
     "@external/yaml-cpp/56e3bb550c91fd7005566f19c079cb7a503223cf/include",
     "@system/libfreetype-dev/2.13.2+dfsg-1ubuntu0.2/freetype2",
     "@system/libpng-dev/1.6.43-5ubuntu0.7/libpng16",
@@ -1094,6 +1100,11 @@
   "targets": [
     {
       "compile_definitions": [
+        "GPU_HAS_DAWN=1",
+        "GPU_HAS_SKIA=1",
+        "GPU_HAS_WEBGPU=1",
+        "GPU_LOG_BRIDGE_ENV=\"PULP_GPU_LOG_BRIDGE\"",
+        "GPU_SOFTWARE_ADAPTER_ENV=\"PULP_GPU_SOFTWARE_ADAPTER\"",
         "PULP_ENABLE_JS=1",
         "PULP_ENABLE_TEST_SEAMS=0",
         "PULP_HAS_DAWN=1",
@@ -1112,21 +1123,21 @@
       "external_link_inputs": [
         {
           "archive": {
-            "path": "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/linux-gpu/lib/Release/libskia.a",
-            "sha256": "a209c57c1966a1d3380730d5f29a9f29c92067e2221ec0e959194f0da4b06328"
+            "path": "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/linux-gpu/lib/Release/libskia.a",
+            "sha256": "d595a089acda815258d22027c46605edeaa50afdeb13d99ce4bd017195893179"
           },
-          "asset_sha256": "368ea9bfa07a97decea0fd0e3db93456a8a31c5c1d38d77fbeef82740d1ab349",
+          "asset_sha256": "28bb03d51d36288418de67f93c48e8102bbd0127b29bd8b2e7dc81d32c71388c",
           "dependency": "skia",
-          "pin": "be7d7c3e996e567eda7dc9774274f7a0103cdb8c",
+          "pin": "140960a2cd66c39054175e602f777a818bc24432",
           "source": "https://skia.googlesource.com/skia.git"
         }
       ],
       "include_dirs": [
         "@build/core/runtime/generated/Release",
         "@external/choc/b586f33d1c9e8bee98c2b420a5b20bf525c3c7be+patch-1b50003b8c40f6a0",
-        "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build",
-        "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include",
-        "@external/skia/be7d7c3e996e567eda7dc9774274f7a0103cdb8c/build/include/third_party/externals/dawn/include",
+        "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build",
+        "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include",
+        "@external/skia/140960a2cd66c39054175e602f777a818bc24432/build/include/third_party/externals/dawn/include",
         "@external/yaml-cpp/56e3bb550c91fd7005566f19c079cb7a503223cf/include",
         "@system/libfreetype-dev/2.13.2+dfsg-1ubuntu0.2/freetype2",
         "@system/libpng-dev/1.6.43-5ubuntu0.7/libpng16",
