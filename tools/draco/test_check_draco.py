@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_draco as cd  # noqa: E402
@@ -160,6 +161,46 @@ class SymbolChecks(unittest.TestCase):
     def test_a_missing_library_is_an_inspection_error_not_an_empty_list(self) -> None:
         with self.assertRaises(cd.InspectionError):
             cd.defined_symbols(Path("/nonexistent/libvellum-skia-dawn-provider.dylib"))
+
+    def test_a_library_that_lists_no_symbol_is_an_inspection_error(self) -> None:
+        def listing(text: str):
+            done = subprocess.CompletedProcess([], 0, stdout=text, stderr="nm: lib.so: no symbols")
+            return mock.patch.object(cd.subprocess, "run", return_value=done)
+
+        with listing("0000000000001000 T _ZN6SkFont7setSizeEf\n"):
+            self.assertEqual(cd.defined_symbols(Path(__file__)), ["_ZN6SkFont7setSizeEf"])
+        for text in ("", "                 U malloc\n"):
+            with self.subTest(text=text), listing(text), self.assertRaisesRegex(cd.InspectionError, "no defined symbol"):
+                cd.defined_symbols(Path(__file__))
+
+
+@unittest.skipUnless(shutil.which("c++") and shutil.which("nm"), "requires a C++ compiler and nm")
+class BuildChecks(unittest.TestCase):
+    """The build check reads the shared libraries of the platform it runs on."""
+
+    SUFFIX = ".dylib" if sys.platform == "darwin" else ".so"
+    DRACO = "namespace draco { struct Decoder { int Decode(); }; int Decoder::Decode() { return 1; } }\n"
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.build = Path(temporary.name)
+
+    def library(self, stem: str, source: str) -> None:
+        text = self.build / f"{stem}.cpp"
+        text.write_text(source, encoding="utf-8")
+        subprocess.run(["c++", "-shared", "-fPIC", str(text), "-o",
+                        str(self.build / f"{stem}-0123abcd{self.SUFFIX}")], check=True)
+
+    def test_an_off_build_without_draco_passes_and_a_planted_symbol_fails(self) -> None:
+        (self.build / "CMakeCache.txt").write_text(f"{cd.OPTION}:BOOL=OFF\n", encoding="utf-8")
+        self.library("libvellum-skia-dawn-provider", "int provider() { return 0; }\n")
+        self.library("libvellum-mirror-canvas", "int canvas() { return 0; }\n")
+        self.assertEqual(cd.build_errors(self.build, "off"), [])
+        self.library("libvellum-mirror-canvas", self.DRACO)
+        self.assertTrue(any("libvellum-mirror-canvas" in e for e in cd.build_errors(self.build, "off")))
+        self.library("libvellum-skia-dawn-provider", self.DRACO)
+        self.assertTrue(any("libvellum-skia-dawn-provider" in e for e in cd.build_errors(self.build, "off")))
 
 
 class PlatformGate(unittest.TestCase):
