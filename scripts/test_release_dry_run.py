@@ -553,8 +553,8 @@ class PublishStep(unittest.TestCase):
 
     def test_latest_promotion_serializes_all_release_tags(self) -> None:
         job = job_text("sdk-release.yml", "finalize-sdk-release")
-        self.assertIn("group: sdk-release-finalize", job)
-        self.assertNotIn("group: sdk-release-${{ github.event.workflow_run.head_branch }}", job)
+        self.assertEqual({self.exclusion_group("finalize-sdk-release", tag) for tag in ("v0.2.12", "v0.2.13")},
+                         {"sdk-release-finalize"})
         self.assertIn("cancel-in-progress: false", job)
         text = (WORKFLOWS / "sdk-release.yml").read_text()
         self.assertIn("releases-after-latest.json", text)
@@ -565,23 +565,36 @@ class PublishStep(unittest.TestCase):
         self.assertIn("latest promotion latest read failed", text)
         self.assertIn("latest promotion readback failed", text)
 
-    def test_overlapping_rerun_cleanup_and_finalization_share_exclusion(self) -> None:
-        groups = {}
-        for job in ("finalize-sdk-release", "clean-dry-run"):
-            text = job_text("sdk-release.yml", job)
-            concurrency = re.search(
-                r"^    concurrency:\n      group: (.+)\n      cancel-in-progress: (.+)$",
-                text, re.MULTILINE)
-            self.assertIsNotNone(concurrency, job)
-            groups[job] = concurrency.group(1)
-            self.assertEqual(concurrency.group(2), "false", job)
-            # A literal group excludes run IDs, attempts, and tag-dependent locks.
-            self.assertNotIn("${{", groups[job], job)
-        # GitHub excludes equal groups across runs in either arrival order.
-        for running, arriving in (("finalize-sdk-release", "clean-dry-run"),
-                                  ("clean-dry-run", "finalize-sdk-release")):
-            with self.subTest(running=running, arriving=arriving):
-                self.assertEqual(groups[running].casefold(), groups[arriving].casefold())
+    def exclusion_group(self, job: str, tag: str) -> str:
+        """The group Actions would put this job in for a source run of this tag."""
+        concurrency = re.search(r"^    concurrency:\n      group: (.+)\n      cancel-in-progress: (.+)$",
+                                job_text("sdk-release.yml", job), re.MULTILINE)
+        self.assertIsNotNone(concurrency, job)
+        self.assertEqual(concurrency.group(2), "false", job)
+        branch = r"github\.event\.workflow_run\.head_branch"
+        # Only this form is understood, so a run ID, an attempt or another
+        # tag-dependent part in the group fails here.
+        group = re.fullmatch(rf"\$\{{\{{ startsWith\({branch}, '([^']+)'\) && "
+                             rf"format\('([^'{{}}]+)\{{0\}}', {branch}\) \|\| '([^']+)' \}}\}}", concurrency.group(1))
+        self.assertIsNotNone(group, concurrency.group(1))
+        prefix, dry_run, release = group.groups()
+        # Actions compares both the prefix and the group name without case.
+        return (dry_run + tag if tag.casefold().startswith(prefix.casefold()) else release).casefold()
+
+    def test_a_dry_run_never_shares_a_release_group(self) -> None:
+        jobs = ("finalize-sdk-release", "clean-dry-run")
+        releases = {self.exclusion_group(job, tag) for job in jobs for tag in ("v0.2.12", "v0.2.13", "v10.0.0")}
+        self.assertEqual(releases, {"sdk-release-finalize"})
+        dry_runs = ("dry-run/v0.2.12/51499837468-1", "dry-run/v0.2.12/51499837468-2", "dry-run/v0.2.13/7-1")
+        # One dry run's finalizer and cleanup exclude each other in either order.
+        groups = [{self.exclusion_group(job, tag) for job in jobs} for tag in dry_runs]
+        for tag, shared in zip(dry_runs, groups):
+            with self.subTest(tag):
+                self.assertEqual(len(shared), 1)
+                self.assertTrue(shared.isdisjoint(releases))
+        self.assertEqual(len(set.union(*groups)), len(dry_runs))
+        # No other job takes a concurrency group.
+        self.assertEqual((WORKFLOWS / "sdk-release.yml").read_text().count("concurrency:"), len(jobs))
 
     def test_promotion_must_change_latest_state(self) -> None:
         tag = "v0.1.10"
