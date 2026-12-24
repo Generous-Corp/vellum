@@ -27,6 +27,12 @@ if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 else()
     set(_vellum_mirror_darwin FALSE)
 endif()
+# iOS apps link Vellum statically: its units and provider are archives.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(_vellum_mirror_ios TRUE)
+else()
+    set(_vellum_mirror_ios FALSE)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     if(NOT VELLUM_HAS_SKIA_DAWN)
         message(FATAL_ERROR
@@ -498,7 +504,10 @@ if(TARGET vellum-skia-dawn-provider)
     vellum_runtime_source_checked(vellum-skia-dawn-provider)
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
         OUTPUT_NAME "vellum-skia-dawn-provider${VELLUM_RUNTIME_IDENTITY_SUFFIX}")
-    target_compile_definitions(vellum-skia-dawn-provider PRIVATE
+    if(_vellum_mirror_ios)
+        vellum_runtime_source_checked(${VELLUM_PROVIDER_CODE})
+    endif()
+    target_compile_definitions(${VELLUM_PROVIDER_CODE} PRIVATE
         PULP_VIEW_OBJC_SUFFIX=${VELLUM_RUNTIME_OBJC_SUFFIX}
         VellumMirrorEnvironmentObserver=VellumMirrorEnvironmentObserver_${VELLUM_RUNTIME_IDENTITY_TAG})
 endif()
@@ -530,6 +539,9 @@ set(VELLUM_MIRROR_HAS_V8 OFF)
 if(VELLUM_ENABLE_V8)
     if(NOT TARGET pulp-view-script)
         message(FATAL_ERROR "Vellum: VELLUM_ENABLE_V8 needs the mirror's view-script unit")
+    endif()
+    if(_vellum_mirror_ios)
+        message(FATAL_ERROR "Vellum: the locked V8 is a shared library; an iOS SDK installs only archives")
     endif()
     include("${VELLUM_MIRROR_SOURCE_DIR}/tools/cmake/VellumV8Provider.cmake")
     vellum_v8_resolve_provider(
@@ -599,7 +611,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 else()
     set(_vellum_mirror_install_rpath "")
 endif()
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT _vellum_mirror_ios)
     message(STATUS
         "Vellum: ${CMAKE_SYSTEM_NAME} mirror libraries omit Darwin "
         "-exported_symbols_list, -unexported_symbols_list, and re-export controls, "
@@ -615,6 +627,10 @@ endif()
 # the provider, so a CMake consumer links and bundles the provider alone. Each
 # unit still installs a small library of its own name that re-exports the
 # provider, for consumers that link the files runtime-images.json lists.
+#
+# On iOS the provider also holds every unit's objects, as one static archive
+# (cmake/VellumIosStaticProvider.cmake). A unit's package target is a small
+# archive whose interface names the provider.
 #
 # Elsewhere each unit is one shared library holding every object of its
 # mirrored targets, and Skia-consuming units forward to the provider.
@@ -664,6 +680,12 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         add_library("${_library}" INTERFACE)
         add_library("${_image}" SHARED "${PROJECT_SOURCE_DIR}/tools/mirror/unit_anchor.cpp")
         list(APPEND _vellum_mirror_unit_images "${_image}")
+    elseif(_vellum_mirror_ios)
+        set(_image "${_library}")
+        add_library("${_library}" STATIC "${PROJECT_SOURCE_DIR}/tools/mirror/unit_anchor.cpp")
+        # A unit's own name, so an app may load every archive whole.
+        target_compile_definitions("${_library}" PRIVATE
+            vellum_mirror_forwarding_anchor=vellum_mirror_${_export_suffix}_anchor)
     else()
         set(_image "${_library}")
         add_library("${_library}" SHARED "${PROJECT_SOURCE_DIR}/tools/mirror/unit_anchor.cpp")
@@ -756,6 +778,19 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
         target_link_libraries("${_image}" PRIVATE vellum-skia-dawn-provider)
         target_link_options("${_image}" PRIVATE
             "LINKER:-reexport_library,$<TARGET_FILE:vellum-skia-dawn-provider>")
+    elseif(_vellum_mirror_ios)
+        # Every unit's objects go into the provider. The third-party archives
+        # only fill in what those objects need. gpu-runtime-device-provider
+        # already supplies the device library.
+        set(_provider_whole ${_whole})
+        list(FILTER _provider_whole EXCLUDE REGEX "^gpu-runtime-device$")
+        list(FILTER _third_party EXCLUDE REGEX "^gpu-runtime-device$")
+        vellum_ios_provider_link_whole(${_provider_whole})
+        vellum_ios_provider_link(${_third_party})
+        if(VELLUM_ENABLE_TRACING AND "pulp-runtime" IN_LIST _whole)
+            vellum_ios_provider_link_whole(vellum-perfetto)
+        endif()
+        target_link_libraries("${_library}" INTERFACE Vellum::SkiaDawnProvider ${_unit_links})
     elseif(_skia)
         # The provider group owns every Skia-consuming mirror object. Keeping
         # these objects beside the pinned archives prevents private Skia
@@ -823,7 +858,7 @@ foreach(_vellum_mirror_unit IN LISTS VELLUM_MIRROR_UNITS)
     # VELLUM_ENABLE_TRACING: the runtime target holds the Perfetto track-event
     # storage, so its unit's library carries the one Perfetto in the process.
     # Later units reach it through their link on this library.
-    if(NOT _vellum_mirror_darwin AND VELLUM_ENABLE_TRACING AND "pulp-runtime" IN_LIST _whole)
+    if(NOT _vellum_mirror_darwin AND NOT _vellum_mirror_ios AND VELLUM_ENABLE_TRACING AND "pulp-runtime" IN_LIST _whole)
         target_link_libraries("${_library}" PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,vellum-perfetto>")
     endif()
@@ -923,8 +958,13 @@ endif()
 # Raw-path consumers use the same filenames as the exported CMake targets, and
 # compile with the same definitions the unit libraries carry as usage
 # requirements (the shared log registry, <vellum/runtime/log.hpp>).
+# On iOS the files are static archives, and the manifest says so.
+set(_vellum_runtime_images_linkage "")
+if(_vellum_mirror_ios)
+    set(_vellum_runtime_images_linkage "\n  \"linkage\": \"static\",")
+endif()
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/runtime-images.json" CONTENT
-"{
+"{${_vellum_runtime_images_linkage}
   \"compile_definitions\": [\"VELLUM_RUNTIME_LOG_SHARED_STATE=1\"],
   \"provider\": \"${_vellum_runtime_image_dir}/$<TARGET_FILE_NAME:vellum-skia-dawn-provider>\",
   \"canvas\": \"${_vellum_mirror_runtime_image_dir}/$<TARGET_FILE_NAME:$<TARGET_PROPERTY:vellum-mirror-canvas,VELLUM_MIRROR_IMAGE>>\",

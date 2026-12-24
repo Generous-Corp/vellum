@@ -95,6 +95,27 @@ endfunction()
 # END msvc-runtime
 
 include("${CMAKE_CURRENT_LIST_DIR}/VellumTargets.cmake")
+# An iOS app links Vellum's archives, so its own copy of Skia or Dawn would meet
+# Vellum's in one link. With -dead_strip, as every Release app is linked, Apple's
+# linker keeps the first definition and says nothing useful. Make it an error.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND TARGET Vellum::SkiaDawnProvider)
+    include(CheckLinkerFlag)
+    foreach(_vellum_language IN ITEMS CXX OBJCXX C OBJC)
+        if(CMAKE_${_vellum_language}_COMPILER_LOADED)
+            check_linker_flag(${_vellum_language} "LINKER:-duplicate_symbols,error"
+                VELLUM_LINKER_REFUSES_DUPLICATES)
+            break()
+        endif()
+    endforeach()
+    if(VELLUM_LINKER_REFUSES_DUPLICATES)
+        set_property(TARGET Vellum::SkiaDawnProvider APPEND PROPERTY
+            INTERFACE_LINK_OPTIONS "LINKER:-duplicate_symbols,error")
+    else()
+        message(WARNING "Vellum: this linker cannot refuse duplicate symbols under -dead_strip. "
+            "An app that links its own Skia or Dawn beside Vellum may mix the two copies.")
+    endif()
+    unset(_vellum_language)
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/web-compat/VellumWebCompatPackage.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/js-bytecode/VellumJsBytecode.cmake")
 set(VELLUM_THREEJS_ROOT "@VELLUM_THREEJS_PACKAGE_ROOT@")

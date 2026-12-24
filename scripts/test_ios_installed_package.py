@@ -59,7 +59,7 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
             staged = Path(directory) / "consumer"
             consumer.stage_consumer(staged)
             self.assertEqual({p.name for p in staged.iterdir()}, {
-                "CMakeLists.txt", "ios_au_editor_controller_test.mm", "run_ios_sim.sh"})
+                *consumer.CONSUMER_FILES, "ios_au_editor_controller_test.mm", "run_ios_sim.sh"})
             cmake = (staged / "CMakeLists.txt").read_text()
             self.assertIn("Vellum::IOSAUv3", cmake)
             for forbidden in ("VELLUM_MIRROR_BUILD", "add_subdirectory", str(ROOT),
@@ -95,6 +95,40 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
         ):
             self.assertEqual(consumer.device_refused(
                 subprocess.CompletedProcess([], status, "", text)), expected)
+
+    def test_only_a_skia_collision_with_the_provider_is_a_valid_second_skia_control(self):
+        collision = ("duplicate symbol 'SkCanvas::~SkCanvas()' in:\n  a/libother-skia.a[2](other_skia.o)\n"
+                     "  sdk/lib/libvellum-skia-dawn-provider-ab12.a[2](vellum_skia_dawn_provider.o)\n")
+        for status, text, expected in (
+            (1, collision, True),
+            (0, collision, False),
+            (1, collision.replace("SkCanvas", "deflate"), False),
+            (1, collision.replace("libother-skia.a", "libthird.a"), False),
+            (1, "Undefined symbols for architecture arm64: SkCanvas", False),
+        ):
+            with self.subTest(status=status, text=text):
+                self.assertEqual(consumer.second_skia_refused(
+                    subprocess.CompletedProcess([], status, "", text)), expected)
+
+    def test_a_consumer_may_load_only_ios_libraries(self):
+        system = "/b/App:\n\t/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)\n"
+        self.assertTrue(consumer.self_contained(system))
+        self.assertFalse(consumer.self_contained(system + "\t@rpath/libvellum-gpu.dylib (compatibility version 0)\n"))
+        self.assertFalse(consumer.self_contained("/b/App:\n"))
+
+    def test_the_extension_names_its_controller_only_in_its_plist(self):
+        directory = ROOT / "tools/mirror/consumer/ios-installed"
+        code = [line for line in (directory / "extension_main.mm").read_text().splitlines()
+                if not line.startswith("//")]
+        self.assertNotIn("VellumAUv3EditorController", "\n".join(code))
+        self.assertIn("<string>VellumAUv3EditorController</string>",
+                      (directory / "ExtensionInfo.plist.in").read_text())
+
+    def test_consumers_use_the_sdks_minimum_ios(self):
+        minimum = f'set(VELLUM_IOS_DEPLOYMENT_TARGET "{consumer.MINIMUM_IOS}")'
+        self.assertIn(minimum, (ROOT / "CMakeLists.txt").read_text())
+        self.assertIn(f"-DCMAKE_OSX_DEPLOYMENT_TARGET={consumer.MINIMUM_IOS}",
+                      consumer.configure_command(Path("s"), Path("b"), Path("p")))
 
     def test_matching_families_pass(self):
         for sdk in ("iphoneos", "iphonesimulator"):

@@ -201,10 +201,20 @@ install(DIRECTORY "${_vellum_skia_include}/webgpu/"
 # Whole-archive linking keeps implementations available to the provider's
 # clients. The Mach-O export list makes every other definition private, so dyld
 # cannot coalesce its weak definitions with a host's Skia or Dawn build.
-add_library(vellum-skia-dawn-provider SHARED
-    "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.cpp")
+# On iOS the provider is a static archive instead, built from a second target
+# (VellumIosStaticProvider.cmake). VELLUM_PROVIDER_CODE names the target that
+# compiles the provider's sources: that one on iOS, the provider elsewhere.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(VELLUM_PROVIDER_CODE vellum-skia-dawn-provider-code)
+    include("${CMAKE_CURRENT_LIST_DIR}/VellumIosStaticProvider.cmake")
+    vellum_ios_add_static_provider("${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.cpp")
+else()
+    set(VELLUM_PROVIDER_CODE vellum-skia-dawn-provider)
+    add_library(vellum-skia-dawn-provider SHARED
+        "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.cpp")
+endif()
 add_library(Vellum::SkiaDawnProvider ALIAS vellum-skia-dawn-provider)
-if(APPLE)
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_compile_options(vellum-skia-dawn-provider PRIVATE
         "$<$<CONFIG:Release>:-g>")
     set(_vellum_provider_exports_source "${CMAKE_CURRENT_LIST_DIR}/skia_dawn_provider.exports")
@@ -335,11 +345,13 @@ if(NOT _vellum_provider_to_mirror_lib STREQUAL ".")
     list(APPEND _vellum_provider_install_rpath
         "@loader_path/${_vellum_provider_to_mirror_lib}")
 endif()
-vellum_set_install_rpath(vellum-skia-dawn-provider ${_vellum_provider_install_rpath})
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    vellum_set_install_rpath(vellum-skia-dawn-provider ${_vellum_provider_install_rpath})
+endif()
 set_target_properties(vellum-skia-dawn-provider PROPERTIES
     EXPORT_NAME SkiaDawnProvider
     INTERFACE_VELLUM_SKIA_DAWN_PROVIDER vellum-skia-dawn-provider)
-if(APPLE)
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
         MACOSX_RPATH ON)
 endif()
@@ -348,10 +360,6 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     include("${CMAKE_CURRENT_LIST_DIR}/VellumWindowsIcuData.cmake")
     vellum_windows_icu_data_stage("${VELLUM_SKIA_DIR}" vellum-skia-icu-data vellum-skia-dawn-provider)
-endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    set_target_properties(vellum-skia-dawn-provider PROPERTIES
-        OSX_ARCHITECTURES arm64)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set_target_properties(vellum-skia-dawn-provider PROPERTIES
@@ -363,6 +371,10 @@ target_include_directories(vellum-skia-dawn-provider PUBLIC
     $<BUILD_INTERFACE:${_vellum_skia_include}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/vellum/skia>)
 target_link_libraries(vellum-skia-dawn-provider PUBLIC Vellum::DawnHeaders)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    target_include_directories(vellum-skia-dawn-provider-code PRIVATE "${_vellum_skia_include}")
+    target_link_libraries(vellum-skia-dawn-provider-code PRIVATE Vellum::DawnHeaders)
+endif()
 install(DIRECTORY "${_vellum_skia_include}/include/"
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/vellum/skia/include"
     FILES_MATCHING PATTERN "*.h")
@@ -377,27 +389,26 @@ set(_vellum_provider_archives
     "${_vellum_skresources}"
     "${_vellum_skia_core}"
     "${_vellum_dawn_core}")
-target_link_libraries(vellum-skia-dawn-provider PRIVATE
-    "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_vellum_provider_archives}>"
-    # ${_vellum_svg_name} bundles copies of Skia/resource objects. Its factory anchor
-    # selects SVG objects normally, resolving dependencies through the owners
-    # above instead of force-loading the embedded duplicate implementations.
-    "${_vellum_svg}")
-if(APPLE)
-    set(_vellum_apple_ui "-framework Cocoa")
-    set(_vellum_apple_io "-framework IOKit")
-    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-        set(_vellum_apple_ui "-framework UIKit")
-        set(_vellum_apple_io "")
-    endif()
+# ${_vellum_svg_name} bundles copies of Skia/resource objects. Its factory anchor
+# selects SVG objects normally, resolving dependencies through the owners
+# above instead of force-loading the embedded duplicate implementations.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    vellum_ios_provider_link_whole(${_vellum_provider_archives})
+    vellum_ios_provider_link("${_vellum_svg}")
+else()
+    target_link_libraries(vellum-skia-dawn-provider PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_vellum_provider_archives}>"
+        "${_vellum_svg}")
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_link_libraries(vellum-skia-dawn-provider PRIVATE
     "-framework ImageIO"
-    ${_vellum_apple_ui}
+    "-framework Cocoa"
     "-framework CoreFoundation"
     "-framework CoreGraphics"
     "-framework CoreText"
     "-framework Foundation"
-    ${_vellum_apple_io}
+    "-framework IOKit"
     "-framework IOSurface"
     "-framework Metal"
     "-framework MetalKit"
@@ -415,7 +426,7 @@ elseif(ANDROID)
         "LINKER:--version-script=${_vellum_provider_version_script}")
     set_property(TARGET vellum-skia-dawn-provider APPEND PROPERTY LINK_DEPENDS
         "${_vellum_provider_version_script}")
-else()
+elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     # The locked Skia archive's fontconfig font manager and its GLX context
     # lookups are undefined in the archive; the provider supplies them.
     target_link_libraries(vellum-skia-dawn-provider PRIVATE vulkan fontconfig GL dl pthread m)
@@ -485,7 +496,7 @@ endif()
 # order). Small stubs branch to the one _objc_msgSend stub instead, so the
 # image has a single GOT slot for it and links to the same bytes every time.
 # The cost is one extra branch per message send through a selector stub.
-if(APPLE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     include(CheckLinkerFlag)
     check_linker_flag(CXX "LINKER:-objc_stubs_small" VELLUM_LINKER_ACCEPTS_OBJC_STUBS_SMALL)
     if(VELLUM_LINKER_ACCEPTS_OBJC_STUBS_SMALL)

@@ -450,6 +450,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_ios_static_provider.py",
+        "isolated": true
+      },
+      {
         "script": "tools/mirror/consumer/ios-auv3/test_metal_ios_runtime_contract.py",
         "isolated": true
       },
