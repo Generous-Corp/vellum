@@ -1268,9 +1268,11 @@ class Gate(unittest.TestCase):
 
     def test_every_script_the_release_legs_name_is_a_release_path(self) -> None:
         text = (WORKFLOWS / "gpu-macos.yml").read_text()
-        legs = text[text.index("\n  sdk-android-release:\n"):text.index("\n  sterile-consumer:\n")]
+        legs = text[text.index("\n  sdk-intel-release:\n"):text.index("\n  sterile-consumer:\n")]
+        legs += (WORKFLOWS / "sdk-desktop-release.yml").read_text()
         named = set(re.findall(r"\b(?:scripts|tools/mirror)/[\w./-]+\.(?:py|sh|cmake)\b", legs))
-        self.assertIn("scripts/build_sdk_artifact.py", named)
+        self.assertLessEqual({"scripts/build_sdk_artifact.py", "scripts/desktop_sdk_producer.py",
+                              "scripts/verify_sdk_renderer_platform.sh"}, named)
         # Every version bump rewrites install.sh, and a bump's push starts a dry run anyway; install_core.py
         # is a payload the legs copy unchanged.
         self.assertEqual(named - set(dry.RELEASE_PATHS), {"scripts/install.sh", "scripts/install_core.py"})

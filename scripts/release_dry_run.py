@@ -97,11 +97,13 @@ RELEASE_PATHS = (
     "scripts/compare_sdk_archives.py",
     "scripts/extract_workflow_step.py",
     "scripts/ios_simulator_checks.py",
+    "scripts/renderer_platform_evidence.py",
     "scripts/scan_sdk_builder_paths.py",
     "scripts/sdk_native_binaries.py",
     "scripts/sdk_target_profile.py",
     "scripts/test_skia_dawn_platform_selection.cmake",
     "scripts/verify_sdk_artifact.py",
+    "scripts/verify_sdk_renderer_platform.sh",
     "tools/mirror/fetch_view_audio_archive.py",
 )
 # The jobs a dry-run tag's own runs must pass before the release tag is made: a
