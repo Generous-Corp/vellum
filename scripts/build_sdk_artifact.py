@@ -41,6 +41,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import ios_static_provider  # noqa: E402
 from install_core import (  # noqa: E402
     InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST,
     declared_runtime_images, runtime_images,
@@ -910,6 +911,12 @@ def android_toolchain_options(target: str, ndk: Path | None) -> list[str]:
             "-DANDROID_PLATFORM=android-26"]
 
 
+def check_ios_archives(install_tree: Path) -> None:
+    """Refuse an iOS install tree whose archives an app could not link together."""
+    if errors := ios_static_provider.check(install_tree):
+        raise ArtifactError("the iOS SDK's archives do not form one SDK:\n  " + "\n  ".join(errors))
+
+
 def generator_options(target: str) -> list[str]:
     """Ninja where it is on PATH, except on Windows, which uses the Visual Studio generator."""
 
@@ -1243,6 +1250,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 )
             for archive in static_archives(install_tree, target):
                 normalize_static_archive(archive)
+            if profile and target.startswith("ios-"):
+                check_ios_archives(install_tree)
             if target.startswith(("linux-", "windows-")):
                 normalize_native_binaries(install_tree, commit, target, signed_vendor_binaries(target))
             if profile and target.startswith("darwin-"):

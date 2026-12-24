@@ -1,0 +1,24 @@
+# Symbols the iOS provider archive leaves visible (cmake/VellumIosStaticProvider.cmake).
+# Everything else, the third-party libraries included, is local to it.
+
+# Public C entry points.
+_vellum_*
+_wgpu[A-Z]*
+
+# Every Vellum name, weak ones included: consumers compile the same inline
+# functions and types, and the final link must fold them into one.
+__Z*6vellum*
+__Z*11gpu_runtime*
+_OBJC_CLASS_$_VellumAUv3*
+_OBJC_METACLASS_$_VellumAUv3*
+_OBJC_IVAR_$_VellumAUv3*
+
+# A second Skia must not link. These destructors are made external so that any
+# object of another copy that draws, or holds Skia data, collides with this one
+# and the linker names both archives. The CMake package passes the linker option
+# that makes the collision an error in a dead-stripped app.
+__ZN8SkCanvasD[012]Ev
+__ZN8SkBitmapD[012]Ev
+__ZN7SkPaintD[012]Ev
+__ZN6SkPathD[012]Ev
+__ZN6SkDataD[012]Ev

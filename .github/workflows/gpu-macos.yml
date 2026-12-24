@@ -2877,7 +2877,7 @@ jobs:
           cmake -S tools/mirror/consumer/ios-auv3 -B build-ios-device -G Xcode \
             -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DVELLUM_RMLUI_IOS_METAL_RUNTIME_TEST=OFF
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.3 -DVELLUM_RMLUI_IOS_METAL_RUNTIME_TEST=OFF
           cmake --build build-ios-device --config Release --parallel 4 --target \
             vellum-ios-auv3-integration vellum-ios-auv3-proof vellum-rmlui-metal-ios-compile
           python3 -I scripts/ios_simulator_checks.py platform --sdk iphoneos \
@@ -2978,7 +2978,7 @@ jobs:
           cmake -S tools/mirror/consumer/ios-auv3 -B build-ios -G Xcode \
             -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.3
           cmake --build build-ios --config Release --parallel 4 --target \
             vellum-ios-auv3-integration vellum-ios-auv3-proof vellum-rmlui-metal-ios-compile
           python3 -I scripts/ios_simulator_checks.py platform \
