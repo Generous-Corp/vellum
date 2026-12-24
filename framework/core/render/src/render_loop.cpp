@@ -42,18 +42,6 @@
 
 namespace vellum::render {
 
-const char* render_loop_backend_name(RenderLoopBackend backend) {
-    switch (backend) {
-        case RenderLoopBackend::cv_display_link: return "CVDisplayLink";
-        case RenderLoopBackend::ca_display_link: return "CADisplayLink";
-        case RenderLoopBackend::choreographer:   return "AChoreographer";
-        case RenderLoopBackend::dwm_flush:       return "DwmFlush";
-        case RenderLoopBackend::raf:             return "requestAnimationFrame";
-        case RenderLoopBackend::timer:           return "timer";
-    }
-    return "unknown";
-}
-
 // ── macOS: CVDisplayLink ────────────────────────────────────────────────
 
 #if defined(__APPLE__) && !defined(PULP_RENDER_LOOP_FORCE_TIMER) && TARGET_OS_OSX

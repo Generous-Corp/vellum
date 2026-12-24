@@ -151,6 +151,9 @@ RENAMED_MIRROR_EXEMPT_PREFIXES: tuple[str, ...] = (
     # The RmlUi PluginView entry point wraps the mirrored view unit, so it
     # names that unit's headers and namespace.
     "rmlui/plugin_view/",
+    # The browser host implements framework classes (the frame loop, the
+    # clipboard), so it opens their namespaces.
+    "web/host/",
 )
 # The framework units' behavior tests include and call the units by their
 # names, so the renamed-mirror rule does not read them. A test only consumes:
@@ -2914,14 +2917,15 @@ def tracked_collision_census(rename_tool, root: Path, framework: Path,
 
     # Byte copies: a native file holding a framework/ file's exact blob. The
     # files that must spell the units' names to refuse them are exempt, as in
-    # the second-copy guard; framework/external/ blobs shared natively are
+    # the second-copy guard. The exempt folders are not: they may name the
+    # units, never hold a copy. framework/external/ blobs shared natively are
     # third-party, listed rather than refused.
     native_blobs: dict[str, str] = {}
     native_classes: dict[str, str] = {}
     declaration = re.compile(r"@(?:interface|implementation)\s+([A-Za-z_]\w*)")
     objc_suffixes = rename_tool.OBJC_SOURCE_SUFFIXES
     for name in natives:
-        if name in RENAMED_MIRROR_EXEMPT_PATHS or name.startswith(RENAMED_MIRROR_EXEMPT_PREFIXES or ("\0",)):
+        if name in RENAMED_MIRROR_EXEMPT_PATHS:
             continue
         path = top / name
         if not path.is_file() or path.is_symlink():

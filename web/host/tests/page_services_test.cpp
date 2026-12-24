@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <memory>
+#include <string_view>
 
 // clang-format off
 EM_JS(void, install_page, (), {
@@ -64,9 +65,12 @@ void check(bool ok, const char* what) {
 void test_frame_loop() {
     using vellum::render::RenderLoop;
     using vellum::render::RenderLoopBackend;
+    using vellum::render::render_loop_backend_name;
 
     auto loop = RenderLoop::create();
     check(loop && loop->backend() == RenderLoopBackend::raf, "the browser loop is rAF-paced");
+    check(std::string_view(render_loop_backend_name(loop->backend())) == "requestAnimationFrame",
+          "the browser loop has a name");
 
     int drawn = 0;
     loop->request_frame();
