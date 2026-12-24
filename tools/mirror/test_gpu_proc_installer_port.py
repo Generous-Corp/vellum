@@ -52,6 +52,37 @@ class LandedPortTest(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_a_host_owned_table_is_usable_once_the_host_bootstraps_dawn(self):
+        """GpuSurface failed on an installed SDK although the app had registered the bootstrap."""
+        root = Path(__file__).resolve().parents[2]
+        compiler = shutil.which("c++") or shutil.which("clang++")
+        if compiler is None:
+            self.skipTest("no C++ compiler available")
+        with tempfile.TemporaryDirectory(prefix="vellum-gpu-proc-host-") as tmp:
+            probe = Path(tmp) / "probe.cpp"
+            probe.write_text('''
+#include <gpu_runtime/dawn_bootstrap.hpp>
+#include <vellum/render/gpu_proc_installer.hpp>
+#include <vellum/runtime/log.hpp>
+static bool registered = false;
+namespace gpu_runtime { bool dawn_bootstrap_is_registered(std::string*) { return registered; } }
+int main() {
+    std::string error;
+    if (vellum::render::ensure_dawn_procs(&error) || error.empty()) return 1;
+    registered = true;
+    return vellum::render::ensure_dawn_procs(&error) ? 0 : 2;
+}
+''')
+            binary = Path(tmp) / "probe"
+            includes = [f"-I{path}" for path in (*(root / "framework/core").glob("*/include"),
+                                                  root / "gpu-runtime/include")]
+            built = subprocess.run(
+                [compiler, "-std=c++20", "-DVELLUM_DAWN_PROCS_HOST_OWNED=1", *includes, str(probe),
+                 str(root / "framework/core/render/src/gpu_proc_installer.cpp"), "-o", str(binary)],
+                capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            self.assertEqual(subprocess.run([str(binary)]).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

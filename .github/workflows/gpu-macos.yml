@@ -2633,7 +2633,7 @@ jobs:
           (set +o pipefail; yes | "$sdkmanager" --licenses > /dev/null) || true
           "$sdkmanager" --install "ndk;${ANDROID_NDK_VERSION}"
           test -f "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/build/cmake/android.toolchain.cmake"
-          grep -Fx "Pkg.Revision = $ANDROID_NDK_VERSION" "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/source.properties"
+          grep -Fx "Pkg.BaseRevision = $ANDROID_NDK_VERSION" "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/source.properties"
 
       - name: Download both locked Android renderer archives
         shell: bash
