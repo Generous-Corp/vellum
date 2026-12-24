@@ -1,0 +1,28 @@
+# iOS runtime test
+
+`scripts/ios_installed_runtime.py` builds this app against an extracted iOS simulator SDK
+and runs `ui_tests.m` on it in a new, headless simulator:
+
+```sh
+python3 scripts/ios_installed_runtime.py --prefix "$SIMULATOR_SDK" --work-directory "$NEW_DIRECTORY"
+```
+
+The tests judge the app only by screenshots. Vellum's own frame counters can report a
+frame that never reached the screen.
+
+| Test | What it shows |
+| --- | --- |
+| `testWindowDrawsAndAnimates` | four corner colours, a colour emoji, and a strip that keeps changing |
+| `testTouchReachesTheViewUnderTheFinger` | a tap and a drag each reach only their own view |
+| `testRecognizerTakesOverAHeldTouch` | a gesture recognizer claims a held touch, and the view under it is told |
+| `testCancelledTouch` | a touch UIKit cancels is not a click, and the next tap still works |
+| `testRotation` | correct corners and touches in landscape, and after turning back |
+| `testBackgroundAndForeground` | three trips to the home screen, each followed by a touch and new frames |
+| `testDesignViewportMapsTouches` | a letterboxed page, with touches mapped into it |
+| `testEditorDrawsAndTakesTouches` | the plug-in editor host, inside a plain app rather than an AUv3 host |
+| `testSceneSurface` | a scene drawn on `SkiaDawnSurface` without the window host |
+| `testScreenshotOfUIKitCorners` | control: the same check passes on plain UIKit views |
+| `testWrongColourIsRejected` | control: the check fails when one corner has the wrong colour |
+
+Each device's directory holds the screenshots, `tests.log` and the app's own `app.log`.
+The simulator draws with the Mac's GPU, so this does not show that a physical device works.
