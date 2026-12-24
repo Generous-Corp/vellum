@@ -129,6 +129,20 @@ message(STATUS "REASON=${{Vellum_NOT_FOUND_MESSAGE}}")
             self.assertEqual(consumer.device_refused(
                 subprocess.CompletedProcess([], status, "", text)), expected)
 
+    def test_only_a_skia_collision_with_the_provider_is_a_valid_second_skia_control(self):
+        collision = ("duplicate symbol 'SkCanvas::~SkCanvas()' in:\n  a/libother-skia.a[2](other_skia.o)\n"
+                     "  sdk/lib/libvellum-skia-dawn-provider-ab12.a[2](vellum_skia_dawn_provider.o)\n")
+        for status, text, expected in (
+            (1, collision, True),
+            (0, collision, False),
+            (1, collision.replace("SkCanvas", "deflate"), False),
+            (1, collision.replace("libother-skia.a", "libthird.a"), False),
+            (1, "Undefined symbols for architecture arm64: SkCanvas", False),
+        ):
+            with self.subTest(status=status, text=text):
+                self.assertEqual(consumer.second_skia_refused(
+                    subprocess.CompletedProcess([], status, "", text)), expected)
+
     def test_a_consumer_may_load_only_ios_libraries(self):
         system = "/b/App:\n\t/usr/lib/libobjc.A.dylib (compatibility version 1.0.0)\n"
         self.assertTrue(consumer.self_contained(system))
