@@ -412,7 +412,9 @@ TEST_CASE("the strict JSON wrapper finds the end of the top-level value",
           "[import-detect]") {
     namespace sj = vellum::authoring::strict_json;
     CHECK(sj::end_of_top_level_value(R"(  {"a": "}"} x)") == 12);
-    CHECK(sj::end_of_top_level_value(R"({"a": "say \"}\" now"})") == 22);
+    // MSVC cannot turn a raw string that holds \" into the message CHECK prints.
+    const std::string_view escaped = R"({"a": "say \"}\" now"})";
+    CHECK(sj::end_of_top_level_value(escaped) == 22);
     CHECK(sj::end_of_top_level_value(R"([1, [2, {"b": []}]])") == 19);
     CHECK(sj::end_of_top_level_value(R"({"a": [1, 2})") == std::string_view::npos);
     CHECK(sj::end_of_top_level_value(R"("bare string")") == std::string_view::npos);
