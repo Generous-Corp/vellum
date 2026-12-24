@@ -1,0 +1,103 @@
+name: Throwaway design tools part 1
+
+# Throwaway branch only, never merged: the design programs on Linux, built,
+# tested, packaged twice, installed and checked. It records no release evidence.
+on:
+  push:
+    branches: [throwaway/design-tools-p1]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: throwaway-design-tools-p1
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: ${{ matrix.job }} (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [programs, package]
+        platform: [linux-x64, linux-arm64]
+    runs-on: ${{ matrix.platform == 'linux-x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 120
+    env:
+      SDK_PLATFORM: ${{ matrix.platform }}
+      CCACHE_DISABLE: "1"
+      PROGRAMS: vellum-design-tool vellum-source-adapter vellum-design-emit
+      TESTS: >-
+        vellum-design-pipeline-test vellum-design-ir-renderer-test vellum-import-detect-unit-test
+        vellum-import-detect-report-test vellum-import-detect-data-test vellum-import-detect-behavior-test
+        vellum-design-tool-io-test vellum-tweak-store-test vellum-design-emitter-conformance
+        vellum-design-emit-compile-test vellum-design-ab
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the Linux build dependencies
+        run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM"
+      - name: Download and verify the locked renderer archive
+        run: |
+          set -euo pipefail
+          read -r url asset digest < <(python3 -I - <<'PY'
+          import json, os
+          row = json.load(open("gpu-runtime/renderer-lock.json", encoding="utf-8"))["platforms"][os.environ["SDK_PLATFORM"]]
+          print(f"https://github.com/danielraffel/skia-builder/releases/download/{row['release']}/{row['asset']} {row['asset']} {row['sha256']}")
+          PY
+          )
+          curl --fail --location --retry 8 --retry-all-errors "$url" --output "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum -c -
+          printf 'VELLUM_SKIA_ARCHIVE=%s\n' "$RUNNER_TEMP/$asset" >> "$GITHUB_ENV"
+
+      - name: Build the programs and their tests
+        if: matrix.job == 'programs'
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVELLUM_BUILD_TESTS=ON \
+            -DVELLUM_BUILD_SMOKE_NATIVE=OFF -DVELLUM_ENABLE_GRAPHICS=ON -DVELLUM_ENABLE_GPU=ON \
+            -DVELLUM_REQUIRE_GPU=ON -DVELLUM_ENABLE_AUTHORING=OFF -DVELLUM_ENABLE_MIRROR=ON \
+            "-DVELLUM_SKIA_ARCHIVE=$VELLUM_SKIA_ARCHIVE"
+          cmake --build build --parallel 4 --target $PROGRAMS $TESTS
+      - name: Run the tests
+        if: matrix.job == 'programs'
+        run: |
+          ctest --test-dir build --output-on-failure --timeout 300 --no-tests=error \
+            -R '^vellum\.(design-pipeline|design-ir-renderer|import-detect.*|design-tool.*|tweak-store|design-emit.*|cli-design-emit|source-adapter-detect|design-cpp-package)$'
+
+      - name: Build the SDK twice and compare
+        if: matrix.job == 'package'
+        run: |
+          set -euo pipefail
+          for output in sdk sdk-second; do
+            python3 scripts/build_sdk_artifact.py --target "$SDK_PLATFORM" --graphics on \
+              --skia-archive "$VELLUM_SKIA_ARCHIVE" --output-dir "$RUNNER_TEMP/$output"
+          done
+          cmp "$RUNNER_TEMP/sdk/SHA256SUMS" "$RUNNER_TEMP/sdk-second/SHA256SUMS"
+          tar -tzf "$RUNNER_TEMP"/sdk/vellum-sdk-*.tar.gz | grep -E 'sdk/bin/|source-detection' | sort
+      - name: Prepare the check of the installed SDK
+        if: matrix.job == 'package'
+        run: bash scripts/install_linux_sdk_deps.sh "$SDK_PLATFORM" --validate
+      - name: Install and check the SDK
+        if: matrix.job == 'package'
+        run: |
+          set -euo pipefail
+          archive=("$RUNNER_TEMP"/sdk/vellum-sdk-*-"$SDK_PLATFORM".tar.gz)
+          python3 scripts/verify_sdk_artifact.py --archive "${archive[0]}" \
+            --checksums "$RUNNER_TEMP/sdk/SHA256SUMS" --json > "$RUNNER_TEMP/verification.json"
+          mkdir "$RUNNER_TEMP/consumer"
+          python3 - "${archive[0]}" "$RUNNER_TEMP/verification.json" "$RUNNER_TEMP/consumer" "$GITHUB_WORKSPACE" <<'PY'
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import sdk_installed_consumer
+          evidence = sdk_installed_consumer.validate_gpu_mirror_sdk(
+              json.loads(Path(sys.argv[2]).read_text()), Path(sys.argv[1]), Path(sys.argv[3]),
+              forbid_path=Path(sys.argv[4]), require_release_claims=False)
+          print(json.dumps(evidence["checks"], indent=1))
+          PY
