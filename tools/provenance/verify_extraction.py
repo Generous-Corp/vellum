@@ -241,6 +241,8 @@ RENAMED_MIRROR_EXEMPT_PATHS = {
     "tools/mirror/consumer/runtime_image_census_main.cpp",
     "tools/mirror/consumer/threejs_v8_main.cpp",
     "tools/mirror/consumer/v8_main.cpp",
+    "tools/mirror/consumer/android-installed/app.cpp",
+    "tools/mirror/consumer/android-installed/window_host.cpp",
     # The mirror package's own build glue: the provider anchor compiled into
     # the canvas unit, and the GPU guard whose #error names the guarded header.
     "tools/mirror/canvas_provider_anchor.cpp",
@@ -261,6 +263,8 @@ RENAMED_MIRROR_EXEMPT_PATHS = {
     "tools/mirror/test_verify_mirror_inertness.py",
     # The 8b rename tool's tests plant the renamed spellings they check for.
     "tools/mirror/test_rename_mirror_namespace.py",
+    # Compiles a small program against the public proc-installer header.
+    "tools/mirror/test_gpu_proc_installer_port.py",
 }
 
 
