@@ -3,7 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { normalizeImport } from '../src/index.js';
 import { fail } from './backend-protocol.js';
 
-const adapter = fileURLToPath(new URL('../../sdk/bin/vellum-source-adapter', import.meta.url));
+const adapterName = process.platform === 'win32' ? 'vellum-source-adapter.exe' : 'vellum-source-adapter';
+const adapter = fileURLToPath(new URL(`../../sdk/bin/${adapterName}`, import.meta.url));
 const paintFields = [
     'backgroundColor', 'borderRadius', 'borderTopLeftRadius', 'borderTopRightRadius',
     'borderBottomRightRadius', 'borderBottomLeftRadius', 'borderTopWidth', 'borderRightWidth',

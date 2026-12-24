@@ -243,6 +243,14 @@ set_target_properties(vellum-design-emit PROPERTIES
 vellum_set_install_rpath(vellum-design-emit
     "@loader_path/../mirror/${CMAKE_INSTALL_LIBDIR}" "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
 install(TARGETS vellum-design-emit RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+# Windows has no rpath: every DLL the programs load is installed beside them,
+# the mirror's too, so they run from the SDK as it is.
+if(WIN32)
+    foreach(_program vellum-source-adapter vellum-design-tool vellum-design-emit)
+        install(FILES "$<TARGET_RUNTIME_DLLS:${_program}>"
+            DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endforeach()
+endif()
 
 if(VELLUM_BUILD_TESTS)
     # The CLI emit path, through the checkout CLI and the built emitter.

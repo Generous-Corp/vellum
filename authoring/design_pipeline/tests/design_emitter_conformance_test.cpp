@@ -51,13 +51,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <unistd.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <random>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -443,13 +443,18 @@ class StagedAssets {
     }
 
   private:
-    // mkdtemp creates the directory exclusively, so two test processes (or two
-    // fixtures) never share one and a destructor never removes another's files.
+    // create_directory() is true only for the caller that made the directory, so
+    // two test processes (or two fixtures) never share one and a destructor
+    // never removes another's files.
     static fs::path make_unique_dir() {
-        std::string pattern = (fs::temp_directory_path() / "vellum-emitter-conformance-XXXXXX").string();
-        if (!mkdtemp(pattern.data()))
-            throw std::runtime_error("cannot create a unique staging directory");
-        return pattern;
+        std::random_device random;
+        for (int attempt = 0; attempt < 100; ++attempt) {
+            auto dir = fs::temp_directory_path() /
+                       ("vellum-emitter-conformance-" + std::to_string(random()) + std::to_string(random()));
+            if (fs::create_directory(dir))
+                return dir;
+        }
+        throw std::runtime_error("cannot create a unique staging directory");
     }
 
     fs::path dir_;

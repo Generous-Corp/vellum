@@ -19,7 +19,11 @@
 #include <system_error>
 #include <vector>
 
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 
 namespace import_detect_test {
 
@@ -79,9 +83,14 @@ inline int run_all() {
 // A fresh directory under the system temp directory, removed on scope exit.
 inline std::filesystem::path make_unique_temp_dir(const std::string& prefix) {
     static std::atomic<std::uint64_t> serial{0};
+#if defined(_WIN32)
+    const auto process = ::_getpid();
+#else
+    const auto process = ::getpid();
+#endif
     const auto parent = std::filesystem::temp_directory_path();
     for (int attempt = 0; attempt < 1000; ++attempt) {
-        const auto candidate = parent / (prefix + "-" + std::to_string(::getpid()) + "-" +
+        const auto candidate = parent / (prefix + "-" + std::to_string(process) + "-" +
                                          std::to_string(serial.fetch_add(1)));
         std::error_code ec;
         if (std::filesystem::create_directory(candidate, ec)) return candidate;

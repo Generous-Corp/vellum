@@ -631,12 +631,16 @@ class DesignSceneTests(unittest.TestCase):
         self.assertEqual((doubled.width, doubled.box("#0000ff")), (400, (180, 90, 40, 20)))
 
     def test_pulp_font_goldens(self) -> None:
-        """Pulp's macOS digests from test_font_rendering_goldens.cpp, to its 5%.
+        """Pulp's digests from test_font_rendering_goldens.cpp, to its 5%.
+
+        Pulp keeps a separate pair for Linux, where FreeType draws lighter edges.
 
         Its third string, Japanese in Inter, is left out: it does not match.
         """
-        for index, size, ascent, descent, ink, darkness in (
-            (0, 14, 0.96875, 0.2412, 210, 30518), (2, 12, 1.02, 0.3, 355, 47560),
+        hello, mono = (((197, 23436), (332, 34617)) if sys.platform.startswith("linux")
+                       else ((210, 30518), (355, 47560)))
+        for index, size, ascent, descent, (ink, darkness) in (
+            (0, 14, 0.96875, 0.2412, hello), (2, 12, 1.02, 0.3, mono),
         ):
             document = self.cases["fonts"]
             node = json.loads(json.dumps(document["root"]["children"][index]))

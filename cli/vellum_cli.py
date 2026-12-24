@@ -1489,13 +1489,16 @@ def illustrator_command(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+SOURCE_ADAPTER_NAME = "vellum-source-adapter.exe" if os.name == "nt" else "vellum-source-adapter"
+
+
 def source_adapter_path() -> Path | None:
     override = os.environ.get("VELLUM_SOURCE_ADAPTER")
     if override:
         return Path(override).expanduser()
     sdk_root = os.environ.get("VELLUM_SDK_ROOT")
     if sdk_root:
-        candidate = Path(sdk_root).expanduser() / "sdk/bin/vellum-source-adapter"
+        candidate = Path(sdk_root).expanduser() / "sdk/bin" / SOURCE_ADAPTER_NAME
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
     return None
@@ -1677,7 +1680,8 @@ def fig_decoder() -> tuple[str, Path]:
     if script is None:
         checkout = Path(__file__).resolve().parents[1] / "packages/vellum-design-ir/src/fig-file/fig_decode.mjs"
         script = checkout if checkout.is_file() else None
-    node = next((str(root / "node/bin/node") for root in roots if (root / "node/bin/node").is_file()),
+    node_name = "node.exe" if os.name == "nt" else "node"
+    node = next((str(root / "node/bin" / node_name) for root in roots if (root / "node/bin" / node_name).is_file()),
                 shutil.which("node"))
     if script is None or node is None:
         raise CliFailure(

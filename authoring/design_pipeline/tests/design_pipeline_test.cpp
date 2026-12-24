@@ -13,7 +13,9 @@
 #include <system_error>
 
 #if defined(__APPLE__) || defined(__linux__)
+#if !defined(_WIN32)
 #include <unistd.h>
+#endif
 #endif
 
 namespace {
