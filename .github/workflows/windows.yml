@@ -187,9 +187,11 @@ jobs:
         run: |
           set +e -uo pipefail
           bin="$PWD/build-windows/bin/Release"; export PATH="$bin:$PATH"; status=0
-          run() { "$(find build-windows -name vellum-framework-widget-bridge-test.exe | head -1)" > "$RUNNER_TEMP/out.txt" 2>&1; c=$?; echo "$1 exit $c"; grep -aE 'failed|FAIL|runs, hook' "$RUNNER_TEMP/out.txt" | cut -c1-300; tail -2 "$RUNNER_TEMP/out.txt"; }
+          run() { timeout 900 "$(find build-windows -name vellum-framework-widget-bridge-test.exe | head -1)" > "$RUNNER_TEMP/out.txt" 2>&1; c=$?; echo "$1 exit $c"; grep -aE 'failed|FAIL|runs, hook' "$RUNNER_TEMP/out.txt" | cut -c1-300; tail -2 "$RUNNER_TEMP/out.txt"; }
           run "=== with the fix"; status=$c
-          git checkout -q 8719f56b51121c63526fe8a93ef5f96bc3aa745e -- framework/core/view/src/widget_bridge/bridge_dispatch.cpp framework/core/view/src/widget_bridge.cpp framework/core/view/js/web-compat-document.js
+          git fetch -q --depth=1 origin 8719f56b51121c63526fe8a93ef5f96bc3aa745e || exit 1
+          git checkout -q 8719f56b51121c63526fe8a93ef5f96bc3aa745e -- framework/core/view/src/widget_bridge/bridge_dispatch.cpp framework/core/view/src/widget_bridge.cpp framework/core/view/js/web-compat-document.js || exit 1
+          git diff --cached --quiet && { echo '::error::nothing changed'; exit 1; }
           cmake build-windows > "$RUNNER_TEMP/configure.txt" 2>&1 || { tail -30 "$RUNNER_TEMP/configure.txt"; exit 1; }
           cmake --build build-windows --config Release --parallel 4 --target vellum-framework-widget-bridge-test > "$RUNNER_TEMP/build.txt" 2>&1 || { tail -30 "$RUNNER_TEMP/build.txt"; exit 1; }
           run "=== without the fix"; [ "$c" != 0 ] || status=1
