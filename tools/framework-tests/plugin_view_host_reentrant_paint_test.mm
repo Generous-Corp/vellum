@@ -493,6 +493,45 @@ FRAMEWORK_TEST(a_frame_queued_before_detach_paints_nothing) {
     [window close];
 }
 
+// A capture paints too, so a view that asks for its next frame while it is
+// captured gets it a refresh later, not on the next pass of the run loop. The
+// editor paints on the CPU, where a capture takes far less than a refresh. Load
+// can only shorten one gap by delaying the capture, so the longest of three
+// counts.
+FRAMEWORK_TEST(a_repaint_asked_for_in_a_capture_waits_for_the_next_refresh) {
+    Animator root;
+    PluginViewHost::Options options;
+    options.size = {120, 80};
+    options.use_gpu = false;
+    auto host = PluginViewHost::create(root, options);
+    CHECK(host != nullptr);
+    if (!host) return;
+    NSWindow* window = hidden_window();
+    host->attach_to_parent((__bridge void*)window.contentView);
+    double longest = 0;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        for (int i = 0; i < 10; ++i) one_turn();  // well after the last paint
+        const std::size_t captured = root.painted_at.size();
+        root.animating = true;
+        CHECK(!host->capture_back_buffer_png().empty());
+        root.animating = false;
+        CHECK(root.painted_at.size() == captured + 1);
+        for (int i = 0; i < 100 && root.painted_at.size() < captured + 2; ++i) one_turn();
+        CHECK(root.painted_at.size() >= captured + 2);
+        if (root.painted_at.size() < captured + 2) return;
+        longest = std::max(longest, std::chrono::duration<double, std::milli>(
+                                        root.painted_at[captured + 1] - root.painted_at[captured])
+                                        .count());
+    }
+    const double refresh_ms =
+        std::chrono::duration<double, std::milli>(shortest_refresh_interval()).count();
+    std::printf("after a capture: next frame %.2f ms later (refresh %.2f ms)\n", longest,
+                refresh_ms);
+    CHECK(longest >= 0.5 * refresh_ms);
+    host.reset();
+    [window close];
+}
+
 // Runs `next_paint` once from inside a paint, and then draws.
 class Closer : public View {
 public:

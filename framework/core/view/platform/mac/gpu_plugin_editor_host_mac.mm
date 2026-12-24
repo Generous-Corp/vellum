@@ -696,6 +696,12 @@ public:
             // drag motion is delivered by the stop, and the editor it reaches
             // may destroy this host: nothing below runs then.
             if (!stop_frame_link()) return;
+            // As in detach(): the move ends a press in the old window.
+            if (view_.superview != nil) {
+                const std::shared_ptr<std::atomic<bool>> alive = alive_;
+                [view_ cancelHeldPress];
+                if (!alive->load(std::memory_order_acquire)) return;
+            }
             [view_ removeFromSuperview];
             // A new parent composites this layer from scratch: its first
             // frame goes out with the transaction that inserts it.
@@ -871,6 +877,7 @@ public:
         [[view_ retain] autorelease];
 #endif
         const PaintScope scope(*this, alive);
+        paint_started_ = std::chrono::steady_clock::now();
         if (cpu_paint_) {
             layout_scene();
             if (!alive->load(std::memory_order_acquire)) return {};
