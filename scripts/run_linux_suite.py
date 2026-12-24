@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a Linux build's whole ctest suite and refuse a test that quietly skips.
+"""Run a Linux build's whole ctest suite and refuse a whole test that skips.
 
     run_linux_suite.py --build-dir BUILD [--without NAME]...
 
@@ -9,7 +9,8 @@ to the workflow step that runs them against an X server of their own.
 
 A skipped test is a failure unless EXPECTED_SKIPS names it, and every
 registered test must have run, be left out with --without, or be a linux-host
-test. So a new test cannot go missing from the suite without an error.
+test. So a new test cannot go missing from the suite without an error. A Python
+test file that skips only some of its cases still counts as run.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ HOST_LABEL = "linux-host"
 METAL = "the test environment asks for a Metal adapter only"
 NO_NULL_ADAPTER = "the Linux Skia/Dawn archive has no Null adapter"
 # What a Linux build is known not to test, and why. A test that no longer
-# skips passes here too, and its line can go.
+# skips passes here too, and the run asks for its line to be removed.
 EXPECTED_SKIPS = {
     "vellum.gpu.rectangle-batches": METAL,
     "vellum.gpu.test-environment": METAL,
@@ -106,6 +107,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Linux suite: {len(tests)} registered, {len(seen) - len(skipped)} ran, {len(skipped)} skipped")
     for name in skipped:
         print(f"  not tested on Linux: {name}: {EXPECTED_SKIPS.get(name, 'unexpected')}")
+    for name in sorted(EXPECTED_SKIPS):
+        if seen.get(name) == "run":
+            print(f"::notice::{name} no longer skips on Linux: remove it from EXPECTED_SKIPS")
     return 1 if failed else 0
 
 
