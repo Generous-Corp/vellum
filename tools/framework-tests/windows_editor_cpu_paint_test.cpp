@@ -280,8 +280,8 @@ struct MarkedEditor : Editor {
     }
 };
 
-// Answers GetDpiForWindow for every module of this process, since a test cannot
-// change the scale of the display it runs on.
+// Answers GetDpiForWindow for every module of this process, for the scales that
+// the display of the test machine does not offer.
 class DisplayDpi {
 public:
     explicit DisplayDpi(UINT dpi) {
@@ -375,6 +375,86 @@ FRAMEWORK_TEST(a_click_hits_what_is_seen_when_the_editor_follows_windows) {
         CHECK(e.host->scale_factor() == (scale == 2.0f ? 1.0f : 2.0f));
         e.check_mark(420, 310);
     }
+}
+
+// The largest mode and a chosen scale for the main display, until the end.
+class RealDisplay {
+public:
+    RealDisplay() {
+        DEVMODEW best{}, mode{};
+        mode.dmSize = sizeof mode;
+        for (DWORD i = 0; EnumDisplaySettingsW(nullptr, i, &mode); ++i)
+            if (mode.dmBitsPerPel == 32 && mode.dmPelsWidth * mode.dmPelsHeight >
+                                               best.dmPelsWidth * best.dmPelsHeight)
+                best = mode;
+        ChangeDisplaySettingsW(&best, 0);
+    }
+    ~RealDisplay() {
+        set_scale(0);
+        ChangeDisplaySettingsW(nullptr, 0);
+    }
+    RealDisplay(const RealDisplay&) = delete;
+    RealDisplay& operator=(const RealDisplay&) = delete;
+
+    // `step` counts from 100%: 125%, 150%, 175%. These are the calls of Windows'
+    // own Settings; they have no documented names.
+    bool set_scale(int step) const {
+        UINT32 paths = 0, modes = 0;
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &paths, &modes)) return false;
+        std::vector<DISPLAYCONFIG_PATH_INFO> path(paths);
+        std::vector<DISPLAYCONFIG_MODE_INFO> mode(modes);
+        if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &paths, path.data(), &modes, mode.data(),
+                               nullptr) ||
+            paths == 0)
+            return false;
+        struct {
+            DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            INT32 lowest, current, highest;  // counted from the recommended scale
+        } get{};
+        get.header.type = static_cast<DISPLAYCONFIG_DEVICE_INFO_TYPE>(-3);
+        get.header.size = sizeof get;
+        get.header.adapterId = path[0].sourceInfo.adapterId;
+        get.header.id = path[0].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&get.header) || get.lowest + step > get.highest)
+            return false;
+        struct {
+            DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            INT32 scale;
+        } set{};
+        set.header = get.header;
+        set.header.type = static_cast<DISPLAYCONFIG_DEVICE_INFO_TYPE>(-4);
+        set.header.size = sizeof set;
+        set.scale = get.lowest + step;
+        return DisplayConfigSetDeviceInfo(&set.header) == ERROR_SUCCESS;
+    }
+};
+
+FRAMEWORK_TEST(a_click_hits_what_is_seen_on_a_display_at_150_percent) {
+    if (!framework_test::on_a_hosted_runner())
+        return framework_test::skip_case("it changes the scale of the display");
+    const auto before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    {
+        const RealDisplay display;
+        const HWND probe = make_parent();
+        const bool scaled = display.set_scale(2) &&
+                            run_until([&] { return GetDpiForWindow(probe) == 144; }, 10);
+        DestroyWindow(probe);
+        if (scaled) {
+            MarkedEditor e(false, 0);
+            CHECK(e.host->scale_factor() == 1.5f);
+            e.check_mark(400, 300);
+            // Now Windows itself tells the open editor.
+            CHECK(display.set_scale(0));
+            CHECK(run_until([&] { return e.host->scale_factor() == 1.0f; }, 10));
+            e.check_mark(400, 300);
+            CHECK(display.set_scale(2));
+            CHECK(run_until([&] { return e.host->scale_factor() == 1.5f; }, 10));
+            e.check_mark(400, 300);
+        } else {
+            framework_test::skip_case("the display does not take 150%");
+        }
+    }
+    SetThreadDpiAwarenessContext(before);
 }
 
 FRAMEWORK_TEST(an_uncovered_editor_is_painted_whole) {
