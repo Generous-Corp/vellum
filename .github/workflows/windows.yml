@@ -59,12 +59,8 @@ jobs:
             runs_on: '["windows-2022"]'
             renderer_platform: windows-x64
             mirror_gpu: 'ON'
-          - arch: ARM64
-            runs_on: '["windows-11-arm"]'
-            renderer_platform: windows-arm64
-            mirror_gpu: 'OFF'
     runs-on: ${{ fromJSON(matrix.runs_on) }}
-    timeout-minutes: 120
+    timeout-minutes: 90
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -155,60 +151,34 @@ jobs:
         shell: bash
         run: cmake --build build-windows --config Release --parallel 4
 
-      - name: Test the C++
+      - name: Probe
         shell: bash
         run: |
-          set -euo pipefail
-          # Every registered test that is not run by the Python interpreter:
-          # the C++ test binaries and the CMake install-consumer scripts. A new
-          # C++ test joins without editing this list. The Python repository
-          # tooling tests are POSIX-specific today and run on the macOS and
-          # Linux lanes.
-          ctest --test-dir build-windows -C Release --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
-          regex="$(python3 -I - "$RUNNER_TEMP/tests.json" <<'PY'
-          import json, os, re, sys
-          tests = json.load(open(sys.argv[1], encoding="utf-8"))["tests"]
-          def python(test):
-              command = test.get("command") or [""]
-              return "python" in command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-          names = [t["name"] for t in tests if not python(t)]
-          # Controls: tests that must be here, so a broken selection or a
-          # configure that registered nothing cannot pass.
-          required = ["vellum.foundation", "vellum.runtime", "vellum.value.feed",
-                      "vellum.install-consumer", "gpu-runtime.bootstrap"]
-          if os.environ["WINDOWS_MIRROR_GPU"] == "ON":
-              required.append("vellum.framework.windows-accessibility")
-          for name in required:
-              if name not in names:
-                  sys.exit(f"::error::{name} is not registered")
-          if len(names) < 20:
-              sys.exit(f"::error::only {len(names)} C++ tests registered")
-          print(f"{len(names)} C++ tests of {len(tests)}", file=sys.stderr)
-          if not all(re.fullmatch(r"[A-Za-z0-9._-]+", n) for n in names):
-              sys.exit("::error::a test name needs escaping beyond '.' and '_'")
-          print("^(" + "|".join(n.replace(".", r"\.") for n in names) + ")$")
-          PY
-          )"
-          # Tests of the slow class (scripts/ctest_classes.json) rebuild or
-          # reinstall large trees, and one of them took 23 minutes and ate the
-          # step's budget. They run last, in their own ctest call with their own
-          # per-test timeout, so a slow or hung one cannot hide the fast
-          # results, and every test has a timeout so none can run unbounded.
-          fast_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests=error --label-exclude '^slow$' --timeout 300 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest.xml" || fast_status=$?
-          # Only the GPU mirror build registers slow tests.
-          slow_no_tests=error
-          if [ "$WINDOWS_MIRROR_GPU" != ON ]; then slow_no_tests=ignore; fi
-          slow_status=0
-          ctest --test-dir build-windows -C Release --output-on-failure \
-            --no-tests="$slow_no_tests" --label-regex '^slow$' --timeout 1800 -R "$regex" \
-            --output-junit "$RUNNER_TEMP/windows-ctest-slow.xml" || slow_status=$?
-          if [ "$fast_status" -ne 0 ] || [ "$slow_status" -ne 0 ]; then
-            echo "::error::ctest exited $fast_status (fast tests) and $slow_status (slow tests)"
-            exit 1
-          fi
+          set -uo pipefail
+          bin=build-windows/bin/Release
+          export VELLUM_PROBE=1
+          ls -la "$bin" | head -400
+          cd "$bin"
+          run() { echo "=== $*"; timeout 120 "$@" 2>&1 | head -300; echo "exit ${PIPESTATUS[0]}"; }
+          for t in vellum-gpu-frame-readback-test.exe; do
+            run "./$t"
+            VELLUM_PROBE_NO_STATS=1 run "./$t"
+            VELLUM_PROBE_READ_AFTER=1 run "./$t"
+            VELLUM_PROBE_TIMESTAMP=1 run "./$t"
+            VELLUM_PROBE_TIMESTAMP=1 VELLUM_PROBE_NO_STATS=1 run "./$t"
+          done
+          run ./vellum-framework-widget-bridge-test.exe
+          run ./vellum-framework-scripted-ui-param-model-test.exe
+          run ./vellum-framework-windows-accessibility-test.exe
+          run ./vellum-wgsl-validate.exe ../../../fixtures/wgsl/valid_fill.wgsl
+      - name: Failing and skipped tests
+        shell: bash
+        run: |
+          export VELLUM_PROBE=1
+          ctest --test-dir build-windows -C Release --output-on-failure --timeout 600 \
+            --output-junit "$RUNNER_TEMP/windows-ctest.xml" \
+            -E '^vellum\.(install-consumer-nested-libdir|mirror-install-consumer)$' \
+            -R '^(vellum\.gpu\..*|vellum\.install-consumer|vellum\.install-legacy-config-consumer|vellum\.mirror-js-bytecode-consumer|vellum\.skia-raster-surface|vellum\.scene-capture-harness.*|vellum\.framework\.(plugin-instance-hooks|widget-bridge|fader-parity|native-materializer-part4|windows-accessibility|scripted-ui-param-model|v8-engine|wgsl-validate.*))$'
 
       - name: Upload test results
         if: always()

@@ -21,6 +21,9 @@ include(cmake/VellumMsvcRuntime.cmake)
 # page, where a character such as U+65E5 has no encoding and becomes '?'.
 # Every other compiler Vellum uses already takes both as UTF-8.
 add_compile_options("$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>")
+if(MSVC)
+    add_link_options(/DEBUG /OPT:REF /OPT:ICF)
+endif()
 
 # Executables and DLLs share one directory on Windows (no rpath there).
 include(cmake/VellumWindowsRuntimeLayout.cmake)
@@ -1183,4 +1186,21 @@ if(VELLUM_INSTALL_THREEJS)
     install(DIRECTORY "${VELLUM_THREEJS_DIR}/"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/vellum/threejs"
         COMPONENT threejs)
+endif()
+
+if(MSVC)
+    foreach(_probe pulp-view-script pulp-view-core vellum-framework-widget-bridge-test
+            vellum-framework-scripted-ui-param-model-test)
+        if(TARGET ${_probe})
+            target_compile_options(${_probe} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:/Z7>)
+        endif()
+    endforeach()
+endif()
+if(WIN32)
+    foreach(_probe vellum-framework-widget-bridge-test vellum-framework-scripted-ui-param-model-test)
+        if(TARGET ${_probe})
+            target_sources(${_probe} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tools/mirror/probe_crash.cpp")
+            target_compile_definitions(${_probe} PRIVATE VELLUM_PROBE_CRASH=1)
+        endif()
+    endforeach()
 endif()

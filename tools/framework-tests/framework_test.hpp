@@ -12,6 +12,10 @@
 #include <string>
 #include <vector>
 
+#ifdef VELLUM_PROBE_CRASH
+void probe_install_crash_handler();
+#endif
+
 namespace framework_test {
 
 struct Case {
@@ -67,6 +71,11 @@ inline std::vector<std::string> split_case_names(const char* list) {
 // Runs the cases `selected` accepts.
 template <typename Selected>
 int run_selected(Selected selected) {
+#ifdef VELLUM_PROBE_CRASH
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    probe_install_crash_handler();
+#endif
     int failed = 0;
     int skipped = 0;
     int ran = 0;

@@ -1220,6 +1220,7 @@ FRAMEWORK_TEST(shader_reload_storm_keeps_submitting_the_last_good_shader) {
         write_shader("uniform float3 resolution; half4 main(float2 p) { return half4(resolution, 1); }");
         error.clear();
         CHECK(!session.reload(&error));
+        std::fprintf(stderr, "PROBE reload error: %s\n", error.c_str());
         CHECK(error.find("wrong type or size") != std::string::npos);
         CHECK(session.bridge() == live_bridge);
         check_draw(last_good);

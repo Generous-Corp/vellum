@@ -173,6 +173,12 @@ bool take_injection(std::atomic<std::uint32_t>& count) noexcept {
     return pending > 0;
 }
 
+bool probe_env(const char* name) {
+    const char* v = std::getenv(name);
+    return v != nullptr && *v == '1';
+}
+#define PROBE(...) do { if (probe_env("VELLUM_PROBE")) { std::fprintf(stderr, "PROBE " __VA_ARGS__); std::fputc('\n', stderr); std::fflush(stderr); } } while (0)
+
 // Dawn rejects a whole command buffer for one invalid command, so an error
 // nobody reports is a frame that reads back empty with no cause given.
 void report_uncaptured_error(wgpu::ErrorType type, wgpu::StringView message) noexcept {
@@ -2288,7 +2294,11 @@ public:
         // reads back empty, so GPU timing is requested for hardware only.
         wgpu::AdapterInfo timing_info{};
         adapter.GetInfo(&timing_info);
-        if (timing_info.adapterType != wgpu::AdapterType::CPU &&
+        PROBE("adapter type=%d backend=%d device='%s' desc='%s' timestamp_available=%d",
+              static_cast<int>(timing_info.adapterType), static_cast<int>(timing_info.backendType),
+              string_view(timing_info.device).c_str(), string_view(timing_info.description).c_str(),
+              static_cast<int>(static_cast<bool>(adapter.HasFeature(wgpu::FeatureName::TimestampQuery))));
+        if ((timing_info.adapterType != wgpu::AdapterType::CPU || probe_env("VELLUM_PROBE_TIMESTAMP")) &&
             adapter.HasFeature(wgpu::FeatureName::TimestampQuery)) {
             device_descriptor.requiredFeatureCount = 1;
             device_descriptor.requiredFeatures = timestamp_feature;
@@ -2686,6 +2696,10 @@ public:
         note_configured();
         gpu_stats_supported_ = static_cast<bool>(
             context_->supportedGpuStats() & skgpu::GpuStatsFlags::kElapsedTime);
+        PROBE("device timestamp=%d gpu_stats_supported=%d",
+              static_cast<int>(static_cast<bool>(device_.HasFeature(wgpu::FeatureName::TimestampQuery))),
+              static_cast<int>(gpu_stats_supported_));
+        if (probe_env("VELLUM_PROBE_NO_STATS")) gpu_stats_supported_ = false;
 
         wgpu::AdapterInfo adapter_info{};
         adapter_.GetInfo(&adapter_info);
@@ -4075,7 +4089,13 @@ private:
             insertion.fFinishedContext = new GpuTimerContext{gpu_timer_, stats->frame};
             insertion.fFinishedWithStatsProc = record_gpu_time;
         }
-        if (!context_->insertRecording(insertion)) {
+        const auto probe_status = context_->insertRecording(insertion);
+        PROBE("frame insert ok=%d status=%d message='%s' stats=%d readback=%d",
+              static_cast<int>(static_cast<bool>(probe_status)),
+              static_cast<int>(static_cast<skgpu::graphite::InsertStatus::V>(probe_status)),
+              std::string(probe_status.message()).c_str(),
+              static_cast<int>(insertion.fFinishedWithStatsProc != nullptr), static_cast<int>(rgba != nullptr));
+        if (!probe_status) {
             set_error(error, "Skia Graphite could not insert the frame recording");
 #if SK_MILESTONE >= 160
             submit_graphite(skgpu::graphite::SyncToCpu::kNo, error);
@@ -4085,6 +4105,19 @@ private:
             return false;
         }
         if (!submit_graphite(skgpu::graphite::SyncToCpu::kNo, error)) return false;
+        if (rgba == nullptr && probe_env("VELLUM_PROBE_READ_AFTER")) {
+            std::vector<std::uint8_t> now;
+            std::string why;
+            const bool read = read_target_rgba(*retained_surface_, now, &why);
+            const std::size_t mid = now.size() / 8 * 4;
+            if (now.size() > mid + 3) {
+                PROBE("read right after the frame ok=%d first=%d,%d,%d,%d middle=%d,%d,%d,%d",
+                      static_cast<int>(read), now[0], now[1], now[2], now[3], now[mid], now[mid + 1],
+                      now[mid + 2], now[mid + 3]);
+            } else {
+                PROBE("read right after the frame ok=%d %s", static_cast<int>(read), why.c_str());
+            }
+        }
         if (take_injection(losing_frames)) core_->force_loss();
 #if SK_MILESTONE >= 160
         if (stale()) {
@@ -4133,7 +4166,10 @@ private:
     }
 
     bool submit_graphite(skgpu::graphite::SyncToCpu sync, std::string* error = nullptr) {
-        if (!context_->submit(sync) && !stale()) {
+        const bool probe_submitted = static_cast<bool>(context_->submit(sync));
+        PROBE("submit sync=%d ok=%d", static_cast<int>(sync == skgpu::graphite::SyncToCpu::kYes),
+              static_cast<int>(probe_submitted));
+        if (!probe_submitted && !stale()) {
             gpu_runtime::detail::log_error("Vellum graphics: Graphite could not submit its work");
             gpu_runtime::emit_gpu_diagnostic(gpu_runtime::GpuDiagnosticSeverity::error,
                                              "vellum.graphics.submit_failed",

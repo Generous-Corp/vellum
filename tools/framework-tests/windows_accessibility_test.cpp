@@ -550,7 +550,9 @@ FRAMEWORK_TEST(windows_uia_disabled_range_refuses_set_value) {
         CHECK(value == 0.5);
 
         on_window_thread(hwnd, [&] { slider_view->set_access_disabled("true"); });
-        CHECK(pattern->SetValue(0.9) == UIA_E_ELEMENTNOTENABLED);
+        const HRESULT probe_result = pattern->SetValue(0.9);
+        std::fprintf(stderr, "PROBE disabled SetValue hr=0x%08lx\n", static_cast<unsigned long>(probe_result));
+        CHECK(probe_result == UIA_E_ELEMENTNOTENABLED);
         on_window_thread(hwnd, [&] { value = slider_view->get_current_value(); });
         CHECK(value == 0.5);
         BOOL read_only = FALSE;
@@ -588,7 +590,9 @@ FRAMEWORK_TEST(windows_uia_disabled_text_refuses_set_value) {
 
         on_window_thread(hwnd, [&] { field_view->set_access_disabled("true"); });
         BSTR refused = SysAllocString(L"refused");
-        CHECK(pattern->SetValue(refused) == UIA_E_ELEMENTNOTENABLED);
+        const HRESULT probe_result = pattern->SetValue(refused);
+        std::fprintf(stderr, "PROBE disabled SetValue hr=0x%08lx\n", static_cast<unsigned long>(probe_result));
+        CHECK(probe_result == UIA_E_ELEMENTNOTENABLED);
         SysFreeString(refused);
         on_window_thread(hwnd, [&] { text = field_view->get_text(); });
         CHECK(text == "edited");
