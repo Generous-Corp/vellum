@@ -69,6 +69,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/verify_sdk_renderer_platform.sh gpu-runtime/renderer-lock.json linux-arm64
 
+      - name: Fetch and verify the pinned Pulp view-audio archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The mirror's view unit is proved inert against this archive's
+          # symbols, so it has to be the Linux ARM64 build.
+          python3 -I tools/mirror/fetch_view_audio_archive.py \
+            --root "$GITHUB_WORKSPACE" \
+            --repository Generous-Corp/pulp \
+            --platform linux-arm64 \
+            --output-dir "$RUNNER_TEMP/pulp-view-audio" \
+            --json > "$RUNNER_TEMP/linux-arm64-sdk-evidence/pulp-view-audio-archive.json"
+          printf 'VELLUM_VIEW_AUDIO_ARCHIVE=%s\n' \
+            "$RUNNER_TEMP/pulp-view-audio/libpulp-view-audio.a" >> "$GITHUB_ENV"
+
       - name: Build and validate the SDK
         env:
           CCACHE_DISABLE: "1"
@@ -85,7 +102,7 @@ jobs:
             --archive "${archive[0]}" --checksums "$evidence/SHA256SUMS" --json \
             > "$evidence/sdk-verification.json"
           mkdir "$RUNNER_TEMP/linux-arm64-sdk-consumer"
-          python3 - "${archive[0]}" "$evidence/sdk-verification.json" "$RUNNER_TEMP/linux-arm64-sdk-consumer" "$GITHUB_WORKSPACE" <<'PY'
+          python3 - "${archive[0]}" "$evidence/sdk-verification.json" "$RUNNER_TEMP/linux-arm64-sdk-consumer" "$GITHUB_WORKSPACE" "$VELLUM_VIEW_AUDIO_ARCHIVE" <<'PY'
           import json
           import platform
           import sys
@@ -99,7 +116,7 @@ jobs:
           if verification["claims"]["gpu_renderer"] is not True:
               raise SystemExit("SDK does not claim its GPU renderer")
           sdk_installed_consumer.validate_gpu_mirror_sdk(
-              verification, archive, Path(sys.argv[3]),
+              verification, archive, Path(sys.argv[3]), view_audio_archive=Path(sys.argv[5]),
               forbid_path=Path(sys.argv[4]), require_release_claims=False)
           PY
           sha256sum "$evidence"/vellum-sdk-*-linux-arm64.tar.gz "$evidence"/SHA256SUMS \
