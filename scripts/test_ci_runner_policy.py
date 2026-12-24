@@ -2449,7 +2449,7 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertRegex(job, rf"-D{option}=ON\b")
             self.assertNotRegex(job, rf"-D{option}=OFF\b")
         self.assertIn('-DVELLUM_SKIA_ARCHIVE="$VELLUM_SKIA_ARCHIVE"', job)
-        self.assertIn("xvfb-run -a dbus-run-session -- ctest", job)
+        self.assertIn('xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- ctest', job)
         self.assertIn("-L linux-host --no-tests=error", job)
         # The installed mirror export and its per-platform refusal run on the
         # Linux build, where the package is built for Linux.
