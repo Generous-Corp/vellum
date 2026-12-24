@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
-"""Compile an installed simulator AUv3 consumer; run it only with --run-runtime."""
+"""Link an app and its AUv3 extension against the installed iOS SDKs, device and simulator.
+
+The device build shows that the archives link; nothing here runs on a device.
+The AUv3 controller test runs in a simulator only with --run-runtime.
+"""
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+MINIMUM_IOS = "16.3"
+CONSUMER_FILES = ("CMakeLists.txt", "ExtensionInfo.plist.in", "app_main.mm", "extension_main.mm",
+                  "other_skia.cpp", "other_skia.hpp", "second_skia_main.mm")
+APPS = ("vellum-installed-ios-auv3", "vellum-installed-ios-app")
+EXTENSION = "vellum-installed-ios-app.app/PlugIns/vellum-installed-ios-extension.appex/vellum-installed-ios-extension"
+CONTROLLER_CLASS = "_OBJC_CLASS_$_VellumAUv3EditorController"
 MARKER = "AUv3 attach, resize and teardown: ok"
 
 
@@ -16,7 +27,7 @@ def stage_consumer(destination: Path) -> None:
     """Copy test inputs only, with no library implementation or source-tree links."""
     destination.mkdir(parents=True)
     inputs = (
-        ROOT / "tools/mirror/consumer/ios-installed/CMakeLists.txt",
+        *(ROOT / "tools/mirror/consumer/ios-installed" / name for name in CONSUMER_FILES),
         ROOT / "tools/framework-tests/ios_au_editor_controller_test.mm",
         ROOT / "tools/mirror/consumer/ios-auv3/run_ios_sim.sh",
     )
@@ -27,16 +38,55 @@ def stage_consumer(destination: Path) -> None:
         shutil.copyfile(source, destination / source.name)
 
 
-def configure_command(source: Path, build: Path, prefix: Path) -> list[str]:
+def configure_command(source: Path, build: Path, prefix: Path, sdk: str = "iphonesimulator") -> list[str]:
     return ["cmake", "-S", str(source), "-B", str(build), "-G", "Xcode",
-            "-DCMAKE_SYSTEM_NAME=iOS", "-DCMAKE_OSX_SYSROOT=iphonesimulator",
-            "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0",
+            "-DCMAKE_SYSTEM_NAME=iOS", f"-DCMAKE_OSX_SYSROOT={sdk}",
+            "-DCMAKE_OSX_ARCHITECTURES=arm64", f"-DCMAKE_OSX_DEPLOYMENT_TARGET={MINIMUM_IOS}",
             "-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO",
             f"-DVELLUM_SDK_PREFIX={prefix}"]
 
 
 def device_refused(result: subprocess.CompletedProcess[str]) -> bool:
     return result.returncode != 0 and "iOS SDK family mismatch" in result.stdout + result.stderr
+
+
+def build_command(build: Path, target: str) -> list[str]:
+    return ["cmake", "--build", str(build), "--config", "Release", "--target", target]
+
+
+def second_skia_refused(result: subprocess.CompletedProcess[str]) -> bool:
+    """The link failed because Vellum's provider and the other Skia both define SkCanvas."""
+    text = result.stdout + result.stderr
+    return (result.returncode != 0 and re.search(r"duplicate symbol[^\n]*SkCanvas", text) is not None
+            and "libvellum-skia-dawn-provider" in text and "libother-skia.a" in text)
+
+
+def self_contained(libraries: str) -> bool:
+    """Whether `otool -L` output names only system libraries."""
+    loaded = [line.strip().split(" (")[0] for line in libraries.splitlines()[1:] if line.strip()]
+    return bool(loaded) and all(path.startswith(("/System/Library/", "/usr/lib/")) for path in loaded)
+
+
+def link_consumers(source: Path, build: Path, prefix: Path, sdk: str) -> Path:
+    """Build the app with its extension, check both binaries, and return the products directory."""
+    run(configure_command(source, build, prefix, sdk))
+    for target in APPS:
+        run(build_command(build, target))
+    products = build / f"Release-{sdk}"
+    extension = products / EXTENSION
+    for binary in (*(products / f"{name}.app" / name for name in APPS), extension):
+        if not self_contained(run(["xcrun", "otool", "-L", str(binary)]).stdout):
+            raise RuntimeError(f"{binary.name} loads a library that is not part of iOS")
+    if CONTROLLER_CLASS not in subprocess.run(["xcrun", "nm", str(extension)], capture_output=True,
+                                              text=True, check=True).stdout:
+        raise RuntimeError("the extension lost the controller class its Info.plist names")
+    for order in ("first", "last"):
+        refused = subprocess.run(build_command(build, f"vellum-installed-ios-second-skia-{order}"),
+                                 capture_output=True, text=True, check=False)
+        (build / f"second-skia-{order}.log").write_text(refused.stdout + refused.stderr)
+        if not second_skia_refused(refused):
+            raise RuntimeError(f"a second Skia ({order} on the link line) was not refused as a duplicate")
+    return products
 
 
 def run(command: list[str]) -> subprocess.CompletedProcess[str]:
@@ -79,15 +129,13 @@ def main() -> None:
     (work / "device-refusal.log").write_text(negative.stdout + negative.stderr)
     if not device_refused(negative):
         raise RuntimeError("the iPhoneOS package was not refused for an iOS SDK family mismatch")
-    run(configure_command(source, build, prefix))
-    run(["cmake", "--build", str(build), "--config", "Release",
-         "--target", "vellum-installed-ios-auv3"])
+    products = link_consumers(source, build, prefix, "iphonesimulator")
+    link_consumers(source, work / "build-device", device, "iphoneos")
     receipt = {"device_archive_refused": True, "installed_consumer_compiled": True,
+               "app_and_extension_linked": ["iphonesimulator", "iphoneos"], "second_skia_refused": True,
                "simulator_runtime": "not-run", "signed_device_runtime": "not-run"}
     if args.run_runtime:
-        app = build / "Release-iphonesimulator/vellum-installed-ios-auv3.app"
-        for relative in ("lib", "mirror/lib"):
-            shutil.copytree(prefix / relative, app / "sdk" / relative)
+        app = products / "vellum-installed-ios-auv3.app"
         result = run(["/bin/sh", str(source / "run_ios_sim.sh"), str(app)])
         if MARKER not in result.stdout:
             raise RuntimeError("simulator exited without the AUv3 acceptance marker")
