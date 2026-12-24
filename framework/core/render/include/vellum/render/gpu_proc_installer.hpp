@@ -75,6 +75,14 @@ struct DawnProcInstaller {
 /// so a verify-only host can finish its own installation first. Thread-safe.
 [[nodiscard]] bool ensure_dawn_procs(std::string* error = nullptr);
 
+/// ensure_dawn_procs() for a plug-in editor, which has no host code of its own
+/// to bootstrap Dawn. A host's installer, an existing bootstrap and a refused
+/// bootstrap are all left to decide; only when nobody has claimed the table
+/// does this register the native bootstrap, with its Dawn revision check, in
+/// this image. It does so for editors only: a GpuSurface or GpuCompute created
+/// without one is still refused. Thread-safe.
+[[nodiscard]] bool ensure_editor_dawn_procs(std::string* error = nullptr);
+
 } // namespace vellum::render
 
 #endif // VELLUM_GPU_RUNTIME

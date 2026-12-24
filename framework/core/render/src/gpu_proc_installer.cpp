@@ -8,6 +8,14 @@
 
 #if defined(VELLUM_DAWN_PROCS_HOST_OWNED)
 #include <gpu_runtime/dawn_bootstrap.hpp>
+#include <gpu_runtime/dawn_native_bootstrap.hpp>
+
+#include <mutex>
+
+// Declared in gpu-runtime's private detail/editor_dawn_procs.hpp.
+namespace gpu_runtime {
+bool dawn_bootstrap_was_refused(std::string* reason);
+}
 #endif
 
 namespace vellum::render {
@@ -60,6 +68,29 @@ bool set_dawn_proc_installer(const DawnProcInstaller& installer, std::string* er
 
 bool ensure_dawn_procs(std::string* error) {
     return registry().ensure(error);
+}
+
+bool ensure_editor_dawn_procs(std::string* error) {
+#if defined(VELLUM_DAWN_PROCS_HOST_OWNED)
+    // One editor decides at a time: the coordinator refuses a registration made
+    // while another is running.
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
+    std::string reason;
+    if (ensure_dawn_procs(&reason))
+        return true;
+    std::string refusal;
+    if (gpu_runtime::dawn_bootstrap_was_refused(&refusal))
+        reason = "a Dawn bootstrap was refused: " + refusal;
+    else if (!registry().has_host_installer() &&
+             gpu_runtime::register_native_dawn_bootstrap({}, &reason) && ensure_dawn_procs(&reason))
+        return true;
+    if (error != nullptr)
+        *error = std::move(reason);
+    return false;
+#else
+    return ensure_dawn_procs(error);
+#endif
 }
 
 } // namespace vellum::render
