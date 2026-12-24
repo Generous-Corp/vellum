@@ -57,6 +57,12 @@
 #include <thread>
 #include <vector>
 
+// The macOS device layer is gpu-runtime's. Declared in its private
+// detail/editor_dawn_procs.hpp.
+namespace gpu_runtime {
+bool ensure_editor_dawn_procs(std::string* error);
+}
+
 // Provided by the accessibility units compiled into this image: the window-host
 // element tree and the painted-text element lookup.
 namespace vellum::view {
@@ -726,8 +732,14 @@ public:
         // frame on the main run loop (see queue_paint()).
         view_.repaintBlock = ^{ this->queue_paint(); };
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
-        if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create)
-            gpu_ = render::GpuSurface::create_dawn();
+        if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create) {
+            std::string proc_error;
+            if (gpu_runtime::ensure_editor_dawn_procs(&proc_error))
+                gpu_ = render::GpuSurface::create_dawn();
+            else
+                runtime::log_error("Plug-in editor: no GPU painting, Dawn is not available: {}",
+                                   proc_error);
+        }
         if (gpu_) {
             render::GpuSurface::Config c;
             const CGFloat scale = view_.metalLayer.contentsScale;
