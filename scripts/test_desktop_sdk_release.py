@@ -54,12 +54,14 @@ def matrix_of(*platforms: str) -> str:
 def producer_run(**changes) -> dict:
     return {"id": RUN, "name": "Desktop SDK producer", "path": ".github/workflows/sdk-desktop-release.yml",
             "event": "push", "head_branch": TAG, "head_sha": SOURCE, "status": "completed",
-            "conclusion": "success", **changes}
+            "conclusion": "success", "run_attempt": 1, **changes}
 
 
 def producer_job(platform: str, **changes) -> dict:
     return {"id": 52, "name": f"sdk-{platform}-release", "run_id": RUN, "run_attempt": 1, "head_sha": SOURCE,
-            "status": "completed", "conclusion": "success",
+            "status": "completed", "conclusion": "success", "workflow_name": "Desktop SDK producer",
+            "created_at": "2026-12-24T01:00:00Z", "started_at": "2026-12-24T01:00:05Z",
+            "completed_at": "2026-12-24T02:00:00Z", "runner_id": 7, "runner_name": "GitHub Actions 7",
             "labels": [release.DESKTOP_RELEASE_LEGS[platform]["runner"]], **changes}
 
 
@@ -92,6 +94,7 @@ class FakeApi(unittest.TestCase):
     def answer_run(self, run: dict, *jobs: dict) -> None:
         self.answer(RUNS, run)
         self.answer(f"{RUNS}/jobs?per_page=100", [{"jobs": list(jobs)}])
+        self.answer(f"{RUNS}/attempts/1/jobs?per_page=100", [{"jobs": list(jobs)}])
 
     def command(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, "-I", str(ROOT / "scripts/sdk_release_matrix.py"), *args],
@@ -209,7 +212,9 @@ class ProducerRun(FakeApi):
         done = self.command("verify-desktop-run", RELEASE_MATRIX=matrix_of(*PLATFORMS))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads((self.temp / "desktop-run.json").read_text()), producer_run())
-        self.assertEqual(len(json.loads((self.temp / "desktop-run-jobs.json").read_text())[0]["jobs"]), len(PLATFORMS))
+        jobs = json.loads((self.temp / "desktop-run-jobs.json").read_text())
+        self.assertEqual(len(jobs[0]["jobs"]), len(PLATFORMS))
+        self.assertEqual(json.loads((self.temp / "desktop-run-attempts.json").read_text()), [jobs])
 
     def test_a_wrong_producer_is_refused_for_each_platform(self) -> None:
         for platform in PLATFORMS:
@@ -370,11 +375,15 @@ class RendererBinding(FakeApi):
         self.binding = directory / "renderer-binding.json"
         return json.loads(self.binding.read_text())
 
-    def finalize(self, platform: str, value: dict, job: dict | None = None) -> subprocess.CompletedProcess:
+    def finalize(self, platform: str, value: dict, job: dict | None = None,
+                 earlier: tuple[dict, ...] = ()) -> subprocess.CompletedProcess:
         self.binding.write_text(json.dumps(value))
         # Only the desktop run lists the producer's job; the GPU proof's list has another.
         (self.temp / "source-run-jobs.json").write_text(json.dumps([{"jobs": []}]))
-        (self.temp / "desktop-run-jobs.json").write_text(json.dumps([{"jobs": [job or producer_job(platform)]}]))
+        pages = [{"jobs": [job or producer_job(platform)]}]
+        (self.temp / "desktop-run-jobs.json").write_text(json.dumps(pages))
+        (self.temp / "desktop-run-attempts.json").write_text(json.dumps([
+            *([{"jobs": [row]}] for row in earlier), pages]))
         rows = json.dumps({"include": [{"platform": platform, "source_artifact": f"vellum-gpu-{platform}-evidence"}]})
         return subprocess.run(["bash", "-e", "-c", step_script(FINALIZER, "Bind each renderer leg to its source job")],
                               cwd=ROOT, env={**self.env, "RELEASE_MATRIX": rows}, capture_output=True, text=True)
@@ -399,8 +408,31 @@ class RendererBinding(FakeApi):
                 self.refused(self.command("verify-renderer-binding", "--binding-root", str(self.binding.parent),
                                           "--platform", platform, "--source", SOURCE, "--legacy-only", "false",
                                           "--lock", str(self.temp / "release-source-renderer-lock/renderer-lock.json"),
-                                          "--jobs", str(self.temp / "desktop-run-jobs.json"), "--archive", os.devnull),
+                                          "--jobs", str(self.temp / "desktop-run-jobs.json"),
+                                          "--attempts", str(self.temp / "desktop-run-attempts.json"),
+                                          "--archive", os.devnull),
                              "missing or duplicated")
+
+    def test_a_desktop_leg_that_a_producer_rerun_left_out_keeps_its_binding(self) -> None:
+        for platform in PLATFORMS:
+            value, ran = self.produce(platform), producer_job(platform)
+            # GitHub's copy of the job in attempt 2, and the same job really run again.
+            copy = {**ran, "id": 60, "run_attempt": 2, "created_at": "2026-12-24T03:00:00Z"}
+            again = {**copy, "started_at": "2026-12-24T03:00:05Z", "completed_at": "2026-12-24T04:00:00Z", "runner_id": 8}
+            with self.subTest(platform=platform):
+                done = self.finalize(platform, value, copy, (ran,))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                rebuilt = {**value, "source_job_id": 60, "source_run_attempt": 2}
+                self.refused(self.finalize(platform, rebuilt, copy, (ran,)), "does not match the tagged source")
+                self.refused(self.finalize(platform, value, again, (ran,)), "does not match the tagged source")
+                done = self.finalize(platform, rebuilt, again, ({**ran, "conclusion": "failure"},))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.refused(self.finalize(platform, value, {**again, "conclusion": "failure"}, (ran,)),
+                             "attempt 2 has no successful")
+                # The GPU proof's run and workflow cannot vouch for a desktop leg.
+                for changes in ({"run_id": GPU_RUN}, {"workflow_name": release.SOURCE_WORKFLOW_NAME}):
+                    self.refused(self.finalize(platform, value, {**copy, **changes}, ({**ran, **changes},)),
+                                 "attempt 2 has no successful")
 
     def test_the_producer_refuses_a_renderer_outside_its_lock_row(self) -> None:
         self.produce("linux-x64")

@@ -279,7 +279,8 @@ def verify_desktop_run(root: Path, repository: str, tag: str, source: str, platf
     run = gh_json(f"repos/{repository}/actions/runs/{run_id}")
     pages = gh_json("--paginate", "--slurp", f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100")
     check_desktop_run(run, pages, run_id=run_id, tag=tag, source=source, platforms=platforms)
-    for name, value in (("desktop-run.json", run), ("desktop-run-jobs.json", pages)):
+    for name, value in (("desktop-run.json", run), ("desktop-run-jobs.json", pages),
+                        ("desktop-run-attempts.json", run_attempts(repository, run_id))):
         (root / name).write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -808,6 +809,8 @@ APPLICATION_PROFILES = {
 IOS_PLATFORMS = ("ios-device-arm64", "ios-simulator-arm64")
 ANDROID_PLATFORMS = ("android-arm64-v8a", "android-x86_64")
 PLATFORM_RENDERER_DIGESTS = frozenset((*IOS_PLATFORMS, *ANDROID_PLATFORMS, *DESKTOP_RELEASE_LEGS))
+SOURCE_WORKFLOW_NAME = "Locked macOS GPU proof"
+TIMESTAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 
 
 def validate_platform_pair(platforms: list[str]) -> None:
@@ -1142,8 +1145,83 @@ def bind_trust(root: Path, platforms: list[str]) -> None:
                     encoding="utf-8")
 
 
+def producer_job(platform: str) -> str:
+    """The job that builds a platform's SDK."""
+    return {
+        "darwin-x64": "sdk-intel-release",
+        "ios-device-arm64": "sdk-ios-device-release",
+        "ios-simulator-arm64": "sdk-ios-simulator-release",
+        "android-arm64-v8a": "sdk-android-release",
+        "android-x86_64": "sdk-android-release",
+        **{name: desktop_job(name) for name in DESKTOP_RELEASE_LEGS},
+    }.get(platform, "gpu-macos-arm64")
+
+
+def attempt_job(pages: object, name: str, attempt: int, run_id: int, source: str, workflow: str) -> dict:
+    """The one successful `name` job GitHub lists for this attempt of a producer run."""
+    if (not isinstance(pages, list) or not all(
+            isinstance(page, dict) and isinstance(page.get("jobs"), list)
+            and all(isinstance(row, dict) for row in page["jobs"]) for page in pages)):
+        raise ValueError(f"attempt {attempt} job listing is malformed")
+    rows = [row for page in pages for row in page["jobs"] if row.get("name") == name]
+    if len(rows) != 1:
+        raise ValueError(f"attempt {attempt} does not list exactly one {name} job")
+    job = rows[0]
+    if (any(not positive_count(job.get(key)) for key in ("id", "run_attempt", "run_id", "runner_id"))
+            or job["run_attempt"] != attempt or job["run_id"] != run_id
+            or job.get("head_sha") != source or job.get("workflow_name") != workflow
+            or job.get("status") != "completed" or job.get("conclusion") != "success"
+            or not isinstance(job.get("runner_name"), str) or not job["runner_name"]
+            or any(not isinstance(job.get(key), str)
+                   or not re.fullmatch(TIMESTAMP, job[key])
+                   for key in ("created_at", "started_at", "completed_at"))):
+        raise ValueError(f"attempt {attempt} has no successful {name} job for the source run")
+    return job
+
+
+def newest_job(attempts: object, platform: str, run_id: int, source: str) -> dict:
+    """The job that last built a platform's SDK in this run, which must have succeeded.
+
+    A partial rerun lists a job it did not run under a new id and attempt number.
+    The copy is created after the original finished and keeps the original's
+    times and runner. A job that ran is created before it starts. The newest
+    attempt that ran the job decides, so a failure is never passed over for an
+    older success. Attempts before it do not matter.
+    """
+    name = producer_job(platform)
+    workflow = DESKTOP_WORKFLOW_NAME if platform in DESKTOP_RELEASE_LEGS else SOURCE_WORKFLOW_NAME
+    if not isinstance(attempts, list) or not attempts:
+        raise ValueError(f"{platform}: the producer run lists no attempt")
+    newer = None
+    for attempt in range(len(attempts), 0, -1):
+        try:
+            job = attempt_job(attempts[attempt - 1], name, attempt, run_id, source, workflow)
+        except ValueError as error:
+            raise ValueError(f"{platform}: {error}") from error
+        if newer is not None and (job["id"] == newer["id"] or any(
+                job[key] != newer[key] for key in ("started_at", "completed_at", "runner_id", "runner_name"))):
+            raise ValueError(f"{platform}: attempt {attempt + 1} copies a {name} job that attempt {attempt} does not list")
+        if job["created_at"] <= job["started_at"] <= job["completed_at"]:
+            return job
+        if job["created_at"] <= job["completed_at"]:
+            raise ValueError(f"{platform}: attempt {attempt} does not show whether it ran {name}")
+        newer = job
+    raise ValueError(f"{platform}: no attempt ran {name}")
+
+
+def run_attempts(repository: str, run_id: int) -> list:
+    """GitHub's job listing for every attempt of a run, oldest first."""
+    run = gh_json(f"repos/{repository}/actions/runs/{run_id}")
+    count = run.get("run_attempt") if isinstance(run, dict) else None
+    if not positive_count(count) or count > 99:
+        raise ValueError(f"run {run_id} has an unexpected attempt number")
+    return [gh_json("--paginate", "--slurp",
+                    f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+            for attempt in range(1, count + 1)]
+
+
 def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: Path,
-                            jobs_path: Path, archive_path: Path, legacy_only: str) -> None:
+                            jobs_path: Path, attempts_path: Path, archive_path: Path, legacy_only: str) -> None:
     if legacy_only not in ("true", "false"):
         raise ValueError("legacy-only must be true or false")
     root, jobs_path = Path(root), Path(jobs_path)
@@ -1158,14 +1236,7 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
         raise ValueError(f"{platform}: renderer binding is not a strict receipt: {error}")
     pages = json.loads(jobs_path.read_text(), object_pairs_hook=reject_duplicates)
     jobs = [row for page in pages for row in page.get("jobs", [])]
-    expected_name = {
-        "darwin-x64": "sdk-intel-release",
-        "ios-device-arm64": "sdk-ios-device-release",
-        "ios-simulator-arm64": "sdk-ios-simulator-release",
-        "android-arm64-v8a": "sdk-android-release",
-        "android-x86_64": "sdk-android-release",
-        **{name: desktop_job(name) for name in DESKTOP_RELEASE_LEGS},
-    }.get(platform, "gpu-macos-arm64")
+    expected_name = producer_job(platform)
     matches = [row for row in jobs if row.get("name") == expected_name]
     expected_lock = hashlib.sha256(Path(lock_path).read_bytes()).hexdigest()
     if platform in PLATFORM_RENDERER_DIGESTS:
@@ -1180,15 +1251,18 @@ def verify_renderer_binding(root: Path, platform: str, source: str, lock_path: P
         expected_archive = hashlib.sha256(Path(archive_path).read_bytes()).hexdigest()
     if len(matches) != 1:
         raise ValueError(f"{platform}: renderer binding requires exactly one producer job")
-    producer = matches[0]
+    attempts = json.loads(Path(attempts_path).read_text(), object_pairs_hook=reject_duplicates)
+    producer = newest_job(attempts, platform, producer_run_id(platform), str(source))
+    latest = attempt_job(attempts[-1], expected_name, len(attempts), producer["run_id"], str(source),
+                         producer["workflow_name"])
+    if (latest["id"], latest["run_attempt"]) != (matches[0].get("id"), matches[0].get("run_attempt")):
+        raise ValueError(f"{platform}: the attempt listings differ from the latest job listing")
     if (value.get("schema") != "vellum.renderer-leg-binding.v1"
             or value.get("platform") != platform
             or value.get("source_job") != expected_name
             or type(value.get("source_job_id")) is not int
             or value["source_job_id"] <= 0
             or value["source_job_id"] != producer.get("id")
-            or producer.get("conclusion") != "success"
-            or producer.get("head_sha") != str(source)
             or type(value.get("source_run_attempt")) is not int
             or value["source_run_attempt"] < 1
             or value["source_run_attempt"] != producer.get("run_attempt")
@@ -1216,6 +1290,7 @@ def main() -> int:
     parser.add_argument("--source")
     parser.add_argument("--lock", type=Path)
     parser.add_argument("--jobs", type=Path)
+    parser.add_argument("--attempts", type=Path)
     parser.add_argument("--archive", type=Path)
     args = parser.parse_args()
     try:
@@ -1231,10 +1306,10 @@ def main() -> int:
             return 0
         if args.command == "verify-renderer-binding":
             if any(value is None for value in (args.binding_root, args.platform, args.source,
-                                               args.lock, args.jobs, args.archive, args.legacy_only)):
+                                               args.lock, args.jobs, args.attempts, args.archive, args.legacy_only)):
                 raise ValueError("renderer binding verification requires all binding inputs")
             verify_renderer_binding(args.binding_root, args.platform, args.source,
-                                    args.lock, args.jobs, args.archive, args.legacy_only)
+                                    args.lock, args.jobs, args.attempts, args.archive, args.legacy_only)
             return 0
         if args.command == "materialize-pin":
             from fetch_view_audio_archive import Unusable

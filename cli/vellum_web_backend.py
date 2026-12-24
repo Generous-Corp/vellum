@@ -1271,12 +1271,17 @@ def _promote_page_background(root: dict[str, Any], document_canvas: str | None =
                   if key in paint}
     source_styles = source.get("computedStyles", {})
     source_color = _computed_color(source_styles.get("background-color", ""))
-    if (not background and document_canvas and source_color and
-            len(source_color) == 9 and source_color.endswith("00") and
-            source_styles.get("background-image") == "none"):
-        canvas = _computed_color(document_canvas)
-        if canvas and len(canvas) == 7:
-            background["backgroundColor"] = canvas
+    if (not background and source_color and len(source_color) == 9 and
+            source_color.endswith("00") and
+            source_styles.get("background-image", "none") == "none"):
+        if document_canvas:
+            canvas = _computed_color(document_canvas)
+            if canvas and len(canvas) == 7:
+                background["backgroundColor"] = canvas
+        else:
+            html_scheme = computed.get("color-scheme", "normal")
+            if html_scheme in {"normal", "light", "only light"}:
+                background["backgroundColor"] = "#ffffff"
     if background:
         root["properties"]["paint"] = background
 
