@@ -4587,6 +4587,8 @@ void fail_surface_rebuilds(std::uint32_t count) noexcept { failing_rebuilds = co
 
 void lose_device_during_frames(std::uint32_t count) noexcept { losing_frames = count; }
 
+const void* renderer_material_registry() noexcept { return &MaterialRegistry::shared(); }
+
 #if SK_MILESTONE >= 160
 void oom_during_submits(std::uint32_t count) noexcept { ooming_submits = count; }
 
