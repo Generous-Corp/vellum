@@ -24,7 +24,7 @@ frame that never reached the screen.
 | `testStillWindowRedrawsWhenActive` | a window that asks for no frames is redrawn when the app returns |
 | `testStillEditorRedrawsWhenItsHostIsActive` | an editor does the same when the app that hosts its extension becomes active. The notification is posted by hand |
 | `testWindowDrawsAfterAFailedGpuStart` | a window whose first GPU start fails draws after a later one. Control: it stays blank when every start fails |
-| `testWindowReplacesALostGpu`, `testEditorReplacesALostGpu` | after a forced loss of the GPU the next change is drawn, three times in a row. Control: a fourth loss is not repaired |
+| `testWindowReplacesALostGpu`, `testEditorReplacesALostGpu` | after a forced loss of the GPU the next change is drawn, three times in a row. When every new GPU is lost too, the host gives up and the next change is not drawn |
 | `testRotation` | correct corners and touches in landscape, and after turning back |
 | `testBackgroundAndForeground` | three trips to the home screen, each followed by a touch and new frames |
 | `testDesignViewportMapsTouches` | a letterboxed page, with touches mapped into it |
@@ -33,5 +33,6 @@ frame that never reached the screen.
 | `testScreenshotOfUIKitCorners` | control: the same check passes on plain UIKit views |
 | `testWrongColourIsRejected` | control: the check fails when one corner has the wrong colour |
 
-Each device's directory holds the screenshots, `tests.log` and the app's own `app.log`.
+Each device's directory holds the screenshots, `tests.log` and the app's own `app.log`. `app.log` names every
+touch the app got, so a tap that never arrived can be told from one the host lost.
 The simulator draws with the Mac's GPU, so this does not show that a physical device works.

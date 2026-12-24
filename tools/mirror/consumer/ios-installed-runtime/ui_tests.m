@@ -261,9 +261,9 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
 }
 
 // A tap on the button loses the GPU and changes the button's colour, which only a new GPU can show.
-- (void)testWindowReplacesALostGpu { [self checkLostGpu:@"lost"]; }
-- (void)testEditorReplacesALostGpu { [self checkLostGpu:@"lost-editor"]; }
-- (void)checkLostGpu:(NSString *)mode {
+- (void)testWindowReplacesALostGpu { [self checkLostGpu:@"lost" always:@"losing"]; }
+- (void)testEditorReplacesALostGpu { [self checkLostGpu:@"lost-editor" always:@"losing-editor"]; }
+- (void)checkLostGpu:(NSString *)mode always:(NSString *)losing {
     [self launch:mode];
     [self waitFor:kGrey at:kButton zoom:1 name:[mode stringByAppendingString:@"-before"]];
     for (int loss = 1; loss <= 3; ++loss) {
@@ -272,11 +272,11 @@ static CGRect whole(Shot *shot) { return CGRectMake(0, 0, shot.width, shot.heigh
     }
     [self waitForCorners:[mode stringByAppendingString:@"-corners"]];
     [self requireMovingStrip:[mode stringByAppendingString:@"-strip"]];
-    // The host gives up at the fourth loss in a row, so this change must not show.
-    [[self coordinate:kButton zoom:1] tap];
-    [NSThread sleepForTimeInterval:3];
-    const Pixel pixel = [self pixel:kButton in:[self shot:[mode stringByAppendingString:@"-given-up"]] zoom:1];
-    XCTAssertFalse(matches(pixel, kGrey), @"the GPU was started a fourth time");
+    // When every new GPU is lost too, the host gives up. The app then changes the button, which
+    // must not show, and puts a cyan mark on the strip.
+    [self launch:losing];
+    [self waitFor:kCyan at:kStrip zoom:1 name:[losing stringByAppendingString:@"-given-up"]];
+    XCTAssertTrue(matches([self pixel:kButton in:[self shot:losing] zoom:1], kGrey), @"a GPU was started again after the host gave up");
 }
 
 - (void)testRotation {

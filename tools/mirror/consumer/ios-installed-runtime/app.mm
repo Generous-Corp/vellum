@@ -12,6 +12,7 @@
 //   editor        the same page in the plug-in editor host, as an AUv3 shows it
 //   still-editor  that editor without a frame loop, told that its extension became active
 //   lost, lost-editor  the window or editor, which loses its GPU at every tap on the button
+//   losing, losing-editor  the same, but every GPU is lost after a few frames
 //   scene         a graphics scene on SkiaDawnSurface, without the window host
 //   uikit         plain UIViews, to show that the test reads a screenshot correctly
 // A second argument, "cpu", draws a window or editor without the GPU.
@@ -102,6 +103,7 @@ struct Page {
     bool ended = false;
     int ticks = 0;
     std::function<void()> on_press;
+    std::function<void()> on_tick;
 
     explicit Page(const std::string& mode) {
         const std::uint32_t colours[] = {mode == "wrong-colour" ? 0x00FFFFU : 0xFF0000U, 0x00FF00U,
@@ -184,6 +186,7 @@ struct Page {
             ended = true;
             recolour(*button, 0x00FFFF);
         }
+        if (on_tick) on_tick();
     }
 };
 
@@ -194,6 +197,28 @@ template <class Host> void lose_gpu(Host& host) {
     if (gpu)
         static_cast<wgpu::Device*>(gpu->dawn_device_handle())
             ->ForceLoss(wgpu::DeviceLostReason::Unknown, "a test lost it");
+}
+
+// Loses every GPU after five ticks, too soon for the host to trust it, until the host stops
+// replacing it. Then the button changes colour, which nothing can draw any more. A cyan UIKit
+// mark over the strip follows once the host has had time to draw. Ticks are counted instead of
+// seconds, so a slow simulator changes nothing.
+template <class Host> void keep_losing_gpu(Page& page, Host& host) {
+    page.on_tick = [&page, &host, without = 0]() mutable {
+        if (host.gpu_surface()) {
+            without = 0;
+            if (page.ticks > 30 && page.ticks % 5 == 0) lose_gpu(host);
+        } else if (++without == 40) {
+            recolour(*page.button, 0xFF00FF);
+        } else if (without == 60) {
+            UIWindowScene* scene = (UIWindowScene*)UIApplication.sharedApplication.connectedScenes.anyObject;
+            UIWindow* window = scene.windows.firstObject;
+            UIView* mark = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 60, 20)] autorelease];
+            mark.center = CGPointMake(window.bounds.size.width / 2, window.bounds.size.height / 2 + 95);
+            mark.backgroundColor = UIColor.cyanColor;
+            [window addSubview:mark];
+        }
+    };
 }
 
 // Keeps a page in memory of its own that becomes unreadable once the page is destroyed,
@@ -284,6 +309,7 @@ struct GuardedPage {
             _host->set_idle_callback([page] { page->tick(); });
         if ([argument(1) isEqualToString:@"lost-editor"])
             _page->on_press = [host = _host.get()] { lose_gpu(*host); };
+        if ([argument(1) isEqualToString:@"losing-editor"]) keep_losing_gpu(*_page, *_host);
         _host->attach_to_parent(self);
     } else {
         _host->set_size(width, height);
@@ -340,7 +366,8 @@ struct GuardedPage {
         std::fprintf(stderr, "error bootstrap: %s\n", error.c_str());
     NSDictionary<NSString*, Class>* views =
         @{@"uikit" : [UIKitCornersView class], @"scene" : [SceneSurfaceView class], @"editor" : [EditorView class],
-          @"still-editor" : [EditorView class], @"lost-editor" : [EditorView class]};
+          @"still-editor" : [EditorView class], @"lost-editor" : [EditorView class],
+          @"losing-editor" : [EditorView class]};
     if (Class view = views[mode]) {
         [self show:view in:(UIWindowScene*)scene];
         return;
@@ -353,6 +380,7 @@ struct GuardedPage {
     auto* page = _page.get();
     if (![mode isEqualToString:@"still"]) _host->set_idle_callback([page] { page->tick(); });
     if ([mode isEqualToString:@"lost"]) _page->on_press = [host = _host.get()] { lose_gpu(*host); };
+    if ([mode isEqualToString:@"losing"]) keep_losing_gpu(*_page, *_host);
     _host->run_event_loop();
     if ([mode isEqualToString:@"close"]) {
         // The root hears a drag last, after the slider and the card.
@@ -370,6 +398,23 @@ struct GuardedPage {
 }
 @end
 
+// Logs each touch iOS delivers, so a missing click can be told from a tap that never arrived.
+@interface RuntimeApplication : UIApplication
+@end
+
+@implementation RuntimeApplication
+- (void)sendEvent:(UIEvent*)event {
+    for (UITouch* touch in event.allTouches)
+        if (touch.phase == UITouchPhaseBegan || touch.phase == UITouchPhaseEnded ||
+            touch.phase == UITouchPhaseCancelled) {
+            const CGPoint at = [touch locationInView:nil];
+            std::fprintf(stderr, "%.2f touch phase %ld at %.0f,%.0f\n", CACurrentMediaTime(),
+                         static_cast<long>(touch.phase), at.x, at.y);
+        }
+    [super sendEvent:event];
+}
+@end
+
 @interface RuntimeAppDelegate : UIResponder <UIApplicationDelegate>
 @end
 
@@ -382,6 +427,7 @@ int main(int argc, char* argv[]) {
         std::freopen(log.c_str(), "a", stderr);
         std::setvbuf(stderr, nullptr, _IOLBF, 0);
         std::fprintf(stderr, "== %s\n", argc > 1 ? argv[1] : "window");
-        return UIApplicationMain(argc, argv, nil, NSStringFromClass([RuntimeAppDelegate class]));
+        return UIApplicationMain(argc, argv, NSStringFromClass([RuntimeApplication class]),
+                                 NSStringFromClass([RuntimeAppDelegate class]));
     }
 }
