@@ -2053,4 +2053,50 @@ FRAMEWORK_TEST(set_flex_and_set_grid_report_an_unknown_key_once) {
 
 } // namespace
 
-int main(int argc, char** argv) { return framework_test::run_all(argc, argv); }
+#include <windows.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
+#include <map>
+#include <iostream>
+static void print_stack_frames() {
+    HANDLE process = GetCurrentProcess();
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+    SymInitialize(process, nullptr, TRUE);
+    CONTEXT context;
+    RtlCaptureContext(&context);
+    ULONG_PTR low = 0, high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    std::cout << "STACK total " << (high - low) / 1024 << " KB, used " << (high - context.Rsp) / 1024 << " KB\n";
+    std::map<std::string, std::pair<int, std::size_t>> by_function;
+    int index = 0;
+    while (context.Rip != 0) {
+        const DWORD64 pc = context.Rip, before = context.Rsp;
+        DWORD64 base = 0;
+        auto* entry = RtlLookupFunctionEntry(pc, &base, nullptr);
+        if (entry == nullptr) { context.Rip = *reinterpret_cast<DWORD64*>(context.Rsp); context.Rsp += 8; }
+        else { void* data = nullptr; DWORD64 frame = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, pc, entry, &context, &data, &frame, nullptr); }
+        alignas(SYMBOL_INFO) char buffer[sizeof(SYMBOL_INFO) + 512]{};
+        auto* symbol = reinterpret_cast<SYMBOL_INFO*>(buffer);
+        symbol->SizeOfStruct = sizeof(SYMBOL_INFO); symbol->MaxNameLen = 500;
+        DWORD64 offset = 0;
+        std::string name = SymFromAddr(process, pc, &offset, symbol) ? symbol->Name : "?";
+        const auto size = static_cast<std::size_t>(context.Rsp - before);
+        auto& sum = by_function[name]; ++sum.first; sum.second += size;
+        if (index++ < 60) std::cout << "FRAME " << size << " " << name << "\n";
+    }
+    for (const auto& [name, sum] : by_function)
+        std::cout << "BYFUNCTION " << sum.second << " bytes in " << sum.first << " frames: " << name << "\n";
+}
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--stack-frames") {
+        Harness h;
+        h.engine.register_function("measureStack", view::NativeFunction(
+            [](const auto&) { print_stack_frames(); return choc::value::Value(); }));
+        h.bridge.load_script("globalThis.runs = 0; on('w1', 'click', function () { runs += 1; if (runs == 32) measureStack(); else __dispatch__('w1', 'click', {}); });");
+        h.engine.evaluate("__dispatch__('w1', 'click', {})");
+        std::cout << "runs " << h.js_string("runs") << " last error " << h.js_string("__pulpLastDispatchError__") << "\n";
+        return 0;
+    }
+    return framework_test::run_all(argc, argv);
+}
