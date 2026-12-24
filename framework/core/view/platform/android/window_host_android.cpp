@@ -86,6 +86,7 @@ public:
             }
         }
         retry_.cancel();
+        gpu_restarts_ = 0;
         failure_logged_ = false;
         layout();
         mark_dirty();
@@ -112,6 +113,8 @@ public:
             return;
         }
         visible_ = true;
+        gpu_restarts_ = 0;
+        failure_logged_ = false;
         frame_pump_.suspend();
         mark_dirty();
     }
@@ -273,9 +276,13 @@ private:
 
     // Android allows one GPU surface for a window, so the old one goes first.
     void restart_gpu() {
-        skia_.reset();
-        gpu_.reset();
-        if (create_gpu()) return;
+        ++gpu_restarts_;
+        frames_since_restart_ = 0;
+        release_gpu();
+        if (!create_gpu()) release_gpu();
+    }
+
+    void release_gpu() {
         skia_.reset();
         gpu_.reset();
     }
@@ -331,17 +338,23 @@ private:
         const bool retrying = retry_.pending();
         if (retrying ? retry_.take_due(now) : needs_repaint_ || tick.animating) {
             needs_repaint_ = false;
-            if (retrying && gpu_lost()) restart_gpu();
+            if (retrying && gpu_restarts_ < render::FrameRetry::limit && gpu_lost()) restart_gpu();
             draw([](render::SkiaSurface&) {});
             if (!*alive) return;
             retry_.finish(last_outcome_, now);
             if (render::frame_reached_output(last_outcome_)) {
                 failure_logged_ = false;
+                // A View that hangs the GPU is reported only after its frame counted as
+                // shown, so one frame does not prove that a restarted GPU works.
+                if (gpu_restarts_ != 0 && ++frames_since_restart_ >= kFramesToTrustGpu)
+                    gpu_restarts_ = 0;
             } else if (!retry_.pending() && !failure_logged_) {
                 failure_logged_ = true;
+                const bool lost = gpu_lost();
                 runtime::log_error("Android window host: the window is not being drawn; {} tries again",
-                                   gpu_lost() ? "the GPU was lost, and show() or a surface change"
-                                              : "the next repaint or surface change");
+                                   lost ? "the GPU was lost, and show() or a surface change"
+                                        : "the next repaint or surface change");
+                if (lost) release_gpu();  // an animation would go on drawing to it
             }
         }
         if (needs_repaint_ || retry_.pending() || tick.continuous || idle_callback_)
@@ -430,6 +443,9 @@ private:
     std::shared_ptr<render::GpuSurface> gpu_;
     std::shared_ptr<render::SkiaSurface> skia_;
     render::FrameRetry retry_;
+    static constexpr unsigned kFramesToTrustGpu = 120;
+    unsigned gpu_restarts_ = 0;
+    unsigned frames_since_restart_ = 0;
     render::FrameOutcome last_outcome_ = render::FrameOutcome::failed;
     ResizeCallback resize_callback_;
     std::function<void()> idle_callback_;

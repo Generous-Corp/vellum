@@ -21,7 +21,9 @@
 //
 // The host always draws with the GPU, whatever WindowOptions::use_gpu says. When
 // the GPU is lost it starts it again up to three times, 300 ms apart, and then
-// waits for show() or attach. WindowHost::gpu_surface() is a new object after that.
+// waits for show() or attach. Only a GPU that has shown 120 frames gets three new
+// tries. WindowHost::gpu_surface() is a new object after a start, and null once the
+// host has given up.
 //
 // Not supported yet: keys and text input, accessibility, a hovering mouse or
 // pen, mouse wheels and buttons other than the first, and pen tilt.

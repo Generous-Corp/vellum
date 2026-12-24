@@ -3,6 +3,7 @@
 
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/events/main_thread_dispatcher.hpp>
+#include <vellum/render/gpu_pass.hpp>
 #include <vellum/render/gpu_surface.hpp>
 #include <vellum/view/android_window_host.hpp>
 #include <vellum/view/plugin_view_host.hpp>
@@ -29,7 +30,9 @@ struct State {
     std::unique_ptr<vv::WindowHost> host;
     bool resumed = false;
     bool drop_next_paint = false;
-    bool lose_every_gpu = false;
+    bool lose_in_frame = false;
+    bool lose_after_frame = false;
+    int lost_gpus = 0;
     int attached_in_paint = -1;
     int paints = 0;
     int paints_before_surface = 0;
@@ -40,10 +43,13 @@ State& state() {
     return instance;
 }
 
-// The GPU stops working, as after a driver reset.
+// The GPU stops working, as after a driver reset. One that already did is not counted again.
 void break_gpu() {
-    auto* device = static_cast<wgpu::Device*>(state().host->gpu_surface()->dawn_device_handle());
+    auto* gpu = state().host->gpu_surface();
+    if (!gpu || !vellum::render::GpuDevice::from_surface(*gpu)) return;
+    auto* device = static_cast<wgpu::Device*>(gpu->dawn_device_handle());
     device->ForceLoss(wgpu::DeviceLostReason::Unknown, "test");
+    ++state().lost_gpus;
 }
 
 // Four different corners, so a flip, a rotation or swapped channels all show.
@@ -74,7 +80,7 @@ public:
         fill(w, 0, 0x00FF00);
         fill(0, h, 0x0000FF);
         fill(w, h, 0xFFFF00);
-        if (s.lose_every_gpu) break_gpu();
+        if (s.lose_in_frame) break_gpu();
         if (!s.drop_next_paint) return;
         // The surface goes away in the middle of a frame.
         s.drop_next_paint = false;
@@ -142,7 +148,10 @@ void pause(JNIEnv*, jclass) {
 
 void animate(JNIEnv*, jclass, jboolean on) {
     auto& host = state().host;
-    if (on) host->set_idle_callback([] { state().host->mark_dirty(); });
+    if (on) host->set_idle_callback([] {
+        if (state().lose_after_frame) break_gpu();
+        state().host->mark_dirty();
+    });
     else host->set_idle_callback({});
 }
 
@@ -158,12 +167,18 @@ void reattach(JNIEnv*, jclass) {
         vv::attach_android_surface(*s.host, s.surface));
 }
 
-// Loses the GPU between two frames, or in each frame until this is called again.
-void lose_gpu(JNIEnv*, jclass, jboolean in_every_frame) {
+void lose_gpu(JNIEnv*, jclass) {
+    break_gpu();
+    state().host->mark_dirty();
+}
+
+// Loses every GPU while a frame is drawn, or between frames once it has shown one, as
+// after a drawing that hangs it. Returns how many were lost since the last call.
+jint keep_losing_gpu(JNIEnv*, jclass, jboolean in_frame, jboolean after_frame) {
     auto& s = state();
-    if (!in_every_frame && !s.lose_every_gpu) break_gpu();
-    s.lose_every_gpu = in_every_frame;
-    s.host->mark_dirty();
+    s.lose_in_frame = in_frame;
+    s.lose_after_frame = after_frame;
+    return std::exchange(s.lost_gpus, 0);
 }
 
 jboolean touch(JNIEnv* env, jclass, jobject event) {
@@ -227,7 +242,8 @@ bool register_host_activity(JNIEnv* env) {
         {"nativeAnimate", "(Z)V", reinterpret_cast<void*>(animate)},
         {"nativeDropNextPaint", "()V", reinterpret_cast<void*>(drop_next_paint)},
         {"nativeReattach", "()V", reinterpret_cast<void*>(reattach)},
-        {"nativeLoseGpu", "(Z)V", reinterpret_cast<void*>(lose_gpu)},
+        {"nativeLoseGpu", "()V", reinterpret_cast<void*>(lose_gpu)},
+        {"nativeKeepLosingGpu", "(ZZ)I", reinterpret_cast<void*>(keep_losing_gpu)},
         {"nativeTouch", "(Landroid/view/MotionEvent;)Z", reinterpret_cast<void*>(touch)},
         {"nativeDesign", "()V", reinterpret_cast<void*>(design)},
         {"nativeMainThread", "()V", reinterpret_cast<void*>(main_thread)},

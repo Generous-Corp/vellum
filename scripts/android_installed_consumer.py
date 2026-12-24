@@ -565,9 +565,12 @@ def check_window_host(session: Session) -> dict[str, object]:
     # The host starts a lost GPU again by itself, but only three times in a row.
     session.start("--es", "step", "lose-gpu", activity=activity)
     settled(4, "gpu-lost")
-    session.start("--es", "step", "keep-losing-gpu", activity=activity)
-    expect_fields(session.wait("host-gpu-lost"), paints="4")
-    settled(4, "gpu-lost-again")
+    # One lost only after it showed a frame, as when a drawing hangs it, counts too. The
+    # four are the first GPU and three more, and then nothing is drawn to a lost one.
+    for count, step in enumerate(("keep-losing-gpu", "keep-losing-shown-gpu"), 1):
+        session.start("--es", "step", step, activity=activity)
+        expect_fields(session.wait("host-gpu-lost", count), gpus="4", paints="0")
+        settled(4, step)
     check_touch(session, activity, layout)
     session.check_survived(pid)
     return {"checked": [*checked, "touch", "main-thread"], "animated_paints": drawn}

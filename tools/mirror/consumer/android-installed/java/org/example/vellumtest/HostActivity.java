@@ -30,7 +30,8 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeAnimate(boolean on);
     private static native void nativeDropNextPaint();
     private static native void nativeReattach();
-    private static native void nativeLoseGpu(boolean inEveryFrame);
+    private static native void nativeLoseGpu();
+    private static native int nativeKeepLosingGpu(boolean inFrame, boolean afterFrame);
     private static native boolean nativeTouch(MotionEvent event);
     private static native void nativeDesign();
     private static native void nativeMainThread();
@@ -67,11 +68,13 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
         } else if ("lose-gpu".equals(step)) {
             // Android resumes the Activity right after this call, and that repaints too.
             view.postDelayed(() -> {
-                nativeLoseGpu(false);
+                nativeLoseGpu();
                 check();
             }, 500);
         } else if ("keep-losing-gpu".equals(step)) {
-            view.postDelayed(this::keepLosingGpu, 500);
+            view.postDelayed(() -> keepLosingGpu(false), 500);
+        } else if ("keep-losing-shown-gpu".equals(step)) {
+            view.postDelayed(() -> keepLosingGpu(true), 500);
         } else if ("animate".equals(step)) {
             nativeAnimate(true);
         } else if ("touch".equals(step)) {
@@ -121,18 +124,20 @@ public final class HostActivity extends Activity implements SurfaceHolder.Callba
     }
 
     /** The host must stop starting a GPU that never lasts, and start it again once shown. */
-    private void keepLosingGpu() {
-        int before = nativePaints();
+    private void keepLosingGpu(boolean afterFrame) {
+        nativeKeepLosingGpu(!afterFrame, afterFrame);
         nativeAnimate(true);
-        nativeLoseGpu(true);
         view.postDelayed(() -> {
-            Log.i(TAG, "host-gpu-lost paints=" + (nativePaints() - before));
-            nativeLoseGpu(false);
-            nativeAnimate(false);
-            nativePause();
-            nativeResume();
-            check();
-        }, 3000);
+            int before = nativePaints();
+            view.postDelayed(() -> {
+                Log.i(TAG, "host-gpu-lost gpus=" + nativeKeepLosingGpu(false, false)
+                    + " paints=" + (nativePaints() - before));
+                nativeAnimate(false);
+                nativePause();
+                nativeResume();
+                check();
+            }, 1000);
+        }, 4000);
     }
 
     private void hideForAMoment() {
