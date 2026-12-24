@@ -2931,6 +2931,20 @@ class VerifyExtractionTests(unittest.TestCase):
             self.assertEqual(census["blob_quarantine"], 1)
             self.assertTrue(any("blob quarantine" in e for e in errors), errors)
 
+    def test_framework_census_reads_exempt_files_for_copies_and_classes(self) -> None:
+        self.hide_ci_git_base()
+        folder = verify_extraction.RENAMED_MIRROR_EXEMPT_PREFIXES[0]
+        view = b"@implementation VellumFixtureView\n@end\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.framework_fixture(root, {"framework/core/view/platform/mac/view.mm": view,
+                                          folder + "copied.mm": view,
+                                          folder + "own_view.mm": b"// its own\n" + view})
+            self.track(root)
+            census = verify_extraction.verify_framework(root, None, "origin/main", defer_identity=True)[1][
+                "framework_collision_census"]
+            self.assertEqual((census["blob_quarantine"], census["objc_class_collisions"]), (1, 1))
+
     EXTERNAL = "framework/external/lib/lib.h"
     EXTERNAL_BYTES = b"/* third-party */\nint lib(void);\n"
 

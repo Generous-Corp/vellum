@@ -2912,17 +2912,15 @@ def tracked_collision_census(rename_tool, root: Path, framework: Path,
     native = collisions.census_tree(top, [top / n for n in natives if source(n)], None, None)
     result = collisions.compare(mirror, native, "vellum")
 
-    # Byte copies: a native file holding a framework/ file's exact blob. The
-    # files that must spell the units' names to refuse them are exempt, as in
-    # the second-copy guard; framework/external/ blobs shared natively are
+    # Byte copies: a native file holding a framework/ file's exact blob. No file
+    # is exempt: those that may use the units' names still may not copy a file
+    # or define its classes. framework/external/ blobs shared natively are
     # third-party, listed rather than refused.
     native_blobs: dict[str, str] = {}
     native_classes: dict[str, str] = {}
     declaration = re.compile(r"@(?:interface|implementation)\s+([A-Za-z_]\w*)")
     objc_suffixes = rename_tool.OBJC_SOURCE_SUFFIXES
     for name in natives:
-        if name in RENAMED_MIRROR_EXEMPT_PATHS or name.startswith(RENAMED_MIRROR_EXEMPT_PREFIXES or ("\0",)):
-            continue
         path = top / name
         if not path.is_file() or path.is_symlink():
             continue

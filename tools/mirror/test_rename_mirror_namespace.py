@@ -415,7 +415,7 @@ class RenameTest(unittest.TestCase):
         self.assertEqual(sorted(f["match"] for f in c["native_refusals"]), ['<vellum/view/', 'vellum::view'])
         self.assertEqual([q["native"] for q in c["blob_quarantine"]], ["graphics/src/copied.cpp"])
 
-    def test_exempt_native_files_may_use_mirror_names_but_not_copy_its_files(self) -> None:
+    def test_exempt_native_files_may_use_mirror_names_but_not_copy_files_or_classes(self) -> None:
         native = {
             "tools/provenance/verify_extraction.py":
                 'RENAMED_MIRROR_EXEMPT_PATHS = {"tools/policy.txt"}\nRENAMED_MIRROR_EXEMPT_PREFIXES = ("web/host/",)\n',
@@ -430,6 +430,11 @@ class RenameTest(unittest.TestCase):
         code, report = run(str(self.root))
         self.assertEqual(code, 1)
         self.assertEqual([q["native"] for q in report["collisions"]["blob_quarantine"]], ["web/host/src/copied.cpp"])
+        self.assertEqual(report["collisions"]["objc_class_collisions"], [])
+        build_native(self.tmp, {**native, "web/host/src/view.mm": "@interface VellumMirrorView : NSView\n@end\n"})
+        code, report = run(str(self.root))
+        self.assertEqual(code, 1)
+        self.assertEqual([c["native"] for c in report["collisions"]["objc_class_collisions"]], ["web/host/src/view.mm"])
 
     def test_objc_class_collision_with_native_fails(self) -> None:
         build_native(self.tmp, {"graphics/src/view.mm": "@interface VellumMirrorView : NSView\n@end\n"})
