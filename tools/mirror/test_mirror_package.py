@@ -2845,6 +2845,9 @@ class PlatformRecordPlanTest(unittest.TestCase):
         pc = mp.platform_closures
         self.assertEqual(pc.platform_of("Linux", "x86_64"), "linux-x64")
         self.assertEqual(pc.platform_of("Windows", "AMD64"), "windows-x64")
+        for processor in ("ARM64", "arm64"):
+            with self.subTest(processor=processor):
+                self.assertEqual(pc.platform_of("Windows", processor), "windows-arm64")
         self.assertEqual(pc.platform_of("Emscripten", "wasm32"), "wasm32")
         self.assertEqual(pc.platform_of("iOS", "arm64", "/x/iPhoneSimulator.sdk"), "ios-simulator-arm64")
         self.assertEqual(pc.platform_of("iOS", "arm64", "/x/iPhoneOS.sdk"), "ios-device-arm64")

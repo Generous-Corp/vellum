@@ -169,6 +169,9 @@ def platform_of(system: str, processor: str, apple_sdk: str = "") -> str:
         if processor != "arm64":
             raise RecordError(f"no platform key for iOS on {processor}")
         return key
+    # CMake on a native Windows ARM64 host reports ARM64; Pulp's exporter records arm64.
+    if system == "Windows" and processor == "ARM64":
+        processor = "arm64"
     matches = [key for key, identity in IDENTITIES.items() if identity == (system, processor)
                and not key.startswith("ios-")]
     if len(matches) != 1:
