@@ -8,6 +8,11 @@
 - 32 nested event dispatches now fit in a 1MB Windows thread. A script that
   recurses without end, or runs on a thread with little stack left, gets a
   "stack overflow" error on Windows instead of ending the process.
+- Scripts now get `wheel` events in pixels, as in a browser. For a classic mouse
+  wheel, `deltaX` and `deltaY` change from a count of lines to pixels, 40 for
+  each line on macOS. Trackpad values are the same as before. A script that
+  multiplied the old line count itself must stop doing so, or read `deltaMode`:
+  0 is pixels, and 2 is pages, for a Windows user who scrolls a page at a time.
 
 ## 0.2.0
 

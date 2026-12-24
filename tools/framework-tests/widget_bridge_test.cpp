@@ -2063,6 +2063,36 @@ FRAMEWORK_TEST(hosts_skip_an_open_dropdown_under_a_hidden_ancestor) {
     CHECK(view::enabled_open_popup_in(open.root) == nullptr);
 }
 
+// Scripts get a wheel event as browsers report it: pixels, whatever the host
+// counted in, or pages when the user has chosen page steps.
+FRAMEWORK_TEST(scripts_get_wheel_deltas_in_pixels) {
+    Harness h;
+    h.bridge.load_script("createPanel('w', ''); var got = '';"
+                         "on('w', 'wheel', function(e) {"
+                         "  got = [e.deltaX, e.deltaY, e.deltaMode].join(); });"
+                         "registerWheel('w');");
+    auto* w = h.bridge.widget("w");
+    CHECK(w && w->on_dom_wheel_event);
+    if (!w || !w->on_dom_wheel_event) return;
+    const auto got = [&](view::MouseEvent event) {
+        event.is_wheel = true;
+        w->on_dom_wheel_event(event, true);
+        return h.js_string("got");
+    };
+    view::MouseEvent trackpad;
+    trackpad.scroll_delta_x = -0.25f;
+    trackpad.scroll_delta_y = 12.5f;
+    CHECK(got(trackpad) == "-0.25,12.5,0");
+    view::MouseEvent notch;
+    notch.scroll_precise = false;
+    notch.scroll_delta_y = 2.0f;
+    CHECK(got(notch) == "0,80,0");
+    notch.scroll_pixels_per_line = 100.0f;
+    CHECK(got(notch) == "0,200,0");
+    notch.scroll_by_page = true;
+    CHECK(got(notch) == "0,2,2");
+}
+
 // A native wheel tick over a scroll view moves its offset; the bridge reads that
 // native offset back and a per-axis write moves only its own axis.
 FRAMEWORK_TEST(per_axis_scroll_offsets_read_back_the_native_offset) {

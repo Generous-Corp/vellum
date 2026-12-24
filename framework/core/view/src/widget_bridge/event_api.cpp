@@ -47,10 +47,17 @@ std::string wheel_boundary_member() {
     return ",__pulpWheelBoundary:" + js_string_literal(*id);
 }
 
+// As browsers report it: pixels (deltaMode 0), or pages (2) when the user has
+// chosen page steps. A script knows the size of a page; the host does not know
+// which element will scroll.
 std::string wheel_payload(const MouseEvent& event) {
+    const bool pages = event.scroll_by_page && !event.scroll_precise;
+    const float x = pages ? event.scroll_delta_x : event.scroll_pixels_x(0);
+    const float y = pages ? event.scroll_delta_y : event.scroll_pixels_y(0);
     return std::string{"{"} +
-           "deltaX:" + std::to_string(event.scroll_delta_x) + "," +
-           "deltaY:" + std::to_string(event.scroll_delta_y) + "," +
+           "deltaX:" + std::to_string(x) + "," +
+           "deltaY:" + std::to_string(y) + "," +
+           "deltaMode:" + (pages ? "2" : "0") + "," +
            "clientX:" + std::to_string(event.window_position.x) + "," +
            "clientY:" + std::to_string(event.window_position.y) + "," +
            "ctrlKey:" + (event.isCtrlDown() ? "true" : "false") + "," +

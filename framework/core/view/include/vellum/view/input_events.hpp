@@ -129,8 +129,9 @@ struct MouseEvent {
     /// For a wheel event: true when `scroll_delta_x/y` are fine-grained points
     /// (trackpad, Magic Mouse), false when they count discrete wheel lines (a
     /// classic mouse wheel, one tick = 1). macOS hosts set it from
-    /// `NSEvent.hasPreciseScrollingDeltas`; other platforms leave it true,
-    /// which is how their deltas have always been treated.
+    /// `NSEvent.hasPreciseScrollingDeltas` and the Windows plug-in editor
+    /// window sets it false, since its wheel messages count notches. A host
+    /// that does not set it sends pixels.
     bool scroll_precise = true;
 
     /// Pixels one wheel line scrolls. This is Chromium's
@@ -139,12 +140,22 @@ struct MouseEvent {
     /// moves 4 pixels and a fast spin moves many lines at once.
     static constexpr float kScrollPixelsPerLine = 40.0f;
 
-    /// The wheel delta in pixels, for a view that scrolls its content. Precise
-    /// deltas are pixels already and pass through unchanged.
-    float scroll_pixels_x() const { return scroll_delta_x * scroll_pixels_per_unit(); }
-    float scroll_pixels_y() const { return scroll_delta_y * scroll_pixels_per_unit(); }
-    float scroll_pixels_per_unit() const {
-        return scroll_precise ? 1.0f : kScrollPixelsPerLine;
+    /// What one unit of an imprecise delta scrolls here. A host whose user has
+    /// chosen how far a wheel notch scrolls sets it; the deltas stay as they are
+    /// for controls that count notches.
+    float scroll_pixels_per_line = kScrollPixelsPerLine;
+    /// True when the user has chosen that a wheel notch scrolls a whole page.
+    bool scroll_by_page = false;
+
+    /// The wheel delta in pixels, for a view that scrolls its content and shows
+    /// `page` pixels of it along that axis. Precise deltas are pixels already
+    /// and pass through unchanged. A page step leaves an eighth of the old page
+    /// in sight.
+    float scroll_pixels_x(float page) const { return scroll_delta_x * scroll_unit(page); }
+    float scroll_pixels_y(float page) const { return scroll_delta_y * scroll_unit(page); }
+    float scroll_unit(float page) const {
+        if (scroll_precise) return 1.0f;
+        return scroll_by_page ? page * 0.875f : scroll_pixels_per_line;
     }
 
     bool isShiftDown() const  { return (modifiers & kModShift) != 0; }
