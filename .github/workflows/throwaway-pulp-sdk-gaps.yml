@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   release-linux:
-    if: "contains(github.event.head_commit.message, '[release]')"
+    if: "contains(github.event.head_commit.message, '[create]')"
     name: release (${{ matrix.distro }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -127,3 +127,42 @@ jobs:
       - shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-base.sh"
+  linux-b:
+    if: "contains(github.event.head_commit.message, '[b]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env: { FIX: fix-b }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ninja-build libasound2-dev libjack-jackd2-dev jackd2 dbus dpkg-dev \
+            libdbus-1-dev libfontconfig1-dev libfreetype-dev libx11-dev libxext-dev libxcursor-dev libxrandr-dev libxi-dev libxss-dev \
+            libxtst-dev libxkbcommon-dev libxfixes-dev libwayland-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dev libglib2.0-dev libvulkan-dev libxinerama-dev libxrender-dev nsis > /dev/null
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh"
+        working-directory: ${{ runner.temp }}
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/linux-b.sh"
+        working-directory: ${{ runner.temp }}
+  windows-b:
+    if: "contains(github.event.head_commit.message, '[b]')"
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env: { FIX: fix-b }
+    steps:
+      - shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh" && bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-b.sh"
+  windows-create:
+    if: "contains(github.event.head_commit.message, '[create]')"
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: powershell
+        run: .github/pulp-sdk-gaps/windows-create.ps1

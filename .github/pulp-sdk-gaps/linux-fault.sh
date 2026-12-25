@@ -72,12 +72,13 @@ if [ $distro = fedora ]; then dnf install -y -q --allowerasing jack-audio-connec
 say "what the built files need"
 find build -name audio_app -type f -o -name '*.clap' -type f | while read -r f; do echo "$f: $(readelf -d "$f" | grep NEEDED | sed 's/.*\[\(.*\)\]/\1/' | tr '\n' ' ')"; done
 [ -x build/audio_app ] && ./build/audio_app 2>&1 | tail -3
+add git-lfs; git lfs install; say "pulp create"; mkdir -p /w/c; cd /w/c; git config --global user.name probe; git config --global user.email probe@example.invalid
+(timeout 300 "$pulp" create vdemo --ui vellum --no-build; echo "create --ui vellum exit $?") 2>&1 | tail -15
+(timeout 1500 "$pulp" create demo; echo "create exit $?") > create.log 2>&1; tail -45 create.log | cut -c1-240
+if cd demo 2>/dev/null; then (timeout 900 "$pulp" build; echo "build exit $?") 2>&1 | tail -6 | cut -c1-240; (timeout 600 "$pulp" ship package --version 1.0.0; echo "package exit $?") 2>&1 | tail -8 | cut -c1-240; ls -l artifacts; fi; cd /w
 if [ -x build/audio_app ]; then say "the app without libjack"; mkdir /hidden; for l in $(find / -xdev -name 'libjack.so.0*' 2>/dev/null); do mv "$l" /hidden/; done; ldconfig; ./build/audio_app; echo "exit $?"; fi
 say "Vellum in the SDK"; grep -rlE 'Pulp::vellum|pulp-vellum' "$prefix"/lib/cmake "$prefix"/lib 2>/dev/null | head -5; echo "(end of list)"
 grep -hiE "vellum" "$prefix"/lib/cmake/Pulp/PulpSdkProvenance.cmake | head -8; grep -cE "add_library\\(Pulp::vellum" "$prefix"/lib/cmake/Pulp/PulpTargets.cmake
-add git-lfs; git lfs install; say "pulp create"; mkdir -p /w/c; cd /w/c; git config --global user.name probe; git config --global user.email probe@example.invalid
-(timeout 300 "$pulp" create vdemo --ui vellum --no-build; echo "create --ui vellum exit $?") 2>&1 | tail -15
-(timeout 1500 "$pulp" create demo; echo "create exit $?") > create.log 2>&1; tail -40 create.log | cut -c1-240; cd /w
 say "links and dialogs"; mkdir -p fake; cat > fake/xdg-open <<'S'
 #!/bin/sh
 echo "xdg-open $1 LD_LIBRARY_PATH=[${LD_LIBRARY_PATH}]" >> /w/opened.txt

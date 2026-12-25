@@ -1,0 +1,1153 @@
+diff --git a/.agents/skills/cli-maintenance/SKILL.md b/.agents/skills/cli-maintenance/SKILL.md
+index 3cb7ba2c92ff2781276378dc600923cbe1361be9..15aab7283bf4aefab68fe95b14b7ed909eebea3e 100644
+--- a/.agents/skills/cli-maintenance/SKILL.md
++++ b/.agents/skills/cli-maintenance/SKILL.md
+@@ -49,6 +49,9 @@ opposite failure modes:
+ - **`optional`** — advisory everywhere, including `pulp doctor`'s exit code. For
+   things that are a speedup, not a requirement (e.g. the Google Android CLI
+   accelerator).
++  `git-lfs` is optional only outside a source checkout: a project made from an
++  installed SDK has no LFS files, so `pulp create` must work without it. Before
++  adding a required check, ask whether such a project needs the tool.
+ - **`release_only`** — still gates `pulp doctor`, but must NOT gate commands
+   that merely build or scaffold. For credentials and capabilities needed to
+   PUBLISH.
+diff --git a/.github/vellum-expansion-watch-events/20261225-pulp-linux-links-dialogs-watch.json b/.github/vellum-expansion-watch-events/20261225-pulp-linux-links-dialogs-watch.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..28651a739c697e511ea87687245d5c366ac7ad66
+--- /dev/null
++++ b/.github/vellum-expansion-watch-events/20261225-pulp-linux-links-dialogs-watch.json
+@@ -0,0 +1,20 @@
++{
++  "schema_version": 1,
++  "kind": "authority-expansion-watch-change",
++  "event_id": "20261225-pulp-linux-links-dialogs-watch",
++  "created_at": "2026-12-25T04:31:00Z",
++  "acceptance_id": "full-design-import-render-v1-pulp-watch",
++  "acceptance_sha256": "1535d76e34dfc80eda55247c1b0d47b9f47b3e58a08b6f1ab4b749692e6056fd",
++  "capability_families": [
++    "render-assets-and-backends"
++  ],
++  "rationale": "Links and asynchronous file dialogs now work on Linux through xdg-open and the desktop portal. No design import, Chromium, rendering or Vellum packaging authority moves.",
++  "tests": [
++    "ctest --test-dir build -R pulp-test-linux-native-dialogs",
++    "ctest --test-dir build -R pulp-test-platform-dialog-delivery",
++    "python3 tools/scripts/vellum_expansion_watch_check.py --base <merge-base origin/main HEAD> --head <HEAD>",
++    "vellum-expansion-watch"
++  ],
++  "disposition": "watch-only-no-authority",
++  "authority_effect": "none"
++}
+diff --git a/.github/vellum-export-events/20261225-pulp-linux-links-and-dialogs.json b/.github/vellum-export-events/20261225-pulp-linux-links-and-dialogs.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..26c217a3185d5a4af4815f0d31386747b685d3ba
+--- /dev/null
++++ b/.github/vellum-export-events/20261225-pulp-linux-links-and-dialogs.json
+@@ -0,0 +1,24 @@
++{
++  "schema_version": 1,
++  "event_id": "20261225-pulp-linux-links-and-dialogs",
++  "kind": "exported-path-change",
++  "created_at": "2026-12-25T04:30:00Z",
++  "receipt_export_id": "20261107-f0ac0a4ff392",
++  "paths": [
++    "core/platform/include/pulp/platform/file_dialog.hpp",
++    "core/platform/include/pulp/platform/open_url.hpp",
++    "core/platform/src/dialog_internal.hpp",
++    "core/platform/src/dialog_worker.hpp",
++    "core/platform/src/file_dialog_async.cpp",
++    "core/platform/src/platform_dialogs_stub.cpp",
++    "core/platform/src/reveal_in_file_manager.cpp",
++    "core/view/src/file_browser.cpp"
++  ],
++  "vellum_inherits": false,
++  "rationale": "Pulp now opens links and shows asynchronous file dialogs on Linux, and starts xdg-open without the host's LD_LIBRARY_PATH. Vellum has the same gaps in its own copy and ports the fix under its own issue rather than through a re-export.",
++  "vellum_needs_basis": "vellum_ref",
++  "vellum_ref": "Generous-Corp/vellum#1603",
++  "covers_commits": [
++    "55324adf2caacc825d0d08d10b5bed4220cb897b"
++  ]
++}
+diff --git a/core/platform/CMakeLists.txt b/core/platform/CMakeLists.txt
+index 3fa3777deebdb1a5db54194de2256e9ecafb0a18..6c44698ddc5d4e2b2713fe4393306eb39e9ee50a 100644
+--- a/core/platform/CMakeLists.txt
++++ b/core/platform/CMakeLists.txt
+@@ -99,6 +99,7 @@ elseif(UNIX AND NOT APPLE)
+         platform/linux/clipboard_linux.cpp
+         platform/linux/environment_linux.cpp
+         platform/linux/file_dialog_portal_linux.cpp
++        platform/linux/open_url_linux.cpp
+         platform/posix/child_process_posix.cpp
+     )
+     # dbus.cpp dlopen's libdbus-1 at runtime — needs libdl for dlopen/dlsym.
+diff --git a/core/platform/include/pulp/platform/file_dialog.hpp b/core/platform/include/pulp/platform/file_dialog.hpp
+index 93e8f3a28532fd6eafb9537488701501461d5768..03eada49973bc7308512c2ff459a651493a64f5e 100644
+--- a/core/platform/include/pulp/platform/file_dialog.hpp
++++ b/core/platform/include/pulp/platform/file_dialog.hpp
+@@ -155,13 +155,21 @@ public:
+     //
+     // Non-blocking versions for editors, parented to the window that holds
+     // `parent` (an NSView* on macOS): a sheet on that window, or a free
+-    // standing panel when the view is not in a window yet. Each returns at
+-    // once; `done` runs later, exactly once, on the main thread, unless the
+-    // MainThreadScope is destroyed first, which closes the panel and drops
+-    // `done`. Cancelling gives an empty result. Without a native or async
+-    // backend the empty result is delivered asynchronously too, except where
+-    // there is no main-thread backend at all (main_thread_supported() is
+-    // false): then `done` runs inline, before the call returns.
++    // standing panel when the view is not in a window yet. Linux shows the
++    // desktop portal's dialog and does not use `parent`. No
++    // install_native_backend() call is needed. Each returns at once; `done`
++    // runs later, exactly once, on the main thread. It is dropped if the
++    // MainThreadScope is destroyed first, which also closes the panel, or if
++    // the host has withdrawn its run loop by then. Cancelling gives an empty
++    // result. Without a native or async backend the empty result is delivered
++    // asynchronously too, except where there is no main-thread backend at all
++    // (main_thread_supported() is false): then `done` runs inline, before the
++    // call returns, with what the blocking dialogs give (nothing until a
++    // backend is installed).
++    //
++    // Linux: filters and `default_path` are not applied, and a request for
++    // files and directories chooses files. A desktop without the portal gives
++    // an empty result.
+ 
+     struct OpenRequest {
+         std::string title = "Open";
+diff --git a/core/platform/include/pulp/platform/open_url.hpp b/core/platform/include/pulp/platform/open_url.hpp
+index 55aedf755209530c6dfad0e912276e7234d98de5..fdb3e894305481a777633908ff2c87cab3411cb2 100644
+--- a/core/platform/include/pulp/platform/open_url.hpp
++++ b/core/platform/include/pulp/platform/open_url.hpp
+@@ -26,7 +26,9 @@ const char* to_string(OpenUrlResult result) noexcept;
+ /// insensitive).
+ bool open_url_scheme_allowed(std::string_view url) noexcept;
+ 
+-/// Open `url` (macOS: NSWorkspace). Callable from the main thread.
++/// Open `url` (macOS: NSWorkspace; Linux: xdg-open, without
++/// the host's LD_LIBRARY_PATH). Callable from the main thread. On Linux
++/// `opened` means that xdg-open was started: its own result is not known.
+ OpenUrlResult open_url(std::string_view url);
+ 
+ /// Replaces the platform opener (for tests). It receives URLs that passed the
+diff --git a/core/platform/platform/linux/file_dialog_portal_linux.cpp b/core/platform/platform/linux/file_dialog_portal_linux.cpp
+index 29cd14dc945e9670b326f12fc72091a8eeda0342..7474c92008d47e42b79643711310661c8ad58360 100644
+--- a/core/platform/platform/linux/file_dialog_portal_linux.cpp
++++ b/core/platform/platform/linux/file_dialog_portal_linux.cpp
+@@ -20,6 +20,9 @@
+ // (no static-init-stripping) and registers the backend on first use when
+ // libdbus is loadable. A host can still override via FileDialog::set_backend.
+ 
++#include "../../src/dialog_internal.hpp"
++#include "../../src/dialog_worker.hpp"
++
+ #include <pulp/platform/dbus.hpp>
+ #include <pulp/platform/file_dialog.hpp>
+ 
+@@ -49,8 +52,127 @@ std::vector<std::string> run_chooser(
+     return paths;
+ }
+ 
++// ── Asynchronous dialogs ─────────────────────────────────────────────────
++// DBus::file_chooser() above cannot be interrupted and gives up after two
++// minutes. A dialog in an editor stays up as long as the user likes and closes
++// with the editor, so this drives the request itself.
++
++constexpr const char* kPortal = "org.freedesktop.portal.Desktop";
++constexpr const char* kRequest = "org.freedesktop.portal.Request";
++
++// (u response, a{sv} results), where results["uris"] is an array of strings.
++// Empty unless the response is 0, which means that the user chose something.
++std::vector<std::string> read_response(DBus::Reader& args) {
++    unsigned code = 2;
++    DBus::Reader results;
++    if (!args.read_uint32(code) || code != 0 || !args.recurse(results))
++        return {};
++    std::vector<std::string> paths;
++    do {
++        DBus::Reader entry, value, uris;
++        std::string key, uri;
++        if (!results.recurse(entry) || !entry.read_string(key))
++            break;
++        if (key != "uris" || !entry.recurse(value) || !value.recurse(uris))
++            continue;
++        while (uris.read_string(uri))
++            paths.push_back(file_uri_to_path(uri));
++    } while (results.next());
++    return paths;
++}
++
++std::vector<std::string> run_chooser_until(const detail::DialogCancelFlag& cancelled,
++                                           const std::string& method, const std::string& title,
++                                           const std::map<std::string, bool>& flags,
++                                           const std::string& default_name) {
++    DBus bus;
++    if (!bus.connect_session())
++        return {};
++    // Subscribed before the call, because the answer may come before its reply
++    // names the request. Nothing is delivered until dispatch() below.
++    std::map<std::string, std::vector<std::string>> answers;
++    if (bus.add_signal_handler(kRequest, "Response",
++                               [&](const std::string& path, const std::string&, const std::string&,
++                                   DBus::Reader& args) { answers[path] = read_response(args); }) ==
++        0)
++        return {};
++
++    std::string request;
++    const bool asked = bus.call_method(
++        kPortal, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser", method,
++        [&](DBus::Writer& args) {
++            args.append_string(""); // no parent window
++            args.append_string(title);
++            auto options = args.open_array("{sv}");
++            auto list = args.sub(options);
++            const auto add = [&](const std::string& key, const char* signature, auto append) {
++                auto entry = list.open_dict_entry();
++                auto pair = list.sub(entry);
++                pair.append_string(key);
++                auto variant = pair.open_variant(signature);
++                auto value = pair.sub(variant);
++                append(value);
++                pair.close_container(variant);
++                list.close_container(entry);
++            };
++            for (const auto& [key, on] : flags)
++                add(key, "b", [on = on](DBus::Writer& w) { w.append_bool(on); });
++            if (!default_name.empty())
++                add("current_name", "s", [&](DBus::Writer& w) { w.append_string(default_name); });
++            args.close_container(options);
++        },
++        [&](DBus::Reader& reply) { reply.read_string(request); }, 10000);
++    if (!asked || request.empty())
++        return {};
++
++    while (answers.find(request) == answers.end()) {
++        if (cancelled.load(std::memory_order_relaxed)) {
++            bus.call_method(kPortal, request, kRequest, "Close", nullptr, nullptr, 1000);
++            return {};
++        }
++        if (!bus.dispatch(50))
++            return {}; // the bus went away
++    }
++    return answers[request];
++}
++
+ }  // namespace
+ 
++std::function<void()>
++detail::present_native_open(NativeViewHandle, const FileDialog::OpenRequest& request,
++                            std::function<void(std::vector<std::string>)> respond) {
++    if (!request.choose_files && !request.choose_directories)
++        return {};
++    std::map<std::string, bool> flags;
++    if (request.multiple)
++        flags["multiple"] = true;
++    if (!request.choose_files)
++        flags["directory"] = true;
++    return DialogWorker::closer([title = request.title, flags = std::move(flags),
++                                 respond = std::move(respond)](const DialogCancelFlag& cancelled) {
++        respond(run_chooser_until(cancelled, "OpenFile", title, flags, {}));
++    });
++}
++
++std::function<void()>
++detail::present_native_save(NativeViewHandle, const FileDialog::SaveRequest& request,
++                            std::optional<std::string> copy_source,
++                            std::function<void(std::optional<std::string>, std::string)> respond) {
++    return DialogWorker::closer([title = request.title, name = request.default_name,
++                                 source = std::move(copy_source),
++                                 respond = std::move(respond)](const DialogCancelFlag& cancelled) {
++        auto chosen = run_chooser_until(cancelled, "SaveFile", title, {}, name);
++        if (chosen.empty()) {
++            respond(std::nullopt, {});
++        } else if (!source) {
++            respond(std::move(chosen.front()), {});
++        } else {
++            auto [path, error] = copy_to_chosen(*source, std::move(chosen.front()));
++            respond(std::move(path), std::move(error));
++        }
++    });
++}
++
+ // Build the portal-backed FileDialog backend. Pure factory — no global state,
+ // no locking — so the stub can call it while holding its own backend mutex.
+ FileDialog::Backend make_linux_portal_backend() {
+diff --git a/core/platform/platform/linux/open_url_linux.cpp b/core/platform/platform/linux/open_url_linux.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..bf617e00473333c35c1fd20ab8427e78a5d4c8e4
+--- /dev/null
++++ b/core/platform/platform/linux/open_url_linux.cpp
+@@ -0,0 +1,26 @@
++// Opens a link through xdg-open, the desktop's own launcher.
++
++#include "../../src/dialog_internal.hpp"
++
++#include <pulp/platform/child_process.hpp>
++
++namespace pulp::platform::detail {
++
++bool native_open_url(const std::string& url) {
++    // A host such as Ardour points LD_LIBRARY_PATH at the libraries it bundles,
++    // and a browser that loads those dies at start, so the child does not get
++    // it. Without a desktop session xdg-open runs the browser itself and
++    // returns when the user quits it, so it goes to the background. The URL is
++    // an argument, never part of the script.
++    static const char* const script = "unset LD_LIBRARY_PATH\n"
++                                      "command -v xdg-open >/dev/null 2>&1 || exit 127\n"
++                                      "xdg-open \"$1\" </dev/null >/dev/null 2>&1 &\n";
++    ProcessOptions options;
++    options.timeout_ms = 5000;
++    options.capture_stdout = false;
++    options.capture_stderr = false;
++    const ProcessResult result = ChildProcess::run("/bin/sh", {"-c", script, "sh", url}, options);
++    return result.exit_code == 0 && !result.timed_out;
++}
++
++} // namespace pulp::platform::detail
+diff --git a/core/platform/src/dialog_internal.hpp b/core/platform/src/dialog_internal.hpp
+index 1838af0e4eb07c1cfdc60816d553ad027f7a3544..9aa661ad96838515e599735b9f623a4120c198a7 100644
+--- a/core/platform/src/dialog_internal.hpp
++++ b/core/platform/src/dialog_internal.hpp
+@@ -24,6 +24,10 @@ namespace pulp::platform::detail {
+ struct DialogSessionState {
+     std::atomic<bool> open{true};
+     std::atomic<bool> finished{false};
++    // Set when the dialog finishes on a thread of its own. Its completion is
++    // then dropped rather than run there if nothing can be posted any more (a
++    // host withdrew its loop while the dialog was up).
++    bool off_main_thread = false;
+     // Closes what is showing so it finishes with its dismissed result.
+     // Main thread only.
+     std::function<void()> close;
+@@ -80,9 +84,11 @@ std::function<void(Result)> make_finisher(MainThreadScope& scope,
+             if (done)
+                 done(std::move(*box));
+         };
+-        deliver_or_inline(
++        const auto how = deliver_or_inline(
+             task, [&](std::function<void()> t) { return handle.post(std::move(t)); },
+-            [&] { return handle.alive(); });
++            [&] { return handle.alive() && !state->off_main_thread; });
++        if (how == Delivery::dropped)
++            state->open = false; // the scope still owns, and closes, the rest
+     };
+ }
+ 
+@@ -97,21 +103,28 @@ inline void bind_to_scope(MainThreadScope& scope,
+         state->close = nullptr;
+         return;
+     }
+-    std::weak_ptr<DialogSessionState> weak = state;
+-    state->teardown_id = scope.add_teardown([weak] {
+-        if (auto s = weak.lock()) {
+-            s->open = false;
+-            if (s->close) {
+-                auto close = std::move(s->close);
+-                s->close = nullptr;
+-                close();
+-            }
+-            s->resources = nullptr;
++    // The scope owns the state until the finisher's task removes this entry.
++    // The caller may have dropped its session, and a dialog's own thread must
++    // never hold the last reference: it would then destroy itself, with nothing
++    // waiting for it when the plug-in is unloaded.
++    state->teardown_id = scope.add_teardown([state] {
++        state->open = false;
++        if (state->close) {
++            auto close = std::move(state->close);
++            state->close = nullptr;
++            close();
+         }
++        state->resources = nullptr;
+     });
+ }
+ 
+-// ── Native backends (platform/mac/*.mm; stubs elsewhere) ─────────────────
++// Copies `source` to the `destination` a save dialog returned (both UTF-8) and
++// gives the two results a save-copy completion takes.
++std::pair<std::optional<std::string>, std::string> copy_to_chosen(const std::string& source,
++                                                                  std::string destination);
++
++// ── Native backends (platform/mac, platform/win, platform/linux) ─────────
++// platform_dialogs_stub.cpp has what a platform does not implement.
+ // Each returns a closer, or an empty function when it cannot show anything.
+ 
+ std::function<void()> present_native_alert(NativeViewHandle parent, const AlertRequest& request,
+diff --git a/core/platform/src/dialog_worker.hpp b/core/platform/src/dialog_worker.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4c7b047851f6cd6ccf1e84c39125c1f1285f317
+--- /dev/null
++++ b/core/platform/src/dialog_worker.hpp
+@@ -0,0 +1,54 @@
++#pragma once
++
++// A thread that shows one blocking native dialog for an asynchronous call.
++
++#include <atomic>
++#include <functional>
++#include <memory>
++#include <thread>
++#include <utility>
++
++namespace pulp::platform::detail {
++
++using DialogCancelFlag = std::atomic<bool>;
++
++/// Runs `show` on its own thread, so the host's UI thread keeps running while
++/// the dialog is up. Destroying the worker closes the dialog and waits for the
++/// thread: a plug-in's binary may be unloaded once its editor is gone, and no
++/// thread may still run code from it then. `show` must watch the flag.
++class DialogWorker {
++  public:
++    explicit DialogWorker(std::function<void(const DialogCancelFlag&)> show)
++        : thread_([this, show = std::move(show)] { show(cancelled_); }) {}
++
++    ~DialogWorker() {
++        cancel();
++        // The scope that opened the dialog owns this object and is destroyed on
++        // the main thread, so this is a safety net: a thread cannot join itself.
++        if (thread_.get_id() == std::this_thread::get_id()) {
++            thread_.detach();
++            return;
++        }
++        thread_.join();
++    }
++
++    DialogWorker(const DialogWorker&) = delete;
++    DialogWorker& operator=(const DialogWorker&) = delete;
++
++    void cancel() {
++        // Nothing else is published with the flag, so the order is relaxed.
++        cancelled_.store(true, std::memory_order_relaxed);
++    }
++
++    /// The closer a presenter returns: it owns the worker.
++    static std::function<void()> closer(std::function<void(const DialogCancelFlag&)> show) {
++        auto worker = std::make_shared<DialogWorker>(std::move(show));
++        return [worker] { worker->cancel(); };
++    }
++
++  private:
++    DialogCancelFlag cancelled_{false}; // before thread_, which reads it
++    std::thread thread_;
++};
++
++} // namespace pulp::platform::detail
+diff --git a/core/platform/src/file_dialog_async.cpp b/core/platform/src/file_dialog_async.cpp
+index 791c7f84db68ba51eef6041d9cf3c3684a92a3d3..57604bbf382ac2aae87e2e90f4e829f98be37eae 100644
+--- a/core/platform/src/file_dialog_async.cpp
++++ b/core/platform/src/file_dialog_async.cpp
+@@ -1,6 +1,6 @@
+ // Asynchronous file dialogs: routing (async backend, then native panel) and
+ // one-shot delivery through the caller's MainThreadScope. The panels
+-// themselves live in platform/mac/file_dialog_async_mac.mm.
++// themselves live in platform/{mac,linux}.
+ 
+ #include <pulp/platform/file_dialog.hpp>
+ 
+@@ -41,8 +41,53 @@ DialogSession settle(MainThreadScope& scope,
+     return DialogSession(state);
+ }
+ 
++// Whether a completion can reach the main thread through `scope`. Without that
++// (a Linux program with no registered HostRunLoop) a dialog on another thread
++// would run the caller's completion there, so the call blocks instead.
++bool can_post(MainThreadScope& scope) {
++    return scope.handle().post([] {});
++}
++
++std::vector<std::string> one(std::optional<std::string> path) {
++    if (!path)
++        return {};
++    return {std::move(*path)};
++}
++
++// The blocking dialogs, which show nothing until a host installs a backend.
++std::vector<std::string> open_blocking(MainThreadScope& scope, const FileDialog::OpenRequest& r) {
++    if (!scope.handle().alive())
++        return {}; // being destroyed, not merely without a loop
++    if (r.choose_files)
++        return r.multiple ? FileDialog::open_files(r.title, r.filters, r.default_path)
++                          : one(FileDialog::open_file(r.title, r.filters, r.default_path));
++    if (r.choose_directories)
++        return r.multiple ? FileDialog::choose_folders(r.title, r.default_path)
++                          : one(FileDialog::choose_folder(r.title, r.default_path));
++    return {};
++}
++
++std::optional<std::string> save_blocking(MainThreadScope& scope, const FileDialog::SaveRequest& r) {
++    if (!scope.handle().alive())
++        return std::nullopt;
++    return FileDialog::save_file(r.title, r.filters, r.default_path, r.default_name);
++}
++
+ } // namespace
+ 
++std::pair<std::optional<std::string>, std::string> detail::copy_to_chosen(const std::string& source,
++                                                                          std::string destination) {
++    const auto utf8 = [](const std::string& s) {
++        return std::filesystem::path(std::u8string(s.begin(), s.end()));
++    };
++    std::error_code ec;
++    std::filesystem::copy_file(utf8(source), utf8(destination),
++                               std::filesystem::copy_options::overwrite_existing, ec);
++    if (ec)
++        return {std::nullopt, ec.message()};
++    return {std::move(destination), {}};
++}
++
+ void FileDialog::set_async_backend(AsyncBackend backend) {
+     std::lock_guard<std::mutex> lock(g_async_mutex);
+     g_async_backend = std::move(backend);
+@@ -84,6 +129,11 @@ DialogSession FileDialog::open_async(MainThreadScope& scope, NativeViewHandle pa
+         }
+         return settle<Result>(scope, state, finish, {});
+     }
++    if (!can_post(scope)) {
++        finish(open_blocking(scope, request));
++        return DialogSession(state);
++    }
++    state->off_main_thread = true;
+     state->close = detail::present_native_open(
+         parent, request, [finish](Result paths) { finish(std::move(paths)); });
+     return settle<Result>(scope, state, finish, {});
+@@ -109,6 +159,11 @@ DialogSession FileDialog::save_async(MainThreadScope& scope, NativeViewHandle pa
+         }
+         return settle<Result>(scope, state, finish, std::nullopt);
+     }
++    if (!can_post(scope)) {
++        finish(save_blocking(scope, request));
++        return DialogSession(state);
++    }
++    state->off_main_thread = true;
+     state->close = detail::present_native_save(
+         parent, request, std::nullopt,
+         [finish](Result path, std::string) { finish(std::move(path)); });
+@@ -136,13 +191,7 @@ FileDialog::save_copy_async(MainThreadScope& scope, NativeViewHandle parent,
+                     finish({std::nullopt, {}});
+                     return;
+                 }
+-                std::error_code ec;
+-                std::filesystem::copy_file(source_path, *path,
+-                                           std::filesystem::copy_options::overwrite_existing, ec);
+-                if (ec)
+-                    finish({std::nullopt, ec.message()});
+-                else
+-                    finish({std::move(path), {}});
++                finish(detail::copy_to_chosen(source_path, std::move(*path)));
+             });
+             auto cancel = backend.cancel;
+             state->close = [cancel, finish] {
+@@ -153,6 +202,12 @@ FileDialog::save_copy_async(MainThreadScope& scope, NativeViewHandle parent,
+         }
+         return settle<Result>(scope, state, finish, {std::nullopt, {}});
+     }
++    if (!can_post(scope)) {
++        auto path = save_blocking(scope, request);
++        finish(path ? detail::copy_to_chosen(source_path, std::move(*path)) : Result{});
++        return DialogSession(state);
++    }
++    state->off_main_thread = true;
+     state->close =
+         detail::present_native_save(parent, request, std::move(source_path),
+                                     [finish](std::optional<std::string> path, std::string error) {
+diff --git a/core/platform/src/platform_dialogs_stub.cpp b/core/platform/src/platform_dialogs_stub.cpp
+index 91a7b6ce5374954fd0bb9b24e336f01754f9b236..12b66db385b9315eab1e0b87ef407e77fde7dae0 100644
+--- a/core/platform/src/platform_dialogs_stub.cpp
++++ b/core/platform/src/platform_dialogs_stub.cpp
+@@ -1,4 +1,6 @@
+-// Platforms without native asynchronous dialogs, alerts or a URL opener:
++// Platforms without native asynchronous dialogs, alerts or a URL opener.
++// Linux has its own file dialogs and URL opener (platform/linux) and takes only
++// the alert, menu and content-type stubs here:
+ // every backend reports that it cannot show anything, and the common code
+ // delivers the empty or "unavailable" result: posted on platforms with a
+ // main-thread backend, inline on those without one.
+@@ -20,6 +22,7 @@ std::function<void()> present_native_alert(NativeViewHandle, const AlertRequest&
+     return {};
+ }
+ 
++#if !defined(__linux__) || defined(__ANDROID__)
+ std::function<void()> present_native_open(NativeViewHandle, const FileDialog::OpenRequest&,
+                                           std::function<void(std::vector<std::string>)>) {
+     return {};
+@@ -31,16 +34,17 @@ present_native_save(NativeViewHandle, const FileDialog::SaveRequest&, std::optio
+     return {};
+ }
+ 
++bool native_open_url(const std::string&) {
++    return false;
++}
++#endif
++
+ std::function<void()> present_native_menu(MainThreadScope&, const MenuAnchor&, MenuModel,
+                                           MenuPlacement, std::function<void(std::optional<int>)>,
+                                           std::shared_ptr<void>&) {
+     return {};
+ }
+ 
+-bool native_open_url(const std::string&) {
+-    return false;
+-}
+-
+ std::vector<std::string> native_content_type_ids(const std::vector<FileFilter>&) {
+     return {};
+ }
+diff --git a/core/platform/src/reveal_in_file_manager.cpp b/core/platform/src/reveal_in_file_manager.cpp
+index c33b40d6f11c9256d3f47324a0254dacb8f899eb..dc458e433e02493b0b07d4ddfb646c48d6080e0c 100644
+--- a/core/platform/src/reveal_in_file_manager.cpp
++++ b/core/platform/src/reveal_in_file_manager.cpp
+@@ -71,7 +71,11 @@ RevealOutcome reveal_in_file_manager(const std::filesystem::path& path) {
+     options.timeout_ms = 5000;
+     options.capture_stdout = false;
+     options.capture_stderr = false;
+-    const ProcessResult result = ChildProcess::run("xdg-open", {folder.string()}, options);
++    // Without the host's LD_LIBRARY_PATH: a file manager that loads the
++    // libraries a host bundles can die at start.
++    const ProcessResult result = ChildProcess::run(
++        "/bin/sh", {"-c", "unset LD_LIBRARY_PATH; exec xdg-open \"$1\"", "sh", folder.string()},
++        options);
+     if (result.timed_out)
+         return RevealOutcome::failed;
+     // 127 / -1: the launcher is absent, which is "no file manager", not a failure.
+diff --git a/core/view/src/file_browser.cpp b/core/view/src/file_browser.cpp
+index da070222a4a3c5b5624c2b4cbe8fe4bad6c96859..63013aaff71a7d0c86e8683ec963302bdff93d34 100644
+--- a/core/view/src/file_browser.cpp
++++ b/core/view/src/file_browser.cpp
+@@ -193,12 +193,13 @@ void ContentSharer::share_text(const std::string&, void*) {}
+ #else
+ 
+ void ContentSharer::share_file(const std::filesystem::path& file, void*) {
+-    // posix_spawnp with xdg-open — uses PATH lookup, no hardcoded path
++    // xdg-open from PATH, without the host's LD_LIBRARY_PATH: an application
++    // that loads the libraries a host bundles can die at start.
+     std::string path = file.string();
+-    const char* argv[] = {"xdg-open", path.c_str(), nullptr};
++    const char* argv[] = {"sh", "-c",         "unset LD_LIBRARY_PATH; exec xdg-open \"$1\"",
++                          "sh", path.c_str(), nullptr};
+     pid_t pid;
+-    posix_spawnp(&pid, "xdg-open", nullptr, nullptr,
+-                const_cast<char**>(argv), environ);
++    posix_spawnp(&pid, "/bin/sh", nullptr, nullptr, const_cast<char**>(argv), environ);
+ }
+ 
+ void ContentSharer::share_text(const std::string&, void*) {}
+diff --git a/docs/reference/modules.md b/docs/reference/modules.md
+index 42f0785ec5dae2cee863da35f95a1693d2fe0abc..9d498b1273064eff1949342ce934900f9bfdfe12 100644
+--- a/docs/reference/modules.md
++++ b/docs/reference/modules.md
+@@ -21,9 +21,9 @@ use without hard-coding macOS, Windows, Linux, iOS, or Web behavior.
+ | Platform detection | `detect.hpp` | Compile-time and runtime platform checks |
+ | Native handles | `native_handle.hpp` | Typed OS window/device handles for adapters |
+ | Clipboard | `clipboard.hpp` | Cross-platform text clipboard access where implemented |
+-| File dialogs | `file_dialog.hpp` | Native open/save panels where implemented. `open_async` / `save_async` / `save_copy_async` are non-blocking sheets on the parent view's window, with one completion on the main thread that is dropped if the `MainThreadScope` dies first; `set_async_backend` lets a host or test supply them |
++| File dialogs | `file_dialog.hpp` | Native open/save panels where implemented. `open_async` / `save_async` / `save_copy_async` do not block the caller: a sheet on the parent view's window on macOS, and the desktop portal's dialog on Linux (nothing is shown where no portal runs). Each has one completion on the main thread that is dropped if the `MainThreadScope` dies first, which also closes the dialog. On Linux without a registered host loop the call blocks and uses the backend a standalone host installed; `set_async_backend` lets a host or test supply them |
+ | Alerts | `alert.hpp` | `show_alert_async`: an OK, OK/Cancel or Yes/No alert as a sheet on the parent view's window (NSAlert on macOS), with its result delivered asynchronously; `unavailable` without a window or a native backend. Where the platform has no main-thread backend (`main_thread_supported() == false`, so off Apple without a registered host loop), results are delivered inline instead of posted |
+-| Open URL | `open_url.hpp` | Opens http, https and mailto links in the default application; refuses every other scheme |
++| Open URL | `open_url.hpp` | Opens http, https and mailto links in the default application (macOS, and Linux through `xdg-open`, which does not get the host's `LD_LIBRARY_PATH`); refuses every other scheme |
+ | Outbound file drag | `file_drag.hpp` | `begin_file_drag` drags existing files out of any native view (macOS: an NSDraggingSession) from inside a pointer-down or drag handler, offering copy and/or move with an optional drag image, and reports the destination's operation once on the main thread. `set_file_drag_recorder` records the request instead, so automation and tests can start a drag without a pointer event |
+ | Popup windows | `popup_window.hpp` | `PopupWindow::open` gives a borderless child window anchored to a rectangle in an editor view, placed below or above it on that view's screen, with a layer-backed content view to draw into (combo lists that must look like the product). It closes on an outside click (consumed, so it never reaches the editor), Escape, focus loss or the parent closing, and silently when its `MainThreadScope` dies |
+ | Popup menus | `popup_menu.hpp` | Native menus. `show_menu_async` (preferred in editors) opens an anchored NSMenu at least as wide as its anchor, with submenus, check marks and per-row text colour, without blocking the caller; the choice arrives once on the main thread and is dropped if the `MainThreadScope` dies. The synchronous `PopupMenu::show` / `show_at_view` block until the menu closes and return the chosen id |
+diff --git a/test/cmake/core_runtime_canvas_signal_tests.cmake b/test/cmake/core_runtime_canvas_signal_tests.cmake
+index 9761c58edd028dfd574cf7eaf7c27564395fb0fa..4b608d454c6abe6d34eadf8fd98d66fdf1062cab 100644
+--- a/test/cmake/core_runtime_canvas_signal_tests.cmake
++++ b/test/cmake/core_runtime_canvas_signal_tests.cmake
+@@ -1510,6 +1510,12 @@ pulp_add_test_suite(pulp-test-platform-dialog-delivery
+ target_include_directories(pulp-test-platform-dialog-delivery PRIVATE
+     ${CMAKE_SOURCE_DIR}/core/platform/src)
+ 
++# Links and asynchronous file dialogs through the real platform code.
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++    pulp_add_test_suite(pulp-test-linux-native-dialogs
++        LIBRARIES pulp::platform)
++endif()
++
+ # D-Bus client + Linux xdg-desktop-portal file-dialog backend
+ pulp_add_test_suite(pulp-test-dbus GROUP pulp-test-group-core-platform
+     LIBRARIES pulp::platform)
+diff --git a/test/ctest_script_inputs/executables/pulp-test-linux-native-dialogs.json b/test/ctest_script_inputs/executables/pulp-test-linux-native-dialogs.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..f76b678095a6e3d6033cb661930f2b69ed9bc898
+--- /dev/null
++++ b/test/ctest_script_inputs/executables/pulp-test-linux-native-dialogs.json
+@@ -0,0 +1,4 @@
++{
++ "name": "pulp-test-linux-native-dialogs",
++ "scanned": true
++}
+diff --git a/test/test_cli_project_command.cpp b/test/test_cli_project_command.cpp
+index 0a03b3d953d8aea9f0631fa2811ff758fe165686..70d02aa0e4aeb3d649e01439aa7ef7ff8e2eb979 100644
+--- a/test/test_cli_project_command.cpp
++++ b/test/test_cli_project_command.cpp
+@@ -1438,6 +1438,28 @@ TEST_CASE("resolve_standalone_sdk handles custom sdk_path and checkout local cac
+     REQUIRE(installed_checkout->detail.find("(local cache)") != std::string::npos);
+ }
+ 
++#ifndef _WIN32
++TEST_CASE("a missing git-lfs does not stop a project that uses an installed SDK",
++          "[project-command][doctor][create]") {
++    TempDir tmp;
++    // Nothing on PATH and nothing in ~/.local/bin, so git-lfs is missing.
++    ScopedEnv path("PATH", tmp.path.string());
++    ScopedEnv home("HOME", tmp.path.string());
++
++    const auto sdk_checks = run_doctor_checks({}, true, "git-lfs");
++    const auto& for_sdk = require_doctor_check(sdk_checks, "git-lfs");
++    REQUIRE_FALSE(for_sdk.passed);
++    REQUIRE_FALSE(for_sdk.fix.empty());
++    REQUIRE_FALSE(doctor_check_gates_project_creation(for_sdk));
++
++    // A source checkout still needs it.
++    const auto checkout_checks = run_doctor_checks(tmp.path, false, "git-lfs");
++    const auto& for_checkout = require_doctor_check(checkout_checks, "git-lfs");
++    REQUIRE_FALSE(for_checkout.passed);
++    REQUIRE(doctor_check_gates_project_creation(for_checkout));
++}
++#endif
++
+ TEST_CASE("doctor reports a missing configured MCP path without claiming it was found",
+           "[project-command][doctor][mcp]") {
+     TempDir tmp;
+diff --git a/test/test_linux_native_dialogs.cpp b/test/test_linux_native_dialogs.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..70c1092c43e62089237b297b079d17d5eecbbfc1
+--- /dev/null
++++ b/test/test_linux_native_dialogs.cpp
+@@ -0,0 +1,399 @@
++// Links and asynchronous file dialogs on Linux, against a stand-in xdg-open on
++// PATH and a stand-in desktop portal on the session bus. The portal tests need
++// a bus of their own: run them under `dbus-run-session`.
++
++#include <pulp/platform/dbus.hpp>
++#include <pulp/platform/file_dialog.hpp>
++#include <pulp/platform/main_thread.hpp>
++#include <pulp/platform/open_url.hpp>
++#include <pulp/platform/reveal_in_file_manager.hpp>
++
++#include <catch2/catch_test_macros.hpp>
++
++#include <poll.h>
++#include <unistd.h>
++
++#include <atomic>
++#include <chrono>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <map>
++#include <mutex>
++#include <optional>
++#include <string>
++#include <thread>
++#include <vector>
++
++using namespace pulp::platform;
++using namespace std::chrono_literals;
++namespace fs = std::filesystem;
++
++namespace {
++
++template <typename Pred> bool wait_until(Pred done, std::chrono::milliseconds limit = 10s) {
++    const auto deadline = std::chrono::steady_clock::now() + limit;
++    while (!done()) {
++        if (std::chrono::steady_clock::now() > deadline)
++            return false;
++        std::this_thread::sleep_for(5ms);
++    }
++    return true;
++}
++
++class ScopedEnv {
++  public:
++    ScopedEnv(const char* name, const std::string& value) : name_(name) {
++        if (const char* old = std::getenv(name))
++            old_ = old;
++        ::setenv(name, value.c_str(), 1);
++    }
++    ~ScopedEnv() {
++        if (old_)
++            ::setenv(name_, old_->c_str(), 1);
++        else
++            ::unsetenv(name_);
++    }
++
++  private:
++    const char* name_;
++    std::optional<std::string> old_;
++};
++
++// A directory whose xdg-open writes its argument and LD_LIBRARY_PATH to a file.
++struct FakeOpener {
++    fs::path dir = fs::temp_directory_path() / ("pulp-xdg-open-" + std::to_string(::getpid()));
++    fs::path log = dir / "log";
++    FakeOpener() {
++        fs::create_directories(dir);
++        std::ofstream(dir / "xdg-open")
++            << "#!/bin/sh\n"
++            << "printf '%s|%s' \"$1\" \"${LD_LIBRARY_PATH-unset}\" > '" << log.string()
++            << ".part'\nmv '" << log.string() << ".part' '" << log.string() << "'\n";
++        fs::permissions(dir / "xdg-open", fs::perms::owner_all);
++    }
++    ~FakeOpener() {
++        std::error_code ec;
++        fs::remove_all(dir, ec);
++    }
++    std::string wait_for_log() const {
++        wait_until([&] { return fs::exists(log); });
++        std::ifstream in(log);
++        return {std::istreambuf_iterator<char>(in), {}};
++    }
++};
++
++// A host's UI loop that only watches descriptors, which is what a posted
++// completion needs.
++class FdLoop final : public HostRunLoop {
++  public:
++    bool on_ui_thread() const override {
++        return std::this_thread::get_id() == ui_;
++    }
++    std::uint64_t add_timer(std::chrono::milliseconds, std::function<void()>) override {
++        return next_++;
++    }
++    void remove_timer(std::uint64_t) override {}
++    std::uint64_t add_fd(int fd, std::function<void()> readable) override {
++        fds_[next_] = {fd, std::move(readable)};
++        return next_++;
++    }
++    void remove_fd(std::uint64_t id) override {
++        fds_.erase(id);
++    }
++
++    void poll_once() {
++        const auto fds = fds_; // a callback may remove its own entry
++        for (const auto& [id, entry] : fds) {
++            pollfd p{entry.first, POLLIN, 0};
++            if (fds_.count(id) != 0 && ::poll(&p, 1, 0) > 0)
++                entry.second();
++        }
++    }
++
++  private:
++    std::thread::id ui_ = std::this_thread::get_id();
++    std::map<std::uint64_t, std::pair<int, std::function<void()>>> fds_;
++    std::uint64_t next_ = 1;
++};
++
++struct RegisteredLoop {
++    FdLoop loop;
++    HostRunLoopToken token = register_host_run_loop(loop);
++    ~RegisteredLoop() {
++        withdraw();
++    }
++    void withdraw() {
++        if (token != 0)
++            unregister_host_run_loop(token);
++        token = 0;
++    }
++    template <typename Pred> bool run_until(Pred done) {
++        return wait_until([&] {
++            loop.poll_once();
++            return done();
++        });
++    }
++};
++
++// Owns org.freedesktop.portal.Desktop and answers FileChooser calls the way
++// the real portal does: a request path at once, the choice later as a signal.
++class FakePortal {
++  public:
++    enum class Answer { choose, dismiss, wait };
++
++    std::atomic<bool> asked{false};
++    std::atomic<bool> closed{false};
++    std::atomic<bool> answered{false};
++
++    explicit FakePortal(Answer answer, std::vector<std::string> uris = {})
++        : answer_(answer), uris_(std::move(uris)) {
++        usable_ = bus_.connect_session() && own_name() &&
++                  bus_.register_object(kDesktop, [this](DBus::CallContext& c) { return ask(c); }) &&
++                  bus_.register_object(kRequest, [this](DBus::CallContext& c) {
++                      closed = c.member() == "Close";
++                      c.reply();
++                      return true;
++                  });
++        if (usable_)
++            thread_ = std::thread([this] { serve(); });
++    }
++    ~FakePortal() {
++        stop_ = true;
++        if (thread_.joinable())
++            thread_.join();
++    }
++    void answer(Answer answer) {
++        answer_ = answer;
++    }
++    bool usable() const {
++        return usable_;
++    }
++    std::string method() {
++        std::lock_guard lock(mutex_);
++        return method_;
++    }
++    std::string title() {
++        std::lock_guard lock(mutex_);
++        return title_;
++    }
++    std::vector<std::string> options() {
++        std::lock_guard lock(mutex_);
++        return options_;
++    }
++
++  private:
++    static constexpr const char* kDesktop = "/org/freedesktop/portal/desktop";
++    static constexpr const char* kRequest = "/org/freedesktop/portal/desktop/request/t/1";
++
++    bool own_name() {
++        return bus_.call_method(
++                   "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
++                   "RequestName",
++                   [](DBus::Writer& w) {
++                       w.append_string("org.freedesktop.portal.Desktop");
++                       w.append_uint32(4); // do not queue behind a real portal
++                   },
++                   [this](DBus::Reader& r) { r.read_uint32(owned_); }, 2000) &&
++               owned_ == 1;
++    }
++
++    bool ask(DBus::CallContext& call) {
++        {
++            std::lock_guard lock(mutex_);
++            method_ = call.member();
++            std::string parent;
++            DBus::Reader options, entry;
++            call.args().read_string(parent);
++            call.args().read_string(title_);
++            if (call.args().recurse(options)) {
++                do {
++                    std::string key;
++                    if (options.recurse(entry) && entry.read_string(key))
++                        options_.push_back(key);
++                } while (options.next());
++            }
++        }
++        DBus::Writer reply = call.reply();
++        reply.append_object_path(kRequest);
++        asked = true;
++        return true;
++    }
++
++    void serve() {
++        while (!stop_) {
++            bus_.dispatch(10);
++            if (!asked || answered || answer_ == Answer::wait)
++                continue;
++            bus_.emit_signal(kRequest, "org.freedesktop.portal.Request", "Response",
++                             [this](DBus::Writer& w) { respond(w); });
++            answered = true;
++        }
++    }
++
++    void respond(DBus::Writer& w) {
++        w.append_uint32(answer_ == Answer::choose ? 0 : 1);
++        auto results = w.open_array("{sv}");
++        auto list = w.sub(results);
++        if (answer_ == Answer::choose) {
++            auto entry = list.open_dict_entry();
++            auto pair = list.sub(entry);
++            pair.append_string("uris");
++            auto variant = pair.open_variant("as");
++            auto value = pair.sub(variant);
++            auto array = value.open_array("s");
++            auto items = value.sub(array);
++            for (const auto& uri : uris_)
++                items.append_string(uri);
++            value.close_container(array);
++            pair.close_container(variant);
++            list.close_container(entry);
++        }
++        w.close_container(results);
++    }
++
++    DBus bus_;
++    std::atomic<Answer> answer_;
++    std::vector<std::string> uris_;
++    unsigned owned_ = 0;
++    bool usable_ = false;
++    std::atomic<bool> stop_{false};
++    std::mutex mutex_;
++    std::string method_, title_;
++    std::vector<std::string> options_;
++    std::thread thread_;
++};
++
++#define REQUIRE_PORTAL(portal)                                                                     \
++    if (!(portal).usable())                                                                        \
++    SKIP("needs a session bus without a portal (run under dbus-run-session)")
++
++} // namespace
++
++TEST_CASE("open_url starts xdg-open without the host's library path", "[platform][open-url]") {
++    FakeOpener opener;
++    ScopedEnv path("PATH", opener.dir.string() + ":/usr/bin:/bin");
++    ScopedEnv libraries("LD_LIBRARY_PATH", "/host/bundled/lib");
++    // The quoting would show if the URL were ever part of a command line.
++    const std::string url = "https://example.com/?a=1&b=$(id)'\"";
++    REQUIRE(open_url(url) == OpenUrlResult::opened);
++    REQUIRE(opener.wait_for_log() == url + "|unset");
++}
++
++TEST_CASE("open_url reports a missing xdg-open", "[platform][open-url]") {
++    ScopedEnv path("PATH", "/nonexistent");
++    REQUIRE(open_url("https://example.com") == OpenUrlResult::failed);
++}
++
++TEST_CASE("reveal starts xdg-open without the host's library path", "[platform][reveal]") {
++    FakeOpener opener;
++    ScopedEnv path("PATH", opener.dir.string() + ":/usr/bin:/bin");
++    ScopedEnv libraries("LD_LIBRARY_PATH", "/host/bundled/lib");
++    REQUIRE(reveal_in_file_manager(opener.dir / "xdg-open") ==
++            RevealOutcome::opened_containing_folder);
++    REQUIRE(opener.wait_for_log() == opener.dir.string() + "|unset");
++}
++
++TEST_CASE("open_async asks the portal and posts the choice", "[platform][file-dialog][portal]") {
++    FakePortal portal(FakePortal::Answer::choose, {"file:///tmp/a%20b.wav", "file:///tmp/c.wav"});
++    REQUIRE_PORTAL(portal);
++    RegisteredLoop host;
++    MainThreadScope scope;
++    int calls = 0;
++    bool on_ui = false;
++    std::vector<std::string> got;
++    FileDialog::OpenRequest request;
++    request.title = "Load samples";
++    request.multiple = true;
++    auto session = FileDialog::open_async(scope, nullptr, request, [&](std::vector<std::string> p) {
++        ++calls;
++        on_ui = host.loop.on_ui_thread();
++        got = std::move(p);
++    });
++    REQUIRE(calls == 0);
++    REQUIRE(host.run_until([&] { return calls > 0; }));
++    REQUIRE(calls == 1);
++    REQUIRE(on_ui);
++    REQUIRE(got == std::vector<std::string>{"/tmp/a b.wav", "/tmp/c.wav"});
++    REQUIRE(portal.method() == "OpenFile");
++    REQUIRE(portal.title() == "Load samples");
++    REQUIRE(portal.options() == std::vector<std::string>{"multiple"});
++}
++
++TEST_CASE("open_async asks the portal for a folder", "[platform][file-dialog][portal]") {
++    FakePortal portal(FakePortal::Answer::choose, {"file:///tmp/samples"});
++    REQUIRE_PORTAL(portal);
++    RegisteredLoop host;
++    MainThreadScope scope;
++    std::optional<std::vector<std::string>> got;
++    FileDialog::OpenRequest request;
++    request.choose_files = false;
++    request.choose_directories = true;
++    auto session = FileDialog::open_async(scope, nullptr, request,
++                                          [&](std::vector<std::string> p) { got = std::move(p); });
++    REQUIRE(host.run_until([&] { return got.has_value(); }));
++    REQUIRE(*got == std::vector<std::string>{"/tmp/samples"});
++    REQUIRE(portal.options() == std::vector<std::string>{"directory"});
++}
++
++TEST_CASE("a dismissed portal dialog answers with nothing", "[platform][file-dialog][portal]") {
++    FakePortal portal(FakePortal::Answer::dismiss);
++    REQUIRE_PORTAL(portal);
++    RegisteredLoop host;
++    MainThreadScope scope;
++    int calls = 0;
++    std::optional<std::string> got{"sentinel"};
++    FileDialog::SaveRequest request;
++    request.default_name = "take.wav";
++    auto session =
++        FileDialog::save_async(scope, nullptr, request, [&](std::optional<std::string> p) {
++            ++calls;
++            got = std::move(p);
++        });
++    REQUIRE(host.run_until([&] { return calls > 0; }));
++    REQUIRE_FALSE(got.has_value());
++    REQUIRE(portal.method() == "SaveFile");
++    REQUIRE(portal.options() == std::vector<std::string>{"current_name"});
++}
++
++TEST_CASE("closing the scope closes the portal's dialog and drops the answer",
++          "[platform][file-dialog][portal]") {
++    FakePortal portal(FakePortal::Answer::wait);
++    REQUIRE_PORTAL(portal);
++    RegisteredLoop host;
++    int calls = 0;
++    {
++        MainThreadScope scope;
++        auto session = FileDialog::open_async(scope, nullptr, FileDialog::OpenRequest{},
++                                              [&](std::vector<std::string>) { ++calls; });
++        REQUIRE(host.run_until([&] { return portal.asked.load(); }));
++        // The call returned, so the host's loop runs while the dialog is up.
++        host.loop.poll_once();
++        REQUIRE(calls == 0);
++    }
++    REQUIRE(portal.closed);
++    host.loop.poll_once();
++    REQUIRE(calls == 0);
++}
++
++TEST_CASE("an answer after the host withdrew its loop never runs on the dialog's thread",
++          "[platform][file-dialog][portal]") {
++    FakePortal portal(FakePortal::Answer::wait, {"file:///tmp/late.wav"});
++    REQUIRE_PORTAL(portal);
++    RegisteredLoop host;
++    std::atomic<int> calls{0};
++    {
++        MainThreadScope scope;
++        auto session = FileDialog::open_async(scope, nullptr, FileDialog::OpenRequest{},
++                                              [&](std::vector<std::string>) { ++calls; });
++        REQUIRE(host.run_until([&] { return portal.asked.load(); }));
++        host.withdraw();
++        portal.answer(FakePortal::Answer::choose);
++        REQUIRE(wait_until([&] { return portal.answered.load(); }));
++        // The session closes when the answer has arrived and been dropped.
++        REQUIRE(wait_until([&] { return !session.open(); }));
++        REQUIRE(calls == 0);
++    }
++    REQUIRE(calls == 0);
++}
+diff --git a/test/test_platform_dialog_delivery.cpp b/test/test_platform_dialog_delivery.cpp
+index 904890541f04e762eb1e550eb3e7dadad330a275..4da4ebae893868da1aa1ba3a663b16378fb9ec94 100644
+--- a/test/test_platform_dialog_delivery.cpp
++++ b/test/test_platform_dialog_delivery.cpp
+@@ -186,3 +186,21 @@ TEST_CASE("a menu still showing is cancelled by scope teardown", "[platform][dia
+     set_menu_presenter({});
+     REQUIRE(cancels == 1);
+ }
++
++TEST_CASE("the scope keeps a dialog whose session was dropped", "[platform][dialog-delivery]") {
++    std::weak_ptr<detail::DialogSessionState> watch;
++    int closed = 0;
++    {
++        MainThreadScope scope;
++        auto state = std::make_shared<detail::DialogSessionState>();
++        state->close = [&] { ++closed; };
++        detail::bind_to_scope(scope, state);
++        watch = state;
++        state.reset();
++        // Otherwise a dialog's own thread could be left with the last reference.
++        REQUIRE_FALSE(watch.expired());
++        REQUIRE(closed == 0);
++    }
++    REQUIRE(closed == 1);
++    REQUIRE(watch.expired());
++}
+diff --git a/tools/cli/cli_doctor_helpers.cpp b/tools/cli/cli_doctor_helpers.cpp
+index 6152659146f5625cb5b4f2e6440fb166ad42b1a1..8f587b07fedb92f7f918f8bcaa9471c64a5cbdc8 100644
+--- a/tools/cli/cli_doctor_helpers.cpp
++++ b/tools/cli/cli_doctor_helpers.cpp
+@@ -292,6 +292,9 @@ std::vector<DoctorCheck> run_doctor_checks(const fs::path& active_root, bool sta
+     // 4. git-lfs
+     if (doctor_check_matches_only_filter(only_filter, "git-lfs")) {
+         DoctorCheck c{"git-lfs", false, {}, {}};
++        // Only a Pulp source checkout can hold LFS files. A project built from
++        // an installed SDK has none, so a missing git-lfs must not stop it.
++        c.optional = repo_root.empty();
+         auto ver = first_line(exec_output("git lfs version 2>&1"));
+ #if !defined(_WIN32)
+         if (ver.empty() || ver.find("git-lfs") == std::string::npos) {
