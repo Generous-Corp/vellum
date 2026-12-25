@@ -65,9 +65,10 @@ METADATA_SCHEMA = "vellum.gpu-runtime-artifact.v1"
 METADATA_NAME = "gpu-runtime-artifact.json"
 PACKAGE_DIR = "lib/cmake/VellumGpuRuntime"
 LOCK_MEMBER = f"{PACKAGE_DIR}/renderer-lock.json"
-# Each macOS target's architecture. Both ship the Dawn library of the lock's
-# `macos-arm64` asset, which holds both architectures.
-ARCHITECTURES = {"darwin-arm64": "arm64", "darwin-x64": "x86_64"}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sdk_release_matrix import COMPANION_TARGETS
+
+ARCHITECTURES = {target: row[0] for target, row in COMPANION_TARGETS.items()}
 LOCK_PLATFORM = "macos-arm64"
 NAME = re.compile(rf"^vellum-gpu-runtime-([0-9]+\.[0-9]+\.[0-9]+)-({'|'.join(ARCHITECTURES)})\.tar\.gz$")
 HEADER = re.compile(r"^include/gpu_runtime/(?:[a-z0-9_]+/)*[a-z0-9_]+\.hpp$")
@@ -502,7 +503,7 @@ def verify(archive: Path, repo: Path | None,
     lock = json.loads(files[LOCK_MEMBER])
     require(metadata.get("renderer_milestone") == lock.get("milestone"),
             "artifact record names a different renderer milestone than its lock")
-    platform = (lock.get("platforms") or {}).get(LOCK_PLATFORM, {})
+    platform = (lock.get("platforms") or {}).get(COMPANION_TARGETS[target][1], {})
     require(sha256_bytes(files[DAWN_MEMBER]) == (platform.get("archives") or {}).get(
                 "libdawn_combined.a"),
             "shipped libdawn_combined.a is not the library the renderer lock names")

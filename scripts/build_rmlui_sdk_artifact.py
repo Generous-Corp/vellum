@@ -38,6 +38,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 import pinned_cmake  # noqa: E402
 from build_gpu_runtime_artifact import (  # noqa: E402
     GENERATOR,
+    COMPANION_TARGETS,
     MACOS_ARCHITECTURES,
     macos_architecture,
     normalize_library,
@@ -182,6 +183,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     version = vellum_version(repo)
     target = args.target or target_name()
     architecture = macos_architecture(target, "RmlUi SDK")
+    if COMPANION_TARGETS[target][2] != "Metal":
+        raise ArtifactError(f"no standalone RmlUi Metal renderer for {target}")
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 

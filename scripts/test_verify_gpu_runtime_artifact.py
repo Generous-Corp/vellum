@@ -120,12 +120,25 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
         result = verifier.verify(self.archive(name, lambda m: m.update(target="darwin-x64")), None, None)
         self.assertEqual(result["target"], "darwin-x64")
 
+    def test_universal_archive_identity_and_exact_slices(self) -> None:
+        name = builder.archive_name(VERSION, "darwin-universal")
+        result = verifier.verify(self.archive(name, lambda m: m.update(target="darwin-universal")), None, None)
+        self.assertEqual(result["target"], "darwin-universal")
+        for found in ("arm64 x86_64", "x86_64 arm64", "arm64", "x86_64", "arm64 arm64"):
+            with self.subTest(found=found), mock.patch.object(builder.subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], 0, found, "")):
+                if set(found.split()) == {"arm64", "x86_64"}:
+                    builder.require_architecture(Path("library.a"), "arm64;x86_64")
+                else:
+                    with self.assertRaises(builder.ArtifactError):
+                        builder.require_architecture(Path("library.a"), "arm64;x86_64")
+
     def test_a_record_of_the_other_architecture_is_refused(self) -> None:
         self.assert_refused(self.archive(builder.archive_name(VERSION, "darwin-x64")),
                             "artifact record target differs from the name")
 
     def test_a_name_for_a_target_without_a_package_is_refused(self) -> None:
-        for target in ("darwin-x86_64", "darwin-universal", "linux-x64", "darwin-arm64-x64"):
+        for target in ("darwin-x86_64", "linux-x64", "darwin-arm64-x64"):
             with self.subTest(target=target):
                 self.assert_refused(self.archive(builder.archive_name(VERSION, target)), "archive name is not")
 
@@ -150,6 +163,56 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(builder.ArtifactError, "not x86_64"):
                         builder.require_architecture(Path("lib.a"), "x86_64")
+
+    def test_fat_library_normalizes_each_slice_before_reassembly(self) -> None:
+        library = self.root / "fat.a"
+        header = b"object/".ljust(16) + b"123".ljust(12) + b"42".ljust(6) * 2
+        header += b"100755".ljust(8) + b"2".ljust(10) + b"`\n"
+        thin_bytes = b"!<arch>\n" + header + b"xx"
+        library.write_bytes(b"fat input")
+        normalized = []
+        def run(command):
+            if "-thin" in command:
+                Path(command[-1]).write_bytes(thin_bytes)
+            else:
+                normalized.extend(Path(name).read_bytes() for name in command[2:4])
+                Path(command[-1]).write_bytes(b"fat normalized")
+        with mock.patch.object(builder, "run", side_effect=run):
+            builder.normalize_library(library)
+        self.assertEqual(len(normalized), 2)
+        self.assertNotIn(b"100755", normalized[0])
+        self.assertIn(b"100644", normalized[0])
+        self.assertNotEqual(normalized[0], thin_bytes)
+        library.write_bytes(b"!<arch>\ninvalid")
+        with self.assertRaises(builder.ArtifactError):
+            builder.normalize_library(library)
+
+    def test_companion_reproducibility_refuses_a_different_second_build(self) -> None:
+        import build_release_companions as companions
+        for different in (False, True):
+            output = self.root / str(different)
+            builds = []
+            def run(command, **kwargs):
+                if "--output-dir" in command:
+                    directory = Path(command[command.index("--output-dir") + 1])
+                    directory.mkdir(parents=True, exist_ok=True)
+                    kind = "gpu-runtime" if "build_gpu_runtime" in command[1] else "rmlui-sdk"
+                    builds.append((kind, directory))
+                    data = b"different" if different and len(builds) == 2 else b"same"
+                    (directory / f"vellum-{kind}-{VERSION}-darwin-x64.tar.gz").write_bytes(data)
+                return subprocess.CompletedProcess(command, 0)
+            with mock.patch.object(companions, "vellum_version", return_value=VERSION), \
+                    mock.patch.object(companions.subprocess, "run", side_effect=run) as calls:
+                if different:
+                    with self.assertRaisesRegex(ValueError, "repeated builds differ"):
+                        companions.build(ROOT, output, Path("renderer"), "darwin-x64", "a" * 40, 2)
+                    self.assertEqual(calls.call_count, 2)
+                else:
+                    companions.build(ROOT, output, Path("renderer"), "darwin-x64", "a" * 40, 2)
+                    self.assertEqual(len(builds), 4)
+                    self.assertTrue((output / "vellum-rmlui-sdk.sha256").is_file())
+        with self.assertRaisesRegex(ValueError, "no companion build"):
+            companions.build(ROOT, self.root / "unknown", Path("renderer"), "linux-x64", "a" * 40, 2)
 
     def test_a_tampered_file_is_refused(self) -> None:
         archive = self.archive(metadata_edit=lambda m: m["files"][0].update(sha256="0" * 64))

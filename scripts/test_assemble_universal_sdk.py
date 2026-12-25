@@ -94,11 +94,21 @@ class UniversalAssemblyTest(unittest.TestCase):
                             rows["universal-assembly-verification.json"])
         self.assertEqual(rows["sdk-installed-validation-darwin-universal.json"],
                          matrix.trusted_leg(root, "darwin-universal") / "trusted-sdk-installed-validation.json")
-        self.assertEqual(matrix.archives("1.2.3", "darwin-x64"),
-                         ("vellum-sdk-1.2.3-darwin-x64.tar.gz",))
-        self.assertFalse(matrix.publication_contract("darwin-x64")["companions"])
-        self.assertFalse(matrix.publication_contract("darwin-universal")["companions"])
-        self.assertNotIn("vellum-gpu-runtime-1.2.3-darwin-universal.tar.gz", rows)
+        self.assertEqual(len(matrix.archives("1.2.3", "darwin-x64")), 3)
+        self.assertTrue(matrix.publication_contract("darwin-x64")["companions"])
+        self.assertTrue(matrix.publication_contract("darwin-universal")["companions"])
+        self.assertIn("vellum-gpu-runtime-1.2.3-darwin-universal.tar.gz", rows)
+
+    def test_one_table_row_selects_companions_without_claiming_a_metal_port(self):
+        with mock.patch.dict(matrix.COMPANION_TARGETS, {"linux-x64": ("x86_64", "linux-x64", None)}):
+            self.assertEqual(matrix.archives("1.2.3", "linux-x64"),
+                             ("vellum-sdk-1.2.3-linux-x64.tar.gz", "vellum-gpu-runtime-1.2.3-linux-x64.tar.gz"))
+            rows = matrix.asset_rows(self.root, "1.2.3", ["linux-x64"])
+            self.assertIn("gpu-runtime-verification-linux-x64.json", rows)
+            self.assertNotIn("rmlui-sdk-verification-linux-x64.json", rows)
+        self.assertEqual(matrix.archives("1.2.3", "linux-x64"), ("vellum-sdk-1.2.3-linux-x64.tar.gz",))
+        with self.assertRaisesRegex(ValueError, "no pinned-Skia SDK profile"):
+            matrix.publication_contract("unknown-cpu")
 
     def test_universal_slice_validation_covers_non_sdk_images(self):
         archive_path = self.root / "universal.tar.gz"

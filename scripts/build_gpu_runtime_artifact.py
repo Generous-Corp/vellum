@@ -33,6 +33,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 
 import pinned_cmake  # noqa: E402
+from sdk_release_matrix import COMPANION_TARGETS  # noqa: E402
 from build_sdk_artifact import (  # noqa: E402
     ArtifactError,
     normalize_static_archive,
@@ -58,10 +59,7 @@ DAWN_LIBRARY = "lib/libdawn_combined.a"
 DOC_DIR = "share/doc/VellumGpuRuntime"
 DOC_FILES = (f"{DOC_DIR}/LICENSE.md", f"{DOC_DIR}/NOTICE.md")
 DAWN_ARCHIVE = "libdawn_combined.a"
-# The macOS targets a companion package is built for, and Apple's name for each
-# one's architecture. Both take the lock's `macos-arm64` asset, whose archives
-# hold both architectures.
-MACOS_ARCHITECTURES = {"darwin-arm64": "arm64", "darwin-x64": "x86_64"}
+MACOS_ARCHITECTURES = {target: row[0] for target, row in COMPANION_TARGETS.items()}
 MACOS_LOCK_PLATFORM = "macos-arm64"
 APACHE_HEADING = "Apache License, Version 2.0"
 SKIA_HEADING = "Skia and skcms"
@@ -79,6 +77,16 @@ PACKAGE_FILES = (
 def normalize_library(path: Path) -> None:
     """normalize_static_archive, plus the member mode field, which Apple's ar
     copies from each object's st_mode and so differs with the host's umask."""
+    if not path.read_bytes().startswith(b"!<arch>\n"):
+        with tempfile.TemporaryDirectory(prefix="vellum-companion-slices-") as directory:
+            slices = []
+            for arch in ("arm64", "x86_64"):
+                thin = Path(directory) / arch
+                run(["lipo", str(path), "-thin", arch, "-output", str(thin)])
+                normalize_library(thin)
+                slices.append(str(thin))
+            run(["lipo", "-create", *slices, "-output", str(path)])
+        return
     normalize_static_archive(path)
     data = bytearray(path.read_bytes())
     offset = 8
@@ -104,7 +112,7 @@ def require_architecture(path: Path, architecture: str) -> None:
     archive's name is what tells a user which Mac it is for."""
     completed = subprocess.run(["lipo", "-archs", str(path)], text=True, capture_output=True, check=False)
     found = completed.stdout.split()
-    if completed.returncode or found != [architecture]:
+    if completed.returncode or set(found) != set(architecture.split(";")) or len(found) != len(architecture.split(";")):
         raise ArtifactError(f"{path.name} is built for {' '.join(found) or 'no architecture'}, "
                             f"not {architecture}: {completed.stderr.strip()}")
 
@@ -294,7 +302,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             if (payload / name).read_bytes() != data:
                 raise ArtifactError(f"installed {name} differs from the generated one")
         lock = json.loads((repo / LOCK).read_text(encoding="utf-8"))
-        locked_dawn = lock["platforms"][MACOS_LOCK_PLATFORM]["archives"][DAWN_ARCHIVE]
+        locked_dawn = lock["platforms"][COMPANION_TARGETS[target][1]]["archives"][DAWN_ARCHIVE]
         if sha256(payload / DAWN_LIBRARY) != locked_dawn:
             raise ArtifactError("the installed libdawn_combined.a differs from the lock")
         docs = payload / DOC_DIR

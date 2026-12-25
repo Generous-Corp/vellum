@@ -327,7 +327,7 @@ class FakeGitHub:
 class PublishStep(unittest.TestCase):
     """sdk-release's publish step, run for real against a stand-in GitHub."""
 
-    def test_intel_publication_contract_has_no_application_companions_or_web_payload(self) -> None:
+    def test_intel_publication_contract_includes_companions_without_web_payload(self) -> None:
         done, github = self.run_publish("true", platforms=("darwin-arm64", "darwin-x64"))
         self.assertEqual(done.returncode, 0, done.stderr)
         release, = github.current()["releases"]
@@ -338,6 +338,12 @@ class PublishStep(unittest.TestCase):
             "vellum-sdk-0.1.10-darwin-x64-provider.dSYM.zip",
             "sdk-verification-darwin-x64.json",
             "sdk-installed-validation-darwin-x64.json",
+            "vellum-gpu-runtime-0.1.10-darwin-x64.tar.gz",
+            "vellum-rmlui-sdk-0.1.10-darwin-x64.tar.gz",
+            "gpu-runtime-verification-darwin-x64.json",
+            "rmlui-sdk-verification-darwin-x64.json",
+            "vellum-gpu-runtime-darwin-x64.sha256",
+            "vellum-rmlui-sdk-darwin-x64.sha256",
         })
 
     def run_publish(self, dry_run: str | None, tag: str = DRY_TAG, script: str | None = None,
@@ -358,13 +364,13 @@ class PublishStep(unittest.TestCase):
             for directory in (gpu, validation):
                 directory.mkdir(parents=True, exist_ok=True)
             intel = platform == "darwin-x64"
-            companions = () if intel else ("vellum-gpu-runtime", "vellum-rmlui-sdk")
+            companions = ("vellum-gpu-runtime", "vellum-rmlui-sdk")
             for kind in ("vellum-sdk", *companions):
                 (gpu / f"{kind}-{version}-{platform}.tar.gz").write_bytes(f"{kind} {platform}".encode())
             if platform.startswith("darwin-"):
                 (gpu / f"vellum-sdk-{version}-{platform}-provider.dSYM.zip").write_bytes(b"provider dsym")
-            evidence = () if intel else ("web-payload", "trusted-gpu-runtime-verification",
-                                         "trusted-rmlui-sdk-verification")
+            evidence = (*(() if intel else ("web-payload",)), "trusted-gpu-runtime-verification",
+                        "trusted-rmlui-sdk-verification")
             for name in ("trusted-sdk-verification", "trusted-sdk-installed-validation", *evidence):
                 (validation / f"{name}.json").write_text(json.dumps({"target": platform}))
             (validation / "validation-release-trust.json").write_text(json.dumps(trust))
@@ -2517,17 +2523,17 @@ class IOSSdkReleaseContract(unittest.TestCase):
         rmlui_hold = step_script("sdk-release.yml", "Hold the RmlUi SDK archive to the release source")
         self.assertIn("publication-companions --platform \"$RELEASE_PLATFORM\"", validation)
         self.assertIn("publication-companions --platform \"$RELEASE_PLATFORM\"", gpu_hold)
-        self.assertIn("publication-companions --platform \"$RELEASE_PLATFORM\"", rmlui_hold)
+        self.assertIn("publication-companions --package vellum-rmlui-sdk --platform \"$RELEASE_PLATFORM\"", rmlui_hold)
         self.assertIn("publication-companions --platform \"$platform\"", finalizer)
         self.assertNotIn("if: matrix.platform != 'darwin-x64'", gpu_hold)
         self.assertNotIn("if: matrix.platform != 'darwin-x64'", rmlui_hold)
         self.assertNotIn("[ \"$platform\" = darwin-x64 ]", finalizer)
         self.assertIn("if [ \"$(python3 -I scripts/sdk_release_matrix.py publication-companions --platform \"$RELEASE_PLATFORM\")\" != true ]; then", workflow)
-        guard = 'publication-companions --platform "$RELEASE_PLATFORM")" != true ]; then'
+        guard = '--platform "$RELEASE_PLATFORM")" != true ]; then'
         for text in (gpu_hold, rmlui_hold):
             start = text.index(guard)
             self.assertLess(text.index("exit 0", start), text.index("fi", start))
-        finalizer_guard = 'publication-companions --platform "$platform")" != true ]; then'
+        finalizer_guard = '--platform "$platform")" != true ]; then'
         start = finalizer.index(finalizer_guard)
         self.assertLess(finalizer.index("continue", start), finalizer.index("fi", start))
 

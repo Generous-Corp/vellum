@@ -9,6 +9,8 @@ way, so a lookup that depends on the by-tag endpoint fails here.
 from __future__ import annotations
 
 import json
+import io
+import tarfile
 import re
 import os
 import stat
@@ -428,6 +430,55 @@ class ReleaseNotesTest(unittest.TestCase):
     }
     DOWNLOAD_BASE = f"https://github.com/{REPOSITORY}/releases/download/v0.2.8"
 
+    def render_fixture(self, tag, assets):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "package.tar.gz"
+            with tarfile.open(path, "w:gz") as archive:
+                info = tarfile.TarInfo("bin/vellum")
+                info.size = 1
+                archive.addfile(info, io.BytesIO(b"x"))
+            return release_notes.render(self.REPOSITORY, tag, assets,
+                                        package_paths={name: path for name in assets})
+
+    def test_notes_describe_archive_contents_and_missing_packages(self) -> None:
+        name = "vellum-sdk-0.2.14-darwin-x64.tar.gz"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / name
+            def write(names):
+                with tarfile.open(path, "w:gz") as archive:
+                    for member in names:
+                        info = tarfile.TarInfo(member)
+                        info.size = 1
+                        archive.addfile(info, io.BytesIO(b"x"))
+            base = ["bin/vellum", "lib/vellum/sdk/lib/libvellum-gpu.dylib",
+                    "mirror/lib/cmake/VellumMirror/VellumMirrorTargets.cmake"]
+            write(base)
+            notes = release_notes.render(self.REPOSITORY, "v0.2.14", {name}, package_paths={name: path})
+            self.assertNotIn("includes everything", notes)
+            self.assertIn("Contains: CLI, GPU renderer, mirror libraries.", notes)
+            self.assertIn("Not packaged: authoring, application host, host C API, RmlUi editor, Node", notes)
+            self.assertIn("Not published: no validated archive", notes)
+            self.assertIn("13.3+", notes)
+            self.assertEqual(sum(line.startswith("| macOS |") for line in notes.splitlines()), 1)
+            self.assertNotIn("—", notes)
+            write(base + ["lib/cmake/VellumRmlUi/VellumRmlUiConfig.cmake", "web/manifest.json"])
+            changed = release_notes.render(self.REPOSITORY, "v0.2.14", {name}, package_paths={name: path})
+            self.assertIn("mirror libraries, RmlUi editor, web payload.", changed)
+            self.assertNotEqual(notes, changed)
+            with self.assertRaisesRegex(ValueError, "package contents required"):
+                release_notes.render(self.REPOSITORY, "v0.2.14", {name})
+            write([])
+            with self.assertRaisesRegex(ValueError, "empty package"):
+                release_notes.render(self.REPOSITORY, "v0.2.14", {name}, package_paths={name: path})
+
+    def test_published_notes_ignore_local_package_inputs(self) -> None:
+        for version in ("0.2.12", "0.2.13"):
+            name = f"vellum-sdk-{version}-darwin-x64.tar.gz"
+            notes = release_notes.render(self.REPOSITORY, "v" + version, {name})
+            self.assertEqual(notes, release_notes.render(self.REPOSITORY, "v" + version, {name},
+                                                        package_paths={name: Path("missing")}))
+            self.assertIn("includes everything", notes)
+
     def test_the_windows_limits_appear_only_with_an_archive_that_carries_skia_or_dawn(self) -> None:
         limit = "Known limits on Windows"
         self.assertNotIn(limit, release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
@@ -444,7 +495,7 @@ class ReleaseNotesTest(unittest.TestCase):
         headings = ("Fixed on macOS:", "Known limits on macOS:")
 
         def notes(tag: str, names: set[str]) -> str:
-            return release_notes.render(self.REPOSITORY, tag, {name.replace("0.2.8", tag[1:]) for name in names})
+            return self.render_fixture(tag, {name.replace("0.2.8", tag[1:]) for name in names})
 
         shipped = notes("v0.2.13", self.DARWIN_ASSETS)
         for text in (*headings, "built with this release no longer do this", "not with VST3 or CLAP",
@@ -472,7 +523,7 @@ class ReleaseNotesTest(unittest.TestCase):
         for tag, stated in (("v0.2.13", True), ("v0.2.14", False)):
             with self.subTest(tag=tag):
                 assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
-                self.assertEqual(disclaimer in release_notes.render(self.REPOSITORY, tag, assets), stated)
+                self.assertEqual(disclaimer in self.render_fixture(tag, assets), stated)
 
     def test_six_platform_matrix_links_only_the_final_allowlist(self) -> None:
         import sdk_release_matrix as matrix

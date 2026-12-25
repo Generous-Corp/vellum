@@ -102,6 +102,11 @@ class RmlUiSdkArtifactTest(unittest.TestCase):
         self.assert_refused(self.archive(target="darwin-x64"), "version or target differs from the archive name")
         self.assert_refused(self.archive(target="linux-x64"), "not an RmlUi SDK archive name")
 
+    def test_universal_record_must_match_the_archive(self) -> None:
+        archive = self.archive(target="darwin-universal", metadata_edit=lambda m: m.update(target="darwin-universal"))
+        self.assertEqual(verifier.verify(archive)["target"], "darwin-universal")
+        self.assert_refused(self.archive(target="darwin-universal"), "version or target differs")
+
     def test_each_mac_target_is_configured_for_its_own_architecture(self) -> None:
         for architecture in builder.MACOS_ARCHITECTURES.values():
             command = builder.configure_command(Path("r"), Path("b"), Path("p"), architecture=architecture)

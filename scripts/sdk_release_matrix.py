@@ -31,6 +31,15 @@ from verify_mirror_inertness import (  # noqa: E402
 )
 
 
+# CMake architecture list, renderer-lock row and RmlUi renderer per target.
+# A new renderer-backed platform is added here before its producer is enabled.
+COMPANION_TARGETS = {
+    "darwin-arm64": ("arm64", "macos-arm64", "Metal"),
+    "darwin-x64": ("x86_64", "macos-arm64", "Metal"),
+    "darwin-universal": ("arm64;x86_64", "macos-arm64", "Metal"),
+}
+
+
 ARCHIVES = ("vellum-sdk", "vellum-gpu-runtime", "vellum-rmlui-sdk")
 INSTALLERS = ("install.sh", "install_core.py")
 LEGACY_PLATFORM = "darwin-arm64"
@@ -295,10 +304,18 @@ def select_validation(root: Path, platforms: list[str], run_attempt: int) -> dic
     return selected
 
 
+
+def companion_kinds(platform: str) -> tuple[str, ...]:
+    row = COMPANION_TARGETS.get(platform)
+    if row is None:
+        return ()
+    return ("vellum-gpu-runtime",) + (("vellum-rmlui-sdk",) if row[2] else ())
+
+
 def archives(version: str, platform: str) -> tuple[str, ...]:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("invalid release version")
-    kinds = ARCHIVES if publication_contract(platform)["companions"] else ARCHIVES[:1]
+    kinds = ("vellum-sdk", *companion_kinds(platform))
     return tuple(f"{kind}-{version}-{platform}.tar.gz" for kind in kinds)
 
 
@@ -398,14 +415,14 @@ def asset_rows(root: Path, version: str, platforms: list[str]) -> dict[str, Path
                 root / "gpu" / platform / "universal-assembly-verification.json")
         names = ["sdk-verification", "sdk-installed-validation"]
         if contract["companions"]:
-            names.extend(("gpu-runtime-verification", "rmlui-sdk-verification"))
+            names.extend(kind.removeprefix("vellum-") + "-verification" for kind in companion_kinds(platform))
         if contract["web_payload"]:
             names.append("web-payload")
         for name in names:
             local = name if name == "web-payload" else f"trusted-{name}"
             rows[f"{name}{suffix}.json"] = trusted_leg(root, platform) / f"{local}.json"
         if contract["companions"]:
-            for name in ("vellum-gpu-runtime", "vellum-rmlui-sdk"):
+            for name in companion_kinds(platform):
                 rows[f"{name}{suffix}.sha256"] = trusted_leg(root, platform) / f"{name}.sha256"
     return rows
 
@@ -644,15 +661,10 @@ def application_profile(platform: str) -> bool:
 
 
 def publication_contract(platform: str) -> dict[str, bool]:
-    """Return the companion assets and web evidence this target publishes.
-
-    Intel macOS, Linux, Windows and iOS publish only the SDK. Other targets keep the full
-    asset set, whether or not they have a pinned-Skia build profile yet.
-    """
-    if platform == UNIVERSAL_PLATFORM:
-        return {"companions": False, "web_payload": False}
-    sdk_only = platform == "darwin-x64" or platform in DESKTOP_RELEASE_LEGS or platform in IOS_PLATFORMS
-    return {"companions": not sdk_only, "web_payload": not sdk_only}
+    """Return the companion assets and web evidence this target publishes."""
+    application_profile(platform)
+    return {"companions": platform in COMPANION_TARGETS,
+            "web_payload": platform == LEGACY_PLATFORM}
 
 
 def installed_receipt_schema(platform: str) -> str:
@@ -1076,6 +1088,7 @@ def main() -> int:
                                             "verify-renderer-binding", "download-source"))
     parser.add_argument("--validated", action="store_true")
     parser.add_argument("--platform")
+    parser.add_argument("--package", choices=("vellum-gpu-runtime", "vellum-rmlui-sdk"), default="vellum-gpu-runtime")
     parser.add_argument("--matrix")
     parser.add_argument("--legacy-only", choices=("true", "false"))
     parser.add_argument("--binding-root", type=Path)
@@ -1094,7 +1107,8 @@ def main() -> int:
         if args.command == "publication-companions":
             if args.platform is None:
                 raise ValueError("publication-companions needs --platform")
-            print("true" if publication_contract(args.platform)["companions"] else "false")
+            application_profile(args.platform)
+            print("true" if args.package in companion_kinds(args.platform) else "false")
             return 0
         if args.command == "verify-renderer-binding":
             if any(value is None for value in (args.binding_root, args.platform, args.source,
