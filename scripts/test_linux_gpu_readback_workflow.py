@@ -14,11 +14,9 @@ class LinuxGpuReadbackWorkflowTest(unittest.TestCase):
     def test_each_linux_build_requires_the_pixel_probe(self) -> None:
         workflow = Path(__file__).resolve().parents[1] / ".github/workflows/linux.yml"
         jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
-        # The ARM64 job is advisory as a whole; its probe is as strict as x64's.
-        for name, build, advisory in (("linux", "build-linux", False),
-                                      ("linux-arm64", "build-linux-arm64", True)):
+        for name, build in (("linux", "build-linux"), ("linux-arm64", "build-linux-arm64")):
             with self.subTest(job=name):
-                self.assertEqual(jobs[name].get("continue-on-error", False), advisory)
+                self.assertFalse(jobs[name].get("continue-on-error", False))
                 self.check_probe(jobs[name]["steps"], build)
 
     def check_probe(self, steps: list, build: str) -> None:
