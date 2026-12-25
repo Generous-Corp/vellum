@@ -1,0 +1,1196 @@
+diff --git a/.agents/skills/cli-maintenance/SKILL.md b/.agents/skills/cli-maintenance/SKILL.md
+index cec0682a619b361189a4451fccce5404d00d75da..468250ad8fa21c3dc090cb23d3cefa4c0bedd415 100644
+--- a/.agents/skills/cli-maintenance/SKILL.md
++++ b/.agents/skills/cli-maintenance/SKILL.md
+@@ -3036,6 +3036,13 @@ Gotchas:
+ - `--audio-scope-json` cannot be combined with `--audio-inspector` because
+   both consume the live capture FIFO.
+ 
++## `pulp ship package` inputs are read in one header
++
++The publisher, standalone app, AAX bundle and `--add-file` values are resolved
++in `tools/cli/ship_package_inputs.hpp`, which has no CLI dependencies. Add a new
++package input there and test it in `test/test_ship_package_inputs.cpp`;
++`cmd_ship.cpp` should only pass it to the platform packager.
++
+ ## `pulp licenses`: a built bundle's third-party notices
+ 
+ `tools/cli/cmd_licenses.cpp` reads the `ThirdPartyNotices.json` that
+diff --git a/.agents/skills/ship/SKILL.md b/.agents/skills/ship/SKILL.md
+index d3a91e4a9c63d5b62a007e0aa5eb79150b273b46..062020ee04bc4867b060a50b0b2dc2a1b8aa4932 100644
+--- a/.agents/skills/ship/SKILL.md
++++ b/.agents/skills/ship/SKILL.md
+@@ -1172,6 +1172,16 @@ bundles in `build/{VST3,CLAP,LV2}` via `pulp::ship::create_deb`
+ `/usr/lib/{vst3,clap,lv2}`. When the `.deb` cannot be built it prints
+ `dpkg-deb`'s reason and falls back to a `.tar.gz`. Linux has no signing requirement.
+ 
++**Standalone apps, publisher and extra files (Windows and Linux).**
++`tools/cli/ship_package_inputs.hpp` reads every `*.pulp-build-info.json` under the
++build directory. A record with format `Standalone` whose executable exists is
++packaged with the libraries its `bundled_runtime_libraries` names; the publisher
++is the records' `manufacturer` (`--manufacturer` wins, several distinct ones are
++an error, none means `Unknown` with a warning). Never hard-code a publisher.
++`--add-file <source>=<root>/<rel>` adds files under `app`, `data`, `vst3`,
++`clap` or `lv2`; macOS rejects both options. A `.tar.gz` fallback cannot place
++extra files, so it fails instead of dropping them.
++
+ **AppImage (standalone apps):** `--format appimage` routes to
+ `pulp::ship::create_appimage`, which wraps a single standalone executable
+ (plugins ship as `.deb`/`.tar.gz`, not AppImage). It synthesizes an AppDir
+@@ -1200,8 +1210,8 @@ regression guard) plus `test_linux_packaging.cpp` (the
+ real-build case runs only where `appimagetool` is installed — e.g. the
+ tartci VM with libfuse2 — and verifies honest-fail otherwise).
+ 
+-The plugin-bundle Linux path must also fail when no actual `.vst3`, `.clap`,
+-or `.lv2` bundles exist under the build directory. Do not reuse the macOS
++The `.deb` path must also fail when the build directory holds neither a
++`.vst3`, `.clap` or `.lv2` bundle nor a standalone app. Do not reuse the macOS
+ "Created 0 .pkg and 0 .dmg" empty-artifact summary on Linux; report missing
+ plugins and return a non-zero exit instead. The regression guard is
+ `test_cli_ship_shellout.cpp`'s "pulp ship package on Linux with no plugin
+@@ -1260,7 +1270,10 @@ NSIS/Windows needed). It places VST3/CLAP under `$COMMONFILES64\{VST3,CLAP}`
+ (or `$LOCALAPPDATA\Programs\Common\...` for `--per-user`), and **standalone
+ apps get a Start-menu shortcut** under `$SMPROGRAMS\<publisher>` (removed on
+ uninstall); plugins get none. When you touch the generator, add/extend the
+-pure-output assertions.
++pure-output assertions. The publisher is free text: `nsis_text()` escapes it for
++a script string and `path_component()` makes it one folder or registry key; put
++new text from the project through them. AAX goes to
++`$COMMONFILES64\Avid\Audio\Plug-Ins` and is left out of `--per-user`.
+ 
+ **Windows file-versus-bundle uninstall.** A plugin source may be either a
+ single file (for example, a `.clap` DLL) or a directory bundle (for example,
+diff --git a/docs/reference/cli.md b/docs/reference/cli.md
+index 696ad0fa00db3d1e46d4aac828ad0dea8c25e6cf..9ce680370a636cffcdc03f136a886c00015a5b79 100644
+--- a/docs/reference/cli.md
++++ b/docs/reference/cli.md
+@@ -1205,6 +1205,30 @@ pulp ship appcast --url artifacts/MyApp-1.0.pkg --download-url https://example.c
+ pulp ship auv3-xcodeproj MyPlugin --sdk iphonesimulator --dry-run
+ ```
+ 
++**What `package` puts in a Windows or Linux package**: the VST3 and CLAP
++bundles (LV2 on Linux, AAX on Windows) and every standalone app the build
++records name. A standalone app installs to `Program Files\<manufacturer>\<product>`
++with a Start menu shortcut, or to `/usr/lib/<package>` with a `/usr/bin` link and
++a menu entry. The publisher is the plug-in's `MANUFACTURER`; `--manufacturer`
++overrides it.
++
++`--add-file <source>=<root>/<destination>` adds a file or a folder, such as
++factory presets. It can be repeated. The roots are:
++
++| Root | Windows | Linux `.deb` |
++|------|---------|--------------|
++| `app`  | the install folder | `/usr/lib/<package>` |
++| `data` | `%PROGRAMDATA%\<manufacturer>\<product>` | `/usr/share/<package>` |
++| `vst3`, `clap` | the shared plug-in folder | `/usr/lib/vst3`, `/usr/lib/clap` |
++| `lv2`  | not available | `/usr/lib/lv2` |
++
++```bash
++pulp ship package --add-file "presets=vst3/MySynth.vst3/Contents/Resources/Presets"
++```
++
++The uninstaller removes exactly the added files. macOS packages accept neither
++option.
++
+ **Subcommands**:
+ 
+ | Subcommand | What it does |
+diff --git a/ship/include/pulp/ship/installer.hpp b/ship/include/pulp/ship/installer.hpp
+index 22a96d821f5e1da7dde70ffdf7161bda8499d730..f86066ed82265f5e04aaeacd0797ec9ed8961b23 100644
+--- a/ship/include/pulp/ship/installer.hpp
++++ b/ship/include/pulp/ship/installer.hpp
+@@ -10,6 +10,20 @@ namespace pulp::ship {
+ // Windows: generates NSIS script and invokes makensis
+ // Linux: creates .deb or .tar.gz (see package_linux.cpp)
+ 
++// A standalone app and the runtime libraries that have to sit beside it.
++struct StandaloneApp {
++    std::string name;       // Product name
++    std::string executable; // Path to the built executable
++    std::vector<std::string> sidecars;
++};
++
++// One extra file to install, such as a factory preset.
++struct ExtraFile {
++    std::string source;      // Path to the file
++    std::string root;        // "app", "data", "vst3", "clap" or "lv2"
++    std::string destination; // Relative to the root, with '/' separators
++};
++
+ struct InstallerConfig {
+     std::string product_name;        // e.g., "PulpGain"
+     std::string publisher;           // e.g., "Generous Corp"
+@@ -20,10 +34,15 @@ struct InstallerConfig {
+     struct PluginBundle {
+         std::string source_path;     // Path to the built plugin
+         std::string install_dir;     // Target install directory
+-        std::string format;          // "vst3", "clap", "au", "standalone"
++        std::string format;          // "vst3", "clap", "aax", "au", "standalone"
++        std::vector<std::string> sidecars; // standalone: files beside the executable
+     };
+     std::vector<PluginBundle> plugins;
+ 
++    // Windows roots: app is the install folder, data is
++    // ProgramData\<publisher>\<product>. There is no lv2 root.
++    std::vector<ExtraFile> extra_files;
++
+     // Optional
+     std::string icon_path;           // Path to .ico (Windows) or .icns (macOS)
+     std::string license_path;        // Path to license text file
+@@ -93,20 +112,29 @@ bool create_tar_gz(const std::string& plugin_name,
+                    const std::string& build_dir,
+                    const std::string& output_path);
+ 
+-// Explicit-bundle overloads: package exactly `bundles` and nothing else.
++// Explicit-bundle overloads: package exactly `bundles` (plus the standalone
++// apps and extra files given) and nothing else.
+ // Each entry is a plugin bundle path inside `build_dir` whose parent directory
+ // is VST3, CLAP or LV2. Callers that scan release bytes pass the same list to
+ // the scan and to these functions, so the scanned set cannot drift from the
+-// packaged set. An empty list, or an entry outside those directories, fails.
++// packaged set. An entry outside those directories fails, and so does having
++// neither a bundle nor a standalone app. A .deb installs a standalone app to
++// /usr/lib/<package>/ with a /usr/bin link and a desktop entry; its extra-file
++// roots are app (/usr/lib/<package>), data (/usr/share/<package>), and vst3,
++// clap and lv2 (/usr/lib/<format>).
+ // `message` gets the reason for a failure or, for a package that was written,
+ // a warning about it (its dependencies could not be read). Empty otherwise.
+ bool create_deb(const std::string& plugin_name, const std::string& version,
+                 const std::string& build_dir, const std::string& output_path,
+                 const std::string& manufacturer, const std::vector<std::string>& bundles,
+-                std::string* message = nullptr);
++                std::string* message = nullptr, const std::vector<StandaloneApp>& standalones = {},
++                const std::vector<ExtraFile>& extra_files = {});
+ 
++// The standalone apps have to be inside `build_dir`; they keep their relative
++// paths in the archive.
+ bool create_tar_gz(const std::string& plugin_name, const std::string& build_dir,
+-                   const std::string& output_path, const std::vector<std::string>& bundles);
++                   const std::string& output_path, const std::vector<std::string>& bundles,
++                   const std::vector<StandaloneApp>& standalones = {});
+ 
+ // Wrap a standalone executable into a single-file AppImage. `exe_path` is the
+ // built standalone binary; `icon_path` is an optional .png (a placeholder is
+diff --git a/ship/platform/linux/package_linux.cpp b/ship/platform/linux/package_linux.cpp
+index 81f3b02485f953cc2d33a18970998efbefcf58d4..e80a99e55db46a07c99baa670e082501175909b3 100644
+--- a/ship/platform/linux/package_linux.cpp
++++ b/ship/platform/linux/package_linux.cpp
+@@ -121,6 +121,38 @@ std::string deb_dependencies(const std::filesystem::path& deb_root, std::string&
+     return {};
+ }
+ 
++// A control field is one line.
++std::string control_text(std::string text) {
++    for (auto& c : text)
++        if (static_cast<unsigned char>(c) < 0x20)
++            c = ' ';
++    return text.empty() ? std::string("Unknown") : text;
++}
++
++// /usr/lib/<package>/ holds the app, with a launcher link and a menu entry.
++void stage_standalone(const StandaloneApp& app, const std::string& package,
++                      const std::filesystem::path& deb_root) {
++    namespace fs = std::filesystem;
++    const fs::path source(app.executable);
++    const auto directory = deb_root / "usr" / "lib" / package;
++    fs::create_directories(directory);
++    fs::copy_file(source, directory / source.filename(), fs::copy_options::overwrite_existing);
++    for (const auto& sidecar : app.sidecars)
++        fs::copy_file(sidecar, directory / fs::path(sidecar).filename(),
++                      fs::copy_options::overwrite_existing);
++
++    std::string command = debian_package_name(app.name);
++    if (command.empty())
++        command = package;
++    fs::create_directories(deb_root / "usr" / "bin");
++    fs::create_symlink(fs::path("..") / "lib" / package / source.filename(),
++                       deb_root / "usr" / "bin" / command);
++    fs::create_directories(deb_root / "usr" / "share" / "applications");
++    std::ofstream(deb_root / "usr" / "share" / "applications" / (command + ".desktop"))
++        << "[Desktop Entry]\nType=Application\nName=" << control_text(app.name)
++        << "\nExec=" << command << "\nCategories=AudioVideo;Audio;\nTerminal=false\n";
++}
++
+ bool write_deb_control(const std::filesystem::path& debian_dir, const std::string& package,
+                        const std::string& plugin_name, const std::string& version,
+                        const std::string& manufacturer, const std::string& depends) {
+@@ -130,7 +162,7 @@ bool write_deb_control(const std::filesystem::path& debian_dir, const std::strin
+     ctl << "Package: " << package << "\n"
+         << "Version: " << version << "\n"
+         << "Architecture: " << debian_architecture() << "\n"
+-        << "Maintainer: " << manufacturer << "\n";
++        << "Maintainer: " << control_text(manufacturer) << "\n";
+     if (!depends.empty())
+         ctl << "Depends: " << depends << "\n";
+     ctl << "Description: " << plugin_name << " audio plugin\n"
+@@ -188,13 +220,14 @@ bool run_tar(const std::string& build_dir, const std::string& output_path,
+ bool create_deb(const std::string& plugin_name, const std::string& version,
+                 const std::string& build_dir, const std::string& output_path,
+                 const std::string& manufacturer, const std::vector<std::string>& bundles,
+-                std::string* message) {
++                std::string* message, const std::vector<StandaloneApp>& standalones,
++                const std::vector<ExtraFile>& extra_files) {
+     namespace fs = std::filesystem;
+     std::string text;
+     std::string& out = message ? *message : text;
+     out.clear();
+-    if (bundles.empty()) {
+-        out = "no plug-in bundles to package";
++    if (bundles.empty() && standalones.empty()) {
++        out = "no plug-in bundles or standalone apps to package";
+         return false;
+     }
+     for (auto& b : bundles) {
+@@ -215,6 +248,19 @@ bool create_deb(const std::string& plugin_name, const std::string& version,
+         fs::copy(src, dest / src.filename(),
+                  fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+     }
++    const std::string package = debian_package_name(plugin_name);
++    if (!package.empty()) { // build_deb_from_staging reports an unusable name
++        for (const auto& app : standalones)
++            stage_standalone(app, package, deb_root);
++        for (const auto& file : extra_files) {
++            const auto base = file.root == "app"    ? fs::path("lib") / package
++                              : file.root == "data" ? fs::path("share") / package
++                                                    : fs::path("lib") / file.root;
++            const auto dest = deb_root / "usr" / base / file.destination;
++            fs::create_directories(dest.parent_path());
++            fs::copy_file(file.source, dest, fs::copy_options::overwrite_existing);
++        }
++    }
+     return build_deb_from_staging(deb_root, output_path, plugin_name, version, manufacturer, out);
+ }
+ 
+@@ -250,7 +296,8 @@ bool create_deb(const std::string& plugin_name, const std::string& version,
+ }
+ 
+ bool create_tar_gz(const std::string& plugin_name, const std::string& build_dir,
+-                   const std::string& output_path, const std::vector<std::string>& bundles) {
++                   const std::string& output_path, const std::vector<std::string>& bundles,
++                   const std::vector<StandaloneApp>& standalones) {
+     (void)plugin_name;
+     namespace fs = std::filesystem;
+     std::vector<std::string> members;
+@@ -260,6 +307,16 @@ bool create_tar_gz(const std::string& plugin_name, const std::string& build_dir,
+             return false;
+         members.push_back((fs::path(src.parent_path().filename()) / src.filename()).string());
+     }
++    for (const auto& app : standalones) {
++        std::vector<std::string> files = app.sidecars;
++        files.push_back(app.executable);
++        for (const auto& file : files) {
++            const auto member = fs::path(file).lexically_relative(build_dir);
++            if (member.empty() || *member.begin() == "..")
++                return false;
++            members.push_back(member.string());
++        }
++    }
+     return run_tar(build_dir, output_path, members);
+ }
+ 
+diff --git a/ship/platform/win/installer_win.cpp b/ship/platform/win/installer_win.cpp
+index 3632d0a1d83bbb5871a538bdf3c4c1c16a6623ff..9d89bef8871603c8e7bb5ce2006f3a65f1b60b7d 100644
+--- a/ship/platform/win/installer_win.cpp
++++ b/ship/platform/win/installer_win.cpp
+@@ -1,8 +1,11 @@
+ #include <pulp/ship/installer.hpp>
+ #include <pulp/platform/child_process.hpp>
+ 
++#include <algorithm>
+ #include <fstream>
++#include <set>
+ #include <sstream>
++#include <string_view>
+ #include <filesystem>
+ #include <utility>
+ #include <vector>
+@@ -27,6 +30,31 @@ std::vector<InstallerConfig::PluginBundle> named_plugins(const InstallerConfig&
+     return plugins;
+ }
+ 
++// Text inside a double-quoted NSIS string, taken literally.
++std::string nsis_text(const std::string& text) {
++    std::string out;
++    for (const char c : text) {
++        if (c == '$')
++            out += "$$";
++        else if (c == '"')
++            out += "$\\\"";
++        else if (static_cast<unsigned char>(c) >= 0x20)
++            out += c;
++    }
++    return out;
++}
++
++// A name usable as one folder or registry key, e.g. the publisher "A/B Audio."
++std::string path_component(std::string name) {
++    for (auto& c : name)
++        if (static_cast<unsigned char>(c) < 0x20 ||
++            std::string_view("\\/:*?\"<>|").find(c) != std::string_view::npos)
++            c = '_';
++    while (!name.empty() && (name.back() == '.' || name.back() == ' '))
++        name.pop_back();
++    return name.empty() ? std::string("Unknown") : name;
++}
++
+ } // namespace
+ 
+ std::string generate_nsis_script(const InstallerConfig& config) {
+@@ -41,6 +69,15 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+         config.per_user_install ? "$LOCALAPPDATA\\Programs\\Common\\VST3" : "$COMMONFILES64\\VST3";
+     std::string clap_dir =
+         config.per_user_install ? "$LOCALAPPDATA\\Programs\\Common\\CLAP" : "$COMMONFILES64\\CLAP";
++    // AAX has one folder per machine and no per-user one.
++    const std::string aax_dir = "$COMMONFILES64\\Avid\\Audio\\Plug-Ins";
++
++    // The publisher is free text: a folder and key name, and a displayed value.
++    const std::string publisher_dir = nsis_text(path_component(config.publisher));
++    const std::string publisher = nsis_text(config.publisher);
++    // $R7 holds %PROGRAMDATA% in the sections that use it.
++    const std::string data_dir = (config.per_user_install ? "$LOCALAPPDATA" : "$R7") +
++                                 std::string("\\") + publisher_dir + "\\" + config.product_name;
+ 
+     const std::string uninstall_key =
+         "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + config.product_name;
+@@ -50,11 +87,11 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+     // Metadata
+     nsi << "Name \"" << config.product_name << "\"\n";
+     nsi << "OutFile \"" << config.output_path << "\"\n";
+-    nsi << "InstallDir \"" << install_root << "\\" << config.publisher
+-        << "\\" << config.product_name << "\"\n";
++    nsi << "InstallDir \"" << install_root << "\\" << publisher_dir << "\\" << config.product_name
++        << "\"\n";
+     std::string reg_hive = config.per_user_install ? "HKCU" : "HKLM";
+-    nsi << "InstallDirRegKey " << reg_hive << " \"Software\\" << config.publisher
+-        << "\\" << config.product_name << "\" \"\"\n";
++    nsi << "InstallDirRegKey " << reg_hive << " \"Software\\" << publisher_dir << "\\"
++        << config.product_name << "\" \"\"\n";
+ 
+     if (config.per_user_install) {
+         nsi << "RequestExecutionLevel user\n";
+@@ -67,7 +104,7 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+     // Version info
+     nsi << "!define PRODUCT_NAME \"" << config.product_name << "\"\n";
+     nsi << "!define PRODUCT_VERSION \"" << config.version << "\"\n";
+-    nsi << "!define PRODUCT_PUBLISHER \"" << config.publisher << "\"\n";
++    nsi << "!define PRODUCT_PUBLISHER \"" << publisher << "\"\n";
+     if (!config.url.empty()) {
+         nsi << "!define PRODUCT_WEB_SITE \"" << config.url << "\"\n";
+     }
+@@ -107,13 +144,14 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+         // copy and its Add/Remove Programs entry stay behind. Those
+         // versions always registered <folder>\\uninstall.exe, so any other
+         // command is another installer's and is left alone. The publisher check
+-        // is weaker: `pulp ship package` writes "Pulp" for every vendor.
++        // is weaker: those versions' `pulp ship package` wrote "Pulp" for every
++        // vendor.
+         nsi << "Section \"-Remove32BitInstall\"\n"
+             << "  SetRegView 32\n"
+             << "  ReadRegStr $R0 HKLM \"" << uninstall_key << "\" \"UninstallString\"\n"
+             << "  ReadRegStr $R1 HKLM \"" << uninstall_key << "\" \"Publisher\"\n"
+             << "  StrCmp $R0 \"\" old_done\n"
+-            << "  StrCmp $R1 \"" << config.publisher << "\" old_remove\n"
++            << "  StrCmp $R1 \"" << publisher << "\" old_remove\n"
+             << "  StrCmp $R1 \"Pulp\" old_remove old_done\n"
+             << "old_remove:\n"
+             << "  StrCpy $R2 $R0 \"\" -14\n"
+@@ -147,7 +185,9 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+     // standalone apps so users get a launchable entry; plugins (VST3/CLAP) are
+     // loaded by a DAW and get none. Tracked so the uninstaller can remove the
+     // folder when at least one standalone shortcut was written.
+-    const std::string smprograms_dir = "$SMPROGRAMS\\" + config.publisher;
++    const std::string smprograms_dir = "$SMPROGRAMS\\" + publisher_dir;
++    const auto standalone_count = std::count_if(
++        plugins.begin(), plugins.end(), [](const auto& p) { return p.format == "standalone"; });
+     bool has_start_menu = false;
+ 
+     // Sections for each plugin format
+@@ -162,6 +202,11 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+         } else if (plugin.format == "clap") {
+             section_name = config.product_name + " (CLAP)";
+             out_dir = clap_dir;
++        } else if (plugin.format == "aax") {
++            if (config.per_user_install)
++                continue;
++            section_name = config.product_name + " (AAX)";
++            out_dir = aax_dir;
+         } else if (is_standalone) {
+             section_name = config.product_name + " (Standalone)";
+             out_dir = "$INSTDIR";
+@@ -183,9 +228,14 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+ 
+         // Standalone apps get a Start-menu shortcut to the installed executable.
+         if (is_standalone) {
++            for (const auto& sidecar : plugin.sidecars)
++                nsi << "  File \"" << sidecar << "\"\n";
+             auto exe = fs::path(plugin.source_path).filename().string();
++            const auto shortcut = standalone_count > 1
++                                      ? fs::path(plugin.source_path).stem().string()
++                                      : config.product_name;
+             nsi << "  CreateDirectory \"" << smprograms_dir << "\"\n";
+-            nsi << "  CreateShortcut \"" << smprograms_dir << "\\" << config.product_name
++            nsi << "  CreateShortcut \"" << smprograms_dir << "\\" << shortcut
+                 << ".lnk\" \"$INSTDIR\\" << exe << "\"\n";
+             has_start_menu = true;
+         }
+@@ -193,14 +243,55 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+         nsi << "SectionEnd\n\n";
+     }
+ 
++    // Extra files, and what the uninstaller has to take away again: each file,
++    // then each folder above it that is left empty, deepest first.
++    std::ostringstream extra_delete;
++    std::set<std::string> extra_folders;
++    if (!config.extra_files.empty()) {
++        nsi << "Section \"" << config.product_name << " (Files)\"\n";
++        if (!config.per_user_install)
++            nsi << "  ReadEnvStr $R7 PROGRAMDATA\n";
++        for (const auto& file : config.extra_files) {
++            const std::string root = file.root == "data"   ? data_dir
++                                     : file.root == "vst3" ? vst3_dir
++                                     : file.root == "clap" ? clap_dir
++                                                           : std::string("$INSTDIR");
++            const std::filesystem::path destination(file.destination);
++            const auto name = destination.filename().string();
++            std::string folder = root;
++            for (const auto& part : destination.parent_path()) {
++                folder += "\\" + nsis_text(part.string());
++                extra_folders.insert(folder);
++            }
++            if (file.root == "data")
++                extra_folders.insert({data_dir, data_dir.substr(0, data_dir.rfind('\\'))});
++            nsi << "  SetOutPath \"" << folder << "\"\n";
++            nsi << "  File \"/oname=" << nsis_text(name) << "\" \"" << file.source << "\"\n";
++            extra_delete << "  Delete \"" << folder << "\\" << nsis_text(name) << "\"\n";
++        }
++        nsi << "SectionEnd\n\n";
++    }
++
+     // Uninstaller section
+     nsi << "Section \"Uninstall\"\n";
++    if (!config.extra_files.empty()) {
++        if (!config.per_user_install)
++            nsi << "  ReadEnvStr $R7 PROGRAMDATA\n";
++        nsi << extra_delete.str();
++        // Longer paths sort after their parents.
++        for (auto it = extra_folders.rbegin(); it != extra_folders.rend(); ++it)
++            nsi << "  RMDir \"" << *it << "\"\n";
++    }
+     for (const auto& plugin : plugins) {
+         std::string out_dir;
+         if (plugin.format == "vst3") {
+             out_dir = vst3_dir;
+         } else if (plugin.format == "clap") {
+             out_dir = clap_dir;
++        } else if (plugin.format == "aax") {
++            if (config.per_user_install)
++                continue;
++            out_dir = aax_dir;
+         } else {
+             out_dir = "$INSTDIR";
+         }
+@@ -212,15 +303,24 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+         } else {
+             nsi << "  Delete \"" << out_dir << "\\" << filename << "\"\n";
+         }
++        for (const auto& sidecar : plugin.sidecars)
++            nsi << "  Delete \"" << out_dir << "\\" << fs::path(sidecar).filename().string()
++                << "\"\n";
+     }
+     if (has_start_menu) {
+-        nsi << "  Delete \"" << smprograms_dir << "\\" << config.product_name << ".lnk\"\n";
++        for (const auto& plugin : plugins)
++            if (plugin.format == "standalone")
++                nsi << "  Delete \"" << smprograms_dir << "\\"
++                    << (standalone_count > 1
++                            ? std::filesystem::path(plugin.source_path).stem().string()
++                            : config.product_name)
++                    << ".lnk\"\n";
+         nsi << "  RMDir \"" << smprograms_dir << "\"\n";  // only removes if now empty
+     }
+     nsi << "  Delete \"$INSTDIR\\uninstall.exe\"\n";
+     nsi << "  RMDir \"$INSTDIR\"\n";
+-    nsi << "  DeleteRegKey " << reg_hive << " \"Software\\" << config.publisher
+-        << "\\" << config.product_name << "\"\n";
++    nsi << "  DeleteRegKey " << reg_hive << " \"Software\\" << publisher_dir << "\\"
++        << config.product_name << "\"\n";
+     nsi << "  DeleteRegKey " << reg_hive << " \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
+         << config.product_name << "\"\n";
+     nsi << "SectionEnd\n\n";
+@@ -236,8 +336,9 @@ std::string generate_nsis_script(const InstallerConfig& config) {
+         << config.product_name << "\" \"UninstallString\" \"$INSTDIR\\uninstall.exe\"\n";
+     nsi << "  WriteRegStr " << reg_hive << " \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
+         << config.product_name << "\" \"DisplayVersion\" \"" << config.version << "\"\n";
+-    nsi << "  WriteRegStr " << reg_hive << " \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
+-        << config.product_name << "\" \"Publisher\" \"" << config.publisher << "\"\n";
++    nsi << "  WriteRegStr " << reg_hive
++        << " \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" << config.product_name
++        << "\" \"Publisher\" \"" << publisher << "\"\n";
+     nsi << "SectionEnd\n";
+ 
+     return nsi.str();
+diff --git a/test/cmake/core_audio_platform_format_tests.cmake b/test/cmake/core_audio_platform_format_tests.cmake
+index 8469a64c51f3035bc9093d3b3dc9b103cfa05b37..4d487eae70c36934a700c873674c2e551eb7c333 100644
+--- a/test/cmake/core_audio_platform_format_tests.cmake
++++ b/test/cmake/core_audio_platform_format_tests.cmake
+@@ -1260,10 +1260,12 @@ if(PULP_HAS_LV2)
+ endif()
+ 
+ # NSIS installer script generation tests (cross-platform — pure string output)
+-add_executable(pulp-test-nsis-installer test_nsis_installer.cpp
++add_executable(pulp-test-nsis-installer test_nsis_installer.cpp test_ship_package_inputs.cpp
+     ${CMAKE_SOURCE_DIR}/ship/platform/win/installer_win.cpp
+ )
+-target_link_libraries(pulp-test-nsis-installer PRIVATE pulp::ship Catch2::Catch2WithMain)
++target_link_libraries(pulp-test-nsis-installer PRIVATE pulp::ship pulp::foundation
++    Catch2::Catch2WithMain)
++target_include_directories(pulp-test-nsis-installer PRIVATE ${CMAKE_SOURCE_DIR})
+ catch_discover_tests(pulp-test-nsis-installer)
+ 
+ # Enforces the pulp-format-core / pulp-format-view header boundary: no header
+diff --git a/test/test_cli_ship_shellout.cpp b/test/test_cli_ship_shellout.cpp
+index c3313384c28e258aa98d2c7eeaa01c6e45de5299..27cd2e98643943316a150941cb24c090325b5b5a 100644
+--- a/test/test_cli_ship_shellout.cpp
++++ b/test/test_cli_ship_shellout.cpp
+@@ -3711,3 +3711,39 @@ TEST_CASE_METHOD(ShipShelloutFixture,
+     fs::remove_all(root);
+ }
+ #endif
++
++#if defined(__linux__)
++TEST_CASE_METHOD(ShipShelloutFixture,
++                 "pulp ship package packages the standalone app under its own manufacturer",
++                 "[cli][shellout][ship][package]") {
++    if (!binary_exists()) {
++        SKIP("pulp binary not built");
++    }
++    if (ChildProcess::run("/bin/sh", {"-c", "command -v dpkg-deb"}).exit_code != 0) {
++        SKIP("dpkg-deb not installed");
++    }
++    auto root = make_fake_project("package-standalone", true);
++    const auto app = root / "build" / "Gain";
++    fs::create_directories(app);
++    std::ofstream(app / "Gain_Standalone") << "#!/bin/sh\n";
++    std::ofstream(app / "Gain_Standalone.pulp-build-info.json")
++        << R"({"product": {"name": "Gain", "format": "Standalone",)"
++        << R"( "manufacturer": "Acme Audio"}, "bundled_runtime_libraries": []})";
++    std::ofstream(root / "preset.json") << "{}";
++
++    auto r = run_pulp_in(root, {"ship", "package", "--version", "1.0.0", "--add-file",
++                                (root / "preset.json").string() + "=data/Presets/"});
++    INFO(r.stdout_output + r.stderr_output);
++    REQUIRE(r.exit_code == 0);
++    const auto deb = (root / "artifacts" / "Gain-1.0.0.deb").string();
++    const auto control = ChildProcess::run("dpkg-deb", {"--field", deb, "Maintainer"});
++    CHECK(contains(control.stdout_output, "Acme Audio"));
++    const auto listing = ChildProcess::run("dpkg-deb", {"--contents", deb}).stdout_output;
++    CHECK(contains(listing, "./usr/lib/gain/Gain_Standalone"));
++    CHECK(contains(listing, "./usr/bin/gain -> ../lib/gain/Gain_Standalone"));
++    CHECK(contains(listing, "./usr/share/applications/gain.desktop"));
++    CHECK(contains(listing, "./usr/share/gain/Presets/preset.json"));
++
++    fs::remove_all(root);
++}
++#endif
+diff --git a/test/test_nsis_installer.cpp b/test/test_nsis_installer.cpp
+index f76e6ee94ef76b8aaa52998bdaa838f24a927d34..96f69b8822043a160a7afd2381f06329b084636a 100644
+--- a/test/test_nsis_installer.cpp
++++ b/test/test_nsis_installer.cpp
+@@ -342,3 +342,52 @@ TEST_CASE("NSIS script keeps install_dir field non-authoritative for format dest
+     REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$COMMONFILES64\\CLAP\""));
+     REQUIRE(script.find("C:/Ignored") == std::string::npos);
+ }
++
++TEST_CASE("NSIS script takes the publisher literally", "[ship][installer]") {
++    auto config = make_test_config();
++    config.publisher = "A/B \"Audio\" $5";
++    const auto script = generate_nsis_script(config);
++
++    // Displayed as written, and one folder and registry key.
++    REQUIRE_THAT(script,
++                 ContainsSubstring("!define PRODUCT_PUBLISHER \"A/B $\\\"Audio$\\\" $$5\""));
++    REQUIRE_THAT(script, ContainsSubstring("Software\\A_B _Audio_ $$5\\TestPlugin"));
++}
++
++TEST_CASE("NSIS script installs and removes a standalone app's libraries and AAX",
++          "[ship][installer]") {
++    auto config = make_test_config();
++    config.plugins.push_back(
++        {"/build/TestPlugin_Standalone.exe", "", "standalone", {"/build/wgpu_native.dll"}});
++    config.plugins.push_back({"/build/TestPlugin.aaxplugin", "", "aax", {}});
++    const auto script = generate_nsis_script(config);
++
++    REQUIRE_THAT(script, ContainsSubstring("File \"/build/wgpu_native.dll\""));
++    REQUIRE_THAT(script, ContainsSubstring("Delete \"$INSTDIR\\wgpu_native.dll\""));
++    REQUIRE_THAT(script, ContainsSubstring("$COMMONFILES64\\Avid\\Audio\\Plug-Ins"));
++
++    config.per_user_install = true;
++    REQUIRE_THAT(generate_nsis_script(config), !ContainsSubstring("aaxplugin"));
++}
++
++TEST_CASE("NSIS script places extra files and takes exactly them away again", "[ship][installer]") {
++    auto config = make_test_config();
++    config.extra_files = {{"/src/init.json", "data", "Presets/init.json"},
++                          {"/src/read me.txt", "app", "read me.txt"}};
++    const auto script = generate_nsis_script(config);
++
++    REQUIRE_THAT(script, ContainsSubstring("ReadEnvStr $R7 PROGRAMDATA"));
++    REQUIRE_THAT(script, ContainsSubstring("SetOutPath \"$R7\\TestCorp\\TestPlugin\\Presets\""));
++    REQUIRE_THAT(script, ContainsSubstring("File \"/oname=init.json\" \"/src/init.json\""));
++
++    const auto uninstall = script.substr(script.find("Section \"Uninstall\""));
++    REQUIRE_THAT(uninstall,
++                 ContainsSubstring("Delete \"$R7\\TestCorp\\TestPlugin\\Presets\\init.json\""));
++    REQUIRE_THAT(uninstall, ContainsSubstring("Delete \"$INSTDIR\\read me.txt\""));
++    // Emptied folders go deepest first, and never with their contents.
++    const auto presets = uninstall.find("RMDir \"$R7\\TestCorp\\TestPlugin\\Presets\"");
++    const auto publisher = uninstall.find("RMDir \"$R7\\TestCorp\"\n");
++    REQUIRE(presets != std::string::npos);
++    REQUIRE(publisher != std::string::npos);
++    REQUIRE(presets < publisher);
++}
+diff --git a/test/test_ship_package_inputs.cpp b/test/test_ship_package_inputs.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..999f0350186d8267b62c8efe80a367fbf7726967
+--- /dev/null
++++ b/test/test_ship_package_inputs.cpp
+@@ -0,0 +1,108 @@
++// Unit tests for tools/cli/ship_package_inputs.hpp: the publisher, standalone
++// apps and extra files `pulp ship package` reads from a build tree.
++
++#include "tools/cli/ship_package_inputs.hpp"
++
++#include <catch2/catch_test_macros.hpp>
++#include <catch2/matchers/catch_matchers_string.hpp>
++
++#include "support/unique_temp_dir.hpp"
++
++namespace fs = std::filesystem;
++using Catch::Matchers::ContainsSubstring;
++using namespace pulp::cli;
++
++namespace {
++
++struct TempTree {
++    fs::path path = pulp::test::make_unique_temp_dir("pulp-ship-inputs");
++    ~TempTree() {
++        std::error_code ec;
++        fs::remove_all(path, ec);
++    }
++    fs::path write(const fs::path& relative, const std::string& text = "x") const {
++        const auto file = path / relative;
++        fs::create_directories(file.parent_path());
++        std::ofstream(file, std::ios::binary) << text;
++        return file;
++    }
++};
++
++std::string record(const std::string& name, const std::string& format,
++                   const std::string& manufacturer, const std::string& library = "") {
++    return "{\"product\": {\"name\": \"" + name + "\", \"format\": \"" + format +
++           "\", \"manufacturer\": \"" + manufacturer + "\"}, \"bundled_runtime_libraries\": [" +
++           (library.empty() ? "" : "{\"file\": \"" + library + "\"}") + "]}";
++}
++
++} // namespace
++
++TEST_CASE("a standalone app and its libraries come from the build records",
++          "[ship][package-inputs]") {
++    TempTree tree;
++    tree.write("Gain/Gain_Standalone.exe");
++    tree.write("Gain/wgpu_native.dll");
++    tree.write("Gain/Gain_Standalone.pulp-build-info.json",
++               record("Gain", "Standalone", "Acme Audio", "wgpu_native.dll"));
++    // A record whose program is gone, and one in a fetched dependency.
++    tree.write("Old/Old_Standalone.pulp-build-info.json", record("Old", "Standalone", "Other"));
++    tree.write("_deps/x/X.exe");
++    tree.write("_deps/x/X.pulp-build-info.json", record("X", "Standalone", "Third"));
++
++    const auto records = read_ship_build_records(tree.path);
++    const auto apps = find_ship_standalones(records, "", ".exe");
++    REQUIRE(apps.size() == 1);
++    CHECK(apps[0].name == "Gain");
++    CHECK(fs::path(apps[0].executable).filename() == "Gain_Standalone.exe");
++    REQUIRE(apps[0].sidecars.size() == 1);
++    CHECK(find_ship_standalones(records, "Verb", ".exe").empty());
++
++    std::string manufacturer, message;
++    REQUIRE(resolve_ship_manufacturer("", records, {"Gain"}, manufacturer, message));
++    CHECK(manufacturer == "Acme Audio");
++}
++
++TEST_CASE("the publisher is the build's manufacturer and never a guess", "[ship][package-inputs]") {
++    std::vector<ShipBuildRecord> records(2);
++    records[0].name = "Gain";
++    records[0].manufacturer = "Acme Audio";
++    records[1].name = "Verb";
++    records[1].manufacturer = "Other";
++    std::string manufacturer, message;
++
++    CHECK_FALSE(resolve_ship_manufacturer("", records, {"Gain", "Verb"}, manufacturer, message));
++    CHECK_THAT(message, ContainsSubstring("--manufacturer"));
++    REQUIRE(resolve_ship_manufacturer("Flag", records, {"Gain", "Verb"}, manufacturer, message));
++    CHECK(manufacturer == "Flag");
++    REQUIRE(resolve_ship_manufacturer("", {}, {"Gain"}, manufacturer, message));
++    CHECK(manufacturer == "Unknown");
++    CHECK_THAT(message, ContainsSubstring("MANUFACTURER"));
++}
++
++TEST_CASE("--add-file expands files and folders under a known root", "[ship][package-inputs]") {
++    TempTree tree;
++    const auto preset = tree.write("presets/Bass/deep.json");
++    tree.write("presets/init.json");
++    std::vector<pulp::ship::ExtraFile> files;
++    std::string error;
++
++    REQUIRE(
++        parse_ship_extra_file((tree.path / "presets").string() + "=data/Presets", files, error));
++    REQUIRE(files.size() == 2);
++    CHECK(files[0].root == "data");
++    CHECK(files[0].destination == "Presets/Bass/deep.json");
++    CHECK(files[1].destination == "Presets/init.json");
++
++    files.clear();
++    REQUIRE(parse_ship_extra_file(preset.string() + "=app", files, error));
++    CHECK(files[0].destination == "deep.json");
++    REQUIRE(parse_ship_extra_file(preset.string() + "=vst3/G.vst3/Contents/Resources/Presets/",
++                                  files, error));
++    CHECK(files[1].destination == "G.vst3/Contents/Resources/Presets/deep.json");
++
++    for (const std::string bad :
++         {"=app/x", "nothing", "a=etc/x", "a=app/../x", "a=app//etc/x", "a=data/c:/x"})
++        CHECK_FALSE(parse_ship_extra_file(bad, files, error));
++    CHECK_FALSE(parse_ship_extra_file((tree.path / "missing").string() + "=app/x", files, error));
++    CHECK_THAT(error, ContainsSubstring("not found"));
++}
+diff --git a/tools/cli/cmd_ship.cpp b/tools/cli/cmd_ship.cpp
+index b43143fd91d7c366d70e4bd222356b9cca927969..409a2cea0f99da59ec6ca01b2a58eb5c8c432019 100644
+--- a/tools/cli/cmd_ship.cpp
++++ b/tools/cli/cmd_ship.cpp
+@@ -6,6 +6,7 @@
+ #include "notary_env.hpp"
+ #include "private_temp_dir.hpp"
+ #include "ship_dev_build_guard.hpp"
++#include "ship_package_inputs.hpp"
+ #include "ship_tracing_guard.hpp"
+ #include "ship_artifact_scan_guard.hpp"
+ #include "tartci_lease.hpp"
+@@ -1449,6 +1450,9 @@ static int ship_package_impl(const std::vector<std::string>& args,
+         // choice per bundle, dozens of entries). `--product SuperConvolver` keeps
+         // only bundles whose name matches, and names the installer after it.
+         std::string product_filter;
++        // Windows and Linux: the publisher, and extra files to install.
++        std::string manufacturer_flag;
++        std::vector<pulp::ship::ExtraFile> extra_files;
+ 
+         // Read version from CMakeLists.txt project(VERSION), falling back to SDK version
+         auto cmake_ver = read_project_cmake_version(root);
+@@ -1485,6 +1489,17 @@ static int ship_package_impl(const std::vector<std::string>& args,
+                 if (!take_ship_value(args, i, sub, args[i], icon_path)) return 2;
+             } else if (args[i] == "--product") {
+                 if (!take_ship_value(args, i, sub, args[i], product_filter)) return 2;
++            } else if (args[i] == "--manufacturer") {
++                if (!take_ship_value(args, i, sub, args[i], manufacturer_flag))
++                    return 2;
++            } else if (args[i] == "--add-file") {
++                std::string value, error;
++                if (!take_ship_value(args, i, sub, args[i], value))
++                    return 2;
++                if (!pulp::cli::parse_ship_extra_file(value, extra_files, error)) {
++                    std::cerr << "pulp ship package: " << error << "\n";
++                    return 2;
++                }
+             } else if (args[i] == "--apk-only")
+                 apk_only = true;
+             else if (args[i] == "--aab-only") aab_only = true;
+@@ -1507,6 +1522,19 @@ static int ship_package_impl(const std::vector<std::string>& args,
+ 
+         (void)keep_symbols; // macOS plug-in packaging only
+ 
++        // Refuse rather than drop them: only the Windows and Linux plug-in
++        // packagers read these.
++#if defined(__APPLE__)
++        constexpr bool desktop_inputs_supported = false;
++#else
++        const bool desktop_inputs_supported = target != "android";
++#endif
++        if (!desktop_inputs_supported && (!manufacturer_flag.empty() || !extra_files.empty())) {
++            std::cerr << "pulp ship package: --manufacturer and --add-file apply to Windows "
++                         "and Linux packages only\n";
++            return 2;
++        }
++
+         // Refuse to package a PULP_TRACING=ON build unless explicitly allowed.
+         if (int rc = enforce_no_tracing({build_dir, fs::path(binary_path)},
+                                         allow_tracing);
+@@ -1685,8 +1713,9 @@ static int ship_package_impl(const std::vector<std::string>& args,
+         pulp::ship::InstallerConfig config;
+         config.version = version;
+         config.per_user_install = per_user;
++        std::set<std::string> products;
+ 
+-        for (auto dir_name : {"VST3", "CLAP"}) {
++        for (auto dir_name : {"VST3", "CLAP", "AAX"}) {
+             auto dir = build_dir / dir_name;
+             if (!fs::exists(dir)) continue;
+             std::string format_lower = dir_name;
+@@ -1694,23 +1723,53 @@ static int ship_package_impl(const std::vector<std::string>& args,
+ 
+             for (auto& entry : fs::directory_iterator(dir)) {
+                 auto ext = entry.path().extension().string();
+-                if (ext == ".vst3" || ext == ".clap") {
++                if (ext == ".vst3" || ext == ".clap" || ext == ".aaxplugin") {
++                    const auto stem = entry.path().stem().string();
++                    if (!product_filter.empty() && stem != product_filter)
++                        continue;
++                    if (ext == ".aaxplugin" && per_user) {
++                        std::cerr << "  Warning: AAX has no per-user folder; leaving out "
++                                  << entry.path().filename().string() << "\n";
++                        continue;
++                    }
+                     if (product_name.empty())
+-                        product_name = entry.path().stem().string();
+-                    config.plugins.push_back({
+-                        entry.path().string(), "", format_lower
+-                    });
++                        product_name = stem;
++                    products.insert(stem);
++                    config.plugins.push_back({entry.path().string(), "", format_lower, {}});
+                 }
+             }
+         }
+ 
++        const auto records = pulp::cli::read_ship_build_records(build_dir);
++        for (const auto& app : pulp::cli::find_ship_standalones(records, product_filter, ".exe")) {
++            if (product_name.empty())
++                product_name = app.name;
++            products.insert(app.name);
++            config.plugins.push_back({app.executable, "", "standalone", app.sidecars});
++        }
++
+         if (config.plugins.empty()) {
+-            std::cerr << "Error: no plugins found in " << build_dir.string() << "\n";
++            std::cerr << "Error: no plugins or standalone apps found in " << build_dir.string()
++                      << "\n";
+             return 1;
+         }
++        for (const auto& file : extra_files) {
++            if (file.root == "lv2") {
++                std::cerr << "Error: Windows packages have no lv2 folder\n";
++                return 2;
++            }
++        }
+ 
+         config.product_name = product_name;
+-        config.publisher = "Pulp";
++        config.extra_files = extra_files;
++        std::string manufacturer_message;
++        if (!pulp::cli::resolve_ship_manufacturer(manufacturer_flag, records, products,
++                                                  config.publisher, manufacturer_message)) {
++            std::cerr << "Error: " << manufacturer_message << "\n";
++            return 1;
++        }
++        if (!manufacturer_message.empty())
++            std::cerr << "  Warning: " << manufacturer_message << "\n";
+         config.output_path = (artifacts / (product_name + "-" + version + "-setup.exe")).string();
+ 
+         auto license = root / "LICENSE.md";
+@@ -1743,6 +1802,10 @@ static int ship_package_impl(const std::vector<std::string>& args,
+             // built binary with `--binary` (the plugin-centric build_dir has no
+             // standardized standalone location to auto-discover).
+             if (format == "appimage") {
++                if (!manufacturer_flag.empty() || !extra_files.empty()) {
++                    std::cerr << "Error: --manufacturer and --add-file do not apply to AppImage\n";
++                    return 2;
++                }
+                 if (binary_path.empty() || !fs::exists(binary_path)) {
+                     std::cerr << "Error: --format appimage needs --binary <path-to-standalone-executable>"
+                               << (binary_path.empty() ? "" : " (not found: " + binary_path + ")") << "\n";
+@@ -1765,18 +1828,38 @@ static int ship_package_impl(const std::vector<std::string>& args,
+             // scanned bytes are exactly the packaged bytes.
+             const auto selected_linux_artifacts =
+                 pulp::cli::linux_package_bundles(build_dir, product_filter);
+-            if (selected_linux_artifacts.empty()) {
+-                std::cerr << "Error: no VST3/CLAP/LV2 plugins found in "
++            const auto records = pulp::cli::read_ship_build_records(build_dir);
++            const auto standalones = pulp::cli::find_ship_standalones(records, product_filter, "");
++            if (selected_linux_artifacts.empty() && standalones.empty()) {
++                std::cerr << "Error: no VST3/CLAP/LV2 plugins found, and no standalone app, in "
+                           << build_dir.string() << "\n";
+                 return 1;
+             }
+-            const std::string product_name = selected_linux_artifacts.front().stem().string();
++            const std::string product_name = selected_linux_artifacts.empty()
++                                                 ? standalones.front().name
++                                                 : selected_linux_artifacts.front().stem().string();
+             std::vector<std::string> linux_bundle_args;
+-            for (const auto& bundle : selected_linux_artifacts)
++            std::set<std::string> products;
++            for (const auto& bundle : selected_linux_artifacts) {
+                 linux_bundle_args.push_back(bundle.string());
++                products.insert(bundle.stem().string());
++            }
++            auto scanned = selected_linux_artifacts;
++            for (const auto& app : standalones) {
++                products.insert(app.name);
++                scanned.emplace_back(app.executable);
++                scanned.insert(scanned.end(), app.sidecars.begin(), app.sidecars.end());
++            }
++            std::string manufacturer, manufacturer_message;
++            if (!pulp::cli::resolve_ship_manufacturer(manufacturer_flag, records, products,
++                                                      manufacturer, manufacturer_message)) {
++                std::cerr << "Error: " << manufacturer_message << "\n";
++                return 1;
++            }
++            if (!manufacturer_message.empty())
++                std::cerr << "  Warning: " << manufacturer_message << "\n";
+ 
+-            if (int rc = enforce_release_artifact_scan(build_dir, selected_linux_artifacts,
+-                                                       skip_artifact_scan, sub);
++            if (int rc = enforce_release_artifact_scan(build_dir, scanned, skip_artifact_scan, sub);
+                 rc != 0)
+                 return rc;
+ 
+@@ -1784,18 +1867,23 @@ static int ship_package_impl(const std::vector<std::string>& args,
+             std::cout << "Packaging " << product_name << " (Linux → .deb)...\n";
+             std::string deb_message;
+             if (pulp::ship::create_deb(product_name, version, build_dir.string(), deb_path.string(),
+-                                       "Pulp", linux_bundle_args, &deb_message)) {
++                                       manufacturer, linux_bundle_args, &deb_message, standalones,
++                                       extra_files)) {
+                 if (!deb_message.empty())
+                     std::cerr << "  Warning: " << deb_message << "\n";
+                 std::cout << "  Created " << deb_path.string() << "\n";
+                 return 0;
+             }
+ 
+-            std::cerr << "  .deb creation failed: " << deb_message
+-                      << "\n  Writing a .tar.gz instead\n";
++            std::cerr << "  .deb creation failed: " << deb_message << "\n";
++            if (!extra_files.empty()) {
++                std::cerr << "  A .tar.gz cannot place --add-file files; no package written\n";
++                return 1;
++            }
++            std::cerr << "  Writing a .tar.gz instead\n";
+             auto tar_path = artifacts / (product_name + "-" + version + ".tar.gz");
+             if (pulp::ship::create_tar_gz(product_name, build_dir.string(), tar_path.string(),
+-                                          linux_bundle_args)) {
++                                          linux_bundle_args, standalones)) {
+                 std::cout << "  Created " << tar_path.string() << "\n";
+                 return 0;
+             }
+diff --git a/tools/cli/ship_package_inputs.hpp b/tools/cli/ship_package_inputs.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..04176280fafe532fcf2d4a71eadbba51085c17d1
+--- /dev/null
++++ b/tools/cli/ship_package_inputs.hpp
+@@ -0,0 +1,209 @@
++#pragma once
++
++// What `pulp ship package` puts in a Windows or Linux package besides the
++// plug-in bundles: the publisher, the standalone apps and the extra files.
++
++#include <pulp/ship/installer.hpp>
++
++#include <choc/text/choc_JSON.h>
++
++#include <algorithm>
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <set>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace pulp::cli {
++
++// One pulp-build-info.json record the build wrote beside a product.
++struct ShipBuildRecord {
++    std::filesystem::path path;
++    std::string name, format, manufacturer;
++    std::vector<std::string> runtime_libraries; // file names beside the binary
++};
++
++inline std::vector<ShipBuildRecord>
++read_ship_build_records(const std::filesystem::path& build_dir) {
++    namespace fs = std::filesystem;
++    constexpr std::string_view suffix = "pulp-build-info.json";
++    std::vector<ShipBuildRecord> records;
++    std::error_code ec;
++    fs::recursive_directory_iterator it(build_dir, fs::directory_options::skip_permission_denied,
++                                        ec),
++        end;
++    for (; !ec && it != end; it.increment(ec)) {
++        const auto file = it->path().filename().string();
++        std::error_code entry_ec;
++        if (it->is_directory(entry_ec)) {
++            // Fetched sources, CMake's own trees and package staging hold no product.
++            if (file == "_deps" || file == "CMakeFiles" || file == "deb-staging" ||
++                it->path().extension() == ".AppDir")
++                it.disable_recursion_pending();
++            continue;
++        }
++        if (file.size() < suffix.size() ||
++            file.compare(file.size() - suffix.size(), suffix.size(), suffix) != 0)
++            continue;
++        std::ifstream in(it->path(), std::ios::binary);
++        const std::string text((std::istreambuf_iterator<char>(in)), {});
++        try {
++            const auto json = choc::json::parse(text);
++            ShipBuildRecord record;
++            record.path = it->path();
++            const auto product = json["product"];
++            record.name = product["name"].getWithDefault<std::string>("");
++            record.format = product["format"].getWithDefault<std::string>("");
++            record.manufacturer = product["manufacturer"].getWithDefault<std::string>("");
++            const auto libraries = json["bundled_runtime_libraries"];
++            for (uint32_t i = 0; libraries.isArray() && i < libraries.size(); ++i)
++                record.runtime_libraries.push_back(
++                    libraries[i]["file"].getWithDefault<std::string>(""));
++            records.push_back(std::move(record));
++        } catch (const std::exception&) {
++            // A half-written or foreign file names no product.
++        }
++    }
++    std::sort(records.begin(), records.end(),
++              [](const auto& a, const auto& b) { return a.path < b.path; });
++    return records;
++}
++
++// The standalone apps the records describe whose executables exist, narrowed by
++// `product_filter` when it is non-empty.
++inline std::vector<pulp::ship::StandaloneApp>
++find_ship_standalones(const std::vector<ShipBuildRecord>& records, std::string_view product_filter,
++                      std::string_view executable_suffix) {
++    namespace fs = std::filesystem;
++    constexpr std::string_view record_suffix = ".pulp-build-info.json";
++    std::vector<pulp::ship::StandaloneApp> apps;
++    for (const auto& record : records) {
++        const auto file = record.path.filename().string();
++        if (record.format != "Standalone" || file.size() <= record_suffix.size())
++            continue;
++        const auto stem = file.substr(0, file.size() - record_suffix.size());
++        const auto directory = record.path.parent_path();
++        const auto executable = directory / (stem + std::string(executable_suffix));
++        std::error_code ec;
++        if (!fs::is_regular_file(executable, ec))
++            continue;
++        if (!product_filter.empty() && record.name != product_filter && stem != product_filter)
++            continue;
++        pulp::ship::StandaloneApp app;
++        app.name = record.name.empty() ? stem : record.name;
++        app.executable = executable.string();
++        for (const auto& library : record.runtime_libraries) {
++            // Only a plain file name beside the executable.
++            if (library.empty() || fs::path(library).filename().string() != library)
++                continue;
++            if (fs::is_regular_file(directory / library, ec))
++                app.sidecars.push_back((directory / library).string());
++        }
++        apps.push_back(std::move(app));
++    }
++    return apps;
++}
++
++// The publisher of the packaged products. `requested` (--manufacturer) wins.
++// Otherwise it is the one manufacturer the build records name for `products`.
++// Returns false with `message` set when they name several. When they name none,
++// sets "Unknown", the build's own default, and `message` to a warning.
++inline bool resolve_ship_manufacturer(const std::string& requested,
++                                      const std::vector<ShipBuildRecord>& records,
++                                      const std::set<std::string>& products,
++                                      std::string& manufacturer, std::string& message) {
++    message.clear();
++    if (!requested.empty()) {
++        manufacturer = requested;
++        return true;
++    }
++    std::set<std::string> found, any;
++    for (const auto& record : records) {
++        if (record.manufacturer.empty())
++            continue;
++        any.insert(record.manufacturer);
++        if (products.count(record.name))
++            found.insert(record.manufacturer);
++    }
++    if (found.empty())
++        found = any;
++    if (found.size() > 1) {
++        message = "the build names several manufacturers (";
++        for (const auto& name : found)
++            message += (message.back() == '(' ? "" : ", ") + name;
++        message += "); pass --manufacturer or --product";
++        return false;
++    }
++    if (found.empty()) {
++        manufacturer = "Unknown";
++        message = "no manufacturer in the build records; packaging as \"Unknown\". Set "
++                  "MANUFACTURER in pulp_add_plugin() or pass --manufacturer";
++        return true;
++    }
++    manufacturer = *found.begin();
++    return true;
++}
++
++// Expands one `--add-file <source>=<root>/<destination>` into one entry per
++// file. A source directory contributes everything under it. A destination that
++// ends in "/", or names only the root, keeps the source's file name.
++inline bool parse_ship_extra_file(const std::string& argument,
++                                  std::vector<pulp::ship::ExtraFile>& files, std::string& error) {
++    namespace fs = std::filesystem;
++    const auto equals = argument.rfind('=');
++    if (equals == std::string::npos || equals == 0) {
++        error = "--add-file needs <source>=<root>/<destination>, got " + argument;
++        return false;
++    }
++    const fs::path source = argument.substr(0, equals);
++    const std::string target = argument.substr(equals + 1);
++    const auto slash = target.find('/');
++    pulp::ship::ExtraFile file;
++    file.root = target.substr(0, slash);
++    const std::string rest = slash == std::string::npos ? "" : target.substr(slash + 1);
++    if (file.root != "app" && file.root != "data" && file.root != "vst3" && file.root != "clap" &&
++        file.root != "lv2") {
++        error = "--add-file destinations start with app, data, vst3, clap or lv2, got " + target;
++        return false;
++    }
++    // Stay under the root on every system, and keep names a package can carry.
++    const fs::path relative(rest);
++    bool safe =
++        !relative.is_absolute() && rest.find_first_of("\\:*?\"<>|\n\r") == std::string::npos;
++    for (const auto& part : relative)
++        safe = safe && part != "..";
++    if (!safe) {
++        error = "--add-file destination must stay under its root: " + target;
++        return false;
++    }
++    std::error_code ec;
++    if (fs::is_regular_file(source, ec)) {
++        file.source = source.string();
++        const bool keep_name = rest.empty() || rest.back() == '/';
++        file.destination = (keep_name ? relative / source.filename() : relative)
++                               .lexically_normal()
++                               .generic_string();
++        files.push_back(std::move(file));
++        return true;
++    }
++    if (!fs::is_directory(source, ec)) {
++        error = "--add-file source not found: " + source.string();
++        return false;
++    }
++    std::vector<fs::path> found;
++    for (const auto& entry : fs::recursive_directory_iterator(source, ec))
++        if (entry.is_regular_file(ec))
++            found.push_back(entry.path());
++    std::sort(found.begin(), found.end());
++    for (const auto& path : found) {
++        file.source = path.string();
++        file.destination =
++            (relative / path.lexically_relative(source)).lexically_normal().generic_string();
++        files.push_back(file);
++    }
++    return true;
++}
++
++} // namespace pulp::cli

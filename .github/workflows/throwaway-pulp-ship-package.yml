@@ -1,0 +1,50 @@
+name: Throwaway Pulp ship package
+
+# Throwaway branch only, never merged: builds public Pulp plus a patch on hosted
+# Linux and Windows machines, packages an example plug-in and lists what the
+# packages hold. Publishes nothing.
+on:
+  push:
+    branches: [throwaway/pulp-ship-package]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: throwaway-pulp-ship-package
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ninja-build libasound2-dev libjack-jackd2-dev libdbus-1-dev \
+            libegl1-mesa-dev libfontconfig1-dev libfreetype-dev libgl1-mesa-dev libglib2.0-dev libvulkan-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev libxkbcommon-dev libxrandr-dev \
+            libxrender-dev libxss-dev libxtst-dev wayland-protocols > /dev/null
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-ship-package/fetch.sh"
+        working-directory: ${{ runner.temp }}
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-ship-package/test.sh"
+        working-directory: ${{ runner.temp }}
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      - shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-ship-package/fetch.sh"
+      - shell: powershell
+        working-directory: ${{ runner.temp }}/pulp
+        run: tools/ci/windows_build_env.ps1
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-ship-package/test.sh"
