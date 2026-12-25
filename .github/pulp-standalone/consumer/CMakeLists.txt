@@ -23,4 +23,12 @@ if(CONSUMER_MODE STREQUAL "vellum")
         MANUFACTURER "Pulp" VERSION "1.0.0" CATEGORY Effect
         PLUGIN_CODE "VlAp" MANUFACTURER_CODE "PlTs")
     target_compile_definitions(VellumApp_Standalone PRIVATE CONSUMER_NAME="Pulp Vellum App")
+    # A Vellum editor with a text field.
+    pulp_add_vellum_editor_package(text-ui VIEW_HEADER text_view.hpp VIEW_TYPE consumer::TextView
+        VIEW_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR})
+    pulp_add_plugin(TextApp UI text-ui FORMATS Standalone
+        PLUGIN_NAME "Text App" BUNDLE_ID "dev.pulp.test.text-app"
+        MANUFACTURER "Pulp" VERSION "1.0.0" CATEGORY Effect
+        PLUGIN_CODE "TxAp" MANUFACTURER_CODE "PlTs")
+    target_compile_definitions(TextApp_Standalone PRIVATE CONSUMER_NAME="Pulp Text App")
 endif()

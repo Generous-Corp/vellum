@@ -142,6 +142,16 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-standalone/run.sh" consumer ${{ matrix.mode }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() && matrix.mode == 'vellum' }}
+        with: {name: standalone-shots, path: "${{ runner.temp }}/outside/shots", retention-days: 7}
+      # To drive the apps again without building them.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() && matrix.mode == 'vellum' }}
+        with: {name: vellum-apps, path: "${{ runner.temp }}/outside/build", retention-days: 3}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() && matrix.mode == 'vellum' }}
+        with: {name: vellum-sdk-windows, path: "${{ runner.temp }}/sdk/*.tar.gz", retention-days: 7}
 
   # What the released Pulp shows, before any of this work.
   released:

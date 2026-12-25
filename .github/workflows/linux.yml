@@ -118,7 +118,7 @@ jobs:
       # To drive the app again without building it.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() && matrix.mode == 'vellum' }}
-        with: {name: vellum-app, path: "${{ runner.temp }}/outside/build/Vellum App*", retention-days: 3}
+        with: {name: vellum-app, path: "${{ runner.temp }}/outside/build/* App", retention-days: 3}
 
   # Drives the app that an earlier run built, without building anything.
   drive:
