@@ -230,6 +230,92 @@ class EarlyProofTests(unittest.TestCase):
         self.assertEqual(result.stdout, "required\n")
 
 
+class NoMacListTests(unittest.TestCase):
+    """The closed list of paths a cheap pull request may change without a Mac."""
+
+    def tracked(self) -> list[str]:
+        return subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], check=True,
+                              capture_output=True, text=True).stdout.split("\0")[:-1]
+
+    def test_only_a_change_wholly_on_the_list_needs_no_mac(self) -> None:
+        free = ["docs/a.md", "authoring/chromium/lower.js", "packages/vellum-design-ir/src/jsx-lock.js",
+                "scripts/test_gates.py", ".github/workflows/linux.yml", EVENT]
+        self.assertEqual(classifier.pr_needs_mac(free)[0], False)
+        for path in (SDK, "CMakeLists.txt", "CMakePresets.json", "docs.cpp", "new-directory/a.md",
+                     "apps/app-host/main.mm", "tools/mirror/framework_ports.py", "NOTICE.md",
+                     "scripts/ci_lanes.json", "scripts/ctest_classes.json", "scripts/install_core.py",
+                     "scripts/classify_gpu_proof.py", "scripts/test_classify_gpu_proof.py",
+                     "scripts/test_assemble_universal_sdk.py", "packages/vellum-ui/src/runtime.js",
+                     "packages/vellum-design-ir/src/generate-cpp.js", "packages/vellum-design-ir/src/tokens.js",
+                     "packages/vellum-design-ir/src/limits.generated.js",
+                     "packages/vellum-design-ir/test/generate-cpp.test.js",
+                     "packages/vellum-design-ir/test/fixtures/synthetic.fig",
+                     "provenance/third-party-lock.json", "provenance/mirror/receipts/index.json",
+                     "provenance/pulp-observatory/provenance.lock", ".github/actions/x/action.yml",
+                     ".github/workflows/gpu-macos.yml", ".github/workflows/gpu-proof-guard.yml",
+                     ".github/workflows/sdk-release.yml", ".shipyard/config.toml",
+                     "/docs/a.md", "docs/../CMakeLists.txt", "docs//a.md", ""):
+            with self.subTest(path=path):
+                self.assertTrue(classifier.pr_needs_mac([*free, path])[0])
+        self.assertTrue(classifier.pr_needs_mac([])[0])
+
+    def test_no_listed_file_belongs_to_a_test_only_the_mac_runs(self) -> None:
+        tracked = self.tracked()
+        free = [path for path in tracked if not classifier.pr_needs_mac([path])[0]]
+        self.assertGreater(len(free), 100)
+        lanes = json.loads((ROOT / "scripts/ci_lanes.json").read_text(encoding="utf-8"))["lanes"]
+        linux = [entry for lane in ("product-quality", "release-policy") for entry in lanes[lane]]
+
+        def runs(entries: list[dict], path: str) -> bool:
+            directory, _, name = path.rpartition("/")
+            return any(entry.get("script") == path or
+                       (entry.get("discover") == directory and name.startswith("test_")) for entry in entries)
+
+        # A test the Mac's release-source lane runs must run on Linux too:
+        # in a Linux lane, or in the required job `linux_covered` names.
+        mac_only = [entry for entry in lanes["release-source"] if "linux_covered" not in entry
+                    and not (entry.get("script") and runs(linux, entry["script"]))
+                    and not any(entry.get("discover") and entry["discover"] == other.get("discover")
+                                for other in linux)]
+        self.assertTrue(mac_only)  # control: the lane still has entries of its own
+        provenance = (ROOT / ".github/workflows/provenance.yml").read_text(encoding="utf-8")
+        cmake = "\n".join(re.sub(r"(?m)#.*$", "", (ROOT / path).read_text(encoding="utf-8"))
+                          for path in tracked if re.search(r"(?:CMakeLists\.txt|\.cmake(?:\.in)?)$", path))
+        self.assertIn("packages/vellum-design-ir/test/generate-cpp.test.js", cmake)  # control
+        for path in free:
+            self.assertFalse(runs(mac_only, path), f"{path}: only the Mac's release-source lane runs it")
+            if re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w-])", cmake) or f"}}/{path}" in cmake:
+                self.assertTrue(runs(linux, path) or f"python3 -I {path}" in provenance,
+                                f"{path}: a CMake file names it and no required Linux check runs it")
+
+    def test_the_cpp_generator_and_all_it_imports_stay_on_the_mac(self) -> None:
+        source = ROOT / "packages/vellum-design-ir/src"
+        queue, seen = ["generate-cpp.js"], set()
+        while queue:
+            name = queue.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            queue += re.findall(r"""["']\./([^"']+)["']""", (source / name).read_text(encoding="utf-8"))
+        self.assertGreater(len(seen), 1)
+        for name in seen:
+            self.assertTrue(classifier.pr_needs_mac([f"packages/vellum-design-ir/src/{name}"])[0], name)
+
+    def test_cli_answers_mac_on_every_doubt(self) -> None:
+        listing = Path(tempfile.mkdtemp()) / "paths"
+        for data, expected in ((b"docs/a.md\0", "no-mac"), (b"docs/a.md\0CMakeLists.txt\0", "mac"),
+                               (b"", "mac"), (b"docs/a.md", "mac"), (b"docs/a.md\0\0", "mac"),
+                               (b"docs/\xff.md\0", "mac"), (b"docs/../x\0", "mac")):
+            with self.subTest(data=data):
+                listing.write_bytes(data)
+                result = subprocess.run(["python3", "-I", str(SCRIPT), "--pr-mac", "--files0-from", str(listing)],
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout, expected + "\n")
+        both = subprocess.run(["python3", "-I", str(SCRIPT), "--pr-mac", "--early-proof", "docs/a.md"],
+                              capture_output=True, text=True)
+        self.assertEqual((both.returncode, both.stdout), (2, ""))
+
+
 class ClassifierTests(unittest.TestCase):
     def test_observatory_evidence_alone_needs_no_proof(self) -> None:
         required, _ = classifier.classify([CURSOR, REPORT, EVENT])
@@ -555,6 +641,7 @@ class WorkflowStepTests(StepHarness):
 
 DEPTH_STEP = "Choose the pull-request proof depth"
 CHEAP_GUARD_STEP = "Prove the cheap lane was allowed"
+MAC_STEP = "Choose whether a pull request needs a Mac"
 
 
 class CheapLaneStepTests(StepHarness):
@@ -792,6 +879,78 @@ class MergeQueueGatingTests(StepHarness):
         self.assertEqual(self.run_step(CHEAP_GUARD_STEP, sha)[0].returncode, 0)
 
 
+class NoMacStepTests(StepHarness):
+    """The step that lets a cheap pull request finish without a Mac, and its guard."""
+
+    ON = {"MAC_SKIP": "on", "PR_GATING": "merge-queue", "PROOF_MODE": ""}
+
+    def run_with(self, name: str, sha: str, event: str = "pull_request", **variables: str):
+        """run_step with the step's own variables, which the harness does not set."""
+        saved = {key: os.environ.get(key) for key in (*self.ON, "NO_MAC")}
+        self.gating = variables.get("PR_GATING", "")
+        os.environ.update({key: variables.get(key, "") for key in saved})
+        try:
+            return self.run_step(name, sha, event=event)
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_a_listed_change_needs_no_mac_and_the_guard_agrees(self) -> None:
+        sha = self.merge({"docs/note.md": "x\n"})
+        result, output = self.run_with(MAC_STEP, sha, **self.ON)
+        self.assertEqual(output, "skip=true\n", result.stdout + result.stderr)
+        guard, _ = self.run_with(CHEAP_GUARD_STEP, sha, NO_MAC="true", **self.ON)
+        self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
+
+    def test_any_other_change_takes_the_mac_and_the_guard_refuses_a_skip(self) -> None:
+        sha = self.merge({"docs/note.md": "x\n", SDK: "int changed;\n"})
+        self.assertEqual(self.run_with(MAC_STEP, sha, **self.ON)[1], "")
+        guard, _ = self.run_with(CHEAP_GUARD_STEP, sha, NO_MAC="true", **self.ON)
+        self.assertNotEqual(guard.returncode, 0)
+        self.assertIn("the base's classifier says: mac", guard.stdout)
+        # Control: the same commit passes the guard when the Mac did run.
+        self.assertEqual(self.run_with(CHEAP_GUARD_STEP, sha, **self.ON)[0].returncode, 0)
+
+    def test_only_the_exact_variables_allow_it(self) -> None:
+        sha = self.merge({"docs/note.md": "x\n"})
+        for change in ({"MAC_SKIP": ""}, {"MAC_SKIP": "On"}, {"MAC_SKIP": "true"}, {"MAC_SKIP": " on"},
+                       {"PROOF_MODE": "full"}, {"PR_GATING": ""}, {"PR_GATING": "Merge-Queue"}):
+            with self.subTest(**change):
+                self.assertEqual(self.run_with(MAC_STEP, sha, **{**self.ON, **change})[1], "")
+                guard, _ = self.run_with(CHEAP_GUARD_STEP, sha, NO_MAC="true", **{**self.ON, **change})
+                self.assertNotEqual(guard.returncode, 0)
+
+    def test_the_base_judges_a_change_that_widens_the_list(self) -> None:
+        widened = SCRIPT.read_text().replace("NO_MAC = (\n", 'NO_MAC = (\n    re.compile(r".*"),\n', 1)
+        self.assertNotEqual(widened, SCRIPT.read_text())
+        sha = self.merge({"scripts/classify_gpu_proof.py": widened, SDK: "int changed;\n"})
+        self.assertEqual(self.run_with(MAC_STEP, sha, **self.ON)[1], "")
+
+    def test_a_base_without_the_flag_or_a_failing_one_takes_the_mac(self) -> None:
+        for text in ("import sys\nprint('no-mac')\nsys.exit(2)\n", "print('no mac')\n"):
+            with self.subTest(classifier=text):
+                self.write("scripts/classify_gpu_proof.py", text)
+                self.commit("base classifier")
+                subprocess.run(["git", "-C", str(self.root), "branch", "-q", "-D", "topic"], capture_output=True)
+                sha = self.merge({"docs/note.md": text})
+                self.assertEqual(self.run_with(MAC_STEP, sha, **self.ON)[1], "")
+        self.git("rm", "-q", "scripts/classify_gpu_proof.py")
+        self.commit("no classifier")
+        self.assertEqual(self.run_with(MAC_STEP, self.merge_again({"docs/note.md": "y\n"}), **self.ON)[1], "")
+
+    def test_no_other_event_may_go_without_the_mac(self) -> None:
+        self.assertIn(f"      - name: {MAC_STEP}\n        id: mac\n"
+                      "        if: github.event_name == 'pull_request' && "
+                      "steps.classify.outputs.unaffected != 'true'\n", self.text)
+        sha = self.merge({"docs/note.md": "x\n"})
+        for event in ("merge_group", "push", "workflow_dispatch", "schedule"):
+            guard, _ = self.run_with(CHEAP_GUARD_STEP, sha, event=event, NO_MAC="true", **self.ON)
+            self.assertNotEqual(guard.returncode, 0, event)
+
+
 try:
     import yaml
 except ImportError:  # the isolated lane has no PyYAML; the text-level wiring tests still run
@@ -829,7 +988,7 @@ class CheapLaneWorkflowTests(unittest.TestCase):
 
     # The steps the cheap lane runs; every other proof step must skip when it is chosen.
     CHEAP_KEEPS = {
-        CLASSIFY_STEP, DEPTH_STEP, "Derive the release identity from CMakeLists.txt",
+        CLASSIFY_STEP, MAC_STEP, DEPTH_STEP, "Derive the release identity from CMakeLists.txt",
         "Check changed tests that read a clock",
         "Check out full preserved Vellum history without credentials",
         "Reuse an identical-tree proof", "Re-check the external state a reused proof read",

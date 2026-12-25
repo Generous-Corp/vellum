@@ -146,11 +146,12 @@ DECIDE_RUNS_ON = "runs-on: ${{ fromJSON(" + DECIDE_RUNNER[1:-1] + ") }}"
 # Only exactly `on` turns the early decision on.
 PREDECIDE_ON = "vars.VELLUM_GPU_PREDECIDE == 'on'"
 # gpu-macos-arm64 takes decide's runner when decide ran and says the run will
-# only report a reused or uncovered proof, and otherwise exactly the fleet
-# selector.
+# only report a reused or uncovered proof or needs no Mac test, and otherwise
+# exactly the fleet selector.
 GPU_JOB_RUNS_ON = (
     "runs-on: ${{ fromJSON((" + PREDECIDE_ON + " && needs.decide.result == 'success' && "
-    "(needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '') && "
+    "(needs.decide.outputs.unaffected == 'true' || needs.decide.outputs.reused_run != '' || "
+    "needs.decide.outputs.no_mac == 'true') && "
     + DECIDE_RUNNER + ") || " + FLEET_EXPRESSION + ") }}"
 )
 
@@ -203,13 +204,15 @@ DECIDE_IF = (
 )
 DECIDE_OUTPUTS = (
     "      unaffected: ${{ steps.classify.outputs.unaffected }}\n"
-    "      reused_run: ${{ steps.reuse.outputs.run_id }}"
+    "      reused_run: ${{ steps.reuse.outputs.run_id }}\n"
+    "      no_mac: ${{ steps.mac.outputs.skip }}"
 )
 # The steps decide copies from gpu-macos-arm64, byte for byte, so its answer
 # is the answer the proof job itself reaches.
 DECIDE_STEPS = (
     "Check out full preserved Vellum history without credentials",
     "Classify the change against the base's rules",
+    "Choose whether a pull request needs a Mac",
     "Reuse an identical-tree proof",
 )
 # decide's one step of its own, after the copies: a merge group's wait for the
@@ -240,7 +243,7 @@ ORDER_RUN = """\
 
 
 # decide's whole body, every step in order with every key, but no comments or
-# blank lines, and the two run bodies it copies from gpu-macos-arm64 folded to
+# blank lines, and the three run bodies it copies from gpu-macos-arm64 folded to
 # a marker (test_decide_reaches_the_answer_the_proof_job_reaches holds them
 # byte-equal to the proof job's). Any added, unnamed or duplicate step, and any
 # change to a shell, env, working directory, the checkout's settings or the
@@ -265,6 +268,16 @@ DECIDE_SKELETON = """\
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         timeout-minutes: 5
         shell: bash
+""" + COPIED_RUN + """
+      - name: Choose whether a pull request needs a Mac
+        id: mac
+        if: github.event_name == 'pull_request' && steps.classify.outputs.unaffected != 'true'
+        timeout-minutes: 5
+        shell: bash
+        env:
+          MAC_SKIP: ${{ vars.VELLUM_PR_MAC_SKIP }}
+          PROOF_MODE: ${{ vars.VELLUM_PR_GPU_PROOF }}
+          PR_GATING: ${{ vars.VELLUM_GPU_PR_GATING }}
 """ + COPIED_RUN + """
       - name: Reuse an identical-tree proof
         id: reuse
@@ -3195,9 +3208,10 @@ class RunnerPolicyTests(unittest.TestCase):
         reused = "needs.decide.outputs.reused_run"
         switch = "vars.VELLUM_GPU_PREDECIDE"
         runner = "vars.VELLUM_DECIDE_RUNS_ON_JSON"
-        reporting = ({unaffected: "true"}, {reused: "44038041246"},
+        no_mac = "needs.decide.outputs.no_mac"
+        reporting = ({unaffected: "true"}, {reused: "44038041246"}, {no_mac: "true"},
                      {unaffected: "true", reused: "44038041246"})
-        building = ({}, {unaffected: ""}, {reused: ""})
+        building = ({}, {unaffected: ""}, {reused: ""}, {no_mac: ""})
         for event in ("pull_request", "merge_group", "push", "workflow_dispatch"):
             for variables in ({}, {"vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local},
                               {"vars.VELLUM_LOCAL_MACOS_RUNS_ON_JSON": local,
@@ -3262,12 +3276,16 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("        if: needs.decide.result == 'success'\n", block)
         # The backstop: whatever routed the job, it builds only on a Mac.
         self.assertEqual(names.index(OFF_MAC_STEP), names.index(AGREE_STEP) + 1)
+        # Without a Mac it must also be on the cheap lane: any other answer would
+        # run the full proof's steps on a runner that cannot build them.
         self.assertIn("        if: runner.os != 'macOS' && steps.classify.outputs.unaffected != 'true' "
-                      "&& steps.reuse.outputs.run_id == ''\n", steps[OFF_MAC_STEP])
+                      "&& steps.reuse.outputs.run_id == '' && (steps.mac.outputs.skip != 'true' || "
+                      "steps.depth.outputs.cheap != 'true')\n", steps[OFF_MAC_STEP])
         self.assertIn("exit 1", steps[OFF_MAC_STEP])
         script = block.split("        run: |\n", 1)[1]
         script = "\n".join(line[10:] for line in script.splitlines())
-        env = {"DECIDED_UNAFFECTED": "", "DECIDED_REUSED": "", "UNAFFECTED": "", "REUSED": ""}
+        env = {"DECIDED_UNAFFECTED": "", "DECIDED_REUSED": "", "DECIDED_NO_MAC": "",
+               "UNAFFECTED": "", "REUSED": "", "NO_MAC": ""}
         cases = {
             "agree full": ({}, 0),
             "agree unaffected": ({"DECIDED_UNAFFECTED": "true", "UNAFFECTED": "true"}, 0),
@@ -3283,6 +3301,9 @@ class RunnerPolicyTests(unittest.TestCase):
             "decide reused, job skips": ({"DECIDED_REUSED": "7", "UNAFFECTED": "true"}, 0),
             "decide skips, job reuses": ({"DECIDED_UNAFFECTED": "true", "REUSED": "7"}, 0),
             "different runs": ({"DECIDED_REUSED": "7", "REUSED": "8"}, 0),
+            "agree no Mac": ({"DECIDED_NO_MAC": "true", "NO_MAC": "true"}, 0),
+            "decide no Mac, job builds": ({"DECIDED_NO_MAC": "true"}, 1),
+            "decide builds, job needs no Mac": ({"NO_MAC": "true"}, 0),
             "decide both, job builds": ({"DECIDED_REUSED": "7", "DECIDED_UNAFFECTED": "true"}, 1),
         }
         for name, (values, expected) in cases.items():
@@ -3291,7 +3312,8 @@ class RunnerPolicyTests(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 differs = values.get("DECIDED_UNAFFECTED", "") != values.get("UNAFFECTED", "") or \
-                    values.get("DECIDED_REUSED", "") != values.get("REUSED", "")
+                    values.get("DECIDED_REUSED", "") != values.get("REUSED", "") or \
+                    values.get("DECIDED_NO_MAC", "") != values.get("NO_MAC", "")
                 if differs:
                     self.assertIn("::error::" if expected else "::warning::", result.stdout)
 

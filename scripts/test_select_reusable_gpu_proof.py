@@ -883,7 +883,8 @@ GPU_GATE = (
 )
 # The steps the cheap pull-request lane keeps (a pull request never reuses a proof,
 # so these skip only on the classifier's verdict and the lane itself).
-CHEAP_KEPT_GATE = "steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == ''"
+CHEAP_KEPT_GATE = ("steps.classify.outputs.unaffected != 'true' && steps.reuse.outputs.run_id == '' "
+                   "&& steps.mac.outputs.skip != 'true'")
 CHEAP_KEPT_STEPS = {
     "Size builds to this runner",
     "Download and verify the locked Skia and Dawn archive",
@@ -894,11 +895,14 @@ CHEAP_KEPT_STEPS = {
 # Run only in a cheap pull-request lane, which is never a reused queue run.
 JOIN_STEP = "Verify the exact release source contract"
 CHEAP_ONLY_STEPS = {
-    "Build the cheap pull-request slice": "steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'",
-    "Run the pr-fast tests": "steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'",
+    "Build the cheap pull-request slice": "steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true' && steps.mac.outputs.skip != 'true'",
+    "Run the pr-fast tests": "steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true' && steps.mac.outputs.skip != 'true'",
     "Prove the cheap lane was allowed": "always() && steps.classify.outputs.unaffected != 'true' && steps.depth.outputs.cheap == 'true'",
 }
 DEPTH_STEP = "Choose the pull-request proof depth"
+# Skips the cheap lane's Mac steps for a pull request no Mac test can judge. A
+# merge group never runs it, so a queue proof is never shortened by it.
+MAC_STEP = "Choose whether a pull request needs a Mac"
 CLOCK_STEP = "Check changed tests that read a clock"
 # test_ci_runner_policy.py holds this step to a byte-exact canonical text
 # shared with the release finalizer, so it carries no condition. It only
@@ -965,10 +969,13 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         dict(steps)[names[reuse]],
         REUSE_IF,
     )
-    # Checkout, the release identity, the classifier and the proof depth precede the decision.
-    test.assertEqual(reuse, 4)
+    # Checkout, the release identity, the classifier, the Mac choice and the proof depth precede the decision.
+    test.assertEqual(reuse, 5)
     test.assertEqual(names[2], "Classify the change against the base's rules")
-    test.assertEqual(names[3], DEPTH_STEP)
+    test.assertEqual(names[3], MAC_STEP)
+    test.assertEqual(dict(steps)[MAC_STEP],
+                     "github.event_name == 'pull_request' && steps.classify.outputs.unaffected != 'true'")
+    test.assertEqual(names[4], DEPTH_STEP)
     for name, condition in steps[reuse + 1:]:
         if name in UNGATED_GPU_STEPS:
             test.assertEqual(condition, "", name)
@@ -986,7 +993,8 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
         if name == "Refuse to build off a Mac":
             # Fails a build that would run off a Mac; it proves nothing.
             test.assertEqual(condition, "runner.os != 'macOS' && steps.classify.outputs.unaffected != 'true' "
-                             "&& steps.reuse.outputs.run_id == ''", name)
+                             "&& steps.reuse.outputs.run_id == '' && (steps.mac.outputs.skip != 'true' "
+                             "|| steps.depth.outputs.cheap != 'true')", name)
             continue
         if name == AGREE_STEP:
             # Compares the early decision with this job's; it proves nothing.
@@ -1004,7 +1012,9 @@ def assert_reuse_wiring(test: unittest.TestCase, text: str) -> None:
             continue
         if name == CLOCK_STEP:
             # Pull requests only, cheap lane included, so every one meets the clock policy.
-            test.assertEqual(condition, f"{CHEAP_KEPT_GATE} && github.event_name == 'pull_request'", name)
+            # It reads only the change, so it also runs when no Mac is taken.
+            test.assertEqual(condition, "steps.classify.outputs.unaffected != 'true' && "
+                             "steps.reuse.outputs.run_id == '' && github.event_name == 'pull_request'", name)
             continue
         if name in CHEAP_KEPT_STEPS:
             test.assertEqual(condition, CHEAP_KEPT_GATE, name)

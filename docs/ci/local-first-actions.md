@@ -126,8 +126,8 @@ first cancel, and any error cancels nothing and warns.
 
 ### Deciding reporting runs before a Mac is leased
 
-A `gpu-macos-arm64` run that only reports needs no Mac. That covers three
-cases: a change the base's classifier says the proof does not cover, a
+A `gpu-macos-arm64` run that only reports needs no Mac. Besides a pull
+request that needs no Mac test (below), that covers three cases: a change the base's classifier says the proof does not cover, a
 merge-queue run that reuses its pull request's identical-tree proof, and the
 push to `main` that reuses its merge-queue proof. On the fleet such a run
 waited 20 to 40 minutes for a lease to print a notice.
@@ -135,10 +135,10 @@ waited 20 to 40 minutes for a lease to print a notice.
 When the repository variable `VELLUM_GPU_PREDECIDE` is exactly `on`, the
 `decide` job runs first, on `VELLUM_DECIDE_RUNS_ON_JSON` (a JSON label list;
 unset, hosted `["ubuntu-24.04"]`). It runs the proof job's own checkout,
-classify and reuse steps, copied byte for byte and held equal by
-`scripts/test_ci_runner_policy.py`, and outputs `unaffected` and
-`reused_run`. When either is set, `gpu-macos-arm64` runs on decide's runner.
-The proof job repeats both decisions itself, and its own answer counts.
+classify, Mac choice and reuse steps, copied byte for byte and held equal by
+`scripts/test_ci_runner_policy.py`, and outputs `unaffected`, `reused_run`
+and `no_mac`. When any is set, `gpu-macos-arm64` runs on decide's runner.
+The proof job repeats every decision itself, and its own answer counts.
 "Agree with the early decision" fails the job, before any step that builds,
 when decide routed it and the job would build; any other difference (a proof
 that finished in between, a newer proof of the same tree) only warns.
@@ -334,6 +334,28 @@ Set the repository variable `VELLUM_PR_GPU_PROOF` to `full`. Every pull request
 then takes the early full proof again, in merge-queue mode too. Delete the
 variable to return to the cheap lane. Nothing else changes: the required context names, the merge group
 and the receipts are the same either way.
+
+### Pull requests that need no Mac test
+
+While `VELLUM_PR_MAC_SKIP` is exactly `on`, a cheap pull request whose every
+changed path is on `NO_MAC` in the base's `scripts/classify_gpu_proof.py`
+builds nothing on a Mac. `gpu-macos-arm64` and `sterile-consumer` keep their
+names, run on decide's runner and report that no Mac test ran. The merge group
+still runs the full GPU proof and the sterile-consumer journey on the merged
+tree.
+
+The list is closed: a path that is not on it takes the Mac. It holds files
+that no cheap-lane test reads, or whose tests also run in a required Linux
+check. `scripts/test_classify_gpu_proof.py` compares it with the CMake files
+and `scripts/ci_lanes.json` and fails when a listed file belongs to a test
+only the Mac runs. To take a file off the Mac, first add its test to
+`product-quality`, then list it.
+
+The skip needs `VELLUM_GPU_PR_GATING=merge-queue` and is off while
+`VELLUM_PR_GPU_PROOF` is `full`. "Prove the cheap lane was allowed" derives the
+answer again from the base and fails a skip it does not allow. Such a run
+writes no `vellum-gpu-proof-tree` receipt, so the merge group cannot reuse it.
+To turn it off, delete the variable or set it to anything but `on`.
 
 ### Retry and alarms
 
