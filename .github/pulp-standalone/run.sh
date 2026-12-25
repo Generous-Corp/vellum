@@ -101,6 +101,7 @@ consumer)
   work=$(cd .. && pwd)/outside; mkdir -p "$work"
   [ "${RUNNER_OS:-}" = Windows ] && work=$(cygpath -m "$work")
   cmake --install build-sdk --prefix "$work/sdk" > install.log 2>&1 || { tail -40 install.log; exit 1; }
+  cmake --version | head -1; grep -i provenance install.log || true; tail -2 install.log
   cp -R "$here/consumer" "$work/src"
   cd "$work"
   mv ../pulp ../pulp-hidden || { echo "NOT HIDDEN: the checkout is still in place"; exit 1; }
