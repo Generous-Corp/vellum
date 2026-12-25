@@ -32,6 +32,14 @@ older provider's weak names find this one's strong ones. So give what consumers
 share a strong definition (link-list exports it, and consumers bind it by
 library). A consumer that uses a class with a weak vtable emits its own copy.
 
+Weak typeinfo is the one exception, on Intel only. There the C++ runtime
+compares typeinfo by address, so a consumer with its own copy cannot catch the
+provider's exception, and a dynamic_cast to a class like CustomShaderHost
+returns null in both directions. On arm64 the compiler keeps weak typeinfo
+private and the runtime compares names. Intel providers of different versions
+therefore still share typeinfo, which holds a class's name and its bases, but
+no code and no object layout beyond where those bases sit.
+
 The second kind fails silently, which is why the list is derived from what the
 consumers bind rather than written by hand.
 
@@ -64,7 +72,8 @@ public    lists the out-of-line functions, constructors, destructors and data
 Where it runs: the vellum.provider-exports CTest runs this file's unit tests
 (fixtures, and on macOS a provider and consumer it links itself). On a macOS
 build with tests, vellum.provider-exports-in-tree runs `check --build-dir`
-over that build. Consumers outside Vellum's build are covered only through
+over that build, and scripts/build_sdk_artifact.py checks the packaged provider
+with release_problems(). Consumers outside Vellum's build are covered only through
 their committed manifests.
 
 Exit status: 0 when everything is covered, 1 when a symbol is missing or the
@@ -571,7 +580,8 @@ def image_exports(library: Path, arch: str) -> set[str]:
     return {name for name, _, _ in export_rows(run, library, arch)}
 
 
-# How many weak definitions the provider may export: none. One is enough for
+# How many weak definitions the provider may export beside Intel's typeinfo
+# (refused_weak): none. One is enough for
 # ld to set MH_WEAK_DEFINES on the image, and for dyld to mix its symbols with
 # those of a plug-in built on another Vellum version (see the top of this file).
 # Each also costs a search of every loaded image when a plug-in loads: a namespace-wide
@@ -584,6 +594,47 @@ def weak_exports(library: Path, arch: str) -> list[str]:
     exported in a tracing build only, are its own."""
     return sorted(name for name, _, flags in export_rows(run, library, arch)
                   if "[weak-def]" in flags and owned(name))
+
+
+def weak_definitions(library: Path, arch: str) -> list[str]:
+    """weak_exports(), checked against nm's reading, plus the thread-locals:
+    dyld_info marks those [per-thread], not [weak-def], so they come from nm."""
+    weak = weak_exports(library, arch)
+    nm_lines = run(["nm", "-arch", arch, "-m", "-gU", str(library)]).split("\n")
+    threaded = _nm_globals("\n".join(line for line in nm_lines if "(__DATA,__thread_" in line), None)
+    nm_globals = _nm_globals("\n".join(line for line in nm_lines if "(__DATA,__thread_" not in line), None)
+    nm_weak = sorted(nm_globals.weak - nm_globals.hidden)
+    if weak != nm_weak:
+        raise InspectionError(f"{library} ({arch}): dyld_info reads {len(weak)} weak export(s), "
+                              f"nm reads {len(nm_weak)}; one listing was not understood")
+    return sorted({*weak, *(threaded.weak - threaded.hidden)})
+
+
+def refused_weak(weak: list[str], arch: str) -> list[str]:
+    """The weak definitions a provider may not export: all of them, but for
+    Intel's typeinfo and typeinfo names (see the top of this file)."""
+    return [s for s in weak if arch != "x86_64" or not s.startswith(("__ZTI", "__ZTS"))]
+
+
+def release_problems(library: Path) -> list[str]:
+    """Why a finished provider may not ship, for each architecture it holds: it
+    exports a weak definition it may not, or ld marked it as sharing weak names
+    although it exports none known. Needs no link map, so it reads the packaged
+    file."""
+    problems = []
+    for arch in architectures(run, library):
+        weak = weak_definitions(library, arch)
+        refused = refused_weak(weak, arch)
+        header = run(["otool", "-arch", arch, "-hv", str(library)])
+        if "MH_MAGIC" not in header:
+            raise InspectionError(f"{library} ({arch}): unrecognised Mach-O header listing")
+        if refused:
+            problems.append(f"the {arch} slice of {library.name} exports {len(refused)} weak definition(s) that dyld "
+                            f"shares with plug-ins built on other Vellum versions, such as {refused[0]}")
+        elif not weak and "WEAK_DEFINES" in header.split():
+            problems.append(f"the {arch} slice of {library.name} is marked WEAK_DEFINES but exports no weak "
+                            "Vellum definition")
+    return problems
 
 
 def read_symbols(path: Path) -> set[str]:
@@ -1039,17 +1090,7 @@ def check_slice(args, arch, link_map, binaries, universal):
         status = 1
     else:
         print(f"provider_exports: {len(binaries)} in-tree {arch} consumer(s) covered", file=sys.stderr)
-    weak = weak_exports(args.provider, arch)
-    # dyld_info marks thread-local exports [per-thread], not [weak-def], so the
-    # weak ones come from nm alone.
-    nm_lines = run(["nm", "-arch", arch, "-m", "-gU", str(args.provider)]).split("\n")
-    threaded = _nm_globals("\n".join(line for line in nm_lines if "(__DATA,__thread_" in line), None)
-    nm_globals = _nm_globals("\n".join(line for line in nm_lines if "(__DATA,__thread_" not in line), None)
-    nm_weak = sorted(nm_globals.weak - nm_globals.hidden)
-    if weak != nm_weak:
-        raise InspectionError(f"{args.provider} ({arch}): dyld_info reads {len(weak)} weak export(s), "
-                              f"nm reads {len(nm_weak)}; one listing was not understood")
-    weak = sorted({*weak, *(threaded.weak - threaded.hidden)})
+    weak = refused_weak(weak_definitions(args.provider, arch), arch)
     if len(weak) > args.max_weak_exports:
         print(f"provider_exports: the {arch} provider exports {len(weak)} weak definitions, more than "
               f"{args.max_weak_exports}; dyld shares each with plug-ins built on other Vellum versions. "

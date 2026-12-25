@@ -1108,6 +1108,85 @@ int main(int, char** argv) {
         # dyld's search, and the older one's weak vtable finds its strong one.
         self.assertEqual(self.two_providers((self.LATER_STRONG, self.WEAK_SHARED), older), "10")
 
+    # Across the provider's border: catch its exception by type, cast its knob to
+    # a mixin, and have it cast the consumer's widget to that mixin. The base is
+    # defined once, in the provider; the exception and the mixin are not.
+    BORDER_HEADER = """\
+#include <stdexcept>
+namespace vellum {
+struct Refused : std::runtime_error { using std::runtime_error::runtime_error; };
+struct View { virtual ~View(); };
+struct Shaded { virtual ~Shaded() = default; int shade = 1; };
+struct Knob : View, Shaded { ~Knob() override; };
+void refuse(); View* knob(); bool shaded(View*);
+}
+"""
+    BORDER_PROVIDER = """\
+namespace vellum {
+View::~View() = default;
+Knob::~Knob() = default;
+void refuse() { throw Refused("no"); }
+View* knob() { return new Knob; }
+bool shaded(View* view) { return dynamic_cast<Shaded*>(view) != nullptr; }
+}
+"""
+    BORDER_CONSUMER = """\
+#include <cstdio>
+struct Mine : vellum::View, vellum::Shaded {};
+int main() {
+    int caught = 0;
+    try { vellum::refuse(); } catch (const vellum::Refused&) { caught = 1; } catch (const std::exception&) {}
+    Mine mine;
+    std::printf("%d%d%d\\n", caught, dynamic_cast<vellum::Shaded*>(vellum::knob()) != nullptr, vellum::shaded(&mine));
+}
+"""
+
+    def border(self, arch: str, rules: str) -> tuple[str, list[str]]:
+        """The consumer's three results, one digit each (empty when this host
+        cannot run `arch`), and release_problems() of the provider."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "rules").write_text(rules, encoding="utf-8")
+            (root / "p.cpp").write_text(self.BORDER_HEADER + self.BORDER_PROVIDER, encoding="utf-8")
+            (root / "c.cpp").write_text(self.BORDER_HEADER + self.BORDER_CONSUMER, encoding="utf-8")
+            build = ["clang++", "-arch", arch, "-std=c++17", "-O1"]
+            for command in ([*build, "-c", str(root / "p.cpp"), "-o", str(root / "p.o")],
+                            ["libtool", "-static", "-o", str(root / "p.a"), str(root / "p.o")]):
+                subprocess.run(command, check=True, capture_output=True)
+            self.assertEqual(pe.main(["link-list", "--rules", str(root / "rules"), "--out",
+                                      str(root / "p.exports"), str(root / "p.a")]), 0)
+            for command in ([*build, "-dynamiclib", str(root / "p.o"), "-o", str(root / "p.dylib"), "-Wl,-dead_strip",
+                             f"-Wl,-exported_symbols_list,{root / 'p.exports'}"],
+                            [*build, str(root / "c.cpp"), str(root / "p.dylib"), "-o", str(root / "c")]):
+                subprocess.run(command, check=True, capture_output=True)
+            runs = subprocess.run(["/usr/bin/arch", f"-{arch}", "/usr/bin/true"], capture_output=True).returncode == 0
+            digits = subprocess.run([str(root / "c")], check=True, capture_output=True,
+                                    text=True).stdout.strip() if runs else ""
+            return digits, pe.release_problems(root / "p.dylib")
+
+    def test_types_match_across_the_border_and_the_provider_may_ship(self) -> None:
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                digits, problems = self.border(arch, pe.render(set()))
+                self.assertIn(digits, ("111", ""))
+                self.assertEqual(problems, [])
+
+    def test_intel_types_do_not_match_when_typeinfo_is_private(self) -> None:
+        # The control, and why Intel's weak typeinfo is allowed out.
+        rules = "".join(line + "\n" for line in pe.render(set()).splitlines()
+                        if line not in pe.TYPE_METADATA_PATTERNS)
+        self.assertIn(self.border("x86_64", rules)[0], ("000", ""))
+        self.assertIn(self.border("arm64", rules)[0], ("111", ""))
+
+    def test_a_weak_vtable_export_may_not_ship(self) -> None:
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                problems = self.border(arch, pe.render(set()) + self.WEAK_VTABLES)[1]
+                self.assertEqual(len(problems), 1)
+                # Refused and Shaded; the typeinfo Intel shares is not counted.
+                self.assertIn(f"the {arch} slice of p.dylib exports 2 weak definition(s)", problems[0])
+                self.assertIn("such as __ZTVN6vellum", problems[0])
+
     def test_a_consumers_own_weak_vtable_is_not_needed_from_the_provider(self) -> None:
         header = "namespace vellum { struct Shape { virtual ~Shape() {} virtual int sides() { return 3; } }; }\n"
         with tempfile.TemporaryDirectory() as tmp:
