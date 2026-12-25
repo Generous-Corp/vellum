@@ -41,6 +41,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import pinned_cmake  # noqa: E402
 from install_core import (  # noqa: E402
     InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST,
     declared_runtime_images, runtime_images,
@@ -197,8 +198,25 @@ def upstream_rmlui_leaks(install_tree: Path) -> list[str]:
     )
 
 
+def package_cmake(repo: Path, target: str, profile: SdkProfile | None, directory: Path) -> str:
+    """The CMake that configures, builds and installs this SDK.
+
+    CMake writes the exported targets files, and their text follows its
+    release. The two published macOS SDKs come from different hosts and are
+    joined into the universal one, so both use the CMake
+    gpu-runtime/cmake-lock.json pins. Every other build uses the one on PATH.
+    """
+
+    if profile is None or not target.startswith("darwin-"):
+        return "cmake"
+    try:
+        return str(pinned_cmake.provide(repo, directory)[0])
+    except (pinned_cmake.PinnedCMakeError, ValueError, EOFError, tarfile.TarError) as error:
+        raise ArtifactError(f"the pinned CMake is unavailable: {error}") from error
+
+
 def remove_install_component(build_dir: Path, install_tree: Path, component: str,
-                             scratch: Path) -> list[str]:
+                             scratch: Path, cmake: str = "cmake") -> list[str]:
     """Remove from install_tree every file one install component installs.
 
     A plain `cmake --install` installs every component. The component is
@@ -211,7 +229,7 @@ def remove_install_component(build_dir: Path, install_tree: Path, component: str
 
     if scratch.exists():
         shutil.rmtree(scratch)
-    run(["cmake", "--install", str(build_dir), "--config", "Release",
+    run([cmake, "--install", str(build_dir), "--config", "Release",
          "--component", component, "--prefix", str(scratch)])
     if not scratch.exists():
         return []
@@ -1225,8 +1243,9 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             # per-build temporary root in source, macro, and DWARF paths so the
             # installed binaries do not retain a random TemporaryDirectory name.
             canonical_root = "/vellum-sdk-artifact"
+            cmake = package_cmake(repo, target, profile, temporary / "cmake")
             configure = [
-                "cmake", "-S", str(repo), "-B", str(build_dir),
+                cmake, "-S", str(repo), "-B", str(build_dir),
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DVELLUM_BUILD_TESTS=OFF",
                 "-DVELLUM_BUILD_SMOKE_NATIVE=OFF",
@@ -1259,11 +1278,11 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             # A bare --parallel is unbounded with the Makefiles generator; take the
             # caller's level, else three jobs (the hosted macOS runner's cores).
             jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "").strip() or "3"
-            run(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", jobs])
-            run(["cmake", "--install", str(build_dir), "--config", "Release", "--prefix", str(install_tree)])
+            run([cmake, "--build", str(build_dir), "--config", "Release", "--parallel", jobs])
+            run([cmake, "--install", str(build_dir), "--config", "Release", "--prefix", str(install_tree)])
             if profile and profile.application:
                 remove_install_component(
-                    build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install"
+                    build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install", cmake
                 )
             for archive in static_archives(install_tree, target):
                 normalize_static_archive(archive)
