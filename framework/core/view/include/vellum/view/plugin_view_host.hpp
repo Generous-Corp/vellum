@@ -177,11 +177,16 @@ public:
     // end of the struct), never inserted or reordered.
     struct Options {
         Size size = {400, 300};
-        /// Request GPU rendering. Without it the macOS host paints with Skia's
-        /// raster backend and creates no Metal or Dawn device. When GPU
-        /// initialization fails the macOS host falls back to that path. A root
-        /// that requires_gpu_host() but is painted on the CPU, either way,
+        /// Request GPU rendering. Without it the macOS and Windows hosts paint
+        /// with Skia's raster backend and create no Metal, D3D12 or Dawn
+        /// device. When GPU initialization fails they fall back to that path. A
+        /// root that requires_gpu_host() but is painted on the CPU, either way,
         /// shows a notice saying so.
+        ///
+        /// The Windows host also falls back when GPU frames keep failing, until
+        /// the editor is attached again, and on Windows' software adapter,
+        /// which is slower, unless the root requires_gpu_host() or
+        /// VELLUM_WINDOWS_ALLOW_SOFTWARE_GPU=1 is in the environment.
         bool use_gpu = false;
 
         /// Presentation policy for this host. Embedded plug-in editors default
