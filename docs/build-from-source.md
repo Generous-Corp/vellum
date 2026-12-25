@@ -117,6 +117,25 @@ never used. When a bootstrap callback refuses, no editor installs a table in its
 place until a registration succeeds. When an editor cannot start the GPU it
 logs why and paints on the CPU where the platform can.
 
+### Compatibility note for older macOS SDKs
+
+A GPU plug-in editor built directly on macOS SDK v0.2.12 or earlier still must
+register Dawn before it opens the editor. Pass the plug-in's own bundle
+identifier:
+
+```cpp
+#include <vellum/graphics/dawn_native_bootstrap.hpp>
+
+std::string error;
+if (!vellum::app_host::register_native_dawn_bootstrap_for_bundle(
+        "com.example.my-plugin", &error)) {
+    // Report `error` and use a non-GPU editor.
+}
+```
+
+Pulp plug-ins need nothing extra: Pulp registers Dawn for them, when the plug-in
+image loads or when its Vellum editor opens.
+
 ## The installed C++ surface
 
 The installed `Vellum::Gpu` target exposes the renderer-neutral `Scene`,
