@@ -19,11 +19,11 @@ from pathlib import Path
 from unittest import mock
 
 try:
-    from .git_test_environment import disable_auto_maintenance
+    from .git_test_environment import disable_auto_maintenance, parallel_unittest_main
 except ImportError:  # Direct script execution.
     import sys
     sys.path.append(str(Path(__file__).resolve().parent))  # -I drops the script dir; append keeps the standard library first
-    from git_test_environment import disable_auto_maintenance
+    from git_test_environment import disable_auto_maintenance, parallel_unittest_main
 
 disable_auto_maintenance()
 
@@ -1578,6 +1578,24 @@ class VerifyExtractionTests(unittest.TestCase):
         path = root / verify_extraction.FRAMEWORK_PORTS
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"schema": "vellum.framework-ports.v2", "rows": rows}), encoding="utf-8")
+
+    def test_a_newer_row_that_drops_an_earlier_platform_is_refused(self) -> None:
+        # The wrong merge this catches: a second scoped row, written before the first one landed, is
+        # renumbered to follow it but keeps its own shorter platform list. Every row is still well formed.
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.framework_fixture(root, {"framework/core/a/src/a.cpp": b"int a;\n"})
+            (root / self.PORTED).write_bytes(b"int n;\n")
+            added = self.ports_row(self.PORTED)
+            scoped = lambda *platforms: dict(added, change="scoped", platforms=["macos-arm64", *platforms])
+            says = lambda: [e for e in verify_extraction.verify_framework(
+                root, None, "origin/main", defer_identity=True)[0] if "drops" in e]
+            self.write_ports_v2(root, [added, scoped("windows-x64"), scoped("windows-x64", "linux-x64")])
+            self.assertEqual(says(), [])  # control: the newest row keeps what the earlier one gave
+            self.write_ports_v2(root, [added, scoped("windows-x64"), scoped("linux-x64")])
+            self.assertEqual(len(says()), 1)
+            self.assertIn(f"{self.PORTED} drops windows-x64", says()[0])
 
     def test_a_declared_target_is_judged_against_the_scoped_rows(self) -> None:
         # verify_framework passes the ledger's scopes, scoped rows included,
@@ -4818,7 +4836,7 @@ class ReviewGeneratedPathTests(unittest.TestCase):
         (self.root / "provenance/framework").mkdir(parents=True)
         (self.root / "framework").mkdir()
         (self.root / review_generated_paths.PORTS_MANIFEST).write_text(
-            json.dumps({"schema": "vellum.framework-ports-d-manifest.v1", "rows": []}),
+            json.dumps({"schema": "vellum.framework-ports-d-manifest.v2", "rows": {}}),
             encoding="utf-8")
 
     def write_row(self, path: str, data: bytes, *, origin: str = "pulp", blob: str | None = None) -> None:
@@ -4847,10 +4865,10 @@ class ReviewGeneratedPathTests(unittest.TestCase):
             "proof_inputs = [\"tools/provenance/review_generated_paths.py\"]\n" % path,
             encoding="utf-8")
 
-    def declare_dir(self, directory: str) -> None:
-        (self.root / ".shipyard").mkdir()
+    def declare_dir(self, directory: str, exclude: str = "") -> None:
+        (self.root / ".shipyard").mkdir(exist_ok=True)
         (self.root / ".shipyard/config.toml").write_text(
-            "[review]\n[[review.generated_paths]]\ndir = \"%s\"\n" % directory,
+            "[review]\n[[review.generated_paths]]\ndir = \"%s\"\n%s" % (directory, exclude),
             encoding="utf-8")
 
     def test_an_exact_origin_import_is_excluded(self) -> None:
@@ -4929,7 +4947,8 @@ class ReviewGeneratedPathTests(unittest.TestCase):
         )
 
     def test_existing_platform_declarations_use_the_platform_verifier(self) -> None:
-        self.declare_path("provenance/framework/platforms/linux-x64/canvas.json")
+        # An invented platform: a real manifest's name here would read as an input of the proof.
+        self.declare_path("provenance/framework/platforms/example/unit.json")
         self.assertEqual(review_generated_paths.verify_declared_paths(self.root), [])
 
     def test_declared_paths_reject_traversal(self) -> None:
@@ -4946,10 +4965,26 @@ class ReviewGeneratedPathTests(unittest.TestCase):
             [".shipyard/config.toml: generated review directory has no verifier: framework/core"],
         )
 
+    def test_the_ports_row_directory_may_be_declared_only_with_every_file_counted(self) -> None:
+        for exclude in ("", 'exclude = []\n', 'exclude = ["*.json"]\n', 'exclude = ["*", "x"]\n'):
+            with self.subTest(exclude=exclude):
+                self.declare_dir(review_generated_paths.PORTS_ROW_DIR, exclude)
+                self.assertEqual(
+                    review_generated_paths.verify_declared_paths(self.root),
+                    [".shipyard/config.toml: provenance/framework/ports.d must exclude every file from the exemption"])
+        self.declare_dir(review_generated_paths.PORTS_ROW_DIR, 'exclude = ["*"]\n')
+        self.assertEqual(review_generated_paths.verify_declared_paths(self.root), [])
+
+    def test_a_ports_manifest_naming_a_row_twice_is_refused(self) -> None:
+        (self.root / review_generated_paths.PORTS_MANIFEST).write_text(
+            '{"schema": "vellum.framework-ports-d-manifest.v2", "rows": {"a": "1", "a": "2"}}', encoding="utf-8")
+        errors = review_generated_paths.ports_manifest_errors(self.root)
+        self.assertTrue(any("one member twice" in error for error in errors), errors)
+
     def test_ports_manifest_allows_the_last_row_directory_to_be_removed(self) -> None:
         shutil.rmtree(self.root / review_generated_paths.PORTS_ROW_DIR, ignore_errors=True)
         self.assertEqual(review_generated_paths.ports_manifest_errors(self.root), [])
 
 
 if __name__ == "__main__":
-    unittest.main()
+    parallel_unittest_main()

@@ -48,12 +48,12 @@ def run(arguments: list[str], *, env: dict[str, str] | None = None) -> subproces
     )
 
 
-def fake_gpu_sdk(root: Path) -> Path:
+def fake_gpu_sdk(root: Path, target: str = "darwin-arm64") -> Path:
     sdk = root / "sdk"
     sdk.mkdir()
     (sdk / "metadata.json").write_text(json.dumps({
         "schema": "vellum.sdk-artifact.v1",
-        "target": "darwin-arm64",
+        "target": target,
         "capabilities": {"gpu_renderer": True, "custom_components": True},
     }), encoding="utf-8")
     return sdk
@@ -709,8 +709,26 @@ class NativeBackendTests(unittest.TestCase):
                 "/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path",
             ]])
 
+    def test_only_the_application_sdks_provide_the_backend(self) -> None:
+        for target, provided in (("darwin-arm64", True), ("darwin-universal", True),
+                                 ("darwin-x64", False), ("linux-x64", False)):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                sdk = fake_gpu_sdk(Path(temporary), target)
+                with mock.patch.dict(os.environ, {"VELLUM_SDK_ROOT": str(sdk)}):
+                    if provided:
+                        self.assertEqual(BACKEND_MODULE["sdk_root"](), sdk.resolve())
+                    else:
+                        with self.assertRaises(BACKEND_MODULE["BackendFailure"]) as refused:
+                            BACKEND_MODULE["sdk_root"]()
+                        self.assertEqual(refused.exception.status, "capability_unavailable")
+
     @unittest.skipUnless(sys.platform == "darwin", "requires the macOS toolchain")
     def test_component_builds_without_sdkroot_and_has_relocatable_macho_id(self) -> None:
+        for target, architectures in (("darwin-arm64", {"arm64"}), ("darwin-universal", {"arm64", "x86_64"})):
+            with self.subTest(target=target):
+                self.check_component_build(target, architectures)
+
+    def check_component_build(self, target: str, architectures: set[str]) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             project = self.create_project(root)
@@ -725,7 +743,7 @@ class NativeBackendTests(unittest.TestCase):
                 'web = "fallback"\n',
                 encoding="utf-8",
             )
-            sdk = fake_gpu_sdk(root)
+            sdk = fake_gpu_sdk(root, target)
             abi = sdk / "sdk/include/vellum/components/abi.h"
             abi.parent.mkdir(parents=True)
             shutil.copy2(
@@ -742,6 +760,8 @@ class NativeBackendTests(unittest.TestCase):
 
             output = Path(modules[0]["path"])
             self.assertTrue(output.is_file())
+            built = subprocess.run(["lipo", "-archs", str(output)], text=True, capture_output=True, check=True)
+            self.assertEqual(set(built.stdout.split()), architectures)
             identity = subprocess.run(
                 ["otool", "-D", str(output)],
                 text=True, capture_output=True, check=True,
