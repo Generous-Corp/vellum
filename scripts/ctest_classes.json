@@ -1102,7 +1102,6 @@
     ],
     "vellum.release-hooks-in-tree": [
       "framework/core/render/src/skp_capture.cpp",
-      "framework/core/view/platform/mac/window_host_mac.mm",
       "framework/core/view/src/widget_bridge.cpp",
       "framework/core/view/src/widget_bridge/platform_services_api.cpp",
       "scripts/check_release_hooks.py",
