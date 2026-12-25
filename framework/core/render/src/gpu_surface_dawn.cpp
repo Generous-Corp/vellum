@@ -1,5 +1,7 @@
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <vellum/render/gpu_render_time.hpp>
 #include <vellum/render/gpu_startup_report.hpp>
 #include <vellum/render/gpu_surface.hpp>
@@ -32,9 +34,23 @@
 #include <vellum/runtime/log.hpp>
 #include <vellum/runtime/trace.hpp>
 
+#include "../../../../gpu-runtime/src/detail/dawn_error_log.hpp"
+
 namespace vellum::render {
 
 namespace {
+
+// The errors every device made here reports. They are never destroyed, since a
+// device can outlive its surface and report while the process exits.
+struct DeviceErrors {
+    std::atomic<std::uint64_t> rejected{0};
+    gpu_runtime::detail::LogLimiter limiter;
+};
+
+DeviceErrors& device_errors() {
+    static auto& errors = *new DeviceErrors;
+    return errors;
+}
 
 double elapsed_ms(std::chrono::steady_clock::time_point since) {
     return std::chrono::duration<double, std::milli>(
@@ -337,9 +353,17 @@ public:
                     return;
                 }
 #endif
-                runtime::log_error("GpuSurface: WebGPU error ({}): {}",
-                    static_cast<int>(type), msg);
+                auto& errors = device_errors();
+                if (type == wgpu::ErrorType::Validation || type == wgpu::ErrorType::Internal)
+                    errors.rejected.fetch_add(1, std::memory_order_release);
                 emit_gpu_diagnostic(GpuDiagnosticSeverity::error, "dawn.uncaptured_error", msg);
+                const auto line = errors.limiter.admit(std::chrono::steady_clock::now());
+                if (!line.write) return;
+                if (line.dropped != 0)
+                    runtime::log_error("GpuSurface: {} more WebGPU errors were not logged",
+                                       line.dropped);
+                runtime::log_error("GpuSurface: WebGPU {} error: {}",
+                                   gpu_runtime::detail::dawn_error_name(type), msg);
             });
 
         adapter_.RequestDevice(
@@ -726,6 +750,12 @@ public:
     bool initialized_ = false;
     StartupTimings timings_{};
 };
+
+// Read by SkiaSurface around each submission. It counts for every device made
+// here, and an error elsewhere only makes that frame draw again.
+std::uint64_t rejected_gpu_work(const GpuSurface&) {
+    return device_errors().rejected.load(std::memory_order_acquire);
+}
 
 std::unique_ptr<GpuSurface> GpuSurface::create_dawn() {
     return std::make_unique<DawnGpuSurface>();
