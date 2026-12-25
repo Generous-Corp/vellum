@@ -1273,7 +1273,7 @@ class WindowsInertnessTest(unittest.TestCase):
 
     def test_an_imported_ordinal_requires_a_known_export_name(self):
         self.consumer.write_bytes(pe_fixture(dll=False, imports=((self.canvas.name.encode(), (2,)),)))
-        with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinal 2"):
+        with self.assertRaisesRegex(vi.EvidenceError, "unresolved ordinals:.*ordinal 2"):
             self.run_verify()
 
     def test_only_listed_windows_functions_may_be_imported_by_ordinal(self):
@@ -1290,7 +1290,7 @@ class WindowsInertnessTest(unittest.TestCase):
                     self.consumer.write_bytes(consumer(library, ordinal))
                     with self.assertRaisesRegex(
                             vi.EvidenceError,
-                            f"unresolved ordinal {ordinal} in {library.decode().lower()}"):
+                            f"unresolved ordinals:.*ordinal {ordinal} in {library.decode().lower()}"):
                         self.run_verify()
 
     def test_a_packaged_dll_is_looked_up_even_under_a_windows_name(self):
@@ -1299,8 +1299,32 @@ class WindowsInertnessTest(unittest.TestCase):
         importer = vi.pe_symbols.PEImage(pe_fixture(dll=False, imports=((b"oleaut32.dll", (1,)),)))
         self.assertEqual({b"own"}, importer.references({b"oleaut32.dll": packaged}))
         importer = vi.pe_symbols.PEImage(pe_fixture(dll=False, imports=((b"oleaut32.dll", (9,)),)))
-        with self.assertRaisesRegex(vi.pe_symbols.WindowsSymbolError, "unresolved ordinal 9"):
+        with self.assertRaisesRegex(vi.pe_symbols.WindowsSymbolError, "unresolved ordinals:.*ordinal 9"):
             importer.references({b"oleaut32.dll": packaged})
+
+    def test_unknown_ordinals_are_reported_together(self):
+        self.consumer.write_bytes(pe_fixture(dll=False, imports=(
+            (b"oleaut32.dll", (999, 1000)), (b"comctl32.dll", (414,)))))
+        with self.assertRaisesRegex(
+                vi.EvidenceError,
+                r"unresolved ordinals:.*ordinal 414 in comctl32\.dll.*ordinal 999 in oleaut32\.dll.*ordinal 1000 in oleaut32\.dll"):
+            self.run_verify()
+
+    def test_sdk_import_libraries_define_every_system_ordinal(self):
+        paths = {library: Path(f"/sdk/{library.decode()}.lib")
+                 for library in vi.pe_symbols.SYSTEM_ORDINALS}
+        output = " ".join(f"__imp_#{ordinal}" for ordinals in vi.pe_symbols.SYSTEM_ORDINALS.values()
+                           for ordinal in ordinals)
+        completed = subprocess.CompletedProcess([], 0, output, "")
+        with mock.patch.object(vi.pe_symbols.subprocess, "run", return_value=completed) as run:
+            vi.pe_symbols.validate_system_ordinals("dumpbin", paths)
+        self.assertEqual(len(paths), run.call_count)
+        self.assertTrue(all("/LINKERMEMBER:2" in call.args[0] for call in run.call_args_list))
+        named = " ".join(name.decode() for ordinals in vi.pe_symbols.SYSTEM_ORDINALS.values()
+                          for name in ordinals.values())
+        with mock.patch.object(vi.pe_symbols.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, named, "")):
+            vi.pe_symbols.validate_system_ordinals("dumpbin", paths)
 
     def test_malformed_pe_is_unusable(self):
         self.canvas.write_bytes(self.canvas.read_bytes()[:0x220])

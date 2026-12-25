@@ -139,6 +139,23 @@ jobs:
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
             ${renderer_args[@]+"${renderer_args[@]}"}
 
+      - name: Verify system ordinals against the Windows SDK import libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="$(cygpath -u "${WindowsSdkDir:?missing WindowsSdkDir}")"
+          sdk_version="${WindowsSDKVersion%\\}"
+          lib_arch="${WINDOWS_ARCH,,}"
+          python3 -I - "$sdk_root/Lib/$sdk_version/um/$lib_arch" "$(command -v dumpbin)" <<'PY'
+          import sys
+          from pathlib import Path
+          from tools.mirror.pe_symbols import SYSTEM_ORDINALS, validate_system_ordinals
+          root, dumpbin = Path(sys.argv[1]), sys.argv[2]
+          libraries = {name: root / (name.decode("ascii").removesuffix(".dll") + ".lib") for name in SYSTEM_ORDINALS}
+          validate_system_ordinals(dumpbin, libraries)
+          print("verified", ", ".join(f"{name.decode()}:{len(values)}" for name, values in SYSTEM_ORDINALS.items()))
+          PY
+
       - name: Check what the configure enabled
         shell: bash
         run: |

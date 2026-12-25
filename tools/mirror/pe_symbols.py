@@ -27,6 +27,10 @@ SYSTEM_ORDINALS = {
         8: b"VariantInit", 9: b"VariantClear", 10: b"VariantCopy",
         11: b"VariantCopyInd", 12: b"VariantChangeType",
     },
+    b"comctl32.dll": {
+        410: b"SetWindowSubclass", 411: b"GetWindowSubclass",
+        412: b"RemoveWindowSubclass", 413: b"DefSubclassProc",
+    },
 }
 
 
@@ -175,19 +179,54 @@ class PEImage:
 
     def references(self, images: dict[bytes, PEImage]) -> set[bytes]:
         names = set()
+        unresolved = []
         for library, target in self.imports | set(self.forwarders.values()):
             if isinstance(target, bytes):
                 names.add(target)
+                continue
+            if library in images:
+                resolved = images[library].exports.get(target)
             else:
-                if library in images:
-                    resolved = images[library].exports.get(target)
-                else:
-                    name = SYSTEM_ORDINALS.get(library, {}).get(target)
-                    resolved = {name} if name else None
-                if not resolved:
-                    raise WindowsSymbolError(f"unresolved ordinal {target} in {library.decode('ascii')}")
+                name = SYSTEM_ORDINALS.get(library, {}).get(target)
+                resolved = {name} if name else None
+            if not resolved:
+                unresolved.append((library, target))
+            else:
                 names.update(resolved)
+        if unresolved:
+            details = ", ".join(
+                f"ordinal {ordinal} in {library.decode('ascii')}"
+                for library, ordinal in sorted(unresolved))
+            raise WindowsSymbolError(f"unresolved ordinals: {details}")
         return names
+
+
+def validate_system_ordinals(dumpbin: str, libraries: dict[bytes, Path]) -> None:
+    """Verify every published system ordinal exists in its Windows SDK import library."""
+    missing = []
+    for library, ordinals in sorted(SYSTEM_ORDINALS.items()):
+        path = libraries.get(library)
+        if path is None:
+            missing.append(f"{library.decode('ascii')}: import library path missing")
+            continue
+        result = subprocess.run(
+            [dumpbin, "/NOLOGO", "/LINKERMEMBER:2", str(path)],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode:
+            raise WindowsSymbolError(
+                f"dumpbin failed for {path}: {result.stdout[-400:]}{result.stderr[-400:]}"
+            )
+        text = result.stdout + result.stderr
+        found = {int(value) for value in re.findall(r"(?:__imp_)?#(\d+)\b", text)}
+        missing.extend(
+            f"{library.decode('ascii')} ordinal {ordinal} ({name.decode('ascii')})"
+            for ordinal, name in sorted(ordinals.items())
+            if ordinal not in found and not re.search(
+                rf"(?:__imp_)?{re.escape(name.decode('ascii'))}\b", text)
+        )
+    if missing:
+        raise WindowsSymbolError("SDK import libraries missing ordinals: " + ", ".join(missing))
 
 
 # These DbgHelp flags remove MSVC access, return type and calling convention
