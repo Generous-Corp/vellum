@@ -342,3 +342,12 @@ jobs:
           $rc = $LASTEXITCODE
           Get-ChildItem "$env:CommonProgramFiles\VST3", "$env:CommonProgramFiles\CLAP" -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
           exit $rc
+  windows-times:
+    if: "contains(github.event.head_commit.message, '[times]')"
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: powershell
+        run: .github\pulp-sdk-gaps\windows-times.ps1
