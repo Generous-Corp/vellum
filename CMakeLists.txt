@@ -50,6 +50,8 @@ option(VELLUM_ENABLE_ADDRESS_SANITIZER
     "Instrument Vellum targets with AddressSanitizer" OFF)
 option(VELLUM_ENABLE_TRACING
     "Compile development-only native Perfetto tracing into the mirrored framework units (needs VELLUM_ENABLE_MIRROR; never ship enabled)" OFF)
+option(VELLUM_ENABLE_DEV_HOOKS
+    "Compile the environment switches for debugging the mirrored framework units (needs VELLUM_ENABLE_MIRROR; never ship enabled)" OFF)
 option(VELLUM_ENABLE_RMLUI
     "Build the optional RmlUi module (rmlui/; fetches its pinned RmlUi source)" OFF)
 set(VELLUM_PULP_CENSUS_LIBRARIES "" CACHE STRING
@@ -468,6 +470,15 @@ if(VELLUM_BUILD_TESTS)
                     --provider "$<TARGET_FILE:vellum-skia-dawn-provider>"
                     ${_vellum_provider_map_args}
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            # A provider built for release carries no development hook. The SDK
+            # builder repeats this over the finished install tree.
+            if(VELLUM_ENABLE_MIRROR AND NOT VELLUM_ENABLE_DEV_HOOKS AND NOT VELLUM_ENABLE_TRACING)
+                add_test(NAME vellum.release-hooks-in-tree
+                    COMMAND "${Python3_EXECUTABLE}" -I
+                        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_release_hooks.py"
+                        "$<TARGET_FILE:vellum-skia-dawn-provider>"
+                    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            endif()
             # Every out-of-line function, constructor, destructor and data the
             # installed public headers declare, and the provider defines, is
             # exported, whether or not a known consumer calls it yet. Installs
@@ -752,6 +763,9 @@ if(VELLUM_BUILD_TESTS)
     # vellum.provider-exports-in-tree.
     add_test(NAME vellum.provider-exports
         COMMAND "${Python3_EXECUTABLE}" -I scripts/test_provider_exports.py
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME vellum.release-hooks
+        COMMAND "${Python3_EXECUTABLE}" -I scripts/test_check_release_hooks.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME vellum.renderer-lock-drift
         COMMAND "${Python3_EXECUTABLE}" -I scripts/check_renderer_lock.py

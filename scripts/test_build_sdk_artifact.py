@@ -2053,7 +2053,13 @@ class ProfileInstallChecks(unittest.TestCase):
                                ("windows-arm64", (".dll", "bin", ""))):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as text:
                 gpu_mirror_tree(Path(text), *layout)
+                provider = Path(text) / layout[1] / f"provider{layout[0]}"
+                provider.parent.mkdir(parents=True, exist_ok=True)
+                provider.write_bytes(b"\x7fELF __dispatch__")
                 builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
+                provider.write_bytes(b"\x7fELF __dispatch__ PULP_SKP_CAPTURE_DIR")
+                with self.assertRaisesRegex(builder.ArtifactError, "carries the development hook PULP_SKP"):
+                    builder.check_profile_install(Path(text), builder.sdk_profile(target), target)
 
     def test_a_gpu_mirror_tree_without_a_unit_image_is_refused(self):
         with tempfile.TemporaryDirectory() as text:

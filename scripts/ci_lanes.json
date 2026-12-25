@@ -786,6 +786,10 @@
         "isolated": true
       },
       {
+        "script": "scripts/test_check_release_hooks.py",
+        "isolated": true
+      },
+      {
         "script": "scripts/test_build_sdk_artifact.py",
         "isolated": true
       },
