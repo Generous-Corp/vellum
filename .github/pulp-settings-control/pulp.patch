@@ -3163,10 +3163,10 @@ index 0000000000000000000000000000000000000000..c7d2e8d2edb5b4dcb4c447692ef077b5
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_native.cpp b/test/test_standalone_contract_editor_sdl_native.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..34f7868345a95c79af4fbf67df3a0be44bd7ab05
+index 0000000000000000000000000000000000000000..f71a742ca7509285aee8cf81deec7d569d1e7ef3
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_native.cpp
-@@ -0,0 +1,587 @@
+@@ -0,0 +1,584 @@
 +// test_standalone_contract_editor_sdl_native.cpp: the contract editor's SDL
 +// window on a real display with a real child window in it. The
 +// child treats the keyboard as an editor that owns it does: on Linux it takes
@@ -3423,12 +3423,16 @@ index 0000000000000000000000000000000000000000..34f7868345a95c79af4fbf67df3a0be4
 +    }
 +
 +    // A real click at (x, y) of the app's window.
-+    void click_window(int x, int y) {
++    void move_pointer(int x, int y) {
 +        int root_x = 0, root_y = 0;
 +        Window child = 0;
 +        XTranslateCoordinates(display_, parent_, DefaultRootWindow(display_), x, y, &root_x,
 +                              &root_y, &child);
 +        XTestFakeMotionEvent(display_, -1, root_x, root_y, CurrentTime);
++        XFlush(display_);
++    }
++
++    void click() {
 +        XTestFakeButtonEvent(display_, 1, True, CurrentTime);
 +        XTestFakeButtonEvent(display_, 1, False, CurrentTime);
 +        XFlush(display_);
@@ -3666,28 +3670,21 @@ index 0000000000000000000000000000000000000000..34f7868345a95c79af4fbf67df3a0be4
 +                          screen.w, screen.h);
 +             return y + h <= screen.y + screen.h && x + w <= screen.x + screen.w;
 +         }},
-+        {"the strip's button opens the settings",
++        {"the pointer reaches the strip",
 +         [&] {
 +             int w = 0, h = 0;
 +             SDL_GetWindowSize(window, &w, &h);
-+             // Says what arrived, for a run where the button does nothing.
-+             SDL_AddEventWatch(
-+                 [](void*, SDL_Event* e) {
-+                     if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
-+                         e->type == SDL_EVENT_MOUSE_BUTTON_UP)
-+                         std::fprintf(stderr, "button %s window %u at %.0f,%.0f\n",
-+                                      e->button.down ? "down" : "up", e->button.windowID,
-+                                      e->button.x, e->button.y);
-+                     if (e->type >= SDL_EVENT_WINDOW_FIRST && e->type <= SDL_EVENT_WINDOW_LAST)
-+                         std::fprintf(stderr, "window event 0x%x window %u\n", e->type,
-+                                      e->window.windowID);
-+                     return true;
-+                 },
-+                 nullptr);
-+             std::fprintf(stderr, "clicking %d,%d in window %u\n", 20, h - 12,
-+                          SDL_GetWindowID(window));
-+             g_open_child->click_window(20, h - 12);
++             g_open_child->move_pointer(20, h - 12);
 +         },
++         [&] {
++             int w = 0, h = 0;
++             float x = 0, y = 0;
++             SDL_GetWindowSize(window, &w, &h);
++             SDL_GetMouseState(&x, &y);
++             return y >= h - 24;
++         }},
++        {"the strip's button opens the settings",
++         [] { g_open_child->click(); },
 +#endif
 +         [] { return g_open_settings != nullptr && g_settings.focused; }},
 +    };
