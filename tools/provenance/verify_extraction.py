@@ -2278,6 +2278,9 @@ def framework_ports_state(root: Path, transferred: set[str], pulp_root: Path | N
     checks["framework_units_declared"] = [target["name"] for target in declared]
     entries, row_errors = ports.load_entries(root)
     rows, landed = framework_ports_ordered(root, ports, entries) if not row_errors else ([], set())
+    errors.extend(f"{ports.ROW_DIR}: the newest row for {path} drops {', '.join(lost)}, which an earlier row "
+                  "gave it; a scoped row lists every platform the source compiles on"
+                  for path, lost in ports.lost_platforms(rows, scopes).items())
     if not row_errors:
         errors.extend(framework_ports_joining_errors(root, rows, added, landed))
         # Rows appended to ports.json still pass while pull requests that append there are open, but a
