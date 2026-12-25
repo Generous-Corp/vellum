@@ -2083,7 +2083,7 @@ class VerifyExtractionTests(unittest.TestCase):
                  "head_repository": {"full_name": records.PULP_REPOSITORY},
                  "path": ".github/workflows/vellum-platform-closure.yml"}
                 if path.endswith("/actions/runs/123456789") else
-                {"artifacts": [{"id": 7, "name": "vellum-closure-linux-x64", "expired": False,
+                {"artifacts": [{"id": 7, "name": "vellum-closure-linux-x64", "expired": False, "size_in_bytes": 1024,
                                 "workflow_run": {"id": 123456789}}]})
             with mock.patch.object(verify_extraction, "gh_api", side_effect=api), \
                     mock.patch.object(verify_extraction, "gh_download", return_value=artifact):
@@ -2102,6 +2102,39 @@ class VerifyExtractionTests(unittest.TestCase):
                 manifest.write_bytes(manifest.read_bytes() + b" ")
                 with self.assertRaisesRegex(records.RecordError, "differs from the downloaded Pulp manifest"):
                     verify_extraction.verify_platform_export_artifact(root, records, "linux-x64", record)
+
+    def test_an_oversized_export_artifact_is_refused_before_it_is_read(self) -> None:
+        records = verify_extraction.load_platform_closures()
+        limit = records.MAX_ARCHIVE_BYTES
+        with tempfile.TemporaryDirectory() as temporary:
+            root, pulp = Path(temporary) / "vellum", Path(temporary) / "pulp"
+            root.mkdir(); pulp.mkdir()
+            sha, blob = self.platform_pulp(pulp)
+            self.framework_fixture(root, {"framework/core/a/src/a.cpp": b"int a;\n"})
+            record_path = root / records.ROOT / "linux-x64/record.json"
+
+            def verify() -> None:
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+                verify_extraction.verify_platform_export_artifact(root, records, "linux-x64", record)
+
+            # The listed size decides whether the artifact is downloaded at all.
+            for listed in (limit + 1, -1, None):
+                with self.subTest(listed=listed), \
+                        self.write_platform_export(root, sha, blob, artifact={"size_in_bytes": listed}):
+                    with self.assertRaisesRegex(records.RecordError, "size is missing or exceeds"):
+                        verify()
+                    verify_extraction.gh_download.assert_not_called()
+
+            # The downloaded bytes and the unpacked members are bounded as well.
+            for name, value, message in (("MAX_ARCHIVE_BYTES", 16, "artifact exceeds the size limit"),
+                                         ("MAX_MEMBER_BYTES", 16, "members exceed the size limit"),
+                                         ("MAX_TOTAL_MEMBER_BYTES", 16, "members exceed the size limit")):
+                with self.subTest(limit=name), self.write_platform_export(root, sha, blob):
+                    record = json.loads(record_path.read_text(encoding="utf-8"))
+                    archive = verify_extraction.gh_download("repos/Generous-Corp/pulp/actions/artifacts/4242/zip")
+                    with mock.patch.object(records, name, value), \
+                            self.assertRaisesRegex(records.RecordError, message):
+                        records.verify_export_artifact(root, "linux-x64", record, archive)
 
     def write_respell(self, root: Path, entries: list[dict]) -> None:
         path = root / verify_extraction.FRAMEWORK_RESPELL

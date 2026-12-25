@@ -1627,6 +1627,11 @@ def verify_platform_export_artifact(root: Path, records, key: str, record: dict)
     if len(artifacts) != 1:
         raise records.RecordError(f"{records.ROOT}/{key}/record.json: Pulp run has {len(artifacts)} "
                                   f"unexpired {expected_name} artifacts")
+    # gh_download holds the whole response, so refuse an oversized artifact first.
+    size = artifacts[0].get("size_in_bytes")
+    if not isinstance(size, int) or not 0 <= size <= records.MAX_ARCHIVE_BYTES:
+        raise records.RecordError(f"{records.ROOT}/{key}/record.json: Pulp artifact size is missing or "
+                                  "exceeds the limit")
     records.verify_export_artifact(root, key, record, gh_download(f"repos/{records.PULP_REPOSITORY}/actions/artifacts/{artifacts[0]['id']}/zip"))
 
 
