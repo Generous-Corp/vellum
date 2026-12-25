@@ -917,25 +917,33 @@ FRAMEWORK_TEST(destroying_the_host_from_held_drag_motion_during_detach_is_safe) 
     destroy_host_from_held_drag(Leave::detach);
 }
 
-// The GPU's threads delete while a case holds an editor's storage.
+// The GPU's threads delete while a case holds an editor's storage. Together the
+// threads here delete less than the quarantine can hold, however late this one
+// runs, so its own block always finds a place.
 FRAMEWORK_TEST(other_threads_may_delete_while_storage_is_held) {
-    std::atomic<bool> stop{false};
+    constexpr int kThreads = 3;
+    constexpr int kDeletes = 20000;
+    static_assert(kThreads * kDeletes < quarantine::kCapacity);
+    std::atomic<int> running{kThreads};
     std::vector<std::thread> threads;
-    for (int t = 0; t < 3; ++t)
-        threads.emplace_back([&stop] {
-            while (!stop.load(std::memory_order_relaxed)) ::operator delete(::operator new(64));
+    for (int t = 0; t < kThreads; ++t)
+        threads.emplace_back([&running] {
+            for (int i = 0; i < kDeletes; ++i) ::operator delete(::operator new(64));
+            --running;
         });
+    int rounds = 0;
     int held = 0;
-    for (int i = 0; i < 2000; ++i) {
+    do {
+        ++rounds;
         quarantine::arm();
         void* block = ::operator new(64);
         ::operator delete(block);
         held += quarantine::holds(block);
         quarantine::disarm();
-    }
-    stop.store(true, std::memory_order_relaxed);
+    } while (running.load() > 0);
     for (std::thread& thread : threads) thread.join();
-    CHECK(held == 2000);
+    std::printf("held in %d of %d round(s)\n", held, rounds);
+    CHECK(held == rounds);
 }
 
 // A view whose clock-change hook closes the editor, as a plug-in that tears
