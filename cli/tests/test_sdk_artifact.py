@@ -163,6 +163,19 @@ class SdkArtifactTests(unittest.TestCase):
         self.assertIn('refused = refused_target_capabilities(metadata["target"], capabilities)', source)
         self.assertNotIn("currently darwin-arm64 only", source)
 
+    def test_every_gpu_target_a_release_produces_may_claim_the_renderer(self) -> None:
+        capabilities = runpy.run_path(str(REPO / "scripts/install_core.py"))["TARGET_CAPABILITIES"]
+        profile = runpy.run_path(str(REPO / "scripts/sdk_target_profile.py"))
+        workflow = (REPO / ".github/workflows/sdk-release.yml").read_text(encoding="utf-8")
+        selected = set(re.findall(r'"platform": ?"([a-z0-9_-]+)"', workflow))
+        self.assertLessEqual({"darwin-arm64", "darwin-x64", "android-x86_64", "ios-device-arm64"}, selected)
+        produced = selected | set(profile["DESKTOP_RELEASE_LEGS"]) | {"darwin-universal"}
+        self.assertLessEqual(produced, set(profile["PROFILES"]))
+        missing = {target for target in produced if "gpu_renderer" not in capabilities.get(target, ())}
+        # The mobile archives are refused until their rows are added. This is an
+        # exact list: adding a row fails here until its name is removed.
+        self.assertEqual(missing, {"android-arm64-v8a", "android-x86_64", "ios-device-arm64", "ios-simulator-arm64"})
+
     def test_installed_backend_inspection_does_not_write_bytecode(self) -> None:
         module = runpy.run_path(str(VALIDATOR))
         load_backend = module["load_installed_native_backend"]

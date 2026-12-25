@@ -20,6 +20,7 @@ print(f"{release}\t{digest}")
 PYTHON
 )"
 IFS=$'\t' read -r platform_release platform_digest <<< "$coordinates"
+platform_digest="${platform_digest%$'\r'}"  # Python on Windows ends the line with CRLF.
 python3 -I scripts/renderer_platform_evidence.py verify \
   --release "$platform_release" --platform "$platform" \
   --expected-digest "$platform_digest" "$@"
