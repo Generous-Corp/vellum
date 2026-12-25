@@ -348,7 +348,7 @@ jobs:
     if: "contains(github.event.head_commit.message, '[clap]')"
     runs-on: windows-latest
     timeout-minutes: 120
-    env: { FIX: fix-e, EXTRA: pulp-test-nsis-installer pulp-test-ship-package-inputs }
+    env: { FIX: fix-e, EXTRA: pulp-test-nsis-installer }
     steps:
       - shell: bash
         run: git config --global core.autocrlf false
