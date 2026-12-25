@@ -1,0 +1,56 @@
+name: Throwaway Pulp settings control
+
+# Throwaway branch only, never merged: builds public Pulp plus a patch on hosted
+# Linux and Windows machines, runs the standalone window tests and pictures the
+# window. Publishes nothing.
+on:
+  push:
+    branches: [throwaway/pulp-settings-control]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: throwaway-pulp-settings-control
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ninja-build libasound2-dev libjack-jackd2-dev libdbus-1-dev \
+            libegl1-mesa-dev libfontconfig1-dev libfreetype-dev libgl1-mesa-dev libglib2.0-dev libvulkan-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev libxkbcommon-dev libxrandr-dev \
+            libxrender-dev libxss-dev libxtst-dev wayland-protocols xvfb xauth openbox imagemagick > /dev/null
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-settings-control/fetch.sh"
+        working-directory: ${{ runner.temp }}
+      - run: bash "$GITHUB_WORKSPACE/.github/pulp-settings-control/linux.sh"
+        working-directory: ${{ runner.temp }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with: { name: shots-linux, path: "${{ runner.temp }}/shots", retention-days: 3 }
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      - shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-settings-control/fetch.sh"
+      - shell: powershell
+        working-directory: ${{ runner.temp }}/pulp
+        run: tools/ci/windows_build_env.ps1
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-settings-control/windows.sh"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with: { name: shots-windows, path: "${{ runner.temp }}/shots", retention-days: 3 }
