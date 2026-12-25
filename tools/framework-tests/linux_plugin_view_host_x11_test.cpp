@@ -6,6 +6,7 @@
 #include <vellum/view/text_editor.hpp>
 #include <vellum/view/ui_components.hpp>
 #include <vellum/view/view.hpp>
+#include <vellum/view/view_lifecycle.hpp>
 
 #include <X11/Xlib.h>
 #include <X11/extensions/XTest.h>
@@ -810,6 +811,80 @@ FRAMEWORK_TEST(x11_a_press_a_drag_a_release_or_a_key_may_destroy_the_editor) {
     editor.tap(XK_Down);
     editor.tap(XK_Return);
     CHECK(editor.host == nullptr);
+}
+
+// An owner that closes the editor in a callback hands the script and the views
+// to EditorCallScope::release(). They live until the host's call returns.
+FRAMEWORK_TEST(x11_what_a_callback_closes_lives_until_the_call_returns) {
+    enum class From { event, event_in_a_tick, idle };
+    for (const From from : {From::event, From::event_in_a_tick, From::idle}) {
+        Display* display = open_input_display();
+        if (!display) return;
+        Editor editor(display);
+        auto* pad = editor.add<vellum::view::View>({0, 0, 400, 300});
+        auto kept = std::make_shared<int>(0);
+        const std::weak_ptr<int> watch = kept;
+        bool lived = false;
+        const auto close = [&] {
+            if (!kept) return;
+            vellum::view::EditorCallScope::release(std::move(kept));
+            editor.host.reset();
+            lived = !watch.expired();
+        };
+        if (from == From::idle)
+            editor.host->set_idle_callback(close);
+        else
+            pad->on_pointer_event = [&](const vellum::view::MouseEvent&) { close(); };
+        XTestFakeMotionEvent(display, DefaultScreen(display), 190, 160, CurrentTime);
+        XTestFakeButtonEvent(display, 1, True, CurrentTime);
+        XTestFakeButtonEvent(display, 1, False, CurrentTime);
+        XSync(display, False);
+        for (int i = 0; i < 20 && editor.host; ++i) {
+            if (from == From::event)
+                editor.host->pump_x_events();
+            else
+                editor.host->advance_frame(1.0 + i / 60.0);
+            usleep(4000);
+        }
+        CHECK(editor.host == nullptr);
+        CHECK(lived);
+        CHECK(watch.expired());
+    }
+}
+
+// PluginViewHost::close() keeps the host until its own call returns. The input
+// that was queued behind the press must not reach the views of that editor.
+FRAMEWORK_TEST(x11_a_closed_editor_gets_no_queued_input) {
+    Display* display = open_input_display();
+    if (!display) return;
+    Editor editor(display);
+    auto* pad = editor.add<vellum::view::View>({0, 0, 400, 300});
+    bool closed = false;
+    int late = 0;
+    pad->on_pointer_event = [&](const vellum::view::MouseEvent& event) {
+        if (closed) ++late;
+        if (closed || !event.is_down) return;
+        vellum::view::PluginViewHost::close(std::move(editor.host));
+        closed = true;
+        // Only the host's destructor takes the root off its frame clock.
+        CHECK(editor.root.frame_clock() != nullptr);
+    };
+    auto* host = editor.host.get();
+    const int screen = DefaultScreen(display);
+    XTestFakeMotionEvent(display, screen, 190, 160, CurrentTime);
+    XTestFakeButtonEvent(display, 1, True, CurrentTime);
+    XTestFakeButtonEvent(display, 1, False, CurrentTime);
+    XTestFakeMotionEvent(display, screen, 200, 170, CurrentTime);
+    XTestFakeButtonEvent(display, 3, True, CurrentTime);
+    XTestFakeButtonEvent(display, 3, False, CurrentTime);
+    XSync(display, False);
+    for (int i = 0; i < 20 && !closed; ++i) {
+        host->pump_x_events();
+        usleep(4000);
+    }
+    CHECK(closed);
+    CHECK(late == 0);
+    CHECK(editor.root.frame_clock() == nullptr);
 }
 
 FRAMEWORK_TEST(x11_a_resize_callback_may_destroy_the_editor) {
