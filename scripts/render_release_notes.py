@@ -91,7 +91,7 @@ LEGACY_BODY = (
 # What a script or an application sees differently from the release before, by
 # tag. CHANGELOG.md says the same.
 CHANGED_BEHAVIOR = {
-    "v0.2.13": (
+    "v0.2.14": (
         "- In a script that uses strict mode, `this` in an `on()` handler is now `undefined`, not `null`. "
         "In other scripts it is still the global object."
     ),
