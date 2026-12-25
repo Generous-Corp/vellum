@@ -12,5 +12,5 @@ for t in ${EXTRA:-}; do "$(find build -name $t.exe | head -1)" | tail -3; done
 find build experimental -name 'pulp.exe' -o -name 'pulp-cpp.exe' | tee ../built.txt
 v=$("$(grep pulp-cpp.exe ../built.txt | head -1)" version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1); echo "version $v"
 cp "$(grep '/pulp.exe' ../built.txt | head -1)" ../cli/pulp.exe; cp "$(grep pulp-cpp.exe ../built.txt | head -1)" ../cli/pulp-cpp.exe
-cd ..; cp pulp/tools/cmake/PulpPluginFormats.cmake "$(find sdk -name PulpPluginFormats.cmake | head -1)"; echo "$v" > sdk/pulp-sdk/version.txt
+bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/sdk-patch.sh" ../sdk/pulp-sdk; cd ..; echo "$v" > sdk/pulp-sdk/version.txt
 tar czf a/sdk.tgz -C sdk pulp-sdk; powershell -NoProfile -Command "Compress-Archive cli/* a/cli.zip"; ls -l a

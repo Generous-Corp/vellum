@@ -1,5 +1,25 @@
+diff --git a/.agents/skills/android/SKILL.md b/.agents/skills/android/SKILL.md
+index 060925eb6e98d005053d2680588c29f05229164a..c5530a0bc099e183e3110cad7095990788d0d76c 100644
+--- a/.agents/skills/android/SKILL.md
++++ b/.agents/skills/android/SKILL.md
+@@ -863,6 +863,15 @@ activity loads it with a blank surface. For a legacy UI build, configure
+ with `-DPULP_ANDROID_UI=ON`. When building through Gradle, change the explicit
+ CMake argument there as well.
+ 
++### Linking the Vellum SDK
++
++`./gradlew assembleDebug -Ppulp.android.vellumUi=true` sets
++`PULP_ANDROID_VELLUM_UI`, which links `pulp-jni` against an installed Vellum SDK
++for Android. Set `CMAKE_PREFIX_PATH` to that SDK: `pulp.lock` has no Android
++entry yet, so configure stops with an error without it. The link lives in
++`integrations/pulp-vellum-android/`, because `core_vellum_direction.py` allows
++no Vellum target in the root `CMakeLists.txt`.
++
+ ### Guard PulpAndroid.cmake with if(ANDROID)
+ 
+ The `include(PulpAndroid.cmake)` in root CMakeLists.txt must be wrapped in `if(ANDROID)` to prevent any side effects on non-Android builds:
 diff --git a/.agents/skills/ci/SKILL.md b/.agents/skills/ci/SKILL.md
-index 67c2629847de790522c016a300769f5b18eb228f..d45806350057511529e59fa788cdd4c07c10c7a8 100644
+index 9bdf66159ac775a49519576d29796650ef369db2..d45806350057511529e59fa788cdd4c07c10c7a8 100644
 --- a/.agents/skills/ci/SKILL.md
 +++ b/.agents/skills/ci/SKILL.md
 @@ -6827,6 +6827,13 @@ bisectable.
@@ -16,7 +36,18 @@ index 67c2629847de790522c016a300769f5b18eb228f..d45806350057511529e59fa788cdd4c0
  - **One packaging step, three callers.** `release-cli.yml` (Package CLI
    (Unix)), `release-dry-run.yml` and `release-path-pr-gate.yml` all run
    `tools/ci/release_package_cli.sh`, and all three isolate dependencies with
-@@ -11657,6 +11664,16 @@ prefix, then configures a minimal downstream `find_package(Pulp)` +
+@@ -10318,6 +10325,10 @@ What it does:
+   with `cmake --build … -- -k 0` (Ninja keep-going — `cmake` itself has
+   no `--keep-going` flag), so one broken target does not mask the rest.
+   The full build log is uploaded as an artifact.
++- Selects Python 3.13 before the configure. The locked scikit-image has no
++  wheel for 3.15, so with Homebrew's newest `python3` the picture-test install
++  would fail. When a lock update adds that wheel, raise the version here and in
++  `test_nightly_full_build_workflow.py` together.
+ - **The run is gated on the BUILD step only.** ctest still runs but is
+   *informational*: the nightly runs on GitHub-hosted `macos-15`, which
+   lacks the M1's GPU, installed fonts, and registered AU components, so
+@@ -11653,6 +11664,16 @@ prefix, then configures a minimal downstream `find_package(Pulp)` +
  `pulp_add_plugin(...)` project against that prefix. Failures here
  match what a real downstream (e.g. Spectr) would hit.
  
@@ -120,10 +151,21 @@ index fd5a6acf0879957c755b84ddd43b1c21fa26637c..ea682122e48747398c104751cbbb63d7
  
  Copy the license **verbatim from the dependency's own tree or pinned upstream
 diff --git a/.agents/skills/render-toolchain-update/SKILL.md b/.agents/skills/render-toolchain-update/SKILL.md
-index 02214e53f966e1001ae062e3e94c57f7a1cd7bd4..2326cdb20ffe3e05bd9da13a7ca462e6ce3d3e83 100644
+index 2ea51164f4226482ccdb3b36c4468aa109150c16..2326cdb20ffe3e05bd9da13a7ca462e6ce3d3e83 100644
 --- a/.agents/skills/render-toolchain-update/SKILL.md
 +++ b/.agents/skills/render-toolchain-update/SKILL.md
-@@ -924,6 +924,8 @@ lacks the field. Rules that keep the anchor honest:
+@@ -841,7 +841,9 @@ when it is consumed. Gotchas:
+   `_PULP_VELLUM_REQUEST_OPTIONS`). A sub-option such as
+   `PULP_ENABLE_PULP_VELLUM_SCRIPTED` defaults ON and is cache-sticky; matching a
+   `PULP_ENABLE_PULP_VELLUM*` pattern made `-DPULP_ENABLE_PULP_VELLUM=OFF` still
+-  fetch. A new integration option goes in that list.
++  fetch. A new integration option goes in that list, also one for the Android app
++  such as `PULP_ANDROID_VELLUM_UI`. An NDK build must call `find_package(Vellum)`
++  with `NO_CMAKE_FIND_ROOT_PATH`, or CMake searches only the NDK's sysroot.
+ - Staging is serialised by a `flock` the helper takes on the staging root, so
+   `setup.sh` and configure share it. The selftest's transport is swapped with
+   `PULP_VELLUM_TEST_FETCHER` (a Python file defining `Fetcher`); there is no
+@@ -922,6 +924,8 @@ lacks the field. Rules that keep the anchor honest:
  
  `test_release_workflow_test_step.py` now executes the `release-cli.yml` tag guard against a fake `gh` instead of only matching its text. Keep that test when changing the guard; it is the only place the exact-tag-ref rule is proven to refuse.
  
@@ -292,6 +334,61 @@ index dcd3a47f3c0e501a7c88ec21f976330bde706699..6dce16fdd47c00521b004cab64cecd57
  to `Editor`. Default is OFF: a shipping plugin must never watch and reload
  scripted UI / `theme.json` from disk inside a host. To use the in-DAW
  edit→see-it loop, export `PULP_DEV_HOT_RELOAD=1` in the DAW's environment before
+diff --git a/.agents/skills/vst3/SKILL.md b/.agents/skills/vst3/SKILL.md
+index d385696904af243411108c7f561a1730d82dc0e0..c6db47f768519f8772f42ac92439ce8e2fa26619 100644
+--- a/.agents/skills/vst3/SKILL.md
++++ b/.agents/skills/vst3/SKILL.md
+@@ -1052,6 +1052,24 @@ how the echo got through. Do not "fix" it to Main.
+ 
+ Coverage: `pulp-test-host-parameter-edit`.
+ 
++### A host may close the editor, or drop the plug-in, inside `performEdit()`
++
++`beginEdit`, `performEdit` and `endEdit` run host code, and the host may close
++the editor or release its last reference to the plug-in there. After such a call
++returns, do not use `this`, the store or the editor unless something you hold
++proves they are still there:
++
++- The value callback in `PulpVst3Processor::initialize` holds a reference to the
++  plug-in for as long as it runs.
++- `HostParameterEditBridge` checks `lifetime_` between its own callbacks, and
++  `StateStoreParamPort` checks `Link::connected()` between its store calls.
++- Code that calls a `StateStore` and may reach the host keeps
++  `StateStore::lifetime()` and checks it before the next use of the store.
++
++A new callback into the host needs the same. The cases are in
++`test/test_editor_host.cpp` (`[editor-host]`); run them under a memory checker,
++because a plain pass alone is not conclusive.
++
+ ### A plug-in that mirrors host automation back is not an edit
+ 
+ Host automation arrives on the audio thread and the plug-in may later
+diff --git a/.github/vellum-expansion-watch-events/20261224-nightly-visual-deps.json b/.github/vellum-expansion-watch-events/20261224-nightly-visual-deps.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..9d1ee9cfdc4f2efed0dd12bad04e6c40d8d694a7
+--- /dev/null
++++ b/.github/vellum-expansion-watch-events/20261224-nightly-visual-deps.json
+@@ -0,0 +1,20 @@
++{
++  "schema_version": 1,
++  "kind": "authority-expansion-watch-change",
++  "event_id": "20261224-nightly-visual-deps",
++  "created_at": "2026-12-24T15:53:13Z",
++  "acceptance_id": "full-design-import-render-v1-pulp-watch",
++  "acceptance_sha256": "1535d76e34dfc80eda55247c1b0d47b9f47b3e58a08b6f1ab4b749692e6056fd",
++  "capability_families": [
++    "visual-proof-harness"
++  ],
++  "rationale": "The visual-deps step test now also requires the nightly full build to install the existing locked set. The lock, the install script and every picture test are unchanged, so nothing here needs a Vellum counterpart.",
++  "tests": [
++    "python3 tools/scripts/test_nightly_full_build_workflow.py",
++    "python3 tools/scripts/test_visual_python_deps_step.py",
++    "python3 tools/scripts/vellum_expansion_watch_check.py --base <merge-base origin/main HEAD> --head <HEAD>",
++    "vellum-expansion-watch"
++  ],
++  "disposition": "watch-only-no-authority",
++  "authority_effect": "none"
++}
 diff --git a/.github/vellum-expansion-watch-events/20261225-pulp-linux-sdk-consumer-watch.json b/.github/vellum-expansion-watch-events/20261225-pulp-linux-sdk-consumer-watch.json
 new file mode 100644
 index 0000000000000000000000000000000000000000..004bc71c9acc1fde92397ca18ec8e39ade3af5b4
@@ -372,30 +469,30 @@ index 0000000000000000000000000000000000000000..0b9e30b7e956cdd29d024a25eb8d0f5c
 +  "disposition": "watch-only-no-authority",
 +  "authority_effect": "none"
 +}
-diff --git a/.github/vellum-expansion-watch-events/20261225-pulp-version-flag-watch.json b/.github/vellum-expansion-watch-events/20261225-pulp-version-flag-watch.json
+diff --git a/.github/vellum-export-events/20261225-param-port-closed-in-call.json b/.github/vellum-export-events/20261225-param-port-closed-in-call.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..1f3e298b5619a5587c63dfb7e7766580f52365c5
+index 0000000000000000000000000000000000000000..a1c21d244ca6187a64a5c04d997414645597119d
 --- /dev/null
-+++ b/.github/vellum-expansion-watch-events/20261225-pulp-version-flag-watch.json
++++ b/.github/vellum-export-events/20261225-param-port-closed-in-call.json
 @@ -0,0 +1,19 @@
 +{
 +  "schema_version": 1,
-+  "kind": "authority-expansion-watch-change",
-+  "event_id": "20261225-pulp-version-flag-watch",
-+  "created_at": "2026-12-25T05:20:00Z",
-+  "acceptance_id": "full-design-import-render-v1-pulp-watch",
-+  "acceptance_sha256": "1535d76e34dfc80eda55247c1b0d47b9f47b3e58a08b6f1ab4b749692e6056fd",
-+  "capability_families": [
-+    "design-source-ingest"
++  "event_id": "20261225-param-port-closed-in-call",
++  "kind": "exported-path-change",
++  "created_at": "2026-12-25T00:48:24Z",
++  "receipt_export_id": "20261107-f0ac0a4ff392",
++  "paths": [
++    "core/state/include/pulp/state/store.hpp",
++    "core/state/src/store.cpp"
 +  ],
-+  "rationale": "The Rust CLI answers --version before it parses a command. Design import and its command line are unchanged.",
-+  "tests": [
-+    "cargo test --test version_parity_test",
-+    "python3 tools/scripts/vellum_expansion_watch_check.py --base <merge-base origin/main HEAD> --head <HEAD>",
-+    "vellum-expansion-watch"
-+  ],
-+  "disposition": "watch-only-no-authority",
-+  "authority_effect": "none"
++  "vellum_inherits": false,
++  "rationale": "A parameter listener or a host callback may now close the editor, or destroy the plug-in, that called it: StateStore stops calling listeners once that has happened, and no longer calls a listener that an earlier listener of the same write removed. Vellum is past its framework transfer and changes its own copy. Its fix for closing an editor from inside a callback is tracked in the Vellum issue and carries the removed-listener part for direct writes; queued changes are listed there as open. Pulp's adapters are what hands out this store to a host, so the rest stays in Pulp.",
++  "vellum_needs_basis": "vellum_ref",
++  "vellum_ref": "Generous-Corp/vellum#1594",
++  "covers_commits": [
++    "93758aa0707fa4df9e5458b703310d5672c9c776",
++    "cb83a0913eff82a8afb97795b013a5858545edd9"
++  ]
 +}
 diff --git a/.github/vellum-export-events/20261225-pulp-own-dev-switches.json b/.github/vellum-export-events/20261225-pulp-own-dev-switches.json
 new file mode 100644
@@ -443,6 +540,64 @@ index 79c74f2a97ad202faec901b1189955e2fba05153..432e52cf217a1e0d44b36b34ee15c4e4
 +        if: runner.os == 'Linux'
 +        run: tools/ci/documented_packages_smoke.sh "${RUNNER_TEMP}/pulp-install"
          shell: bash
+diff --git a/.github/workflows/nightly-full-build.yml b/.github/workflows/nightly-full-build.yml
+index 2d3475ff3f08f40d4c12c6b960fb9533d1816fe9..5d4efe56206de9b8f9933c125d62a43290f2da6f 100644
+--- a/.github/workflows/nightly-full-build.yml
++++ b/.github/workflows/nightly-full-build.yml
+@@ -73,8 +73,8 @@ jobs:
+     # The reaper counts from the run's start, and the report job runs after
+     # the slowest shard, so shard + report + queue slack stays under its
+     # 240-minute cutoff; a caller's tier budget allows 229 for the longest
+-    # needs chain. Step budgets: setup <= 13 (about 7 measured), build 108
+-    # (about 90 measured), ctest 90, recording and uploads 5.
++    # needs chain. Step budgets: setup <= 13 (about 7 measured), build 103
++    # (about 90 measured), Python packages 5, ctest 90, recording and uploads 5.
+     timeout-minutes: 216
+     permissions:
+       contents: read
+@@ -99,6 +99,15 @@ jobs:
+         shell: bash
+         run: python3 tools/scripts/hydrate_gpu_provenance_commits.py
+ 
++      - name: Select Python
++        # The locked scikit-image has no wheel for Python 3.15, which Homebrew
++        # may install as the newest python3. This action also exports
++        # Python3_ROOT_DIR, which makes CMake pick the same interpreter, the one
++        # ctest runs the picture tests with.
++        uses: actions/setup-python@v7.1.0
++        with:
++          python-version: "3.13"
++
+       - name: Install ccache
+         run: |
+           brew install ccache || {
+@@ -137,7 +146,7 @@ jobs:
+ 
+       - name: Build everything (keep-going)
+         id: build
+-        timeout-minutes: 108
++        timeout-minutes: 103
+         shell: bash
+         run: |
+           set -o pipefail
+@@ -150,6 +159,17 @@ jobs:
+             echo "status=fail" >> "$GITHUB_OUTPUT"
+           fi
+ 
++      - name: Install visual-analysis Python dependencies
++        # Without numpy, Pillow and scikit-image the picture tests skip
++        # themselves, and only the full suite runs the ones that need the
++        # examples. Same script as build.yml and sanitizers.yml.
++        # A failed install must not cost the night its test run: the
++        # visual-python-deps-present test then fails and names what is missing.
++        continue-on-error: true
++        timeout-minutes: 5
++        shell: bash
++        run: bash tools/ci/install_visual_python_deps.sh "${BUILD_DIR}"
++
+       - name: Run test suite (informational — does not gate the run)
+         id: test
+         # The status output is written only when ctest returns. A step that is
 diff --git a/.github/workflows/published-sdk-smoke.yml b/.github/workflows/published-sdk-smoke.yml
 new file mode 100644
 index 0000000000000000000000000000000000000000..e2bba4f71fccf29b9b68b993861fa2f67023929c
@@ -648,6 +803,61 @@ index ade7d661afed83cf45b3dc6277c0076bff568590..dcd1c37789eaf7e900b24c06abaf3d89
        && needs.ios-compile-gate.result == 'success'
      permissions:
        contents: write
+diff --git a/.github/workflows/windows-installer.yml b/.github/workflows/windows-installer.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..3beb3cb9260ba2e505fe86048de9371bcd1b21b6
+--- /dev/null
++++ b/.github/workflows/windows-installer.yml
+@@ -0,0 +1,35 @@
++name: Windows installer
++
++# Runs install.ps1 in both PowerShells when it changes. The test runs nowhere
++# else: it starts pulp.exe, which only Windows can run.
++
++on:
++  pull_request:
++    paths:
++      - 'tools/install/install.ps1'
++      - 'test/test_installer_checksums.ps1'
++      - '.github/workflows/windows-installer.yml'
++
++permissions:
++  contents: read
++
++concurrency:
++  group: windows-installer-${{ github.ref }}
++  cancel-in-progress: true
++
++jobs:
++  checksums:
++    name: install.ps1 checks the download
++    runs-on: windows-latest
++    timeout-minutes: 10
++    steps:
++      - uses: actions/checkout@v7.0.1
++        with:
++          lfs: false
++          persist-credentials: false
++      - name: Windows PowerShell 5.1
++        shell: powershell
++        run: test\test_installer_checksums.ps1
++      - name: PowerShell 7
++        shell: pwsh
++        run: test\test_installer_checksums.ps1
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 835057de67664440d1bc5d7bb3e7b0c6f2bb5a1f..248e32994736aa6d44f58f5928b5c80375cb390f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1595,6 +1595,9 @@ if(ANDROID)
+         )
+         target_link_libraries(pulp-jni PRIVATE pulp::render)
+     endif()
++    if(PULP_ANDROID_VELLUM_UI)
++        target_link_libraries(pulp-jni PRIVATE pulp-vellum-android)
++    endif()
+     # Ensure all static library symbols are included (needed for JNI registration)
+     # Ensure JNI exports from static libs are included in the shared lib.
+     # Without --whole-archive, the linker strips "unused" JNI_OnLoad and
 diff --git a/DEPENDENCIES.md b/DEPENDENCIES.md
 index caa88a549373d98e0689f4c626d1c8f26a9e0cd6..c86c8efa5b0e28df16ec82c14a649dec73b6b4bc 100644
 --- a/DEPENDENCIES.md
@@ -661,6 +871,28 @@ index caa88a549373d98e0689f4c626d1c8f26a9e0cd6..c86c8efa5b0e28df16ec82c14a649dec
  | D-Bus (libdbus-1) | AFL-2.1 OR GPL-2.0-or-later | Desktop IPC transport (portals, AT-SPI, BlueZ) | Runtime `dlopen("libdbus-1.so.3")`; no build-time link, not redistributed | Linux |
  | BlueZ (org.bluez) | GPL-2.0-or-later (daemon) / LGPL-2.1-or-later (libs) | Bluetooth-LE MIDI scan/connect/GATT | D-Bus IPC to the system `org.bluez` service; not linked or redistributed | Linux |
  | xdg-desktop-portal | LGPL-2.1-or-later | Native file open/save dialogs | D-Bus IPC; not linked or redistributed | Linux |
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 04ef40bd0c02783c775a238c9c7b70f176f3b594..2ae07a048334b3b320486d800842d6b7f8a58d86 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -8,6 +8,9 @@ plugins {
+     id("jacoco")
+ }
+ 
++// ./gradlew assembleDebug -Ppulp.android.vellumUi=true links the Vellum SDK.
++val vellumUi = providers.gradleProperty("pulp.android.vellumUi").orNull == "true"
++
+ android {
+     namespace = "com.pulp.app"
+     compileSdk = 35
+@@ -35,6 +38,7 @@ android {
+                     "-DANDROID_ARM_NEON=TRUE",
+                     "-DPULP_ENABLE_GPU=OFF",
+                     "-DPULP_ANDROID_UI=OFF",
++                    "-DPULP_ANDROID_VELLUM_UI=${if (vellumUi) "ON" else "OFF"}",
+                     "-DSKIA_DIR=${rootProject.projectDir}/../external/skia-build",
+                     "-DPULP_BUILD_TESTS=OFF",
+                     "-DPULP_BUILD_EXAMPLES=OFF",
 diff --git a/core/audio/CMakeLists.txt b/core/audio/CMakeLists.txt
 index 547a684587cfd63924636eab7292030c669b2b27..c7404bdecf7ca8b3430ae3f378816f0db324e43a 100644
 --- a/core/audio/CMakeLists.txt
@@ -1120,6 +1352,20 @@ index 4d5c6184ee8b43d969afc213d1b40830ddac305d..6157e0f51781b9d7bcae31326c5ed0fe
  bool jack_is_available();
  
  /// AudioSystem wrapper that routes create_device() to JackDevice when
+diff --git a/core/format/include/pulp/format/contract_editor_session.hpp b/core/format/include/pulp/format/contract_editor_session.hpp
+index 6a0abb3064a3ef95106acd0981c65edb6db78187..bc6aa0fd37c35647ea15e53fe15b4b036cdbbd27 100644
+--- a/core/format/include/pulp/format/contract_editor_session.hpp
++++ b/core/format/include/pulp/format/contract_editor_session.hpp
+@@ -271,6 +271,9 @@ class ContractEditorSession : public std::enable_shared_from_this<ContractEditor
+     std::uint32_t snap_width_ = 0;
+     std::uint32_t snap_height_ = 0;
+     std::atomic<bool> owner_gone_{false};
++    // Expires with the session, so tick() sees a host that closed the editor
++    // from inside it.
++    std::shared_ptr<const bool> alive_ = std::make_shared<const bool>(true);
+ };
+ 
+ } // namespace pulp::format
 diff --git a/core/format/include/pulp/format/editor_assets.hpp b/core/format/include/pulp/format/editor_assets.hpp
 index 96c76641344d989d2f98090603d596ce33e8fdb0..bd280ef13e15fd95fbcc2f8b22d6cd0b6065eaa8 100644
 --- a/core/format/include/pulp/format/editor_assets.hpp
@@ -1150,6 +1396,20 @@ index 96c76641344d989d2f98090603d596ce33e8fdb0..bd280ef13e15fd95fbcc2f8b22d6cd0b
  void reset_editor_assets_for_testing() noexcept;
  
  } // namespace pulp::format
+diff --git a/core/format/include/pulp/format/editor_host.hpp b/core/format/include/pulp/format/editor_host.hpp
+index 7db77d9f5cef3c97bbcd5a066c033515dbe86a6b..1a832c74e5db5f3cdee96059b4e199e5d75df350 100644
+--- a/core/format/include/pulp/format/editor_host.hpp
++++ b/core/format/include/pulp/format/editor_host.hpp
+@@ -216,7 +216,8 @@ class StateStoreParamPort final : public ParamPort {
+     /// let go of the store, which may be destroyed once this returns. Waits
+     /// for a store call already in progress on another thread to finish; the
+     /// port never calls the store while holding its own lock. Any thread;
+-    /// idempotent; never from inside one of this port's own store callbacks.
++    /// idempotent. From inside a callback of this port's own store call it does
++    /// not wait for that call, which then leaves the store alone.
+     ///
+     /// Residual risk, accepted: that wait hangs a host that disconnects (for
+     /// example by disposing of the plug-in) off the main thread while holding
 diff --git a/core/format/include/pulp/format/editor_ui_source.hpp b/core/format/include/pulp/format/editor_ui_source.hpp
 index 7d70623f649a756f3cbf126fcc5f00674ee4ca91..38a26c6afdd164a3d5df82cdbec84c6f9e20b60e 100644
 --- a/core/format/include/pulp/format/editor_ui_source.hpp
@@ -1174,6 +1434,461 @@ index 7d70623f649a756f3cbf126fcc5f00674ee4ca91..38a26c6afdd164a3d5df82cdbec84c6f
      if (!v)
          return false;
      switch (v[0]) {
+diff --git a/core/format/include/pulp/format/host_parameter_edit.hpp b/core/format/include/pulp/format/host_parameter_edit.hpp
+index c6b4e07967b668af4dab0a7a91831c4b28a42f95..25144ca8f5b4c631b56fbc94f08b9c6a8a2b181a 100644
+--- a/core/format/include/pulp/format/host_parameter_edit.hpp
++++ b/core/format/include/pulp/format/host_parameter_edit.hpp
+@@ -288,6 +288,9 @@ private:
+     std::thread::id editor_thread_;
+     HostWriteEchoGuard echo_guard_;
+     state::ListenerToken listener_;
++    // Expires with the bridge: a host may destroy the instance from inside one
++    // of the callbacks.
++    std::shared_ptr<const void> lifetime_ = std::make_shared<const char>('\0');
+ };
+ 
+ }  // namespace pulp::format
+diff --git a/core/format/src/contract_editor_session.cpp b/core/format/src/contract_editor_session.cpp
+index 9e5cf3c64b7c7a960bec4881507d13e45eb61d91..f4ee233cf4c39f66316f17679e8e9bb00f409d0a 100644
+--- a/core/format/src/contract_editor_session.cpp
++++ b/core/format/src/contract_editor_session.cpp
+@@ -399,9 +399,13 @@ void ContractEditorSession::detach() {
+         context_->cancel_resize_request();
+     stop_idle();
+     cancel_snap_request();
+-    // Closing the window mid-drag must still balance every begin.
++    // Closing the window mid-drag must still balance every begin. The host may
++    // destroy the plug-in in the callback of such an end.
++    const std::weak_ptr<const bool> alive = alive_;
+     if (port_)
+         port_->release_all();
++    if (alive.expired())
++        return;
+     if (editor_ && attached_)
+         editor_->detach();
+     visible_ = true;
+@@ -411,13 +415,22 @@ void ContractEditorSession::detach() {
+ void ContractEditorSession::close_for_owner() {
+     // detach() stops the tick, releases every gesture and detaches the editor
+     // from the window the host still owns.
++    const std::weak_ptr<const bool> alive = alive_;
+     detach();
++    if (alive.expired())
++        return;
+     destroy_editor();
+ }
+ 
+ void ContractEditorSession::invalidate() {
+     stop_idle();
+     cancel_snap_request();
++    // As in detach(): every gesture ends first, while the session is whole.
++    const std::weak_ptr<const bool> alive = alive_;
++    if (port_)
++        port_->release_all();
++    if (alive.expired())
++        return;
+     if (editor_)
+         editor_->invalidate();
+     visible_ = true;
+@@ -436,14 +449,22 @@ void ContractEditorSession::destroy_editor() {
+ void ContractEditorSession::tick() {
+     // Once the owner is gone, draw nothing until the main thread closes the
+     // editor: its ports are cut, and a frame would show nothing true.
+-    if (!editor_ || !attached_ || owner_gone_.load())
++    const auto open = [this] { return editor_ && attached_ && !owner_gone_.load(); };
++    if (!open())
+         return;
++    // A listener below can end in a host callback that closes this editor, or
++    // destroys the plug-in with its store.
++    const std::weak_ptr<const bool> alive = alive_;
+     // Audio-thread writes and state restores reach the port's listeners only
+     // when the main thread drains them.
+     {
+         PULP_TRACE_SCOPE_NAMED("state", "editor_pump_listeners");
+         store_.pump_listeners();
++        if (alive.expired() || !open())
++            return;
+         store_.reconcile_restore_listeners();
++        if (alive.expired() || !open())
++            return;
+     }
+     // A hidden editor draws nothing: the queue above still drains (the audio
+     // thread keeps writing and the queue is bounded), but the editor's own
+diff --git a/core/format/src/editor_host.cpp b/core/format/src/editor_host.cpp
+index 6e5cc58463b898b716ff6681db2c41e18b8428ac..ea3474f246e2a8aa923d7b8db9dd244d73d32455 100644
+--- a/core/format/src/editor_host.cpp
++++ b/core/format/src/editor_host.cpp
+@@ -11,11 +11,11 @@
+ 
+ #include <algorithm>
+ #include <atomic>
+-#include <cassert>
+ #include <chrono>
+ #include <condition_variable>
+ #include <cstdint>
+ #include <mutex>
++#include <optional>
+ #include <utility>
+ #include <vector>
+ #include <unordered_map>
+@@ -42,10 +42,32 @@ std::uint64_t param_port_listener_resets() {
+ 
+ namespace {
+ 
+-// Store calls the port is making on this thread. disconnect() waits for the
+-// port's store calls to finish, so it must not run inside one on the same
+-// thread.
+-thread_local int t_port_store_calls = 0;
++// The store calls running on this thread, innermost first, and the port state
++// each belongs to. The host can close the editor, or destroy the plug-in, in a
++// callback that such a call makes; disconnect() then runs inside the call and
++// must not wait for it.
++struct PortStoreCall {
++    explicit PortStoreCall(const void* port_state) : link(port_state), outer(innermost) {
++        innermost = this;
++    }
++    ~PortStoreCall() {
++        innermost = outer;
++    }
++    PortStoreCall(const PortStoreCall&) = delete;
++    PortStoreCall& operator=(const PortStoreCall&) = delete;
++
++    static int running_on(const void* port_state) {
++        int calls = 0;
++        for (const PortStoreCall* call = innermost; call != nullptr; call = call->outer)
++            calls += call->link == port_state;
++        return calls;
++    }
++
++    const void* link;
++    PortStoreCall* outer;
++    static thread_local PortStoreCall* innermost;
++};
++thread_local PortStoreCall* PortStoreCall::innermost = nullptr;
+ 
+ // One listener registration, reset exactly once: by the subscription that
+ // owns it or by disconnect(), whichever claims it first. Both may run at once
+@@ -75,12 +97,15 @@ struct Registration {
+ // as a user, and `disconnect()` cuts the store off and then waits for the
+ // users already inside it, so the store is never touched once disconnect()
+ // returns. The lock is recursive because a host callback may re-enter the
+-// port.
++// port. It may also destroy the port, so every method that calls the store
++// holds this state itself and does not use `this` afterwards.
+ struct StateStoreParamPort::Link {
+     mutable std::recursive_mutex mutex;
+     mutable std::condition_variable_any idle;
+     state::StateStore* store = nullptr;
+     mutable int users = 0;
++    // The port is gone. Its store may live on.
++    bool closed = false;
+     std::unordered_map<state::ParamID, int> held;
+     std::vector<std::shared_ptr<Registration>> tokens;
+     // The parameter list as it was when the port was made, so the pointers
+@@ -89,7 +114,8 @@ struct StateStoreParamPort::Link {
+     std::vector<state::ParamInfo> infos;
+     std::vector<state::ParamGroup> groups;
+ 
+-    // Run `use` on the store, outside the lock. False when disconnected.
++    // Run `use` on the store, outside the lock. False when disconnected. The
++    // caller keeps this object alive (`const auto link = link_`).
+     template <typename Use> bool with_store(Use&& use) const {
+         state::StateStore* current = nullptr;
+         {
+@@ -99,15 +125,38 @@ struct StateStoreParamPort::Link {
+             current = store;
+             ++users;
+         }
+-        ++t_port_store_calls;
+-        use(*current);
+-        --t_port_store_calls;
++        {
++            const PortStoreCall call(this);
++            use(*current);
++        }
+         std::lock_guard lock(mutex);
+-        if (--users == 0)
+-            idle.notify_all();
++        // Every time, not only at zero: a disconnect() that runs inside calls of
++        // its own thread waits for the others only.
++        --users;
++        idle.notify_all();
+         return true;
+     }
+ 
++    // Whether the store may still be used. False inside a store call whose host
++    // callback disconnected the port: the store may be gone by then.
++    bool connected() const {
++        std::lock_guard lock(mutex);
++        return store != nullptr;
++    }
++
++    // Take one gesture lease off the ledger. Nothing once disconnected: then
++    // disconnect() ends them.
++    std::optional<state::ParamID> take_held() {
++        std::lock_guard lock(mutex);
++        if (store == nullptr || held.empty())
++            return std::nullopt;
++        const auto first = held.begin();
++        const state::ParamID id = first->first;
++        if (--first->second == 0)
++            held.erase(first);
++        return id;
++    }
++
+     bool known(state::ParamID id) const {
+         return std::any_of(infos.begin(), infos.end(),
+                            [id](const state::ParamInfo& p) { return p.id == id; });
+@@ -124,6 +173,10 @@ StateStoreParamPort::StateStoreParamPort(state::StateStore& store)
+ }
+ 
+ StateStoreParamPort::~StateStoreParamPort() {
++    {
++        std::lock_guard lock(link_->mutex);
++        link_->closed = true;
++    }
+     release_all();
+ }
+ 
+@@ -148,28 +201,40 @@ const state::ParamInfo* StateStoreParamPort::info(state::ParamID id) const {
+ 
+ float StateStoreParamPort::get(state::ParamID id) const {
+     float value = 0.0f;
+-    link_->with_store([&](state::StateStore& store) { value = store.get_value(id); });
++    const auto link = link_;
++    link->with_store([&](state::StateStore& store) { value = store.get_value(id); });
+     return value;
+ }
+ 
+ void StateStoreParamPort::begin(state::ParamID id) {
+-    if (!link_->known(id))
++    const auto link = link_;
++    if (!link->known(id))
+         return;
+-    link_->with_store([&](state::StateStore& store) {
++    link->with_store([&](state::StateStore& store) {
+         // The store counts leases across every port and binding on this
+         // store, so the host sees one begin for overlapping gestures; this
+         // port counts its own share so it can close exactly what it opened.
++        // An end that is still queued goes to the host first. If the host
++        // closes the editor there, nothing may begin any more. The gesture is
++        // counted before its own begin: a host that closes the editor in that
++        // callback then finds the gesture and ends it.
++        store.flush_deferred_gesture_release(id);
++        {
++            std::lock_guard lock(link->mutex);
++            if (link->closed || link->store == nullptr)
++                return;
++            ++link->held[id];
++        }
+         store.acquire_gesture(id);
+-        std::lock_guard lock(link_->mutex);
+-        ++link_->held[id];
+     });
+ }
+ 
+ void StateStoreParamPort::set(state::ParamID id, float plain_value) {
+-    if (!link_->known(id))
++    const auto link = link_;
++    if (!link->known(id))
+         return;
+     const bool in_gesture = open_gestures(id) > 0;
+-    link_->with_store([&](state::StateStore& store) {
++    link->with_store([&](state::StateStore& store) {
+         if (in_gesture) {
+             store.set_value(id, plain_value);
+             return;
+@@ -180,8 +245,11 @@ void StateStoreParamPort::set(state::ParamID id, float plain_value) {
+         if (store.gesture_open(id)) {
+             // Another editor's gesture is open; the write is its value.
+             store.acquire_gesture(id);
++            if (!link->connected())
++                return;
+             store.set_value(id, plain_value);
+-            store.release_gesture(id);
++            if (link->connected())
++                store.release_gesture(id);
+             return;
+         }
+         // The format's echo guard decides at the bracket's begin whether this
+@@ -195,31 +263,35 @@ void StateStoreParamPort::set(state::ParamID id, float plain_value) {
+         {
+             ScopedOneShotParameterEdit one_shot(id);
+             store.acquire_gesture(id);
++            if (!link->connected())
++                return;
+             echo = one_shot.echo();
+             if (echo)
+                 store.release_gesture(id);
+         }
+         store.set_value(id, plain_value);
+-        if (!echo)
++        if (!echo && link->connected())
+             store.release_gesture(id);
+     });
+ }
+ 
+ void StateStoreParamPort::end(state::ParamID id) {
++    const auto link = link_;
+     {
+-        std::lock_guard lock(link_->mutex);
+-        const auto found = link_->held.find(id);
+-        if (found == link_->held.end())
++        std::lock_guard lock(link->mutex);
++        const auto found = link->held.find(id);
++        if (found == link->held.end())
+             return;
+         if (--found->second == 0)
+-            link_->held.erase(found);
++            link->held.erase(found);
+     }
+-    link_->with_store([&](state::StateStore& store) { store.release_gesture(id); });
++    link->with_store([&](state::StateStore& store) { store.release_gesture(id); });
+ }
+ 
+ ParamSubscription StateStoreParamPort::add_listener(Listener listener) {
+     std::shared_ptr<Registration> registration;
+-    const bool connected = link_->with_store([&](state::StateStore& store) {
++    const auto link = link_;
++    const bool connected = link->with_store([&](state::StateStore& store) {
+         // Main-thread delivery coalesces audio-thread writes to their latest
+         // value; Reconcile replays the current value after a state restore so
+         // an editor's cached control positions follow the restored state.
+@@ -230,10 +302,10 @@ ParamSubscription StateStoreParamPort::add_listener(Listener listener) {
+     if (!connected || !registration)
+         return {};
+     {
+-        std::lock_guard lock(link_->mutex);
+-        link_->tokens.push_back(registration);
++        std::lock_guard lock(link->mutex);
++        link->tokens.push_back(registration);
+     }
+-    std::weak_ptr<Link> weak = link_;
++    std::weak_ptr<Link> weak = link;
+     // A token holds its store's listener registry weakly, so resetting it is
+     // safe after the store is gone. disconnect() may be resetting the same
+     // registration on another thread; reset_once() lets only one of them.
+@@ -248,19 +320,12 @@ ParamSubscription StateStoreParamPort::add_listener(Listener listener) {
+ }
+ 
+ void StateStoreParamPort::release_all() {
+-    std::unordered_map<state::ParamID, int> ledger;
+-    {
+-        // Detach the ledger under the lock; call the store after it.
+-        std::lock_guard lock(link_->mutex);
+-        ledger = std::move(link_->held);
+-        link_->held.clear();
+-    }
+-    if (ledger.empty())
+-        return;
+-    link_->with_store([&](state::StateStore& store) {
+-        for (const auto& [id, count] : ledger)
+-            for (int i = 0; i < count; ++i)
+-                store.release_gesture(id);
++    const auto link = link_;
++    link->with_store([&](state::StateStore& store) {
++        // One at a time: if the host disconnects the port in an end callback,
++        // disconnect() finds the rest here and ends them.
++        while (const auto id = link->take_held())
++            store.release_gesture(*id);
+     });
+ }
+ 
+@@ -268,41 +333,42 @@ void StateStoreParamPort::disconnect() {
+     state::StateStore* store = nullptr;
+     std::unordered_map<state::ParamID, int> ledger;
+     std::vector<std::shared_ptr<Registration>> tokens;
+-    // Inside one of this thread's own store calls the wait below would wait
+-    // for itself (the lock is recursive, so it would not even block first).
+-    assert(t_port_store_calls == 0 && "StateStoreParamPort::disconnect() inside a store call");
+-    const bool may_wait = t_port_store_calls == 0;
+-    if (!may_wait)
+-        runtime::log_error("editor host: a port was disconnected from inside one of its own store "
+-                           "calls; not waiting for it");
++    // A host may destroy the plug-in in the callback of a store call this
++    // thread is making. That call does not touch the store once its callback
++    // has returned (`Link::connected()`), and waiting for it would never end.
++    const auto link = link_;
++    const int own_calls = PortStoreCall::running_on(link.get());
+     {
+-        std::unique_lock lock(link_->mutex);
+-        store = std::exchange(link_->store, nullptr);
++        std::unique_lock lock(link->mutex);
++        store = std::exchange(link->store, nullptr);
+         // No new store call can start; let the ones already inside finish,
+         // so nothing touches the store once this returns. This wait is a
+         // known, accepted risk: it can only hang a host that disposes off the
+         // main thread while holding a lock its own main-thread parameter
+         // callback needs. Not waiting (or waiting with a bound) would instead
+         // let a gesture call into the departing instance run after it is gone.
+-        const auto idle = [this] { return link_->users == 0; };
+-        if (may_wait && !link_->idle.wait_for(lock, std::chrono::seconds(1), idle)) {
++        const auto idle = [&] { return link->users == own_calls; };
++        if (!link->idle.wait_for(lock, std::chrono::seconds(1), idle)) {
+             static std::atomic<bool> reported{false};
+             if (!reported.exchange(true))
+                 runtime::log_error("editor host: disconnecting an editor's port is waiting for a "
+                                    "parameter call still running on another thread; a host that "
+                                    "holds a lock that call needs while it disposes of the plug-in "
+                                    "will hang here");
+-            link_->idle.wait(lock, idle);
++            link->idle.wait(lock, idle);
+         }
+-        ledger = std::move(link_->held);
+-        link_->held.clear();
+-        tokens = std::move(link_->tokens);
+-        link_->tokens.clear();
++        ledger = std::move(link->held);
++        link->held.clear();
++        tokens = std::move(link->tokens);
++        link->tokens.clear();
+     }
+     if (store == nullptr)
+         return;
++    // The host may destroy the plug-in, and with it the store, in an end
++    // callback.
++    const auto alive = store->lifetime();
+     for (const auto& [id, count] : ledger)
+-        for (int i = 0; i < count; ++i)
++        for (int i = 0; i < count && !alive.expired(); ++i)
+             store->release_gesture(id);
+     for (auto& registration : tokens)
+         registration->reset_once();
+diff --git a/core/format/src/host_parameter_edit.cpp b/core/format/src/host_parameter_edit.cpp
+index cb09983ec496a9ec6cb251d1b639d532f4840464..97faa1d0953f3381289f823a637f36d0e86895be 100644
+--- a/core/format/src/host_parameter_edit.cpp
++++ b/core/format/src/host_parameter_edit.cpp
+@@ -135,13 +135,16 @@ void HostParameterEditBridge::on_value(state::ParamID id, float plain) {
+     // (automation write modes, undo grouping). A write inside a gesture is
+     // that gesture's value and is bracketed by the gesture itself.
+     const bool bare = !store_.gesture_open(id);
++    const std::weak_ptr<const void> alive = lifetime_;
+     if (bare && callbacks_.begin)
+         callbacks_.begin(id);
++    if (alive.expired())
++        return;
+     // The value this write stored, not a re-read: another listener on this
+     // write may already have run a host automation write, and the store would
+     // then hold the host's value rather than the user's.
+     report(id, plain);
+-    if (bare && callbacks_.end)
++    if (bare && !alive.expired() && callbacks_.end)
+         callbacks_.end(id);
+ }
+ 
+@@ -166,9 +169,11 @@ void HostParameterEditBridge::on_end(state::ParamID id) {
+     // on end records where the control actually landed. Emitting both from one
+     // place is what stops the two halves from drifting: the adapter used to
+     // have a near-copy of this sequence in its end-gesture callback.
++    const std::weak_ptr<const void> alive = lifetime_;
+     if (callbacks_.value)
+         report(id, store_.get_value(id));
+-    if (callbacks_.end) callbacks_.end(id);
++    if (!alive.expired() && callbacks_.end)
++        callbacks_.end(id);
+ }
+ 
+ }  // namespace pulp::format
 diff --git a/core/format/src/registry.cpp b/core/format/src/registry.cpp
 index b87d7251a587d5680aa07f7f54a508e7517cafd8..53c5ac1e8073b092dac00f3861a4591582b815e9 100644
 --- a/core/format/src/registry.cpp
@@ -1209,6 +1924,19 @@ index b87d7251a587d5680aa07f7f54a508e7517cafd8..53c5ac1e8073b092dac00f3861a45915
  }
  
  } // namespace pulp::format
+diff --git a/core/format/src/vst3_adapter.cpp b/core/format/src/vst3_adapter.cpp
+index 428513146235c22f9536290bf02149fdc2b423ca..3dc18b9f0f9337df4e9c993b062cb864cb322f0f 100644
+--- a/core/format/src/vst3_adapter.cpp
++++ b/core/format/src/vst3_adapter.cpp
+@@ -1032,6 +1032,8 @@ tresult PLUGIN_API PulpVst3Processor::initialize(FUnknown* context) {
+         store_, HostParameterEditBridge::Callbacks{
+                     [this](state::ParamID id) { beginEdit(static_cast<ParamID>(id)); },
+                     [this](state::ParamID id, float normalized, float plain) {
++                        // The host may drop its last reference in performEdit.
++                        const Steinberg::IPtr<FObject> self(static_cast<FObject*>(this));
+                         // Report the edited value (the bridge's snapshot, never a
+                         // re-read of the store) in double precision so the host
+                         // writes back exactly what the editor set; a
 diff --git a/core/render/CMakeLists.txt b/core/render/CMakeLists.txt
 index adf4f527078bb8595ca33ecb144d4c2af2da0d62..92a5f38fddf710a1eab736c5ebeb2753e2fecc32 100644
 --- a/core/render/CMakeLists.txt
@@ -1267,6 +1995,209 @@ index a675832a8bb40608606b9c82aa51720cc3d148d4..370188038975888301a75ae290519c38
  }
  
  } // namespace pulp::render
+diff --git a/core/state/include/pulp/state/store.hpp b/core/state/include/pulp/state/store.hpp
+index 6c7da28452cd1acde33c8a44a99c2ef045ebe829..c15f9334f000ae0568917b6594360b87cc186352 100644
+--- a/core/state/include/pulp/state/store.hpp
++++ b/core/state/include/pulp/state/store.hpp
+@@ -170,6 +170,12 @@ class StateStore {
+     StateStore();
+     ~StateStore();
+ 
++    /// Expires when this store is destroyed. A listener or a host callback may
++    /// destroy the store that called it; check this before using it again.
++    std::weak_ptr<const void> lifetime() const noexcept {
++        return lifetime_;
++    }
++
+     StateStore(const StateStore&) = delete;
+     StateStore& operator=(const StateStore&) = delete;
+ 
+@@ -508,6 +514,10 @@ class StateStore {
+     /// host end callback is queued for flush_deferred_gesture_releases().
+     void defer_gesture_release(ParamID id);
+     void flush_deferred_gesture_releases() noexcept;
++    /// Send only the queued host end for @p id, if there is one.
++    /// acquire_gesture() does this first; a caller that must know what the
++    /// host did in that callback can do it beforehand.
++    void flush_deferred_gesture_release(ParamID id) noexcept;
+ 
+     /// Close every gesture still open and report each end to the host.
+     ///
+@@ -767,6 +777,7 @@ class StateStore {
+     // thread. Empty for the overwhelmingly common no-trigger store.
+     std::vector<std::size_t> trigger_indices_;
+     std::shared_ptr<detail::ListenerRegistry> registry_;
++    std::shared_ptr<const void> lifetime_ = std::make_shared<const char>('\0');
+ 
+   public:
+     struct ModulationWatchers {
+@@ -843,9 +854,6 @@ class StateStore {
+     std::unordered_map<ParamID, std::size_t> gesture_leases_;
+     std::vector<ParamID> deferred_gesture_releases_;
+ 
+-    // Close a retired owner's pending host bracket before a replacement owner
+-    // is allowed to begin the same parameter again.
+-    void flush_deferred_gesture_release(ParamID id) noexcept;
+     std::uint64_t advance_state_generation() noexcept;
+ 
+     // Off-main-thread gesture-misuse counter. Bumped (relaxed) by
+diff --git a/core/state/src/store.cpp b/core/state/src/store.cpp
+index 3c3a771258ca21c73e11ad423646641b100b6240..ad04f40162627230fe97b3d8cee31df52bd9a088 100644
+--- a/core/state/src/store.cpp
++++ b/core/state/src/store.cpp
+@@ -39,6 +39,10 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
+     // bogus default.
+     std::function<std::optional<float>(ParamID)> value_getter;
+ 
++    // Expires with the owning store. A callback may destroy the store, while
++    // the loop that called it still holds this registry.
++    std::weak_ptr<const void> store;
++
+     struct EntryList {
+         EntryList() = default;
+         explicit EntryList(std::vector<Entry> values)
+@@ -178,12 +182,28 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
+         return false;
+     }
+ 
++    // Whether a listener from @p snap is still registered. An earlier callback
++    // of the same loop may have removed it, for example by closing the editor
++    // it belongs to.
++    bool still_registered(const EntryList& snap, std::uint64_t id) const {
++        if (rt_entries.load(std::memory_order_acquire) == &snap)
++            return true;
++        const auto now = load_snapshot();
++        return now && now->find(id) != nullptr;
++    }
++
+     void notify(ParamID param_id, float value) {
+         auto snap = load_snapshot();
+         if (!snap || snap->empty()) return;
++        // A callback may destroy the store that owns this registry.
++        const auto self = shared_from_this();
+         auto* loop = main_loop.load(std::memory_order_acquire);
+         for (const auto& entry : *snap) {
+             if (!entry.callback) continue;
++            if (store.expired())
++                return;
++            if (!still_registered(*snap, entry.id))
++                continue;
+             if (entry.thread == ListenerThread::Audio || loop == nullptr) {
+                 entry.callback(param_id, value);
+             } else {
+@@ -294,7 +314,10 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
+ 
+         auto snap = load_snapshot();
+         if (!snap || snap->empty()) return drained;
++        const auto self = shared_from_this();
+         for (const ParamID id : changed) {
++            if (store.expired())
++                return drained;
+             // Read the live value once per changed param. If the param is
+             // absent (not / no longer registered), skip it rather than
+             // delivering a bogus value.
+@@ -302,9 +325,12 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
+                 value_getter ? value_getter(id) : std::nullopt;
+             if (!current) continue;
+             for (const auto& entry : *snap) {
+-                if (entry.callback && entry.thread == ListenerThread::Main) {
++                if (!entry.callback || entry.thread != ListenerThread::Main)
++                    continue;
++                if (store.expired())
++                    return drained;
++                if (still_registered(*snap, entry.id))
+                     entry.callback(id, *current);
+-                }
+             }
+         }
+         return drained;
+@@ -322,14 +348,25 @@ struct ListenerRegistry : std::enable_shared_from_this<ListenerRegistry> {
+                 listener_ids.push_back(entry.id);
+         }
+ 
++        // The list belongs to the store, which a listener may destroy.
++        std::vector<ParamID> ids;
++        ids.reserve(params.size());
++        for (const auto& param : params)
++            ids.push_back(param.id);
++
++        const auto self = shared_from_this();
+         std::size_t invoked = 0;
+-        for (const auto& param : params) {
+-            const auto current =
+-                value_getter ? value_getter(param.id) : std::nullopt;
++        for (const ParamID id : ids) {
++            if (store.expired())
++                return invoked;
++            const auto current = value_getter ? value_getter(id) : std::nullopt;
+             if (!current) continue;
+-            for (const auto listener_id : listener_ids)
+-                if (invoke_if_present(listener_id, param.id, *current))
++            for (const auto listener_id : listener_ids) {
++                if (store.expired())
++                    return invoked;
++                if (invoke_if_present(listener_id, id, *current))
+                     ++invoked;
++            }
+         }
+         return invoked;
+     }
+@@ -378,6 +415,7 @@ StateStore::StateStore()
+     // drain skips changes for absent parameters. `this` outlives registry_
+     // (member declaration order in store.hpp puts the parameter storage
+     // before registry_, so registry_ is destroyed first).
++    registry_->store = lifetime_;
+     registry_->value_getter =
+         [this](ParamID id) -> std::optional<float> {
+             auto it = id_to_index_.find(id);
+@@ -387,6 +425,7 @@ StateStore::StateStore()
+ }
+ 
+ StateStore::~StateStore() {
++    lifetime_.reset();
+     // Drop permanent tokens BEFORE the registry shared_ptr goes away so
+     // their reset() can lock the weak_ptr cleanly. (Member destruction
+     // order would handle this anyway, but being explicit makes the
+@@ -631,8 +670,10 @@ StateStore::set_value_rt_if_baseline(const ParameterFeedbackBaseline& baseline,
+ }
+ 
+ std::size_t StateStore::pump_listeners() {
++    const auto alive = lifetime();
+     const std::size_t drained = registry_ ? registry_->drain_main_listeners() : 0;
+-    service_modulation_watchers();
++    if (!alive.expired())
++        service_modulation_watchers();
+     return drained;
+ }
+ 
+@@ -682,9 +723,11 @@ StateStore::watch_modulation(ParamID id, std::function<void(std::optional<float>
+ 
+ void StateStore::service_modulation_watchers() {
+     // Iterate by index over a snapshot of ids: a callback may unwatch (drop
+-    // its own token) or watch something new.
+-    auto& entries = modulation_watchers_->entries;
+-    for (std::size_t i = 0; i < entries.size(); ++i) {
++    // its own token), watch something new, or destroy this store.
++    const auto alive = lifetime();
++    const auto watchers = modulation_watchers_;
++    auto& entries = watchers->entries;
++    for (std::size_t i = 0; i < entries.size() && !alive.expired(); ++i) {
+         const auto now = displayed_modulation(entries[i].param);
+         const auto& last = entries[i].last;
+         const bool same = (!now && !last) || (now && last && std::abs(*now - *last) < 1.0e-5f);
+@@ -970,8 +1013,11 @@ void StateStore::end_gesture(ParamID id) {
+ 
+ void StateStore::acquire_gesture(ParamID id) {
+     // See begin_gesture(): replacement leases must not overtake a queued end
+-    // for the same host parameter.
++    // for the same host parameter. The host may destroy this store there.
++    const auto alive = lifetime();
+     flush_deferred_gesture_release(id);
++    if (alive.expired())
++        return;
+     auto& leases = gesture_leases_[id];
+     if (leases++ != 0) return;
+     const bool opened = open_gestures_.insert(id).second;
 diff --git a/core/view/CMakeLists.txt b/core/view/CMakeLists.txt
 index aceb23ec52074b46020c2cd268afff40f9b07e57..971a29309d6b31a61843a7c40070c97b043f1a37 100644
 --- a/core/view/CMakeLists.txt
@@ -1404,10 +2335,33 @@ index 41511caa3d3dda5f037fbdd420818a8f5c9fab45..1c08255c619c87db68761a695644086e
  
  ## Create and run
 diff --git a/docs/guides/local-ci.md b/docs/guides/local-ci.md
-index e993c20bbaff1746bbaaf64dec7789c0ef828926..996a35042c9f4f11dfed02c0364096ef1e36bd24 100644
+index b597aa5a2532339707c94f055a715c451fbf6906..996a35042c9f4f11dfed02c0364096ef1e36bd24 100644
 --- a/docs/guides/local-ci.md
 +++ b/docs/guides/local-ci.md
-@@ -8171,7 +8171,7 @@ Current expected native outputs from that proof are:
+@@ -1185,6 +1185,12 @@ reaper's 240-minute cutoff and was cancelled in 20 of 30 runs.
+   several tests configure and build whole trees. It is never the whole
+   machine. `--timeout 120` is the per-PR gate's default for a test that sets no
+   `TIMEOUT`; the slow configure and packaging tests set their own.
++- **The picture tests get their Python packages.** The job selects Python 3.13
++  before it configures, because the locked scikit-image has no wheel for the
++  3.15 that Homebrew may install, then runs
++  `tools/ci/install_visual_python_deps.sh`. Without the packages those tests skip
++  themselves, and only this job runs the ones that need the examples. A failed
++  install does not stop the run; `visual-python-deps-present` fails instead.
+ - **CTest timing history follows trusted gates.** The build workflow restores
+   the newest successful `merge_group` or `main` artifact into
+   `Testing/Temporary/CTestCostData.txt` before ctest, running the restore
+@@ -1201,7 +1207,8 @@ reaper's 240-minute cutoff and was cancelled in 20 of 30 runs.
+   whole suite once. A final `report` job reads each shard's recorded status,
+   decides the run and maintains the tracking issue.
+ - **The budget sits under the reaper's cutoff.** Each shard has
+-  `timeout-minutes: 216`, with step budgets of 108 for the build and 90 for
++  `timeout-minutes: 216`, with step budgets of 103 for the build, 5 for
++  the Python packages and 90 for
+   ctest, the report job has 8 and the tracker job 5, so the whole `needs` chain
+   is 229 minutes (a calling tier allows 229 for the longest chain, and 10 more
+   for queueing stays under the cutoff), so a shard that runs out its budget still
+@@ -8164,7 +8171,7 @@ Current expected native outputs from that proof are:
  
  - Linux: VST3 target output under `build/VST3`, `CLAP`, `LV2`, and the standalone binary
  - macOS: `build/VST3/<Name>.vst3`, `build/AU/<Name>.component`, `build/CLAP/<Name>.clap`, and the standalone `.app` bundle
@@ -1707,19 +2661,6 @@ index c98214c55fc4b7717250028d4e5e090b2d08cef8..333e65582c4235b5cfcbeafa7190fcdb
  `artifact_scan` (`clean`, `forbidden-marker`, `scan-error`, `overridden` or
  `skipped`). The scanner is the
  same one the build's ctests run over the SDK libraries, the CLI and the fixture
-diff --git a/docs/reference/versioning.md b/docs/reference/versioning.md
-index d3be63486132b8d72669de08f0734861803ad9aa..72a37472a768980330d56d4aac38894878535196 100644
---- a/docs/reference/versioning.md
-+++ b/docs/reference/versioning.md
-@@ -32,7 +32,7 @@ tool installed explicitly with `./tools/install-shipyard.sh`.
- ### From a shell
- ```bash
- pulp version       # prints the SDK / CLI version
--pulp --version     # same, POSIX-shortcut form
-+pulp --version     # only the number, for scripts
- ```
- 
- ### From CMake in a downstream project
 diff --git a/docs/status/docs-index.yaml b/docs/status/docs-index.yaml
 index 7f30ccf4c230febb505a93e88c12bb77ad939541..c94f6374ffa10450d965994bf798dcd9fc61c498 100644
 --- a/docs/status/docs-index.yaml
@@ -1964,52 +2905,20 @@ index 4ced9f8dc83ae8bdd9f31915232a8c459aecea21..03299b82efa41bfac5f0a52cf0e26c44
 +    fs::write(&tar, b"").unwrap();
 +    assert_eq!(windows_tar_program(root.path()), tar);
 +}
-diff --git a/experimental/pulp-rs/src/main.rs b/experimental/pulp-rs/src/main.rs
-index ac54a221d91cac9fb45595907cf0ab0651f7ae9a..66ebee2476a4bd4ed5a29448d34b5321e46f2179 100644
---- a/experimental/pulp-rs/src/main.rs
-+++ b/experimental/pulp-rs/src/main.rs
-@@ -601,6 +601,12 @@ fn command_may_reconcile_control_broker(command: Option<&std::ffi::OsStr>) -> bo
- // per-command helpers would double the file with no readability win.
- #[allow(clippy::too_many_lines)]
- fn real_main() -> Result<(), ExitCode> {
-+    // Only the number: both installers print it after the word "pulp".
-+    if std::env::args().skip(1).eq(["--version"]) || std::env::args().skip(1).eq(["-V"]) {
-+        println!("{}", pulp_rs::build_info::cli_version_string());
-+        return Ok(());
-+    }
+diff --git a/integrations/CMakeLists.txt b/integrations/CMakeLists.txt
+index 2d3f85e77ac2dd11cb87e3fe4a80bbe8bf1a6ecc..6de13b0ed13dabeb83f194495f88b46b0584230d 100644
+--- a/integrations/CMakeLists.txt
++++ b/integrations/CMakeLists.txt
+@@ -101,3 +101,9 @@ if(PULP_ENABLE_PULP_VELLUM_GRAPH)
+     set_property(GLOBAL APPEND PROPERTY PULP_INTEGRATION_TEST_DIRS
+         "${CMAKE_CURRENT_SOURCE_DIR}/pulp-vellum-graph/tests")
+ endif()
 +
-     let cli = match Cli::try_parse() {
-         Ok(cli) => cli,
-         Err(err) => return Err(clap_exit_code(&err)),
-diff --git a/experimental/pulp-rs/tests/version_parity_test.rs b/experimental/pulp-rs/tests/version_parity_test.rs
-index 844305d21f34cf07475ebb82c4c775698d9a9c79..15977e85e49fc8419eed9f34bd6517b2c8a96371 100644
---- a/experimental/pulp-rs/tests/version_parity_test.rs
-+++ b/experimental/pulp-rs/tests/version_parity_test.rs
-@@ -111,3 +111,24 @@ fn version_human_lane_prints_cli_and_plugin() {
-     assert!(s.contains("pulp v0.37.0"));
-     assert!(s.contains("Claude plugin: v0.12.0"));
- }
-+
-+// tools/install/install.sh and install.ps1 print "Installed: pulp <this>".
-+#[test]
-+fn version_flag_prints_only_the_number() {
-+    let tmp_home = tempfile::tempdir().unwrap();
-+    for flag in ["--version", "-V"] {
-+        let output = assert_cmd::Command::cargo_bin("pulp")
-+            .unwrap()
-+            .arg(flag)
-+            .current_dir(tmp_home.path())
-+            .env("PULP_HOME", tmp_home.path())
-+            .env("HOME", tmp_home.path())
-+            .env("PULP_RS_NO_FALLTHROUGH", "1")
-+            .env("PULP_RS_CLI_VERSION", "0.37.0")
-+            .output()
-+            .unwrap();
-+        assert!(output.status.success(), "{flag}");
-+        let printed = String::from_utf8(output.stdout).unwrap();
-+        assert_eq!(printed.trim_end(), "0.37.0");
-+    }
-+}
++# The Vellum SDK for the Android app library, pulp-jni. The option is in
++# tools/cmake/PulpAndroidOptions.cmake.
++if(PULP_ANDROID_VELLUM_UI)
++    add_subdirectory(pulp-vellum-android)
++endif()
 diff --git a/integrations/legacy-platform-hosts/CMakeLists.txt b/integrations/legacy-platform-hosts/CMakeLists.txt
 index 187fc2ce182a58896156d459bdfd3030a7ff8f5f..5198bdc2e75fde6dfd83273e7dc277222350bf68 100644
 --- a/integrations/legacy-platform-hosts/CMakeLists.txt
@@ -2119,6 +3028,24 @@ index a8757ce90b127bce03f822082e88a498a0f40156..9ffcb5b1225dce9ab63ab6f16da68b23
  
          if (!surfaces.ok())
              return; // the caller decides what a failure means
+diff --git a/integrations/pulp-vellum-android/CMakeLists.txt b/integrations/pulp-vellum-android/CMakeLists.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..52d9b0f0f142c4187d5cbdf42363dab8f1838ae3
+--- /dev/null
++++ b/integrations/pulp-vellum-android/CMakeLists.txt
+@@ -0,0 +1,12 @@
++# pulp-vellum-android: what the Android app library needs from an installed
++# Vellum SDK. Only pulp-jni links it; core never does.
++
++# pulp_resolve_vellum() set Vellum_DIR. The NDK toolchain would otherwise look
++# for packages in its own sysroot only. pulp-jni is made in the root directory,
++# which sees the imported targets only if they are global.
++find_package(Vellum CONFIG REQUIRED GLOBAL NO_CMAKE_FIND_ROOT_PATH)
++
++add_library(pulp-vellum-android INTERFACE)
++target_link_libraries(pulp-vellum-android INTERFACE
++    Vellum::MirrorView_script Vellum::MirrorView_core Vellum::MirrorRender_2d
++    Vellum::MirrorCanvas Vellum::MirrorFoundation)
 diff --git a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
 index 9b8fef44ccc230af31851e61df4e055c53172d27..18e2fa4dbd1be5cee013b51fa8a85bbec27f6109 100644
 --- a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
@@ -3050,17 +3977,16 @@ index 34917f050e1742a22c161af51cd149ce1c7a9c11..23f90b7d815520c49c7b4975fa356c04
  _binary_contains("${_dev_bin}" "${_assets_abs}" _dev_has_roots)
 diff --git a/test/ctest_script_inputs/tests/pulp-installer-checksums.json b/test/ctest_script_inputs/tests/pulp-installer-checksums.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..82039e260dc291c209cd55083527084ab1799d50
+index 0000000000000000000000000000000000000000..5f3a6783a5eda692dcc6936846f3c882143fb54e
 --- /dev/null
 +++ b/test/ctest_script_inputs/tests/pulp-installer-checksums.json
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,11 @@
 +{
 + "name": "pulp-installer-checksums",
 + "record": {
 +  "entry": "test/test_installer_checksums.sh",
 +  "inputs": [
 +   "test/test_installer_checksums.sh",
-+   "tools/install/install.ps1",
 +   "tools/install/install.sh"
 +  ],
 +  "kind": "shell"
@@ -3288,6 +4214,356 @@ index c3313384c28e258aa98d2c7eeaa01c6e45de5299..27cd2e98643943316a150941cb24c090
 +    fs::remove_all(root);
 +}
 +#endif
+diff --git a/test/test_editor_host.cpp b/test/test_editor_host.cpp
+index 688b9f93a4824daf665b1376592ddc180442f32e..785f80c56bb8627e4651e5feb2bf85bb0bc95ea6 100644
+--- a/test/test_editor_host.cpp
++++ b/test/test_editor_host.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <catch2/catch_approx.hpp>
+ #include <catch2/catch_test_macros.hpp>
++#include <catch2/generators/catch_generators.hpp>
+ 
+ #include <pulp/dataplane/value_channel_set.hpp>
+ #include <pulp/dataplane/value_source.hpp>
+@@ -21,9 +22,13 @@
+ #include <pulp/format/processor.hpp>
+ #include <pulp/state/store.hpp>
+ 
++#include <algorithm>
++#include <atomic>
++#include <chrono>
+ #include <cstdint>
+ #include <limits>
+ #include <memory>
++#include <optional>
+ #include <stdexcept>
+ #include <thread>
+ #include <string>
+@@ -281,6 +286,56 @@ TEST_CASE("a disconnected ParamPort releases its gestures and refuses every late
+     subscription.reset();
+ }
+ 
++// A host may close the editor, or destroy the plug-in, in the callback of an
++// edit the editor is making. Run these under a memory checker when changing the
++// port: a plain pass alone is not conclusive.
++TEST_CASE("a host may destroy a ParamPort from inside any of its edit callbacks",
++          "[editor-host][param-port]") {
++    const char at = GENERATE('B', 'V', 'E');
++    const bool with_plugin = GENERATE(false, true);
++    const bool one_shot = GENERATE(false, true);
++    CAPTURE(at, with_plugin, one_shot);
++
++    auto store = std::make_unique<StateStore>();
++    add_unit_param(*store, kGain, "Gain");
++    auto port = std::make_unique<StateStoreParamPort>(*store);
++    std::unique_ptr<HostParameterEditBridge> bridge;
++    std::string heard;
++    const auto on = [&](char callback) {
++        heard += callback;
++        if (callback != at || !port)
++            return;
++        if (with_plugin)
++            port->disconnect();
++        port.reset();
++        if (with_plugin) {
++            bridge.reset();
++            store.reset();
++        }
++    };
++    bridge = std::make_unique<HostParameterEditBridge>(
++        *store, HostParameterEditBridge::Callbacks{[&](ParamID) { on('B'); },
++                                                   [&](ParamID, float, float) { on('V'); },
++                                                   [&](ParamID) { on('E'); }});
++    // Later calls go through the raw pointer only while the port exists, as an
++    // editor that was told to close stops calling.
++    if (!one_shot)
++        port->begin(kGain);
++    if (port)
++        port->set(kGain, 0.75f);
++    if (port && !one_shot)
++        port->end(kGain);
++
++    CHECK(port == nullptr);
++    // Every gesture the host saw begin has ended, once.
++    CHECK(std::count(heard.begin(), heard.end(), 'B') == 1);
++    CHECK(std::count(heard.begin(), heard.end(), 'E') <= 1);
++    if (!with_plugin) {
++        CHECK(heard.back() == 'E');
++        CHECK(store->open_gesture_count() == 0);
++    }
++}
++
+ TEST_CASE("a ParamPort's parameter list is its own and outlives the store",
+           "[editor-host][param-port]") {
+     auto store = std::make_unique<StateStore>();
+@@ -990,6 +1045,240 @@ TEST_CASE("a contract session whose owner is gone draws no more frames", "[edito
+     session->close_for_owner();
+ }
+ 
++TEST_CASE("disconnecting a ParamPort from inside its own call waits only for other threads",
++          "[editor-host][param-port]") {
++    StateStore store;
++    add_unit_param(store, kGain, "Gain");
++    add_unit_param(store, kMix, "Mix");
++    StateStoreParamPort port(store);
++    std::atomic<bool> inside{false};
++    std::atomic<bool> disconnecting{false};
++    std::atomic<bool> left{false};
++    const auto token = store.add_listener(
++        [&](ParamID id, float) {
++            if (id == kMix) {
++                inside = true;
++                while (!disconnecting)
++                    std::this_thread::yield();
++                // Longer than the first, bounded part of the wait.
++                std::this_thread::sleep_for(std::chrono::milliseconds(1500));
++                left = true;
++                return;
++            }
++            disconnecting = true;
++            port.disconnect();
++            // The other call had left the store when disconnect() returned.
++            CHECK(left);
++        },
++        pulp::state::ListenerThread::Audio);
++    std::thread other([&] { port.set(kMix, 1.0f); });
++    while (!inside)
++        std::this_thread::yield();
++    port.set(kGain, 1.0f);
++    other.join();
++    CHECK(left);
++    CHECK_FALSE(port.connected());
++}
++
++TEST_CASE("a queued listener may close the editor or destroy the store",
++          "[editor-host][param-port]") {
++    const bool destroy = GENERATE(false, true);
++    const bool restore = GENERATE(false, true);
++    CAPTURE(destroy, restore);
++    auto store = std::make_unique<StateStore>();
++    add_unit_param(*store, kGain, "Gain");
++    add_unit_param(*store, kMix, "Mix");
++    auto port = std::make_unique<StateStoreParamPort>(*store);
++    int first = 0;
++    int second = 0;
++    int plugin = 0;
++    int watched = 0;
++    // The plug-in's own listener, which outlives the editor but not the store.
++    pulp::state::ListenerToken own;
++    const auto closes = port->add_listener([&](ParamID, float) {
++        ++first;
++        port->disconnect();
++        port.reset();
++        if (destroy) {
++            own.reset();
++            store.reset();
++        }
++    });
++    const auto later = port->add_listener([&](ParamID, float) { ++second; });
++    own = store->add_listener([&](ParamID, float) { ++plugin; }, pulp::state::ListenerThread::Main,
++                              pulp::state::ListenerRestoreBehavior::Reconcile);
++    const auto watch = store->watch_modulation(kGain, [&](std::optional<float>) { ++watched; });
++
++    StateStore* const raw = store.get();
++    if (restore) {
++        REQUIRE(store->deserialize(store->serialize()));
++        raw->reconcile_restore_listeners();
++    } else {
++        store->set_display_modulation(kGain, 0.25f);
++        store->set_value_rt(kGain, 0.9f);
++        store->set_value_rt(kMix, 0.8f);
++        raw->pump_listeners();
++    }
++    CHECK(first == 1);
++    CHECK(second == 0);
++    CHECK(plugin == (destroy ? 0 : 2));
++    CHECK(watched == (destroy || restore ? 0 : 1));
++}
++
++TEST_CASE("an end callback may disconnect the ParamPort that is ending its gestures",
++          "[editor-host][param-port]") {
++    // The first end arrives from release_all() or from disconnect(), and the
++    // host then disconnects the port or destroys the plug-in.
++    const bool destroy = GENERATE(false, true);
++    const bool from_disconnect = GENERATE(false, true);
++    CAPTURE(destroy, from_disconnect);
++    auto store = std::make_unique<StateStore>();
++    add_unit_param(*store, kGain, "Gain");
++    add_unit_param(*store, kMix, "Mix");
++    StateStoreParamPort port(*store);
++    int ends = 0;
++    store->set_gesture_callbacks({}, [&](ParamID) {
++        if (++ends > 1)
++            return;
++        port.disconnect();
++        if (destroy)
++            store.reset();
++    });
++    port.begin(kGain);
++    port.begin(kMix);
++    if (from_disconnect)
++        port.disconnect();
++    else
++        port.release_all();
++    CHECK_FALSE(port.connected());
++    if (!destroy) {
++        CHECK(ends == 2);
++        CHECK(store->open_gesture_count() == 0);
++    } else {
++        // The plug-in went away with a gesture open, unless the nested
++        // disconnect ended it first.
++        CHECK(ends == (from_disconnect ? 1 : 2));
++    }
++}
++
++TEST_CASE("the queued end before a new gesture may close the editor", "[editor-host][param-port]") {
++    const bool destroy = GENERATE(false, true);
++    const bool one_shot = GENERATE(false, true);
++    CAPTURE(destroy, one_shot);
++    auto store = std::make_unique<StateStore>();
++    add_unit_param(*store, kGain, "Gain");
++    auto port = std::make_unique<StateStoreParamPort>(*store);
++    int begins = 0;
++    int ends = 0;
++    store->set_gesture_callbacks([&](ParamID) { ++begins; },
++                                 [&](ParamID) {
++                                     if (++ends > 1)
++                                         return;
++                                     if (destroy)
++                                         port->disconnect();
++                                     port.reset();
++                                     if (destroy)
++                                         store.reset();
++                                 });
++    // An editor that went away leaves its end to the next pump.
++    store->acquire_gesture(kGain);
++    store->defer_gesture_release(kGain);
++    REQUIRE(begins == 1);
++    REQUIRE(ends == 0);
++
++    if (one_shot)
++        port->set(kGain, 0.75f);
++    else
++        port->begin(kGain);
++    CHECK(port == nullptr);
++    CHECK(begins == ends);
++    if (destroy || !one_shot)
++        CHECK(begins == 1);
++    if (!destroy)
++        CHECK(store->open_gesture_count() == 0);
++}
++
++namespace {
++
++/// Hands out ticking editors and remembers the port of the last one.
++class PortFactory final : public EditorFactory {
++  public:
++    bool supports(EditorRole) const override {
++        return true;
++    }
++    std::unique_ptr<Editor> create(Processor&, EditorContext& context, EditorRole) override {
++        port = &context.params();
++        return std::make_unique<TickingEditor>(idles);
++    }
++    ParamPort* port = nullptr;
++    int idles = 0;
++};
++
++} // namespace
++
++TEST_CASE("the end of a gesture may destroy the session that is closing", "[editor-host]") {
++    const char how = GENERATE('d', 'c', 'i');
++    CAPTURE(how);
++    auto store = std::make_unique<StateStore>();
++    add_unit_param(*store, kGain, "Gain");
++    add_unit_param(*store, kMix, "Mix");
++    GainProcessor processor;
++    PortFactory factory;
++    auto session = ContractEditorSession::create(processor, *store, factory, {},
++                                                 ContractEditorSession::IdleSource::host_driven);
++    REQUIRE(session);
++    int parent = 0;
++    REQUIRE(session->attach({NativeParentKind::cocoa_view, &parent, 0}));
++    int ends = 0;
++    store->set_gesture_callbacks({}, [&](ParamID) {
++        if (++ends > 1)
++            return;
++        session->disconnect_owner();
++        session.reset();
++        store.reset();
++    });
++    factory.port->begin(kGain);
++    factory.port->begin(kMix);
++    auto* const raw = session.get();
++    if (how == 'd')
++        raw->detach();
++    else if (how == 'c')
++        raw->close_for_owner();
++    else
++        raw->invalidate();
++    CHECK(session == nullptr);
++    CHECK(ends == 2);
++}
++
++TEST_CASE("a parameter listener may close the contract session whose tick delivers it",
++          "[editor-host]") {
++    const bool destroy = GENERATE(false, true);
++    CAPTURE(destroy);
++    Fixture f;
++    GainProcessor processor;
++    int idles = 0;
++    TickingFactory factory(idles);
++    auto session = ContractEditorSession::create(processor, f.store, factory, {},
++                                                 ContractEditorSession::IdleSource::host_driven);
++    REQUIRE(session);
++    int parent = 0;
++    REQUIRE(session->attach({NativeParentKind::cocoa_view, &parent, 0}));
++    int heard = 0;
++    const auto token = f.store.add_listener(
++        [&](ParamID, float) {
++            if (++heard > 1)
++                return;
++            session->close_for_owner();
++            if (destroy)
++                session.reset();
++        },
++        pulp::state::ListenerThread::Main);
++    f.store.set_value_rt(kGain, 0.9f);
++    session->tick();
++    CHECK(heard == 1);
++    CHECK(idles == 0);
++}
++
+ TEST_CASE("a hidden contract session's tick does nothing and showing it ticks at once",
+           "[editor-host]") {
+     Fixture f;
+diff --git a/test/test_host_parameter_edit.cpp b/test/test_host_parameter_edit.cpp
+index 69af8ee3973105cd899d3ca3870f83c84b7837a9..272351a22a62f5180ac43b56f6c15b0aabafb09d 100644
+--- a/test/test_host_parameter_edit.cpp
++++ b/test/test_host_parameter_edit.cpp
+@@ -737,3 +737,21 @@ TEST_CASE("a one-shot made inside another one-shot's listener is judged on its o
+         }
+     }
+ }
++
++TEST_CASE("a store listener removed by an earlier listener of the same write is not called",
++          "[state][host-parameter-edit]") {
++    pulp::state::StateStore store;
++    pulp::state::ParamInfo info;
++    info.id = 1;
++    info.name = "Gain";
++    info.range = {0.0f, 1.0f, 0.0f};
++    store.add_parameter(info);
++    int late = 0;
++    pulp::state::ListenerToken second;
++    const auto first = store.add_listener([&](pulp::state::ParamID, float) { second.reset(); },
++                                          pulp::state::ListenerThread::Audio);
++    second = store.add_listener([&](pulp::state::ParamID, float) { ++late; },
++                                pulp::state::ListenerThread::Audio);
++    store.set_value(1, 1.0f);
++    CHECK(late == 0);
++}
 diff --git a/test/test_install_control_broker_activation.sh b/test/test_install_control_broker_activation.sh
 index afe8d69c3b328eb8ac6a76eec7551497d7e8682f..3f05500ed15b8da53bf74d996deb6665ff899ca6 100644
 --- a/test/test_install_control_broker_activation.sh
@@ -3319,23 +4595,119 @@ index afe8d69c3b328eb8ac6a76eec7551497d7e8682f..3f05500ed15b8da53bf74d996deb6665
  cp "$MOCK_ARCHIVE" "$output"
  EOF
  
+diff --git a/test/test_installer_checksums.ps1 b/test/test_installer_checksums.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..1919d76958d7c0c43a3b85778a928c9930f97417
+--- /dev/null
++++ b/test/test_installer_checksums.ps1
+@@ -0,0 +1,91 @@
++# install.ps1 installs a download only when it has the checksum its release
++# lists. A local web server stands in for the release, so the installer sees
++# real 404 and 503 answers. Runs in the PowerShell that starts it.
++#
++# Windows only: elsewhere PowerShell hands pulp.exe to the desktop to open.
++$ErrorActionPreference = 'Stop'
++if ($env:OS -ne 'Windows_NT') { Write-Host 'This test runs on Windows only.'; exit 1 }
++
++$root = Split-Path -Parent $PSScriptRoot
++$work = Join-Path ([IO.Path]::GetTempPath()) "pulp-installer-test-$PID"
++New-Item -ItemType Directory $work | Out-Null
++$shell = (Get-Process -Id $PID).Path
++
++# Any program will do: the installer only asks it for a version.
++New-Item -ItemType Directory "$work\payload" | Out-Null
++Copy-Item "$env:SystemRoot\System32\where.exe" "$work\payload\pulp.exe"
++Compress-Archive "$work\payload\pulp.exe" "$work\archive.zip"
++$right = (Get-FileHash "$work\archive.zip" -Algorithm SHA256).Hash.ToLower()
++$wrong = '0' * 64
++$name = "pulp-windows-$([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLower()).zip"
++
++$probe = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, 0)
++$probe.Start(); $port = $probe.LocalEndpoint.Port; $probe.Stop()
++$server = Start-Job -ArgumentList $port, $work {
++    param($port, $work)
++    $listener = New-Object Net.HttpListener
++    $listener.Prefixes.Add("http://localhost:$port/")
++    $listener.Start()
++    while ($true) {
++        $context = $listener.GetContext()
++        $file = "$work\archive.zip"
++        if ($context.Request.Url.AbsolutePath -like '*/SHA256SUMS') {
++            $file = "$work\sums"
++            $context.Response.StatusCode = [int](Get-Content "$work\status")
++        }
++        if ($context.Response.StatusCode -eq 200) {
++            $bytes = [IO.File]::ReadAllBytes($file)
++            $context.Response.OutputStream.Write($bytes, 0, $bytes.Length)
++        }
++        $context.Response.Close()
++    }
++}
++Set-Content "$work\run.ps1" @'
++function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
++    $port = if ($env:TEST_NO_SERVER -and $Uri -like '*/SHA256SUMS') { 1 } else { $env:TEST_PORT }
++    $Uri = $Uri -replace '^https://github\.com', "http://localhost:$port"
++    Microsoft.PowerShell.Utility\Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing
++}
++Get-Content -Raw $env:TEST_INSTALLER | Invoke-Expression
++'@
++
++$script:failures = 0
++$script:number = 0
++function Test-Install($What, $Status, $Sums, $Allow, $Installs, $Message) {
++    $script:number++
++    $target = "$work\install$script:number"
++    Set-Content "$work\status" $Status
++    Set-Content "$work\sums" $Sums
++    $env:PULP_ALLOW_UNVERIFIED = $Allow
++    $env:PULP_INSTALL_DIR = $target
++    $env:TEST_NO_SERVER = if ($Status -eq 0) { '1' } else { '' }
++    $ErrorActionPreference = 'Continue'
++    $said = & $shell -NoProfile -ExecutionPolicy Bypass -File "$work\run.ps1" 2>&1 | Out-String
++    $installed = Test-Path "$target\pulp.exe"
++    # The console wraps long messages.
++    if ($installed -eq $Installs -and ($said -replace '\s+', ' ') -match $Message) {
++        Write-Host "  PASS  $What"
++    } else {
++        Write-Host "  FAIL  ${What}: installed=$installed, wanted $Installs and '$Message'`n$said"
++        $script:failures++
++    }
++}
++try {
++    $env:TEST_PORT = $port
++    $env:TEST_INSTALLER = "$root\tools\install\install.ps1"
++    $env:PULP_VERSION = '0.0.0-test'
++    $env:PULP_NO_MODIFY_PATH = '1'
++    Test-Install 'right checksum' 200 "$right  $name" 0 $true 'Checksum verified'
++    Test-Install 'wrong checksum' 200 "$wrong  $name" 0 $false 'is wrong'
++    Test-Install 'wrong checksum with the option for old releases' 200 "$wrong  $name" 1 $false 'is wrong'
++    Test-Install 'no entry for the archive' 200 "$right  other-$name" 0 $false 'does not list'
++    Test-Install 'no checksum file' 404 '' 0 $false 'no SHA256SUMS file'
++    Test-Install 'no checksum file, allowed' 404 '' 1 $true 'without a check'
++    Test-Install 'checksum file cannot be fetched' 503 '' 1 $false 'ould not download SHA256SUMS'
++    Test-Install 'no connection' 0 '' 1 $false 'ould not download SHA256SUMS'
++} finally {
++    Stop-Job $server; Receive-Job $server; Remove-Job $server
++    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
++}
++Write-Host "PowerShell $($PSVersionTable.PSVersion): $script:failures failed"
++if ($script:failures) { exit 1 }
 diff --git a/test/test_installer_checksums.sh b/test/test_installer_checksums.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..0050edfeab42ff9a9435b801cedc0a81c7fbbcdb
+index 0000000000000000000000000000000000000000..d2002daed8367243aa24c5c013cd525019ebcfa0
 --- /dev/null
 +++ b/test/test_installer_checksums.sh
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,74 @@
 +#!/usr/bin/env bash
-+# install.sh and install.ps1 install a download only when it has the checksum
-+# its release lists. No network: curl and Invoke-WebRequest serve local files.
-+# The PowerShell half needs pwsh and says so when it is missing.
++# install.sh installs a download only when it has the checksum its release
++# lists. No network: curl serves local files. install.ps1 has its own test,
++# test_installer_checksums.ps1, run by windows-installer.yml.
 +set -uo pipefail
 +root=$(cd "$(dirname "$0")/.." && pwd)
 +work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 +failures=0
 +mkdir -p "$work/bin" "$work/payload"
 +printf '#!/bin/sh\necho 0.0.0-test\n' > "$work/payload/pulp"; chmod +x "$work/payload/pulp"
-+cp "$work/payload/pulp" "$work/payload/pulp.exe"
 +tar -czf "$work/archive" -C "$work/payload" pulp
 +sha=$(shasum -a 256 < "$work/archive"); sha=${sha%% *}
 +
@@ -3358,6 +4730,11 @@ index 0000000000000000000000000000000000000000..0050edfeab42ff9a9435b801cedc0a81
 +esac
 +EOF
 +chmod +x "$work/bin/uname" "$work/bin/curl"
++# Nothing here may open a file on the desktop of whoever runs the test.
++for opener in open xdg-open; do
++    printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' "$opener" "$work/opened" > "$work/bin/$opener"
++    chmod +x "$work/bin/$opener"
++done
 +
 +# check NAME EXPECTED(installed|refused) MESSAGE OUTPUT DIR
 +check() {
@@ -3390,32 +4767,8 @@ index 0000000000000000000000000000000000000000..0050edfeab42ff9a9435b801cedc0a81
 +cases sh_scenario "$sha" pulp-linux-x64.tar.gz
 +sh_scenario "no connection" 000 "" 1 refused "ould not download SHA256SUMS"
 +
-+if command -v pwsh >/dev/null 2>&1; then
-+    # The archive must be a .zip, and its name follows this machine.
-+    pwsh -NoProfile -Command "Compress-Archive '$work/payload/pulp.exe' '$work/archive.zip'"
-+    zip_sha=$(shasum -a 256 < "$work/archive.zip"); zip_sha=${zip_sha%% *}
-+    zip_name=pulp-windows-$(pwsh -NoProfile -Command "[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLower()").zip
-+    cat > "$work/run.ps1" <<'EOF'
-+function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
-+    if ($Uri -notlike '*/SHA256SUMS') { Copy-Item $env:ARCHIVE_MOCK $OutFile; return }
-+    if ($env:SUMS_STATUS_MOCK -eq '200') { Copy-Item $env:SUMS_MOCK $OutFile; return }
-+    $response = [System.Net.Http.HttpResponseMessage]::new([int]$env:SUMS_STATUS_MOCK)
-+    throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('refused', $response)
-+}
-+Get-Content -Raw $env:INSTALLER | Invoke-Expression
-+EOF
-+    ps_scenario() {
-+        local dir="$work/ps-$RANDOM"; mkdir -p "$dir"
-+        printf '%s\n' "$3" > "$work/sums"
-+        env INSTALLER="$root/tools/install/install.ps1" SUMS_MOCK="$work/sums" SUMS_STATUS_MOCK="$2" \
-+            ARCHIVE_MOCK="$work/archive.zip" PULP_ALLOW_UNVERIFIED="$4" PULP_VERSION=0.0.0-test \
-+            PULP_NO_MODIFY_PATH=1 PULP_INSTALL_DIR="$dir/pulp" NO_COLOR=1 \
-+            pwsh -NoProfile -File "$work/run.ps1" > "$dir/out" 2>&1
-+        check "install.ps1: $1" "$5" "$6" "$dir/out" "$dir/pulp"
-+    }
-+    cases ps_scenario "$zip_sha" "$zip_name"
-+else
-+    echo "  NOT RUN  install.ps1: pwsh is not installed"
++if [ -s "$work/opened" ]; then
++    echo "  FAIL  the installer handed a file to the desktop: $(cat "$work/opened")"; failures=$((failures + 1))
 +fi
 +echo "$failures failed"
 +[ "$failures" = 0 ]
@@ -5440,6 +6793,24 @@ index eac9aa5eb330641ab0538ed78d58adc40ef92f24..7d15ac43d764579028c41e2bc8924c4e
  #else
      auto dl = pulp::platform::exec("curl", {"-sSfL", "-o", archive_path.string(), url}, 300000);
  #endif
+diff --git a/tools/cmake/PulpAndroidOptions.cmake b/tools/cmake/PulpAndroidOptions.cmake
+index d3b6a766ff252ea0186ef70ea06d6926b4505103..39a50248e1546d0ca4e2d23e0917b282ad5c5078 100644
+--- a/tools/cmake/PulpAndroidOptions.cmake
++++ b/tools/cmake/PulpAndroidOptions.cmake
+@@ -11,3 +11,13 @@ if(ANDROID AND NOT PULP_ANDROID_UI)
+     set(PULP_ANDROID_UI_OFF TRUE)
+     add_compile_definitions(PULP_ANDROID_UI_OFF=1)
+ endif()
++
++# The app's screen drawn by an installed Vellum SDK. Only pulp-jni links the SDK:
++# Pulp's own UI and GPU code stay out, so the app has one Skia and one Dawn.
++if(ANDROID)
++    option(PULP_ANDROID_VELLUM_UI "Link the Android app library against the Vellum SDK" OFF)
++    if(PULP_ANDROID_VELLUM_UI AND PULP_ANDROID_UI)
++        message(FATAL_ERROR "PULP_ANDROID_VELLUM_UI needs PULP_ANDROID_UI=OFF: "
++            "the app can hold only one of Pulp's legacy UI host and Vellum")
++    endif()
++endif()
 diff --git a/tools/cmake/PulpLinkObjects.cmake b/tools/cmake/PulpLinkObjects.cmake
 index a659f302a288ff8e8cbfe3f0c6bd688e96b78c39..e880835138f98136e55ef89d24df8d737e6c841c 100644
 --- a/tools/cmake/PulpLinkObjects.cmake
@@ -5603,20 +6974,32 @@ index 0c9fa641f4eefe74d839f4f44fdc31ef1f26a51e..23605e3a5c9f3134f8b7a3df06f31cd1
      if(_pulp_lite_editor)
          target_compile_definitions(${target} PRIVATE PULP_VIEW_LITE_HOST=1)
          target_sources(${target} PRIVATE
+diff --git a/tools/cmake/PulpVellumResolve.cmake b/tools/cmake/PulpVellumResolve.cmake
+index 3844432721cd198c9438aef2f0f2c54081918fb0..166f2496bb0b5111474a4dfce52345d8c2ada623 100644
+--- a/tools/cmake/PulpVellumResolve.cmake
++++ b/tools/cmake/PulpVellumResolve.cmake
+@@ -56,6 +56,7 @@ set(_PULP_VELLUM_REQUEST_OPTIONS
+     PULP_ENABLE_PULP_VELLUM_RENDERER3D
+     PULP_ENABLE_PULP_VELLUM_GRAPH
+     PULP_UI_FROM_VELLUM_IN_TREE
++    PULP_ANDROID_VELLUM_UI
+     CACHE INTERNAL "")
+ 
+ # _pulp_vellum_requested(<out-any> <out-explicit-list>)
 diff --git a/tools/install/SHA256SUMS b/tools/install/SHA256SUMS
-index 1cafab05c714c2679bda963348185e618cb43039..d9e6767a651a32274ea474f87b68e1ff3f9b3326 100644
+index 840dd7c7e68f15969bbe7bc40d358d882fc6ef82..f8443305b7f285b9b6c499552775e401c584ef8e 100644
 --- a/tools/install/SHA256SUMS
 +++ b/tools/install/SHA256SUMS
 @@ -1,2 +1,2 @@
 -56e84a27366b30482b05286a3e52aa5eab9c7a82e9a599aff3c8a584e402bf27  install.sh
--b513a647d24112c9284c8d49175bce490e3e054c86ca4a4dfdd9371f2b1a809b  install.ps1
+-a676fae0985153aa0ce88332eaba9dd9301da844b920d89e40271730b558879f  install.ps1
 +be785dc4a70f55ba783d7f7453c9c1b9fbf3d826c94f99906d71889d2d8f130e  install.sh
-+2288f3ab52fbe1f19403540d3fd6420a0981031b085acd825a3c8b0c19952d2f  install.ps1
++661669ea88a4c7ad6ec89c3b1f697a30a5159e2897e19addeb9d351d25809dca  install.ps1
 diff --git a/tools/install/install.ps1 b/tools/install/install.ps1
-index 28326e3752a13575d6606378d71eb94ba20bb92e..f624e0556314617b74a31dfdebb91a683b519158 100644
+index cb7a9fdc84487802542bb01a14767923851b938b..d00a44faeaa9476b83a37b8df0a909be8702dc53 100644
 --- a/tools/install/install.ps1
 +++ b/tools/install/install.ps1
-@@ -6,6 +6,10 @@
+@@ -6,12 +6,22 @@
  # Or with options:
  #   $env:PULP_VERSION = "0.1.0"; irm https://www.generouscorp.com/pulp/install.ps1 | iex
  #
@@ -5627,7 +7010,19 @@ index 28326e3752a13575d6606378d71eb94ba20bb92e..f624e0556314617b74a31dfdebb91a68
  # Scope:
  #   Installs Pulp CLI artifacts only. It does not install Shipyard or the
  #   GitHub CLI (`gh`); those are optional source-checkout contributor tools.
-@@ -19,6 +23,7 @@ $InstallDir = if ($env:PULP_INSTALL_DIR) { $env:PULP_INSTALL_DIR } else { "$env:
+ 
+ $ErrorActionPreference = "Stop"
+ 
++# PowerShell 7 also runs on macOS and Linux, where it would hand pulp.exe to the
++# desktop to open.
++if ($env:OS -ne "Windows_NT") {
++    throw "install.ps1 is for Windows. On macOS and Linux run: curl -fsSL https://www.generouscorp.com/pulp/install.sh | sh"
++}
++
+ # ── Configuration ────────────────────────────────────────────────────────────
+ 
+ $Repo = "Generous-Corp/pulp"
+@@ -19,6 +29,7 @@ $InstallDir = if ($env:PULP_INSTALL_DIR) { $env:PULP_INSTALL_DIR } else { "$env:
  $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
  $Version = if ($env:PULP_VERSION) { $env:PULP_VERSION } else { "latest" }
  $NoModifyPath = $env:PULP_NO_MODIFY_PATH -eq "1"
@@ -5635,7 +7030,7 @@ index 28326e3752a13575d6606378d71eb94ba20bb92e..f624e0556314617b74a31dfdebb91a68
  
  # ── Platform detection ───────────────────────────────────────────────────────
  
-@@ -36,7 +41,12 @@ Write-Host "Installing Pulp CLI for $Platform..." -ForegroundColor Cyan
+@@ -36,7 +47,12 @@ Write-Host "Installing Pulp CLI for $Platform..." -ForegroundColor Cyan
  
  # ── Download ─────────────────────────────────────────────────────────────────
  
@@ -5649,7 +7044,7 @@ index 28326e3752a13575d6606378d71eb94ba20bb92e..f624e0556314617b74a31dfdebb91a68
      Write-Host "Fetching latest release..."
      $ReleaseUrl = "https://api.github.com/repos/$Repo/releases/latest"
      try {
-@@ -50,7 +60,7 @@ if ($Version -eq "latest") {
+@@ -50,7 +66,7 @@ if ($Version -eq "latest") {
      $DownloadUrl = "https://github.com/$Repo/releases/download/v$Version/pulp-$Platform.zip"
  }
  
@@ -5658,7 +7053,7 @@ index 28326e3752a13575d6606378d71eb94ba20bb92e..f624e0556314617b74a31dfdebb91a68
      Write-Host ""
      Write-Host "Error: could not find release for $Platform" -ForegroundColor Red
      Write-Host ""
-@@ -60,6 +70,21 @@ if (-not $DownloadUrl) {
+@@ -60,6 +76,21 @@ if (-not $DownloadUrl) {
      exit 1
  }
  
@@ -5680,7 +7075,7 @@ index 28326e3752a13575d6606378d71eb94ba20bb92e..f624e0556314617b74a31dfdebb91a68
  # ── Install ──────────────────────────────────────────────────────────────────
  
  $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) "pulp-install-$(Get-Random)"
-@@ -67,8 +92,38 @@ New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
+@@ -67,8 +98,38 @@ New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
  
  try {
      $ZipPath = Join-Path $TmpDir "pulp.zip"
@@ -5721,19 +7116,6 @@ index 28326e3752a13575d6606378d71eb94ba20bb92e..f624e0556314617b74a31dfdebb91a68
  
      # Create install directory
      New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-@@ -79,7 +134,11 @@ try {
-     # Verify
-     $PulpExe = Join-Path $InstallDir "pulp.exe"
-     if (Test-Path $PulpExe) {
--        $InstalledVersion = & $PulpExe --version 2>$null
-+        # Windows PowerShell 5 turns redirected stderr into a terminating error
-+        # under "Stop". A CLI that refuses --version (up to v1.309.0) must not
-+        # end the installation here, before PATH is set.
-+        try { $InstalledVersion = & $PulpExe --version 2>$null } catch { $InstalledVersion = $null }
-+        if (-not $InstalledVersion) { $InstalledVersion = "unknown" }
-         Write-Host "Installed: pulp $InstalledVersion" -ForegroundColor Green
-     }
- 
 diff --git a/tools/install/install.sh b/tools/install/install.sh
 index ac837bb4e21c8cc0ea653f2915aed92813b34b2f..1e447442456448998f4cac8fb5b17ae40e0c320f 100755
 --- a/tools/install/install.sh
@@ -5874,6 +7256,94 @@ index d4fae2f8301f7f24f3edb5ec31e0316860b90f62..af2d912f063fad1a0da2c1e594462728
                  },
                  indent=2,
              )
+diff --git a/tools/scripts/test_android_surface_runtime_contract.py b/tools/scripts/test_android_surface_runtime_contract.py
+index b72b737ac55ae58daa0381c650bd8324b663c7a3..c54f2360fc102973e6ad23b5e6b3a3997d994aae 100644
+--- a/tools/scripts/test_android_surface_runtime_contract.py
++++ b/tools/scripts/test_android_surface_runtime_contract.py
+@@ -28,6 +28,10 @@ KOTLIN = (
+ ).read_text(encoding="utf-8")
+ CMAKE = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+ ANDROID_OPTIONS = (ROOT / "tools" / "cmake" / "PulpAndroidOptions.cmake").read_text(encoding="utf-8")
++VELLUM_ANDROID = (ROOT / "integrations" / "pulp-vellum-android" / "CMakeLists.txt").read_text(
++    encoding="utf-8"
++)
++VELLUM_RESOLVE = (ROOT / "tools" / "cmake" / "PulpVellumResolve.cmake").read_text(encoding="utf-8")
+ UI_OFF_JNI = (ROOT / "core" / "platform" / "src" / "android" / "ui_off_jni.cpp").read_text(
+     encoding="utf-8"
+ )
+@@ -135,6 +139,21 @@ class SurfaceRuntimeOwnershipContract(unittest.TestCase):
+         ):
+             self.assertIn(f"Java_com_pulp_render_PulpSurfaceView_{name}", UI_OFF_JNI)
+ 
++    def test_vellum_ui_is_opt_in_and_excludes_the_legacy_host(self) -> None:
++        self.assertIn("option(PULP_ANDROID_VELLUM_UI", ANDROID_OPTIONS)
++        self.assertIn("PULP_ANDROID_VELLUM_UI AND PULP_ANDROID_UI", ANDROID_OPTIONS)
++        # Asking for the UI asks for the SDK, through the one resolver.
++        self.assertIn("    PULP_ANDROID_VELLUM_UI\n", VELLUM_RESOLVE)
++        self.assertIn(
++            "    if(PULP_ANDROID_VELLUM_UI)\n"
++            "        target_link_libraries(pulp-jni PRIVATE pulp-vellum-android)\n"
++            "    endif()\n",
++            CMAKE,
++        )
++        self.assertIn("find_package(Vellum CONFIG REQUIRED", VELLUM_ANDROID)
++        self.assertIn("target_link_libraries(pulp-vellum-android INTERFACE", VELLUM_ANDROID)
++        self.assertNotIn("pulp::", VELLUM_ANDROID)
++
+     def test_ui_off_defines_every_declared_native(self) -> None:
+         # The APK export check runs only on push and nightly; this is the
+         # pre-merge half: each native the app declares has a UI-off definition.
+diff --git a/tools/scripts/test_nightly_full_build_workflow.py b/tools/scripts/test_nightly_full_build_workflow.py
+index 67692e56f1bd8e9588215f3eaa1fc4c8f2760e36..e5a6a9dd49d2540a48f00686e4026015d4dbd733 100644
+--- a/tools/scripts/test_nightly_full_build_workflow.py
++++ b/tools/scripts/test_nightly_full_build_workflow.py
+@@ -36,13 +36,32 @@ class NightlyBudgetTests(unittest.TestCase):
+         self.job = self.nightly["jobs"]["full-build"]
+         self.steps = steps(self.nightly, "full-build")
+ 
++    def test_picture_tests_get_their_python_packages_before_ctest(self) -> None:
++        names = list(self.steps)
++        step = self.steps["Install visual-analysis Python dependencies"]
++        self.assertLess(names.index("Install visual-analysis Python dependencies"), names.index("test"))
++        self.assertIn("tools/ci/install_visual_python_deps.sh", step["run"])
++        # A pip outage must not cancel the night's test run.
++        self.assertTrue(step["continue-on-error"])
++
++    def test_cmake_picks_a_python_the_locked_packages_support(self) -> None:
++        names = list(self.steps)
++        select = self.steps["Select Python"]
++        self.assertTrue(select["uses"].startswith("actions/setup-python@"))
++        version = str(select["with"]["python-version"])
++        self.assertIn(version, ("3.12", "3.13", "3.14"))
++        configure = next(n for n in names if n.startswith("Configure"))
++        self.assertLess(names.index("Select Python"), names.index(configure))
++
+     def test_job_budget_is_below_the_reaper_cutoff(self):
+         reaper = (WORKFLOWS / "stale-run-reaper.yml").read_text(encoding="utf-8")
+         cutoff = int(re.search(r"github\.event\.inputs\.in_progress_max_minutes \|\| '(\d+)'", reaper).group(1))
+         self.assertLess(self.job["timeout-minutes"], cutoff)
+         # Setup (checkout, deps, configure) took about 7 minutes; allow 13.
+         # Five more cover recording the result and uploading the diagnostics.
+-        budget = self.steps["build"]["timeout-minutes"] + self.steps["test"]["timeout-minutes"] + 13 + 5
++        limits = {name: step["timeout-minutes"] for name, step in self.steps.items() if "timeout-minutes" in step}
++        self.assertLessEqual({"build", "test", "Install visual-analysis Python dependencies"}, set(limits))
++        budget = sum(limits.values()) + 13 + 5
+         self.assertLessEqual(budget, self.job["timeout-minutes"])
+         # The reaper counts from the run's start, and the report job starts
+         # after the slowest shard: a shard that runs out its budget must still
+diff --git a/tools/scripts/test_release_artifact_contents.py b/tools/scripts/test_release_artifact_contents.py
+index af20dd30255e0b44a158cce0062aa2286e92158c..209a78b23c1cc2c514cdf2d21b4b3c936faa19f1 100644
+--- a/tools/scripts/test_release_artifact_contents.py
++++ b/tools/scripts/test_release_artifact_contents.py
+@@ -210,7 +210,7 @@ def interface_library_targets_from_text(text: str) -> set[str]:
+ # target counts as header-only. A source directory missing from this list fails
+ # closed - its targets stay in the archive set and the release-matrix
+ # comparison reports the drift.
+-INTERFACE_TARGET_SOURCE_DIRS = ("core", "inspect", "ship", "tools")
++INTERFACE_TARGET_SOURCE_DIRS = ("core", "inspect", "integrations", "ship", "tools")
+ 
+ 
+ def interface_target_definition_files(root: Path = ROOT) -> list[Path]:
 diff --git a/tools/scripts/test_release_build_matrix.py b/tools/scripts/test_release_build_matrix.py
 index 45286a70e144fa44285e346e6877ccbbcc6df50b..d7e4957c8ed0c90ac0c7fff37ba862b7faae2a2c 100644
 --- a/tools/scripts/test_release_build_matrix.py
@@ -5965,6 +7435,18 @@ index aa937004b3295070ee2baa9621088dbe33e58eb1..8ef3a4cf9c7585fb838b4d674b5c602d
      def test_release_job_checksums_and_publishes_in_one_job(self) -> None:
          generate = "release_checksum_manifest.py generate"
          verify = "release_checksum_manifest.py verify"
+diff --git a/tools/scripts/test_visual_python_deps_step.py b/tools/scripts/test_visual_python_deps_step.py
+index 33d2f557db44df88d3225c4ae6058ae974b0c4b5..98714bfa4146fd2e77fdae5f14c32df8dee279c4 100755
+--- a/tools/scripts/test_visual_python_deps_step.py
++++ b/tools/scripts/test_visual_python_deps_step.py
+@@ -46,6 +46,7 @@ CTEST_JOBS = {
+     ".github/workflows/sanitizers.yml": ["build-asan", "build-tsan", "build-ubsan", "build-rtsan"],
+     # The two Linux legs of the nightly; both name their tree in $PULP_BUILD_DIR.
+     ".github/workflows/cross-platform-check.yml": ["$PULP_BUILD_DIR", "$PULP_BUILD_DIR"],
++    ".github/workflows/nightly-full-build.yml": ["${BUILD_DIR}"],
+ }
+ REQUIREMENTS = REPO / "tools/motion/visual/requirements.txt"
+ LOCK = REPO / "tools/motion/visual/requirements.lock"
 diff --git a/tools/templates/standalone/common/Testing.cmake.template b/tools/templates/standalone/common/Testing.cmake.template
 index 657a855271760ea8b20b7765cd1b639957e26e1f..a1d57d79965b961de1f4c18e8f49134c7b30b8d9 100644
 --- a/tools/templates/standalone/common/Testing.cmake.template

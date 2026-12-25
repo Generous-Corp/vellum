@@ -355,7 +355,7 @@ jobs:
     if: "contains(github.event.head_commit.message, '[g]')"
     runs-on: windows-latest
     timeout-minutes: 120
-    env: { FIX: fix-g }
+    env: { FIX: fix-h }
     steps:
       - shell: bash
         run: git config --global core.autocrlf false
@@ -438,3 +438,29 @@ jobs:
       - shell: bash
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh" && bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-o.sh"
+  checksums-windows:
+    if: "contains(github.event.head_commit.message, '[sums]')"
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - name: Windows PowerShell 5.1
+        shell: powershell
+        run: .github\pulp-sdk-gaps\sums-new\test\test_installer_checksums.ps1
+      - name: PowerShell 7
+        if: always()
+        shell: pwsh
+        run: .github\pulp-sdk-gaps\sums-new\test\test_installer_checksums.ps1
+  checksums-linux:
+    if: "contains(github.event.head_commit.message, '[sums]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: |
+          cd .github/pulp-sdk-gaps
+          echo "=== the old test with the guard"; bash sums-old/test/test_installer_checksums.sh && { echo "the guard did not fail"; exit 1; }
+          echo "=== the new test"; bash sums-new/test/test_installer_checksums.sh
+          echo "=== the new install.ps1 here"; PULP_VERSION=0.0.0-test pwsh -NoProfile -Command 'Get-Content -Raw sums-new/tools/install/install.ps1 | Invoke-Expression' && exit 1 || true

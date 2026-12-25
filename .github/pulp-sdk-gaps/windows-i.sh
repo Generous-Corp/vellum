@@ -10,6 +10,7 @@ for dev in OFF ON; do
  for n in PULP_PARTIAL_REPAINT PULP_TEST_FORCE_WIN_FRAME_TIMER_FAILURE; do if grep -qa $n "$obj"; then echo "  names $n"; [ $dev = ON ] || bad=1; else echo "  does not name $n"; [ $dev = OFF ] || bad=1; fi; done
 done
 for dev in OFF ON; do
+ cmake --build b$dev --config Release --target pulp-windows-std-exceptions > /dev/null
  cmake --build b$dev --config Release --parallel 4 --target pulp-test-plugin-view-host-factory > ../build.log 2>&1 || { echo "FAILED test $dev"; grep -E "error" ../build.log | head; bad=1; continue; }
  echo "=== attachment test, PULP_DEV_BUILD=$dev"; "$(find b$dev -name pulp-test-plugin-view-host-factory.exe | head -1)" 'Windows attached editor requires detach*' | tail -12
  [ "${PIPESTATUS[0]}" = 0 ] || bad=1
