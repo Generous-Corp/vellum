@@ -42,6 +42,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import pinned_cmake  # noqa: E402
+import provider_exports  # noqa: E402
 from install_core import (  # noqa: E402
     InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST,
     declared_runtime_images, runtime_images,
@@ -1304,6 +1305,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
                 )) if path.is_file() and not path.is_symlink())
                 run([strip_tool, "-S", str(provider_binary)])
                 normalize_darwin_binaries(install_tree, commit, target, profile)
+                if problems := provider_exports.release_problems(provider_binary):
+                    raise ArtifactError("SDK is not fit for release: " + "; ".join(problems))
             if profile:
                 check_profile_install(install_tree, profile, target)
             metadata = copy_payload(

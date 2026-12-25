@@ -548,7 +548,10 @@ class ProviderDsym(unittest.TestCase):
     def test_intel_gpu_mirror_build_publishes_the_provider_dsym(self):
         self.check_darwin_sdk_publication("darwin-x64", fail_archive=False)
 
-    def check_darwin_sdk_publication(self, target, *, fail_archive):
+    def test_a_provider_with_weak_exports_is_not_published(self):
+        self.check_darwin_sdk_publication("darwin-x64", fail_archive=True, problems=["injected weak export"])
+
+    def check_darwin_sdk_publication(self, target, *, fail_archive, problems=()):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             output = root / "dist"
@@ -610,10 +613,11 @@ class ProviderDsym(unittest.TestCase):
                      "capabilities": {"gpu_renderer": True, "targets": {"macos": {"commands": {}}}}
                  }), \
                  mock.patch.object(builder.shutil, "which", return_value="/usr/bin/strip"), \
+                 mock.patch.object(builder.provider_exports, "release_problems", return_value=list(problems)), \
                  mock.patch.object(builder, "emit_provider_dsym", side_effect=fake_sidecar) as emit_sidecar, \
                  mock.patch.object(builder, "write_archive", side_effect=fake_archive):
                 if fail_archive:
-                    with self.assertRaisesRegex(builder.ArtifactError, "injected"):
+                    with self.assertRaisesRegex(builder.ArtifactError, problems[0] if problems else "injected$"):
                         builder.build(args)
                 else:
                     builder.build(args)
@@ -1728,6 +1732,9 @@ class TargetProfiles(unittest.TestCase):
         source = inspect.getsource(builder.build)
         self.assertIn('if profile and target.startswith("darwin-"):', source)
         self.assertIn("normalize_darwin_binaries(install_tree, commit, target, profile)", source)
+        # The packaged file is judged, so after the last step that rewrites it.
+        self.assertLess(source.index("normalize_darwin_binaries("),
+                        source.index("provider_exports.release_problems(provider_binary)"))
 
     def test_a_gpu_mirror_darwin_sdk_normalizes_dylibs_and_the_installed_probe(self):
         with tempfile.TemporaryDirectory() as text, \
