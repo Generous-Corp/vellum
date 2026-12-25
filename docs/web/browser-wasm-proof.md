@@ -68,8 +68,14 @@ links every object of the library, which fails if a listed source needs one that
 is not. The archive carries its own ICU data, so no `icudtl.dat` is shipped or
 loaded.
 
-`vellum.web.skia-surface` draws through Skia on WebGL2 in headless Chrome, and
-covers resizing, two canvases on a page, and context loss and recovery.
+Two more run in headless Chrome:
+
+- `vellum.web.skia-surface` draws through Skia on WebGL2, and covers resizing,
+  two canvases on a page, and context loss and recovery.
+- `vellum.web.input-web` sends real input to the page listeners, along with
+  changes of focus, size and pixel ratio.
+
+The last one takes the browser from `VELLUM_CHROME_PATH` and skips without it.
 
 ## Installed application lane
 
