@@ -2439,7 +2439,11 @@ jobs:
             --keep vellum-sterile-vm \
             --baseline "$stage/baseline.env" \
             --receipt "$stage/quarantine.json"
-          mkdir -m 700 "$stage/home" "$stage/tmp" "$stage/out"
+          mkdir -m 700 "$stage/home" "$stage/out"
+          # The browser's control socket lies in TMPDIR, and macOS refuses a
+          # socket path of 104 bytes or more. RUNNER_TEMP is too long for it.
+          # sterile-consumer's own TMPDIR is outside RUNNER_TEMP too.
+          mktemp -d /tmp/vs.XXXXXX > "$stage/tmpdir"
 
       - name: Download only the release-shaped inputs
         id: sterile-input
@@ -2462,6 +2466,7 @@ jobs:
           stage="$RUNNER_TEMP/vellum-sterile-vm"
           input="$stage/input"
           root="$stage/sterile/vellum-sterile-acceptance"
+          journey_tmp="$(cat "$stage/tmpdir")"
           # The variables sterile-consumer's journey has at each point: its
           # job env and what its steps add to GITHUB_ENV, in the same order.
           sets=(--set "VELLUM_RELEASE_ARCHIVE=$VELLUM_RELEASE_ARCHIVE"
@@ -2469,7 +2474,7 @@ jobs:
           sterile() {
             python3 -I "$stage/sterile_proof_vm.py" exec \
               --baseline "$stage/baseline.env" --receipt "$stage/quarantine.json" \
-              --home "$stage/home" --tmpdir "$stage/tmp" \
+              --home "$stage/home" --tmpdir "$journey_tmp" \
               --report "$stage/out/isolation-checks.json" "${sets[@]}" -- "$@" || {
               status=$?
               # 3: the isolation check refused to run the command. That is
