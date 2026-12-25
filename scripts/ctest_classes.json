@@ -177,6 +177,7 @@
       "vellum.framework.web-view",
       "vellum.framework.web-view-backend-stub",
       "vellum.framework.web-view-header-consumer",
+      "vellum.framework.wheel-scroll",
       "vellum.framework.widget-bridge",
       "vellum.framework.widget-bridge-param-model",
       "vellum.framework.win-plugin-input-router",
