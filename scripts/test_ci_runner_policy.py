@@ -1859,13 +1859,19 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
         legacy = {f"{self.records.ROOT}/{key}" for key in ("linux-x64", "windows-x64")}
         platform_dirs = {f"{self.records.ROOT}/{key}" for key in self.records.IDENTITIES
                          if key != self.records.RECEIPT_PLATFORM}
-        self.assertEqual(set(dirs), platform_dirs - legacy)
+        # Ledger rows are declared only to be counted: a new row file must not read as a planted one.
+        ledger = "provenance/framework/ports.d"
+        self.assertEqual(set(dirs), (platform_dirs - legacy) | {ledger})
+        self.assertEqual(dirs[ledger]["exclude"], ["*"])
         self.assertEqual({str(Path(entry["path"]).parent) for entry in paths}, legacy)
-        self.assertEqual(self.review["generated_index_inputs"], [self.records.INDEX])
+        self.assertEqual(self.review["generated_index_inputs"],
+                         [self.records.INDEX, "provenance/framework/ports.d-manifest.json"])
         reference = {name: paths[0][name] for name in ("proof_check", "proof_step", "proof_inputs")}
         for entry in self.declared:
             with self.subTest(entry=entry.get("dir", entry.get("path"))):
                 self.assertEqual({name: entry[name] for name in reference}, reference)
+                if entry.get("dir") == ledger:
+                    continue
                 if "dir" in entry:
                     self.assertEqual(entry["exclude"], ["record.json"])
                 elif entry in paths:
@@ -1966,9 +1972,8 @@ class ReviewGeneratedPathsTests(unittest.TestCase):
             row.parent.mkdir(parents=True)
             row.write_bytes(b"{}\n")
             manifest.write_text(json.dumps({
-                "schema": "vellum.framework-ports-d-manifest.v1",
-                "rows": [{"file": row.relative_to(root).as_posix(),
-                          "sha256": hashlib.sha256(row.read_bytes()).hexdigest()}],
+                "schema": "vellum.framework-ports-d-manifest.v2",
+                "rows": {row.relative_to(root).as_posix(): hashlib.sha256(row.read_bytes()).hexdigest()},
             }), encoding="utf-8")
             row.write_bytes(row.read_bytes() + b"\n")
             errors = verifier.ports_manifest_errors(root)
@@ -2533,7 +2538,15 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("--skia-archive \"$VELLUM_SKIA_ARCHIVE\"", job)
         self.assertIn("sdk_installed_consumer", job)
         self.assertIn("forbid_path", job)
-        self.assertIn("software Vulkan adapter", job)
+        fetch, smoke = (job.index(f"- name: {name}") for name in (
+            "Fetch and verify the pinned Pulp view-audio archive",
+            "Build and validate the installed Linux ARM64 SDK smoke"))
+        self.assertLess(fetch, smoke)
+        self.assertIn("tools/mirror/fetch_view_audio_archive.py", job[fetch:smoke])
+        self.assertIn("--platform linux-arm64 ", job[fetch:smoke])
+        self.assertIn('"$VELLUM_VIEW_AUDIO_ARCHIVE" <<\'PY\'', job[smoke:])
+        self.assertIn("view_audio_archive=Path(sys.argv[5])", job[smoke:])
+        self.assertIn("frame_readback_has_pixels", job)
         self.assertIn("-L linux-host --no-tests=error", job)
         index = json.loads(
             (ROOT / "provenance/framework/platforms/index.json").read_text(encoding="utf-8")
@@ -3159,6 +3172,13 @@ class RunnerPolicyTests(unittest.TestCase):
                     if re.match(r"\s+(?:python3|tar|shasum|test -x)\b", line)
                     and "sterile_proof_vm.py\" exec" not in line]
         self.assertEqual(commands, [], "a journey command bypasses sterile_proof_vm.py exec")
+        # The browser's control socket lies in the journey's TMPDIR, and macOS
+        # allows 103 bytes for its path. The seal creates that directory with
+        # a short name outside RUNNER_TEMP, and the journey uses exactly it.
+        (template,) = re.findall(r'(?m)^          mktemp -d (\S+) > "\$stage/tmpdir"$', by_name[sealed[0]])
+        self.assertRegex(template, r"\A/tmp/[a-z]+\.X{6}\Z")
+        self.assertIn('journey_tmp="$(cat "$stage/tmpdir")"\n', journey)
+        self.assertEqual(re.findall(r'--tmpdir (\S+)', journey), ['"$journey_tmp"'])
         # The baseline holds runner tokens; nothing may upload it.
         self.assertNotIn("baseline.env", by_name["Retain the in-VM journey evidence"])
         # sterile-consumer's Mac journey steps all stand down only for a
@@ -3534,6 +3554,26 @@ class RunnerPolicyTests(unittest.TestCase):
             self.assertIn("if-no-files-found: error", upload)
             self.assertIn("retention-days: 90", upload)
 
+    def test_every_release_leg_also_runs_nightly_and_on_request(self) -> None:
+        gpu = (WORKFLOWS / "gpu-macos.yml").read_text()
+        jobs = workflow_jobs(gpu)
+        legs = [name for name in jobs if name.startswith("sdk-")]
+        self.assertEqual(legs, ["sdk-intel-release"])
+        for name in legs:
+            with self.subTest(leg=name):
+                self.assertIn(
+                    "    if: >-\n      (github.event_name == 'push' &&\n"
+                    "      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/dry-run/v'))) ||\n"
+                    "      github.event_name == 'schedule' || inputs.release_legs\n", jobs[name])
+                # A request can name any branch, so a leg holds no secret and only a hosted runner.
+                self.assertNotIn("secrets.", jobs[name])
+                self.assertNotIn("    environment:", jobs[name])
+                self.assertRegex(jobs[name], r"(?m)^    runs-on: (?:ubuntu-latest|macos-15|macos-15-intel)$")
+        self.assertIn("      release_legs:\n", gpu)
+        self.assertIn("        type: boolean\n        default: false\n", gpu)
+        # The four-hourly proof dispatches this workflow too, and must not pay for the legs.
+        self.assertNotIn("release_legs", (ROOT / "scripts/gpu_proof_periodic.py").read_text())
+
     def test_release_selects_intel_from_the_tagged_source(self) -> None:
         finalizer = (WORKFLOWS / "sdk-release.yml").read_text()
         selector = run_block(finalizer, "Select release platforms")
@@ -3543,6 +3583,10 @@ class RunnerPolicyTests(unittest.TestCase):
         for ref in ("refs/tags/v", "refs/tags/dry-run/v"):
             self.assertIn(f"startsWith(github.ref, '{ref}')", producer)
         self.assertIn("runs-on: macos-15-intel", producer)
+        # The selector knows the job by this name; without it, only a 60-minute
+        # timeout identifies it, and the job's four builds need longer.
+        self.assertIn("    name: sdk-intel-release", producer.splitlines())
+        self.assertIn("    timeout-minutes: 180", producer.splitlines())
         self.assertIn("name: vellum-gpu-macos-intel-evidence", producer)
         self.assertIn("compare_sdk_archives.py", producer)
 
@@ -3663,11 +3707,12 @@ class RunnerPolicyTests(unittest.TestCase):
         self.assertIn("foreach(_map IN LISTS VELLUM_PROVIDER_LINK_MAPS)", root)
         self.assertIn('"--provider-map=${_map}"', root)
         # The effective architecture falls back to the compiler's default, and
-        # the arm64-pinned design pipeline refuses an x86_64 configure where it is built.
+        # the design pipeline builds for it: the Intel universal leg carries these tools.
         self.assertRegex(root, r'if\(NOT VELLUM_TARGET_ARCHITECTURE\)\s+set\(VELLUM_TARGET_ARCHITECTURE "\$\{CMAKE_SYSTEM_PROCESSOR\}"\)')
-        pipeline = (ROOT / "authoring/design_pipeline/CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertRegex(pipeline, r'return\(\)\s+endif\(\)\s+(#[^\n]*\n\s*)*if\(VELLUM_TARGET_ARCHITECTURE STREQUAL "x86_64"\)\s+message\(FATAL_ERROR\s+"Vellum: the design pipeline is arm64-only')
-        self.assertLess(pipeline.index("the design pipeline is arm64-only"), pipeline.index("add_library(vellum-design-pipeline"))
+        for path in ("CMakeLists.txt", "design_debug/CMakeLists.txt"):
+            pipeline = (ROOT / "authoring/design_pipeline" / path).read_text(encoding="utf-8")
+            pins = re.findall(r"OSX_ARCHITECTURES\s+(\S+)", pipeline)
+            self.assertEqual(set(pins), {"${VELLUM_TARGET_ARCHITECTURE}"}, path)
         block = root[root.index(guard):]
         provider_block = block[:block.index("\n        add_executable(vellum-legacy-config-caller-test")]
         for name in ("vellum.provider-exports-in-tree", "vellum.provider-public-api",
@@ -6494,7 +6539,7 @@ class BareBracketGuardTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                     self.assertNotIn("REACHED", done.stdout)
                     self.assertIn("::error::", done.stdout)
-        self.assertEqual(count, 39)
+        self.assertEqual(count, 40)
 
     def test_the_bare_form_does_not_stop_bash_before_4_1(self) -> None:
         # Why the explicit form exists. Runs only where /bin/bash is older

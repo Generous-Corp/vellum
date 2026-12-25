@@ -1,0 +1,16 @@
+{
+  "change": "added",
+  "framework_blob": "cec373a2155a53c2702773946cdedd4d4a39c6bf",
+  "framework_path": "framework/core/render/src/gpu_compute.cpp",
+  "origin": "pulp",
+  "platforms": [
+    "linux-arm64",
+    "linux-x64"
+  ],
+  "pulp_commits": [
+    "d20bee087367a464eeda0de2561b3d6c5f902618"
+  ],
+  "pulp_path": "core/render/src/gpu_compute.cpp",
+  "reason": "The Skia M161 Linux closures compile the legacy GPU compute implementation.",
+  "target": "pulp-gpu-device"
+}

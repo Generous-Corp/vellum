@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -191,6 +192,52 @@ class ElfFloorTest(unittest.TestCase):
         self.assertEqual(pulp["defined_any"](ELF_FLOOR_LISTING) - weak, ELF_FLOOR_STRONG)
 
 
+# What a Linux pulp-view-audio archive holds of DesignFrameView, a view-core
+# class: its inline members and the static inside one of them. OwnedWidget is
+# the archive's own.
+UNIQUE_LISTING = (
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZN4pulp4view11OwnedWidget5paintEv T 0 10\n"
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZNK4pulp4view15DesignFrameView15intrinsic_widthEv W 0 8\n"
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZGVZNK4pulp4view15DesignFrameView14element_actionB5cxx11EiE6kEmpty u 0 8\n"
+    "libpulp-view-audio.a[keyboard.cpp.o]: _ZZNK4pulp4view15DesignFrameView14element_actionB5cxx11EiE6kEmpty u 0 20\n"
+)
+DESIGN_FRAME_RTTI = ("typeinfo for vellum::view::DesignFrameView", "typeinfo name for vellum::view::DesignFrameView",
+                     "vtable for vellum::view::DesignFrameView")
+
+
+class UniqueSymbolOwnershipTest(unittest.TestCase):
+    """GNU unique is vague linkage: it owns no class, and is still a definition."""
+
+    def findings(self, listing: str, *names: str) -> list[str]:
+        return vi.symbol_report({"provider": list(names)}, view_unit_packaged=True,
+                                floor=vi.build_floor(listing), name_debts=vi.NAME_DEBTS)["audio"]
+
+    def test_an_inline_functions_static_does_not_own_design_frame_view(self) -> None:
+        self.assertEqual(self.findings(UNIQUE_LISTING, *DESIGN_FRAME_RTTI), [])
+        self.assertEqual(vi.build_floor(UNIQUE_LISTING).owned_classes, {"pulp::view::OwnedWidget"})
+        # Mach-O marks the same static weak, and gives the same answer.
+        weak = UNIQUE_LISTING.replace(" u 0 ", " V 0 ")
+        self.assertEqual(vi.build_floor(weak).owned_classes, {"pulp::view::OwnedWidget"})
+
+    def test_a_strong_method_vtable_or_typeinfo_still_owns_the_class(self) -> None:
+        for symbol in ("_ZN4pulp4view15DesignFrameView5paintEv T", "_ZTVN4pulp4view15DesignFrameViewE D",
+                       "_ZTIN4pulp4view15DesignFrameViewE R"):
+            with self.subTest(symbol=symbol):
+                listing = UNIQUE_LISTING + f"libpulp-view-audio.a[frame.cpp.o]: {symbol} 0 10\n"
+                self.assertEqual(self.findings(listing, *DESIGN_FRAME_RTTI),
+                                 [f"provider: {name}" for name in DESIGN_FRAME_RTTI])
+
+    def test_a_strong_copy_of_a_unique_symbol_still_owns(self) -> None:
+        line = UNIQUE_LISTING.splitlines()[-1]
+        self.assertIn("pulp::view::DesignFrameView",
+                      vi.build_floor(UNIQUE_LISTING + line.replace(" u ", " D ") + "\n").owned_classes)
+
+    def test_a_copy_of_the_unique_symbol_itself_still_fails(self) -> None:
+        names = ["vellum::view::DesignFrameView::element_action[abi:cxx11](int) const::kEmpty",
+                 "guard variable for vellum::view::DesignFrameView::element_action[abi:cxx11](int) const::kEmpty"]
+        self.assertEqual(self.findings(UNIQUE_LISTING, *names), [f"provider: {name}" for name in names])
+
+
 # `nm -g -P` and `nm -g -m` of one Mach-O archive. Apple's nm prints the weak
 # inline definition and the weak vtable with strong letters; only -m marks them.
 MACHO_P = (
@@ -268,6 +315,49 @@ class NameDebtTest(unittest.TestCase):
         self.assertEqual(report["audio"], ["provider: pulp::view::SpectrumAnalyzer::paint()",
                                            "provider: pulp::view::WaveformRecorderPanel::paint()"])
         self.assertEqual(sum(len(hits) for hits in report["debts"].values()), 0)
+
+    # What GNU nm demangles from a Linux provider for the one std::function
+    # WaveformRecorder::set_state builds.
+    RECORDER_CLOSURE = ("vellum::view::WaveformRecorder::set_state(vellum::view::WaveformRecorder::State, "
+                        "vellum::view::Notify)::{lambda()#1}")
+    RECORDER_INVOKE = f"std::_Function_handler<void (), {RECORDER_CLOSURE}>::_M_invoke(std::_Any_data const&)"
+    RECORDER_MANAGER = (f"std::_Function_handler<void (), {RECORDER_CLOSURE}>::_M_manager("
+                        "std::_Any_data&, std::_Any_data const&, std::_Manager_operation)")
+
+    def test_the_libstdcxx_wrapper_of_the_recorder_closure_is_the_same_debt(self) -> None:
+        names = [self.RECORDER_INVOKE, self.RECORDER_MANAGER]
+        names += [f"{name} [clone .cold]" for name in names]
+        names += [name.replace("vellum::", "pulp::") for name in names]
+        report = self.report(*names)
+        self.assertEqual(report["audio"], [])
+        self.assertEqual(sorted(report["debts"]["view-core-waveform-recorder"]),
+                         sorted(f"provider: {name}" for name in names))
+
+    def test_any_other_libstdcxx_wrapper_naming_the_recorder_fails(self) -> None:
+        invoke = self.RECORDER_INVOKE
+        refused = {
+            "another method": invoke.replace("::set_state(", "::set_level("),
+            "another overload": invoke.replace(", vellum::view::Notify)", ")"),
+            "another closure of the method": invoke.replace("#1}", "#2}"),
+            "another callable signature": invoke.replace("<void ()", "<void (float)"),
+            "another return type": invoke.replace("<void ()", "<bool ()"),
+            "another class": invoke.replace("::WaveformRecorder::set_state", "::WaveformView::set_state"),
+            "text before the wrapper": "vellum::view::Knob::paint() " + invoke,
+            "the wrapper as an argument": f"std::vector<{invoke[:invoke.index('::_M_')]} >::clear()",
+            "text after the wrapper": invoke + "::operator()",
+            "another member": invoke.replace("_M_invoke(std::_Any_data const&)", "_M_clone()"),
+            "another clone": invoke + " [clone .part.0]",
+            "text after the cold part": invoke + " [clone .cold]::operator()",
+            "the cold part of another method": invoke.replace("::set_state(", "::set_level(") + " [clone .cold]",
+            "another member signature": self.RECORDER_MANAGER.replace(", std::_Manager_operation", ""),
+        }
+        self.assertEqual(self.report(invoke)["audio"], [])
+        for change, name in refused.items():
+            with self.subTest(change=change):
+                self.assertNotEqual(name, invoke)
+                report = self.report(name)
+                self.assertEqual({*report["audio"], *report["forward"]}, {f"provider: {name}"})
+                self.assertEqual(report["debts"]["view-core-waveform-recorder"], [])
 
     def test_floor_symbol_fails_even_when_a_debt_names_it(self) -> None:
         floor = vi.ViewAudioFloor({"pulp::view::LevelDisplay::~LevelDisplay()"})
@@ -397,6 +487,53 @@ class DemanglerTest(unittest.TestCase):
                 vi.demangle(["__ZN4pulp1xEv"])
 
 
+@unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(tool) for tool in ("clang", "lipo", "nm")),
+                     "requires Apple object tools")
+class UniversalImageTest(unittest.TestCase):
+    """Apple's nm reads only the host's slice, so every slice must be named."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def image(self, planted: str) -> Path:
+        slices = []
+        for arch in ("arm64", "x86_64"):
+            source = self.root / f"{arch}.c"
+            source.write_text("int shared(void) { return 1; }\n" + (f"int only_{arch}(void);\n"
+                              f"int uses(void) {{ return only_{arch}(); }}\n" if arch == planted else "")
+                              + ("int planted(void) { return 2; }\n" if arch == planted else ""))
+            slices.append(self.root / f"{arch}.dylib")
+            subprocess.run(["clang", "-arch", arch, "-dynamiclib", "-undefined", "dynamic_lookup",
+                            "-o", str(slices[-1]), str(source)], check=True)
+        output = self.root / f"universal-{planted}.dylib"
+        subprocess.run(["lipo", "-create", *map(str, slices), "-output", str(output)], check=True)
+        return output
+
+    def test_a_symbol_in_either_slice_is_read(self) -> None:
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                symbols = vi.image_symbols(self.image(arch))
+                self.assertIn("_planted", symbols)
+                self.assertIn(f"_only_{arch}", symbols)
+                self.assertEqual(symbols.count("_shared"), 1)
+
+    def test_a_definition_missing_from_either_slice_does_not_count(self) -> None:
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                defined = vi.image_defined_symbols(self.image(arch))
+                self.assertIn("_shared", defined)
+                self.assertNotIn("_planted", defined)
+
+    def test_a_single_architecture_image_reads_as_before(self) -> None:
+        self.image("x86_64")
+        thin = self.root / "x86_64.dylib"
+        self.assertEqual(vi.slice_flags(thin), [[]])
+        self.assertIn("_planted", vi.image_defined_symbols(thin))
+        self.assertNotIn("_only_x86_64", vi.image_defined_symbols(thin))
+
+
 class VerifyTest(unittest.TestCase):
     """End to end over a planted package and consumer, with symbols injected."""
 
@@ -489,10 +626,28 @@ class VerifyTest(unittest.TestCase):
         size = "pulp::view::PluginViewHost::create(pulp::view::View&, pulp::view::PluginViewHost::Size)"
         self.symbols[self.provider] = [*self.symbols[self.provider],
                                        f"{options} (.cold.1)", f"{options} (.cold.2)",
-                                       f"{size} (.cold.1)"]
+                                       f"{size} (.cold.1)",
+                                       f"{options} [clone .cold]", f"{size} [clone .cold.3]"]
         proof = self.run_verify()
         self.assertTrue(proof["checks"]["no-pulp-kept-references"])
         self.assertTrue(proof["checks"]["plugin-view-host-exports"])
+
+    def test_the_cold_part_of_anything_else_is_not_an_export(self) -> None:
+        other = "pulp::view::PluginViewHost::create(pulp::view::View&, pulp::view::Size)"
+        options = "pulp::view::PluginViewHost::create(pulp::view::View&, pulp::view::PluginViewHost::Options const&)"
+        exports = self.symbols[self.provider]
+        for name in (f"{other} [clone .cold]", f"{options} [clone .part.0]", f"{options} [clone .cold]::x"):
+            with self.subTest(name=name):
+                self.symbols[self.provider] = [*exports, name]
+                self.assertFalse(self.run_verify()["checks"]["no-pulp-kept-references"])
+
+    def test_a_cold_part_does_not_stand_in_for_its_function(self) -> None:
+        exports = self.symbols[self.provider]
+        for part in ("(.cold.1)", "[clone .cold]"):
+            for missing in [name for name in exports if "PluginViewHost" in name]:
+                with self.subTest(part=part, missing=missing):
+                    self.symbols[self.provider] = [f"{name} {part}" if name == missing else name for name in exports]
+                    self.assertFalse(self.run_verify()["checks"]["plugin-view-host-exports"])
 
     def test_other_plugin_view_host_audio_symbols_are_still_judged(self) -> None:
         self.symbols[self.provider] = [*self.symbols[self.provider],
@@ -689,6 +844,80 @@ class VerifyTest(unittest.TestCase):
             self.run_verify()
 
 
+@unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(tool) for tool in ("clang", "lipo", "nm")),
+                     "requires Apple object tools")
+class UniversalVerifyTest(unittest.TestCase):
+    """The whole proof over real universal images, with no symbol injected."""
+
+    setUp = VerifyTest.setUp
+    tearDown = VerifyTest.tearDown
+    ARCHITECTURES = ("arm64", "x86_64")
+    CANVAS = "namespace pulp::canvas { void shape() {} }\n"
+    PROVIDER = """
+namespace pulp::view {
+struct View;
+struct PluginViewHost {
+    struct Size {};
+    struct Options {};
+    static void create(View&, Size);
+    static void create(View&, Options const&);
+    static void set_factory();
+    static void clear_factory();
+    static void has_factory();
+};
+void PluginViewHost::create(View&, Size) {}
+void PluginViewHost::create(View&, Options const&) {}
+void PluginViewHost::set_factory() {}
+void PluginViewHost::clear_factory() {}
+void PluginViewHost::has_factory() {}
+#ifndef DROP_EXPORT
+void register_platform_plugin_view_host() {}
+#endif
+#ifdef PLANT_AUDIO
+struct WaveformView { void paint(); };
+void WaveformView::paint() {}
+#endif
+}
+"""
+
+    def build_universal(self, output: Path, source: str, define: str = "", only: str = "") -> None:
+        """Compile `source` for both architectures, with `define` set for `only`."""
+        slices = []
+        for arch in self.ARCHITECTURES:
+            slices.append(self.build / f"{output.name}.{arch}")
+            subprocess.run(["clang", "-x", "c++", "-std=c++17", "-arch", arch, "-dynamiclib",
+                            *([f"-D{define}"] if arch == only else []), "-o", str(slices[-1]), "-"],
+                           input=source, text=True, check=True)
+        subprocess.run(["lipo", "-create", *map(str, slices), "-output", str(output)], check=True)
+
+    def proof(self, define: str = "", only: str = "") -> dict:
+        self.build_universal(self.image, self.CANVAS)
+        self.build_universal(self.prefix / "mirror/lib/libvellum-mirror-canvas.dylib", self.CANVAS)
+        self.build_universal(self.provider, self.PROVIDER, define, only)
+        return vi.verify(self.prefix, self.build, self.image, None)
+
+    def test_a_clean_universal_package_is_inert(self) -> None:
+        proof = self.proof()
+        self.assertTrue(proof["inert"], proof["findings"])
+
+    def test_a_forbidden_symbol_in_one_slice_is_not_inert(self) -> None:
+        for arch in self.ARCHITECTURES:
+            with self.subTest(arch=arch):
+                proof = self.proof("PLANT_AUDIO", arch)
+                self.assertFalse(proof["checks"]["no-audio-symbols"])
+                self.assertFalse(proof["inert"])
+                self.assertIn("pulp::view::WaveformView::paint()", str(proof["findings"]["no-audio-symbols"]))
+                self.assertTrue(proof["checks"]["plugin-view-host-exports"])
+
+    def test_a_host_export_missing_from_one_slice_is_not_inert(self) -> None:
+        for arch in self.ARCHITECTURES:
+            with self.subTest(arch=arch):
+                proof = self.proof("DROP_EXPORT", arch)
+                self.assertFalse(proof["checks"]["plugin-view-host-exports"])
+                self.assertFalse(proof["inert"])
+                self.assertTrue(proof["checks"]["no-audio-symbols"])
+
+
 def spelled(names: tuple[str, ...]):
     """The checker after the one-line rename edit: MIRROR_ROOTS set to `names`."""
     source = (HERE / "verify_mirror_inertness.py").read_text(encoding="utf-8")
@@ -715,7 +944,11 @@ ROOT_CONTROLS = {
     "PACKAGE_INCLUDE": ["/opt/sdk/mirror/include/@include@/canvas/canvas.hpp"],
     "PACKAGE_SYMBOL": ["@namespace@::canvas::Canvas::save()"],
     "view-core-level-display": ["typeinfo for @namespace@::view::LevelDisplay"],
-    "view-core-waveform-recorder": ["@namespace@::view::WaveformRecorder::start()"],
+    "view-core-waveform-recorder": [
+        "@namespace@::view::WaveformRecorder::start()",
+        "std::_Function_handler<void (), @namespace@::view::WaveformRecorder::set_state("
+        "@namespace@::view::WaveformRecorder::State, @namespace@::view::Notify)::{lambda()#1}>::"
+        "_M_invoke(std::_Any_data const&)"],
     "view-core-paint-waveform": ["@namespace@::view::painters::paint_waveform(Canvas&)"],
     "design-import-level-display-binding": ["@namespace@::view::bind_imported_level_display(int)"],
     "design-import-deprecated-bind-virtuals": ["@namespace@::view::NativeImportBindingContext::bind_meter(int)"],
@@ -956,6 +1189,28 @@ class WindowsInertnessTest(unittest.TestCase):
         self.assertEqual(len(proof["findings"]["plugin-view-host-exports"]), 6)
         self.assertIn(self.provider.name, proof["evidence"]["images"])
         self.assertTrue(self.run_verify(target=None)["inert"])
+
+    def test_each_windows_target_reads_only_its_own_machine(self):
+        def set_machine(machine):
+            for image in self.prefix.rglob("*.dll"):
+                self.set_image_machine(image, machine)
+            self.set_image_machine(self.consumer, machine)
+
+        with self.assertRaisesRegex(vi.EvidenceError, "expected a windows-arm64 PE32"):
+            self.run_verify(target="windows-arm64")
+        set_machine(0xAA64)
+        self.assertTrue(self.run_verify(target="windows-arm64")["inert"])
+        for target in ("windows-x64", None):
+            with self.subTest(target=target), self.assertRaisesRegex(vi.EvidenceError, "expected a windows-x64 PE32"):
+                self.run_verify(target=target)
+        with self.assertRaisesRegex(vi.EvidenceError, "unknown SDK target 'windows-arm64ec'"):
+            self.run_verify(target="windows-arm64ec")
+
+    @staticmethod
+    def set_image_machine(path, machine):
+        data = bytearray(path.read_bytes())
+        struct.pack_into("<H", data, 0x84, machine)
+        path.write_bytes(data)
 
     def test_wrong_target_and_missing_archive_are_refused(self):
         with self.assertRaisesRegex(vi.EvidenceError, "target and runtime image manifest disagree"):

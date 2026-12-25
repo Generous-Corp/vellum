@@ -101,6 +101,18 @@ DEBTS = {debt: spellings[0] for debt, spellings in DEBT_SPELLINGS.items()}
 # but which no view-audio floor rule attributes to view-audio. `rules` names the
 # checks it may answer; `file` is the Pulp source that defines it.
 _RTTI_PREFIX = r"(?:(?:typeinfo name for|typeinfo for|vtable for) )?"
+# The compiler may split a cold path out of a function. LLVM's demangler writes
+# it as `name (.cold.N)`, GNU's as `name [clone .cold]`.
+_COLD_PART = r" (?:\(\.cold\.\d+\)|\[clone \.cold(?:\.\d+)?\])"
+_COLD = rf"(?:{_COLD_PART})?"
+# WaveformRecorder::set_state stores one closure in a std::function. libc++ names
+# that wrapper __func<closure...>, matched in the debt itself; libstdc++ emits
+# these two members of _Function_handler instead, and only they are declared.
+_RECORDER_FUNCTION_HANDLER = (
+    rf"^std::_Function_handler<void \(\), {_NS}::view::WaveformRecorder::set_state"
+    rf"\({_NS}::view::WaveformRecorder::State, {_NS}::view::Notify\)::\{{lambda\(\)#1\}}>::"
+    r"(?:_M_invoke\(std::_Any_data const&\)"
+    rf"|_M_manager\(std::_Any_data&, std::_Any_data const&, std::_Manager_operation\)){_COLD}$")
 NAME_DEBTS = {
     "view-core-level-display": {
         "rules": ["no-audio-symbols"],
@@ -110,7 +122,8 @@ NAME_DEBTS = {
     },
     "view-core-waveform-recorder": {
         "rules": ["no-audio-symbols"],
-        "pattern": rf"^{_RTTI_PREFIX}(?:std::__1::__function::__func<)?{_NS}::view::WaveformRecorder(?:::|$)",
+        "pattern": rf"^{_RTTI_PREFIX}(?:std::__1::__function::__func<)?{_NS}::view::WaveformRecorder(?:::|$)"
+                   rf"|{_RECORDER_FUNCTION_HANDLER}",
         "file": "core/view/src/widgets.cpp",
         "owner": "Phase 6",
     },
@@ -146,8 +159,6 @@ REFERENCE_DEBTS = {
         "owner": "Phase 6",
     },
 }
-# The compiler may split a cold path out of a function as `name (.cold.N)`.
-_COLD = r"(?: \(\.cold\.\d+\))?"
 PLUGIN_VIEW_HOST_EXPORTS = (
     rf"^{_NS}::view::PluginViewHost::create\({ _NS}::view::View&, { _NS}::view::PluginViewHost::Size\){_COLD}$",
     rf"^{_NS}::view::PluginViewHost::create\({ _NS}::view::View&, { _NS}::view::PluginViewHost::Options const&\){_COLD}$",
@@ -159,6 +170,8 @@ PLUGIN_VIEW_HOST_EXPORTS = (
 
 
 def has_complete_plugin_view_host_exports(symbols: list[str]) -> bool:
+    # A cold part alone is not the function.
+    symbols = [symbol for symbol in symbols if not re.search(rf"{_COLD_PART}$", symbol)]
     return all(any(re.search(pattern, symbol) for symbol in symbols)
                for pattern in PLUGIN_VIEW_HOST_EXPORTS)
 
@@ -221,6 +234,10 @@ import rtti_ownership  # noqa: E402
 
 # Packaged mirror libraries on every platform, shared and static.
 LIBRARY_GLOBS = ("*.dylib", "*.so", "*.so.*", "*.a", "*.dll")
+
+
+# Mach-O universal headers (FAT_MAGIC, FAT_MAGIC_64), big-endian on disk.
+FAT_MAGIC = (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
 
 
 class EvidenceError(RuntimeError):
@@ -339,6 +356,18 @@ class ViewAudioFloor(frozenset):
     owned_classes: frozenset[str] = frozenset()
 
 
+def owning_symbols(listing: str, strong: set[str]) -> set[str]:
+    """The strong definitions that make an archive the owner of a class.
+
+    GNU unique (`u`) is how GCC emits a static inside an inline function on
+    ELF. It is vague linkage, like W/V, and Mach-O marks the same symbol weak:
+    every archive that compiles the header has a copy, so it owns nothing. It
+    is still a definition, so it stays in the floor.
+    """
+    unique = {name for _, name, kind in nm_symbols.entries(listing) if kind == "u"}
+    return strong - (unique - nm_symbols.defined_strong(listing))
+
+
 def build_floor(listing: str, darwin_listing: str | None = None) -> ViewAudioFloor:
     strong, _ = floor_strength(listing, darwin_listing)
     try:
@@ -347,7 +376,11 @@ def build_floor(listing: str, darwin_listing: str | None = None) -> ViewAudioFlo
         raise EvidenceError(str(error)) from error
     floor = ViewAudioFloor(canonical(name) for name in names.values()
                            if ARCHIVE_VIEW_AUDIO_OWNED.search(canonical(name)))
-    floor.owned_classes = frozenset(canonical(cls) for cls in rtti_ownership.owned_classes(strong, names))
+    owning = owning_symbols(listing, strong)
+    owned = rtti_ownership.owned_classes(owning, names)
+    # A strong vtable or typeinfo is emitted only where the class is defined.
+    owned |= {cls for cls in (rtti_ownership.rtti_class(names[symbol]) for symbol in owning) if cls}
+    floor.owned_classes = frozenset(canonical(cls) for cls in owned)
     return floor
 
 
@@ -450,32 +483,59 @@ def demangle(names: list[str]) -> list[str]:
     return [mapping[name] for name in names]
 
 
-def image_symbols(path: Path) -> list[str]:
+def slice_flags(path: Path) -> list[list[str]]:
+    """The nm flags that read each slice of `path`.
+
+    Apple's nm lists only the host's slice of a universal image, so the others
+    would pass unread. A single-architecture image needs no flag.
+    """
+    with path.open("rb") as image:
+        if image.read(4) not in FAT_MAGIC:
+            return [[]]
+    lipo = shutil.which("lipo")
+    if not lipo:
+        raise EvidenceError("lipo is required to read a universal image")
+    listed = subprocess.run([lipo, "-archs", str(path)], capture_output=True, text=True, check=False)
+    if listed.returncode or not listed.stdout.split():
+        raise EvidenceError(f"lipo failed on {path}: {listed.stderr.strip()}")
+    return [["-arch", arch] for arch in listed.stdout.split()]
+
+
+def nm_names(path: Path, *flags: str) -> list[str]:
     nm = shutil.which("nm")
     if not nm:
         raise EvidenceError("nm is required")
     # -j lists every defined and undefined symbol name, one per line.
-    listed = subprocess.run([nm, "-j", str(path)], capture_output=True, text=True, check=False)
+    listed = subprocess.run([nm, *flags, "-j", str(path)], capture_output=True, text=True, check=False)
     if listed.returncode:
         raise EvidenceError(f"nm failed on {path}: {listed.stderr.strip()}")
-    names = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    return [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+
+
+def image_symbols(path: Path) -> list[str]:
+    """Demangled symbols of `path`, those only a later slice lists included."""
+    slices = [nm_names(path, *flags) for flags in slice_flags(path)]
+    if not all(slices):
+        raise EvidenceError(f"a slice of {path} lists no symbols")
+    names = list(slices[0])
+    for others in slices[1:]:
+        seen = set(names)
+        names += [name for name in others if name not in seen]
     return [line for line in demangle(names) if line]
 
 
 def image_defined_symbols(path: Path) -> list[str]:
-    """Demangled symbols `path` defines: its symbols minus the undefined ones."""
-    nm = shutil.which("nm")
-    if not nm:
-        raise EvidenceError("nm is required")
-    runs = [subprocess.run([nm, *flags, str(path)], capture_output=True, text=True, check=False)
-            for flags in (["-j"], ["-j", "-u"])]
-    for run in runs:
-        if run.returncode:
-            raise EvidenceError(f"nm failed on {path}: {run.stderr.strip()}")
-    undefined = {line.strip() for line in runs[1].stdout.splitlines() if line.strip()}
-    names = [line.strip() for line in runs[0].stdout.splitlines()
-             if line.strip() and line.strip() not in undefined]
-    return [line for line in demangle(names) if line]
+    """Demangled symbols every slice of `path` defines: its symbols minus the undefined ones.
+
+    This serves only checks that require a symbol; forbidden symbols are read
+    with `image_symbols`, which reports what any slice lists.
+    """
+    slices = []
+    for flags in slice_flags(path):
+        undefined = set(nm_names(path, *flags, "-u"))
+        slices.append([name for name in nm_names(path, *flags) if name not in undefined])
+    everywhere = set(slices[0]).intersection(*slices[1:])
+    return [line for line in demangle([name for name in slices[0] if name in everywhere]) if line]
 
 
 def shipped_debt_headers(prefix: Path) -> dict[str, list[Path]]:
@@ -525,7 +585,7 @@ def resolved(path: str, base: Path) -> Path:
 
 
 def windows_images(images: list[Path], consumer_build: Path, depfiles: dict[str, list[str]],
-                   archive: Path | None) -> tuple[dict[str, list[str]], dict[str, list[str]], ViewAudioFloor | None]:
+                   archive: Path | None, target: str) -> tuple[dict[str, list[str]], dict[str, list[str]], ViewAudioFloor | None]:
     dumpbin = shutil.which("dumpbin")
     if not dumpbin:
         raise EvidenceError("dumpbin from the MSVC toolchain is required")
@@ -533,7 +593,7 @@ def windows_images(images: list[Path], consumer_build: Path, depfiles: dict[str,
         parsed = {}
         for path in images:
             try:
-                parsed[path] = pe_symbols.PEImage(path.read_bytes())
+                parsed[path] = pe_symbols.PEImage(path.read_bytes(), target)
             except pe_symbols.WindowsSymbolError as error:
                 raise EvidenceError(f"{path}: {error}") from error
         consumer, *libraries = images
@@ -605,11 +665,11 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise EvidenceError(f"invalid SDK runtime image manifest: {error}") from error
     windows_manifest = provider_path is not None and Path(provider_path).suffix.lower() == ".dll"
-    windows = target == "windows-x64" if target is not None else windows_manifest
+    windows = target in pe_symbols.MACHINES if target is not None else windows_manifest
     if target is not None and not (windows or target.partition("-")[0] in {"darwin", "linux"}):
         raise EvidenceError(f"unknown SDK target {target!r}")
     if windows != windows_manifest:
-        raise EvidenceError("SDK target and runtime image manifest disagree on the Windows x64 layout")
+        raise EvidenceError("SDK target and runtime image manifest disagree on the Windows layout")
 
     commands_path = consumer_build / "compile_commands.json"
     try:
@@ -663,7 +723,8 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     if len(set(basenames)) != len(images):
         raise EvidenceError("SDK mirror inspection has duplicate image basenames")
     if windows:
-        symbols, defined_symbols, floor = windows_images(images, consumer_build, depfiles, view_audio_archive)
+        symbols, defined_symbols, floor = windows_images(
+            images, consumer_build, depfiles, view_audio_archive, target or "windows-x64")
     else:
         symbols = {path.name: image_symbols(path) for path in images}
         defined_symbols = {path.name: image_defined_symbols(path) for path in libraries}
@@ -709,8 +770,8 @@ def verify(prefix: Path, consumer_build: Path, image: Path,
     pulp_kept_references = [hit for hits in referenced.values() for hit in hits]
     # An export counts only where a packaged library defines it: a library
     # that merely references the symbol does not provide it.
-    packaged_symbols = [symbol for names in defined_symbols.values() for symbol in names]
-    host_exports = [symbol for symbol in packaged_symbols
+    symbols_every_slice_defines = [symbol for names in defined_symbols.values() for symbol in names]
+    host_exports = [symbol for symbol in symbols_every_slice_defines
                     if any(re.search(pattern, symbol) for pattern in PLUGIN_VIEW_HOST_EXPORTS)]
     checks = {
         "no-widgets-gate-definition": not definition,
@@ -768,7 +829,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--consumer-build", type=Path)
     parser.add_argument("--image", type=Path, help="the linked consumer executable")
     parser.add_argument("--view-audio-archive", type=Path,
-                        help="Pulp's view-audio archive (MSVC x64 .lib on Windows); required with view source")
+                        help="Pulp's view-audio archive (the target's MSVC .lib on Windows); required with view source")
     parser.add_argument("--install-libdir", default="lib",
                         help="library directory relative to the installed prefix (default: lib)")
     parser.add_argument("--output", type=Path)

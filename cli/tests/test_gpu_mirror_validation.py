@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -221,6 +222,48 @@ class GpuMirrorValidation(unittest.TestCase):
                                          str(sdk / "mirror/lib/libvellum-mirror-canvas.dylib")])
 
 
+@unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(tool) for tool in ("clang", "lipo", "dyld_info")),
+                     "requires Apple object tools")
+class DarwinTopologyProbe(unittest.TestCase):
+    """The probe judges every slice of a universal image, each alone."""
+
+    def image(self, root: Path, name: str, sources: dict[str, str]) -> Path:
+        slices = []
+        for arch, text in sources.items():
+            source = root / f"{name}-{arch}.c"
+            source.write_text(text, encoding="utf-8")
+            slices.append(root / f"{name}-{arch}.dylib")
+            subprocess.run(["clang", "-arch", arch, "-dynamiclib", "-o", str(slices[-1]), str(source)], check=True)
+        output = root / f"{name}.dylib"
+        subprocess.run(["lipo", "-create", *map(str, slices), "-output", str(output)], check=True)
+        return output
+
+    def probe(self, planted: str | None) -> subprocess.CompletedProcess[str]:
+        plain = "int plain(void) { return 1; }\n"
+        # Binding one import in both slices is not a duplicate within either.
+        provider = "int puts(const char*);\nint draw(void) { return puts(\"draw\"); }\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            clean = self.image(root, "clean", dict.fromkeys(("arm64", "x86_64"), plain))
+            gpu = self.image(root, "gpu", {
+                arch: plain + ("int GetProcs(void) { return 2; }\n" if arch == planted else "")
+                for arch in ("arm64", "x86_64")})
+            owner = self.image(root, "provider", dict.fromkeys(("arm64", "x86_64"), provider))
+            return subprocess.run([sys.executable, str(REPO / "graphics/tests/test_dawn_provider_topology.py"),
+                                   str(clean), str(gpu), str(owner)], text=True, capture_output=True, check=False)
+
+    def test_a_clean_universal_provider_passes(self):
+        result = self.probe(None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_second_proc_table_in_either_slice_is_refused(self):
+        for arch in ("arm64", "x86_64"):
+            with self.subTest(arch=arch):
+                result = self.probe(arch)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"gpu.dylib ({arch}) has incorrect dawn::native::GetProcs ownership", result.stderr)
+
+
 class GpuMirrorReleaseReceipt(unittest.TestCase):
     """The receipt a GPU + mirror SDK's release validation writes is the one the release verifier accepts."""
 
@@ -256,7 +299,7 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
             yield receipt, verify, mirrors
 
     def test_the_release_verifier_accepts_the_gpu_mirror_receipt(self):
-        for target in ("linux-x64", "windows-x64"):
+        for target in ("linux-x64", "windows-x64", "windows-arm64"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
                 for receipt, verify, mirrors in self.produce(Path(temporary), target):
                     verify(receipt)
@@ -268,31 +311,34 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                         check_mirror(receipt["mirror"])
 
     def test_windows_release_receipt_covers_extra_mirror_dlls_and_exe(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            extra = "sdk/mirror/bin/vellum-mirror-view-core.dll"
-            export = root / "export.json"
-            export.write_text(json.dumps({**json.loads(RECEIPT), "units": [{"name": "view-core"}]}))
-            files = {**MIRROR_FILES, extra: b"fixture",
-                     "sdk/mirror/share/provenance/export.json": export.read_bytes()}
-            archive = gpu_archive(root, "windows-x64", files=files)
-            provider, unit = LAYOUTS["windows-x64"]
-            runtime = [provider, *(unit.format(name) for name in ("canvas", "foundation", "state-core"))]
-            receipt = {"debt_probe_includes": [], "inertness": {
-                **json.loads(RECEIPT), "packaged_units": ["view-core"],
-                "evidence": {"images": {"vellum-mirror-consumer.exe": 1, Path(extra).name: 1,
-                                        **{Path(path).name: 1 for path in runtime}}},
-            }}
-            check = runpy.run_path(str(MATRIX))["check_mirror_install"]
-            with tarfile.open(archive) as handle:
-                check(receipt, handle, export, "windows-x64")
-                for missing in (Path(extra).name, "vellum-mirror-consumer.exe"):
-                    with self.subTest(missing=missing):
-                        images = receipt["inertness"]["evidence"]["images"]
-                        images.pop(missing)
-                        with self.assertRaisesRegex(ValueError, "inspection images differ"):
-                            check(receipt, handle, export, "windows-x64")
-                        images[missing] = 1
+        for target in ("windows-x64", "windows-arm64"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                self.check_windows_receipt_images(target, Path(temporary))
+
+    def check_windows_receipt_images(self, target, root):
+        extra = "sdk/mirror/bin/vellum-mirror-view-core.dll"
+        export = root / "export.json"
+        export.write_text(json.dumps({**json.loads(RECEIPT), "units": [{"name": "view-core"}]}))
+        files = {**MIRROR_FILES, extra: b"fixture",
+                 "sdk/mirror/share/provenance/export.json": export.read_bytes()}
+        archive = gpu_archive(root, target, files=files)
+        provider, unit = LAYOUTS[target]
+        runtime = [provider, *(unit.format(name) for name in ("canvas", "foundation", "state-core"))]
+        receipt = {"debt_probe_includes": [], "inertness": {
+            **json.loads(RECEIPT), "packaged_units": ["view-core"],
+            "evidence": {"images": {"vellum-mirror-consumer.exe": 1, Path(extra).name: 1,
+                                    **{Path(path).name: 1 for path in runtime}}},
+        }}
+        check = runpy.run_path(str(MATRIX))["check_mirror_install"]
+        with tarfile.open(archive) as handle:
+            check(receipt, handle, export, target)
+            for missing in (Path(extra).name, "vellum-mirror-consumer.exe"):
+                with self.subTest(missing=missing):
+                    images = receipt["inertness"]["evidence"]["images"]
+                    images.pop(missing)
+                    with self.assertRaisesRegex(ValueError, "inspection images differ"):
+                        check(receipt, handle, export, target)
+                    images[missing] = 1
 
     def test_the_verifier_reads_each_target_with_its_sdk_profile(self):
         matrix = runpy.run_path(str(MATRIX))
@@ -301,6 +347,17 @@ class GpuMirrorReleaseReceipt(unittest.TestCase):
                          {target: profile.application for target, profile in profiles.items()})
         with self.assertRaisesRegex(ValueError, "no pinned-Skia SDK profile"):
             matrix["installed_receipt_schema"]("freebsd-x64")
+
+    def test_the_release_policy_copy_of_the_desktop_table_equals_the_profile_table(self):
+        matrix = runpy.run_path(str(MATRIX))
+        profile = runpy.run_path(str(REPO / "scripts/sdk_target_profile.py"))
+        legs = profile["DESKTOP_RELEASE_LEGS"]
+        self.assertEqual(matrix["DESKTOP_RELEASE_LEGS"], legs)
+        self.assertEqual(list(matrix["DESKTOP_RELEASE_LEGS"]), list(legs))
+        for platform in legs:
+            with self.subTest(platform=platform):
+                self.assertFalse(profile["PROFILES"][platform].application)
+                self.assertEqual(matrix["publication_contract"](platform), {"companions": False, "web_payload": False})
 
     def test_the_release_verifier_refuses_a_receipt_outside_the_gpu_mirror_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -360,7 +417,7 @@ class ValidatorDispatch(unittest.TestCase):
         return commands, result
 
     def test_a_gpu_mirror_sdk_never_reaches_the_shell_installer(self):
-        for target in ("linux-x64", "windows-x64"):
+        for target in ("linux-x64", "windows-x64", "windows-arm64"):
             with self.subTest(target=target):
                 commands, result = self.run_validator(target, claims_gpu=True)
                 self.assertEqual(result, "gpu-mirror evidence")

@@ -544,7 +544,10 @@ FRAMEWORK_TEST(native_and_generated_lanes_keep_the_same_fader_art) {
         const auto call = js.find("setFaderCapturedArt(");
         if (call == std::string::npos)
             return Survivors{};
-        const auto line = js.substr(call, js.find('\n', call) - call);
+        auto line = js.substr(call, js.find('\n', call) - call);
+        // A Windows path given as text keeps its separators, escaped for JS.
+        for (auto at = line.find(R"(\\)"); at != std::string::npos; at = line.find(R"(\\)", at))
+            line.replace(at, 2, "/");
         return Survivors{line.find(body_file.generic_string()) != std::string::npos,
                          line.find(indicator_file.generic_string()) != std::string::npos};
     };

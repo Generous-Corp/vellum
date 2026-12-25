@@ -93,6 +93,10 @@ sys.exit(2)
 '''
 
 
+# One lookup reads an unchanging list twice: read_releases.sh wants two reads that agree.
+READS = 2
+
+
 class AndroidReleaseMatrixContractTest(unittest.TestCase):
     MATRIX = json.dumps({
         "include": [
@@ -202,18 +206,18 @@ class DraftLookupTest(unittest.TestCase):
 
     def test_waits_for_a_new_draft_the_list_shows_late(self) -> None:
         # Run 42121922317: the list read 0.7 s after creation did not show the draft.
-        result, state, log = self.run_selection([], list_lag=3)
+        result, state, log = self.run_selection([], list_lag=3 * READS)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(log.count("release create"), 1)
         self.assertEqual(len(state["releases"]), 1)
         self.assertEqual(json.loads(result.stdout)["id"], state["created"])
-        self.assertEqual(log.count("/releases?"), 1 + 4)  # the probe, three misses, then the hit
+        self.assertEqual(log.count("/releases?"), (1 + 4) * READS)  # the probe, three misses, then the hit
 
     def test_a_draft_that_never_appears_still_fails_without_a_second_create(self) -> None:
         result, state, log = self.run_selection([], list_lag=100)
         self.assertEqual(result.returncode, 4)
         self.assertEqual(log.count("release create"), 1)
-        self.assertEqual(log.count("/releases?"), 1 + 12)
+        self.assertEqual(log.count("/releases?"), (1 + 12) * READS)
 
     def test_resumes_existing_draft_without_creating_another(self) -> None:
         result, state, log = self.run_selection([self.draft_row()])
@@ -241,7 +245,7 @@ class DraftLookupTest(unittest.TestCase):
                 result, state, log = self.run_selection([existing])
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("GitHub release body does not match the expected value", result.stderr)
-                self.assertEqual(log.count("/releases?"), 1)
+                self.assertEqual(log.count("/releases?"), READS)
                 self.assertNotIn("release create", log)
                 self.assertEqual(state["releases"], [existing])
 
@@ -423,6 +427,35 @@ class ReleaseNotesTest(unittest.TestCase):
         "vellum-sdk-0.2.8-darwin-arm64.tar.gz",
     }
     DOWNLOAD_BASE = f"https://github.com/{REPOSITORY}/releases/download/v0.2.8"
+
+    def test_the_windows_limits_appear_only_with_an_archive_that_carries_skia_or_dawn(self) -> None:
+        limit = "Known limits on Windows"
+        self.assertNotIn(limit, release_notes.render(self.REPOSITORY, "v0.2.8", self.DARWIN_ASSETS))
+        self.assertNotIn(limit, release_notes.render(
+            self.REPOSITORY, "v0.2.8", {"vellum-rmlui-sdk-0.2.8-windows-x64.zip"}))
+        for name in ("vellum-sdk-0.2.8-windows-x64.zip", "vellum-sdk-0.2.8-windows-arm64.zip",
+                     "vellum-gpu-runtime-0.2.8-windows-x64.tar.gz"):
+            with self.subTest(name=name):
+                notes = release_notes.render(self.REPOSITORY, "v0.2.8", {name})
+                self.assertIn(limit, notes)
+                self.assertIn("do not go on using Skia or Dawn", notes)
+
+    def test_a_release_without_a_parity_record_says_so(self) -> None:
+        sys.path.insert(0, str(ROOT / "tools/provenance"))
+        self.addCleanup(sys.path.remove, str(ROOT / "tools/provenance"))
+        from verify_authority_expansion import MIRROR_PROMOTION_RELEASE_TAGS
+
+        # The notes of v0.2.12 and older are published and stay as they are.
+        def version(tag: str) -> tuple[int, ...]:
+            return tuple(int(part) for part in tag[1:].split("."))
+
+        self.assertEqual(release_notes.NO_PARITY_CLAIM,
+                         {tag for tag in MIRROR_PROMOTION_RELEASE_TAGS if version(tag) > (0, 2, 12)})
+        disclaimer = "This release does not claim that Vellum matches Pulp's own UI"
+        for tag, stated in (("v0.2.13", True), ("v0.2.14", False)):
+            with self.subTest(tag=tag):
+                assets = {name.replace("0.2.8", tag[1:]) for name in self.DARWIN_ASSETS}
+                self.assertEqual(disclaimer in release_notes.render(self.REPOSITORY, tag, assets), stated)
 
     def test_six_platform_matrix_links_only_the_final_allowlist(self) -> None:
         import sdk_release_matrix as matrix

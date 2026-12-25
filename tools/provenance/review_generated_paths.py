@@ -72,16 +72,24 @@ def exact_origin_paths(root: Path) -> tuple[set[str], list[str]]:
     return eligible, []
 
 
+def _unique_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """A JSON object whose members are all distinct; a parser keeps only the last of two."""
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        raise ValueError("an object names one member twice")
+    return document
+
+
 def ports_manifest_errors(root: Path) -> list[str]:
     """Fail closed when the manifest no longer covers every active ports.d row."""
     manifest = root / PORTS_MANIFEST
     try:
-        document = json.loads(manifest.read_text(encoding="utf-8"))
+        document = json.loads(manifest.read_text(encoding="utf-8"), object_pairs_hook=_unique_members)
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         return [f"{PORTS_MANIFEST}: cannot read manifest: {exc}"]
     rows = document.get("rows") if isinstance(document, dict) else None
     schema = document.get("schema") if isinstance(document, dict) else None
-    if schema != "vellum.framework-ports-d-manifest.v1" or not isinstance(rows, list):
+    if schema != "vellum.framework-ports-d-manifest.v2" or not isinstance(rows, dict):
         return [f"{PORTS_MANIFEST}: invalid manifest schema"]
 
     row_dir = root / PORTS_ROW_DIR
@@ -97,11 +105,7 @@ def ports_manifest_errors(root: Path) -> list[str]:
         )
     listed: list[str] = []
     errors: list[str] = []
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("file"), str):
-            errors.append(f"{PORTS_MANIFEST}: every row must name a file")
-            continue
-        file = row["file"]
+    for file, digest in rows.items():
         parsed = PurePosixPath(file)
         if (parsed.is_absolute() or any(part in ("", ".", "..") for part in parsed.parts)
                 or not file.startswith(f"{PORTS_ROW_DIR}/")):
@@ -112,12 +116,11 @@ def ports_manifest_errors(root: Path) -> list[str]:
         if not path.is_file() or path.is_symlink():
             errors.append(f"{file}: manifest row is missing or not a regular file")
             continue
-        digest = row.get("sha256")
         actual = hashlib.sha256(path.read_bytes()).hexdigest()
         if digest != actual:
             errors.append(f"{file}: manifest sha256 does not match the active row")
-    if listed != sorted(set(listed)):
-        errors.append(f"{PORTS_MANIFEST}: rows must be unique and sorted")
+    if listed != sorted(listed):
+        errors.append(f"{PORTS_MANIFEST}: rows must be sorted")
     if listed != expected:
         errors.append(f"{PORTS_MANIFEST}: rows do not match the active ports.d inventory")
     return errors
@@ -144,7 +147,12 @@ def declared_generated_entries(root: Path) -> tuple[list[dict], list[str]]:
                     any(part in ("", ".", "..") for part in parsed.parts) or
                     str(parsed) != directory):
                 return [], [f"{CONFIG}: unsafe generated review directory: {directory}"]
-            if not directory.startswith(PLATFORM_PREFIX):
+            # A ledger row stays counted and reviewed. Its directory is declared
+            # only so that Shipyard does not take a new row for a planted file.
+            if directory == PORTS_ROW_DIR:
+                if row.get("exclude") != ["*"]:
+                    return [], [f"{CONFIG}: {PORTS_ROW_DIR} must exclude every file from the exemption"]
+            elif not directory.startswith(PLATFORM_PREFIX):
                 return [], [f"{CONFIG}: generated review directory has no verifier: {directory}"]
         path = row.get("path")
         if isinstance(path, str):

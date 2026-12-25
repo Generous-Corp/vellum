@@ -41,16 +41,19 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import pinned_cmake  # noqa: E402
 from install_core import (  # noqa: E402
     InstallError, NATIVE_HOST_FILES, NATIVE_HOST_IMAGES, RUNTIME_IMAGES_MANIFEST,
     declared_runtime_images, runtime_images,
 )
-from sdk_target_profile import (  # noqa: E402
-    ArtifactError, SdkProfile, sdk_profile, signed_vendor_binaries, universal_leg_profile,
+from sdk_target_profile import (  # noqa: E402,F401  (re-exported for the tests)
+    WEBASSEMBLY_RENDERERS, ArtifactError, SdkProfile, require_sdk_archive_target, sdk_profile, signed_vendor_binaries,
+    universal_leg_profile,
 )
 from sdk_native_binaries import (  # noqa: E402,F401  (re-exported for the tests)
     MACHO_TEMP_ROOT, canonicalize_macho_temp_root, clear_macho_signature_padding, native_identity, normalize_elf_binary,
     normalize_native_binaries, normalize_pe_binary, pe_checksum, target_architecture,
+    check_web_payload_file,
 )
 
 
@@ -195,8 +198,25 @@ def upstream_rmlui_leaks(install_tree: Path) -> list[str]:
     )
 
 
+def package_cmake(repo: Path, target: str, profile: SdkProfile | None, directory: Path) -> str:
+    """The CMake that configures, builds and installs this SDK.
+
+    CMake writes the exported targets files, and their text follows its
+    release. The two published macOS SDKs come from different hosts and are
+    joined into the universal one, so both use the CMake
+    gpu-runtime/cmake-lock.json pins. Every other build uses the one on PATH.
+    """
+
+    if profile is None or not target.startswith("darwin-"):
+        return "cmake"
+    try:
+        return str(pinned_cmake.provide(repo, directory)[0])
+    except (pinned_cmake.PinnedCMakeError, ValueError, EOFError, tarfile.TarError) as error:
+        raise ArtifactError(f"the pinned CMake is unavailable: {error}") from error
+
+
 def remove_install_component(build_dir: Path, install_tree: Path, component: str,
-                             scratch: Path) -> list[str]:
+                             scratch: Path, cmake: str = "cmake") -> list[str]:
     """Remove from install_tree every file one install component installs.
 
     A plain `cmake --install` installs every component. The component is
@@ -209,7 +229,7 @@ def remove_install_component(build_dir: Path, install_tree: Path, component: str
 
     if scratch.exists():
         shutil.rmtree(scratch)
-    run(["cmake", "--install", str(build_dir), "--config", "Release",
+    run([cmake, "--install", str(build_dir), "--config", "Release",
          "--component", component, "--prefix", str(scratch)])
     if not scratch.exists():
         return []
@@ -447,7 +467,9 @@ def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
     ):
         raise ArtifactError("web payload does not match the SDK source commit")
     expected = manifest["files"]
-    actual_names = {path.name for path in source.iterdir() if path.is_file() and path.name != "manifest.json"}
+    if nested := sorted(path.name for path in source.iterdir() if path.is_symlink() or not path.is_file()):
+        raise ArtifactError("web payload carries more than regular files: " + ", ".join(nested))
+    actual_names = {path.name for path in source.iterdir() if path.name != "manifest.json"}
     if actual_names != set(expected):
         raise ArtifactError("web payload files do not match its manifest")
     for name, record in expected.items():
@@ -457,6 +479,7 @@ def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
             record.get("size") != path.stat().st_size
         ):
             raise ArtifactError(f"web payload hash or size mismatch: {name}")
+        check_web_payload_file(path)
     shutil.copytree(source, destination)
 
 
@@ -661,10 +684,14 @@ def emit_provider_dsym(install_tree: Path, output_dir: Path, version: str, targe
         dwarf = temporary / "Contents" / "Resources" / "DWARF" / providers[0].name
         if not dwarf.is_file() or dwarf.stat().st_size == 0:
             raise ArtifactError("dsymutil produced no usable DWARF for the provider")
+        # dsymutil also leaves its relocation map, which only dsymutil reads
+        # back. The release checks admit the DWARF and Info.plist alone.
+        relocations = temporary / "Contents" / "Resources" / "Relocations"
+        if relocations.is_dir():
+            shutil.rmtree(relocations)
         # dsymutil needs the original debug-map paths while it resolves object
         # files, but the resulting DWARF is part of the reproducible sidecar.
-        # The bundle's relocation map records the same root. Normalize it in
-        # every file before validation and archiving.
+        # Normalize them in every file before validation and archiving.
         for path in sorted(temporary.rglob("*")):
             if path.is_file() and not path.is_symlink():
                 canonicalize_macho_temp_root(path)
@@ -893,11 +920,13 @@ def deterministic_build_flags(target: str, temporary: Path,
         return {f"CMAKE_{name}_FLAGS_INIT": "/Brepro" for name in (
             "C", "CXX", "EXE_LINKER", "SHARED_LINKER", "STATIC_LINKER",
         )}
-    path_map_flags = " ".join((
-        f"-ffile-prefix-map={temporary}={canonical_root}",
-        f"-fmacro-prefix-map={temporary}={canonical_root}",
-        f"-fdebug-prefix-map={temporary}={canonical_root}",
-    ))
+    # macOS temporary directories sit under /var, a link to /private/var, and
+    # CMake gives fetched sources the resolved spelling. Map both.
+    path_map_flags = " ".join(
+        f"-f{kind}-prefix-map={root}={canonical_root}"
+        for root in dict.fromkeys((temporary, temporary.resolve()))
+        for kind in ("file", "macro", "debug")
+    )
     flags = {f"CMAKE_{language}_FLAGS": path_map_flags
              for language in ("C", "CXX", "OBJC", "OBJCXX")}
     if target.startswith("linux-"):
@@ -1156,6 +1185,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     verify_cli_identity(repo)
     commit, source_tree_clean = source_identity(repo, args.source_commit, args.allow_dirty)
     target = args.target or target_name()
+    require_sdk_archive_target(target)
     android_options = android_toolchain_options(target, getattr(args, "android_ndk", None))
     skia_archive = args.skia_archive.resolve() if args.skia_archive else None
     profile = sdk_profile(target) if skia_archive else None
@@ -1213,8 +1243,9 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             # per-build temporary root in source, macro, and DWARF paths so the
             # installed binaries do not retain a random TemporaryDirectory name.
             canonical_root = "/vellum-sdk-artifact"
+            cmake = package_cmake(repo, target, profile, temporary / "cmake")
             configure = [
-                "cmake", "-S", str(repo), "-B", str(build_dir),
+                cmake, "-S", str(repo), "-B", str(build_dir),
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DVELLUM_BUILD_TESTS=OFF",
                 "-DVELLUM_BUILD_SMOKE_NATIVE=OFF",
@@ -1247,11 +1278,11 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             # A bare --parallel is unbounded with the Makefiles generator; take the
             # caller's level, else three jobs (the hosted macOS runner's cores).
             jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "").strip() or "3"
-            run(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", jobs])
-            run(["cmake", "--install", str(build_dir), "--config", "Release", "--prefix", str(install_tree)])
+            run([cmake, "--build", str(build_dir), "--config", "Release", "--parallel", jobs])
+            run([cmake, "--install", str(build_dir), "--config", "Release", "--prefix", str(install_tree)])
             if profile and profile.application:
                 remove_install_component(
-                    build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install"
+                    build_dir, install_tree, RMLUI_UPSTREAM_COMPONENT, temporary / "upstream-install", cmake
                 )
             for archive in static_archives(install_tree, target):
                 normalize_static_archive(archive)
@@ -1363,8 +1394,8 @@ def parser() -> argparse.ArgumentParser:
         "--skia-archive",
         type=Path,
         help="compose the target's pinned-Skia profile: on darwin-arm64 the native GPU host, Authoring, "
-             "@vellum/ui and CLI payload (needs --node-binary); on darwin-x64, linux-x64, linux-arm64 and windows-x64 the GPU "
-             "renderer and mirror units only, without Node, including ios-device-arm64 and ios-simulator-arm64",
+             "@vellum/ui and CLI payload (needs --node-binary); on darwin-x64, linux-x64, linux-arm64, windows-x64 "
+             "and windows-arm64 the GPU renderer and mirror units only, without Node, including ios-device-arm64 and ios-simulator-arm64",
     )
     value.add_argument(
         "--web-payload", type=Path,
