@@ -140,7 +140,7 @@ jobs:
           cd "$RUNNER_TEMP" && git clone -q --filter=blob:none https://github.com/Generous-Corp/pulp pulp && cd pulp
           git checkout -q b6b9ec7dcf7e42a2da66449d1a46851fe58a2c72
           git apply --index "$GITHUB_WORKSPACE/.github/closing/pulp.patch"
-          git write-tree; test "$(git write-tree)" = a91ed79c484fe877b971ceb910438ee0c2592b69
+          git write-tree; test "$(git write-tree)" = 2bd4515def2fb0dfdafd8ab30a88afdd7449c245
           git diff --cached --stat
           ./setup.sh --ci --deps-only > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -60 "$RUNNER_TEMP/setup.log"; exit 1; }
 
@@ -200,6 +200,20 @@ jobs:
       - name: Every close under valgrind
         if: ${{ !cancelled() && matrix.arch == 'x64' && steps.pulp.outcome == 'success' }}
         run: bash "$RUNNER_TEMP/close.sh" valgrind 1 valgrind
+
+      - name: Pulp's own closes inside a call, plain and under valgrind
+        if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pulp"
+          cmake --build build --parallel 4 --target pulp-test-vellum-scripted-wiring > "$RUNNER_TEMP/wiring.log" 2>&1 || {
+            grep -nE "error:|FAILED|undefined" "$RUNNER_TEMP/wiring.log" | cut -c1-400 | head -30; exit 1; }
+          exe=$(find build -name pulp-test-vellum-scripted-wiring -type f -perm -u+x | head -1); test -n "$exe"
+          export CI=0 PULP_HEADLESS=0 PULP_TEST_MODE=0 PULP_DISABLE_PLUGIN_EDITOR=0 PULP_EDITOR_PREWARM=1 DISPLAY=:0
+          "$exe" "[close-in-call]" 2>&1 | tee "$RUNNER_TEMP/w.txt" | tail -30; grep -q "All tests passed" "$RUNNER_TEMP/w.txt"; echo "WIRING plain pass"
+          if [ "$ARCH" = x64 ]; then
+            valgrind --smc-check=all --num-callers=40 --undef-value-errors=no --error-exitcode=99 --show-mismatched-frees=no "$exe" "[close-in-call]" 2>&1 | cut -c1-260 | tail -80; echo "WIRING valgrind pass"; fi
 
       - name: Control, only the hand-over removed, must fail
         if: ${{ !cancelled() && steps.pulp.outcome == 'success' }}

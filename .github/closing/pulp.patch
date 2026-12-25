@@ -409,7 +409,7 @@ index e993c20bba..c551e36ac1 100644
  
  A plain `workflow_dispatch` of `build.yml` tests the bare branch head. A head
 diff --git a/integrations/pulp-vellum/include/pulp/vellum/editor.hpp b/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
-index 33e19ffc98..4145b4dab1 100644
+index 33e19ffc98..76fb8d2e95 100644
 --- a/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
 +++ b/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
 @@ -46,6 +46,7 @@
@@ -672,7 +672,7 @@ index 33e19ffc98..4145b4dab1 100644
      }
  
      // Detaching or destroying the host still sends input to the views: held
-@@ -526,15 +595,23 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -526,15 +595,27 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
      //  - input to the root itself; see EditorEnv::owner_reachable()
      //  - from remove_child(): on_cancelled of a gesture in progress, the end of
      //    a drag that started in a removed view, and on_detached()
@@ -685,23 +685,28 @@ index 33e19ffc98..4145b4dab1 100644
 -            return;
 -        while (root_->child_count() > 0) {
 -            auto view = root_->remove_child(root_->child_at(root_->child_count() - 1));
+-            if (view == nullptr)
 +            return true;
 +        const std::shared_ptr<bool> alive = alive_;
 +        Held& held = *held_;
 +        while (held.root->child_count() > 0) {
 +            auto view = held.root->remove_child(held.root->child_at(held.root->child_count() - 1));
-             if (view == nullptr)
-                 break;
--            cut_off_views_.push_back(std::move(view));
-+            held.cut_off_views.push_back(std::move(view));
++            const bool removed = view != nullptr;
++            if (removed)
++                held.cut_off_views.push_back(std::move(view));
++            // Asked first: a callback that destroyed this editor cut the views
++            // off itself, this one included.
 +            if (!*alive)
 +                return false;
++            if (!removed)
+                 break;
+-            cut_off_views_.push_back(std::move(view));
          }
 +        return true;
      }
  
      // A scripted root offers its session through an optional
-@@ -588,6 +665,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -588,6 +669,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
                                view.editor_first_frame_session()
                            } -> std::convertible_to<::vellum::view::ScriptedEditorSession*>;
                        }) {
@@ -709,7 +714,7 @@ index 33e19ffc98..4145b4dab1 100644
              const std::shared_ptr<bool> alive = alive_;
              const std::uint64_t generation = attach_generation_;
              // Still the attachment this task was queued for: not destroyed,
-@@ -643,6 +721,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -643,6 +725,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
          }
      }
  
@@ -717,7 +722,7 @@ index 33e19ffc98..4145b4dab1 100644
      // Ends a deferred open once the root is ready or its timeout has passed.
      // The timeout is measured from attach and checked from idle, so attach
      // itself resumes only a ready root.
-@@ -653,7 +732,10 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -653,7 +736,10 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
          if constexpr (requires(ViewType& view) {
                            { view.editor_content_ready() } -> std::convertible_to<bool>;
                        }) {
@@ -728,7 +733,7 @@ index 33e19ffc98..4145b4dab1 100644
          }
          if (!ready && timeout_applies) {
              std::chrono::milliseconds timeout{500};
-@@ -690,21 +772,41 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -690,21 +776,41 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
          const bool design = has_design_viewport();
          const auto width = design ? view_size_->design_width : size_.width;
          const auto height = design ? view_size_->design_height : size_.height;
@@ -778,7 +783,7 @@ index 33e19ffc98..4145b4dab1 100644
      std::unique_ptr<::vellum::view::PluginViewHost> host_;
      Automation automation_{*this};
      std::optional<format::ViewSize> view_size_;
-@@ -715,6 +817,8 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+@@ -715,6 +821,8 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
      bool presentation_pending_ = false;
      bool presentation_resumed_ = false;
      bool attached_ = false;
@@ -1132,7 +1137,7 @@ index 897641332b..4b6eb6f46a 100644
              add_executable(pulp-test-vellum-scripted-wiring test_scripted_editor_wiring.cpp)
              target_include_directories(pulp-test-vellum-scripted-wiring PRIVATE ${PULP_ROOT_DIR}/test)
 diff --git a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
-index 9b8fef44cc..4afffb6ab0 100644
+index 9b8fef44cc..7e1fd66313 100644
 --- a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
 +++ b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
 @@ -1,9 +1,11 @@
@@ -1205,7 +1210,7 @@ index 9b8fef44cc..4afffb6ab0 100644
          ::vellum::view::PluginViewHost::clear_factory();
      }
  };
-@@ -220,6 +244,245 @@ TEST_CASE("Scripted root forwards surface replacement and unsubscribes on close"
+@@ -220,6 +244,317 @@ TEST_CASE("Scripted root forwards surface replacement and unsubscribes on close"
      REQUIRE(RecordingSession::attachments.size() == 6);
  }
  
@@ -1421,6 +1426,78 @@ index 9b8fef44cc..4afffb6ab0 100644
 +    destroy_in<CalledRoot<false>>(at);
 +    destroy_in<CalledRoot<true>>(at);
 +    CHECK(calls_that_destroyed > 0);
++}
++
++namespace {
++
++// Reports when it leaves the tree.
++class LeavingView final : public ::vellum::view::View {
++  public:
++    LeavingView() {
++        ++live;
++    }
++    ~LeavingView() override {
++        --live;
++    }
++    void on_detached() override {
++        editor_call('l');
++    }
++    static inline int live = 0;
++};
++
++class LeavingRoot final : public ::vellum::view::View {
++  public:
++    explicit LeavingRoot(pulp::vellum::EditorEnv&) {
++        for (int i = 0; i < views; ++i)
++            add_child(std::make_unique<LeavingView>());
++    }
++    static constexpr int views = 3;
++};
++
++} // namespace
++
++// An editor whose plug-in is gone takes its views out of the tree before it
++// detaches, and a view may hear of that and end the editor. Run this under a
++// memory checker too: without one, a use of the destroyed editor can pass.
++TEST_CASE("A view that leaves a closing editor may destroy the editor",
++          "[pulp-vellum][scripted-wiring][close-in-call]") {
++    const char asked = GENERATE('d', 'x');
++    const int leaving = GENERATE(1, 2, 3);
++    CAPTURE(asked, leaving);
++    FactoryReset reset;
++    pulp::state::StateStore store;
++    pulp::format::StateStoreParamPort port(store);
++    Context context(port);
++    Processor processor;
++    RecordingHost* host = nullptr;
++    ::vellum::view::PluginViewHost::set_factory(
++        [&](::vellum::view::View&, const ::vellum::view::PluginViewHost::Options&) {
++            auto result = std::make_unique<RecordingHost>();
++            host = result.get();
++            return result;
++        });
++    REQUIRE(LeavingView::live == 0);
++    auto editor = std::make_unique<pulp::vellum::Editor<LeavingRoot>>(context, processor);
++    REQUIRE(host);
++    REQUIRE(editor->attach({.kind = pulp::format::NativeParentKind::cocoa_view, .handle = host}));
++    int left = 0;
++    int live_when_destroyed = -1;
++    on_editor_call = [&](char call) {
++        if (call != 'l' || !editor || ++left != leaving)
++            return;
++        editor.reset();
++        live_when_destroyed = LeavingView::live;
++    };
++    port.disconnect();
++    auto* const raw = editor.get();
++    if (asked == 'd')
++        raw->detach();
++    else
++        raw->invalidate();
++    CHECK(editor == nullptr);
++    // Every view outlived the editor, and none outlived the call.
++    CHECK(live_when_destroyed == LeavingRoot::views);
++    CHECK(LeavingView::live == 0);
 +}
 +
 +TEST_CASE("A host resize that ends in destroying the session stops there",
