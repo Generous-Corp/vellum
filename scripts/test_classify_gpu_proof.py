@@ -972,6 +972,47 @@ class NoMacStepTests(StepHarness):
         self.commit("no classifier")
         self.assertEqual(self.run_with(MAC_STEP, self.merge_again({"docs/note.md": "y\n"}), **self.ON)[1], "")
 
+    def test_a_rename_a_mode_change_and_a_submodule_are_judged_by_every_path(self) -> None:
+        self.write("scripts/tool.py", "print(1)\n" * 20)
+        self.write("docs/guide.md", "text\n" * 20)
+        self.commit("files")
+
+        def merged(*commands: list[str]) -> str:
+            subprocess.run(["git", "-C", str(self.root), "branch", "-q", "-D", "topic"], capture_output=True)
+            self.git("checkout", "-q", "-b", "topic")
+            for command in commands:
+                self.git(*command)
+            self.git("commit", "-q", "-m", "topic")
+            # Leave the topic clean before main is checked out again.
+            self.git("reset", "-q", "--hard")
+            self.git("checkout", "-q", "main")
+            self.git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+            return self.git("rev-parse", "HEAD")
+
+        head = self.git("rev-parse", "HEAD")
+        link = ["update-index", "--add", "--cacheinfo", f"160000,{head},"]
+        cases = {
+            "off the list, onto it": (["mv", "scripts/tool.py", "docs/tool.py"],),
+            "on the list, off it": (["mv", "docs/guide.md", "graphics/guide.md"],),
+            "a mode change off the list": (["update-index", "--chmod=+x", SDK],),
+            "a submodule off the list": ([*link[:-1], link[-1] + "vendor/lib"],),
+            "a submodule on the list, with its .gitmodules": (
+                [*link[:-1], link[-1] + "docs/lib"],
+                ["config", "-f", ".gitmodules", "submodule.docs/lib.path", "docs/lib"], ["add", ".gitmodules"]),
+        }
+        for name, commands in cases.items():
+            with self.subTest(name):
+                self.git("reset", "-q", "--hard", head)
+                (self.root / "graphics").mkdir(exist_ok=True)
+                sha = merged(*commands)
+                result, output = self.run_with(MAC_STEP, sha, **self.ON)
+                self.assertEqual(output, "", result.stdout)
+                self.assertIn("classifier verdict: mac", result.stdout)
+        # Control: the same harness clears a rename inside the list.
+        self.git("reset", "-q", "--hard", head)
+        sha = merged(["mv", "docs/guide.md", "docs/renamed.md"])
+        self.assertEqual(self.run_with(MAC_STEP, sha, **self.ON)[1], "skip=true\n")
+
     def test_no_other_event_may_go_without_the_mac(self) -> None:
         self.assertIn(f"      - name: {MAC_STEP}\n        id: mac\n"
                       "        if: github.event_name == 'pull_request' && "

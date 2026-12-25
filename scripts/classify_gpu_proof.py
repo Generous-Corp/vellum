@@ -244,8 +244,8 @@ NO_MAC = (
     re.compile(r"authoring/adapters/[^/]+\.js"),
     re.compile(r"authoring/source-(?:detect|router)(?:\.test)?\.js"),
     # All but the C++ generator, the modules it imports, the .fig decoder the
-    # native emit test runs and the two files a native drift test compares; the package's fixtures, which native tests read, are
-    # not here either.
+    # native emit test runs and the two files a native drift test compares; the
+    # package's fixtures, which native tests read, are not here either.
     re.compile(r"packages/vellum-design-ir/package\.json"),
     re.compile(r"packages/vellum-design-ir/(?:bin|scripts)/[^/]+\.m?js"),
     re.compile(r"packages/vellum-design-ir/src/(?!(?:generate-cpp|stable-json|tokens|"

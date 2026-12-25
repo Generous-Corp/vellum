@@ -13,7 +13,9 @@ only when every failed job failed for an infrastructure reason, and never
 again (it declines any run past its first attempt). Second, a defect that only
 the GPU can catch now reaches the queue, so `alarms` reports when, over the
 last day, more than one queue entry was ejected, any queue or main run failed
-at a GPU-only step, or more than one in ten completed queue runs failed. With
+at a GPU-only step, more than one in ten completed queue runs failed, or a
+queue entry failed whose pull request had run no Mac test
+(VELLUM_PR_MAC_SKIP): that alarm names the entry and the failed steps. With
 `--issue` it opens or updates one tracking issue and closes it when the alarms
 clear. Rolling back (VELLUM_PR_GPU_PROOF=full) is documented in
 docs/ci/local-first-actions.md.
@@ -91,6 +93,12 @@ PROOF_JOBS = frozenset({"gpu-macos-arm64", "sterile-consumer"})
 # stopping live groups, and alarms.
 DESTROYED_GROUP_STEP = "Stop a proof whose merge group no longer exists"
 STOPPED_LIMIT = 3
+
+# In a pull-request run that went without a Mac, the first step chose, the
+# second found the choice allowed, and the third, the cheap build, was skipped.
+MAC_CHOICE_STEP = "Choose whether a pull request needs a Mac"
+CHEAP_GUARD_STEP = "Prove the cheap lane was allowed"
+CHEAP_BUILD_STEP = "Build the cheap pull-request slice"
 
 Api = Callable[[str], Any]
 Post = Callable[[str, dict[str, Any] | None], Any]
@@ -176,6 +184,40 @@ def stopped_destroyed_group(jobs: list[dict[str, Any]]) -> bool:
         for job in failed)
 
 
+def ran_no_mac_test(jobs: list[dict[str, Any]]) -> bool:
+    """Whether a pull-request run finished gpu-macos-arm64 without any Mac test."""
+    for job in jobs:
+        if job.get("name") == "gpu-macos-arm64":
+            steps = {step.get("name"): step.get("conclusion") for step in job.get("steps") or []}
+            return (steps.get(MAC_CHOICE_STEP), steps.get(CHEAP_GUARD_STEP), steps.get(CHEAP_BUILD_STEP)) == \
+                ("success", "success", "skipped")
+    return False
+
+
+def entry_ran_no_mac_test(api: Api, repository: str, queue_run: dict[str, Any]) -> bool:
+    """Whether the pull request of a queue run had run no Mac test at the head the queue took.
+
+    The queue commit is a merge, and its second parent is that head.
+    """
+    parents = api(f"repos/{repository}/git/commits/{queue_run['head_sha']}").get("parents", [])
+    if len(parents) != 2:
+        return False
+    runs = api(f"repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
+               f"?event=pull_request&status=success&head_sha={parents[1]['sha']}&per_page=1").get("workflow_runs", [])
+    return bool(runs) and ran_no_mac_test(
+        api(f"repos/{repository}/actions/runs/{runs[0]['id']}/jobs?per_page=100").get("jobs", []))
+
+
+def failed_steps(jobs: list[dict[str, Any]]) -> list[str]:
+    """Every failed step of a run's failed jobs, or the job when no step is marked."""
+    found: list[str] = []
+    for job in jobs:
+        if job.get("conclusion") == "failure":
+            steps = [step.get("name") for step in job.get("steps") or [] if step.get("conclusion") == "failure"]
+            found += [f"{job.get('name')} / {step}" for step in steps] or [str(job.get("name"))]
+    return found
+
+
 def completed_runs(api: Api, repository: str, event: str, since: datetime) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for page in range(1, 11):
@@ -190,8 +232,9 @@ def completed_runs(api: Api, repository: str, event: str, since: datetime) -> li
 
 
 def evaluate(queue_runs: list[dict[str, Any]], main_runs: list[dict[str, Any]],
-             jobs_of: Callable[[int], list[dict[str, Any]]]) -> dict[str, Any]:
-    """The three alarms over completed queue runs and completed pushes to main."""
+             jobs_of: Callable[[int], list[dict[str, Any]]],
+             no_mac: Callable[[dict[str, Any]], bool] = lambda run: False) -> dict[str, Any]:
+    """The alarms over completed queue runs and completed pushes to main."""
     cache: dict[int, list[dict[str, Any]]] = {}
 
     def jobs(run_id: int) -> list[dict[str, Any]]:
@@ -219,7 +262,14 @@ def evaluate(queue_runs: list[dict[str, Any]], main_runs: list[dict[str, Any]],
         for failure in gpu_only_failures(jobs(run["id"])):
             if failure not in main_breaks:
                 escapes.append(f"run {run['id']}: {failure}")
+    # Named whatever step failed and even alone: this is how a wrong entry in
+    # the classifier's NO_MAC list shows itself.
+    unseen = [f"{run.get('html_url') or run['id']} ({run.get('head_branch')}): "
+              + (", ".join(failed_steps(jobs(run["id"]))) or "no failed job")
+              for run in ejected if no_mac(run)]
     alarms = []
+    if unseen:
+        alarms.append("a queue entry failed whose pull request had run no Mac test: " + "; ".join(unseen))
     if len(ejected) > 1:
         alarms.append(f"{len(ejected)} queue entries were ejected in the window (limit 1)")
     if escapes:
@@ -230,7 +280,7 @@ def evaluate(queue_runs: list[dict[str, Any]], main_runs: list[dict[str, Any]],
         alarms.append(f"{len(stopped)} queue proofs stopped as destroyed merge groups "
                       f"(limit {STOPPED_LIMIT}); the stop may be reading live groups as destroyed")
     return {"queue_runs": len(decided), "ejected": len(ejected), "stopped": len(stopped),
-            "gpu_only_escapes": escapes, "alarms": alarms}
+            "gpu_only_escapes": escapes, "no_mac_failures": unseen, "alarms": alarms}
 
 
 def alarms(*, repository: str, hours: int, api: Api, now: datetime | None = None) -> dict[str, Any]:
@@ -239,7 +289,8 @@ def alarms(*, repository: str, hours: int, api: Api, now: datetime | None = None
     main = [run for run in completed_runs(api, repository, "push", since)
             if run.get("head_branch") == "main"]
     return evaluate(queue, main,
-                    lambda run_id: api(f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", []))
+                    lambda run_id: api(f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", []),
+                    lambda run: entry_ran_no_mac_test(api, repository, run))
 
 
 def sync_issue(repository: str, report: dict[str, Any], api: Api, post: Post) -> str:
@@ -249,7 +300,8 @@ def sync_issue(repository: str, report: dict[str, Any], api: Api, post: Post) ->
     body = ("The cheap pull-request lane's alarms fired:\n\n"
             + "\n".join(f"- {line}" for line in report["alarms"])
             + "\n\nRollback: set the repository variable VELLUM_PR_GPU_PROOF to `full` "
-              "(docs/ci/local-first-actions.md).\n\n```json\n"
+              "(docs/ci/local-first-actions.md). For an entry that had run no Mac test, take the file off NO_MAC in "
+              "scripts/classify_gpu_proof.py, or delete the variable VELLUM_PR_MAC_SKIP.\n\n```json\n"
             + json.dumps(report, indent=2, sort_keys=True) + "\n```\n")
     if report["alarms"]:
         if issues:

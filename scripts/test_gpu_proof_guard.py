@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the cheap lane's one retry and its three alarms."""
+"""Tests for the cheap lane's one retry and its alarms."""
 
 from __future__ import annotations
 
@@ -200,6 +200,58 @@ class AlarmTests(unittest.TestCase):
         self.assertEqual(self.evaluate(queue, jobs={50: [self.STOPPED], 51: [both]})["ejected"], 1)
         decide = {"name": "decide", "conclusion": "failure", "steps": []}
         self.assertEqual(self.evaluate(queue, jobs={50: [self.STOPPED, decide], 51: [self.STOPPED]})["ejected"], 1)
+
+    def alarms_with(self, pull_steps, parents=("a" * 40, "b" * 40), pull_runs=({"id": 7},)):
+        """The report over one failed queue entry whose pull-request run had these steps."""
+        base = f"repos/{REPO}/"
+        failed = {**queue_run(50, "failure"), "head_sha": "c" * 40, "head_branch": "gh-readonly-queue/main/pr-12-abc",
+                  "html_url": "https://example.invalid/50"}
+        passed = [queue_run(n, "success") for n in range(1, 40)]
+
+        def api(path):
+            if path.startswith(base + "actions/workflows/gpu-macos.yml/runs?event=merge_group"):
+                return {"workflow_runs": [*passed, failed]}
+            if path.startswith(base + "actions/workflows/gpu-macos.yml/runs?event=push"):
+                return {"workflow_runs": []}
+            if path == base + "git/commits/" + "c" * 40:
+                return {"parents": [{"sha": sha} for sha in parents]}
+            if path.startswith(base + "actions/workflows/gpu-macos.yml/runs?event=pull_request"):
+                self.assertIn(f"head_sha={'b' * 40}", path)
+                return {"workflow_runs": list(pull_runs)}
+            if path.startswith(base + "actions/runs/50/jobs"):
+                return {"jobs": [{"name": "gpu-macos-arm64", "conclusion": "failure",
+                                  "steps": [{"name": "Run the pr-fast tests", "conclusion": "failure"}]}]}
+            if path.startswith(base + "actions/runs/7/jobs"):
+                return {"jobs": [{"name": "gpu-macos-arm64", "conclusion": "success", "steps": [
+                    {"name": name, "conclusion": conclusion} for name, conclusion in pull_steps.items()]}]}
+            raise AssertionError(path)
+        return guard.alarms(repository=REPO, hours=24, api=api)
+
+    NO_MAC = {guard.MAC_CHOICE_STEP: "success", guard.CHEAP_BUILD_STEP: "skipped", guard.CHEAP_GUARD_STEP: "success"}
+
+    def test_one_failed_entry_that_ran_no_mac_test_is_named(self) -> None:
+        report = self.alarms_with(self.NO_MAC)
+        self.assertEqual(report["no_mac_failures"], [
+            "https://example.invalid/50 (gh-readonly-queue/main/pr-12-abc): gpu-macos-arm64 / Run the pr-fast tests"])
+        self.assertEqual(len(report["alarms"]), 1, report)
+        self.assertIn("pr-12-abc", report["alarms"][0])
+
+    def test_an_entry_that_ran_the_mac_tests_adds_no_alarm(self) -> None:
+        for name, steps in {
+            "cheap lane": {**self.NO_MAC, guard.CHEAP_BUILD_STEP: "success"},
+            "proof not needed at all": {guard.MAC_CHOICE_STEP: "skipped", guard.CHEAP_BUILD_STEP: "skipped",
+                                        guard.CHEAP_GUARD_STEP: "skipped"},
+            "full proof": {**self.NO_MAC, guard.CHEAP_GUARD_STEP: "skipped"},
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.alarms_with(steps)["alarms"], [])
+        self.assertEqual(self.alarms_with(self.NO_MAC, pull_runs=())["alarms"], [])
+        self.assertEqual(self.alarms_with(self.NO_MAC, parents=("b" * 40,))["alarms"], [])
+
+    def test_the_steps_it_reads_exist_in_the_workflow(self) -> None:
+        workflow = (Path(guard.__file__).resolve().parents[1] / guard.WORKFLOW_PATH).read_text(encoding="utf-8")
+        for step in (guard.MAC_CHOICE_STEP, guard.CHEAP_GUARD_STEP, guard.CHEAP_BUILD_STEP):
+            self.assertIn(f"      - name: {step}\n", workflow)
 
     def test_more_stops_than_the_limit_alarm(self) -> None:
         queue = [queue_run(n, "success") for n in range(1, 20)]

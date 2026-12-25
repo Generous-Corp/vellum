@@ -349,7 +349,7 @@ whose own tests run in required Linux checks and which no Mac-only test names.
 `scripts/test_classify_gpu_proof.py` compares it with the CMake files,
 `scripts/ci_lanes.json` and what the Mac-only test scripts import and name. It
 does not follow indirect reads, so a failure can still appear first in the
-merge group. To take a file off the Mac, first add its test to
+merge group. The guard below then names it. To take a file off the Mac, first add its test to
 `product-quality`, then list it.
 
 The skip needs `VELLUM_GPU_PR_GATING=merge-queue` and is off while
@@ -366,8 +366,10 @@ a 5xx or refused download). A failure with a defect signature in its log, a
 second attempt and a push are never retried. Every six hours it also checks the
 last day of queue runs and opens, or updates, one tracking issue titled
 "Cheap pull-request lane: alarm" when more than one queue entry was ejected,
-any queue or `main` run failed at a GPU-only step, or more than one in ten
-queue runs failed. The issue closes when the alarms clear. Both live in
+any queue or `main` run failed at a GPU-only step, more than one in ten
+queue runs failed, or a queue entry failed whose pull request had run no Mac
+test. That last alarm names the entry and the failed steps, whatever step it
+was. The issue closes when the alarms clear. Both live in
 `scripts/gpu_proof_guard.py`.
 
 A third job, `main-proof-watch`, watches the full proof of `main` that runs on
