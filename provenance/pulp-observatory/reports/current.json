@@ -15459,11 +15459,59 @@
       ],
       "source_commit": "afa6637ba2abb8f9aa63ab0627cdef0689a2b234",
       "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "rendering",
+      "deadline": "2026-12-29T17:00:00Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "framework-only",
+      "event_id": "vellum-1a016a1b435bf6ba5409046b72752974ed911b1d",
+      "mapped_contracts": [
+        "canvas-kernel"
+      ],
+      "source_commit": "1a016a1b435bf6ba5409046b72752974ed911b1d",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "rendering",
+      "deadline": "2026-12-29T17:00:00Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "framework-only",
+      "event_id": "vellum-acd5344576aae37bf898512feca29542165e60ce",
+      "mapped_contracts": [
+        "canvas-kernel"
+      ],
+      "source_commit": "acd5344576aae37bf898512feca29542165e60ce",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "rendering",
+      "deadline": "2026-12-29T17:00:00Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "framework-only",
+      "event_id": "vellum-d6c66dd69a9ea34ac59e4b4d517f0c919cd8a1ae",
+      "mapped_contracts": [
+        "canvas-kernel"
+      ],
+      "source_commit": "d6c66dd69a9ea34ac59e4b4d517f0c919cd8a1ae",
+      "source_repository": "Generous-Corp/vellum"
+    },
+    {
+      "class": "rendering",
+      "deadline": "2026-12-29T17:00:00Z",
+      "direction": "framework-to-Pulp",
+      "disposition": "framework-only",
+      "event_id": "vellum-f5bdc3f7ae0587d100de2a2787f0a284224f06b6",
+      "mapped_contracts": [
+        "canvas-kernel"
+      ],
+      "source_commit": "f5bdc3f7ae0587d100de2a2787f0a284224f06b6",
+      "source_repository": "Generous-Corp/vellum"
     }
   ],
-  "generated_at": "2026-12-25T02:46:22Z",
+  "generated_at": "2026-12-25T06:38:54Z",
   "health": "pass",
-  "maximum_pending_age_days": 2.067,
+  "maximum_pending_age_days": 2.229,
   "observatory_effort_percent": 0.0,
   "overdue": 0,
   "pending": 10,
