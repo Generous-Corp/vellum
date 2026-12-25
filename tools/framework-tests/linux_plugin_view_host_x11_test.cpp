@@ -616,10 +616,6 @@ FRAMEWORK_TEST(x11_a_closed_editor_gets_no_queued_input) {
     if (!display) return;
     Editor editor(display);
     auto* pad = editor.add<vellum::view::View>({0, 0, 400, 300});
-    // Held by the host alone, so it says when the host is gone.
-    auto token = std::make_shared<int>(0);
-    const std::weak_ptr<int> host_token = token;
-    editor.host->set_resize_callback([held = std::move(token)](uint32_t, uint32_t) {});
     bool closed = false;
     int late = 0;
     pad->on_pointer_event = [&](const vellum::view::MouseEvent& event) {
@@ -627,7 +623,8 @@ FRAMEWORK_TEST(x11_a_closed_editor_gets_no_queued_input) {
         if (closed || !event.is_down) return;
         vellum::view::PluginViewHost::close(std::move(editor.host));
         closed = true;
-        CHECK(!host_token.expired());
+        // Only the host's destructor takes the root off its frame clock.
+        CHECK(editor.root.frame_clock() != nullptr);
     };
     auto* host = editor.host.get();
     const int screen = DefaultScreen(display);
@@ -644,7 +641,7 @@ FRAMEWORK_TEST(x11_a_closed_editor_gets_no_queued_input) {
     }
     CHECK(closed);
     CHECK(late == 0);
-    CHECK(host_token.expired());
+    CHECK(editor.root.frame_clock() == nullptr);
 }
 
 FRAMEWORK_TEST(x11_a_resize_callback_may_destroy_the_editor) {
