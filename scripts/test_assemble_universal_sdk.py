@@ -110,6 +110,38 @@ class UniversalAssemblyTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no pinned-Skia SDK profile"):
             matrix.publication_contract("unknown-cpu")
 
+    def test_finalizer_binds_companions_for_each_published_mac(self):
+        from test_release_dry_run import release_matrix, step_script
+        wrapper = self.root / "python3"
+        calls = self.root / "calls.jsonl"
+        wrapper.write_text(f"#!{sys.executable}\n" +
+            "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "if any(x.endswith(('verify_gpu_runtime_release.py', 'verify_rmlui_sdk_artifact.py')) for x in args):\n"
+            "    with open(os.environ['COMPANION_CALLS'], 'a') as out: out.write(json.dumps(args) + '\\n')\n"
+            "else: os.execv(sys.executable, [sys.executable, *args])\n")
+        wrapper.chmod(0o755)
+        repo = Path(__file__).resolve().parents[1]
+        source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        for universal in (False, True):
+            temp = self.root / str(universal)
+            temp.mkdir()
+            if universal:
+                (temp / "gpu/darwin-universal").mkdir(parents=True)
+            calls.write_text("")
+            env = dict(os.environ, PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}",
+                       RUNNER_TEMP=str(temp), SOURCE_COMMIT=source, RELEASE_VERSION="0.2.14",
+                       RELEASE_MATRIX=release_matrix("darwin-arm64", "darwin-x64"), COMPANION_CALLS=str(calls))
+            for title in ("Bind the gpu-runtime archive to its validated record", "Bind the RmlUi SDK archive to its validated record"):
+                subprocess.run(["bash", "-c", step_script("sdk-release.yml", title)],
+                               cwd=repo, env=env, check=True, capture_output=True)
+            commands = [json.loads(line) for line in calls.read_text().splitlines()]
+            expected = ["darwin-arm64", "darwin-x64"] + (["darwin-universal"] if universal else [])
+            runtime = [row[row.index("--platform") + 1] for row in commands if "--platform" in row]
+            rmlui = [row[row.index("--archive") + 1] for row in commands if "--archive" in row]
+            self.assertEqual(runtime, expected)
+            self.assertEqual(rmlui, [str(temp / "gpu" / target / f"vellum-rmlui-sdk-0.2.14-{target}.tar.gz") for target in expected])
+
     def test_universal_slice_validation_covers_non_sdk_images(self):
         archive_path = self.root / "universal.tar.gz"
         archive(archive_path, {"lib/provider.dylib": b"\xcf\xfa\xed\xfe universal"})
