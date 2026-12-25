@@ -440,6 +440,23 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn(limit, notes)
                 self.assertIn("do not go on using Skia or Dawn", notes)
 
+    def test_the_macos_fixes_and_limits_belong_to_one_release(self) -> None:
+        headings = ("Fixed on macOS:", "Known limits on macOS:")
+
+        def notes(tag: str, names: set[str]) -> str:
+            return release_notes.render(self.REPOSITORY, tag, {name.replace("0.2.8", tag[1:]) for name in names})
+
+        shipped = notes("v0.2.13", self.DARWIN_ASSETS)
+        for text in (*headings, "built with this release no longer do this", "not with VST3 or CLAP",
+                     "tested only under Rosetta", "issues/1585"):
+            self.assertEqual(shipped.count(text), 1, text)
+        # A published release's notes must render again without a change, and a
+        # later release must state its own limits.
+        for tag in ("v0.2.12", "v0.2.14"):
+            for heading in headings:
+                self.assertNotIn(heading, notes(tag, self.DARWIN_ASSETS), tag)
+        self.assertNotIn(headings[1], notes("v0.2.13", {"vellum-sdk-0.2.8-linux-x64.tar.gz"}))
+
     def test_a_release_without_a_parity_record_says_so(self) -> None:
         sys.path.insert(0, str(ROOT / "tools/provenance"))
         self.addCleanup(sys.path.remove, str(ROOT / "tools/provenance"))
