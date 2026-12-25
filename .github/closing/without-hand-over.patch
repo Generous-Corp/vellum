@@ -1,0 +1,1473 @@
+diff --git a/.agents/skills/auv2/SKILL.md b/.agents/skills/auv2/SKILL.md
+index 3317cf9f99..d5c41c849c 100644
+--- a/.agents/skills/auv2/SKILL.md
++++ b/.agents/skills/auv2/SKILL.md
+@@ -333,9 +333,6 @@ per plug-in, and the factory class is exported. Things to keep straight:
+   The request is the session's pending editor-origin request, so the transaction
+   acknowledges it through `set_host_size()`: an editor-asked size is exempt from
+   the editor's own limits, and the frame follows only if the editor took it.
+-- The host may drop the view, or destroy the plug-in, while it resizes. The
+-  `request_resize` hook therefore keeps the view until the caller's autorelease
+-  pool drains, and the session checks that it still exists after the hook.
+ - A host that resizes the container by hand goes through
+   `ContractEditorSession::set_host_size()` in `-setFrameSize:`, as VST3
+   `onSize` and CLAP `set_size` do: the editor takes a size inside its
+diff --git a/.agents/skills/auv3/SKILL.md b/.agents/skills/auv3/SKILL.md
+index 9b2b7a2d35..cb466e2134 100644
+--- a/.agents/skills/auv3/SKILL.md
++++ b/.agents/skills/auv3/SKILL.md
+@@ -1112,9 +1112,6 @@ factory keeps the ViewBridge editor untouched.
+   attach, and the editor's `request_resize` publishes the new size (resizing
+   the controller's view on macOS) and returns true. The view sets its own
+   frame under a guard, so the editor is never echoed its own request.
+-- The host may drop the view, or destroy the plug-in, while it resizes. The
+-  `request_resize` hook therefore keeps the view until the caller's autorelease
+-  pool drains, and the session checks that it still exists after the hook.
+ - **The audio unit closes what the view still holds.** `PulpAudioUnit` owns a
+   `ContractSessionRegistry` (`-pulpContractSessions`), declared after the
+   bridge, and the controller registers each session. A host that releases the
+diff --git a/.agents/skills/view-bridge/SKILL.md b/.agents/skills/view-bridge/SKILL.md
+index 802895ba5e..dcd3a47f3c 100644
+--- a/.agents/skills/view-bridge/SKILL.md
++++ b/.agents/skills/view-bridge/SKILL.md
+@@ -2697,12 +2697,6 @@ is `docs/guides/editor-host-contract.md`. Things that are easy to get wrong:
+ - **`detach()` and `invalidate()` differ.** `detach()` runs while the parent is
+   valid; `invalidate()` means the host already destroyed (or is destroying) the
+   window, so the editor must not touch it or call the host again.
+-- **A host may destroy an editor from inside one of its calls.** In
+-  `pulp::vellum::Editor`, open an `EditorCallScope` first in every function that
+-  runs the root's code, and after that code returns check a copy of `alive_`
+-  before using `this`. `~Editor()` cuts the model, the feed and the session off
+-  and hands the tree over; the case is `[close-in-call]` in
+-  `integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp`.
+ - **`Editor` and `EditorContext` are implemented across a binary boundary.**
+   Appending a virtual later is not free for a prebuilt editor or host. A new
+   host capability goes through `EditorContext::query_extension(id)` (a stable,
+diff --git a/.agents/skills/vst3/SKILL.md b/.agents/skills/vst3/SKILL.md
+index 0f78bf07bc..c6db47f768 100644
+--- a/.agents/skills/vst3/SKILL.md
++++ b/.agents/skills/vst3/SKILL.md
+@@ -1063,9 +1063,6 @@ proves they are still there:
+   plug-in for as long as it runs.
+ - `HostParameterEditBridge` checks `lifetime_` between its own callbacks, and
+   `StateStoreParamPort` checks `Link::connected()` between its store calls.
+-- `terminate_contract_views()` holds a reference to every contract view while it
+-  closes their editors: closing ends a gesture, and a host may release a view in
+-  that `endEdit`.
+ - Code that calls a `StateStore` and may reach the host keeps
+   `StateStore::lifetime()` and checks it before the next use of the store.
+ 
+diff --git a/core/format/include/pulp/format/editor_host.hpp b/core/format/include/pulp/format/editor_host.hpp
+index e10b891149..1a832c74e5 100644
+--- a/core/format/include/pulp/format/editor_host.hpp
++++ b/core/format/include/pulp/format/editor_host.hpp
+@@ -226,7 +226,7 @@ class StateStoreParamPort final : public ParamPort {
+     /// longer than about a second is logged once, so such a hang can be told
+     /// apart.
+     void disconnect();
+-    /// False after `disconnect()`, or once the store is gone.
++    /// False after `disconnect()`.
+     bool connected() const;
+ 
+     /// Gestures this port currently holds open on `id` (0 when none).
+diff --git a/core/format/src/au_v2_contract_view.mm b/core/format/src/au_v2_contract_view.mm
+index b858960bbc..8ee341c953 100644
+--- a/core/format/src/au_v2_contract_view.mm
++++ b/core/format/src/au_v2_contract_view.mm
+@@ -343,9 +343,10 @@ - (void)keyUp:(NSEvent*)event {
+ - (void)dealloc {
+     // The host dropped the view: an orderly close, so the container is still
+     // a valid parent while the editor detaches.
+-    // Taken first: a view that is deallocating answers no resize request.
+-    if (const auto session = std::move(_session))
+-        session->detach();
++    if (_session) {
++        _session->detach();
++        _session.reset();
++    }
+     [super dealloc];
+ }
+ 
+@@ -399,10 +400,6 @@ - (NSView*)uiViewForAudioUnit:(AudioUnit)inAU withSize:(NSSize)inPreferredSize {
+     // The view owns the session, so it outlives every hook call.
+     hooks.request_resize = [view](const format::EditorSize& requested) {
+         // AU v2 has no resize request: the host follows the view's frame.
+-        if ([view session] == nullptr)
+-            return false;
+-        // The host may drop the view while it resizes.
+-        [[view retain] autorelease];
+         return [view requestEditorSize:requested];
+     };
+     auto session = format::ContractEditorSession::create(*ctx.processor, *ctx.store, *factory,
+diff --git a/core/format/src/au_v3_contract_view.mm b/core/format/src/au_v3_contract_view.mm
+index 3279c03909..98e025a0a9 100644
+--- a/core/format/src/au_v3_contract_view.mm
++++ b/core/format/src/au_v3_contract_view.mm
+@@ -56,10 +56,6 @@ + (instancetype)openViewForProcessor:(pulp::format::Processor*)processor
+ #endif
+     // The view owns the session, so it outlives every hook call.
+     hooks.request_resize = [view](const pulp::format::EditorSize& requested) {
+-        if (view->_resizeRequest == nil)
+-            return false;
+-        // The host may drop the view, or close it, while it resizes.
+-        [[view retain] autorelease];
+         return [view requestEditorSize:CGSizeMake(requested.width, requested.height)];
+     };
+     auto session =
+@@ -104,11 +100,12 @@ + (instancetype)openViewForProcessor:(pulp::format::Processor*)processor
+ }
+ 
+ - (void)closeEditor {
+-    // First: a view that is closing answers no resize request.
++    if (_session) {
++        _session->detach();
++        _session.reset();
++    }
+     [_resizeRequest release];
+     _resizeRequest = nil;
+-    if (const auto session = std::move(_session))
+-        session->detach();
+ }
+ 
+ - (void)dealloc {
+@@ -152,10 +149,7 @@ - (BOOL)requestEditorSize:(CGSize)size {
+         return NO;
+     const BOOL previous = _applyingEditorSize;
+     _applyingEditorSize = YES;
+-    // Kept while it runs: the host may close this view in it.
+-    PulpAUv3ContractResizeRequest request = [_resizeRequest retain];
+-    const BOOL accepted = request(size);
+-    [request release];
++    const BOOL accepted = _resizeRequest(size);
+     _applyingEditorSize = previous;
+     if (accepted) {
+         // The host decides the view's size: follow its container once it has
+diff --git a/core/format/src/contract_editor_session.cpp b/core/format/src/contract_editor_session.cpp
+index cd13ea46cd..f4ee233cf4 100644
+--- a/core/format/src/contract_editor_session.cpp
++++ b/core/format/src/contract_editor_session.cpp
+@@ -178,13 +178,7 @@ class ContractEditorSession::Context final : public EditorContext {
+         const auto request_id = ++resize_request_id_;
+         pending_resize_ = size;
+         session_.cancel_snap_request();
+-        // The host may close the editor in the hook, and this context goes with
+-        // it, also when the session stays.
+-        const std::weak_ptr<const bool> alive = alive_;
+-        const auto request = hooks_.request_resize;
+-        const bool accepted = request(size);
+-        if (alive.expired())
+-            return false;
++        const bool accepted = hooks_.request_resize(size);
+         if (!accepted && resize_request_id_ == request_id)
+             pending_resize_ = previous_request;
+         return accepted;
+@@ -210,14 +204,12 @@ class ContractEditorSession::Context final : public EditorContext {
+     bool request_correction(const EditorSize& size) {
+         // The editor already took this size. A correction is not a new
+         // editor-origin request and must not grant a future resize exemption.
+-        const auto request = hooks_.request_resize;
+-        return !owner_gone_.load() && request && request(size);
++        return !owner_gone_.load() && hooks_.request_resize && hooks_.request_resize(size);
+     }
+     bool host_action(const HostActionRequest& request) override {
+         if (owner_gone_.load())
+             return false;
+-        const auto act = hooks_.host_action;
+-        return act ? act(request) : false;
++        return hooks_.host_action ? hooks_.host_action(request) : false;
+     }
+     void owner_gone() {
+         owner_gone_.store(true);
+@@ -250,7 +242,6 @@ class ContractEditorSession::Context final : public EditorContext {
+     NativeSurfaceHostState native_surface_;
+     std::unique_ptr<SessionVisualPort> visuals_;
+     std::atomic<bool> owner_gone_{false};
+-    std::shared_ptr<const bool> alive_ = std::make_shared<const bool>(true);
+ };
+ 
+ ContractSessionRegistry::~ContractSessionRegistry() {
+@@ -417,8 +408,6 @@ void ContractEditorSession::detach() {
+         return;
+     if (editor_ && attached_)
+         editor_->detach();
+-    if (alive.expired())
+-        return;
+     visible_ = true;
+     attached_ = false;
+ }
+@@ -444,8 +433,6 @@ void ContractEditorSession::invalidate() {
+         return;
+     if (editor_)
+         editor_->invalidate();
+-    if (alive.expired())
+-        return;
+     visible_ = true;
+     attached_ = false;
+     destroy_editor();
+@@ -658,11 +645,8 @@ void ContractEditorSession::visibility_changed(bool visible) {
+     // last, so the tick that follows finds the editor ready.
+     if (!visible)
+         visible_ = false;
+-    const std::weak_ptr<const bool> alive = alive_;
+     if (editor_)
+         editor_->visibility_changed(visible);
+-    if (alive.expired())
+-        return;
+     if (visible)
+         visible_ = true;
+     // Showing ticks at once: whatever changed while hidden (parameters, size,
+diff --git a/core/format/src/editor_host.cpp b/core/format/src/editor_host.cpp
+index 793e78da7e..ea3474f246 100644
+--- a/core/format/src/editor_host.cpp
++++ b/core/format/src/editor_host.cpp
+@@ -103,10 +103,6 @@ struct StateStoreParamPort::Link {
+     mutable std::recursive_mutex mutex;
+     mutable std::condition_variable_any idle;
+     state::StateStore* store = nullptr;
+-    // A host that closes the editor first and then destroys the plug-in leaves
+-    // no session to disconnect the port, so a call still running must learn from
+-    // the store itself that it is gone.
+-    std::weak_ptr<const void> store_lifetime;
+     mutable int users = 0;
+     // The port is gone. Its store may live on.
+     bool closed = false;
+@@ -124,7 +120,7 @@ struct StateStoreParamPort::Link {
+         state::StateStore* current = nullptr;
+         {
+             std::lock_guard lock(mutex);
+-            if (!connected())
++            if (store == nullptr)
+                 return false;
+             current = store;
+             ++users;
+@@ -142,17 +138,17 @@ struct StateStoreParamPort::Link {
+     }
+ 
+     // Whether the store may still be used. False inside a store call whose host
+-    // callback disconnected the port or destroyed the store.
++    // callback disconnected the port: the store may be gone by then.
+     bool connected() const {
+         std::lock_guard lock(mutex);
+-        return store != nullptr && !store_lifetime.expired();
++        return store != nullptr;
+     }
+ 
+     // Take one gesture lease off the ledger. Nothing once disconnected: then
+     // disconnect() ends them.
+     std::optional<state::ParamID> take_held() {
+         std::lock_guard lock(mutex);
+-        if (!connected() || held.empty())
++        if (store == nullptr || held.empty())
+             return std::nullopt;
+         const auto first = held.begin();
+         const state::ParamID id = first->first;
+@@ -170,7 +166,6 @@ struct StateStoreParamPort::Link {
+ StateStoreParamPort::StateStoreParamPort(state::StateStore& store)
+     : link_(std::make_shared<Link>()) {
+     link_->store = &store;
+-    link_->store_lifetime = store.lifetime();
+     const auto all = store.all_params();
+     link_->infos.assign(all.begin(), all.end());
+     const auto groups = store.all_groups();
+@@ -226,7 +221,7 @@ void StateStoreParamPort::begin(state::ParamID id) {
+         store.flush_deferred_gesture_release(id);
+         {
+             std::lock_guard lock(link->mutex);
+-            if (link->closed || !link->connected())
++            if (link->closed || link->store == nullptr)
+                 return;
+             ++link->held[id];
+         }
+@@ -367,7 +362,7 @@ void StateStoreParamPort::disconnect() {
+         tokens = std::move(link->tokens);
+         link->tokens.clear();
+     }
+-    if (store == nullptr || link->store_lifetime.expired())
++    if (store == nullptr)
+         return;
+     // The host may destroy the plug-in, and with it the store, in an end
+     // callback.
+@@ -380,7 +375,8 @@ void StateStoreParamPort::disconnect() {
+ }
+ 
+ bool StateStoreParamPort::connected() const {
+-    return link_->connected();
++    std::lock_guard lock(link_->mutex);
++    return link_->store != nullptr;
+ }
+ 
+ int StateStoreParamPort::open_gestures(state::ParamID id) const {
+diff --git a/core/format/src/vst3_adapter.cpp b/core/format/src/vst3_adapter.cpp
+index d64bad8614..3dc18b9f0f 100644
+--- a/core/format/src/vst3_adapter.cpp
++++ b/core/format/src/vst3_adapter.cpp
+@@ -386,14 +386,8 @@ void PulpVst3Processor::forget_contract_view(ContractPlugView* view) {
+ void PulpVst3Processor::terminate_contract_views() {
+     auto views = std::move(contract_views_);
+     contract_views_.clear();
+-    // Closing an editor ends its gestures, and the host may release any of
+-    // these views in that callback.
+-    for (auto* view : views)
+-        view->addRef();
+     for (auto* view : views)
+         view->owner_terminated();
+-    for (auto* view : views)
+-        view->release();
+ }
+ 
+ bool PulpVst3Processor::contract_host_action(const HostActionRequest& request) {
+diff --git a/docs/guides/editor-host-contract.md b/docs/guides/editor-host-contract.md
+index 3a56614978..8c2282bde0 100644
+--- a/docs/guides/editor-host-contract.md
++++ b/docs/guides/editor-host-contract.md
+@@ -436,14 +436,6 @@ removes what it added. `invalidate()` is the host-driven path: the window is
+ already gone or about to be destroyed by the host, so the editor drops every
+ reference without touching it and makes no further host calls.
+ 
+-The host may destroy the editor from inside one of the editor's own calls, for
+-example in the callback of a parameter the editor is setting. A Vellum editor
+-(`pulp::vellum::Editor`) then leaves the window and lets go of the parameters at
+-once, and destroys its views when the call has returned. The processor, the
+-ports and the context may be gone by then, so a view's destructor must not use
+-them. A host must not unload the plug-in's binary before its own call into the
+-editor has returned.
+-
+ ## Native parents
+ 
+ `NativeParent` carries a `kind` and a handle: `cocoa_view` (`NSView*`),
+diff --git a/integrations/pulp-vellum/include/pulp/vellum/editor.hpp b/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
+index 4145b4dab1..2f396a7b9b 100644
+--- a/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
++++ b/integrations/pulp-vellum/include/pulp/vellum/editor.hpp
+@@ -46,7 +46,6 @@
+ #endif
+ #include <vellum/graphics/dawn_native_bootstrap.hpp>
+ #include <vellum/view/view.hpp>
+-#include <vellum/view/view_lifecycle.hpp>
+ 
+ #include <chrono>
+ #include <concepts>
+@@ -195,7 +194,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+     template <typename MakeRoot>
+     Editor(format::EditorContext& context, std::string_view bundle_id, MakeRoot make_root,
+            std::optional<std::uint32_t> background = std::nullopt)
+-        : held_(std::make_unique<Held>(context)),
++        : model_(context.params()), env_{context, model_, nullptr},
+           keys_after_native_pass_(
+               context.query_extension(format::editor_keys_after_native_pass_extension_id) !=
+               nullptr) {
+@@ -275,33 +274,14 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+     }
+ 
+   public:
+-    // A host may close the editor from inside one of the editor's own calls, for
+-    // example in the callback of a parameter its script just set. The window, the
+-    // parameters and the script are cut off now. The native host and the tree are
+-    // handed over, so they are destroyed once the outermost such call has
+-    // returned, or here when there is none. After this the context, the ports,
+-    // the processor and the host's window may all go away: a root's destructor
+-    // must not use them.
+-    //
+-    // The root goes after the host, and its teardown can still repaint: a
+-    // ScriptedUiSession quarantines its realm and requests a frame. A host is
+-    // not required to clear the root's pointer to it, so invalidate() does.
++    // The root is destroyed after the host (member order), and its teardown
++    // can still repaint: a ScriptedUiSession quarantines its realm and
++    // requests a frame. A host is not required to clear the root's pointer to
++    // it, so clear it here before the host goes away.
+     ~Editor() override {
++        *alive_ = false;
+         detach();
+         invalidate();
+-        *alive_ = false;
+-        if constexpr (offers_session) {
+-            if (root_ != nullptr)
+-                if (::vellum::view::ScriptedEditorSession* session =
+-                        root_->editor_first_frame_session())
+-                    session->release_root();
+-        }
+-        held_->model.cut_off();
+-        if (visual_feed_ != nullptr)
+-            visual_feed_->cut_off();
+-        // Still here when editor_closing() ended this editor in its own invalidate().
+-        ::vellum::view::EditorCallScope::release(std::move(host_));
+-        ::vellum::view::EditorCallScope::release(std::move(held_));
+     }
+ 
+     /// True when the root reports, through an optional
+@@ -338,14 +318,10 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         if (host_ == nullptr || handle == nullptr || !supports_parent(parent.kind) || attached_ ||
+             closing_)
+             return false;
+-        // The open runs the root's own code, and the host may close this editor
+-        // from inside it.
+-        const ::vellum::view::EditorCallScope call;
+-        const std::shared_ptr<bool> alive = alive_;
+         // The start of an editor open, for a trace that compares editor stacks;
+         // Vellum's host marks the other end with `editor_first_present`.
+         PULP_TRACE_INSTANT("render", "editor_attach_begin");
+-        if (!host_->try_attach_to_parent(handle) || !*alive || host_ == nullptr)
++        if (!host_->try_attach_to_parent(handle))
+             return false;
+         if (!env_.lifetime_) {
+             env_.lifetime_ = std::make_shared<EditorEnv::Attachment>();
+@@ -361,8 +337,6 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         bool attach_skipped_present = false;
+         if constexpr (requires(ViewType& view) { view.editor_opened(); }) {
+             root_->editor_opened();
+-            if (!*alive || !attached_ || host_ == nullptr)
+-                return false;
+             // Present the opened tree before attach returns. A host that
+             // takes caller_presents_first_frame painted nothing when it
+             // parented the view, so this is the open's only frame; an older
+@@ -374,50 +348,37 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+                     kSkipAttachPresentWhenSettling && first_frame_settle_wanted();
+                 if (!attach_skipped_present)
+                     host_->present_first_frame();
+-                // Presenting lays the tree out, which can run its callbacks.
+-                if (!*alive || !attached_)
+-                    return false;
+             }
+         }
+         if (defers_presentation_ && !presentation_resumed_) {
+             presentation_pending_ = true;
+             attached_at_ = std::chrono::steady_clock::now();
+             resume_presentation_when_ready(/*timeout_applies=*/false);
+-            if (!*alive || !attached_)
+-                return false;
+         }
+         // Whether or not the root has editor_opened(), and whether its
+         // presentation is deferred: the session hook alone opts in.
+         if (first_frame_settle_wanted())
+             schedule_first_frame_settle(attach_skipped_present);
+-        return *alive && attached_;
++        return attached_;
+     }
+ 
+     void detach() override {
+         if (!attached_)
+             return;
+-        const ::vellum::view::EditorCallScope call;
+-        if (close_attachment() && cut_off_views() && host_ != nullptr)
++        close_attachment();
++        cut_off_views();
++        if (host_ != nullptr)
+             host_->detach();
+     }
+ 
+     void invalidate() override {
+         if (std::exchange(invalidated_, true))
+             return;
+-        const ::vellum::view::EditorCallScope call;
+-        if (!close_attachment() || !cut_off_views())
+-            return;
++        close_attachment();
++        cut_off_views();
+         if (host_ != nullptr && root_->plugin_view_host() == host_.get())
+             root_->set_plugin_view_host(nullptr);
+-        if (host_ == nullptr)
+-            return;
+-        // PluginViewHost::close(), but handed over before it detaches: a callback
+-        // in that may destroy this editor, and the host has to go before the tree.
+-        ::vellum::view::PluginViewHost& host = *host_;
+-        ::vellum::view::EditorCallScope::release(std::move(host_));
+-        host.set_resize_callback({});
+-        host.detach();
+-        host.set_idle_callback({});
++        host_.reset();
+     }
+ 
+     format::EditorSize size() const override {
+@@ -430,14 +391,10 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         size_ = size;
+         if (view_size_)
+             format::detail::clamp_to_hints(*view_size_, size_.width, size_.height);
+-        const ::vellum::view::EditorCallScope call;
+-        const std::shared_ptr<bool> alive = alive_;
+         layout_root();
+-        if (!*alive)
+-            return false;
+         if (host_ != nullptr)
+-            host_->set_size(size_.width, size_.height); // may paint, and call the host
+-        return *alive;
++            host_->set_size(size_.width, size_.height);
++        return true;
+     }
+ 
+     format::ViewSize size_hints() const override {
+@@ -454,21 +411,15 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+     void idle() override {
+         if (!env_.lifetime_)
+             return;
+-        const ::vellum::view::EditorCallScope call;
+-        const std::shared_ptr<bool> alive = alive_;
+         // ContractEditorSession pumps ParamPort listeners before this call.
+         if constexpr (requires(ViewType& view) { view.editor_idle(); }) {
+             if (root_ != nullptr)
+                 root_->editor_idle();
+-            if (!*alive)
+-                return;
+         }
+         if (host_ == nullptr)
+             return;
+         if (presentation_pending_)
+             resume_presentation_when_ready(/*timeout_applies=*/true);
+-        if (!*alive || host_ == nullptr)
+-            return;
+         // View damage already marks the frame as needed through PluginViewHost.
+         bool published = false;
+         for (std::size_t i = 0; i < visual_publish_counts_.size(); ++i) {
+@@ -499,7 +450,6 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+     format::KeyDisposition offer_key(const format::EditorKeyEvent& event) override {
+         if (invalidated_ || root_ == nullptr)
+             return format::KeyDisposition::forward;
+-        const ::vellum::view::EditorCallScope call;
+         return offer_editor_key(*root_, event, !keys_after_native_pass_);
+     }
+ 
+@@ -518,15 +468,9 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         explicit Automation(Editor& editor) : editor_(editor) {}
+ 
+         bool capture_png(std::vector<std::uint8_t>& png) override {
+-            if (editor_.host_ == nullptr)
++            if (editor_.host_ == nullptr || !editor_.host_->present_first_frame())
+                 return false;
+-            const ::vellum::view::EditorCallScope call;
+-            // Presenting can close the editor, and this object with it.
+-            const std::shared_ptr<bool> alive = editor_.alive_;
+-            ::vellum::view::PluginViewHost& host = *editor_.host_;
+-            if (!host.present_first_frame() || !*alive || editor_.host_ == nullptr)
+-                return false;
+-            png = host.capture_back_buffer_png();
++            png = editor_.host_->capture_back_buffer_png();
+             return !png.empty();
+         }
+ 
+@@ -557,7 +501,6 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+             if (editor_.root_ == nullptr || editor_.invalidated_)
+                 return format::AutomationResult::failure(format::AutomationStatus::no_editor,
+                                                          "the editor is closed");
+-            const ::vellum::view::EditorCallScope call;
+             return detail::inject_view_input(*editor_.root_, request_json);
+         }
+ 
+@@ -565,23 +508,18 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         Editor& editor_;
+     };
+ 
+-    // False when the root's editor_closing() destroyed this editor.
+-    [[nodiscard]] bool close_attachment() {
++    void close_attachment() {
+         ++attach_generation_;
+         presentation_pending_ = false;
+         if (env_.lifetime_)
+             env_.lifetime_->open = false;
+         env_.lifetime_.reset();
+         if (!std::exchange(attached_, false))
+-            return true;
+-        const std::shared_ptr<bool> alive = alive_;
++            return;
+         closing_ = true;
+         if constexpr (requires(ViewType& view) { view.editor_closing(); })
+             root_->editor_closing();
+-        if (!*alive)
+-            return false;
+         closing_ = false;
+-        return true;
+     }
+ 
+     // Detaching or destroying the host still sends input to the views: held
+@@ -595,23 +533,15 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+     //  - input to the root itself; see EditorEnv::owner_reachable()
+     //  - from remove_child(): on_cancelled of a gesture in progress, the end of
+     //    a drag that started in a removed view, and on_detached()
+-    //
+-    // False when one of those callbacks destroyed this editor. The caller's
+-    // EditorCallScope keeps `held` until then.
+-    [[nodiscard]] bool cut_off_views() {
++    void cut_off_views() {
+         if (root_ == nullptr || env_.owner_reachable())
+-            return true;
+-        const std::shared_ptr<bool> alive = alive_;
+-        Held& held = *held_;
+-        while (held.root->child_count() > 0) {
+-            auto view = held.root->remove_child(held.root->child_at(held.root->child_count() - 1));
++            return;
++        while (root_->child_count() > 0) {
++            auto view = root_->remove_child(root_->child_at(root_->child_count() - 1));
+             if (view == nullptr)
+                 break;
+-            held.cut_off_views.push_back(std::move(view));
+-            if (!*alive)
+-                return false;
++            cut_off_views_.push_back(std::move(view));
+         }
+-        return true;
+     }
+ 
+     // A scripted root offers its session through an optional
+@@ -665,7 +595,6 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+                               view.editor_first_frame_session()
+                           } -> std::convertible_to<::vellum::view::ScriptedEditorSession*>;
+                       }) {
+-            const ::vellum::view::EditorCallScope call;
+             const std::shared_ptr<bool> alive = alive_;
+             const std::uint64_t generation = attach_generation_;
+             // Still the attachment this task was queued for: not destroyed,
+@@ -721,7 +650,6 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         }
+     }
+ 
+-    // May close or destroy this editor, so a caller checks `alive_` afterwards.
+     // Ends a deferred open once the root is ready or its timeout has passed.
+     // The timeout is measured from attach and checked from idle, so attach
+     // itself resumes only a ready root.
+@@ -732,10 +660,7 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         if constexpr (requires(ViewType& view) {
+                           { view.editor_content_ready() } -> std::convertible_to<bool>;
+                       }) {
+-            const std::shared_ptr<bool> alive = alive_;
+             ready = static_cast<bool>(root_->editor_content_ready());
+-            if (!*alive || !presentation_pending_ || host_ == nullptr)
+-                return;
+         }
+         if (!ready && timeout_applies) {
+             std::chrono::milliseconds timeout{500};
+@@ -772,41 +697,21 @@ class Editor final : public format::Editor, public format::EditorAttachDiagnosti
+         const bool design = has_design_viewport();
+         const auto width = design ? view_size_->design_width : size_.width;
+         const auto height = design ? view_size_->design_height : size_.height;
+-        // Either call can run a callback that destroys this editor. Its caller's
+-        // EditorCallScope keeps the root.
+-        ViewType& root = *root_;
+-        root.set_bounds({0, 0, static_cast<float>(width), static_cast<float>(height)});
++        root_->set_bounds({0, 0, static_cast<float>(width), static_cast<float>(height)});
+         // Under a design viewport the root keeps its authored size at every
+         // host size, so a live resize leaves the tree's geometry unchanged and
+         // needs no pass; a new root size or any layout change since the last
+         // pass still gets one.
+-        root.layout_children_if_needed();
++        root_->layout_children_if_needed();
+     }
+ 
+-    // The tree and what it refers to, in one piece so that it can outlive this
+-    // editor (see ~Editor()). Destroyed in reverse order, the root first.
+-    struct Held {
+-        explicit Held(format::EditorContext& context)
+-            : model(context.params()), env(context, model) {}
+-        ParamPortModel model;
+-        std::unique_ptr<VisualPortFeed> visual_feed;
+-        EditorEnv env;
+-        // Views cut_off_views() took out of the root; destroyed after it.
+-        std::vector<std::unique_ptr<::vellum::view::View>> cut_off_views;
+-        std::unique_ptr<ViewType> root;
+-    };
+-    // Whether the root offers its session (see first_frame_settle_wanted()).
+-    static constexpr bool offers_session = requires(ViewType& view) {
+-        {
+-            view.editor_first_frame_session()
+-        } -> std::convertible_to<::vellum::view::ScriptedEditorSession*>;
+-    };
+-
+-    std::unique_ptr<Held> held_;
+-    EditorEnv& env_ = held_->env;
+-    std::unique_ptr<ViewType>& root_ = held_->root;
+-    std::unique_ptr<VisualPortFeed>& visual_feed_ = held_->visual_feed;
++    ParamPortModel model_;
++    std::unique_ptr<VisualPortFeed> visual_feed_;
+     std::vector<std::uint32_t> visual_publish_counts_;
++    EditorEnv env_;
++    // Views cut_off_views() took out of the root; destroyed after it.
++    std::vector<std::unique_ptr<::vellum::view::View>> cut_off_views_;
++    std::unique_ptr<ViewType> root_;
+     std::unique_ptr<::vellum::view::PluginViewHost> host_;
+     Automation automation_{*this};
+     std::optional<format::ViewSize> view_size_;
+diff --git a/integrations/pulp-vellum/include/pulp/vellum/param_port_model.hpp b/integrations/pulp-vellum/include/pulp/vellum/param_port_model.hpp
+index daf534370c..eaeb43745a 100644
+--- a/integrations/pulp-vellum/include/pulp/vellum/param_port_model.hpp
++++ b/integrations/pulp-vellum/include/pulp/vellum/param_port_model.hpp
+@@ -25,8 +25,8 @@
+ ///   `StateStore::displayed_modulation`; without it nothing is modulated.
+ ///
+ /// Threading: main (UI) thread only, like the port it wraps. The model must
+-/// not outlive the port unless `cut_off()` was called first. A disconnected port
+-/// refuses every call and the model then does nothing.
++/// not outlive the port, or must be destroyed after the port is disconnected;
++/// a disconnected port refuses every call and the model then does nothing.
+ 
+ #include <pulp/format/editor_host.hpp>
+ #include <pulp/state/parameter.hpp>
+@@ -60,7 +60,7 @@ class ParamPortModel final : public ::vellum::value::ParamModel {
+         ModulationReader modulation;
+     };
+ 
+-    /// The port must outlive the model, or the call to `cut_off()`.
++    /// The port must outlive the model.
+     explicit ParamPortModel(format::ParamPort& port, Options options = {});
+     ~ParamPortModel() override;
+ 
+@@ -85,12 +85,6 @@ class ParamPortModel final : public ::vellum::value::ParamModel {
+     [[nodiscard]] std::optional<double>
+     modulated_normalized(::vellum::value::ParamHandle param) override;
+ 
+-    /// End every gesture this model holds and let go of the port, which may be
+-    /// destroyed once this returns. Every call on the model then does nothing.
+-    /// For an editor that is closed from inside one of its own calls, whose
+-    /// views still hold the model until that call has returned.
+-    void cut_off();
+-
+     /// The Pulp parameter behind a handle this model issued, for glue code.
+     [[nodiscard]] std::optional<state::ParamID>
+     param_id(::vellum::value::ParamHandle param) const noexcept;
+@@ -106,7 +100,7 @@ class ParamPortModel final : public ::vellum::value::ParamModel {
+     [[nodiscard]] const Entry* find(::vellum::value::ParamHandle param) const noexcept;
+     void on_port_change(state::ParamID id, float plain_value);
+ 
+-    format::ParamPort* port_; // null once cut off
++    format::ParamPort& port_;
+     Options options_;
+     std::vector<Entry> entries_;
+     std::unordered_map<state::ParamID, std::uint32_t> index_by_id_;
+diff --git a/integrations/pulp-vellum/include/pulp/vellum/visual_port_feed.hpp b/integrations/pulp-vellum/include/pulp/vellum/visual_port_feed.hpp
+index 6234ca4e70..355d00a848 100644
+--- a/integrations/pulp-vellum/include/pulp/vellum/visual_port_feed.hpp
++++ b/integrations/pulp-vellum/include/pulp/vellum/visual_port_feed.hpp
+@@ -30,13 +30,8 @@ class VisualPortFeed final : public ::vellum::value::ValueFeed {
+     /// bound of Pulp's events channels (`dataplane::EventFrame::kMaxEvents`).
+     static constexpr std::size_t kMaxEventsPerRead = 1024;
+ 
+-    /// The port must outlive the feed, or the call to `cut_off()`.
+-    explicit VisualPortFeed(format::VisualPort& port) noexcept : port_(&port) {}
+-
+-    /// Let go of the port. The feed then has no channels.
+-    void cut_off() noexcept {
+-        port_ = nullptr;
+-    }
++    /// The port must outlive the feed.
++    explicit VisualPortFeed(format::VisualPort& port) noexcept : port_(port) {}
+ 
+     [[nodiscard]] std::size_t channel_count() const noexcept override;
+     [[nodiscard]] ::vellum::value::ChannelInfo channel(std::size_t index) const noexcept override;
+@@ -49,7 +44,7 @@ class VisualPortFeed final : public ::vellum::value::ValueFeed {
+     [[nodiscard]] std::uint32_t publish_count(std::size_t index) const noexcept override;
+ 
+   private:
+-    format::VisualPort* port_; // null once cut off
++    format::VisualPort& port_;
+ };
+ 
+ } // namespace pulp::vellum
+diff --git a/integrations/pulp-vellum/src/param_port_model.cpp b/integrations/pulp-vellum/src/param_port_model.cpp
+index 66a69244e0..0dc52859e6 100644
+--- a/integrations/pulp-vellum/src/param_port_model.cpp
++++ b/integrations/pulp-vellum/src/param_port_model.cpp
+@@ -3,8 +3,6 @@
+ #include <pulp/vellum/mapping.hpp>
+ #include <pulp/runtime/log.hpp>
+ 
+-#include <vellum/view/view_lifecycle.hpp>
+-
+ #include <algorithm>
+ #include <cmath>
+ #include <utility>
+@@ -30,8 +28,8 @@ struct ParamPortModel::ListenerSet {
+ };
+ 
+ ParamPortModel::ParamPortModel(format::ParamPort& port, Options options)
+-    : port_(&port), options_(std::move(options)), listeners_(std::make_shared<ListenerSet>()) {
+-    const auto params = port_->params();
++    : port_(port), options_(std::move(options)), listeners_(std::make_shared<ListenerSet>()) {
++    const auto params = port_.params();
+     entries_.reserve(params.size());
+     for (const auto& info : params) {
+         const auto index = static_cast<std::uint32_t>(entries_.size());
+@@ -60,39 +58,28 @@ ParamPortModel::ParamPortModel(format::ParamPort& port, Options options)
+         }
+     }
+     port_subscription_ =
+-        port_->add_listener([this](state::ParamID id, float value) { on_port_change(id, value); });
++        port_.add_listener([this](state::ParamID id, float value) { on_port_change(id, value); });
+ }
+ 
+ ParamPortModel::~ParamPortModel() {
+-    cut_off();
+-}
+-
+-void ParamPortModel::cut_off() {
+-    // Taken first: an end can reach the host, which may call back in here.
+-    auto* const port = std::exchange(port_, nullptr);
+-    if (port == nullptr)
+-        return;
+     // Close what this model opened, so a destroyed editor never leaves the host
+     // with an open gesture. A disconnected port ignores the call.
+     for (auto& entry : entries_) {
+-        if (std::exchange(entry.gesture_depth, 0) > 0)
+-            port->end(entry.info->id);
++        if (entry.gesture_depth > 0) {
++            entry.gesture_depth = 0;
++            port_.end(entry.info->id);
++        }
+     }
+-    port_subscription_ = {};
+ }
+ 
+ ParamPortModel::Entry* ParamPortModel::find(ParamHandle param) noexcept {
+-    // The entries point into the port's parameter list.
+-    return port_ != nullptr && param.valid() && param.owner == this && param.id < entries_.size()
+-               ? &entries_[param.id]
+-               : nullptr;
++    return param.valid() && param.owner == this && param.id < entries_.size() ? &entries_[param.id]
++                                                                              : nullptr;
+ }
+ 
+ const ParamPortModel::Entry* ParamPortModel::find(ParamHandle param) const noexcept {
+-    // The entries point into the port's parameter list.
+-    return port_ != nullptr && param.valid() && param.owner == this && param.id < entries_.size()
+-               ? &entries_[param.id]
+-               : nullptr;
++    return param.valid() && param.owner == this && param.id < entries_.size() ? &entries_[param.id]
++                                                                              : nullptr;
+ }
+ 
+ ParamHandle ParamPortModel::resolve(std::string_view key) {
+@@ -121,7 +108,7 @@ std::optional<state::ParamID> ParamPortModel::param_id(ParamHandle param) const
+ 
+ double ParamPortModel::normalized(ParamHandle param) {
+     const Entry* e = find(param);
+-    return e ? to_normalized(*e->info, port_->get(e->info->id)) : 0.0;
++    return e ? to_normalized(*e->info, port_.get(e->info->id)) : 0.0;
+ }
+ 
+ void ParamPortModel::set_normalized(ParamHandle param, double normalized) {
+@@ -131,9 +118,9 @@ void ParamPortModel::set_normalized(ParamHandle param, double normalized) {
+     const float plain = to_plain(*e->info, normalized);
+     // The subscriber being told about a host change set the value it was
+     // handed; writing it back would record the host's value as an editor edit.
+-    if (delivering_ == param.id && plain == port_->get(e->info->id))
++    if (delivering_ == param.id && plain == port_.get(e->info->id))
+         return;
+-    port_->set(e->info->id, plain);
++    port_.set(e->info->id, plain);
+ }
+ 
+ void ParamPortModel::begin(ParamHandle param) {
+@@ -141,7 +128,7 @@ void ParamPortModel::begin(ParamHandle param) {
+     if (!e)
+         return;
+     if (e->gesture_depth++ == 0)
+-        port_->begin(e->info->id);
++        port_.begin(e->info->id);
+ }
+ 
+ void ParamPortModel::end(ParamHandle param) {
+@@ -149,7 +136,7 @@ void ParamPortModel::end(ParamHandle param) {
+     if (!e || e->gesture_depth == 0)
+         return;
+     if (--e->gesture_depth == 0)
+-        port_->end(e->info->id);
++        port_.end(e->info->id);
+ }
+ 
+ std::string ParamPortModel::display_text(ParamHandle param, double normalized) {
+@@ -157,7 +144,7 @@ std::string ParamPortModel::display_text(ParamHandle param, double normalized) {
+     if (!e)
+         return {};
+     const float plain =
+-        std::isnan(normalized) ? port_->get(e->info->id) : to_plain(*e->info, normalized);
++        std::isnan(normalized) ? port_.get(e->info->id) : to_plain(*e->info, normalized);
+     return format_plain(*e->info, plain);
+ }
+ 
+@@ -211,9 +198,6 @@ void ParamPortModel::on_port_change(state::ParamID id, float plain_value) {
+         return;
+     const std::uint32_t index = it->second;
+     const double value = to_normalized(*entries_[index].info, plain_value);
+-    // A subscriber can write a parameter, and the host may close the editor in
+-    // that callback. This model then lives until the delivery has returned.
+-    const ::vellum::view::EditorCallScope call;
+ 
+     // Deliver to a snapshot so a listener may subscribe or unsubscribe during
+     // delivery; one removed mid-delivery is not called afterwards.
+@@ -221,8 +205,6 @@ void ParamPortModel::on_port_change(state::ParamID id, float plain_value) {
+     const std::vector<ListenerSet::Entry> snapshot = keep_alive->entries;
+     const auto previous = std::exchange(delivering_, index);
+     for (const auto& entry : snapshot) {
+-        if (port_ == nullptr)
+-            break;
+         if (keep_alive->contains(entry.id))
+             (*entry.listener)(ParamHandle{index, this}, value);
+     }
+diff --git a/integrations/pulp-vellum/src/view_editor.cpp b/integrations/pulp-vellum/src/view_editor.cpp
+index 7ebb030833..c82ebeb512 100644
+--- a/integrations/pulp-vellum/src/view_editor.cpp
++++ b/integrations/pulp-vellum/src/view_editor.cpp
+@@ -24,13 +24,12 @@ ViewEditorRequest*& pending_request() noexcept {
+     return request;
+ }
+ 
+-// Every EditorIdleTarget at or below `view`, depth first, while `open` holds: a
+-// target can write a parameter, and the host may close the editor there.
+-void tick_idle_targets(::vellum::view::View& view, const bool& open) {
++// Every EditorIdleTarget at or below `view`, depth first.
++void tick_idle_targets(::vellum::view::View& view) {
+     if (auto* target = dynamic_cast<EditorIdleTarget*>(&view))
+         target->editor_idle();
+-    for (std::size_t i = 0; open && i < view.child_count(); ++i)
+-        tick_idle_targets(*view.child_at(i), open);
++    for (std::size_t i = 0; i < view.child_count(); ++i)
++        tick_idle_targets(*view.child_at(i));
+ }
+ 
+ // The root Editor<> hosts: holds the built view as its only child, fills it to
+@@ -74,7 +73,7 @@ class ViewEditorRoot final : public ::vellum::view::View {
+ 
+     void editor_idle() {
+         if (open_ && child_ != nullptr)
+-            tick_idle_targets(*child_, open_);
++            tick_idle_targets(*child_);
+     }
+ 
+     void on_resized() override {
+diff --git a/integrations/pulp-vellum/src/visual_port_feed.cpp b/integrations/pulp-vellum/src/visual_port_feed.cpp
+index 3a77705b1f..3d5e0dfe97 100644
+--- a/integrations/pulp-vellum/src/visual_port_feed.cpp
++++ b/integrations/pulp-vellum/src/visual_port_feed.cpp
+@@ -34,44 +34,43 @@ static_assert(VisualPortFeed::kMaxEventsPerRead ==
+ } // namespace
+ 
+ std::size_t VisualPortFeed::channel_count() const noexcept {
+-    return port_ != nullptr ? port_->channel_count() : 0;
++    return port_.channel_count();
+ }
+ 
+ ::vellum::value::ChannelInfo VisualPortFeed::channel(std::size_t index) const noexcept {
+-    if (index >= channel_count())
++    if (index >= port_.channel_count())
+         return {};
+-    const auto c = port_->channel(index);
++    const auto c = port_.channel(index);
+     return {c.name, c.unit, shape_of(c.shape), c.neutral};
+ }
+ 
+ bool VisualPortFeed::read_scalar(std::size_t index, float& value) noexcept {
+-    return index < channel_count() && port_->read_scalar(index, value);
++    return index < port_.channel_count() && port_.read_scalar(index, value);
+ }
+ 
+ std::size_t VisualPortFeed::read_meter(std::size_t index, std::span<float> rms,
+                                        std::span<float> peak) noexcept {
+-    return index < channel_count() ? port_->read_meter(index, rms, peak) : 0;
++    return index < port_.channel_count() ? port_.read_meter(index, rms, peak) : 0;
+ }
+ 
+ std::size_t VisualPortFeed::read_vector(std::size_t index, std::span<float> samples) noexcept {
+-    return index < channel_count() ? port_->read_vector(index, samples) : 0;
++    return index < port_.channel_count() ? port_.read_vector(index, samples) : 0;
+ }
+ 
+ std::size_t VisualPortFeed::read_events(std::size_t index,
+                                         std::span<::vellum::value::ChannelEvent> events) noexcept {
+-    if (index >= channel_count())
++    if (index >= port_.channel_count())
+         return 0;
+     std::array<format::VisualEvent, VisualPortFeed::kMaxEventsPerRead> block;
+     const std::size_t want = std::min(events.size(), block.size());
+-    const std::size_t got =
+-        std::min(port_->read_events(index, std::span(block.data(), want)), want);
++    const std::size_t got = std::min(port_.read_events(index, std::span(block.data(), want)), want);
+     for (std::size_t i = 0; i < got; ++i)
+         events[i] = {block[i].frame_index, block[i].value};
+     return got;
+ }
+ 
+ std::uint32_t VisualPortFeed::publish_count(std::size_t index) const noexcept {
+-    return index < channel_count() ? port_->publish_count(index) : 0;
++    return index < port_.channel_count() ? port_.publish_count(index) : 0;
+ }
+ 
+ } // namespace pulp::vellum
+diff --git a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
+index 4afffb6ab0..9b8fef44cc 100644
+--- a/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
++++ b/integrations/pulp-vellum/tests/test_scripted_editor_wiring.cpp
+@@ -1,11 +1,9 @@
+ #include "../src/scripted_editor_root.hpp"
+ 
+ #include <catch2/catch_test_macros.hpp>
+-#include <catch2/generators/catch_generators.hpp>
+ #include <functional>
+ #include <vellum/view/scripted_editor_session.hpp>
+ #include <pulp/events/main_thread_dispatcher.hpp>
+-#include <pulp/format/contract_editor_session.hpp>
+ #include <pulp/format/editor_assets.hpp>
+ #include <pulp/format/editor_prewarm.hpp>
+ #include <pulp/format/registry.hpp>
+@@ -128,25 +126,8 @@ struct RecordingSession {
+     }
+ };
+ 
+-// Runs inside each call that a host or a root gets, with a letter for the call.
+-std::function<void(char)> on_editor_call;
+-void editor_call(char call) {
+-    if (const auto run = on_editor_call)
+-        run(call);
+-}
+-
+ class RecordingHost final : public ::vellum::view::PluginViewHost {
+   public:
+-    bool present_first_frame() override {
+-        editor_call('f');
+-        return true;
+-    }
+-    void resume_presentation() override {
+-        editor_call('r');
+-    }
+-    std::vector<uint8_t> capture_back_buffer_png() override {
+-        return {1};
+-    }
+     void publish(::vellum::render::GpuSurface* surface) {
+         publish_gpu_surface(surface, surface ? GpuSurfaceState::ready : GpuSurfaceState::pending);
+     }
+@@ -155,22 +136,18 @@ class RecordingHost final : public ::vellum::view::PluginViewHost {
+     }
+     void attach_to_parent(::vellum::view::NativeViewHandle parent) override {
+         attached = parent == this;
+-        editor_call('a');
+     }
+     bool is_attached() const noexcept override {
+         return attached;
+     }
+     void detach() override {
+         attached = false;
+-        editor_call('d');
+     }
+     void repaint() override {}
+     void release_gpu_caches() override {
+         ++cache_releases;
+     }
+-    void set_size(uint32_t, uint32_t) override {
+-        editor_call('z');
+-    }
++    void set_size(uint32_t, uint32_t) override {}
+     Size get_size() const override {
+         return {};
+     }
+@@ -190,7 +167,6 @@ class RecordingHost final : public ::vellum::view::PluginViewHost {
+ 
+ struct FactoryReset {
+     ~FactoryReset() {
+-        on_editor_call = {};
+         ::vellum::view::PluginViewHost::clear_factory();
+     }
+ };
+@@ -244,245 +220,6 @@ TEST_CASE("Scripted root forwards surface replacement and unsubscribes on close"
+     REQUIRE(RecordingSession::attachments.size() == 6);
+ }
+ 
+-namespace {
+-
+-constexpr pulp::state::ParamID kGain = 1;
+-constexpr pulp::state::ParamID kMix = 2;
+-
+-// Writes Mix from each of the calls an editor gets, and goes on using what it
+-// was given after the write has returned.
+-class WritingRoot final : public ::vellum::view::View {
+-  public:
+-    explicit WritingRoot(pulp::vellum::EditorEnv& env)
+-        : env_(env), gain_(env.params.resolve("Gain")), mix_(env.params.resolve("Mix")) {
+-        ++live;
+-        changes_ = env.params.subscribe([this](auto param, double) {
+-            if (param == gain_)
+-                write('p');
+-        });
+-    }
+-    ~WritingRoot() override {
+-        // The model is still there, and finds nothing once it is cut off.
+-        env_.params.begin(mix_);
+-        env_.params.end(mix_);
+-        --live;
+-    }
+-    void editor_opened() {
+-        write('o');
+-    }
+-    void editor_idle() {
+-        write('i');
+-    }
+-
+-    static inline int live = 0;
+-    static inline char write_in = 0;
+-
+-  private:
+-    void write(char call) {
+-        if (call != write_in)
+-            return;
+-        env_.params.set_normalized(mix_, 1.0);
+-        env_.params.set_normalized(mix_, 0.5);
+-        (void)env_.params.normalized(mix_);
+-        (void)env_.request_resize({200, 100, 1.0});
+-        request_repaint();
+-    }
+-
+-    pulp::vellum::EditorEnv& env_;
+-    ::vellum::value::ParamHandle gain_;
+-    ::vellum::value::ParamHandle mix_;
+-    ::vellum::value::Subscription changes_;
+-};
+-
+-} // namespace
+-
+-TEST_CASE("A host may destroy the editor in the callback of an edit the editor makes",
+-          "[pulp-vellum][scripted-wiring][close-in-call]") {
+-    const char call = GENERATE('i', 'o', 'p');
+-    const bool with_plugin = GENERATE(false, true);
+-    CAPTURE(call, with_plugin);
+-    FactoryReset reset;
+-    auto store = std::make_unique<pulp::state::StateStore>();
+-    for (const auto& [id, name] : {std::pair{kGain, "Gain"}, std::pair{kMix, "Mix"}}) {
+-        pulp::state::ParamInfo info;
+-        info.id = id;
+-        info.name = name;
+-        info.range = {0.0f, 1.0f, 0.0f};
+-        store->add_parameter(info);
+-    }
+-    auto port = std::make_unique<pulp::format::StateStoreParamPort>(*store);
+-    auto context = std::make_unique<Context>(*port);
+-    Processor processor;
+-    RecordingHost* host = nullptr;
+-    ::vellum::view::PluginViewHost::set_factory(
+-        [&](::vellum::view::View&, const ::vellum::view::PluginViewHost::Options&) {
+-            auto result = std::make_unique<RecordingHost>();
+-            host = result.get();
+-            return result;
+-        });
+-    using Editor = pulp::vellum::Editor<WritingRoot>;
+-    REQUIRE(WritingRoot::live == 0);
+-    WritingRoot::write_in = call;
+-    auto editor = std::make_unique<Editor>(*context, processor);
+-    REQUIRE(host);
+-
+-    int begins = 0;
+-    int live_when_closed = -1;
+-    store->set_gesture_callbacks(
+-        [&](pulp::state::ParamID) {
+-            if (++begins > 1)
+-                return;
+-            editor.reset();
+-            live_when_closed = WritingRoot::live;
+-            context.reset();
+-            // The order a session uses: the port lets go of the store first.
+-            port->disconnect();
+-            port.reset();
+-            if (with_plugin)
+-                store.reset();
+-        },
+-        {});
+-    const pulp::format::NativeParent parent{.kind = pulp::format::NativeParentKind::cocoa_view,
+-                                            .handle = host};
+-    auto* const raw = editor.get();
+-    const bool attached = raw->attach(parent);
+-    CHECK(attached == (call != 'o'));
+-    if (call == 'i') {
+-        raw->idle();
+-    } else if (call == 'p') {
+-        auto* const raw_store = store.get();
+-        store->set_value_rt(kGain, 1.0f);
+-        raw_store->pump_listeners();
+-    }
+-    CHECK(editor == nullptr);
+-    // One write reached the host. The tree outlived it, and only it.
+-    CHECK(begins == 1);
+-    CHECK(live_when_closed == 1);
+-    CHECK(WritingRoot::live == 0);
+-}
+-
+-namespace {
+-
+-// Reports every call that an editor makes to its root.
+-template <bool Defers> class CalledRoot final : public ::vellum::view::View {
+-  public:
+-    explicit CalledRoot(pulp::vellum::EditorEnv&) {}
+-    void editor_opened() {
+-        editor_call('o');
+-    }
+-    void editor_idle() {
+-        editor_call('i');
+-    }
+-    void editor_closing() {
+-        editor_call('c');
+-        request_repaint();
+-    }
+-    bool editor_defers_presentation() const {
+-        return Defers;
+-    }
+-    bool editor_content_ready() {
+-        const bool ready = content_ready;
+-        editor_call('q');
+-        return ready;
+-    }
+-    static inline bool content_ready = true;
+-};
+-
+-int calls_that_destroyed = 0;
+-
+-// Destroys the editor in the first `at` of each thing a host asks of it.
+-template <typename Root> void destroy_in(char at) {
+-    for (const char asked : {'a', 'i', 's', 'p', 'd', 'x'}) {
+-        CAPTURE(at, asked);
+-        FactoryReset reset;
+-        on_editor_call = {};
+-        pulp::state::StateStore store;
+-        pulp::format::StateStoreParamPort port(store);
+-        Context context(port);
+-        Processor processor;
+-        RecordingHost* host = nullptr;
+-        ::vellum::view::PluginViewHost::set_factory(
+-            [&](::vellum::view::View&, const ::vellum::view::PluginViewHost::Options&) {
+-                auto result = std::make_unique<RecordingHost>();
+-                host = result.get();
+-                return result;
+-            });
+-        // Idle ends a deferred open that attach() has left.
+-        Root::content_ready = asked != 'i';
+-        auto editor = std::make_unique<pulp::vellum::Editor<Root>>(context, processor);
+-        REQUIRE(host);
+-        auto* const raw = editor.get();
+-        bool destroyed = false;
+-        const auto arm = [&] {
+-            on_editor_call = [&](char call) {
+-                if (call != at || !editor)
+-                    return;
+-                destroyed = true;
+-                editor.reset();
+-            };
+-        };
+-        const pulp::format::NativeParent parent{.kind = pulp::format::NativeParentKind::cocoa_view,
+-                                                .handle = host};
+-        if (asked == 'a')
+-            arm();
+-        const bool attached = raw->attach(parent);
+-        CHECK(attached == !destroyed);
+-        if (asked != 'a')
+-            arm();
+-        Root::content_ready = true;
+-        std::vector<std::uint8_t> png;
+-        if (asked == 'i')
+-            raw->idle();
+-        else if (asked == 's')
+-            CHECK(raw->set_size({320, 200, 1.0}) == !destroyed);
+-        else if (asked == 'p')
+-            CHECK(raw->automation()->capture_png(png) == !destroyed);
+-        else if (asked == 'd')
+-            raw->detach();
+-        else if (asked == 'x')
+-            raw->invalidate();
+-        CHECK((editor == nullptr) == destroyed);
+-        calls_that_destroyed += destroyed;
+-        on_editor_call = {};
+-    }
+-}
+-
+-} // namespace
+-
+-TEST_CASE("Every call into the editor survives a host that destroys it there",
+-          "[pulp-vellum][scripted-wiring][close-in-call]") {
+-    const char at = GENERATE('a', 'f', 'o', 'i', 'c', 'd', 'q', 'r', 'z');
+-    calls_that_destroyed = 0;
+-    destroy_in<CalledRoot<false>>(at);
+-    destroy_in<CalledRoot<true>>(at);
+-    CHECK(calls_that_destroyed > 0);
+-}
+-
+-TEST_CASE("A host resize that ends in destroying the session stops there",
+-          "[pulp-vellum][scripted-wiring][close-in-call]") {
+-    FactoryReset reset;
+-    ::vellum::view::PluginViewHost::set_factory(
+-        [](::vellum::view::View&, const ::vellum::view::PluginViewHost::Options&) {
+-            return std::make_unique<RecordingHost>();
+-        });
+-    pulp::state::StateStore store;
+-    Processor processor;
+-    pulp::vellum::EditorFactory<CalledRoot<false>> factory;
+-    auto session = pulp::format::ContractEditorSession::create(
+-        processor, store, factory, {},
+-        pulp::format::ContractEditorSession::IdleSource::host_driven);
+-    REQUIRE(session);
+-    on_editor_call = [&](char call) {
+-        if (call == 'z')
+-            session.reset();
+-    };
+-    std::uint32_t width = 320;
+-    std::uint32_t height = 200;
+-    bool snapped = false;
+-    CHECK_FALSE(session->set_host_size(width, height, snapped));
+-    CHECK(session == nullptr);
+-}
+-
+ TEST_CASE("Scripted root logs its mode when it opens", "[pulp-vellum][scripted-wiring][log]") {
+     FactoryReset reset;
+     pulp::runtime::CaptureLogSink capture;
+diff --git a/test/test_editor_host.cpp b/test/test_editor_host.cpp
+index abc49f140f..785f80c56b 100644
+--- a/test/test_editor_host.cpp
++++ b/test/test_editor_host.cpp
+@@ -293,11 +293,8 @@ TEST_CASE("a host may destroy a ParamPort from inside any of its edit callbacks"
+           "[editor-host][param-port]") {
+     const char at = GENERATE('B', 'V', 'E');
+     const bool with_plugin = GENERATE(false, true);
+-    // A plug-in disconnects the editors that are open when it goes. One that the
+-    // host closed just before is not among them.
+-    const bool closed_first = GENERATE(false, true);
+     const bool one_shot = GENERATE(false, true);
+-    CAPTURE(at, with_plugin, closed_first, one_shot);
++    CAPTURE(at, with_plugin, one_shot);
+ 
+     auto store = std::make_unique<StateStore>();
+     add_unit_param(*store, kGain, "Gain");
+@@ -308,7 +305,7 @@ TEST_CASE("a host may destroy a ParamPort from inside any of its edit callbacks"
+         heard += callback;
+         if (callback != at || !port)
+             return;
+-        if (with_plugin && !closed_first)
++        if (with_plugin)
+             port->disconnect();
+         port.reset();
+         if (with_plugin) {
+@@ -1164,29 +1161,10 @@ TEST_CASE("an end callback may disconnect the ParamPort that is ending its gestu
+     }
+ }
+ 
+-TEST_CASE("a closing ParamPort's first end callback may destroy the store",
+-          "[editor-host][param-port]") {
+-    auto store = std::make_unique<StateStore>();
+-    add_unit_param(*store, kGain, "Gain");
+-    add_unit_param(*store, kMix, "Mix");
+-    auto port = std::make_unique<StateStoreParamPort>(*store);
+-    int ends = 0;
+-    store->set_gesture_callbacks({}, [&](ParamID) {
+-        ++ends;
+-        store.reset();
+-    });
+-    port->begin(kGain);
+-    port->begin(kMix);
+-    port.reset();
+-    CHECK(ends == 1);
+-    CHECK(store == nullptr);
+-}
+-
+ TEST_CASE("the queued end before a new gesture may close the editor", "[editor-host][param-port]") {
+     const bool destroy = GENERATE(false, true);
+-    const bool closed_first = GENERATE(false, true);
+     const bool one_shot = GENERATE(false, true);
+-    CAPTURE(destroy, closed_first, one_shot);
++    CAPTURE(destroy, one_shot);
+     auto store = std::make_unique<StateStore>();
+     add_unit_param(*store, kGain, "Gain");
+     auto port = std::make_unique<StateStoreParamPort>(*store);
+@@ -1196,7 +1174,7 @@ TEST_CASE("the queued end before a new gesture may close the editor", "[editor-h
+                                  [&](ParamID) {
+                                      if (++ends > 1)
+                                          return;
+-                                     if (destroy && !closed_first)
++                                     if (destroy)
+                                          port->disconnect();
+                                      port.reset();
+                                      if (destroy)
+@@ -1272,97 +1250,6 @@ TEST_CASE("the end of a gesture may destroy the session that is closing", "[edit
+     CHECK(ends == 2);
+ }
+ 
+-namespace {
+-
+-// Asks its host for a size when it is shown, as a script may.
+-class AskingEditor final : public Editor {
+-  public:
+-    explicit AskingEditor(EditorContext& context) : context_(context) {}
+-    bool supports_parent(NativeParentKind) const override {
+-        return true;
+-    }
+-    bool attach(const NativeParent&) override {
+-        return true;
+-    }
+-    void detach() override {}
+-    void invalidate() override {}
+-    EditorSize size() const override {
+-        return {100, 100, 1.0};
+-    }
+-    bool set_size(const EditorSize&) override {
+-        return true;
+-    }
+-    void visibility_changed(bool visible) override {
+-        if (visible)
+-            accepted = context_.request_resize({200, 200, 1.0});
+-    }
+-    static inline bool accepted = true;
+-
+-  private:
+-    EditorContext& context_;
+-};
+-
+-class AskingFactory final : public EditorFactory {
+-  public:
+-    bool supports(EditorRole role) const override {
+-        return role == EditorRole::editor;
+-    }
+-    std::unique_ptr<Editor> create(Processor&, EditorContext& context, EditorRole) override {
+-        return std::make_unique<AskingEditor>(context);
+-    }
+-};
+-
+-} // namespace
+-
+-TEST_CASE("a host may destroy the session in the resize that its editor asks for",
+-          "[editor-host]") {
+-    Fixture f;
+-    GainProcessor processor;
+-    AskingFactory factory;
+-    std::unique_ptr<ContractEditorSession> session;
+-    ContractEditorSession::HostHooks hooks;
+-    hooks.request_resize = [&](const EditorSize&) {
+-        session.reset();
+-        return true;
+-    };
+-    session = ContractEditorSession::create(processor, f.store, factory, std::move(hooks),
+-                                            ContractEditorSession::IdleSource::host_driven);
+-    REQUIRE(session);
+-    int parent = 0;
+-    REQUIRE(session->attach({NativeParentKind::cocoa_view, &parent, 0}));
+-    session->visibility_changed(false);
+-    AskingEditor::accepted = true;
+-    session->visibility_changed(true);
+-    CHECK(session == nullptr);
+-    CHECK_FALSE(AskingEditor::accepted);
+-}
+-
+-TEST_CASE("a plug-in may go in the resize that its editor asks for while the session stays",
+-          "[editor-host]") {
+-    Fixture f;
+-    GainProcessor processor;
+-    AskingFactory factory;
+-    pulp::format::ContractSessionRegistry registry;
+-    const bool answer = GENERATE(false, true);
+-    ContractEditorSession::HostHooks hooks;
+-    hooks.request_resize = [&](const EditorSize&) {
+-        registry.close_all();
+-        return answer;
+-    };
+-    const std::shared_ptr<ContractEditorSession> session =
+-        ContractEditorSession::create(processor, f.store, factory, std::move(hooks),
+-                                      ContractEditorSession::IdleSource::host_driven);
+-    REQUIRE(session);
+-    session->register_with(registry);
+-    int parent = 0;
+-    REQUIRE(session->attach({NativeParentKind::cocoa_view, &parent, 0}));
+-    session->visibility_changed(false);
+-    AskingEditor::accepted = true;
+-    session->visibility_changed(true);
+-    CHECK(session->editor() == nullptr);
+-    CHECK_FALSE(AskingEditor::accepted);
+-}
+-
+ TEST_CASE("a parameter listener may close the contract session whose tick delivers it",
+           "[editor-host]") {
+     const bool destroy = GENERATE(false, true);
