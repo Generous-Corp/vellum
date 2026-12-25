@@ -50,6 +50,17 @@ class ArchiveName(unittest.TestCase):
                 self.assertFalse(curl_ran)
                 self.assertIn("must be https", run.stderr)
 
+    def test_a_platform_names_its_own_locked_archive(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import fetch_pinned_renderer
+        lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text())["platforms"]["wasm32"]
+        artifact = fetch_pinned_renderer.locked_artifact("wasm32")
+        self.assertEqual((artifact["name"], artifact["sha256"]), (lock["asset"], lock["sha256"]))
+        self.assertEqual(artifact["url"], "https://github.com/danielraffel/skia-builder/releases/download/"
+                                          f"{lock['release']}/{lock['asset']}")
+        with self.assertRaises(KeyError):
+            fetch_pinned_renderer.locked_artifact("wasm64")
+
     def test_plain_basename_reaches_curl(self) -> None:
         run, curl_ran = self.run_helper("skia.tar.gz")
         self.assertTrue(curl_ran)
