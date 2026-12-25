@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.13
+## 0.2.14
 
 - `on()` handlers in a script that uses strict mode now see `this` as
   `undefined`, not `null`. Other scripts are unchanged: `this` is still the

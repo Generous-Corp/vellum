@@ -358,7 +358,7 @@ function __pulpDispatchTooDeep__(id, eventName) {
 // The dispatch spreads its arguments, f(...args), and never uses f.apply():
 // QuickJS runs apply() as a native call with an interpreter frame of its own.
 // An MSVC build uses about 4KB for each of those, so 32 nested dispatches took
-// 940KB of a Windows thread's 1MB.
+// 957KB of a Windows thread's 1MB.
 function __dispatchCallbackOnly__(id, eventName) {
     if (__pulpDispatchDepth__ > 0) {
         if (__pulpDispatchTooDeep__(id, eventName)) return 0;
