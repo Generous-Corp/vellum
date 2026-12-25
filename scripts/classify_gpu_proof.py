@@ -223,8 +223,8 @@ def early_proof(paths: list[str], classes_text: str | None) -> tuple[bool, str]:
 
 
 # Paths whose change a pull request's Mac run is not needed for: their own tests
-# run in required Linux checks, and no test that only the Mac's cheap lane runs
-# names them. Tests that only the merge group runs may read them.
+# run in required Linux checks with no macOS case skipped, and no test that only
+# the Mac's cheap lane runs names them. Tests that only the merge group runs may.
 # The list is closed: a path that is not on it, a new directory included, takes
 # the Mac. test_classify_gpu_proof.py compares it with the CMake files, with
 # scripts/ci_lanes.json and with what the Mac-only test scripts import and name.
@@ -240,20 +240,20 @@ NO_MAC = (
     # No workflow and no shell script is here: vellum.ci-runner-policy, which the
     # Mac and Linux both run, runs steps of many workflows with /bin/bash, and
     # that is version 3.2 on a Mac.
+    # No file that asks which system it runs on is here, and nothing a test with
+    # cases for macOS alone imports: Linux skips those cases.
     # Node-only capture and import code; its C++ and Python neighbours are not here.
-    re.compile(r"authoring/chromium/.*\.m?js"),
+    re.compile(r"authoring/chromium/(?!browser-discovery\.js$).*\.m?js"),
     re.compile(r"authoring/figma/.*\.m?js"),
     re.compile(r"authoring/adapters/[^/]+\.js"),
     re.compile(r"authoring/source-(?:detect|router)(?:\.test)?\.js"),
-    # All but the C++ generator, the modules it imports, the .fig decoder the
-    # native emit test runs and the two files a native drift test compares; the
-    # package's fixtures, which native tests read, are not here either.
+    # Only the modules that neither the C++ generator nor the SwiftUI tests, which
+    # compile their output on a Mac, import; the package's fixtures, which native
+    # tests read, are not here either.
     re.compile(r"packages/vellum-design-ir/package\.json"),
     re.compile(r"packages/vellum-design-ir/(?:bin|scripts)/[^/]+\.m?js"),
-    re.compile(r"packages/vellum-design-ir/src/(?!(?:generate-cpp|stable-json|tokens|"
-               r"(?:limits|feature-versions)\.generated)\.js$)"
-               r"[^/]+\.(?:m?js|d\.ts)"),
-    re.compile(r"packages/vellum-design-ir/test/(?!generate-cpp)[^/]+\.test\.js"),
+    re.compile(r"packages/vellum-design-ir/src/(?:(?:generate-js|jsx-lock|recognition-resolver)\.js|[^/]+\.d\.ts)"),
+    re.compile(r"packages/vellum-design-ir/test/(?!generate-(?:cpp|swiftui))[^/]+\.test\.js"),
     re.compile(r"packages/vellum-design-ir/test/support/[^/]+\.js"),
     # The CLI tests CMake does not register. The CLI's own modules are not here:
     # native tests that skip on Linux run the command, which imports them.
@@ -263,7 +263,7 @@ NO_MAC = (
     # Release and gate tooling that only Linux jobs and people run.
     re.compile(r"scripts/(?:linux_arm64_release|release_dry_run|release_request|render_release_notes|"
                r"pretag_checks|renderer_platform_evidence|select_sdk_release_platforms|gates_ci_coverage)\.py"),
-    re.compile(r"scripts/test_(?:build_sdk_artifact|ci_lanes|gates|gates_ci_coverage|linux_arm64_release|"
+    re.compile(r"scripts/test_(?:ci_lanes|gates|gates_ci_coverage|linux_arm64_release|"
                r"linux_arm64_sdk_workflow|parallel_unittest|pretag_checks|release_dry_run|release_request|"
                r"renderer_platform_evidence|sdk_release_draft_lookup|sdk_release_evidence_retention)\.py"),
 )

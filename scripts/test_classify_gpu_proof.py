@@ -294,7 +294,8 @@ class NoMacListTests(unittest.TestCase):
         # Every script a CMake file registers, by its path in the checkout or
         # beside that file (through CMAKE_CURRENT_SOURCE_DIR).
         classes = json.loads((ROOT / "scripts/ctest_classes.json").read_text(encoding="utf-8"))["classes"]
-        queue_only = {*classes["gpu"], *classes["slow"]}
+        extra = json.loads((ROOT / "scripts/ctest_classes.json").read_text(encoding="utf-8"))["cheap-lane-extra"]
+        queue_only = {*classes["gpu"], *classes["slow"]} - set(extra)
         registered, in_tests = set(), {}
 
         def scripts_in(text: str, directory: str) -> set[str]:
@@ -345,6 +346,13 @@ class NoMacListTests(unittest.TestCase):
                   and (not runs(linux, path) or "skipUnless(TOOL" in (ROOT / path).read_text(encoding="utf-8")
                        or "skipUnless(PREFIX or TOOL" in (ROOT / path).read_text(encoding="utf-8"))]
         self.assertIn("cli/tests/test_design_emit.py", native)  # control
+        # So does a test with a case that asks which system it runs on. Linux runs
+        # its other cases, so of these only named files and imports count, not a
+        # directory: those tests join "scripts" with many names.
+        partly = {path for path in tracked if re.search(r"(?:^|/)test_[^/]+\.py$", path)
+                  and self.asks_the_system(path)} - {*native, *(p for p in tracked if runs(mac_only, p))}
+        self.assertIn("scripts/test_build_sdk_artifact.py", partly)  # control
+        native += sorted(partly)
         scripts = sorted({path for path in tracked if path.endswith(".py") and runs(mac_only, path)} | set(native))
         self.assertEqual(set(), set(free) & set(scripts))
         named: dict[str, str] = {}
@@ -357,7 +365,8 @@ class NoMacListTests(unittest.TestCase):
             # A key such as value["scripts"] is no path.
             text = re.sub(r"""(?<=[\w\])])\[["'][\w-]+["']\]""", "[0]", text)
             for literal in re.findall(r"""["']([^"'\n]+)["']""", re.sub(r"""["'] / ["']""", "/", text)):
-                named.setdefault(literal, script)
+                if script not in partly or "." in literal:
+                    named.setdefault(literal, script)
             for module in re.findall(r"(?m)^\s*(?:from|import) ([\w.]+)", text):
                 for directory in (script.rpartition("/")[0], "scripts", "cli", "tools/provenance"):
                     named.setdefault(f"{directory}/{module}.py", script)
@@ -368,18 +377,37 @@ class NoMacListTests(unittest.TestCase):
         self.assertEqual([], [f"{path}: the Mac-only {named[name]} names {name}" for path in free
                               for name in (path, path.rpartition("/")[0]) if "/" in path and name in named])
 
-    def test_the_cpp_generator_and_all_it_imports_stay_on_the_mac(self) -> None:
-        source = ROOT / "packages/vellum-design-ir/src"
-        queue, seen = ["generate-cpp.js"], set()
+    @staticmethod
+    def asks_the_system(path: str) -> bool:
+        """Whether a script asks for the running system, Windows aside, or for an Apple tool."""
+        lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
+        return any(re.search(r"sys\.platform|process\.platform|platform\.system|os\.(?:platform|uname)|"
+                             r"which\(.(?:xcrun|codesign|lipo|otool|swiftc)\b", line)
+                   and "win32" not in line for line in lines)
+
+    def test_no_listed_file_asks_which_system_it_runs_on(self) -> None:
+        # A case for macOS alone skips on Linux, so only a Mac runs it.
+        for path in self.tracked():
+            if path.endswith((".py", ".js", ".mjs")) and not classifier.pr_needs_mac([path])[0]:
+                self.assertFalse(self.asks_the_system(path), path)
+
+    def test_the_cpp_generator_and_macos_only_cases_stay_on_the_mac(self) -> None:
+        # With every module they import, directly or not.
+        macos_only = [path for path in self.tracked() if re.search(r"\.test\.m?js$", path)
+                      and self.asks_the_system(path)]
+        self.assertIn("packages/vellum-design-ir/test/generate-swiftui.test.js", macos_only)  # control
+        queue, seen = ["packages/vellum-design-ir/src/generate-cpp.js", *macos_only], set()
         while queue:
-            name = queue.pop()
-            if name in seen:
+            path = queue.pop()
+            if path in seen or not (ROOT / path).is_file():
                 continue
-            seen.add(name)
-            queue += re.findall(r"""["']\./([^"']+)["']""", (source / name).read_text(encoding="utf-8"))
-        self.assertGreater(len(seen), 1)
-        for name in seen:
-            self.assertTrue(classifier.pr_needs_mac([f"packages/vellum-design-ir/src/{name}"])[0], name)
+            seen.add(path)
+            queue += [os.path.normpath(os.path.join(os.path.dirname(path), name)) for name in
+                      re.findall(r"""["'](\.\.?/[^"'\n]+\.m?js)["']""", (ROOT / path).read_text(encoding="utf-8"))]
+        self.assertIn("packages/vellum-design-ir/src/generate-swiftui.js", seen)  # controls
+        self.assertIn("packages/vellum-design-ir/src/normalize.js", seen)
+        for path in seen:
+            self.assertTrue(classifier.pr_needs_mac([path])[0], path)
 
     def test_cli_answers_mac_on_every_doubt(self) -> None:
         listing = Path(tempfile.mkdtemp()) / "paths"
