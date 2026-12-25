@@ -16,6 +16,7 @@ import hashlib
 from pathlib import Path
 import re
 import struct
+from typing import Iterator
 
 from sdk_target_profile import ArtifactError
 
@@ -286,14 +287,11 @@ def refuse_arm64ec_image(data: bytes, path: Path, target: str, optional: int, di
         raise ArtifactError(f"installed PE file holds ARM64EC code and is not built for {target}: {path}")
 
 
-def check_coff_archive(data: bytes, path: Path, target: str) -> None:
-    """Refuse a static or import library with a member built for another machine.
+def archive_members(data: bytes, path: Path) -> Iterator[bytes]:
+    """The objects of a static or import library, without the linker's tables."""
 
-    A short import and an extended object start with 0x0000 0xFFFF and carry
-    the machine at offset 6; a plain object starts with it.
-    """
-
-    expected = PE_MACHINES[target_architecture(target)]
+    if not data.startswith(b"!<arch>\n"):
+        raise ArtifactError(f"installed library is not an archive: {path}")
     offset = 8
     while offset < len(data):
         header = data[offset:offset + 60]
@@ -309,6 +307,18 @@ def check_coff_archive(data: bytes, path: Path, target: str) -> None:
         # whose long name lives in one of them.
         if name.startswith("/") and not name[1:].isdigit():
             continue
+        yield member
+
+
+def check_coff_archive(data: bytes, path: Path, target: str) -> None:
+    """Refuse a static or import library with a member built for another machine.
+
+    A short import and an extended object start with 0x0000 0xFFFF and carry
+    the machine at offset 6; a plain object starts with it.
+    """
+
+    expected = PE_MACHINES[target_architecture(target)]
+    for member in archive_members(data, path):
         at = 6 if member[:4] == b"\0\0\xff\xff" else 0
         if len(member) < at + 2 or struct.unpack_from("<H", member, at)[0] != expected:
             raise ArtifactError(f"installed library has a member not built for {target}: {path}")
@@ -403,9 +413,18 @@ NATIVE_LEADING_BYTES = (
 )
 
 
-def check_web_payload_file(path: Path) -> None:
-    """Refuse a native image or library in the browser payload, and a .wasm file that is no module."""
+def check_web_payload_file(path: Path, *, archive: bool = False) -> None:
+    """Refuse a native image or library in the browser payload, and a .wasm file that is no module.
 
+    With `archive`, the file is a declared static library, and each member must
+    be a WebAssembly object.
+    """
+
+    if archive:
+        members = list(archive_members(path.read_bytes(), path))
+        if not members or any(not member.startswith(WEBASSEMBLY_MODULE) for member in members):
+            raise ArtifactError(f"web payload library has a member that is not WebAssembly: {path.name}")
+        return
     with path.open("rb") as handle:
         leading = handle.read(8)
     if leading.startswith(NATIVE_LEADING_BYTES):
