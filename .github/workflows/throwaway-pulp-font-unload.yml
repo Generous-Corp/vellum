@@ -1,0 +1,34 @@
+name: Throwaway Pulp font unload
+
+# Throwaway branch only, never merged: builds public Pulp plus a patch on a
+# hosted Windows machine and runs the load/open/close/unload test. Publishes
+# nothing.
+on:
+  push:
+    branches: [throwaway/pulp-font-unload]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: throwaway-pulp-font-unload
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      - shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-font-unload/fetch.sh"
+      - shell: powershell
+        working-directory: ${{ runner.temp }}/pulp
+        run: tools/ci/windows_build_env.ps1
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-font-unload/test.sh"
