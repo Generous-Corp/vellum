@@ -1485,10 +1485,10 @@ index 0000000000000000000000000000000000000000..12de5870e3638bbc4ea2cdd62c049e55
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_window.cpp b/core/format/src/standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..301c78b8b91ce2720079dbae81b7e761f6cfcd63
+index 0000000000000000000000000000000000000000..a0ad61132cf06a761f3b15f5ecd1cfac5cdd086c
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,802 @@
+@@ -0,0 +1,805 @@
 +#include "standalone_contract_editor_sdl_window.hpp"
 +
 +#include "standalone_contract_editor_rules.hpp"
@@ -1562,6 +1562,9 @@ index 0000000000000000000000000000000000000000..301c78b8b91ce2720079dbae81b7e761
 +              double visible_width, double visible_height) {
 +        session_ = std::move(session);
 +        const auto size = session_->size();
++        // The click that gives the window the focus still presses the button.
++        if (on_settings_)
++            SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
 +        SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 +        if (session_->resizable())
 +            flags |= SDL_WINDOW_RESIZABLE;
@@ -3160,10 +3163,10 @@ index 0000000000000000000000000000000000000000..c7d2e8d2edb5b4dcb4c447692ef077b5
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_native.cpp b/test/test_standalone_contract_editor_sdl_native.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b6fbcc2ac1019303c45d001b73626347f3f265d3
+index 0000000000000000000000000000000000000000..34f7868345a95c79af4fbf67df3a0be44bd7ab05
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_native.cpp
-@@ -0,0 +1,571 @@
+@@ -0,0 +1,587 @@
 +// test_standalone_contract_editor_sdl_native.cpp: the contract editor's SDL
 +// window on a real display with a real child window in it. The
 +// child treats the keyboard as an editor that owns it does: on Linux it takes
@@ -3667,6 +3670,22 @@ index 0000000000000000000000000000000000000000..b6fbcc2ac1019303c45d001b73626347
 +         [&] {
 +             int w = 0, h = 0;
 +             SDL_GetWindowSize(window, &w, &h);
++             // Says what arrived, for a run where the button does nothing.
++             SDL_AddEventWatch(
++                 [](void*, SDL_Event* e) {
++                     if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
++                         e->type == SDL_EVENT_MOUSE_BUTTON_UP)
++                         std::fprintf(stderr, "button %s window %u at %.0f,%.0f\n",
++                                      e->button.down ? "down" : "up", e->button.windowID,
++                                      e->button.x, e->button.y);
++                     if (e->type >= SDL_EVENT_WINDOW_FIRST && e->type <= SDL_EVENT_WINDOW_LAST)
++                         std::fprintf(stderr, "window event 0x%x window %u\n", e->type,
++                                      e->window.windowID);
++                     return true;
++                 },
++                 nullptr);
++             std::fprintf(stderr, "clicking %d,%d in window %u\n", 20, h - 12,
++                          SDL_GetWindowID(window));
 +             g_open_child->click_window(20, h - 12);
 +         },
 +#endif
