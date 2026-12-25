@@ -43,14 +43,15 @@ MACOS_CHANGES = {
         "Plug-ins built with different Vellum versions could mix up each other's graphics code when they ran in the same "
         "host. The GPU editor could be lost, or the host could crash. Plug-ins built with this release no longer do this; "
         "rebuild yours. Tested on Apple silicon beside v0.2.3 to v0.2.6, v0.2.8 and v0.2.12.",
+        "The development hooks that `pulp ship` refuses are no longer in the release library.",
         "A GPU plug-in editor no longer has to register Dawn itself.",
         "Plug-ins built with Pulp get these fixes with the Pulp release that contains this version.",
     ),
 }
 MACOS_LIMITS = {
     "v0.2.13": (
-        "`pulp ship` in Pulp v1.309.0 refuses a plug-in that contains this release's graphics library, because the "
-        "library still has development hooks.",
+        "`pulp ship` in Pulp v1.309.0 still refuses a plug-in with a scripted editor (`UI_SCRIPT`), because of a "
+        "development hook in Pulp's own code. That needs a newer Pulp release.",
         "Two plug-ins that both use older, different Vellum versions still have the problem described above until they "
         "are rebuilt.",
         "Different Vellum versions in one host were not tested in a DAW, on an Intel Mac or with editors built with "
