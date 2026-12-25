@@ -447,8 +447,10 @@ void check_bounds_and_hit_testing(bool behind_another_window) {
         if (behind_another_window) {
             on_window_thread(hwnd, [&] {
                 cover = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, window_class, L"in front",
-                                        WS_POPUP | WS_VISIBLE, origin.x, origin.y, 400, 300,
-                                        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+                                        WS_POPUP, origin.x, origin.y, 400, 300, nullptr, nullptr,
+                                        GetModuleHandleW(nullptr), nullptr);
+                if (!framework_test::may_use_the_screen()) framework_test::make_transparent(cover);
+                ShowWindow(cover, SW_SHOWNOACTIVATE);
             });
             CHECK(cover != nullptr);
         }
@@ -460,11 +462,6 @@ void check_bounds_and_hit_testing(bool behind_another_window) {
             CHECK(bounds.top == origin.y + 50 * scale);
             CHECK(bounds.right - bounds.left == 12 * scale);
             CHECK(bounds.bottom - bounds.top == 8 * scale);
-            // Clicks go through a window that the user must not see.
-            if (!framework_test::may_use_the_screen()) {
-                std::printf("  not checked: the element under a point needs the screen\n");
-                continue;
-            }
             const POINT hit{origin.x + static_cast<LONG>(56 * scale),
                             origin.y + static_cast<LONG>(54 * scale)};
             CHECK(control_at(handle, hwnd, hit) == "Target");
@@ -476,7 +473,8 @@ void check_bounds_and_hit_testing(bool behind_another_window) {
             CHECK(control_at(handle, hwnd, {left, bounds.bottom}) != "Target");
 
             // Windows asks the window in front, which can be one of the system:
-            // a runner may still show its setup screen.
+            // a runner may still show its setup screen. A window that the user
+            // must not see lets the point through.
             const HWND front = WindowFromPoint(hit);
             CHECK(!behind_another_window || front != hwnd);
             if (front != hwnd) {
