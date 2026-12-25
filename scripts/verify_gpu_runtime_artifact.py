@@ -65,7 +65,11 @@ METADATA_SCHEMA = "vellum.gpu-runtime-artifact.v1"
 METADATA_NAME = "gpu-runtime-artifact.json"
 PACKAGE_DIR = "lib/cmake/VellumGpuRuntime"
 LOCK_MEMBER = f"{PACKAGE_DIR}/renderer-lock.json"
-NAME = re.compile(r"^vellum-gpu-runtime-([0-9]+\.[0-9]+\.[0-9]+)-(darwin-arm64)\.tar\.gz$")
+# Each macOS target's architecture. Both ship the Dawn library of the lock's
+# `macos-arm64` asset, which holds both architectures.
+ARCHITECTURES = {"darwin-arm64": "arm64", "darwin-x64": "x86_64"}
+LOCK_PLATFORM = "macos-arm64"
+NAME = re.compile(rf"^vellum-gpu-runtime-([0-9]+\.[0-9]+\.[0-9]+)-({'|'.join(ARCHITECTURES)})\.tar\.gz$")
 HEADER = re.compile(r"^include/gpu_runtime/(?:[a-z0-9_]+/)*[a-z0-9_]+\.hpp$")
 DIRECTORY = re.compile(r"^(?:include|include/gpu_runtime(?:/[a-z0-9_]+)*|lib|lib/cmake|"
                        r"lib/cmake/VellumGpuRuntime|share|share/doc|share/doc/VellumGpuRuntime)$")
@@ -371,7 +375,7 @@ def load_builder(repo: Path):
     return builder
 
 
-def regenerate_package_files(repo: Path, renderer_archive: Path,
+def regenerate_package_files(repo: Path, renderer_archive: Path, target: str,
                              provide=pinned_cmake.provide) -> tuple[dict[str, bytes], str]:
     """Configure the source with the builder's configure command (no compile),
     run by the CMake the source pins, and return the package files that CMake
@@ -383,7 +387,8 @@ def regenerate_package_files(repo: Path, renderer_archive: Path,
             cmake, version = provide(repo, temporary / "cmake")
             command = pinned_cmake.use(
                 builder.configure_command(repo, renderer_archive.resolve(),
-                                          temporary / "build", temporary / "prefix"), cmake)
+                                          temporary / "build", temporary / "prefix",
+                                          architecture=ARCHITECTURES[target]), cmake)
         except pinned_cmake.PinnedCMakeError as error:
             raise VerificationError(f"could not provide the pinned CMake: {error}") from error
         completed = subprocess.run(command, text=True, capture_output=True, check=False)
@@ -445,13 +450,18 @@ def verify_against_source(files: dict[str, bytes], metadata: dict, repo: Path,
             "artifact record names another version than the checkout")
 
 
-def verify(archive: Path, repo: Path | None,
-           generated: tuple[dict[str, bytes], str] | None = None) -> dict[str, object]:
-    """`generated` is regenerate_package_files()'s result for `repo`."""
+def archive_identity(archive: Path) -> tuple[str, str]:
+    """The version and target the archive's name states."""
     match = NAME.fullmatch(archive.name)
     require(match is not None, f"archive name is not vellum-gpu-runtime-<version>-<target>.tar.gz: "
                                f"{archive.name}")
-    version, target = match.groups()
+    return match.group(1), match.group(2)
+
+
+def verify(archive: Path, repo: Path | None,
+           generated: tuple[dict[str, bytes], str] | None = None) -> dict[str, object]:
+    """`generated` is regenerate_package_files()'s result for `repo`."""
+    version, target = archive_identity(archive)
     files, directories, raw = read_members(archive)
     require(FIXED_FILES <= set(files),
             "archive lacks package files: " + ", ".join(sorted(FIXED_FILES - set(files))))
@@ -492,7 +502,7 @@ def verify(archive: Path, repo: Path | None,
     lock = json.loads(files[LOCK_MEMBER])
     require(metadata.get("renderer_milestone") == lock.get("milestone"),
             "artifact record names a different renderer milestone than its lock")
-    platform = (lock.get("platforms") or {}).get(target.replace("darwin", "macos"), {})
+    platform = (lock.get("platforms") or {}).get(LOCK_PLATFORM, {})
     require(sha256_bytes(files[DAWN_MEMBER]) == (platform.get("archives") or {}).get(
                 "libdawn_combined.a"),
             "shipped libdawn_combined.a is not the library the renderer lock names")
@@ -524,7 +534,7 @@ def verify(archive: Path, repo: Path | None,
     }
 
 
-def run_consumer(archive: Path, version: str, repo: Path, require_adapter: bool) -> str:
+def run_consumer(archive: Path, version: str, target: str, repo: Path, require_adapter: bool) -> str:
     source = repo / "gpu-runtime/tests/artifact-consumer"
     with tempfile.TemporaryDirectory(prefix="vellum-gpu-runtime-consumer-") as temporary_text:
         temporary = Path(temporary_text)
@@ -535,6 +545,7 @@ def run_consumer(archive: Path, version: str, repo: Path, require_adapter: bool)
         build = temporary / "build"
         configure = ["cmake", "-S", str(source), "-B", str(build),
                      "-DCMAKE_BUILD_TYPE=Release",
+                     f"-DCMAKE_OSX_ARCHITECTURES={ARCHITECTURES[target]}",
                      f"-DCMAKE_PREFIX_PATH={prefix}",
                      f"-DEXPECTED_VERSION={version}"]
         if shutil.which("ninja"):
@@ -573,13 +584,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.repo is not None and args.renderer_archive is None:
             raise VerificationError("--repo needs --renderer-archive")
         repo = args.repo.resolve() if args.repo else None
-        generated = regenerate_package_files(repo, args.renderer_archive) if repo else None
+        _, target = archive_identity(args.archive)
+        generated = regenerate_package_files(repo, args.renderer_archive, target) if repo else None
         result = verify(args.archive, repo, generated)
         if repo is None:
             print("verify-gpu-runtime-artifact: checked for consistency only; without --repo "
                   "this is not a trust decision", file=sys.stderr)
         if args.consumer:
-            result["consumer"] = run_consumer(args.archive, str(result["version"]),
+            result["consumer"] = run_consumer(args.archive, str(result["version"]), target,
                                               args.repo.resolve(), args.require_adapter)
     except (VerificationError, OSError, ValueError, tarfile.TarError, EOFError) as error:
         print(f"verify-gpu-runtime-artifact: {error}", file=sys.stderr)

@@ -58,6 +58,11 @@ DAWN_LIBRARY = "lib/libdawn_combined.a"
 DOC_DIR = "share/doc/VellumGpuRuntime"
 DOC_FILES = (f"{DOC_DIR}/LICENSE.md", f"{DOC_DIR}/NOTICE.md")
 DAWN_ARCHIVE = "libdawn_combined.a"
+# The macOS targets a companion package is built for, and Apple's name for each
+# one's architecture. Both take the lock's `macos-arm64` asset, whose archives
+# hold both architectures.
+MACOS_ARCHITECTURES = {"darwin-arm64": "arm64", "darwin-x64": "x86_64"}
+MACOS_LOCK_PLATFORM = "macos-arm64"
 APACHE_HEADING = "Apache License, Version 2.0"
 SKIA_HEADING = "Skia and skcms"
 PACKAGE_FILES = (
@@ -84,6 +89,24 @@ def normalize_library(path: Path) -> None:
         if offset % 2:
             offset += 1
     path.write_bytes(data)
+
+
+def macos_architecture(target: str, package: str) -> str:
+    """Apple's name for the architecture `package` is built for on `target`."""
+    if target not in MACOS_ARCHITECTURES:
+        raise ArtifactError(f"the {package} artifact is built for {', '.join(MACOS_ARCHITECTURES)} "
+                            f"only, not {target}")
+    return MACOS_ARCHITECTURES[target]
+
+
+def require_architecture(path: Path, architecture: str) -> None:
+    """Refuse a library built for anything but exactly `architecture`: the
+    archive's name is what tells a user which Mac it is for."""
+    completed = subprocess.run(["lipo", "-archs", str(path)], text=True, capture_output=True, check=False)
+    found = completed.stdout.split()
+    if completed.returncode or found != [architecture]:
+        raise ArtifactError(f"{path.name} is built for {' '.join(found) or 'no architecture'}, "
+                            f"not {architecture}: {completed.stderr.strip()}")
 
 
 def toolchain_identity(build_dir: Path) -> dict[str, str]:
@@ -115,7 +138,7 @@ def toolchain_identity(build_dir: Path) -> dict[str, str]:
 
 
 def configure_command(repo: Path, renderer_archive: Path, build_dir: Path, prefix: Path,
-                      flags: str = "") -> list[str]:
+                      flags: str = "", *, architecture: str) -> list[str]:
     """The one configure both the builder and the verifier's regeneration use,
     so the generated package files they produce are comparable byte for byte.
     Both run it through pinned_cmake.use(), with the CMake the source pins."""
@@ -123,7 +146,7 @@ def configure_command(repo: Path, renderer_archive: Path, build_dir: Path, prefi
         "cmake", "-S", str(repo / "gpu-runtime"), "-B", str(build_dir),
         "-G", GENERATOR,
         "-DCMAKE_BUILD_TYPE=Release",
-        "-DCMAKE_OSX_ARCHITECTURES=arm64",
+        f"-DCMAKE_OSX_ARCHITECTURES={architecture}",
         "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3",
         "-DGPU_RUNTIME_BUILD_TESTS=OFF",
         "-DGPU_RUNTIME_INSTALL=ON",
@@ -234,9 +257,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         raise ArtifactError(f"--renderer-archive does not exist: {renderer_archive}")
     commit, clean = source_identity(repo, args.source_commit, args.allow_dirty)
     version = vellum_version(repo)
-    target = target_name()
-    if target != "darwin-arm64":
-        raise ArtifactError("the gpu-runtime artifact is built for darwin-arm64 only")
+    target = args.target or target_name()
+    architecture = macos_architecture(target, "gpu-runtime")
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -255,7 +277,8 @@ def build(args: argparse.Namespace) -> dict[str, object]:
         flags = " ".join(maps)
         env = dict(os.environ, ZERO_AR_DATE="1")
         cmake, cmake_version = pinned_cmake.provide(repo, temporary / "cmake")
-        configure = configure_command(repo, renderer_archive, build_dir, payload, flags)
+        configure = configure_command(repo, renderer_archive, build_dir, payload, flags,
+                                      architecture=architecture)
         run(pinned_cmake.use(configure, cmake), env=env)
         jobs = str(max(1, min(args.jobs, os.cpu_count() or 1)))
         run([str(cmake), "--build", str(build_dir), "--parallel", jobs], env=env)
@@ -265,12 +288,13 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             raise ArtifactError(f"the build was configured by CMake {toolchain['cmake']}, "
                                 f"not the pinned {cmake_version}")
         for relative in LIBRARIES:
+            require_architecture(payload / relative, architecture)
             normalize_library(payload / relative)
         for name, data in generated_package_files(build_dir).items():
             if (payload / name).read_bytes() != data:
                 raise ArtifactError(f"installed {name} differs from the generated one")
         lock = json.loads((repo / LOCK).read_text(encoding="utf-8"))
-        locked_dawn = lock["platforms"]["macos-arm64"]["archives"][DAWN_ARCHIVE]
+        locked_dawn = lock["platforms"][MACOS_LOCK_PLATFORM]["archives"][DAWN_ARCHIVE]
         if sha256(payload / DAWN_LIBRARY) != locked_dawn:
             raise ArtifactError("the installed libdawn_combined.a differs from the lock")
         docs = payload / DOC_DIR
@@ -320,6 +344,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--renderer-archive", type=Path, required=True,
                         help="the locked skia-builder asset named by gpu-runtime/renderer-lock.json")
     result.add_argument("--output-dir", type=Path, required=True)
+    result.add_argument("--target", choices=sorted(MACOS_ARCHITECTURES),
+                        help="the Mac to build for (default: this one)")
     result.add_argument("--source-commit", help="require HEAD to be exactly this commit")
     result.add_argument("--allow-dirty", action="store_true",
                         help="development only: attribute a dirty tree to HEAD")

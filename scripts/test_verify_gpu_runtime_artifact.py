@@ -11,11 +11,13 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -112,6 +114,42 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
         self.assertEqual(sorted(builder.expected_files(ROOT)),
                          sorted([*(row["path"] for row in payload_files(self.payload)),
                                  verifier.METADATA_NAME]))
+
+    def test_an_intel_archive_verifies_with_the_lock_s_one_macos_dawn(self) -> None:
+        name = builder.archive_name(VERSION, "darwin-x64")
+        result = verifier.verify(self.archive(name, lambda m: m.update(target="darwin-x64")), None, None)
+        self.assertEqual(result["target"], "darwin-x64")
+
+    def test_a_record_of_the_other_architecture_is_refused(self) -> None:
+        self.assert_refused(self.archive(builder.archive_name(VERSION, "darwin-x64")),
+                            "artifact record target differs from the name")
+
+    def test_a_name_for_a_target_without_a_package_is_refused(self) -> None:
+        for target in ("darwin-x86_64", "darwin-universal", "linux-x64", "darwin-arm64-x64"):
+            with self.subTest(target=target):
+                self.assert_refused(self.archive(builder.archive_name(VERSION, target)), "archive name is not")
+
+    def test_builder_and_verifier_know_the_same_macs(self) -> None:
+        self.assertEqual(builder.MACOS_ARCHITECTURES, verifier.ARCHITECTURES)
+        self.assertEqual(builder.MACOS_LOCK_PLATFORM, verifier.LOCK_PLATFORM)
+        for target, architecture in verifier.ARCHITECTURES.items():
+            self.assertEqual(builder.macos_architecture(target, "gpu-runtime"), architecture)
+            command = builder.configure_command(ROOT, Path("r.zip"), Path("b"), Path("p"), architecture=architecture)
+            self.assertIn(f"-DCMAKE_OSX_ARCHITECTURES={architecture}", command)
+        with self.assertRaisesRegex(builder.ArtifactError, "not linux-x64"):
+            builder.macos_architecture("linux-x64", "gpu-runtime")
+
+    def test_a_library_of_another_architecture_stops_the_build(self) -> None:
+        for answer, status, accepted in (("x86_64\n", 0, True), ("arm64\n", 0, False),
+                                         ("x86_64 arm64\n", 0, False), ("", 0, False), ("x86_64\n", 1, False)):
+            completed = subprocess.CompletedProcess([], status, answer, "")
+            with self.subTest(answer=answer, status=status), \
+                    mock.patch.object(builder.subprocess, "run", return_value=completed):
+                if accepted:
+                    builder.require_architecture(Path("lib.a"), "x86_64")
+                else:
+                    with self.assertRaisesRegex(builder.ArtifactError, "not x86_64"):
+                        builder.require_architecture(Path("lib.a"), "x86_64")
 
     def test_a_tampered_file_is_refused(self) -> None:
         archive = self.archive(metadata_edit=lambda m: m["files"][0].update(sha256="0" * 64))
@@ -348,7 +386,7 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
         os.environ["PATH"] = f"{on_path.parent}{os.pathsep}{saved}"
         self.addCleanup(os.environ.__setitem__, "PATH", saved)
         generated, version = verifier.regenerate_package_files(
-            ROOT, self.root / "renderer.zip", provide)
+            ROOT, self.root / "renderer.zip", "darwin-arm64", provide)
         self.assertEqual(asked, [ROOT])
         self.assertEqual(version, PIN)
         self.assertEqual(set(generated), set(verifier.GENERATED))
@@ -360,7 +398,7 @@ class GpuRuntimeArtifactTest(unittest.TestCase):
 
         with self.assertRaisesRegex(verifier.VerificationError,
                                     "could not provide the pinned CMake: the lock is missing"):
-            verifier.regenerate_package_files(ROOT, self.root / "renderer.zip", provide)
+            verifier.regenerate_package_files(ROOT, self.root / "renderer.zip", "darwin-arm64", provide)
 
     def test_holding_to_the_source_needs_regenerated_files(self) -> None:
         with self.assertRaisesRegex(verifier.VerificationError, "regenerated package files"):

@@ -150,9 +150,9 @@ def load_sibling(name: str, path: Path):
 def trusted_verify(archive: Path, source_root: Path, renderer: Path) -> dict[str, Any]:
     """Main's verifier, held to the source, with the consumer and a GPU adapter."""
     verifier = load_sibling("verify_gpu_runtime_artifact", HERE / "verify_gpu_runtime_artifact.py")
-    generated = verifier.regenerate_package_files(source_root, renderer)
+    generated = verifier.regenerate_package_files(source_root, renderer, TARGET)
     result = verifier.verify(archive, source_root, generated)
-    result["consumer"] = verifier.run_consumer(archive, str(result["version"]), source_root, True)
+    result["consumer"] = verifier.run_consumer(archive, str(result["version"]), TARGET, source_root, True)
     return result
 
 

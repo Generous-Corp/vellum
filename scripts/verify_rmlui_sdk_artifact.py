@@ -49,7 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_rmlui_sdk_artifact as builder  # noqa: E402
 
-NAME = re.compile(r"^vellum-rmlui-sdk-([0-9]+\.[0-9]+\.[0-9]+)-(darwin-arm64)\.tar\.gz$")
+NAME = re.compile(r"^vellum-rmlui-sdk-([0-9]+\.[0-9]+\.[0-9]+)-(darwin-arm64|darwin-x64)\.tar\.gz$")
 # Paths a package file may never contain: the builder's canonical roots and
 # the usual locations of a checkout or build on a runner or a Mac.
 FORBIDDEN_PATH_TEXT = ("/vellum-rmlui-sdk-artifact", "/vellum-rmlui-sdk-source",
