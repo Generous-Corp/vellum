@@ -119,6 +119,10 @@ harness::PixelComparison difference(SkiaDawnSurface& expected, SkiaDawnSurface& 
         expect(false, "captures succeed", left.error + right.error);
         return {};
     }
+    if (!harness::has_drawn_pixels(left.result.rgba)) {
+        expect(false, "the reference frame has pixels");
+        return {};
+    }
     return harness::compare_pixels(left.result.rgba, left.result.pixel_width,
                                    left.result.pixel_height, right.result.rgba,
                                    right.result.pixel_width, right.result.pixel_height,

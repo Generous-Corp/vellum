@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_id": "resolution-vellum-574bb6f94818395c97725d692f0219394c0242e1",
+  "kind": "resolution",
+  "created_at": "2026-12-24T16:34:02Z",
+  "resolves": "vellum-574bb6f94818395c97725d692f0219394c0242e1",
+  "disposition": "not-applicable",
+  "rationale": "Vellum asks for timestamp queries on Metal hardware only, because elsewhere Skia times a frame with writeTimestamp, which Dawn refuses without allow_unsafe_apis, and the whole frame is dropped. Pulp had the same defect and fixed it in 75e3bdf3a9d933ca2bddba2721283340a4131f38, which is on its main. At Pulp main d8441b6eaf0ef29e77f034f41aaeb2f1ca03c9b9, core/render/src/gpu_surface_dawn.cpp lines 239-242 request TimestampQuery only when the caller sets enable_gpu_timing, and lines 289-291 then turn on allow_unsafe_apis, so Dawn accepts the timestamp. The remedy differs from Vellum's, but there is nothing to port. Two other places under core/ request the feature. core/render/src/gpu_compute.cpp line 1198 is for the separate compute device, and core/gpu_audio/src/detail/dawn_shared_io_provider.cpp lines 789-790 is for the GPU audio device, which also turns on allow_unsafe_apis (lines 721 and 783-785). Both use compute-pass timestampWrites only: `git grep -i writeTimestamp -- core` finds comments but no call. That Dawn accepts those without the toggle is standard WebGPU behaviour and was not tested here. The change is in Vellum's own graphics/src/skia_dawn_surface.cpp, which Pulp does not have: at the same commit `git grep -l -w SkiaDawnSurface -- core` finds 0 files, and the control `git grep -l -w SkiaSurface -- core` finds 20. In the whole tree the name is in 3 files outside core/ (docs/status/gpu-vellum-handoff.yaml, and README.md and rmlui_vellum_renderer_main.cpp in test/editor_host_slice), which only use or mention Vellum's class. This is from reading the code; nothing was run in Pulp. Ruled by the Vellum lead under the owner's 2026-11-30 delegation (pulp-planning DECISIONS 57a5c147c); any later resolution overrides it.",
+  "owner": "@vellum-lead",
+  "linked_commits": [
+    "574bb6f94818395c97725d692f0219394c0242e1"
+  ],
+  "linked_pull_requests": [],
+  "contract_tests": [
+    "vellum.gpu-native",
+    "vellum.install-consumer"
+  ],
+  "shared_contract_release_blocker": false,
+  "effort_minutes": 10
+}
