@@ -177,7 +177,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/fetch.sh" && bash "$GITHUB_WORKSPACE/.github/pulp-sdk-gaps/windows-b.sh"
   windows-create:
-    if: "contains(github.event.head_commit.message, '[create]')"
+    if: "contains(github.event.head_commit.message, '[wcreate]')"
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
