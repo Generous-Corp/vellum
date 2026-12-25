@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Hold the Linux and Windows SDK producer to its table, its locked renderer and its archive checks."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path, PureWindowsPath
+import struct
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import desktop_sdk_producer as producer
+import sdk_release_matrix as release
+from sdk_target_profile import ArtifactError
+
+ROOT = Path(__file__).resolve().parents[1]
+PLATFORMS = tuple(release.DESKTOP_RELEASE_LEGS)
+SOURCE = "a" * 40
+
+
+class ProducerHelper(unittest.TestCase):
+    def test_a_tag_builds_the_enabled_legs_and_a_manual_run_the_named_one(self) -> None:
+        table = {"linux-x64": {"enabled": True, "runner": "a"}, "windows-x64": {"enabled": False, "runner": "b"}}
+        with mock.patch.object(producer, "DESKTOP_RELEASE_LEGS", table):
+            self.assertEqual(producer.select("push", ""), ["linux-x64"])
+            self.assertEqual(producer.select("workflow_dispatch", "windows-x64"), ["windows-x64"])
+            for event, platform in (("workflow_dispatch", ""), ("workflow_dispatch", "darwin-arm64"),
+                                    ("pull_request", "linux-x64")):
+                with self.subTest(event=event, platform=platform), self.assertRaises(ValueError):
+                    producer.select(event, platform)
+
+    def test_the_locked_renderer_is_the_pinned_builders_own_asset(self) -> None:
+        lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text())
+        for platform in PLATFORMS:
+            row = lock["platforms"][platform]
+            url, digest = producer.renderer_coordinates(lock, platform)
+            self.assertEqual(url, f"https://github.com/danielraffel/skia-builder/releases/download/{row['release']}/{row['asset']}")
+            self.assertEqual(digest, row["sha256"])
+            for changes in ({"asset": lock["platforms"]["macos-arm64"]["asset"]}, {"release": "chrome/m1-attested.1"},
+                            {"release": "main"}, {"sha256": "0"}):
+                bad = {**lock, "platforms": {**lock["platforms"], platform: {**row, **changes}}}
+                with self.subTest(platform=platform, changes=changes), self.assertRaisesRegex(ValueError, "unexpected"):
+                    producer.renderer_coordinates(bad, platform)
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            producer.renderer_coordinates({**lock, "builder": {"repository": "https://example.invalid/x"}}, "linux-x64")
+
+    def test_a_download_with_other_bytes_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(producer, "download_with_retry", side_effect=lambda _, path: path.write_bytes(b"x")), \
+                self.assertRaisesRegex(ValueError, "does not match its lock row"):
+            producer.fetch_renderer("windows-x64", Path(temp) / "renderer")
+
+    def image(self, platform: str) -> bytes:
+        if platform.startswith("windows-"):
+            data = bytearray(1024)
+            data[:2] = b"MZ"
+            struct.pack_into("<I", data, 0x3c, 128)
+            data[128:132] = b"PE\0\0"
+            struct.pack_into("<HHIIIHH", data, 132, {"windows-x64": 0x8664, "windows-arm64": 0xaa64}[platform], 1, 0, 0, 0, 240, 0x2022)
+            struct.pack_into("<H", data, 152, 0x20b)
+            return bytes(data)
+        data = bytearray(128)
+        data[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<H", data, 18, {"linux-x64": 62, "linux-arm64": 183}[platform])
+        struct.pack_into("<Q", data, 40, 64)
+        struct.pack_into("<HH", data, 58, 64, 1)
+        return bytes(data)
+
+    def archive(self, directory: Path, platform: str, data: bytes) -> Path:
+        path = directory / f"vellum-sdk-0.2.13-{platform}.tar.gz"
+        with tarfile.open(path, "w:gz") as package:
+            member = tarfile.TarInfo("sdk/lib/image")
+            member.size = len(data)
+            package.addfile(member, io.BytesIO(data))
+        return path
+
+    def test_an_archive_for_another_machine_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for platform in PLATFORMS:
+                system, _, machine = platform.partition("-")
+                other = f"{system}-{'arm64' if machine == 'x64' else 'x64'}"
+                with self.subTest(platform=platform):
+                    self.assertEqual(
+                        producer.check_architecture(platform, self.archive(root, platform, self.image(platform))), 1)
+                    with self.assertRaises(ArtifactError):
+                        producer.check_architecture(platform, self.archive(root, platform, self.image(other)))
+            with self.assertRaisesRegex(ValueError, "no native images"):
+                producer.check_architecture("windows-x64", self.archive(root, "windows-x64", self.image("linux-x64")))
+
+    def test_staged_checksums_are_the_ones_the_release_requires(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = self.archive(root, "windows-x64", b"x")
+            receipt = root / "receipt.json"
+            receipt.write_text("{}")
+            producer.stage("windows-x64", root, receipt)
+            names = (archive.name, "install.sh", "install_core.py")
+            self.assertEqual((root / "SHA256SUMS").read_bytes().decode(),
+                             "".join(sorted(f"{producer.file_sha256(root / name)}  {name}\n" for name in names)))
+            self.assertTrue((root / "pulp-view-audio-archive.json").is_file())
+            scripts = root / "scripts"
+            scripts.mkdir()
+            for name in ("install.sh", "install_core.py", "INSTALLER_SHA256SUMS"):
+                (scripts / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+            (scripts / "install.sh").write_text("changed")
+            with self.assertRaisesRegex(ValueError, "do not match INSTALLER_SHA256SUMS"):
+                producer.stage("windows-x64", root, receipt, scripts)
+
+    def test_a_manual_run_checks_the_installed_sdk_on_its_own_machine(self) -> None:
+        import sdk_installed_consumer
+
+        good = {"target": "linux-arm64", "claims": {"gpu_renderer": True}, "sha256": "d" * 64}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = self.archive(root, "linux-arm64", b"x")
+            receipt = root / "receipt.json"
+            receipt.write_text(json.dumps({"archive": "/pinned/view-audio"}))
+
+            def check(value: dict, machine: str = "aarch64") -> mock.Mock:
+                done = mock.Mock(stdout=json.dumps(value))
+                consumer = root / f"consumer-{len(list(root.iterdir()))}"
+                with mock.patch.object(producer.host, "machine", return_value=machine), \
+                        mock.patch.object(producer.subprocess, "run", return_value=done) as run, \
+                        mock.patch.object(sdk_installed_consumer, "validate_gpu_mirror_sdk",
+                                          return_value={"ok": True}) as validate:
+                    producer.validate_installed("linux-arm64", root, receipt, consumer)
+                self.assertIn(str(root / "SHA256SUMS"), run.call_args.args[0])
+                self.assertIs(run.call_args.kwargs["check"], True)
+                return validate
+
+            called = check(good).call_args
+            self.assertEqual(called.args[:2], (good, archive))
+            self.assertEqual(called.kwargs["view_audio_archive"], Path("/pinned/view-audio"))
+            self.assertEqual(called.kwargs["forbid_path"], ROOT)
+            self.assertEqual(json.loads((root / "sdk-installed-validation.json").read_text()), {"ok": True})
+            for value, machine, message in ((good, "x86_64", "cannot be checked"),
+                                            ({**good, "target": "linux-x64"}, "aarch64", "is not a linux-arm64 SDK"),
+                                            ({**good, "claims": {"gpu_renderer": False}}, "aarch64", "claims its GPU")):
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    check(value, machine)
+        self.assertEqual(set(producer.MACHINES), set(PLATFORMS))
+        self.assertEqual(set(producer.MSVC_TOOLS), {name for name in PLATFORMS if name.startswith("windows-")})
+
+    def test_the_developer_shell_adds_only_its_compiler_variables(self) -> None:
+        listing = "\n".join((r"Path=C:\vs\bin;C:\Windows", r"INCLUDE=C:\vs\include", r"LIB=C:\vs\lib",
+                             r"VCToolsInstallDir=C:\vs", "SECRET=x"))
+        variables, entries = producer.developer_environment({"PATH": r"c:\windows"}, listing)
+        self.assertEqual(entries, [r"C:\vs\bin"])
+        self.assertEqual(set(variables), {"INCLUDE", "LIB", "VCToolsInstallDir"})
+        with self.assertRaisesRegex(ValueError, "no compiler environment"):
+            producer.developer_environment({}, r"Path=C:\Windows")
+
+
+class Binding(unittest.TestCase):
+    """The record a leg writes names its own job and only the locked renderer."""
+
+    def test_a_binding_needs_the_locked_renderer_and_exactly_one_job(self) -> None:
+        env = {"GITHUB_RUN_ID": "41", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": SOURCE,
+               "GITHUB_REPOSITORY": "Generous-Corp/vellum"}
+        for platform in PLATFORMS:
+            job = {"id": 52, "name": f"sdk-{platform}-release", "head_sha": SOURCE}
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                renderer, lock_path = root / "renderer.zip", root / "renderer-lock.json"
+                renderer.write_bytes(platform.encode())
+                lock = json.loads((ROOT / "gpu-runtime/renderer-lock.json").read_text())
+                lock["platforms"][platform]["sha256"] = producer.file_sha256(renderer)
+                lock_path.write_text(json.dumps(lock))
+
+                def bind(*jobs: dict) -> None:
+                    with mock.patch.object(release, "gh_json", return_value=[{"jobs": list(jobs)}]), \
+                            mock.patch.object(producer, "LOCK", lock_path):
+                        producer.bind(platform, root, renderer, env)
+
+                bind(job, {**job, "name": "another"})
+                value = json.loads((root / "renderer-binding.json").read_text())
+                self.assertEqual((value["platform"], value["source_job"], value["source_job_id"], value["source_commit"]),
+                                 (platform, job["name"], 52, SOURCE))
+                for jobs in ((), (job, job), ({**job, "head_sha": "b" * 40},), ({**job, "name": "gpu-macos-arm64"},)):
+                    with self.assertRaisesRegex(ValueError, "exactly one"):
+                        bind(*jobs)
+                renderer.write_bytes(b"other")
+                with self.assertRaisesRegex(ValueError, "does not match its lock row"):
+                    bind(job)
+
+
+class Receipts(unittest.TestCase):
+    def test_a_windows_receipt_is_read_by_windows_path_rules_only_for_windows(self) -> None:
+        import fetch_view_audio_archive as fetch
+
+        descriptor = {"source_sha": SOURCE, "archive": {"name": "a.a", "sha256": "b" * 64},
+                      "manifest": {"name": "m.json"}, "workflow_run_id": 7}
+        directory = PureWindowsPath(r"D:\a\_temp\pulp-view-audio")
+        record = fetch.fetch_receipt(descriptor, "c" * 64, directory)
+        for platform in ("windows-x64", "windows-arm64"):
+            release.check_view_audio_receipt(record, descriptor, "c" * 64, None, platform)
+        cases = [(record, "linux-x64"),
+                 (fetch.fetch_receipt(descriptor, "c" * 64, Path("/tmp/pulp-view-audio")), "windows-x64"),
+                 (fetch.fetch_receipt(descriptor, "c" * 64, PureWindowsPath(r"D:\a\other")), "windows-x64"),
+                 (fetch.fetch_receipt(descriptor, "c" * 64, PureWindowsPath(r"D:\a\other")), "windows-arm64"),
+                 (fetch.fetch_receipt(descriptor, "c" * 64, PureWindowsPath(r"D:\a\..\pulp-view-audio")), "windows-x64"),
+                 ({**record, "archive_sha256": "0" * 64}, "windows-x64")]
+        for value, platform in cases:
+            with self.subTest(archive=value["archive"], platform=platform), self.assertRaises(ValueError):
+                release.check_view_audio_receipt(value, descriptor, "c" * 64, None, platform)
+
+
+if __name__ == "__main__":
+    unittest.main()

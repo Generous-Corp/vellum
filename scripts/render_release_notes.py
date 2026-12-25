@@ -33,6 +33,49 @@ PLATFORMS = (
     ("Web/Wasm", "wasm32", ("wasm32", "wasm32-simd")),
 )
 ARCHIVE_EXTENSIONS = ("tar.gz", "zip")
+# Releases that ship without a parity record. This file runs on its own in the
+# finalizer, so a test holds the list to verify_authority_expansion.py's.
+NO_PARITY_CLAIM = frozenset({"v0.2.13"})
+# What one release's notes say about its macOS SDK. Exact tags, because a retry
+# must render a published release's notes again without a change.
+MACOS_CHANGES = {
+    "v0.2.13": (
+        "Plug-ins built with different Vellum versions could mix up each other's graphics code when they ran in the same "
+        "host. The GPU editor could be lost, or the host could crash. Plug-ins built with this release no longer do this; "
+        "rebuild yours. Tested on Apple silicon beside v0.2.3 to v0.2.6, v0.2.8 and v0.2.12.",
+        "The development hooks that `pulp ship` refuses are no longer in the release library.",
+        "A GPU plug-in editor no longer has to register Dawn itself.",
+        "Resizing a plug-in editor could abort a host that is linked against an older macOS SDK. This was seen with v0.2.12 "
+        "and a VST3 plug-in in REAPER. A new test covers the cause.",
+        "Plug-ins built with Pulp get these fixes with the Pulp release that contains this version.",
+    ),
+}
+MACOS_LIMITS = {
+    "v0.2.13": (
+        "`pulp ship` in Pulp v1.309.0 still refuses a plug-in with a scripted editor (`UI_SCRIPT`), because of a "
+        "development hook in Pulp's own code. That needs a newer Pulp release.",
+        "Two plug-ins that both use older, different Vellum versions still have the problem described above until they "
+        "are rebuilt.",
+        "Different Vellum versions in one host were tested with small test plug-ins and with AU plug-ins, not with VST3 "
+        "or CLAP. They were not tested in a DAW, on an Intel Mac or with editors built with RmlUi. Intel plug-ins were "
+        "tested only under Rosetta and only beside v0.2.12.",
+        "If the GPU hangs while an editor closes, the host can freeze until the system resets the GPU "
+        "([issue 1585](https://github.com/Generous-Corp/vellum/issues/1585)).",
+        "Do not close an editor or a window from inside one of its own callbacks: the program can crash. Close it "
+        "after the callback has returned.",
+        "If the host resizes the editor's `NSView` itself, the editor keeps its old size and `set_resize_callback()` "
+        "is not called. Call `set_size()`.",
+        "`PluginViewHost::set_idle_callback()` does nothing. Use your own timer for periodic work.",
+        "Mouse-move events that a program sends through `-[NSWindow sendEvent:]` do not reach an editor unless the "
+        "window sets `acceptsMouseMovedEvents`. Real pointer movement is not affected.",
+        "On a canvas that cannot run shaders, a knob or fader that uses one is drawn on a solid block.",
+        "A style changed only in `onParamChanged()`, `bindEvents()` or `setTimeout()` appears only when something else causes a "
+        "repaint.",
+        "A script that reads an asset, a font or a stored value at its top level opens, but cannot be reloaded.",
+        "A hidden editor keeps GPU memory it no longer needs until it is destroyed, and a closed `WindowHost` window stays in memory "
+        "until the process ends.",
+    ),
+}
 PACKAGES = (
     ("vellum-sdk", "Vellum SDK", "the `vellum` CLI and libraries for apps and plug-ins, with Skia and [Dawn](https://dawn.googlesource.com/dawn) for GPU rendering and your own GPU work."),
     ("vellum-gpu-runtime", "GPU runtime", "Dawn with a simple surface and compute API, safe to share across plug-ins in one host. For GPU work without Vellum, such as an audio plug-in that processes on the GPU and has no UI."),
@@ -130,6 +173,29 @@ def render(repository: str, tag: str, assets: set[str], *, legacy: bool = False)
             f"The Apple silicon SDK libraries target macOS {MACOS_SDK_MINIMUM} or later. "
             f"The `vellum` CLI and native macOS `.app` bundles it packages require macOS {MACOS_CLI_MINIMUM} or later. "
             "The CLI packages static web output separately for hosting and use in a browser."
+        )
+
+    if any(name.startswith(f"vellum-sdk-{tag[1:]}-darwin-") for name in linked_archives):
+        for heading, items in (("Fixed on macOS:", MACOS_CHANGES), ("Known limits on macOS:", MACOS_LIMITS)):
+            if tag in items:
+                sections.append(heading + "\n\n" + "\n".join(f"- {item}" for item in items[tag]))
+
+    # gpu-runtime/src/windows_std_exceptions.cpp has the details. Remove this once
+    # the Windows Skia and Dawn archives are built with exceptions.
+    if any(name.startswith(tuple(f"{prefix}-{tag[1:]}-windows-" for prefix in
+                                 ("vellum-sdk", "vellum-gpu-runtime"))) for name in linked_archives):
+        sections.append(
+            "Known limits on Windows, because Skia and Dawn are built without C++ exceptions there:\n\n"
+            "- After certain faults inside Skia or Dawn, an exception can pass through their code without cleaning up. "
+            "If you catch it, do not go on using Skia or Dawn: they can hang or give wrong results. "
+            "If nobody catches it, the process ends.\n"
+            "- A C++ stream set to throw on errors, with `exceptions()`, can end the process instead."
+        )
+
+    if tag in NO_PARITY_CLAIM:
+        sections.append(
+            "This release does not claim that Vellum matches Pulp's own UI in every respect: "
+            "the comparison of the two is not finished."
         )
 
     installer = []

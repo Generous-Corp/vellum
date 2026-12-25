@@ -105,11 +105,23 @@ The host must register a Dawn bootstrap before it creates a GPU surface. See
 [GPU boundary](architecture/gpu-boundary.md) and the minimal consumer in
 [`apps/minimal-scene`](../apps/minimal-scene/CMakeLists.txt).
 
-### Known limit: GPU plug-in editors on macOS
+A GPU plug-in editor on macOS, Windows or Linux is the exception: it registers
+the native bootstrap itself when nobody has, so a plug-in needs no code for it.
+A host that owns Dawn's proc table registers its bootstrap, or calls
+`vellum::render::set_dawn_proc_installer()`, before its first editor opens. On
+Windows and Linux the framework does not ask an installer registered through
+`gpu_runtime::`, so the editor does not start the GPU and says why. A
+bootstrap registered after that, for the same Dawn revision, is accepted
+without its callback running, so a callback that installs its own table is
+never used. When a bootstrap callback refuses, no editor installs a table in its
+place until a registration succeeds. When an editor cannot start the GPU it
+logs why and paints on the CPU where the platform can.
 
-As of v0.2.12 the SDK does not register Dawn for a plug-in. A GPU plug-in editor
-built directly on the macOS SDK must register it before it opens the editor, or
-the editor gets no GPU. Pass your plug-in's own bundle identifier:
+### Compatibility note for older macOS SDKs
+
+A GPU plug-in editor built directly on macOS SDK v0.2.12 or earlier still must
+register Dawn before it opens the editor. Pass the plug-in's own bundle
+identifier:
 
 ```cpp
 #include <vellum/graphics/dawn_native_bootstrap.hpp>

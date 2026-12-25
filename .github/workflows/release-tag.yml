@@ -458,6 +458,7 @@ jobs:
       - name: Decide whether to run a dry run
         id: gate
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
         run: |

@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -158,6 +159,8 @@ std::atomic<int> g_presented_handlers{0};
 std::atomic<int> g_handlers_run{0};
 std::atomic<int> g_handlers_left_open{0};
 IMP g_add_presented_handler = nullptr;
+// The last handler registered, unwrapped.
+void (^g_last_presented_handler)(id<MTLDrawable>) = nil;
 
 // Changes a layer nobody else holds on the calling thread, which opens an
 // implicit Core Animation transaction there that retains it, and returns a
@@ -175,6 +178,7 @@ __weak CALayer* open_transaction_on_this_thread() {
 void counting_add_presented_handler(id self, SEL cmd, id block) {
     g_presented_handlers.fetch_add(1);
     void (^handler)(id<MTLDrawable>) = block;
+    g_last_presented_handler = [handler copy];
     id checked = ^(id<MTLDrawable> drawable) {
         __weak CALayer* open = open_transaction_on_this_thread();
         handler(drawable);
@@ -241,6 +245,48 @@ FRAMEWORK_TEST(every_presented_drawable_commits_its_core_animation_transaction) 
         drain_main_queue();
     CHECK(g_handlers_run.load() - run_before >= static_cast<int>(presented));
     CHECK(g_handlers_left_open.load() == left_open_before);
+}
+
+std::atomic<int> g_flushes{0};
+IMP g_flush = nullptr;
+
+void counting_flush(id self, SEL cmd) {
+    g_flushes.fetch_add(1);
+    reinterpret_cast<void (*)(id, SEL)>(g_flush)(self, cmd);
+}
+
+// -[CAMetalLayer setDrawableSize:] can run a waiting drawable's presented
+// handler on the main thread while it holds the layer's lock. A flush there
+// commits, AppKit lays out, a host resizes the editor again and the layer
+// takes its lock a second time, which aborts the process. Only a thread other
+// than the main one, which has no run loop to commit for it, flushes.
+FRAMEWORK_TEST(a_presented_handler_does_not_flush_core_animation_on_the_main_thread) {
+    CHECK(count_presented_handlers());
+    CountingRoot root;
+    auto host = make_host(root, /*offscreen=*/false);
+    if (!has_gpu(host.get()))
+        return;
+    NSView* view = (__bridge NSView*)host->native_handle();
+    CAMetalLayer* layer = (CAMetalLayer*)view.layer;
+    g_last_presented_handler = nil;
+    @autoreleasepool {
+        CHECK([layer nextDrawable] != nil);
+    }
+    void (^handler)(id<MTLDrawable>) = g_last_presented_handler;
+    CHECK(handler != nil);
+    if (handler == nil)
+        return;
+    Method flush = class_getClassMethod([CATransaction class], @selector(flush));
+    g_flush = method_setImplementation(flush, reinterpret_cast<IMP>(counting_flush));
+    const int before = g_flushes.load();
+    handler(nil);
+    const int on_main = g_flushes.load() - before;
+    std::thread([handler] { handler(nil); }).join();
+    const int on_worker = g_flushes.load() - before - on_main;
+    method_setImplementation(flush, g_flush);
+    CHECK(on_main == 0);
+    CHECK(on_worker == 1);
+    g_last_presented_handler = nil;
 }
 
 FRAMEWORK_TEST(closing_an_offscreen_editor_releases_its_view_and_layer_on_every_reopen) {

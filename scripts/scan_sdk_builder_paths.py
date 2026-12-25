@@ -19,6 +19,11 @@ entries cover it), so a runner whose work directory sits directly in the home
 cannot turn the scan into a `/Users/<name>/` rule. Any other needle with fewer
 than two path components (`/Volumes/`) is refused.
 
+On a Windows runner the roots are drive paths. The runner's work directory sits
+at the top of a drive there, so the workspace stands for it, and each root is
+scanned for in the spellings a build writes: backslashes, escaped backslashes
+and forward slashes, each as given and in lower case.
+
 The scan must read something: an archive with no members or no bytes fails.
 It reads every member's name, link target and bytes; it does not descend into
 archives nested inside an archive.
@@ -28,8 +33,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import ntpath
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -38,8 +45,31 @@ from typing import Mapping
 CHUNK = 4 * 1024 * 1024
 
 
+DRIVE_ROOT = re.compile(r"[A-Za-z]:[\\/]")
+
+
+def windows_builder_roots(env: Mapping[str, str], home: str) -> list[str]:
+    """The builder's roots on a Windows runner, in every spelling a build writes."""
+    roots = [ntpath.normpath(env[name]) + "\\" for name in ("RUNNER_WORKSPACE", "RUNNER_TEMP", "RUNNER_TOOL_CACHE")]
+    home = ntpath.normpath(home)
+    roots += [home + "\\AppData\\", home + "\\."]
+    if not all(DRIVE_ROOT.match(root) for root in roots):
+        raise ValueError(f"a Windows builder root is not a drive path: {roots}")
+    spellings = [spelling for root in roots for spelling in (root, root.replace("\\", "\\\\"), root.replace("\\", "/"))]
+    return spellings + [spelling.lower() for spelling in spellings]
+
+
+def plain_root(needle: str) -> str:
+    """A root as a slash path, a drive path also in lower case, for comparing roots."""
+    if not DRIVE_ROOT.match(needle):
+        return needle
+    return re.sub(r"[\\/]+", "/", needle).lower()
+
+
 def builder_roots(env: Mapping[str, str], darwin_user_dir: str) -> list[str]:
     """The builder's exact roots on a GitHub Actions runner."""
+    if DRIVE_ROOT.match(env["RUNNER_WORKSPACE"]):
+        return windows_builder_roots(env, env.get("USERPROFILE") or env["HOME"])
     workspace = env["RUNNER_WORKSPACE"].rstrip("/")
     home = env["HOME"].rstrip("/")
     darwin = os.path.dirname(darwin_user_dir.rstrip("/")) if darwin_user_dir else ""
@@ -58,15 +88,16 @@ def builder_roots(env: Mapping[str, str], darwin_user_dir: str) -> list[str]:
 
 def usable_needles(needles: list[str], home: str) -> tuple[list[str], list[str]]:
     """The needles to scan for, and those dropped as the home or an ancestor of it."""
-    home_dir = home.rstrip("/") + "/"
+    home_dir = plain_root(home).rstrip("/") + "/"
     kept, dropped = [], []
     for needle in needles:
-        if not needle.startswith("/"):
+        plain = plain_root(needle)
+        if not (plain.startswith("/") or DRIVE_ROOT.match(plain)):
             raise ValueError(f"not an absolute root: {needle!r}")
-        if home and home_dir.startswith(needle.rstrip("/") + "/"):
+        if home and home_dir.startswith(plain.rstrip("/") + "/"):
             dropped.append(needle)
             continue
-        if len([part for part in needle.split("/") if part]) < 2:
+        if len([part for part in plain.split("/") if part and not part.endswith(":")]) < 2:
             raise ValueError(f"too broad a root (fewer than two path components): {needle!r}")
         if needle not in kept:
             kept.append(needle)
@@ -108,6 +139,8 @@ def scan(archive: Path, needles: list[str]) -> tuple[list[dict[str, str]], int, 
 
 
 def darwin_user_dir() -> str:
+    if os.name == "nt":
+        return ""  # Windows has no getconf
     completed = subprocess.run(["getconf", "DARWIN_USER_DIR"], text=True, capture_output=True, check=False)
     return completed.stdout.strip() if completed.returncode == 0 else ""
 
