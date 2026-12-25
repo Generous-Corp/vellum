@@ -639,6 +639,20 @@ def scopes(repo: Path, transferred: set[str]) -> tuple[dict[str, frozenset[str]]
     return scoped, errors
 
 
+def lost_platforms(rows: list[dict[str, Any]], scoped: dict[str, frozenset[str]]) -> dict[str, list[str]]:
+    """{path: platforms} an adding or scoped row once gave a source that its scope in force leaves out.
+
+    A scoped row replaces the scope, so a row written from an older list would
+    silently stop the source compiling on the platforms added since. Removing
+    the path and adding it again does not reset this. `scoped` is replay's.
+    """
+    given: dict[str, set[str]] = {}
+    for row in rows:
+        if row["change"] in ("added", "scoped") and row["framework_path"] in scoped:
+            given.setdefault(row["framework_path"], set()).update(platforms_of(row))
+    return {path: sorted(seen - scoped[path]) for path, seen in sorted(given.items()) if seen - scoped[path]}
+
+
 def platform_targets(rows: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
     """The per-platform targets in force, by path, for rows that replayed without errors.
 
@@ -671,10 +685,12 @@ def write_row_manifest(repo: Path) -> None:
     paths = sorted((repo / ROW_DIR).iterdir())
     if any(path.is_symlink() or not path.is_file() for path in paths):
         raise ValueError("ports.d must contain only regular row files")
+    # One object member per file, so that a new row only adds a member: Shipyard
+    # accepts that change to an index and refuses any other.
     document = {
-        "schema": "vellum.framework-ports-d-manifest.v1",
-        "rows": [{"file": path.relative_to(repo).as_posix(),
-                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in paths],
+        "schema": "vellum.framework-ports-d-manifest.v2",
+        "rows": {path.relative_to(repo).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                 for path in paths},
     }
     (repo / "provenance/framework/ports.d-manifest.json").write_text(
         json.dumps(document, indent=2) + "\n", encoding="utf-8")

@@ -57,6 +57,12 @@
 #include <thread>
 #include <vector>
 
+// The macOS device layer is gpu-runtime's. Declared in its private
+// detail/editor_dawn_procs.hpp.
+namespace gpu_runtime {
+bool ensure_editor_dawn_procs(std::string* error);
+}
+
 // Provided by the accessibility units compiled into this image: the window-host
 // element tree and the painted-text element lookup.
 namespace vellum::view {
@@ -726,8 +732,19 @@ public:
         // frame on the main run loop (see queue_paint()).
         view_.repaintBlock = ^{ this->queue_paint(); };
         view_.backingChangedBlock = ^{ this->handle_backing_change(); };
-        if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create)
-            gpu_ = render::GpuSurface::create_dawn();
+        // The step that failed when no GPU comes up, for the log line below.
+        const char* failed_step = "test_fault";
+        if (wants_gpu && gpu_init_failure_for_testing() != GpuInitFailure::create) {
+            std::string proc_error;
+            failed_step = "create_dawn_null";
+            if (gpu_runtime::ensure_editor_dawn_procs(&proc_error)) {
+                gpu_ = render::GpuSurface::create_dawn();
+            } else {
+                failed_step = "dawn_procs";
+                runtime::log_error("Plug-in editor: no GPU painting, Dawn is not available: {}",
+                                   proc_error);
+            }
+        }
         if (gpu_) {
             render::GpuSurface::Config c;
             const CGFloat scale = view_.metalLayer.contentsScale;
@@ -738,6 +755,7 @@ public:
             c.native_surface_handle =
                 o.offscreen ? nullptr : (__bridge void*)view_.metalLayer;
             const bool initialized = gpu_->initialize(c);
+            failed_step = initialized ? "test_fault" : "initialize";
             const bool fail_after_surface =
                 initialized && gpu_init_failure_for_testing() == GpuInitFailure::after_surface;
             if (fail_after_surface)
@@ -750,6 +768,7 @@ public:
                 skia_ = render::SkiaSurface::create(*gpu_, sc);
                 graphite_surface_creation_ms_ = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - graphite_start).count();
+                failed_step = skia_ ? "skia_unavailable" : "skia_create_null";
             }
         }
         if (gpu_ && skia_ && skia_->is_available()) {
@@ -765,7 +784,8 @@ public:
             // process: every later editor would fail the same way.
             static std::atomic<bool> fallback_logged{false};
             if (wants_gpu && !fallback_logged.exchange(true))
-                runtime::log_warn("[plugin-gpu-host] gpu init failed falling_back=cpu-paint");
+                runtime::log_warn("[plugin-gpu-host] gpu init failed reason={} falling_back=cpu-paint",
+                                  failed_step);
             // However it got here, a root that needs the GPU says it has none.
             if (root_.requires_gpu_host()) show_gpu_unavailable_notice();
         }

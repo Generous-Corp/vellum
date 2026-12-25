@@ -1711,6 +1711,7 @@ jq -s 'add' "$RUNNER_TEMP"/runs-*.json > "$RUNNER_TEMP/runs.json"'''),
         {
             'id': 'gate',
             'env': {
+                'GH_TOKEN': '${{ github.token }}',
                 'EVENT': '${{ github.event_name }}',
                 'BEFORE': '${{ github.event.before }}',
             },
