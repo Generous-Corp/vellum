@@ -1,0 +1,66 @@
+# Web drawing benchmark
+
+Draws a scene in headless Chrome, many frames at a time, and writes one JSON
+results file.
+
+```
+python3 web/bench/run_bench.py --build /path/to/editor-build --out results.json
+```
+
+`--build` is a folder with `PulpSuperConvolverUi.js` and `.wasm`. It is not in
+this repository. The runner needs Python 3.10 or later, `ps`, and the Chrome that
+the other browser proofs use (`VELLUM_CHROME_PATH` or an installed one). It
+serves on 127.0.0.1 only and gives each launch its own profile.
+
+## Scenes and variants
+
+A scene is one module with a default export:
+
+```
+prepare(canvas, { assets }) -> { draw(tMs), readPixels(), dispose() }
+```
+
+`draw` paints one whole frame before it returns. `readPixels` is called right
+after it and may return a promise. `--scene` names another module by path, inside this repository or not;
+its folder is served with it. `--variant NAME SCENE BUILD` adds a second scene
+or build, run interleaved with the first and judged against it.
+
+## Modes
+
+- `steady`: after each frame the page stays busy until 90 % of the frame
+  interval, so the processor keeps its clock. Judge draw time here only.
+- `paced`: no filler. Read frame drops, processor time, memory and graphics
+  card time here. In steady mode the filler dominates processor time.
+
+## Numbers
+
+Each is the median over the launches (`--rounds`, one launch per round), with
+the range between launches as its spread.
+
+| Name | Meaning |
+|---|---|
+| `draw median`, `p95`, `worst` | time `draw` holds the drawing thread, per frame, ms |
+| `cpuSecondsMeasured`, `cpuSecondsTotal` | processor time of the browser's process tree, over the measured frames and over the launch |
+| `framesShown`, `framesDropped` | animation frames drawn, and display slots missed between them |
+| `jsBytesPerFrame` | growth of the JavaScript heap during `draw`; frames with a collection are left out and counted in `collectedFrames` |
+| `firstFrameMs` | navigation to the first drawn frame, cold profile, local server |
+| `gpuMs` | timer query around `draw`, paced mode only; `not available` when the browser gives no result |
+
+A difference in `draw median` no larger than the spread is a tie. Every run
+also launches the first variant with a 2 ms delay per frame. The run is valid
+only if that control reads slower by 2 ms, within 0.5 ms and beyond the spread.
+
+Exit status: 0 measured, 1 failed or invalid control, 2 refused. A run is
+refused, with no results file, for a software graphics adapter, a scene whose
+pixels are all one colour, or a 1-minute load above `--max-load` (default 28).
+
+## Not measured
+
+- Draw time ends when the commands are submitted, not when the graphics card
+  finishes or the display shows them.
+- Headless frame cadence is not a visible window on a display.
+- Processes that exit before a sample are missing from processor time.
+- Memory inside WebAssembly is not JavaScript memory.
+- Download size, slow networks, repeat visits and phones.
+
+Tests that need no browser: `python3 web/bench/test_bench.py`.

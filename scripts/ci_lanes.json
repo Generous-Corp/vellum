@@ -951,6 +951,7 @@
     "tools/provenance/test_verify_renderer_eligibility.py": "workflow:provenance.yml",
     "tools/tracing/test_check_slice_names.py": "cmake:CMakeLists.txt",
     "tools/tracing/test_check_tracing.py": "cmake:CMakeLists.txt",
+    "web/bench/test_bench.py": "cmake:web/CMakeLists.txt",
     "web/tests/test_browser_process_cleanup.py": "cmake:web/CMakeLists.txt",
     "web/tests/test_browser_proof_wait.py": "cmake:web/CMakeLists.txt",
     "web/tests/backend_capability_test.mjs": "cmake:CMakeLists.txt",
