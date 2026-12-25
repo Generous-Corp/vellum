@@ -223,7 +223,8 @@ def validate_system_ordinals(dumpbin: str, libraries: dict[bytes, Path]) -> None
             f"{library.decode('ascii')} ordinal {ordinal} ({name.decode('ascii')})"
             for ordinal, name in sorted(ordinals.items())
             if ordinal not in found and not re.search(
-                rf"(?:__imp_)?{re.escape(name.decode('ascii'))}\b", text)
+                rf"(?<![A-Za-z0-9_?$@])(?:__imp_)?{re.escape(name.decode('ascii'))}(?![A-Za-z0-9_?$@])",
+                text)
         )
     if missing:
         raise WindowsSymbolError("SDK import libraries missing ordinals: " + ", ".join(missing))

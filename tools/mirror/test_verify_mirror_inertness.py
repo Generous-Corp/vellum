@@ -1325,6 +1325,13 @@ class WindowsInertnessTest(unittest.TestCase):
         with mock.patch.object(vi.pe_symbols.subprocess, "run",
                                return_value=subprocess.CompletedProcess([], 0, named, "")):
             vi.pe_symbols.validate_system_ordinals("dumpbin", paths)
+        with mock.patch.object(
+                vi.pe_symbols.subprocess, "run",
+                return_value=subprocess.CompletedProcess([], 0, "NotSetWindowSubclass", "")):
+            with self.assertRaisesRegex(
+                    vi.pe_symbols.WindowsSymbolError,
+                    r"comctl32\.dll ordinal 410 \(SetWindowSubclass\)"):
+                vi.pe_symbols.validate_system_ordinals("dumpbin", paths)
 
     def test_malformed_pe_is_unusable(self):
         self.canvas.write_bytes(self.canvas.read_bytes()[:0x220])

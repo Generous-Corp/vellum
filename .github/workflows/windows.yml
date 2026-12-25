@@ -139,14 +139,30 @@ jobs:
             -DVELLUM_BUILD_SMOKE_NATIVE=OFF \
             ${renderer_args[@]+"${renderer_args[@]}"}
 
+      - name: Resolve the Windows SDK and dumpbin explicitly
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $visualStudio = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
+          if (-not $visualStudio) { throw "vswhere found no Visual Studio installation" }
+          $sdkRoot = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots").KitsRoot10
+          $sdkVersion = (Get-ChildItem (Join-Path $sdkRoot "Lib") -Directory | Sort-Object Name -Descending | Select-Object -First 1).Name
+          $target = $env:WINDOWS_ARCH.ToLowerInvariant()
+          $dumpbin = Get-ChildItem (Join-Path $visualStudio "VC\Tools\MSVC\*\bin\Hostx64\$target\dumpbin.exe") | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin not found for $target" }
+          "VELLUM_WINDOWS_SDK_ROOT=$sdkRoot" >> $env:GITHUB_ENV
+          "VELLUM_WINDOWS_SDK_VERSION=$sdkVersion" >> $env:GITHUB_ENV
+          "VELLUM_DUMPBIN=$($dumpbin.FullName)" >> $env:GITHUB_ENV
+
       - name: Verify system ordinals against the Windows SDK import libraries
         shell: bash
         run: |
           set -euo pipefail
-          sdk_root="$(cygpath -u "${WindowsSdkDir:?missing WindowsSdkDir}")"
-          sdk_version="${WindowsSDKVersion%\\}"
+          sdk_root="$(cygpath -u "${VELLUM_WINDOWS_SDK_ROOT:?missing VELLUM_WINDOWS_SDK_ROOT}")"
+          sdk_version="${VELLUM_WINDOWS_SDK_VERSION:?missing VELLUM_WINDOWS_SDK_VERSION}"
           lib_arch="${WINDOWS_ARCH,,}"
-          python3 - "$sdk_root/Lib/$sdk_version/um/$lib_arch" "$(command -v dumpbin)" <<'PY'
+          python3 - "$sdk_root/Lib/$sdk_version/um/$lib_arch" "$(cygpath -u "${VELLUM_DUMPBIN:?missing VELLUM_DUMPBIN}")" <<'PY'
           import sys
           from pathlib import Path
           from tools.mirror.pe_symbols import SYSTEM_ORDINALS, validate_system_ordinals
