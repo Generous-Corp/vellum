@@ -906,7 +906,10 @@ if(_vellum_mirror_darwin AND TARGET pulp-events)
     target_link_libraries(vellum-mirror-service-discovery
         PUBLIC vellum-mirror-foundation
         PRIVATE vellum-skia-dawn-provider "-framework CoreFoundation")
-    target_link_options(vellum-mirror-service-discovery PRIVATE "LINKER:-dead_strip_dylibs")
+    # On Intel, typeinfo would be a weak export, which macOS shares with plug-ins
+    # built on another Vellum version. Nothing casts to or catches these types.
+    target_link_options(vellum-mirror-service-discovery PRIVATE "LINKER:-dead_strip_dylibs"
+        "LINKER:-unexported_symbol,__ZTI*" "LINKER:-unexported_symbol,__ZTS*")
     install(TARGETS vellum-mirror-service-discovery
         EXPORT VellumMirrorTargets
         LIBRARY DESTINATION "${VELLUM_MIRROR_INSTALL_DIR}/lib")

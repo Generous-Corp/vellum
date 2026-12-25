@@ -38,7 +38,9 @@ provider's exception, and a dynamic_cast to a class like CustomShaderHost
 returns null in both directions. On arm64 the compiler keeps weak typeinfo
 private and the runtime compares names. Intel providers of different versions
 therefore still share typeinfo, which holds a class's name and its bases, but
-no code and no object layout beyond where those bases sit.
+no code and no object layout beyond where those bases sit. The bases of every
+shared type are recorded in cmake/intel-shared-typeinfo.txt, and the release
+check refuses a new type or a changed base (scripts/shared_typeinfo.py).
 
 The second kind fails silently, which is why the list is derived from what the
 consumers bind rather than written by hand.
@@ -96,6 +98,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from macho_proof import (InspectionError, MAP_RECORD, architectures, dyld_table, export_rows,
                          map_header, maps_by_arch, match_map)
+import shared_typeinfo
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_EXPORTS = ROOT / "cmake" / "skia_dawn_provider.exports"
@@ -617,14 +620,16 @@ def refused_weak(weak: list[str], arch: str) -> list[str]:
 
 
 def release_problems(library: Path) -> list[str]:
-    """Why a finished provider may not ship, for each architecture it holds: it
-    exports a weak definition it may not, or ld marked it as sharing weak names
-    although it exports none known. Needs no link map, so it reads the packaged
-    file."""
+    """Why a finished Vellum library may not ship, for each architecture it
+    holds: it exports a weak definition it may not, ld marked it as sharing weak
+    names although it exports none known, or the types an Intel provider shares
+    are not the recorded ones. Only that provider may export any. Needs no link
+    map, so it reads the packaged file."""
+    provider = library.name.startswith(PROVIDER_PREFIX)
     problems = []
     for arch in architectures(run, library):
         weak = weak_definitions(library, arch)
-        refused = refused_weak(weak, arch)
+        refused = refused_weak(weak, arch) if provider else weak
         header = run(["otool", "-arch", arch, "-hv", str(library)])
         if "MH_MAGIC" not in header:
             raise InspectionError(f"{library} ({arch}): unrecognised Mach-O header listing")
@@ -634,6 +639,11 @@ def release_problems(library: Path) -> list[str]:
         elif not weak and "WEAK_DEFINES" in header.split():
             problems.append(f"the {arch} slice of {library.name} is marked WEAK_DEFINES but exports no weak "
                             "Vellum definition")
+        elif weak:
+            print(f"provider_exports: the {arch} provider shares {len(weak)} type descriptor symbols with other "
+                  "Vellum versions", file=sys.stderr)
+            problems += [f"the {arch} slice of {library.name} {what}" for what in
+                         shared_typeinfo.problems(library, arch, weak, image_exports(library, arch))]
     return problems
 
 

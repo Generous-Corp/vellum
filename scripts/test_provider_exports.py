@@ -17,6 +17,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import provider_exports as pe  # noqa: E402
 from macho_proof import InspectionError, maps_by_arch, match_map  # noqa: E402
+import shared_typeinfo  # noqa: E402
+
+PROVIDER = "libvellum-skia-dawn-provider-test.dylib"
 
 VIEW = "__ZN6vellum4view4View8hit_testENS0_5PointE"
 GUARD = "__ZGVZN6vellum7runtime8registryEvE8instance"
@@ -1155,14 +1158,18 @@ int main() {
                 subprocess.run(command, check=True, capture_output=True)
             self.assertEqual(pe.main(["link-list", "--rules", str(root / "rules"), "--out",
                                       str(root / "p.exports"), str(root / "p.a")]), 0)
-            for command in ([*build, "-dynamiclib", str(root / "p.o"), "-o", str(root / "p.dylib"), "-Wl,-dead_strip",
+            for command in ([*build, "-dynamiclib", str(root / "p.o"), "-o", str(root / PROVIDER), "-Wl,-dead_strip",
                              f"-Wl,-exported_symbols_list,{root / 'p.exports'}"],
-                            [*build, str(root / "c.cpp"), str(root / "p.dylib"), "-o", str(root / "c")]):
+                            [*build, str(root / "c.cpp"), str(root / PROVIDER), "-o", str(root / "c")]):
                 subprocess.run(command, check=True, capture_output=True)
             runs = subprocess.run(["/usr/bin/arch", f"-{arch}", "/usr/bin/true"], capture_output=True).returncode == 0
             digits = subprocess.run([str(root / "c")], check=True, capture_output=True,
                                     text=True).stdout.strip() if runs else ""
-            return digits, pe.release_problems(root / "p.dylib")
+            (root / "list").write_text("", encoding="utf-8")
+            if arch == "x86_64":
+                shared_typeinfo.record(root / PROVIDER, root / "list")
+            with mock.patch.object(shared_typeinfo, "LIST", root / "list"):
+                return digits, pe.release_problems(root / PROVIDER)
 
     def test_types_match_across_the_border_and_the_provider_may_ship(self) -> None:
         for arch in ("arm64", "x86_64"):
@@ -1184,8 +1191,76 @@ int main() {
                 problems = self.border(arch, pe.render(set()) + self.WEAK_VTABLES)[1]
                 self.assertEqual(len(problems), 1)
                 # Refused and Shaded; the typeinfo Intel shares is not counted.
-                self.assertIn(f"the {arch} slice of p.dylib exports 2 weak definition(s)", problems[0])
+                self.assertIn(f"the {arch} slice of {PROVIDER} exports 2 weak definition(s)", problems[0])
                 self.assertIn("such as __ZTVN6vellum", problems[0])
+
+    SHARED_TYPES = """\
+namespace vellum {
+struct Plain { virtual ~Plain() = default; };
+struct Other { virtual ~Other() = default; };
+struct Pair %s { };
+%s
+Plain* plain() { return new Plain; }
+Pair* pair() { return new Pair; }
+}
+"""
+
+    def shared(self, root: Path, bases: str = ": Plain, Other", more: str = "", rules: str = "",
+               archs: tuple[str, ...] = ("x86_64",), name: str = PROVIDER) -> list[str]:
+        """release_problems() of a library with these types, against root/list,
+        which the first library built there writes."""
+        (root / "p.cpp").write_text(self.SHARED_TYPES % (bases, more), encoding="utf-8")
+        (root / "exports").write_text("__ZN6vellum[1-9]*[a-z]Ev\n__ZTIN6vellum*\n__ZTSN6vellum*\n" + rules, encoding="utf-8")
+        subprocess.run(["clang++", *(a for arch in archs for a in ("-arch", arch)), "-std=c++17", "-O1", "-dynamiclib",
+                        str(root / "p.cpp"), "-o", str(root / name),
+                        f"-Wl,-exported_symbols_list,{root / 'exports'}"], check=True, capture_output=True)
+        committed = root / "list"
+        if not committed.exists():
+            committed.write_text("__ZTVN6vellum5OtherE reserved\n", encoding="utf-8")
+            self.assertEqual(shared_typeinfo.record(root / name, committed), 3)
+        with mock.patch.object(shared_typeinfo, "LIST", committed):
+            return pe.release_problems(root / name)
+
+    def test_intel_shares_only_recorded_types_with_the_same_bases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(self.shared(root), [])
+            self.assertIn("__ZTIN6vellum4PairE multiple 0 N6vellum5PlainE@2 N6vellum5OtherE@2050",
+                          (root / "list").read_text(encoding="utf-8"))
+            for bases in (": Plain", ": Other, Plain", ": Plain, virtual Other"):
+                with self.subTest(bases=bases):
+                    found = self.shared(root, bases)
+                    self.assertEqual(len(found), 1)
+                    self.assertIn("changes the bases of __ZTIN6vellum4PairE", found[0])
+            found = self.shared(root, more="struct Added { virtual ~Added() = default; }; Added* added() { return new Added; }")
+            self.assertEqual(len(found), 1)
+            self.assertIn("shares 1 type(s) not in list, such as __ZTIN6vellum5AddedE", found[0])
+
+    def test_intel_may_not_export_a_name_older_releases_look_up(self) -> None:
+        # Out of line, Other's destructor makes its vtable a strong export.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.shared(root)
+            source = self.SHARED_TYPES.replace("virtual ~Other() = default;", "virtual ~Other();")
+            with mock.patch.object(type(self), "SHARED_TYPES", source):
+                found = self.shared(root, more="Other::~Other() = default;", rules="__ZTVN6vellum5OtherE\n")
+            self.assertEqual(len(found), 1)
+            self.assertIn("older releases look up process-wide, such as __ZTVN6vellum5OtherE", found[0])
+
+    def test_each_half_of_a_universal_library_is_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.shared(root)
+            self.assertEqual(self.shared(root, archs=("arm64", "x86_64")), [])
+            self.assertEqual(len(self.shared(root, ": Plain", archs=("arm64", "x86_64"))), 1)
+
+    def test_only_the_provider_may_share_types(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.shared(root)
+            found = self.shared(root, name="libvellum-other.dylib")
+            self.assertEqual(len(found), 1)
+            self.assertIn("libvellum-other.dylib exports 6 weak definition(s)", found[0])
 
     def test_a_consumers_own_weak_vtable_is_not_needed_from_the_provider(self) -> None:
         header = "namespace vellum { struct Shape { virtual ~Shape() {} virtual int sides() { return 3; } }; }\n"
