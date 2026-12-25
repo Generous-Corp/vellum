@@ -176,10 +176,13 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          python3 -m unittest tools/mirror/test_verify_mirror_inertness.py 2>&1 | tail -12; unit=${PIPESTATUS[0]}
+          unit=0; package=0
+          (cd tools/mirror && python3 -m unittest -v test_verify_mirror_inertness.WindowsInertnessTest) || unit=$?
           ctest --test-dir build-windows -C Release --output-on-failure --no-tests=error \
             --timeout 1800 -R '^vellum\.mirror-install-consumer$' \
-            --output-junit "$RUNNER_TEMP/windows-ctest.xml" && test "$unit" -eq 0
+            --output-junit "$RUNNER_TEMP/windows-ctest.xml" || package=$?
+          echo "checker tests $unit, package check $package"
+          test "$unit" -eq 0 && test "$package" -eq 0
 
       - name: Upload test results
         if: always()
