@@ -1,0 +1,682 @@
+diff --git a/.agents/skills/cli-maintenance/SKILL.md b/.agents/skills/cli-maintenance/SKILL.md
+index 609f14bf7a796bea548cfec2f720924a9b680d3c..845a74b5b36c488cad45a2db3315e2f845b6a8d3 100644
+--- a/.agents/skills/cli-maintenance/SKILL.md
++++ b/.agents/skills/cli-maintenance/SKILL.md
+@@ -4889,3 +4889,10 @@ The repository publishes non-SDK prereleases (`artifact/<name>/<sha>`) alongside
+ ## AAX scaffold substitution
+ 
+ When pulp create emits an AAX entry point, keep the AAX_ENTRY substitution in both the template verifier's known-variable set and cmd_create.cpp's substitution map. The Vellum choice is resolved per platform and should not leave an unresolved template token in generated projects.
++
++## `pulp ship sign` flags that exist on Windows only
++
++`--signtool-arg`, `--sign-command` and `--timestamp-url` are parsed only in a
++Windows build, so on macOS and Linux they are reported as unknown arguments.
++The command construction they feed is portable
++(`ship/src/windows_signing.cpp`); test it there, not through the CLI.
+diff --git a/.agents/skills/ship/SKILL.md b/.agents/skills/ship/SKILL.md
+index 6cda090fefe0fd97fd906ca9c4533accad842a4b..493c6cff99719b6c48dd4b5ae72b0eb26297c1be 100644
+--- a/.agents/skills/ship/SKILL.md
++++ b/.agents/skills/ship/SKILL.md
+@@ -1244,6 +1244,14 @@ still define every public notarization symbol from
+ `pulp-test-codesign` links on Windows and the cross-platform API surface
+ stays in lockstep with macOS/Linux.
+ 
++**Signing services on Windows.** `--signtool-arg` (repeatable),
++`--sign-command "... {file}"` and `--timestamp-url` reach
++`windows_codesign()`; the command line is built in the portable
++`ship/src/windows_signing.cpp`, so test it on any host. Keep `/tr` with
++`/td sha256`, never `/t`. A `.vst3` bundle is a directory on Windows, which
++signtool refuses: sign `windows_signable_files()`. Never print the arguments;
++they may hold a password.
++
+ **signtool failure contract.** `codesign()` on Windows
+ must never report success for an unusable signature: it rejects an empty
+ identity/path up front (no `signtool sign /n ""`), and after signing it runs
+diff --git a/docs/guides/platforms/windows.md b/docs/guides/platforms/windows.md
+index 814896d54b38e8bbdc23a6ebab5924b926419bc0..77a363cb920a2f7c6ed93b24cf53a2bfd50cc3cf 100644
+--- a/docs/guides/platforms/windows.md
++++ b/docs/guides/platforms/windows.md
+@@ -132,40 +132,53 @@ Audio Units are macOS/iOS only. Windows builds produce VST3 and CLAP formats.
+ 
+ ## Code Signing (Authenticode)
+ 
+-### Using signtool
++`pulp ship sign` runs `signtool.exe` from the Windows SDK, which must be on
++`PATH`. It signs each file with SHA-256 and an RFC 3161 timestamp, then checks
++it with `signtool verify /pa`. For a bundle such as `MyPlugin.vst3\` it signs the
++binaries under `Contents\<arch>-win\`. The timestamp server is
++`http://timestamp.digicert.com`; `--timestamp-url` picks another.
+ 
+-Windows code signing uses `signtool.exe` from the Windows SDK:
++### A certificate in the Windows store
+ 
+-```bash
+-# Sign with a certificate by name
+-signtool sign /n "Your Publisher Name" /t http://timestamp.digicert.com /fd sha256 MyPlugin.vst3
++This covers a certificate on a hardware token whose driver publishes it to the
++store.
+ 
+-# Verify signing
+-signtool verify /pa MyPlugin.vst3
++```powershell
++pulp ship sign --identity "Your Publisher Name"
++pulp ship check  # verify signing status
+ ```
+ 
+-### Azure Trusted Signing
++### Azure Artifact Signing
+ 
+-For cloud-based EV certificates (no hardware token required):
++Artifact Signing (formerly Trusted Signing) plugs into `signtool` as a library.
++Install its client tools and write the `metadata.json` naming your endpoint,
++account and certificate profile, as
++[Microsoft's guide](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations)
++describes. Then pass each extra `signtool` argument with `--signtool-arg`:
+ 
+-```bash
+-# Install Azure SignTool
+-dotnet tool install --global AzureSignTool
+-
+-# Sign with Azure Trusted Signing
+-AzureSignTool sign -kvu "https://your-vault.vault.azure.net" \
+-  -kvc "your-cert-name" \
+-  -tr http://timestamp.digicert.com -td sha256 \
+-  MyPlugin.vst3
++```powershell
++pulp ship sign `
++  --timestamp-url http://timestamp.acs.microsoft.com `
++  --signtool-arg /dlib --signtool-arg "C:\signing\x64\Azure.CodeSigning.Dlib.dll" `
++  --signtool-arg /dmdf --signtool-arg "C:\signing\metadata.json"
+ ```
+ 
+-### Via Pulp CLI
++No `--identity` is needed, and one saved in your configuration is not added.
++The library signs in with your Azure credentials; Pulp never sees them.
+ 
+-```bash
+-pulp ship sign --identity "Your Publisher Name"
+-pulp ship check  # verify signing status
++### Any other signing tool
++
++`--sign-command` runs your own command through `cmd.exe` in place of
++`signtool sign`. `{file}` is replaced by the quoted path of each file:
++
++```powershell
++pulp ship sign --sign-command 'AzureSignTool sign -kvu https://your-vault.vault.azure.net -kvc your-cert -kvm -tr http://timestamp.digicert.com -td sha256 {file}'
+ ```
+ 
++The command supplies its own timestamp, and `signtool verify /pa` still has to
++accept the result. Keep secrets out of the command line: read them from the
++environment inside your own script.
++
+ ## Windows Installer (NSIS)
+ 
+ Pulp can generate NSIS installers for distributing plugins on Windows.
+diff --git a/docs/reference/cli.md b/docs/reference/cli.md
+index 696ad0fa00db3d1e46d4aac828ad0dea8c25e6cf..dcd5f031755d9a5fcf81ceb15f88778b500cc003 100644
+--- a/docs/reference/cli.md
++++ b/docs/reference/cli.md
+@@ -1188,6 +1188,9 @@ Signing and packaging subcommands.
+ pulp ship sign --identity "Developer ID Application: ..."
+ pulp ship sign --identity "..." --entitlements path/to/entitlements.plist
+ pulp ship sign --identity "..." --path MyApp.app   # sign one explicit artifact
++pulp ship sign --signtool-arg /dlib --signtool-arg <dll> --signtool-arg /dmdf --signtool-arg <json>  # Windows: extra signtool arguments (repeatable)
++pulp ship sign --sign-command "mysign {file}"      # Windows: your own signing command
++pulp ship sign --identity "..." --timestamp-url http://timestamp.acs.microsoft.com  # Windows: RFC 3161 server
+ pulp ship package --version 1.0.0
+ pulp ship package --version 1.0.0 --allow-dev-build  # ship build/ as it is instead of building build-ship/
+ pulp ship check                                     # signing status + the release-artifact forbidden-marker scan
+diff --git a/docs/reference/licensing.md b/docs/reference/licensing.md
+index 43983f5866922d78be21d8a691c984cf161323e4..0de5ac599d315a847b4cdaffdb31173198214428 100644
+--- a/docs/reference/licensing.md
++++ b/docs/reference/licensing.md
+@@ -204,7 +204,7 @@ through explicit opt-in local configuration, and are intentionally absent from
+ | **AAX SDK** | Separately licensed by Avid | Optional AAX plugin format support | Developer obtains it independently and points `PULP_AAX_SDK_DIR` at an out-of-tree SDK copy |
+ | **Ableton Link** | GPLv2+ or proprietary by arrangement with Ableton | Optional desktop session tempo, beat, phase, and start/stop synchronization | Developer obtains [`Ableton/link`](https://github.com/Ableton/link) independently under suitable rights, keeps it out-of-tree, points `PULP_ABLETON_LINK_SDK_DIR` at it, and sets `PULP_ENABLE_ABLETON_LINK=ON`. Never bundled. |
+ | **ARA SDK** | MIT-compatible (Celemony) | Optional ARA 2.x integration (pitch correction, spectral editing, clip-aware workflows) | Developer obtains it independently (`https://github.com/Celemony/ARA_SDK`), keeps it out-of-tree, points `PULP_ARA_SDK_DIR` at it, and sets `PULP_ENABLE_ARA=ON`. Never bundled. |
+-| **ASIO SDK** | Proprietary (Steinberg) | Optional ASIO device I/O integration | Developer obtains it independently; never bundled or exported by Pulp |
++| **ASIO SDK** | Steinberg's terms | Not used: Pulp has no ASIO backend, and Windows audio goes through WASAPI | Nothing to obtain; Pulp neither bundles nor links it |
+ 
+ Pulp's MIT license does not grant any rights to these vendor SDKs or to any related Avid/PACE tooling.
+ See [AAX Setup](../guides/aax.md) for the supported local workflow.
+diff --git a/ship/CMakeLists.txt b/ship/CMakeLists.txt
+index 5cefd862a1e80c82a5d71d1fc5129448be1bf6f2..344cb6409f8bf6eb1696f2ace59d0a9b52656240 100644
+--- a/ship/CMakeLists.txt
++++ b/ship/CMakeLists.txt
+@@ -10,6 +10,7 @@ target_include_directories(pulp-ship
+ # Cross-platform sources
+ target_sources(pulp-ship PRIVATE
+     src/appcast.cpp
++    src/windows_signing.cpp
+     platform/android/package_android.cpp
+ )
+ 
+diff --git a/ship/include/pulp/ship/windows_signing.hpp b/ship/include/pulp/ship/windows_signing.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..30f6909038c242e769bacd4323fe99d73e46b0d2
+--- /dev/null
++++ b/ship/include/pulp/ship/windows_signing.hpp
+@@ -0,0 +1,52 @@
++#pragma once
++
++// Windows signing: what `pulp ship sign` asks signtool, or a signing command of
++// the project's own, to do. The command construction is portable so it can be
++// tested anywhere; windows_codesign() runs it and exists on Windows only.
++
++#include <filesystem>
++#include <string>
++#include <vector>
++
++namespace pulp::ship {
++
++struct WindowsSigningOptions {
++    /// Subject name of a certificate in the Windows store (`signtool /n`).
++    std::string identity;
++    /// Further `signtool sign` arguments, one per element, such as `/dlib`,
++    /// `/dmdf` or `/sha1`. Passed to signtool as they are, without a shell.
++    std::vector<std::string> signtool_args;
++    /// A command that signs one file, run through cmd.exe in place of signtool.
++    /// Every `{file}` in it is replaced by the quoted path of the file.
++    std::string sign_command;
++    /// RFC 3161 timestamp server (`signtool /tr`).
++    std::string timestamp_url = "http://timestamp.digicert.com";
++
++    /// True when there is something to sign with.
++    bool usable() const {
++        return !identity.empty() || !signtool_args.empty() || !sign_command.empty();
++    }
++};
++
++/// The arguments after `signtool` that sign `file`.
++std::vector<std::string> signtool_sign_args(const WindowsSigningOptions& options,
++                                            const std::string& file);
++
++/// `options.sign_command` with `{file}` replaced by `file` in double quotes.
++/// Empty when the command has no `{file}`, which would sign nothing.
++std::string expand_sign_command(const std::string& command, const std::string& file);
++
++/// The files to sign for `artifact`: the artifact itself when it is a file, and
++/// for a bundle directory such as `Name.vst3` the binaries under its
++/// `Contents/<arch>-win/` folders, because signtool cannot sign a directory.
++std::vector<std::filesystem::path> windows_signable_files(const std::filesystem::path& artifact);
++
++#ifdef _WIN32
++/// Sign every file of `artifact` and verify each signature. On failure `error`
++/// says which step failed; it never repeats the arguments, which may hold a
++/// password.
++bool windows_codesign(const std::filesystem::path& artifact, const WindowsSigningOptions& options,
++                      std::string* error = nullptr);
++#endif
++
++} // namespace pulp::ship
+diff --git a/ship/platform/win/codesign_win.cpp b/ship/platform/win/codesign_win.cpp
+index abf609ae13b72dc38701cbab905b1ad7dc899ae7..ba2a412cc1bf8b6038bb2c98e382067fca29b779 100644
+--- a/ship/platform/win/codesign_win.cpp
++++ b/ship/platform/win/codesign_win.cpp
+@@ -2,6 +2,7 @@
+ // Uses signtool.exe when available
+ 
+ #include <pulp/ship/codesign.hpp>
++#include <pulp/ship/windows_signing.hpp>
+ #include <pulp/platform/child_process.hpp>
+ 
+ #ifdef _WIN32
+@@ -37,22 +38,55 @@ SigningInfo check_codesign(const std::string& path) {
+ 
+ bool check_notarization(const std::string&) { return false; }
+ 
++bool windows_codesign(const std::filesystem::path& artifact, const WindowsSigningOptions& options,
++                      std::string* error) {
++    const auto fail = [&](const std::string& why) {
++        if (error)
++            *error = why;
++        return false;
++    };
++    // Never emit an unusable or empty signature silently.
++    if (artifact.empty() || !options.usable())
++        return fail("nothing to sign with");
++
++    const auto files = windows_signable_files(artifact);
++    if (files.empty())
++        return fail("no binary to sign in " + artifact.string());
++
++    for (const auto& file : files) {
++        const std::string path = file.string();
++        pulp::platform::ProcessResult result;
++        if (options.sign_command.empty()) {
++            result = pulp::platform::exec("signtool", signtool_sign_args(options, path), 600000);
++        } else {
++            const auto command = expand_sign_command(options.sign_command, path);
++            if (command.empty())
++                return fail("the signing command has no {file}");
++            // cmd /c drops the outer quotes and runs what is between them.
++            result = pulp::platform::exec("cmd", {"/c", "\"" + command + "\""}, 600000);
++        }
++        if (result.exit_code != 0) {
++            return fail(
++                std::string(options.sign_command.empty() ? "signtool" : "the signing command") +
++                " exited " + std::to_string(result.exit_code) + " for " + path + "\n" +
++                result.stderr_output);
++        }
++        // A sign that exits 0 but leaves the file unverifiable must still fail.
++        if (pulp::platform::exec("signtool", {"verify", "/pa", path}, 120000).exit_code != 0)
++            return fail("signtool verify /pa rejected " + path);
++    }
++    return true;
++}
++
+ bool codesign(const std::string& path, const std::string& identity,
+               const std::string& entitlements) {
+     (void)entitlements; // Not used on Windows
+-    // Reject an empty identity (or path) up front. `signtool sign /n ""` can
+-    // otherwise latch onto an unintended cert or appear to no-op "successfully";
+-    // never emit an unusable or empty signature silently.
++    // Reject an empty identity (or path) up front: `signtool sign /n ""` can
++    // latch onto an unintended certificate.
+     if (identity.empty() || path.empty()) return false;
+-
+-    std::string cmd = "signtool sign /n \"" + identity + "\" /t http://timestamp.digicert.com"
+-        " /fd sha256 \"" + path + "\" >nul 2>&1";
+-    if (exec_status(cmd) != 0) return false;
+-
+-    // Failure contract: a sign that exits 0 but left the artifact unverifiable
+-    // must still fail. Verify the produced signature before reporting success,
+-    // so callers never ship a "signed" binary that signtool itself rejects.
+-    return exec_status("signtool verify /pa \"" + path + "\" >nul 2>&1") == 0;
++    WindowsSigningOptions options;
++    options.identity = identity;
++    return windows_codesign(path, options);
+ }
+ 
+ std::optional<std::string> notarize_submit(const std::string&, const std::string&,
+diff --git a/ship/src/windows_signing.cpp b/ship/src/windows_signing.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..bcf2cac3addebc927269c15a620f6efeb55a6534
+--- /dev/null
++++ b/ship/src/windows_signing.cpp
+@@ -0,0 +1,55 @@
++#include <pulp/ship/windows_signing.hpp>
++
++#include <algorithm>
++#include <system_error>
++
++namespace pulp::ship {
++
++std::vector<std::string> signtool_sign_args(const WindowsSigningOptions& options,
++                                            const std::string& file) {
++    std::vector<std::string> args = {"sign", "/fd",   "sha256", "/tr", options.timestamp_url,
++                                     "/td",  "sha256"};
++    if (!options.identity.empty()) {
++        args.push_back("/n");
++        args.push_back(options.identity);
++    }
++    args.insert(args.end(), options.signtool_args.begin(), options.signtool_args.end());
++    args.push_back(file);
++    return args;
++}
++
++std::string expand_sign_command(const std::string& command, const std::string& file) {
++    static const std::string kPlaceholder = "{file}";
++    const std::string quoted = "\"" + file + "\"";
++    std::string expanded = command;
++    bool found = false;
++    for (auto at = expanded.find(kPlaceholder); at != std::string::npos;
++         at = expanded.find(kPlaceholder, at + quoted.size())) {
++        expanded.replace(at, kPlaceholder.size(), quoted);
++        found = true;
++    }
++    return found ? expanded : std::string{};
++}
++
++std::vector<std::filesystem::path> windows_signable_files(const std::filesystem::path& artifact) {
++    namespace fs = std::filesystem;
++    std::error_code ec;
++    if (!fs::is_directory(artifact, ec))
++        return {artifact};
++
++    std::vector<fs::path> files;
++    for (const auto& arch : fs::directory_iterator(artifact / "Contents", ec)) {
++        const auto name = arch.path().filename().string();
++        if (!arch.is_directory() || name.size() < 4 || name.substr(name.size() - 4) != "-win")
++            continue;
++        for (const auto& entry : fs::directory_iterator(arch.path(), ec)) {
++            const auto ext = entry.path().extension().string();
++            if (entry.is_regular_file() && (ext == ".vst3" || ext == ".dll" || ext == ".exe"))
++                files.push_back(entry.path());
++        }
++    }
++    std::sort(files.begin(), files.end());
++    return files;
++}
++
++} // namespace pulp::ship
+diff --git a/test/cmake/core_audio_platform_format_tests.cmake b/test/cmake/core_audio_platform_format_tests.cmake
+index 8469a64c51f3035bc9093d3b3dc9b103cfa05b37..4cecdcf26acfaa65d9cf2daa5b657bedc89fcf4e 100644
+--- a/test/cmake/core_audio_platform_format_tests.cmake
++++ b/test/cmake/core_audio_platform_format_tests.cmake
+@@ -1260,6 +1260,23 @@ if(PULP_HAS_LV2)
+ endif()
+ 
+ # NSIS installer script generation tests (cross-platform — pure string output)
++# Windows signing: the command construction runs on every host. On Windows the
++# same suite also signs through a stand-in signtool.exe, which needs no
++# certificate and records what it was asked to do.
++add_executable(pulp-test-windows-signing test_windows_signing.cpp)
++target_link_libraries(pulp-test-windows-signing PRIVATE pulp::ship pulp::platform
++    Catch2::Catch2WithMain)
++if(WIN32)
++    add_executable(pulp-test-fake-signtool fixtures/fake_signtool.cpp)
++    set_target_properties(pulp-test-fake-signtool PROPERTIES
++        OUTPUT_NAME signtool
++        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fake-signtool)
++    add_dependencies(pulp-test-windows-signing pulp-test-fake-signtool)
++    target_compile_definitions(pulp-test-windows-signing PRIVATE
++        PULP_TEST_FAKE_SIGNTOOL_DIR="$<TARGET_FILE_DIR:pulp-test-fake-signtool>")
++endif()
++catch_discover_tests(pulp-test-windows-signing)
++
+ add_executable(pulp-test-nsis-installer test_nsis_installer.cpp
+     ${CMAKE_SOURCE_DIR}/ship/platform/win/installer_win.cpp
+ )
+diff --git a/test/ctest_script_inputs/executables/pulp-test-fake-signtool.json b/test/ctest_script_inputs/executables/pulp-test-fake-signtool.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..9929854924573d63aad21b8598ba5923fa000f86
+--- /dev/null
++++ b/test/ctest_script_inputs/executables/pulp-test-fake-signtool.json
+@@ -0,0 +1,4 @@
++{
++ "name": "pulp-test-fake-signtool",
++ "scanned": true
++}
+diff --git a/test/ctest_script_inputs/executables/pulp-test-windows-signing.json b/test/ctest_script_inputs/executables/pulp-test-windows-signing.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..94781938c54665dfd91cc8ec09406a1f104d2de0
+--- /dev/null
++++ b/test/ctest_script_inputs/executables/pulp-test-windows-signing.json
+@@ -0,0 +1,4 @@
++{
++ "name": "pulp-test-windows-signing",
++ "scanned": true
++}
+diff --git a/test/fixtures/fake_signtool.cpp b/test/fixtures/fake_signtool.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..d9174d9e51f85da82a697c34593749cf2b199c44
+--- /dev/null
++++ b/test/fixtures/fake_signtool.cpp
+@@ -0,0 +1,19 @@
++// Stands in for signtool.exe in test_windows_signing.cpp: appends each
++// argument list to the file named by PULP_FAKE_SIGNTOOL_LOG, and fails the
++// verb named by PULP_FAKE_SIGNTOOL_FAIL.
++
++#include <cstdlib>
++#include <fstream>
++#include <string>
++
++int main(int argc, char** argv) {
++    const char* log_path = std::getenv("PULP_FAKE_SIGNTOOL_LOG");
++    if (log_path == nullptr)
++        return 2;
++    std::ofstream log(log_path, std::ios::app);
++    for (int i = 1; i < argc; ++i)
++        log << (i > 1 ? "|" : "") << argv[i];
++    log << '\n';
++    const char* failing = std::getenv("PULP_FAKE_SIGNTOOL_FAIL");
++    return failing != nullptr && argc > 1 && std::string(failing) == argv[1] ? 1 : 0;
++}
+diff --git a/test/test_windows_signing.cpp b/test/test_windows_signing.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..f2cef39c969ed25a0f0a5315c7e4bdb2da3cb3be
+--- /dev/null
++++ b/test/test_windows_signing.cpp
+@@ -0,0 +1,141 @@
++#include <catch2/catch_test_macros.hpp>
++
++#include <pulp/ship/windows_signing.hpp>
++
++#include "support/portable_env.hpp"
++#include "support/unique_temp_dir.hpp"
++
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <vector>
++
++using namespace pulp::ship;
++namespace fs = std::filesystem;
++
++namespace {
++
++void touch(const fs::path& path) {
++    fs::create_directories(path.parent_path());
++    std::ofstream(path) << "x";
++}
++
++} // namespace
++
++TEST_CASE("signtool signs with an RFC 3161 timestamp and the certificate named",
++          "[ship][windows-signing]") {
++    WindowsSigningOptions options;
++    options.identity = "Example Publisher";
++    CHECK(signtool_sign_args(options, "a.vst3") ==
++          std::vector<std::string>{"sign", "/fd", "sha256", "/tr", "http://timestamp.digicert.com",
++                                   "/td", "sha256", "/n", "Example Publisher", "a.vst3"});
++}
++
++TEST_CASE("a signing service adds its arguments and needs no certificate name",
++          "[ship][windows-signing]") {
++    WindowsSigningOptions options;
++    options.timestamp_url = "http://timestamp.acs.microsoft.com";
++    options.signtool_args = {"/dlib", "C:\\a dir\\Dlib.dll", "/dmdf", "metadata.json"};
++    REQUIRE(options.usable());
++    CHECK(signtool_sign_args(options, "a.clap") ==
++          std::vector<std::string>{"sign", "/fd", "sha256", "/tr",
++                                   "http://timestamp.acs.microsoft.com", "/td", "sha256", "/dlib",
++                                   "C:\\a dir\\Dlib.dll", "/dmdf", "metadata.json", "a.clap"});
++    CHECK_FALSE(WindowsSigningOptions{}.usable());
++}
++
++TEST_CASE("a signing command gets the quoted file in every placeholder",
++          "[ship][windows-signing]") {
++    CHECK(expand_sign_command("sign {file} --log {file}.log", "C:\\a b\\x.dll") ==
++          "sign \"C:\\a b\\x.dll\" --log \"C:\\a b\\x.dll\".log");
++    CHECK(expand_sign_command("sign everything", "x.dll").empty());
++}
++
++TEST_CASE("a bundle directory is signed by the binaries inside it", "[ship][windows-signing]") {
++    pulp::test::ScopedTempDir dir("pulp-windows-signing");
++    const auto bundle = dir.path / "My Plugin.vst3";
++    const auto binary = bundle / "Contents" / "x86_64-win" / "My Plugin.vst3";
++    touch(binary);
++    touch(bundle / "Contents" / "Resources" / "moduleinfo.json");
++    touch(bundle / "Contents" / "x86_64-win" / "notes.txt");
++    CHECK(windows_signable_files(bundle) == std::vector<fs::path>{binary});
++
++    const auto clap = dir.path / "My Plugin.clap";
++    touch(clap);
++    CHECK(windows_signable_files(clap) == std::vector<fs::path>{clap});
++}
++
++#ifdef _WIN32
++namespace {
++
++struct FakeSigntool {
++    pulp::test::ScopedTempDir dir{"pulp-fake-signtool"};
++    fs::path log = dir.path / "calls.log";
++    fs::path file = dir.path / "My Plugin.clap";
++    std::string path = std::getenv("PATH");
++
++    FakeSigntool() {
++        touch(file);
++        const auto fake_first = std::string(PULP_TEST_FAKE_SIGNTOOL_DIR) + ";" + path;
++        pulp::test::set_env_var("PATH", fake_first.c_str());
++        pulp::test::set_env_var("PULP_FAKE_SIGNTOOL_LOG", log.string().c_str());
++        pulp::test::unset_env_var("PULP_FAKE_SIGNTOOL_FAIL");
++    }
++    ~FakeSigntool() {
++        pulp::test::set_env_var("PATH", path.c_str());
++        pulp::test::unset_env_var("PULP_FAKE_SIGNTOOL_LOG");
++        pulp::test::unset_env_var("PULP_FAKE_SIGNTOOL_FAIL");
++    }
++
++    std::vector<std::string> calls() const {
++        std::ifstream in(log);
++        std::vector<std::string> lines;
++        for (std::string line; std::getline(in, line);)
++            lines.push_back(line);
++        return lines;
++    }
++};
++
++} // namespace
++
++TEST_CASE("signing runs signtool without a shell and verifies", "[ship][windows-signing]") {
++    FakeSigntool fake;
++    WindowsSigningOptions options;
++    options.signtool_args = {"/dlib", "C:\\a dir & more\\Dlib.dll"};
++    std::string error;
++    REQUIRE(windows_codesign(fake.file, options, &error));
++    CHECK(fake.calls() == std::vector<std::string>{
++                              "sign|/fd|sha256|/tr|http://timestamp.digicert.com|/td|sha256|/dlib|"
++                              "C:\\a dir & more\\Dlib.dll|" +
++                                  fake.file.string(),
++                              "verify|/pa|" + fake.file.string()});
++}
++
++TEST_CASE("a signing command replaces signtool sign and is still verified",
++          "[ship][windows-signing]") {
++    FakeSigntool fake;
++    WindowsSigningOptions options;
++    options.sign_command =
++        "\"" + std::string(PULP_TEST_FAKE_SIGNTOOL_DIR) + "\\signtool.exe\" service {file}";
++    std::string error;
++    REQUIRE(windows_codesign(fake.file, options, &error));
++    CHECK(fake.calls() == std::vector<std::string>{"service|" + fake.file.string(),
++                                                   "verify|/pa|" + fake.file.string()});
++}
++
++TEST_CASE("a failed signature or verification fails the signing", "[ship][windows-signing]") {
++    FakeSigntool fake;
++    WindowsSigningOptions options;
++    options.signtool_args = {"/p", "not-a-real-password"};
++    std::string error;
++
++    pulp::test::set_env_var("PULP_FAKE_SIGNTOOL_FAIL", "verify");
++    CHECK_FALSE(windows_codesign(fake.file, options, &error));
++    CHECK(error.find("verify") != std::string::npos);
++
++    pulp::test::set_env_var("PULP_FAKE_SIGNTOOL_FAIL", "sign");
++    CHECK_FALSE(windows_codesign(fake.file, options, &error));
++    CHECK(error.find("not-a-real-password") == std::string::npos);
++}
++#endif
+diff --git a/tools/cli/cmd_ship.cpp b/tools/cli/cmd_ship.cpp
+index b43143fd91d7c366d70e4bd222356b9cca927969..030f11ee308ccdacfe1d71a98d7664cd5fa76aea 100644
+--- a/tools/cli/cmd_ship.cpp
++++ b/tools/cli/cmd_ship.cpp
+@@ -44,6 +44,7 @@
+ #include <pulp/ship/android.hpp>
+ #include <pulp/ship/appcast.hpp>
+ #include <pulp/ship/codesign.hpp>
++#include <pulp/ship/windows_signing.hpp>
+ #include <pulp/ship/installer.hpp>
+ 
+ #include <pulp/format/reload/key_store.hpp>
+@@ -106,6 +107,11 @@ static int print_ship_help() {
+     std::cout << "Subcommands:\n";
+     std::cout << "  sign       Sign plugin bundles or Android artifacts\n";
+     std::cout << "             --identity \"Developer ID Application: ...\"  (macOS/Windows)\n";
++    std::cout
++        << "             --signtool-arg <arg>  (Windows; repeatable, passed to signtool sign)\n";
++    std::cout
++        << "             --sign-command \"... {file}\"  (Windows; your own signing command)\n";
++    std::cout << "             --timestamp-url <url>  (Windows; RFC 3161 server)\n";
+     std::cout << "             --path <artifact>  "
+                  "(sign one explicit desktop artifact; .pkg is signed by package)\n";
+     std::cout << "             --target android --keystore key.jks  (Android)\n";
+@@ -1125,9 +1131,23 @@ static int ship_sign(const std::vector<std::string>& args,
+         bool allow_tracing = false;  // override the PULP_TRACING ship guard
+         bool allow_dev_build = false; // override the PULP_DEV_BUILD ship guard
+         bool skip_artifact_scan = false; // override the release-artifact marker scan
++        pulp::ship::WindowsSigningOptions windows_signing;
+         for (size_t i = 1; i < args.size(); ++i) {
+             if (args[i] == "--identity") {
+                 if (!take_ship_value(args, i, sub, args[i], identity)) return 2;
++#ifdef _WIN32
++            } else if (args[i] == "--signtool-arg") {
++                std::string value;
++                if (!take_ship_value(args, i, sub, args[i], value))
++                    return 2;
++                windows_signing.signtool_args.push_back(value);
++            } else if (args[i] == "--sign-command") {
++                if (!take_ship_value(args, i, sub, args[i], windows_signing.sign_command))
++                    return 2;
++            } else if (args[i] == "--timestamp-url") {
++                if (!take_ship_value(args, i, sub, args[i], windows_signing.timestamp_url))
++                    return 2;
++#endif
+             } else if (args[i] == "--allow-tracing") {
+                 allow_tracing = true;
+             } else if (args[i] == "--allow-dev-build") {
+@@ -1221,9 +1241,15 @@ static int ship_sign(const std::vector<std::string>& args,
+         }
+ 
+         // Desktop signing (macOS/Windows) — fall back to config
+-        identity = ship_config(identity, "PULP_SIGN_IDENTITY", "signing.apple", "identity");
+-
+-        if (identity.empty()) {
++        // A saved identity is not added to signtool arguments or a signing
++        // command given on the command line: they name their own certificate.
++        windows_signing.identity = identity;
++        const bool own_signer = windows_signing.usable() && identity.empty();
++        if (!own_signer)
++            identity = ship_config(identity, "PULP_SIGN_IDENTITY", "signing.apple", "identity");
++        windows_signing.identity = identity;
++
++        if (identity.empty() && !own_signer) {
+             std::cerr << "Error: No signing identity specified.\n\n";
+             std::cerr << "  pulp ship sign --identity \"Developer ID Application: Your Name (TEAMID)\"\n\n";
+             std::cerr << "  To find your identity:\n";
+@@ -1231,7 +1257,8 @@ static int ship_sign(const std::vector<std::string>& args,
+             std::cerr << "    security find-identity -v -p codesigning\n";
+             std::cerr << "    Or: Keychain Access → My Certificates\n\n";
+ #else
+-            std::cerr << "    Check your certificate store for a code signing certificate.\n\n";
++            std::cerr << "    Check your certificate store for a code signing certificate.\n";
++            std::cerr << "  A signing service takes --signtool-arg or --sign-command instead.\n\n";
+ #endif
+             std::cerr << "  To save for next time, add to ~/.pulp/config.toml:\n";
+             std::cerr << "    [signing.apple]\n";
+@@ -1293,8 +1320,15 @@ static int ship_sign(const std::vector<std::string>& args,
+             // notarization. Entitlements only apply to executables, so we
+             // only attach them for app/plugin bundles, never a `.dmg`.
+             std::cout << "Signing " << fs::path(sign_path).filename().string() << "...\n";
++#ifdef _WIN32
++            std::string sign_error;
++            const bool ok = pulp::ship::windows_codesign(sign_path, windows_signing, &sign_error);
++            if (!ok)
++                std::cerr << "  " << sign_error << "\n";
++#else
+             bool ok = pulp::ship::codesign(
+                 sign_path, identity, is_disk_image ? "" : entitlements);
++#endif
+             if (!ok) {
+                 std::cerr << "  FAILED to sign " << sign_path << "\n";
+                 return 1;
+@@ -1334,7 +1368,15 @@ static int ship_sign(const std::vector<std::string>& args,
+         int signed_count = 0;
+         for (const auto& bundle : bundles) {
+             std::cout << "Signing " << bundle.filename().string() << "...\n";
+-            if (pulp::ship::codesign(bundle.string(), identity, entitlements)) {
++#ifdef _WIN32
++            std::string sign_error;
++            const bool ok = pulp::ship::windows_codesign(bundle, windows_signing, &sign_error);
++            if (!ok)
++                std::cerr << "  " << sign_error << "\n";
++#else
++            const bool ok = pulp::ship::codesign(bundle.string(), identity, entitlements);
++#endif
++            if (ok) {
+                 ++signed_count;
+             } else {
+                 std::cerr << "  FAILED\n";

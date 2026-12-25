@@ -1,0 +1,37 @@
+name: Throwaway Pulp Windows signing
+
+# Throwaway branch only, never merged: builds public Pulp plus a patch on a
+# hosted Windows machine and signs a file with a certificate made and discarded
+# in the run. Publishes nothing.
+on:
+  push:
+    branches: [throwaway/pulp-windows-signing]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: throwaway-pulp-windows-signing
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-windows-signing/fetch.sh"
+      - shell: powershell
+        working-directory: ${{ runner.temp }}/pulp
+        run: tools/ci/windows_build_env.ps1
+      - shell: bash
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/pulp-windows-signing/test.sh"
+      - shell: powershell
+        working-directory: ${{ runner.temp }}/pulp
+        run: '& "$env:GITHUB_WORKSPACE\.github\pulp-windows-signing\sign.ps1"'
