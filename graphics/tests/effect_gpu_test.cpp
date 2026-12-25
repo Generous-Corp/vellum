@@ -1052,6 +1052,10 @@ void extension_material_renders_without_it() {
         .component = "sheen",
         .passes = 1U,
     };
+    // The renderer is in the provider library, this code in the executable.
+    expect(static_cast<const void*>(&MaterialRegistry::shared()) ==
+               hooks::renderer_material_registry(),
+           "the application and the renderer share one material registry");
     std::string error;
     expect(MaterialRegistry::shared().register_extension(app, &error),
            "an application material registers", error);

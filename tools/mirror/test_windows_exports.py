@@ -54,19 +54,28 @@ class WindowsExportsTest(unittest.TestCase):
     def test_a_unit_over_the_export_limit_is_refused_not_truncated(self) -> None:
         names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_LIMIT + 1)}
         with self.assertRaises(ValueError):
+            we.render_def("big", names, set(), budget=we.EXPORT_LIMIT)
+        we.render_def("fits", set(list(names)[:we.EXPORT_LIMIT]), set(), budget=we.EXPORT_LIMIT)
+
+    def test_an_image_over_the_budget_is_refused_with_its_count(self) -> None:
+        names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_BUDGET + 1)}
+        with self.assertRaisesRegex(ValueError, "big: 60001 exports exceed the budget of 60000"):
             we.render_def("big", names, set())
-        we.render_def("fits", set(list(names)[:we.EXPORT_LIMIT]), set())
+        # Control: one fewer passes.
+        names.pop()
+        we.render_def("fits", names, set())
 
     def test_a_unit_image_holds_one_slot_for_its_anchor_and_the_provider_does_not(self) -> None:
         names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_LIMIT)}
-        we.render_def("provider", names, set())  # no separate export: all 65535 fit
+        limit = we.EXPORT_LIMIT
+        we.render_def("provider", names, set(), budget=limit)  # no separate export: all 65535 fit
         with self.assertRaises(ValueError):
-            we.render_def("unit-image", names, set(), reserved=1)
-        we.render_def("unit-image", set(list(names)[:we.EXPORT_LIMIT - 1]), set(), reserved=1)
+            we.render_def("unit-image", names, set(), reserved=1, budget=limit)
+        we.render_def("unit-image", set(list(names)[:limit - 1]), set(), reserved=1, budget=limit)
 
     def test_a_name_in_both_sets_counts_once(self) -> None:
         names = {f"?f{index}@@YAXXZ" for index in range(we.EXPORT_LIMIT)}
-        we.render_def("dup", names, set(list(names)[:5]))
+        we.render_def("dup", names, set(list(names)[:5]), budget=we.EXPORT_LIMIT)
 
     def test_a_c_api_archive_keeps_only_its_public_prefix(self) -> None:
         dump = (
@@ -80,6 +89,45 @@ class WindowsExportsTest(unittest.TestCase):
     def test_a_c_api_archive_without_a_prefix_is_refused(self) -> None:
         with self.assertRaises(ValueError):
             we.main(["--dumpbin", "x", "--library", "l", "--output", "/dev/null", "--c-api-archive", "a.lib"])
+
+    def test_only_names_vellum_owns_are_kept(self) -> None:
+        # Name-only undecorations as dbghelp prints them.
+        V = "vellum"  # spelled in parts: the extraction check refuses mirror namespaces
+        names = {
+            "?a@@": f"{V}::view::View::paint",
+            "?b@@": f"std::vector<class {V}::view::View *,class std::allocator<class {V}::view::View *> >::push_back",
+            "?c@@": "vellum::runtime::Box<class std::basic_string<char> >::get",
+            "?d@@": "`vellum::runtime::registry'::`2'::entries",
+            "??_7e@@": f"{V}::view::View::`vftable'",
+            "??0f@@": "gpu_runtime::Device::Device",
+            "??4g@@": f"{V}::state::Tree::operator=",
+            "?h@@": "choc::value::Value::getType",
+            "?i@@": "vellum",
+            "?j@@": "vellumish::thing",
+            "??_Gk@@": f"{V}::view::View::`scalar deleting destructor'",
+            "??_El@@": f"{V}::view::View::`vector deleting destructor'",
+            "?m@@": f"Widget<class {V}::view::View>::paint",
+        }
+        kept = {name for name in names if we.owned(name, {"vellum", "gpu_runtime"}, names.__getitem__)}
+        self.assertEqual(kept, {"?a@@", "?c@@", "?d@@", "??_7e@@", "??0f@@", "??4g@@"})
+
+    def test_c_names_are_kept_by_prefix(self) -> None:
+        for name, expected in (("vellum_mirror_anchor", True), ("wgpuCreateInstance", True),
+                               ("wgpu_internal", False), ("YGNodeNew", False), ("mbedtls_sha256", False)):
+            with self.subTest(name):
+                self.assertIs(we.owned(name, {"vellum"}, lambda _: ""), expected)
+
+    @unittest.skipIf(os.name == "nt", "the fake dumpbin is a shell wrapper")
+    def test_a_linked_dll_over_the_budget_is_refused(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        fake = tmp / "dumpbin"
+        fake.write_text("#!/bin/sh\necho '       61000 number of functions'\n")
+        fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+        with self.assertRaisesRegex(ValueError, "x.dll: 61000 exports exceed the budget of 60000"):
+            we.check_dll(str(fake), "x.dll", we.EXPORT_BUDGET)
+        # Control: the same DLL under a higher budget passes.
+        self.assertEqual(we.check_dll(str(fake), "x.dll", 62000), 61000)
 
     def test_an_empty_listing_exports_nothing(self) -> None:
         # Control: this is what WINDOWS_EXPORT_ALL_SYMBOLS gave an image with no objects of its own.

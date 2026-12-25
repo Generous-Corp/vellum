@@ -31,6 +31,8 @@ def configure(body: str, extra: str = "") -> tuple[subprocess.CompletedProcess, 
         # Only the export generator's command lines: they name the archives it scans.
         generated = "\n".join(line for path in (root / "out").rglob("build.make") if path.is_file()
                               for line in path.read_text(errors="replace").splitlines() if "--reserve" in line)
+        # The provider's archives are named in the list file its command reads.
+        generated += "\n" + "\n".join(path.read_text() for path in (root / "out").glob("*.inputs"))
         return result, generated
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -50,6 +52,32 @@ class ProviderExportDefTest(unittest.TestCase):
         for archive in ("libunit_a_only.a", "libunit_b_only.a", "libshared.a"):
             self.assertIn(archive, generated)
         self.assertEqual(generated.count("--reserve 0"), 1)
+        # The provider's own objects are on the list, and the linked DLL is read back.
+        self.assertIn("provider.dir/a.cpp.o", generated)
+
+    def test_own_namespaces_become_the_filter(self) -> None:
+        result, generated = configure(
+            UNIT_ONE + "vellum_mirror_windows_provider_export_def(provider provider 0 "
+            "OWN_NAMESPACES vellum gpu_runtime)\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--own-namespace vellum --own-namespace gpu_runtime", generated)
+
+    def test_the_static_graphics_library_is_exported_with_the_provider(self) -> None:
+        # Its process-wide state must be the provider's copy in every executable.
+        text = (MIRROR / "VellumMirror.cmake").read_text(encoding="utf-8")
+        collect = text.index("vellum_mirror_windows_provider_collect(vellum-graphics)")
+        self.assertLess(collect, text.index("vellum_mirror_windows_provider_export_def(vellum-skia-dawn-provider"))
+
+    def test_a_library_defined_after_the_export_rule_is_scanned(self) -> None:
+        # graphics/ is added after the mirror that writes the rule.
+        collect = "vellum_mirror_windows_provider_collect(later)\n"
+        result, generated = configure(UNIT_ONE + collect + EXPORT + "add_library(later STATIC a.cpp)\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("liblater.a", generated)
+        # Control: a name that never becomes a target stops the configure.
+        result, _ = configure(UNIT_ONE + collect + EXPORT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("later", result.stderr)
 
     def test_dawn_is_scanned_only_for_its_c_api_prefix(self) -> None:
         result, generated = configure(

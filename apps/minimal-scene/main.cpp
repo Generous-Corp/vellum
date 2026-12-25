@@ -6,6 +6,7 @@
 
 #if defined(VELLUM_CONSUMER_HAS_GPU)
 #include <vellum/graphics/capture_stats.hpp>
+#include <vellum/graphics/effect.hpp>
 #include <vellum/graphics/skia_dawn_surface.hpp>
 
 #if defined(VELLUM_CONSUMER_HAS_GPU_NATIVE_BOOTSTRAP)
@@ -14,6 +15,7 @@
 
 #include <cstdint>
 #include <cmath>
+#include <cstdio>
 #include <future>
 #include <string>
 #include <vector>
@@ -128,6 +130,24 @@ int main() {
     std::uint32_t height = 0;
     if (!surface->capture_rgba(rgba, width, height, &error) ||
         !passes_content_floor(analyze_capture_rgba(rgba, width, height))) {
+        return 1;
+    }
+    // The renderer must know a material this program registered, even where the
+    // renderer is in another library.
+    const MaterialDefinition sheen{
+        .id = "dev.vellum.minimal-scene.sheen",
+        .provenance = {.owner = "dev.vellum.minimal-scene", .source = "minimal-scene"},
+        .component = "sheen",
+        .passes = 1U,
+    };
+    scene.root.children[0].effects = {{.kind = EffectKind::material, .material = sheen.id}};
+    if (surface->render(scene, &error)) {
+        std::fprintf(stderr, "an unregistered material was drawn\n");
+        return 1;
+    }
+    if (!MaterialRegistry::shared().register_extension(sheen, &error) ||
+        !surface->render(scene, &error)) {
+        std::fprintf(stderr, "the program's own material: %s\n", error.c_str());
         return 1;
     }
 #endif
