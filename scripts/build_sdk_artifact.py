@@ -41,6 +41,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import check_release_hooks  # noqa: E402
 import pinned_cmake  # noqa: E402
 import provider_exports  # noqa: E402
 from install_core import (  # noqa: E402
@@ -426,6 +427,7 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
     Every profile installs the GPU renderer and the landed mirror's units and
     carries none of RmlUi's own files; the native application profile also
     installs the authoring runtime, the app host and the VellumRmlUi package.
+    No native file may carry a development hook.
     """
 
     images = installed_runtime_images(install_tree, target)
@@ -454,6 +456,8 @@ def check_profile_install(install_tree: Path, profile: SdkProfile, target: str) 
         raise ArtifactError(
             "--skia-archive build did not install the VellumRmlUi package: " + ", ".join(missing)
         )
+    if problems := check_release_hooks.problems([install_tree]):
+        raise ArtifactError("SDK is not fit for release: " + "; ".join(problems))
 
 
 def copy_web_payload(source: Path, destination: Path, commit: str) -> None:
