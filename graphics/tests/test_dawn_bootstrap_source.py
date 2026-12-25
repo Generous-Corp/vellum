@@ -74,15 +74,23 @@ HOSTS = (
 )
 
 
+# A host may hold its surfaces in locals while it paints, so that a view that
+# closes the editor does not free them: `skia_->present_frame(*gpu_, ...)` in one
+# host is `skia.present_frame(gpu, ...)` in another.
+PRESENT = r"\bskia_?(?:->|\.)present_frame\(\*?gpu_?,\s*"
+LAST_OUTCOME = r"skia_?(?:->|\.)last_frame_outcome\(\)\)"
+DIRECT_PRESENT = r"\bgpu_?(?:\(\))?(?:->|\.)end_frame\(\);"
+
+
 def retry_contract_errors(source: str) -> list[str]:
     contracts = {
         "bounded scheduler": r"render::FrameRetry retry_;",
         "pending attempts wait": r"if \(retry_\.pending\(\)\) return false;",
         "fresh outcome": r"attempt_outcome_ = render::FrameOutcome::failed;\s*"
-                         r"const bool reached_output = paint_once\(\);",
+                         r"const bool reached_output = paint_once\((?:scope)?\);",
         "actual outcome": r"attempt_outcome_ = outcome;",
         "failed begin outcome": r"if \(!canvas\) \{\s*#if SK_MILESTONE >= 160\s*(?://[^\n]*\s*)*"
-                                r"attempt_outcome_ =\s*skia_->present_frame\(\*gpu_, skia_->last_frame_outcome\(\)\);",
+                                r"attempt_outcome_ =\s*" + PRESENT + LAST_OUTCOME + ";",
         "delayed service": r"retry_\.take_due\(render::FrameRetry::Clock::now\(\)\)",
         "failed retry stays failed": r"return reached_output;",
         "cancel": r"retry_\.cancel\(\);",
@@ -119,13 +127,13 @@ def capture_errors(source: str) -> list[str]:
         return ["no capture path"]
     body = source[start:source.find("\n    }\n", start)]
     errors = []
-    if "gpu_->end_frame();" in body[body.find("read_current_rgba"):]:
+    if re.search(DIRECT_PRESENT, body[body.find("read_current_rgba"):]):
         errors.append("presents directly after readback")
-    if "gpu_->end_frame();" in body:
+    if re.search(DIRECT_PRESENT, body):
         errors.append("presents directly instead of through the surface")
     if "last_frame_outcome()" not in body:
         errors.append("no-drawable outcome not carried into the present")
-    if not re.search(r"skia_->present_frame\(\*gpu_, submitted\)", body):
+    if not re.search(PRESENT + r"submitted\)", body):
         errors.append("submission outcome not presented through the surface")
     if not re.search(r"render::settle_frame\(\w+\)\.request_repaint", body):
         errors.append("failed capture present does not ask for a frame")
@@ -245,8 +253,8 @@ class GraphitePressureBoundary(unittest.TestCase):
         for name in hosts:
             with self.subTest(name=name):
                 src = (ROOT / name).read_text()
-                self.assertRegex(src, r"present_frame\(\*gpu_,\s*skia_->last_frame_outcome\(\)\)")
-                self.assertNotRegex(src, r"(?s)if \(!(?:canvas|c)\) \{[^}]*?gpu_->end_frame\(\);\s*return")
+                self.assertRegex(src, PRESENT + LAST_OUTCOME)
+                self.assertNotRegex(src, r"(?s)if \(!(?:canvas|c)\) \{[^}]*?" + DIRECT_PRESENT + r"\s*return")
 
     def test_failed_frames_get_a_bounded_retry(self):
         header = (ROOT / "framework/core/render/include/vellum/render/skia_surface.hpp").read_text()
@@ -264,12 +272,15 @@ class GraphitePressureBoundary(unittest.TestCase):
         self.assertNotEqual(
             settlement_errors("        clear_pending_dirty();\n", "retire_damage",
                               "clear_pending_dirty()"), [])
-        self.assertNotEqual(capture_errors(
-            "capture_back_buffer_png() override {\n"
-            "        skia_->end_frame();\n"
-            "        const bool ok = skia_->read_current_rgba(px, w, h);\n"
-            "        gpu_->end_frame();\n"
-            "    }\n"), [])
+        for skia, gpu in (("skia_->", "gpu_->"), ("skia->", "gpu->"), ("skia.", "gpu."),
+                          ("scope.skia().", "scope.gpu().")):
+            with self.subTest(gpu=gpu):
+                self.assertIn("presents directly after readback", capture_errors(
+                    "capture_back_buffer_png() override {\n"
+                    f"        {skia}end_frame();\n"
+                    f"        const bool ok = {skia}read_current_rgba(px, w, h);\n"
+                    f"        {gpu}end_frame();\n"
+                    "    }\n"))
 
     def test_audio_and_worker_sources_do_not_reference_render_recovery(self):
         suffixes = {".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".mm"}

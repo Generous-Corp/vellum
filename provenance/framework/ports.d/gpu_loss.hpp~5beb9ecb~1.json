@@ -1,0 +1,10 @@
+{
+  "change": "added",
+  "framework_blob": null,
+  "framework_path": "framework/core/render/include/vellum/render/gpu_loss.hpp",
+  "origin": "native",
+  "pulp_commits": [],
+  "pulp_path": null,
+  "reason": "Counts how often a native window host had to start a lost GPU again. Written for Vellum's hosts that draw through gpu_surface_dawn.cpp.",
+  "target": null
+}

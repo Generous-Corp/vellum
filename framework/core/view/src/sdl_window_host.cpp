@@ -5,6 +5,7 @@
 #include <SDL3/SDL.h>
 #include <vellum/canvas/canvas.hpp>
 #include <vellum/events/main_thread_dispatcher.hpp>
+#include <vellum/platform/test_visibility.hpp>
 #include <vellum/runtime/trace.hpp>
 #include <vellum/view/accessibility_provider.hpp>
 #include <vellum/view/drag_drop.hpp>
@@ -14,6 +15,7 @@
 #include <vellum/view/plugin_key_routing.hpp>
 #include <vellum/view/pointer_dispatch.hpp>
 #include <vellum/view/ui_components.hpp>
+#include "sdl_wheel.hpp"
 #ifdef _WIN32
 #include "../platform/win/accessibility_win_internal.hpp"
 #endif
@@ -31,6 +33,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -77,12 +80,16 @@ class SdlWindowHostImpl : public SdlWindowHost {
             std::cerr << "[pulp] SDL_Init failed: " << SDL_GetError() << "\n";
             return;
         }
+        wheel_.emplace();
 
         window_ = SDL_CreateWindow(
             options_.title.c_str(),
             static_cast<int>(options_.width),
             static_cast<int>(options_.height),
-            (options_.resizable ? SDL_WINDOW_RESIZABLE : 0) | SDL_WINDOW_HIGH_PIXEL_DENSITY
+            (options_.resizable ? SDL_WINDOW_RESIZABLE : 0) |
+                // show() shows a test's window, once it is off the screen.
+                (options_.visible && !platform::test_windows_offscreen() ? 0 : SDL_WINDOW_HIDDEN) |
+                SDL_WINDOW_HIGH_PIXEL_DENSITY
         );
 
         if (!window_) {
@@ -124,6 +131,7 @@ class SdlWindowHostImpl : public SdlWindowHost {
             return UiaClientTransform{viewport.sx, viewport.sy, viewport.tx, viewport.ty};
         });
 #endif
+        if (platform::test_windows_offscreen()) show();
     }
 
     ~SdlWindowHostImpl() {
@@ -140,11 +148,20 @@ class SdlWindowHostImpl : public SdlWindowHost {
         if (cursor_) SDL_DestroyCursor(cursor_);
         if (renderer_) SDL_DestroyRenderer(renderer_);
         if (window_) SDL_DestroyWindow(window_);
+        wheel_.reset();
         SDL_Quit();
     }
 
     void show() {
-        if (window_) SDL_ShowWindow(window_);
+        if (!window_ || !options_.visible) return;
+        // A test's window is shown beside every display, transparent and not
+        // activated. Wayland offers neither the place nor the transparency.
+        if (platform::test_windows_offscreen()) {
+            SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+            SDL_SetWindowPosition(window_, -32000, -32000);
+            SDL_SetWindowOpacity(window_, 0.0f);
+        }
+        SDL_ShowWindow(window_);
     }
 
     void hide() {
@@ -279,10 +296,12 @@ class SdlWindowHostImpl : public SdlWindowHost {
                         break;
                     case SDL_EVENT_MOUSE_WHEEL: {
                         const auto point = window_to_root(event.wheel.mouse_x, event.wheel.mouse_y);
-                        const float direction = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.f : 1.f;
-                        deliver_mouse_wheel(root_, point, direction * event.wheel.x,
-                                            -direction * event.wheel.y,
-                                            modifiers(SDL_GetModState()), WheelHost{});
+                        const auto alive = alive_;
+                        const SdlWheel wheel =
+                            wheel_->read(event.wheel, modifiers(SDL_GetModState()));
+                        deliver_mouse_wheel(root_, point, wheel.x, wheel.y, wheel.attributes,
+                                            WheelHost{});
+                        if (!*alive) return;
                         needs_repaint_ = true;
                         break;
                     }
@@ -453,6 +472,7 @@ private:
     Options options_;
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
+    std::optional<SdlWheelReader> wheel_;
     std::function<void()> close_callback_;
     std::function<void()> idle_callback_;
     bool needs_repaint_ = false;
