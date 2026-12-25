@@ -1579,6 +1579,24 @@ class VerifyExtractionTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"schema": "vellum.framework-ports.v2", "rows": rows}), encoding="utf-8")
 
+    def test_a_newer_row_that_drops_an_earlier_platform_is_refused(self) -> None:
+        # The wrong merge this catches: a second scoped row, written before the first one landed, is
+        # renumbered to follow it but keeps its own shorter platform list. Every row is still well formed.
+        self.hide_ci_git_base()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.framework_fixture(root, {"framework/core/a/src/a.cpp": b"int a;\n"})
+            (root / self.PORTED).write_bytes(b"int n;\n")
+            added = self.ports_row(self.PORTED)
+            scoped = lambda *platforms: dict(added, change="scoped", platforms=["macos-arm64", *platforms])
+            says = lambda: [e for e in verify_extraction.verify_framework(
+                root, None, "origin/main", defer_identity=True)[0] if "drops" in e]
+            self.write_ports_v2(root, [added, scoped("windows-x64"), scoped("windows-x64", "linux-x64")])
+            self.assertEqual(says(), [])  # control: the newest row keeps what the earlier one gave
+            self.write_ports_v2(root, [added, scoped("windows-x64"), scoped("linux-x64")])
+            self.assertEqual(len(says()), 1)
+            self.assertIn(f"{self.PORTED} drops windows-x64", says()[0])
+
     def test_a_declared_target_is_judged_against_the_scoped_rows(self) -> None:
         # verify_framework passes the ledger's scopes, scoped rows included,
         # to the unit check, so it agrees with the build plan.
