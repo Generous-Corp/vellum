@@ -34,11 +34,12 @@ set(_vellum_framework_test_includes
     "${VELLUM_MIRROR_BUILD_INFO_DIR}"
     "${VELLUM_MIRROR_CHOC_ROOT}")
 
-# vellum_add_framework_test(<name> SOURCES <file>... UNITS <Vellum::Mirror target>... [ARGS <arg>...])
+# vellum_add_framework_test(<name> SOURCES <file>... UNITS <Vellum::Mirror target>... [ARGS <arg>...]
+#                           [LAUNCHER <command> <arg>...])
 # Builds one test executable and registers it as `vellum.framework.<name>`
-# with the `framework` label.
+# with the `framework` label. CTest runs it through LAUNCHER if there is one.
 function(vellum_add_framework_test name)
-    cmake_parse_arguments(PARSE_ARGV 1 _test "" "" "SOURCES;UNITS;ARGS")
+    cmake_parse_arguments(PARSE_ARGV 1 _test "" "" "SOURCES;UNITS;ARGS;LAUNCHER")
     if(NOT _test_SOURCES OR NOT _test_UNITS)
         message(FATAL_ERROR "vellum_add_framework_test(${name}) needs SOURCES and UNITS")
     endif()
@@ -57,7 +58,11 @@ function(vellum_add_framework_test name)
         CXX_STANDARD_REQUIRED ON
         MACOSX_DEPLOYMENT_TARGET ${VELLUM_MACOS_DEPLOYMENT_TARGET}
         BUILD_RPATH "$<TARGET_FILE_DIR:vellum-skia-dawn-provider>")
-    add_test(NAME "vellum.framework.${name}" COMMAND "${_target}" ${_test_ARGS})
+    set(_command "${_target}")
+    if(_test_LAUNCHER)
+        set(_command ${_test_LAUNCHER} "$<TARGET_FILE:${_target}>")
+    endif()
+    add_test(NAME "vellum.framework.${name}" COMMAND ${_command} ${_test_ARGS})
     set_tests_properties("vellum.framework.${name}" PROPERTIES LABELS framework)
     foreach(_source IN LISTS _test_SOURCES)
         get_filename_component(_source "${_source}" NAME)
@@ -1331,9 +1336,10 @@ vellum_add_framework_test(widget-bridge-param-model
 # that must also pass (an unexported path, and a run with the resize and the
 # click left out).
 set(_vellum_linux_host_sources linux_atspi_tree_test.cpp linux_sdl_window_x11_test.cpp
-    linux_plugin_view_host_x11_test.cpp linux_plugin_view_host_x11_pixels_test.cpp)
+    linux_plugin_view_host_x11_test.cpp linux_plugin_view_host_x11_accessibility_test.cpp
+    linux_plugin_view_host_x11_pixels_test.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
-    find_package(X11 REQUIRED COMPONENTS Xtst)
+    find_package(X11 REQUIRED COMPONENTS Xfixes Xtst)
     vellum_add_framework_test(linux-atspi-tree
         SOURCES linux_atspi_tree_test.cpp
         UNITS Vellum::MirrorView_core)
@@ -1343,7 +1349,31 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     vellum_add_framework_test(linux-plugin-view-host-x11
         SOURCES linux_plugin_view_host_x11_test.cpp
         UNITS Vellum::MirrorView_core)
-    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-test PRIVATE X11::X11 X11::Xtst)
+    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-test PRIVATE
+        X11::X11 X11::Xfixes X11::Xtst)
+    # Plays the desktop's accessibility bus. An earlier test can have started the
+    # real one on the session bus they share, so this test gets a bus of its own.
+    # That bus names no service directory, so the real one cannot start there.
+    set(_vellum_test_bus "${CMAKE_CURRENT_BINARY_DIR}/session_bus_without_services.conf")
+    file(WRITE "${_vellum_test_bus}" [=[
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+]=])
+    vellum_add_framework_test(linux-plugin-view-host-x11-accessibility
+        SOURCES linux_plugin_view_host_x11_accessibility_test.cpp
+        UNITS Vellum::MirrorView_core
+        LAUNCHER dbus-run-session "--config-file=${_vellum_test_bus}" --)
+    target_link_libraries(vellum-framework-linux-plugin-view-host-x11-accessibility-test PRIVATE
+        X11::X11)
     # Reads the editor back from the DAW's window, so it needs a GPU.
     vellum_add_framework_test(linux-plugin-view-host-x11-pixels
         SOURCES linux_plugin_view_host_x11_pixels_test.cpp
@@ -1363,14 +1393,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Vellum::MirrorView_core)
     set_tests_properties(vellum.framework.linux-atspi-tree-hang-control PROPERTIES
         PASS_REGULAR_EXPRESSION "bounded client call expired" LABELS "framework;linux-host" TIMEOUT 90)
     foreach(_linux_host_test IN ITEMS linux-atspi-tree linux-sdl-window-x11
-            linux-sdl-window-x11-control linux-plugin-view-host-x11)
+            linux-sdl-window-x11-control linux-plugin-view-host-x11
+            linux-plugin-view-host-x11-accessibility)
         set_tests_properties(vellum.framework.${_linux_host_test} PROPERTIES
             SKIP_RETURN_CODE 77 LABELS "framework;linux-host" TIMEOUT 90)
     endforeach()
     # They share one X server, whose pointer, focus and top window belong to one
     # test at a time.
     foreach(_linux_display_test IN ITEMS linux-sdl-window-x11 linux-sdl-window-x11-control
-            linux-plugin-view-host-x11 linux-plugin-view-host-x11-pixels)
+            linux-plugin-view-host-x11 linux-plugin-view-host-x11-accessibility
+            linux-plugin-view-host-x11-pixels)
         set_tests_properties(vellum.framework.${_linux_display_test} PROPERTIES
             RESOURCE_LOCK vellum-x11-display)
     endforeach()
