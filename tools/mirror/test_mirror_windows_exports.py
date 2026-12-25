@@ -55,12 +55,19 @@ class MirrorWindowsExportsTest(unittest.TestCase):
         text = (CMAKE.parent / "unit_anchor.cpp").read_text(encoding="utf-8")
         self.assertRegex(text, r"_WIN32[\s\S]*__declspec\(dllexport\) void vellum_mirror_forwarding_anchor")
 
-    def test_export_all_symbols_is_set_only_on_the_provider_that_has_its_own_objects(self) -> None:
-        # A unit image has no object of its own, so that property exports nothing there.
+    def test_the_provider_exports_vellum_names_only_and_never_export_all(self) -> None:
+        # Export-all adds every symbol of the provider's own objects beside the list.
         text = CMAKE.read_text(encoding="utf-8")
-        self.assertEqual(text.count("WINDOWS_EXPORT_ALL_SYMBOLS"), 1)  # only the provider
+        self.assertNotIn("WINDOWS_EXPORT_ALL_SYMBOLS", text)
         block = text[text.index("if(WIN32 AND TARGET vellum-skia-dawn-provider"):text.index("# Service discovery")]
-        self.assertIn("set_target_properties(vellum-skia-dawn-provider PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)", block)
+        self.assertIn("set(_vellum_provider_namespaces vellum gpu_runtime", block)
+        self.assertIn("OWN_NAMESPACES ${_vellum_provider_namespaces}", block)
+
+    def test_the_provider_list_is_written_before_the_link_and_the_dll_is_read_back(self) -> None:
+        text = FUNCTION.read_text(encoding="utf-8")
+        for part in ('TARGET "${image}" PRE_LINK', 'TARGET "${image}" POST_BUILD', "--check-dll",
+                     '"LINKER:/DEF:${export_def}"'):
+            self.assertIn(part, text)
 
     def test_the_check_refuses_the_per_unit_provider_call(self) -> None:
         # Control: the first repair called the function once per Skia unit.
