@@ -68,8 +68,12 @@ def retry_contract_errors(source: str) -> list[str]:
     if "SetTimer" in source:
         if "case WM_TIMER:" not in source or "KillTimer(hwnd_, retry_timer_id)" not in source:
             errors.append("native timer lifetime")
-    elif "void advance_frame(double) override" not in source:
-        errors.append("idle UI pump")
+    else:
+        # The plug-in's UI timer calls this, and it has to reach the retry.
+        pump = re.search(r"void advance_frame\(double\b[^)]*\) override \{\n(.*?)\n    \}\n",
+                         source, re.S)
+        if not pump or "        retry_failed_frame();" not in pump[1].splitlines():
+            errors.append("idle UI pump")
     return errors
 
 
@@ -124,6 +128,12 @@ class GraphitePressureBoundary(unittest.TestCase):
                          "return reached_output;", "retry_.cancel();"):
                 with self.subTest(name=name, removed=text):
                     self.assertTrue(retry_contract_errors(source.replace(text, "")))
+        source = (ROOT / HOSTS[1]).read_text()
+        silent = source.replace("            animating_ = tick.animating;\n        }\n"
+                                "        retry_failed_frame();\n",
+                                "            animating_ = tick.animating;\n        }\n")
+        self.assertNotEqual(silent, source)
+        self.assertEqual(retry_contract_errors(silent), ["idle UI pump"])
 
     def test_retry_deadline_exceeds_device_cooldown_and_has_a_limit(self):
         policy = (ROOT / "framework/core/render/include/vellum/render/skia_surface.hpp").read_text()
