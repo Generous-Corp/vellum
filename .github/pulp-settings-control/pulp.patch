@@ -1214,12 +1214,13 @@ index 0000000000000000000000000000000000000000..2d872bc5eb788d4312bb71f1f1ba4768
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_platform.cpp b/core/format/src/standalone_contract_editor_sdl_platform.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..ea6e5ed29350f3f7429fdd11daa8e559fe2e3552
+index 0000000000000000000000000000000000000000..4581b5d18ceffc1d5527bb71192d1000e984be5f
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_platform.cpp
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,95 @@
 +#include "standalone_contract_editor_sdl_platform.hpp"
 +
++#include <pulp/format/editor_host.hpp>
 +#include <pulp/runtime/log.hpp>
 +
 +#include <cstdint>
@@ -1314,20 +1315,22 @@ index 0000000000000000000000000000000000000000..ea6e5ed29350f3f7429fdd11daa8e559
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_platform.hpp b/core/format/src/standalone_contract_editor_sdl_platform.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..4ab6f2a2f9e0e5baba309d17fb75418225f1bb36
+index 0000000000000000000000000000000000000000..422f592d6ad5dced2928339d42b28145dcc8c5a7
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_platform.hpp
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,50 @@
 +#pragma once
 +
 +// The contract-editor standalone's SDL display and native window handles.
 +// Private to core/format.
 +
-+#include <pulp/format/editor_host.hpp>
-+
 +#include <SDL3/SDL.h>
 +
 +#include <string>
++
++namespace pulp::format {
++struct NativeParent;
++}
 +
 +namespace pulp::format::detail {
 +
@@ -1482,10 +1485,10 @@ index 0000000000000000000000000000000000000000..12de5870e3638bbc4ea2cdd62c049e55
 +} // namespace pulp::format::detail
 diff --git a/core/format/src/standalone_contract_editor_sdl_window.cpp b/core/format/src/standalone_contract_editor_sdl_window.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..0bc592dd1a604b2674bab289283ba79cd644776d
+index 0000000000000000000000000000000000000000..301c78b8b91ce2720079dbae81b7e761f6cfcd63
 --- /dev/null
 +++ b/core/format/src/standalone_contract_editor_sdl_window.cpp
-@@ -0,0 +1,798 @@
+@@ -0,0 +1,802 @@
 +#include "standalone_contract_editor_sdl_window.hpp"
 +
 +#include "standalone_contract_editor_rules.hpp"
@@ -1780,8 +1783,12 @@ index 0000000000000000000000000000000000000000..0bc592dd1a604b2674bab289283ba79c
 +        if (strip_height() == 0 || !SDL_GetWindowSize(window_, &width, &height))
 +            return;
 +        // Software: no second GPU context on the window that holds the editor's.
-+        if (renderer_ == nullptr)
++        // Nor an accelerated framebuffer under it, which SDL gets by making the
++        // window again: the editor's child window would go with the old one.
++        if (renderer_ == nullptr) {
++            SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
 +            renderer_ = SDL_CreateRenderer(window_, SDL_SOFTWARE_RENDERER);
++        }
 +        if (renderer_ != nullptr)
 +            sdl_draw_settings_strip(renderer_, scale_, width, height,
 +                                    SDL_GetSystemTheme() == SDL_SYSTEM_THEME_DARK);
@@ -3153,10 +3160,10 @@ index 0000000000000000000000000000000000000000..c7d2e8d2edb5b4dcb4c447692ef077b5
 +}
 diff --git a/test/test_standalone_contract_editor_sdl_native.cpp b/test/test_standalone_contract_editor_sdl_native.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..4472f0557cfce0303a45f4a56be65b3649382b51
+index 0000000000000000000000000000000000000000..b694fc246a40fe728b29000a0cac62361d644125
 --- /dev/null
 +++ b/test/test_standalone_contract_editor_sdl_native.cpp
-@@ -0,0 +1,548 @@
+@@ -0,0 +1,558 @@
 +// test_standalone_contract_editor_sdl_native.cpp: the contract editor's SDL
 +// window on a real display with a real child window in it. The
 +// child treats the keyboard as an editor that owns it does: on Linux it takes
@@ -3291,8 +3298,18 @@ index 0000000000000000000000000000000000000000..4472f0557cfce0303a45f4a56be65b36
 +    void tap_menu_key() {
 +        PostMessageW(parent_, WM_SYSCOMMAND, SC_KEYMENU, 0);
 +    }
++    // A real click on the menu bar's first item.
 +    void open_menu() {
-+        PostMessageW(parent_, WM_SYSCOMMAND, SC_MOUSEMENU, 0);
++        RECT item{};
++        if (!GetMenuItemRect(parent_, GetMenu(parent_), 0, &item))
++            return;
++        SetForegroundWindow(parent_);
++        SetCursorPos((item.left + item.right) / 2, (item.top + item.bottom) / 2);
++        INPUT click[2] = {};
++        click[0].type = click[1].type = INPUT_MOUSE;
++        click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
++        click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
++        SendInput(2, click, sizeof(INPUT));
 +    }
 +    void close_menu() {
 +        PostMessageW(parent_, WM_CANCELMODE, 0, 0);
