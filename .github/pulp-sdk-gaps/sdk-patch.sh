@@ -10,5 +10,5 @@ while read -r f; do
  fi
  perl -pi -e 's/\r$//' "$t"
  git diff ${BASE:-HEAD} -- "$f" | patch --no-backup-if-mismatch -s "$t" && echo "patched $f" || { echo "REJECTED $f"; cat "$t.rej" 2>/dev/null; bad=1; }
-done < <(git diff --name-only ${BASE:-HEAD} -- 'core/*/include' tools/cmake)
+done < <(git diff --name-only ${BASE:-HEAD} -- 'core/*/include/*' tools/cmake)
 exit $bad
