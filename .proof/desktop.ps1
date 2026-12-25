@@ -16,6 +16,8 @@ public static class W {
   [DllImport("user32")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e);
+  public static void Escape() { keybd_event(27, 0, 0, IntPtr.Zero); keybd_event(27, 0, 2, IntPtr.Zero); }
   [DllImport("user32")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
   [DllImport("dwmapi")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
   public static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
@@ -68,7 +70,30 @@ if ($front -eq [IntPtr]::Zero) { Write-Host 'Nothing covered the test window in 
 $owner = [W]::Pid($front)
 $session = (Get-Process -Id $PID).SessionId
 Get-CimInstance Win32_Process | ? { $_.SessionId -eq $session } | % { Write-Host "  $($_.ProcessId) parent $($_.ParentProcessId) $($_.Name) $($_.CommandLine)" }
+function Drag($label) {
+  Write-Host "-- drag, $label"
+  foreach ($t in @(@(5, 12), @(30, 12))) {
+    Write-Host "  mouse moves for $($t[0]) s, limit $($t[1]) s"
+    & "$env:RUNNER_TEMP\drag.exe" $t[0] $t[1]
+    Write-Host "    exit $LASTEXITCODE"
+  }
+}
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -Path "$PSScriptRoot\drag.cs" -OutputAssembly "$env:RUNNER_TEMP\drag.exe" -OutputType ConsoleApplication
+# The page behind the window changes for a while after the start.
+foreach ($i in 1..12) { [void](Look "page$i"); Start-Sleep 14 }
+Drag "with the other window in front"
 Write-Host "Stopping process $owner"
 Stop-Process -Id $owner -Force
-foreach ($i in 1..18) { Start-Sleep 5; [void](Look "stopped$i") }
+foreach ($i in 1..3) { Start-Sleep 4; $front = Look "stopped$i" }
+if ($front -ne [IntPtr]::Zero) {
+  Write-Host 'Pressing Escape'
+  [W]::Escape(); Start-Sleep 2; $front = Look 'escape'
+}
+if ($front -ne [IntPtr]::Zero) {
+  Write-Host "Stopping process $([W]::Pid($front)) too"
+  Stop-Process -Id ([W]::Pid($front)) -Force
+}
+foreach ($i in 1..8) { Start-Sleep 10; $front = Look "clear$i" }
 [W]::List()
+Drag "with nothing in front"
+exit 0
